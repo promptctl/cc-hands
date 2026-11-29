@@ -25,7 +25,7 @@ import numpy as np
 from hands.sessions.wide import begun
 from hands.virtualclock import VirtualClock
 from hands.voice.clips import RATE, SLOT, Played, Reference, Playhead, Sound, Synthesis
-from hands.voice.dtln import pretrained
+from hands.voice.dtln import Stages
 from hands.voice.echo import EchoCanceller
 from speech import audio
 
@@ -94,10 +94,11 @@ def take(fixture: Path) -> tuple[np.ndarray, np.ndarray, tuple[tuple[Playhead, .
     return samples[: len(playheads) * SLOT, 1], samples[: len(playheads) * SLOT, 2], playheads
 
 
-def replayed(captured: np.ndarray, reference: np.ndarray, playheads: tuple[tuple[Playhead, ...], ...]) -> Sound:
-    """What the microphone `captured` heard again through a fresh echo canceller, told the speaker's `reference` with
-    its `playheads` 20 ms at a time ahead of each 20 ms heard, as the desk's two devices give them."""
-    canceller, heard, played = EchoCanceller(pretrained()), bytearray(), list[Reference | None]()
+def replayed(stages: Stages, captured: np.ndarray, reference: np.ndarray, playheads: tuple[tuple[Playhead, ...], ...]) -> Sound:
+    """What the microphone `captured` heard again through a fresh echo canceller on the model's `stages`, told the
+    speaker's `reference` with its `playheads` 20 ms at a time ahead of each 20 ms heard, as the desk's two devices give
+    them."""
+    canceller, heard, played = EchoCanceller(stages), bytearray(), list[Reference | None]()
     buffers = min(len(captured), len(reference)) // (2 * SLOT)
     for buffer in range(buffers):
         at = slice(2 * SLOT * buffer, 2 * SLOT * (buffer + 1))

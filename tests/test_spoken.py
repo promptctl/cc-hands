@@ -21,18 +21,14 @@ from pipecat.processors.aggregators.llm_text_processor import LLMTextProcessor
 from pipecat.tests.utils import run_test
 
 from conftest import unprimed
-from hands.brain import pinned
-from hands.core.session import PinnedClaude, Runnable
+from fakedtln import PASSING
+from test_voice_turns import voiced
 from hands.virtualclock import VirtualClock
 from hands.core.spoken import Leak, spoken, spoken_count, spoken_ref
 from hands.core.turn import Said
 from hands.sessions.backfill import read_transcript
-from hands.voice.backends import Account, ClaudeCodeBackend
-from hands.voice.floor import Floor
-from hands.voice.player import Player
 from hands.voice.spoken import FenceAggregator, SpokenForm
 from hands.voice import voicechoice, voices
-from hands.voice.ptt import PushToTalk
 
 FIXTURE = Path(__file__).parent / "fixtures" / "session.jsonl"
 
@@ -373,25 +369,12 @@ def test_the_pipeline_puts_the_filter_where_every_utterance_crosses_it(monkeypat
     monkeypatch.setattr(voices, "SaidInTTS", Recorded)
     monkeypatch.setattr(built, "LLMTextProcessor", Pieces)
     clock = VirtualClock()
-    voice = built.build_voice(
-        clock,
-        built.VoiceConfig(
-            llm=ClaudeCodeBackend(model="claude-sonnet-5-5", config_dir=tmp_path, account=Account("claude.ai", None), brain=Runnable(PinnedClaude(pinned.PIN.claude(tmp_path), pinned.PIN.version), None)),
-            voice=voicechoice.Voice("cosette"),
-        ),
-        llm=FrameProcessor(),
-        key=PushToTalk(clock, lambda _: None),
-        player=(player := Player(lambda _: None)),
-        floor=Floor(lambda id: id, dict, clock),
-        prompt=unprimed,
-        clips=tmp_path / "clips",
-        record=lambda _: None,
-    )
+    voice = voiced(clock, tmp_path, voicechoice.Voice("cosette"), FrameProcessor(), unprimed, lambda _: None, lambda: PASSING)
     filters = given["text_filters"]
     assert isinstance(filters, list) and [type(one) for one in cast(list[object], filters)] == [SpokenForm]
     # And the model's reply reaches the filter in pieces a fenced block is never split across, past only where the
     # player's lines enter, which lets it through.
-    assert isinstance(voice.llm.next, Pieces) and voice.llm.next.next is player.lines and player.lines.next is voice.tts
+    assert isinstance(voice.llm.next, Pieces) and voice.llm.next.next is voice.lines and voice.lines.next is voice.tts
     assert isinstance(pieced["text_aggregator"], FenceAggregator)
 
 

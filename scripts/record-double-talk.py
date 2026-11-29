@@ -225,7 +225,7 @@ def main(fixture: Path, script: Script, gain: float) -> None:
     out = np.clip((hands * gain + other) * 32767, -32768, 32767).astype(np.int16).tobytes()
     reference = np.clip(hands * 32767, -32768, 32767).astype(np.int16).tobytes()
 
-    echo = EchoCanceller(pretrained())
+    echo = EchoCanceller(pretrained().stages())
     heard, captured, played = bytearray(), bytearray(), []
     position = 0
     done = threading.Event()

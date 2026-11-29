@@ -28,6 +28,7 @@ from hands.voice.devicechoice import Choices
 from hands.voice.floor import Floor
 from hands.voice.latency import LatencyObserver
 from hands.voice.utterance import Audible
+from hands.voice.echo import EchoCanceller
 from hands.voice.microphone import KeyedAudioTransport
 from hands.voice.phone import Phone
 from hands.sessions.audit import Record
@@ -85,10 +86,12 @@ def build_voice(
     prompt: Callable[[], Awaitable[str | None]],
     clips: Path,
     record: Record,
+    echo_model: Callable[[], dtln.Model],
 ) -> Voice:
     """Wire mic, push-to-talk, the clip owner with Whisper transcribing and the streaming recognizer and the recorder
     listening, the model's stage, pocket-tts, speakers, and the phone beside the mic and speakers; each clip the recorder
-    hears is kept under `clips`, in a directory of this build's own."""
+    hears is kept under `clips`, in a directory of this build's own. The echo canceller runs the model `echo_model` loads
+    (`hands.voice.dtln.pretrained` at the desk)."""
     # [LAW:one-source-of-truth] the key is the only voice activity signal:
     # it mutes the microphone at the transport, and the clip owner reads it off
     # each frame to push the VAD frames the turn strategies act on, so the user
@@ -99,12 +102,13 @@ def build_voice(
     params = PipelineParams(enable_metrics=True)
     # [LAW:one-source-of-truth] the phone's audio is at the pipeline's own rates, as the desk's devices are opened at.
     phone = Phone(clock, key, heard_rate=params.audio_in_sample_rate, played_rate=params.audio_out_sample_rate, record=record, speaking=lambda: transport.output().hands_speaking)
-    # [LAW:nothing-unseen] the echo canceller's model is fetched, the first time, here and not as the microphone opens, where
-    # 41 MB over the network would hold the audio device up; each canceller then reads it from hands' cache. The
-    # transport makes its first canceller as it is made, so the fetch comes before it.
+    # [LAW:nothing-unseen] the echo canceller's model is loaded here, and fetched the first time, not as the microphone opens,
+    # where 41 MB over the network would hold the audio device up; its event says how its files were come by. Each
+    # canceller, the transport's first and one at every reopen, builds the model's parts of its own from it.
     with loads.loading(clock, "echo.loaded", record):
-        dtln.weights()
-    transport = KeyedAudioTransport(clock, LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True), key, phone, record, choices=config.devices)
+        model = echo_model()
+        annotate(source=model.source)
+    transport = KeyedAudioTransport(clock, LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True), key, phone, record, lambda: EchoCanceller(model.stages()), choices=config.devices)
     # [LAW:nothing-unseen] PocketTTS loads its model as it is made: a load of its own, as every model's is, and made before
     # the streaming pair starts its load on a thread of its own, so neither load's growth is the other's.
     with loads.loading(clock, "tts.loaded", record):

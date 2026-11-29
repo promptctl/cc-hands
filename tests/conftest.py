@@ -757,7 +757,8 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
     wake_word = config.cache.mkdir("wake-word")
     claude_code = config.cache.mkdir("claude-code")
     layer = config.getoption("layer", None)
-    # The echo canceller's model is read by the unit layer's tests, from a directory of the run's, not each test's own HOME.
+    # The echo canceller's model is read by the outside tests of what it takes out, from a directory of the run's, not each
+    # test's own HOME; the unit layer's tests give the canceller parts of no inference (tests/fakedtln.py).
     dtln_models = config.cache.mkdir("dtln-aec")
     monkeypatch.setattr(dtln, "CACHE", dtln_models)
     runtime = config.cache.mkdir("onnxruntime-web")
@@ -768,7 +769,7 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
     if not held(config):
         write(f"offline: nothing past loopback and no Claude Code policy from here ({offline.hold()})\n")
     else:
-        hold = offline.hold(offline.Unit((Path(huggingface_hub.constants.HF_HUB_CACHE), Path(huggingface_hub.constants.HF_XET_CACHE), wake_word)))
+        hold = offline.hold(offline.Unit((Path(huggingface_hub.constants.HF_HUB_CACHE), Path(huggingface_hub.constants.HF_XET_CACHE), wake_word, dtln_models)))
         write(f"unit layer ({layer}): nothing outside the process, no fetched weight read and no Claude Code policy from here ({hold})\n")
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
     config.stash[RUN] = Run(machine, tools, sentences, wake_word, pinned.PIN.claude(claude_code), fetches.mock_binary(), runtime)

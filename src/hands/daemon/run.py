@@ -73,6 +73,7 @@ from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Trained, Word
 from hands.voice.keys import drive_quit, tapped
 from hands.voice.pinnedfile import Release
+from hands.voice import dtln
 from hands.voice.atphone import drive as follow_the_phone
 from hands.voice.engaged import loaded
 from hands.voice.phonepage import phone_pages, serve_phone
@@ -370,7 +371,7 @@ async def run(
                 floor = Floor(lambda id: spoken_name(sessions, id), sessions.live_sessions, clock)
                 # [LAW:one-source-of-truth] one source of what degrades hands, for every beat from here on: the brain's own beside the rest.
                 degrading: Callable[[], tuple[heartbeat.Degradation, ...]] = lambda: (*minded.degraded(), *degraded())
-                voice = await start(lambda: off_loop(lambda: build_voice(clock, config, minded.llm, key, player, floor, lexicon, home.clips, record), "the voice load"), heart, sessions.live_count, degrading, stop, clock)
+                voice = await start(lambda: off_loop(lambda: build_voice(clock, config, minded.llm, key, player, floor, lexicon, home.clips, record, dtln.pretrained), "the voice load"), heart, sessions.live_count, degrading, stop, clock)
                 if voice is not None:
                     summarise = minded.summariser(AsideKind.SUMMARY, SUMMARY_INSTRUCTION, SUMMARIES_TIMEOUT_SECONDS)
                     await converse(clock, voice, processes, children, home, sessions, tails, reader, heart, degrading, stop, after_crash, record, deltas, minded, store, summarise, names, recounts, quiet_cues, driving, config.wake, run_start, environment, gallery)

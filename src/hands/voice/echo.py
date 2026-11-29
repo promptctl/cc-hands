@@ -194,7 +194,8 @@ class EchoPath:
         self._played.append(played)
         self._frames += 1
         self._unplayed = 0 if played is not None else self._unplayed + 1
-        # [LAW:dataflow-not-control-flow] every hop is read; a stretch hands played none of reads as saying nothing.
+        # [LAW:dataflow-not-control-flow] every hop is read once the shortest stretch (`_LEAST_FRAMES`) is heard; a stretch
+        # hands played none of reads as saying nothing.
         if self._frames % _PATH_HOP == 0 and len(self._captured) >= _LEAST_FRAMES:
             peak, alone = self._read()
             echoed = peak.score >= _ECHO_PATH
@@ -248,6 +249,8 @@ class EchoCanceller:
     """
 
     def __init__(self, stages: Stages) -> None:
+        # [LAW:locality-or-seam] the canceller runs the model it is given and never reaches for one's files: the voice is
+        # built with the model (`hands.voice.pipeline.build_voice`), and a test of what is around it gives one of no inference.
         self._dtln = Dtln(stages)
         # The microphone as captured, held back as far as DTLN-aec holds what it cleans, so that what is heard moves from
         # one to the other with the echo path's reading and neither jumps. Silence for the first of it.
@@ -297,7 +300,7 @@ class EchoCanceller:
         """A microphone buffer with the speaker's echo taken out, and what it was matched with; the same length, of whole
         10 ms frames."""
         size = frame_bytes(sample_rate, channels)
-        # [LAW:parse-dont-validate] the microphone is opened on 20 ms buffers; any other length is a stream opened wrong.
+        # [LAW:no-silent-failure] the microphone is opened on 20 ms buffers; any other length is a stream opened wrong.
         if len(audio) % size:
             raise ValueError(f"a microphone buffer of {len(audio)} bytes is not whole 10 ms frames at {sample_rate} Hz")
         # DTLN-aec was trained on one channel of sound at `SAMPLE_RATE`, which is what Pipecat opens the microphone at.
@@ -306,7 +309,8 @@ class EchoCanceller:
         cleaned, played = bytearray(), list[Reference | None]()
         for start in range(0, len(audio), size):
             # [LAW:dataflow-not-control-flow] every microphone frame is matched with one frame of reference, and goes
-            # through DTLN-aec, which keeps its state of the room either way; the echo path says which of the two is heard.
+            # through DTLN-aec at the echo path's delay, which runs the model only where there is one and begins it afresh
+            # where it is read anew (`hands.voice.dtln.Dtln`); the echo path says which of the two is heard.
             reference, playheads = self._next_played()
             captured = audio[start : start + size]
             # The echo path as the frame came: read at a hop, it changes at a frame's edge, never within one, and the

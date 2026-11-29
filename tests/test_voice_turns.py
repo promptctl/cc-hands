@@ -36,11 +36,13 @@ from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from conftest import captured_under, events, model_facts, patiently, running, unprimed
+from fakedtln import PASSING, passing
 from hands.brain import pinned
 from hands.virtualclock import VirtualClock
-from hands.clock import SYSTEM
+from hands.clock import SYSTEM, Clock
+from hands.voice.dtln import Model
 from hands.voice.backends import Account, ClaudeCodeBackend
-from hands.sessions.audit import BargeIn, ClipHeard, Entry, Levels, Replied, Transcribed, TurnStart, UserTurn
+from hands.sessions.audit import BargeIn, ClipHeard, Entry, Levels, Record, Replied, Transcribed, TurnStart, UserTurn
 from hands.voice import voicechoice
 from hands.sessions.wide import Fact, WideEvent, begun
 from hands.voice import pipeline as built
@@ -60,7 +62,7 @@ from hands.core.status import Busy, Stamp
 from hands.voice.speech import Aloud, Narrated, Unprompted
 from hands.voice.clips import Clip, Reference, Sound, Playhead, Synthesis
 from hands.voice.turnstop import TurnOpened, TurnResolved, Typed
-from hands.voice import clipowner, desk, dtln, shortcut, streaming, voiceturn
+from hands.voice import clipowner, desk, shortcut, streaming, voiceturn
 from hands.voice.desk import Act
 from hands.voice.clipowner import ClipOwner
 from hands.voice.shortcut import Idle, KeyEvent, Move, Pressed, Released
@@ -293,18 +295,20 @@ async def rig(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncGenerator
         yield made
 
 
-def voiced(tmp_path: Path, llm: FrameProcessor, prompt: Callable[[], Awaitable[str | None]], recorded: list[Entry]) -> built.Voice:
-    """The voice as build_voice wires it, each entry it records kept in `recorded`."""
+def voiced(clock: Clock, tmp_path: Path, voice: voicechoice.Voice, llm: FrameProcessor, prompt: Callable[[], Awaitable[str | None]], record: Record, echo_model: Callable[[], Model]) -> built.Voice:
+    """The voice as build_voice wires it, speaking in `voice`, with what it records said to `record` and its echo
+    canceller on the model `echo_model` loads."""
     return built.build_voice(
-        SYSTEM,
-        built.VoiceConfig(llm=ClaudeCodeBackend(model="claude-sonnet-5-5", config_dir=tmp_path, account=Account("claude.ai", None), brain=Runnable(PinnedClaude(pinned.PIN.claude(tmp_path), pinned.PIN.version), None)), voice=voicechoice.DEFAULT),
+        clock,
+        built.VoiceConfig(llm=ClaudeCodeBackend(model="claude-sonnet-5-5", config_dir=tmp_path, account=Account("claude.ai", None), brain=Runnable(PinnedClaude(pinned.PIN.claude(tmp_path), pinned.PIN.version), None)), voice=voice),
         llm=llm,
-        key=PushToTalk(SYSTEM, recorded.append),
-        player=Player(recorded.append),
-        floor=Floor(lambda id: id, dict, SYSTEM),
+        key=PushToTalk(clock, record),
+        player=Player(record),
+        floor=Floor(lambda id: id, dict, clock),
         prompt=prompt,
         clips=tmp_path / "clips",
-        record=recorded.append,
+        record=record,
+        echo_model=echo_model,
     )
 
 
@@ -330,7 +334,7 @@ async def rigged(
     async def vocabulary() -> None:
         primed.append(None)
 
-    voice = voiced(tmp_path, llm, vocabulary, recorded)
+    voice = voiced(SYSTEM, tmp_path, voicechoice.DEFAULT, llm, vocabulary, recorded.append, lambda: PASSING)
     out, clock, live = Recorded(), VirtualClock(), dict[SessionId, Session]()
     texts: asyncio.Queue[str] = asyncio.Queue()
     heard: list[bytes] = []
@@ -356,19 +360,27 @@ async def test_pocket_tts_loading_as_the_voice_is_built_is_a_load_of_its_own(rig
     assert (load.outcome, model_facts(load)) == ("ok", {"voice": voicechoice.DEFAULT})
 
 
-async def test_the_echo_cancellers_model_is_fetched_in_a_load_of_its_own_before_the_transport_makes_a_canceller(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """The transport makes its first canceller as it is made, and a canceller reads the model's files: fetched there, the
-    41 MB of a first run would be timed by no load, and a fetch that failed said by none."""
+async def test_the_echo_cancellers_model_is_loaded_as_a_load_of_its_own_that_says_how_its_files_were_come_by(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The 41 MB of a first run's fetch are timed by a load of their own, before the transport makes a canceller of it."""
+    monkeypatch.setattr(voices, "SaidInTTS", NoSpeech)
 
-    def unfetched() -> tuple[Path, Path]:
+    async def vocabulary() -> None: ...
+
+    recorded: list[Entry] = []
+    voiced(SYSTEM, tmp_path, voicechoice.DEFAULT, FrameProcessor(), vocabulary, recorded.append, lambda: Model(("fetched", "kept"), passing))
+    [load] = events(recorded, "echo.loaded")
+    assert (load.outcome, load.facts["source"]) == ("ok", ("fetched", "kept"))
+
+
+async def test_a_fetch_of_the_echo_cancellers_model_that_fails_is_said_by_its_load(tmp_path: Path) -> None:
+    def unfetched() -> Model:
         raise OSError("the network is unreachable")
 
     async def vocabulary() -> None: ...
 
-    monkeypatch.setattr(dtln, "weights", unfetched)
     recorded: list[Entry] = []
     with pytest.raises(OSError, match="the network is unreachable"):
-        voiced(tmp_path, FrameProcessor(), vocabulary, recorded)
+        voiced(SYSTEM, tmp_path, voicechoice.DEFAULT, FrameProcessor(), vocabulary, recorded.append, unfetched)
     [load] = events(recorded, "echo.loaded")
     assert (load.outcome, load.error) == ("failed", "OSError: the network is unreachable")
 

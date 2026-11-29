@@ -31,6 +31,7 @@ import echoes
 import numpy as np
 from listening import Live, tapped
 
+from hands.voice.dtln import pretrained
 from hands.voice import mlxthread
 from hands.voice.clips import RATE, SLOT, Playhead, decoded
 from hands.voice.streaming import CHUNK, MEL_HOP, Said
@@ -103,7 +104,7 @@ type Chain = Callable[[Take], np.ndarray]
 
 def desk(take: Take) -> np.ndarray:
     """hands' own canceller (hands.voice.echo), as the desk runs it."""
-    return decoded(echoes.replayed(take.captured, take.reference, take.playheads).heard)
+    return decoded(echoes.replayed(pretrained().stages(), take.captured, take.reference, take.playheads).heard)
 
 
 def raw(take: Take) -> np.ndarray:

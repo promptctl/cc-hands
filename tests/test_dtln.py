@@ -6,24 +6,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from fakedtln import BINS, passing
+from fakedtln import BINS, passing, recording, referencing
 from fakefetch import Network
 
 from hands.voice.dtln import MAX_DELAY, SHIFT, Dtln, Stages, fetched
 from hands.voice.pinnedfile import Mismatch
 from hands.voice.dtln import _EARLY, _REPLAYED, _SETTLED  # pyright: ignore[reportPrivateUsage]  (the constants the plumbing is held to)
-
-
-def referencing() -> Stages:
-    """Parts that give the reference they were given, so the sound out is the reference read as the model reads it."""
-
-    def mask(microphone: np.ndarray, reference: np.ndarray, state: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        return np.zeros(BINS, np.float32), state
-
-    def refine(masked: np.ndarray, reference: np.ndarray, state: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        return reference / 4, state
-
-    return Stages(mask, refine, (1,), (1,))
 
 
 def streamed(dtln: Dtln, microphone: np.ndarray, reference: np.ndarray, delay: int | None, frame: int) -> np.ndarray:
@@ -65,7 +53,7 @@ def test_with_no_delay_the_microphone_is_heard_as_it_was_and_the_model_is_not_ru
 
 def test_the_model_begins_afresh_where_the_delay_moves_further_than_it_settles_and_not_before() -> None:
     seen: list[np.ndarray] = []
-    dtln = Dtln(passing(seen))
+    dtln = Dtln(recording(seen))
     quiet = np.zeros(SHIFT * 4, np.float32)
     began: list[int] = []
     for delay in (1000, 1000 + _SETTLED, 1000 + _SETTLED + 1, 1000 + _SETTLED + 1 + _SETTLED + 1):

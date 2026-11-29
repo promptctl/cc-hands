@@ -11,6 +11,7 @@ import pytest
 import echoes
 from echoscore import TAKES, Line, Take, normal, recorded
 from listening import LEAD
+from hands.voice.dtln import pretrained
 from hands.virtualclock import VirtualClock
 from hands.voice import vocabulary
 from hands.voice.clips import RATE, SLOT, Clip, Sound
@@ -37,7 +38,7 @@ VOCABULARY = vocabulary.prompt(
 
 def desk(take: Take, first: float, last: float) -> Sound:
     """The stretch of a take from `first` to `last` seconds, as the desk hears it: through the echo canceller."""
-    sound = echoes.replayed(take.captured, take.reference, take.playheads)
+    sound = echoes.replayed(pretrained().stages(), take.captured, take.reference, take.playheads)
     start, stop = (round(min(max(second, 0.0), len(take.playheads) * SLOT / RATE) * RATE / SLOT) for second in (first, last))
     return Sound(sound.heard[2 * SLOT * start : 2 * SLOT * stop], sound.captured[2 * SLOT * start : 2 * SLOT * stop], (sound.played or ())[start:stop])
 
