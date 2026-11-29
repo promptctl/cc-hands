@@ -5,7 +5,9 @@ them against its own `project`, through its own `children`, so each asserts the 
 longer keeps fails the run against lit, and the fake is changed to match.
 
 The claims: an epic is made at the bottom of its frame and found by its frame, title, and topic; a ticket filed is at the
-top of its epic; a rank puts a ticket beside its target; a move keeps the ticket's rank, and the same move again is code 6,
+top of its epic; a rank puts a ticket beside its target; lit lists its tree, each ticket after what holds it, one inside
+an epic it archived in that epic's place, and one inside a ticket it deleted among the roots at its own rank; a move
+keeps the ticket's rank, and the same move again is code 6,
 state_already_holds, the reason lit records on its line of the events file under the trace hands hands it, wherever lit keeps that file, and no reason where it keeps none; a comment is held signed by its signer; each write's first word is the ticket it wrote; and lit lists no finished ticket,
 an epic being finished once every ticket in it is at every depth, an emptied epic and an archived ticket counting for
 none, with a closed ticket found by its id in its state and counted under its parent, and a title holding ` | ` read
@@ -62,6 +64,11 @@ async def archive(lit: Lit, project: Path, ticket: str) -> None:
     await _unmade(lit, project, "archive", ticket)
 
 
+async def delete(lit: Lit, project: Path, ticket: str) -> None:
+    """lit deletes `ticket`, keeping it."""
+    await _unmade(lit, project, "delete", ticket)
+
+
 async def _unmade(lit: Lit, project: Path, command: str, ticket: str) -> None:
     """lit run for a write hands makes none of, so the contract runs it as hands runs lit."""
     match await lit.children.run("lit", command, ticket, "--reason", "Landed.", "--by", SIGNER.name, limit=LIT_TIMEOUT_SECONDS, cwd=project, env=lit.environment):
@@ -109,15 +116,31 @@ class LitContract:
         backlog = await read(lit, project)
         assert backlog.landed(move) and backlog.children[epic] == (first, second)
 
+    async def test_lit_lists_its_tree_and_a_ticket_inside_what_it_lists_not_where_that_was(self, project: Path, lit: Lit) -> None:
+        shelf = await made(lit, project, "Old wake words")
+        gone = await made(lit, project, "Wake words nobody asked for")
+        last = await made(lit, project, "Many wake words")
+        shelved = await filed(lit, project, last, "Ok computer")
+        orphan = await filed(lit, project, last, "Hello there")
+        # Each keeps the rank it was filed at, below every epic, as it moves.
+        await adopt(lit, project, shelved, shelf, SIGNER)
+        await adopt(lit, project, orphan, gone, SIGNER)
+        await archive(lit, project, shelf)
+        await delete(lit, project, gone)
+        # By rank alone the shelved one would be last, and were a deleted ticket a parent the orphan would be first: lit
+        # lists the shelved one where its archived epic was, and the orphan at its own rank among the roots.
+        assert (await read(lit, project)).roots() == (shelved, last, orphan)
+
     async def test_a_move_keeps_the_tickets_rank_and_the_same_move_again_already_holds(self, project: Path, lit: Lit) -> None:
         epic = await made(lit, project, "Train a new wake word")
         ticket = await filed(lit, project, epic, "Hey hands")
         high = await made(lit, project, "wake word - high")
-        order = tuple((await read(lit, project)).tickets)
+        later = await filed(lit, project, high, "Many wake words")
         said = await adopt(lit, project, ticket, high, SIGNER)
         assert said.split()[0] == ticket
         backlog = await read(lit, project)
-        assert backlog.above(ticket) == backlog.tickets[high] and tuple(backlog.tickets) == order
+        # It keeps the rank it had, ahead of the one filed into its new epic after it, so it is not last there.
+        assert backlog.above(ticket) == backlog.tickets[high] and backlog.children[high] == (ticket, later)
         with pytest.raises(LitFailed, match="exited 6") as again:
             await adopt(lit, project, ticket, high, SIGNER)
         assert again.value.failure == Reasoned("state_already_holds")

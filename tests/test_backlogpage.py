@@ -54,15 +54,16 @@ ISSUES = [
 RELATIONS = [inside("e1", "e1.a"), inside("e1", "e1.b"), inside("e1", "e1.c"), inside("e2", "e2.a"), inside("e2", "e2.b"), inside("e2.b", "e2.b.f")]
 
 
-async def test_the_page_is_every_open_ticket_under_its_epic_in_rank_order_with_hands_summary_and_never_its_description() -> None:
+async def test_the_page_is_every_open_ticket_under_its_epic_in_the_order_lit_lists_them_with_hands_summary_and_never_its_description() -> None:
     backlog = await described((ISSUES, RELATIONS))
     recorded: list[Entry] = []
     with unit("backlog.read", recorded.append, begun(SYSTEM), ("tickets", "summarised")):
         page = shown(Sighted(backlog, {"e1.a": "A, said.", "e2": "Second, said."}))
     assert page["tracked"] is True
     items = cast(list[dict[str, Any]], page["items"])
-    assert [(node["id"], [child["id"] for child in node["children"]]) for node in items] == [("e2", ["e2.a"]), ("e1", ["e1.a", "e1.b"]), ("e2.b.f", [])]
-    second, first, follow_up = items
+    # The follow-up inside a closed ticket is drawn where lit lists it: in that ticket's place, inside e2.
+    assert [(node["id"], [child["id"] for child in node["children"]]) for node in items] == [("e2", ["e2.a"]), ("e2.b.f", []), ("e1", ["e1.a", "e1.b"])]
+    second, follow_up, first = items
     assert second["summary"] == "Second, said." and first["children"][0]["summary"] == "A, said."
     # A ticket with no summary has none, rather than its description in its place.
     assert first["summary"] is None and first["children"][1]["summary"] is None
@@ -1114,8 +1115,9 @@ async def test_a_level_epic_lit_archived_is_put_away_and_the_next_press_makes_th
     shelved = next(node["id"] for node in items if node["title"] == "wake word - high")
     workspace.lit("archive", shelved, "--reason", "Put away.")
     items = await level(page, workspace, custom, "high")
-    # A ticket inside an archived epic is a root of the tree, as the epic lit lists no longer holds it.
-    assert titled(items) == [("wake word - high", [custom]), ("Hey hands", [])]
+    # A ticket inside an archived epic is a root of the tree, as the epic lit lists no longer holds it, drawn where lit
+    # lists it: in the archived epic's place, made above the second.
+    assert titled(items) == [("Hey hands", []), ("wake word - high", [custom])]
     [made] = [node["id"] for node in items if node["title"] == "wake word - high"]
     assert made != shelved
     exported = json.loads(subprocess.run([str(LIT), "export"], cwd=workspace.root, check=True, capture_output=True).stdout)

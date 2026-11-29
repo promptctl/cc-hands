@@ -406,8 +406,12 @@ class Leveling:
 
 @dataclass(frozen=True)
 class Backlog:
-    """Every unfinished ticket and epic lit lists for one project, in rank order, with each one's children in rank
-    order. Nothing finished is in it: lit's listing holds no closed ticket, and no epic whose every ticket is closed."""
+    """Every unfinished ticket and epic lit lists for one project, in the order lit lists them [LAW:one-source-of-truth]:
+    its tree walked, each ticket followed directly by what lit holds inside it, siblings in rank order. So the tickets
+    lit ranks inside one parent, or among the roots, are in rank order; one inside an epic lit lists not, closed or
+    archived, is where that epic would be, and one inside a ticket lit deleted is among the roots at its own rank, as
+    lit holds a deleted ticket no parent. Nothing finished is in it: lit's listing holds no closed ticket, and no epic
+    whose every ticket is closed."""
 
     tickets: Mapping[str, Epic | Ticket]
     # Each parent a ticket here is ranked inside that the backlog does not hold, as lit lists it: closed, or archived.
@@ -429,7 +433,7 @@ class Backlog:
         """Each parent's children in the backlog, in rank order: the tree is made of these, and a ticket inside a parent
         lit closed or archived is a root of it."""
         children: dict[str, tuple[str, ...]] = {}
-        for id in self.tickets:  # rank order, so each parent's children are too
+        for id in self.tickets:  # each frame in rank order, so each parent's children are too
             match self.above(id):
                 case Epic(id=parent) | Ticket(id=parent):
                     children[parent] = (*children.get(parent, ()), id)
@@ -485,7 +489,7 @@ class Backlog:
         is put away: lit lists neither, so a press makes another epic for the level.
         """
         epics: dict[Level, str] = {}
-        for id, ticket in self.tickets.items():  # rank order, so the first ranked is kept
+        for id, ticket in self.tickets.items():  # each frame in rank order, so the first ranked is kept
             if isinstance(ticket, Epic) and ticket.topic == topic and ticket.parent == frame and (level := self.level_of(id)) is not None:
                 epics.setdefault(level, id)
         return epics
@@ -535,7 +539,7 @@ class Backlog:
         return Leveling(ticket, level, NewEpic(topic, level_title(topic, level), parent, place) if found is None else found)
 
     def roots(self) -> tuple[str, ...]:
-        """What the backlog is made of: every ticket under no parent the backlog holds, in rank order.
+        """What the backlog is made of: every ticket under no parent the backlog holds, in the order lit lists them.
 
         Epics and loose tickets, and a follow-up filed under a ticket already closed, which stands on its own rather
         than vanishing with the parent the tree no longer shows.

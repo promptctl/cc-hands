@@ -117,7 +117,7 @@ class Node:
 
 
 def drawn(read: Sighted) -> tuple[Node, ...]:
-    """Every root of the backlog in rank order, each over its children, and no epic with no open ticket beneath it:
+    """Every root of the backlog in the order lit lists them, each over its children, and no epic with no open ticket beneath it:
     leveling empties epics, and lit lists one emptied as open, though on the page it is as finished as one lit closed."""
     backlog, said = read.described, read.said
 

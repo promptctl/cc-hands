@@ -2341,8 +2341,8 @@ Every read is `sighted` (`hands.voice.summaries`), the one read of a backlog the
 tool makes too: the backlog lit lists, read fresh, each ticket's summary from the summary store, and, while
 any ticket is unsaid, the project asked for to be said in the background, once however its path is
 spelled. Every keyed route of the pages beside the phone's checks the key in one place
-(`hands.voice.keyed`). The page draws the backlog's roots in rank order,
-each over its children, with the summary where one is said and never the description.
+(`hands.voice.keyed`). The page draws the backlog's roots in the order lit lists them: lit's roots in rank order, and
+a ticket inside an epic lit closed or archived in that epic's place; each over its children, with the summary where one is said and never the description.
 lit ranks a ticket only among those inside the same parent (`Backlog.above`: a parent lit keeps,
 in the backlog, closed, or archived; one deleted frames nothing), and a rank across parents is not refused by lit: it
 ranks the parent instead and exits 0. So a drop is parsed against a fresh read by `Backlog.move`,

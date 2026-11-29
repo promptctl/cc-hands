@@ -88,6 +88,24 @@ class FakeLit:
     def parent(self, child: str) -> str | None:
         return next((str(each["dst_id"]) for each in self.relations if each["src_id"] == child), None)
 
+    def walked(self) -> list[dict[str, object]]:
+        """Every issue in the order lit lists its tree: each followed directly by what it holds, siblings in rank order.
+        A deleted issue holds nothing, nor does a parent the fake keeps no issue of, so what is inside either is among
+        the roots at its own rank; one lit lists not otherwise, closed or archived, keeps its place, and what it holds is
+        listed there."""
+        holders = {each["id"] for each in self.issues if "deleted_at" not in each}
+        holding: dict[str | None, list[dict[str, object]]] = {}
+        for each in self.issues:
+            parent = self.parent(str(each["id"]))
+            holding.setdefault(parent if parent in holders else None, []).append(each)
+
+        def under(parent: str | None) -> list[dict[str, object]]:
+            return [walked for each in holding.get(parent, []) for walked in (each, *under(str(each["id"])))]
+
+        walked = under(None)
+        assert len(walked) == len(self.issues), "the fake lit's parents make no cycle, as lit refuses one"
+        return walked
+
     def note(self, ticket: str, body: str, by: str) -> str:
         id = f"cmt-{len(self.comments)}"
         self.comments.append({"id": id, "issue_id": ticket, "body": body, "created_at": f"2026-11-21T10:00:{len(self.comments):02d}Z", "created_by": by})
@@ -167,7 +185,7 @@ class FakeLit:
         ids = None if "--ids" not in flags else flags["--ids"].split(",")
         parents = None if "--parent" not in flags else flags["--parent"].split(",")
         chosen = [
-            each for each in self.issues
+            each for each in self.walked()
             if ("archived_at" not in each or "--include-archived" in flags)
             and ("deleted_at" not in each or "--include-deleted" in flags)
             and self.status(each) in statuses
@@ -221,6 +239,9 @@ class FakeLit:
             case "archive", [ticket, *_]:
                 next(each for each in self.issues if each["id"] == ticket).update(archived_at="2026-11-21T10:00:00Z")
                 return said(f"{ticket} archived")
+            case "delete", [ticket, *_]:
+                next(each for each in self.issues if each["id"] == ticket).update(deleted_at="2026-11-21T10:00:00Z")
+                return said(f"{ticket} deleted")
             case _:
                 raise AssertionError(f"the fake lit makes no {command} {rest}")
 
