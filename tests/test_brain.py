@@ -28,7 +28,7 @@ from fakeparties import main_on_fakes
 from hands.clock import SYSTEM, Clock, SystemClock
 from hands.sessions.child import Children, SpawnedChildren
 from hands.sessions.startsession import SESSION_GIVEN
-from hands.sessions.pseudoterminal import COLS, ROWS, Pseudoterminals
+from hands.sessions.pseudoterminal import COLS, ROWS, STOP_SECONDS, Pseudoterminals
 
 from hands.core.playback import Bookmark
 from hands.brain import configdir, mcp, pinned, process
@@ -1367,6 +1367,21 @@ def moved_off(session: str) -> None:
     assert tmux_at("list-clients", "-t", f"={session}").stdout == ""
 
 
+def tmux_with(tmp: Path, new_session: str) -> dict[str, str]:
+    """This process's environment with a tmux first on its PATH that runs `new_session`, a shell command, ahead of each
+    new-session, which it may exit in place of, and every command as the real tmux does."""
+    shim = tmp / "bin" / "tmux"
+    shim.parent.mkdir()
+    shim.write_text(f'#!/bin/sh\ncase "$*" in *new-session*) {new_session};; esac\nexec {shutil.which("tmux")} "$@"\n')
+    shim.chmod(0o755)
+    return {**os.environ, "PATH": f"{shim.parent}:{os.environ['PATH']}"}
+
+
+def grouped(leader: int) -> list[str]:
+    """What still runs in the process group `leader` leads: a pane's shell leads its pane's."""
+    return subprocess.run(["pgrep", "-g", str(leader)], capture_output=True, text=True).stdout.split()
+
+
 @pytest.mark.outside
 async def test_a_switch_client_naming_no_client_neither_fails_the_brains_start_nor_ends_it(tmp_path: Path, fake_claude: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     session = brain_session(tmp_path / "brain")
@@ -1469,12 +1484,7 @@ async def test_the_brains_exit_is_its_fritters_status_whether_it_ends_itself_or_
 
 @pytest.mark.outside
 async def test_a_brain_whose_session_tmux_does_not_make_ends_at_once(tmp_path: Path) -> None:
-    # A tmux that refuses to make a session, and runs every other command as the real one does.
-    refusing = tmp_path / "bin" / "tmux"
-    refusing.parent.mkdir()
-    refusing.write_text(f'#!/bin/sh\ncase "$*" in *new-session*) echo "no new session here" >&2; exit 1;; esac\nexec {shutil.which("tmux")} "$@"\n')
-    refusing.chmod(0o755)
-    station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, {**os.environ, "PATH": f"{refusing.parent}:{os.environ['PATH']}"})
+    station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, tmux_with(tmp_path, 'echo "no new session here" >&2; exit 1'))
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     try:
         refused = await in_tmux(spawned_on(SYSTEM), spawned_terminals(SYSTEM), station, PLAN, ["/bin/sh", "-c", "sleep 60"], workspace)
@@ -1484,6 +1494,85 @@ async def test_a_brain_whose_session_tmux_does_not_make_ends_at_once(tmp_path: P
         finally:
             await refused.stop()
     finally:
+        shutil.rmtree(workspace)
+
+
+@pytest.mark.outside
+async def test_a_stop_that_comes_while_tmux_makes_the_brains_session_ends_the_session_once_it_is_made(tmp_path: Path) -> None:
+    reached, gate = tmp_path / "reached", tmp_path / "gate"
+    # A tmux that holds each new session until the test opens the gate.
+    station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, tmux_with(tmp_path, f"touch {reached}; while [ ! -e {gate} ]; do sleep 0.01; done"))
+    graced, released = asyncio.Event(), asyncio.Event()
+
+    async def grace(seconds: float) -> None:
+        if seconds != STOP_SECONDS:
+            return await asyncio.sleep(seconds)
+        # A stop's SIGTERM is sent before its grace is waited out, which runs out only once the test is over: the stop
+        # ends by the lifeline's own end of the session, never by the kill of a lifeline past its grace.
+        graced.set()
+        await released.wait()
+
+    workspace = Path(tempfile.mkdtemp(dir="/tmp"))
+    running = await in_tmux(spawned_on(SYSTEM), spawned_terminals(Sleeping(grace)), station, PLAN, ["/bin/sh", "-c", "sleep 60"], workspace)
+    try:
+        await until(reached.exists)
+        stopping = asyncio.ensure_future(running.stop())
+        await graced.wait()
+        gate.touch()
+        await stopping
+        # Hung up with its session, the pane says how fritter ended, or ends before it can.
+        assert running.exit.result() in (128 + signal.SIGHUP, PANE_ENDED)
+        assert tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode != 0
+    finally:
+        gate.touch()
+        released.set()
+        await running.stop()
+        shutil.rmtree(workspace)
+
+
+@pytest.mark.outside
+async def test_a_brain_whose_lifeline_is_killed_is_ended_by_hands_and_nothing_of_it_runs_on(tmp_path: Path) -> None:
+    station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
+    workspace = Path(tempfile.mkdtemp(dir="/tmp"))
+    ready = tmp_path / "ready"
+    running = await in_tmux(spawned_on(SYSTEM), spawned_terminals(SYSTEM), station, PLAN, ["/bin/sh", "-c", f"touch {ready}; sleep 60"], workspace)
+    try:
+        await until(ready.exists)
+        assert (shell := running.shell) is not None
+        # Killed by what hands did not send, the lifeline never ends the session, and none is left to at hands' end.
+        [lifeline] = subprocess.run(["pgrep", "-P", str(os.getpid()), "-f", str(workspace / "lifeline.sh")], capture_output=True, text=True).stdout.split()
+        os.kill(int(lifeline), signal.SIGKILL)
+        # Hung up with its session, the pane may say how fritter ended before hands kills what is left of it.
+        assert await running.exit in (128 + signal.SIGHUP, PANE_ENDED)
+        assert tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode != 0
+        await until(lambda: not grouped(shell))
+    finally:
+        await running.stop()
+        shutil.rmtree(workspace)
+
+
+@pytest.mark.outside
+async def test_a_brain_that_has_not_ended_within_its_stops_grace_is_killed_and_nothing_of_it_runs_on(tmp_path: Path) -> None:
+    station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
+    session = brain_session(station.config_dir)
+
+    async def grace(seconds: float) -> None:
+        if seconds != STOP_SECONDS:
+            return await asyncio.sleep(seconds)
+        # The grace runs out once the lifeline has ended the session, which the brain outlives, taking no hangup.
+        await until(lambda: tmux_at("has-session", "-t", f"={session}").returncode != 0)
+
+    workspace = Path(tempfile.mkdtemp(dir="/tmp"))
+    ready = tmp_path / "ready"
+    running = await in_tmux(spawned_on(SYSTEM), spawned_terminals(Sleeping(grace)), station, PLAN, ["/bin/sh", "-c", f"trap '' HUP; touch {ready}; sleep 60"], workspace)
+    try:
+        await until(ready.exists)
+        assert (shell := running.shell) is not None
+        await running.stop()
+        assert running.exit.result() == PANE_ENDED
+        await until(lambda: not grouped(shell))
+    finally:
+        await running.stop()
         shutil.rmtree(workspace)
 
 
