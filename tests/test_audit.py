@@ -851,7 +851,7 @@ async def test_a_stop_hook_says_whether_it_was_decided_or_let_go_by_shutdown_whi
 async def test_a_stop_hook_is_let_go_once_the_hold_passes_and_the_stop_decided_later_answers_no_hook() -> None:
     """The hold bounds how long Claude Code waits, however slowly the transcript is read."""
     recorded: list[Entry] = []
-    # A hold that has passed as the Stop arrives, on a clock that stands at 0: the Stop is let go on the loop's next step.
+    # A hold of no time, on a clock that stands at 0: the Stop is let go as its hold is entered.
     sessions = new_sessions(clock=VirtualClock(), record=recorded.append, stop_hold=0.0)
     await sessions.apply(Joined(member(), "startup"))
     await sessions.apply(Prompted(member().id, at=1.0, mode=None, prompt=PromptId("p1"), text=""))

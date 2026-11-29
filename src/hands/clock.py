@@ -37,7 +37,7 @@ class Timeout(AbstractAsyncContextManager["Timeout"], Protocol):
     """`asyncio.Timeout` on a clock: the block it guards is cancelled at its next wait once `now()` reaches its deadline,
     and raises `TimeoutError`; a deadline of None never comes.
 
-    [LAW:dataflow-not-control-flow] a block entered once its deadline has come does not run, and raises `TimeoutError` as
+    [LAW:no-ambient-temporal-coupling] a block entered once its deadline has come does not run, and raises `TimeoutError` as
     it is entered: asyncio's runs it, so one that never waits would end ok past its deadline, and what a budget spent
     before its work began came to would hang on the work's shape."""
 
