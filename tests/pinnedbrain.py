@@ -25,10 +25,11 @@ from conftest import spawned_on, new_sessions, placed, RUN, running, unread
 from spoken import Received, Spoken
 from hands.brain import configdir, pinned
 from hands.brain.mcp import SERVER_NAME
-from hands.brain.process import starting_settings, workdir
+from hands.brain.process import BrainGone, starting_settings, workdir
 from hands.clock import SYSTEM
 from hands.core.attention import Attention
 from hands.core.runningon import RunningOn
+from hands.core.screen import plain
 from hands.core.session import Runnable
 from hands.core.wire import SIDE_QUESTION_OPENING, Exchanged, Observed, Sent
 from hands.daemon.run import mind
@@ -159,11 +160,12 @@ class Hands:
     # The model the brain runs on and the context it has used, as its start found them.
     running_on: RunningOn
 
-    async def until(self, what: Callable[[], bool]) -> None:
+    async def until(self, what: Callable[[], bool | Awaitable[bool]]) -> None:
+        """Until `what` holds, awaited where it reads the brain's pane."""
         patience = asyncio.timeout(PATIENCE_SECONDS)
         try:
             async with patience:
-                while not what():
+                while not await _holds(what()):
                     # [LAW:no-silent-failure] a watch that ends stops hands' run, and an error the pipeline raises is said to
                     # the user, so here each fails the test with its reason, not a minute later as a timeout.
                     assert not self.errors, self.errors
@@ -175,8 +177,13 @@ class Hands:
             # Only the wait's own running out is reported as one; any other TimeoutError is its own failure.
             if not patience.expired():
                 raise
-            # [LAW:no-silent-failure] a wait that runs out says where hands was: what it said, and what the brain was doing.
-            raise AssertionError(f"waited {PATIENCE_SECONDS:g}s: hands said {self.out.said()!r}, the brain's work {self.stage.work()!r}, after {len(self.sent)} requests through hands' proxy, the brain's screen:\n{self.shown()}") from None
+            # [LAW:no-silent-failure] a wait that runs out says where hands was: what it said, what the brain was doing,
+            # and its screen, or why it could not be read.
+            try:
+                screen = await self.shown()
+            except BrainGone as gone:
+                screen = str(gone)
+            raise AssertionError(f"waited {PATIENCE_SECONDS:g}s: hands said {self.out.said()!r}, the brain's work {self.stage.work()!r}, after {len(self.sent)} requests through hands' proxy, the brain's screen:\n{screen}") from None
 
     async def say(self, words: str) -> None:
         """The user's words, spoken once they have heard all hands handed the speaker, its marks played: behind the cut
@@ -199,9 +206,9 @@ class Hands:
         before, so a turn typed sooner goes to the model without them, and whether it does is a race the test must not have."""
         await self.until(lambda: any(isinstance(entry, WideEvent) and entry.event == "mcp.request" and entry.facts.get("method") == "tools/list" for entry in self.recorded))
 
-    def shown(self) -> str:
-        """The last lines the brain's terminal showed."""
-        return self._claude().shown()  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    async def shown(self) -> str:
+        """What the brain's pane shows now, as text, read as hands reads it: no terminal of hands' draws it."""
+        return plain(await self._claude().screen())  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
 
     def held(self) -> tuple[object, ...]:
         """The dialogs the brain's model holds now: what Claude Code has stacked, the first on its screen."""
@@ -226,6 +233,11 @@ class Hands:
 
     def _claude(self) -> Any:
         return self.stage._brain._claude  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
+
+
+async def _holds(answer: bool | Awaitable[bool]) -> bool:
+    """A wait's condition as it holds now: awaited where it reads the brain's pane."""
+    return answer if isinstance(answer, bool) else await answer
 
 
 def _runnable(brain: Path) -> Runnable:
