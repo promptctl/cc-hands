@@ -136,8 +136,8 @@ async def test_a_pane_that_could_not_be_killed_is_let_go_of_unended_its_stop_say
     stopping = asyncio.ensure_future(pane.stop())
     await clock.scheduled(STOP_SECONDS)
     clock.advance_to(STOP_SECONDS)
-    # Its shell runs on, and nothing is left waiting on its end.
-    assert (await stopping, table.signalled, pane.exit.cancelled(), taken(errors)) == (Unkilled(reason), [], True, said)
+    # Its shell runs on, and its exit is that hands let go of it.
+    assert (await stopping, table.signalled, pane.exit.result(), taken(errors)) == (Unkilled(reason), [], Unkilled(reason), said)
 
 
 async def test_a_pane_whose_shell_is_gone_while_fritter_runs_in_its_group_has_the_group_killed(tmp_path: Path) -> None:
@@ -146,7 +146,7 @@ async def test_a_pane_whose_shell_is_gone_while_fritter_runs_in_its_group_has_th
     table = processes(Running(FRITTER, parent=LAUNCHD, leader=SHELL))
     pane = await _pane(VirtualClock(), tmp_path, table, None)
     try:
-        assert (pane._kill(), table.signalled, sorted(table.running)) == (True, [(Group(SHELL), signal.SIGKILL)], [LAUNCHD])  # pyright: ignore[reportPrivateUsage]
+        assert (pane._kill(), table.signalled, sorted(table.running)) == ("killed", [(Group(SHELL), signal.SIGKILL)], [LAUNCHD])  # pyright: ignore[reportPrivateUsage]
     finally:
         # Its client runs on, which the pane's end waits on.
         pane.exit.cancel()

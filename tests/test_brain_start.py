@@ -11,6 +11,7 @@ from typing import Literal
 import pytest
 
 import fakechildren
+from conftest import settled
 from fakechildren import Answer, Answers, Programs, exited
 from fakelistener import FakeListener
 from fakeprocesses import processes
@@ -137,8 +138,9 @@ async def test_a_start_whose_pane_ends_before_its_brain_comes_up_is_refused_with
     parties = _Parties(tmp_path, monkeypatch, 1)
     recorded: list[Entry] = []
     starting = parties.started(clock, recorded.append)
-    # The launch looks for its brain until it sees the pane's end.
+    # The launch looks for its brain until it sees the pane's end, which takes no time.
     await clock.sleeping(0.05)
+    await settled()
     clock.advance_to(0.05)
     with pytest.raises(Unstartable, match=f"the brain's tmux session was ended under it while fritter had not started the brain and opened its socket; it showed:\n{SHOWN}"):
         await starting

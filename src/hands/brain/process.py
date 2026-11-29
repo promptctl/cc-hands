@@ -392,7 +392,7 @@ PANE_LOOK_SECONDS = 0.02
 @dataclass(frozen=True)
 class Unkilled:
     """A brain's pane that had not ended STOP_SECONDS after its session was, and that hands could not kill: why. hands
-    lets go of it, its end unheard: its exit is cancelled."""
+    lets go of it, and its exit is this, unless its own end came first."""
 
     reason: str
 
@@ -401,13 +401,17 @@ class Unkilled:
 # it had not within STOP_SECONDS; or that it could not be killed.
 type PaneEnd = Literal["ended", "killed"] | Unkilled
 
+# [LAW:types-are-the-program] how the brain's run ended, as hands heard it: the exit code of what ran on hands'
+# terminal (`exited`), or that hands let go of its pane unended.
+type BrainExit = int | Unkilled
+
 
 def pane_ended(end: PaneEnd) -> dict[str, Fact]:
     """[LAW:nothing-unseen] how the brain's pane ended, as the event it was stopped in records it."""
     match end:
         case Unkilled(reason=reason):
             return {"pane": "unkilled", "unkilled": reason}
-        case _:
+        case "ended" | "killed":
             return {"pane": end}
 
 
@@ -427,7 +431,7 @@ class Wrote:
 def _whole(command: str, path: Path) -> str:
     """[LAW:single-enforcer] the shell line that writes what `command` prints to `path` whole: into a file beside it, then
     moved into place, so hands never reads one half-written. Each file the pane's shell writes for hands (pane.sh) is
-    written so, and read so: `_wrote`, `InTmux._ended`, `InTmux.shown`."""
+    written so, and read so: `_wrote`, `InTmux._ended`, `InTmux.shown`, `InTmux.screen`."""
     written = path.with_name(f"{path.name}.new")
     return f"{command} > {shlex.quote(str(written))} && mv {shlex.quote(str(written))} {shlex.quote(str(path))}"
 
@@ -465,7 +469,9 @@ class InTmux:
         # Each read once it is written: the pane's shell writes each pid once.
         self._shell: Wrote | None = None
         self._fritter: Wrote | None = None
-        self.exit = asyncio.ensure_future(self._ended())
+        # Why hands let go of the pane unended, once it has (`stop`).
+        self._let_go: asyncio.Future[Unkilled] = asyncio.get_running_loop().create_future()
+        self.exit = asyncio.ensure_future(self._end())
 
     @property
     def shell(self) -> Wrote | None:
@@ -508,6 +514,16 @@ class InTmux:
             return (self._workspace / "shown").read_text().rstrip()
         except FileNotFoundError:
             return self._client.shown()
+
+    async def _end(self) -> BrainExit:
+        """[LAW:single-enforcer] the pane's end as hands hears it: its own, or hands letting go of it unended. hands
+        watches no pane it let go of."""
+        heard = asyncio.ensure_future(self._ended())
+        try:
+            await asyncio.wait({heard, self._let_go}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            await cancel_and_wait(heard)
+        return self._let_go.result() if heard.cancelled() else heard.result()
 
     async def _ended(self) -> int:
         # The client exits once the pane has written fritter's status, or the session is gone without it.
@@ -552,33 +568,33 @@ class InTmux:
                 return "ended"
         except TimeoutError:
             pass
-        match self._kill():
-            case Unkilled() as unkilled:
+        match end := self._kill():
+            case Unkilled():
                 # [LAW:no-silent-failure] said by whoever stops the pane, never raised over what its stop may be cleaning
-                # up after. Nothing waits on the end of a pane hands lets go of.
-                await cancel_and_wait(self.exit)
-                return unkilled
-            case killed:
-                await asyncio.shield(self.exit)
-                return "killed" if killed else "ended"
+                # up after, and its exit.
+                self._let_go.set_result(end)
+            case "ended" | "killed":
+                pass
+        await asyncio.shield(self.exit)
+        return end
 
-    def _kill(self) -> bool | Unkilled:
-        """Kill the group the pane's shell leads, fritter in it, unless a later process took the shell's pid: whether any
-        of it was left to kill, or why it could not be killed."""
+    def _kill(self) -> PaneEnd:
+        """Kill the group the pane's shell leads, fritter in it, unless a later process took the shell's pid: how the
+        pane ended, by the kill or of its own before it, or why it could not be killed."""
         if (shell := self.shell) is None:
             # A shell yet to write its pid has started nothing of the brain's: it writes it before fritter.
-            return False
+            return "ended"
         match seen_again(self._processes, shell.pid, shell.written_at):
             case "taken":
                 # [LAW:single-enforcer] a later process that took the shell's pid may lead a group of its own, never the
                 # brain's: a pid is given again only once no group is named by it, so none of the pane's is left.
-                return False
+                return "ended"
             case Unseen(reason=reason):
                 return Unkilled(f"whether its shell ({shell.pid}) still runs could not be read, so its group was not killed: {reason}")
             case "running" | "gone":
                 # The group outlives its leader: a shell gone may leave fritter running in it.
                 try:
-                    return self._processes.signal_group(shell.pid, signal.SIGKILL)
+                    return "killed" if self._processes.signal_group(shell.pid, signal.SIGKILL) else "ended"
                 except OSError as refused:
                     return Unkilled(f"its shell's group ({shell.pid}) could not be killed: {refused}")
 
@@ -638,7 +654,7 @@ async def in_tmux(children: Children, pseudoterminals: Pseudoterminals, processe
     )
     (workspace / "pane.sh").write_text(
         f"{_whole('echo $$', pid)}\n"
-        f'echo "$TMUX_PANE" > {shlex.quote(str(workspace / "pane_id"))}\n'
+        f"{_whole('echo \"$TMUX_PANE\"', workspace / 'pane_id')}\n"
         # A hangup reaches only the pane's shell, its session's leader, on macOS: passed on to fritter, which the
         # shell waits on for its status. Run in the background so the wait can be broken by the hangup, with the
         # pane's terminal for its input, which a background command is otherwise not given.
@@ -1149,8 +1165,8 @@ class BrainTerminal(Protocol):
     """The terminal the brain's Claude Code runs in, as the brain reads and ends it: `InTmux`, or a test's."""
 
     @property
-    def exit(self) -> "asyncio.Future[int]":
-        """Its process's exit code, once it has ended."""
+    def exit(self) -> "asyncio.Future[BrainExit]":
+        """Its process's exit code, once it has ended; or why hands let go of it unended."""
         ...
 
     async def screen(self) -> str:
@@ -1162,7 +1178,7 @@ class BrainTerminal(Protocol):
         ...
 
     async def stop(self) -> PaneEnd:
-        """Ends it, and returns how it ended once its process has; or that it could not be ended, its exit cancelled."""
+        """Ends it, and returns how it ended once its exit is in: its process's, or that hands let go of it unended."""
         ...
 
 
@@ -1743,8 +1759,8 @@ class Brain:
         logger.error(f"the brain's Claude Code reported no model or context used by its launch's deadline: hands' plugin posted no {SESSION_START}")
         return "late"
 
-    async def exited(self) -> int:
-        """Waits for the brain to end, and returns its exit code; the line that says it ended is written once, however many
+    async def exited(self) -> BrainExit:
+        """Waits for the brain to end, and returns its exit code, or why hands let go of it unended; the line that says it ended is written once, however many
         wait. Raises what stopped the model reading the brain's turns, if that came first: no turn's end would be heard;
         or that the brain is adrift (`_adrift`)."""
         await asyncio.wait({asyncio.shield(self._exit), self._reading, asyncio.shield(self._adrift)}, return_when=asyncio.FIRST_COMPLETED)
@@ -1786,42 +1802,32 @@ class Brain:
                     # [LAW:no-silent-failure] the terminal is ended however the wait for its work went, a loop's end
                     # cancelling it among them: its pane would otherwise run on in a session nothing else ends.
                     async with self._input:
-                        annotate(**pane_ended(pane := await self._claude.stop()))
-                        # Its run's end ends every turn before work kept meanwhile is typed (`_run_out`).
-                        match pane:
-                            case Unkilled():
-                                # Its pane let go of unended, the run's end is unheard: none is raised.
-                                await asyncio.wait({self._exit})
-                            case _:
-                                await asyncio.shield(self._exit)
+                        annotate(**pane_ended(await self._claude.stop()))
+                        await asyncio.shield(self._exit)
                 annotate(waited_after_exit=await self.drained())
 
     async def _type(self, typing: Callable[[BrainTypist], None]) -> None:
         # [LAW:no-silent-failure] a key the terminal refuses raises Untyped, or Unconfirmed where it never answers, which no turn's end catches: `_broke` says it.
         await asyncio.to_thread(typing, self._typist)
 
-    async def _run_out(self, up: Begun) -> int:
+    async def _run_out(self, up: Begun) -> BrainExit:
         # [LAW:nothing-unseen] the brain's run, from fritter starting its Claude Code to its process's end, is one event as it ends:
         # its exit code, and the last of what it showed on its terminal; or that hands stopped waiting for its end.
         with unit("brain.run", self._record, up):
-            try:
-                code = await asyncio.shield(self._claude.exit)
-            except asyncio.CancelledError:
-                # Its pane let go of unended among the ways.
-                self._gone("hands stopped waiting for the brain's end", "hands stopped waiting for the brain's end before it answered")
-                raise
-            annotate(pid=self.pid, code=code, shown=self._claude.shown())
-            self._gone(f"the brain ended: {exited(code)}", f"the brain ended before it answered: {exited(code)}")
-        return code
-
-    def _gone(self, ended: str, unanswered: str) -> None:
-        """[LAW:single-enforcer] the brain's run is over, heard to end or not: nothing is left to interrupt, every dialog
-        it held is answered all the same, `ended`, and every turn, which can never end, has failed, `unanswered`."""
-        self._sessions.hear(Ending(self._session.id(), DenyAndInterrupt(ended)))
-        # [LAW:no-silent-failure] a turn that can never end is said to have failed, not left waiting.
-        self._claude_turns.failed(BrainGone(unanswered))
-        if self._turn is not None:
-            self._over(self._turn, BrainGone(unanswered))
+            match end := await asyncio.shield(self._claude.exit):
+                case Unkilled(reason=reason):
+                    annotate(unkilled=reason)
+                case int(code):
+                    annotate(code=code)
+            annotate(pid=self.pid, shown=self._claude.shown())
+            # Nothing is left to interrupt, and every dialog it held is answered all the same.
+            self._sessions.hear(Ending(self._session.id(), DenyAndInterrupt(f"the brain ended: {exited(end)}")))
+            # [LAW:no-silent-failure] a turn that can never end is said to have failed, not left waiting.
+            gone = f"the brain ended before it answered: {exited(end)}"
+            self._claude_turns.failed(BrainGone(gone))
+            if self._turn is not None:
+                self._over(self._turn, BrainGone(gone))
+        return end
 
     async def posted(self, event: str, body: bytes) -> Mapping[str, object]:
         """A hook the brain posted, to the path of its event, as it was posted, and the body its post is answered with:
@@ -2400,7 +2406,7 @@ async def _input_up(typist: Typist) -> None:
         raise _NotYet(f"the brain had not turned its input on ({error})") from error
 
 
-def _unstarted(exit: asyncio.Future[int], shown: str, waiting: str) -> Unstartable:
+def _unstarted(exit: asyncio.Future[BrainExit], shown: str, waiting: str) -> Unstartable:
     """[LAW:one-source-of-truth] a launch that did not come up, ended by the brain's end or by its deadline, as every wait
     of the launch says it. What the brain's terminal showed says why: a fritter that could not be run at all fails there,
     in the shell it was run by."""
@@ -2409,9 +2415,13 @@ def _unstarted(exit: asyncio.Future[int], shown: str, waiting: str) -> Unstartab
     return Unstartable(f"{waiting} after {START_SECONDS:.0f}s; it showed:\n{shown}")
 
 
-def exited(code: int) -> str:
-    """How the brain's fritter ended, as the exit `code` of what ran on hands' terminal says it."""
-    return "the brain's tmux session was ended under it" if code == PANE_ENDED else f"fritter exited ({code})"
+def exited(end: BrainExit) -> str:
+    """How the brain's run ended, as the exit code of what ran on hands' terminal says it, or hands letting go of it."""
+    match end:
+        case Unkilled(reason=reason):
+            return f"hands let go of its pane: {reason}"
+        case int(code):
+            return "the brain's tmux session was ended under it" if code == PANE_ENDED else f"fritter exited ({code})"
 
 
 def _child_of(table: Mapping[int, Process], pid: int) -> int | None:

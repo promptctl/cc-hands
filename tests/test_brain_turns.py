@@ -21,7 +21,7 @@ from hands.brain import process
 from hands.brain.configdir import Unstartable
 from hands.sessions.reader import Reader
 from hands.brain.session import BrainSession
-from hands.brain.process import BROKEN, EXIT_SECONDS, INTERRUPT_SECONDS, LET_GO, NOBODY, STOPPED, SUBMIT, LOOK_SECONDS, SETTLE_SECONDS, TAKE_SECONDS, UNREAD, UNVOICED, Asked, Brain, BrainAnswered, BrainGone, BrainStopped, PaneEnd, Unkilled, Untaken, _Turn  # pyright: ignore[reportPrivateUsage]
+from hands.brain.process import BROKEN, EXIT_SECONDS, INTERRUPT_SECONDS, LET_GO, NOBODY, STOPPED, SUBMIT, LOOK_SECONDS, SETTLE_SECONDS, TAKE_SECONDS, UNREAD, UNVOICED, Asked, Brain, BrainAnswered, BrainExit, BrainGone, BrainStopped, PaneEnd, Unkilled, Untaken, _Turn  # pyright: ignore[reportPrivateUsage]
 from hands.brain.hooklistener import HookListener, Posting, listen_on_loopback
 from hands.core.effects import Allow, Deny, Effect, HookReply, Submitted, Summarise, ToldByRecord, ToldByStop, TurnEnding
 from hands.core.runningon import NoReport, RunningOn
@@ -420,19 +420,23 @@ async def test_a_brain_whose_reading_failed_still_lets_go_of_what_it_held_as_it_
     assert (shutdown.outcome, shutdown.facts) == ("ok", {"interrupted": False, "waited_on": 0, "pane": "ended", "waited_after_exit": 0})
 
 
-async def test_a_brain_whose_pane_could_not_be_ended_fails_every_turn_lets_go_of_what_it_held_and_says_why(tmp_path: Path) -> None:
+async def test_a_brain_whose_pane_could_not_be_ended_is_let_go_of_its_turns_failed_and_its_end_says_why(tmp_path: Path) -> None:
     recorded: list[Entry] = []
     listener = FakeListener()
     (tmp_path / "sockets").mkdir()
     brain, keys = _built(VirtualClock(), recorded.append, listener=listener, sockets=tmp_path / "sockets")
-    keys.ends = Unkilled("its shell's group (5000) could not be killed: [Errno 1] Operation not permitted")
+    keys.ends = let_go = Unkilled("its shell's group (5000) could not be killed: [Errno 1] Operation not permitted")
     # A turn Claude Code opened itself, which no stop of hands' interrupts, ends with the brain's run.
     _took(brain, "n1", NOTICE)
     (notified,) = brain._claude_turns.opened_itself  # pyright: ignore[reportPrivateUsage]
     await brain.stop()
+    said = f"hands let go of its pane: {let_go.reason}"
+    # Whoever waits on the brain, or asks it, once it is stopped is told why too.
+    assert (await brain.exited(), str(notified.ended.exception()), listener.let_go, (tmp_path / "sockets").exists()) == (let_go, f"the brain ended before it answered: {said}", True, False)
+    with pytest.raises(BrainGone, match=re.escape(f"the brain had ended before it was asked: {said}")):
+        await brain.ask("hello", unasked)
     [shutdown], [run] = events(recorded, "brain.shutdown"), events(recorded, "brain.run")
-    assert (str(notified.ended.exception()), listener.let_go, (tmp_path / "sockets").exists(), run.outcome) == ("hands stopped waiting for the brain's end before it answered", True, False, "cancelled")
-    assert (shutdown.outcome, shutdown.facts) == ("ok", {"interrupted": False, "waited_on": 0, "pane": "unkilled", "unkilled": keys.ends.reason, "waited_after_exit": 0})
+    assert (run.outcome, run.facts["unkilled"], shutdown.outcome, shutdown.facts) == ("ok", let_go.reason, "ok", {"interrupted": False, "waited_on": 0, "pane": "unkilled", "unkilled": let_go.reason, "waited_after_exit": 0})
 
 
 @pytest.mark.outside
@@ -903,7 +907,7 @@ class _Keys:
         # raise fails it.
         self.before: dict[Keystroke, Callable[[], object]] = {}
         # Its process's exit, heard as the terminal's stop ends it.
-        self.exit: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+        self.exit: asyncio.Future[BrainExit] = asyncio.get_running_loop().create_future()
         # How its stop ends it.
         self.ends: PaneEnd = "ended"
 
@@ -921,12 +925,8 @@ class _Keys:
         self.claude_code.key(tmux_key(key))
 
     async def stop(self) -> PaneEnd:
-        match self.ends:
-            case Unkilled():
-                # Let go of, unended, as InTmux lets go of a pane it could not kill.
-                self.exit.cancel()
-            case _:
-                self.exit.set_result(0)
+        # A pane hands lets go of unended is its exit, as InTmux's is.
+        self.exit.set_result(self.ends if isinstance(self.ends, Unkilled) else 0)
         return self.ends
 
     async def screen(self) -> str:
