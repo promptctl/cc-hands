@@ -48,8 +48,8 @@ jobs:
         run: make fetch-weights GROUP=${{ matrix.group }}
 
   # [LAW:one-source-of-truth] one entry per shard: `weights` the groups its tests load (src/hands/voice/pins.py, each test's
-  # `weights` mark), `shard` its K/N of the tests that load exactly those, `budget` the minutes its tests' step is held to, and
-  # `limit` the job's, which holds that step and what the job pays around it. `uv run python tests/outside_jobs.py` prints the
+  # `weights` mark), `shard` its K/N of the tests that load exactly those, `limit` the job's minutes, and `budget` the minutes of
+  # its tests' step, all the limit leaves after what the job pays around the step. `uv run python tests/outside_jobs.py` prints the
   # entries, and tests/test_outside_jobs.py holds them to the tests collected: every outside test is in one, and each is priced to
   # fit its budget. fail-fast is off, so a red job does not hide what the others found.
   tests:
@@ -66,15 +66,16 @@ jobs:
           - { weights: "", shard: 3/5, budget: 7.5, limit: 10 }
           - { weights: "", shard: 4/5, budget: 7.5, limit: 10 }
           - { weights: "", shard: 5/5, budget: 7.5, limit: 10 }
-          - { weights: "smart_turn", shard: 1/1, budget: 1.5, limit: 4 }
-          - { weights: "smart_turn,streaming", shard: 1/1, budget: 2.0, limit: 6 }
-          - { weights: "streaming", shard: 1/4, budget: 6.5, limit: 10 }
-          - { weights: "streaming", shard: 2/4, budget: 6.5, limit: 10 }
-          - { weights: "streaming", shard: 3/4, budget: 6.5, limit: 10 }
-          - { weights: "streaming", shard: 4/4, budget: 6.5, limit: 10 }
-          - { weights: "voiceprint", shard: 1/1, budget: 1.5, limit: 4 }
-          - { weights: "whisper", shard: 1/2, budget: 5.5, limit: 9 }
-          - { weights: "whisper", shard: 2/2, budget: 5.5, limit: 9 }
+          - { weights: "smart_turn", shard: 1/1, budget: 7.5, limit: 10 }
+          - { weights: "smart_turn,streaming", shard: 1/1, budget: 6.5, limit: 10 }
+          - { weights: "streaming", shard: 1/5, budget: 6.5, limit: 10 }
+          - { weights: "streaming", shard: 2/5, budget: 6.5, limit: 10 }
+          - { weights: "streaming", shard: 3/5, budget: 6.5, limit: 10 }
+          - { weights: "streaming", shard: 4/5, budget: 6.5, limit: 10 }
+          - { weights: "streaming", shard: 5/5, budget: 6.5, limit: 10 }
+          - { weights: "voiceprint", shard: 1/1, budget: 7.5, limit: 10 }
+          - { weights: "whisper", shard: 1/2, budget: 7.0, limit: 10 }
+          - { weights: "whisper", shard: 2/2, budget: 7.0, limit: 10 }
     steps:
       - uses: actions/checkout@v4
         with:

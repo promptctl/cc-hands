@@ -1,6 +1,7 @@
 """What outside.yml says of its jobs, held by the tests it runs and what they cost (tests/outside_jobs.py says what a job spends):
-every job ends inside LIMIT but one that holds a test needing more alone, and its step ends inside the job's limit. Held here, on
-every PR, since a job that outgrows its limit shows on CI as a cancellation and not as the test that grew.
+every job ends inside LIMIT but one that holds a test needing more alone, and its step has all the job's limit leaves it and
+holds its shard's tests. Held here, on every PR, since a job that outgrows its limit shows on CI as a cancellation and not as the
+test that grew.
 
 The tests are the outside ones the unit run collects before its layer drops them (conftest's OUTSIDE_TESTS), and what each costs
 is tests/shard-costs-outside.json, which names every test a run measured and prices a new one at their mean."""
@@ -14,7 +15,7 @@ import yaml
 
 from conftest import OUTSIDE_TESTS
 from hands.voice import pins
-from outside_jobs import ENDING, AFTER, BEFORE, LIMIT, RESTORING, SLOWDOWN, allowed, budget_of, limit_of
+from outside_jobs import AFTER, BEFORE, COLLECTION, ENDING, LIMIT, RESTORING, SLOWDOWN, allowed, budget_of, need, restoring
 from shards import OUTSIDE_COSTS, Costs, Shard, partition
 
 ROOT = Path(__file__).parents[1]
@@ -77,10 +78,10 @@ def test_every_shard_fits_its_step_and_its_step_fits_its_job_which_is_the_limit_
         shard = Shard.parse(entry["shard"])
         packed = partition(ids, costs, shard.total)[shard.index - 1]
         name = f"{entry['weights'] or 'none'} {entry['shard']}"
-        if entry["budget"] < budget_of(packed.seconds):
-            over.append(f"{name}: {packed.seconds:.0f} s packed need {budget_of(packed.seconds)} minutes of step at {SLOWDOWN}x, with its collection; the entry gives {entry['budget']}")
-        if entry["limit"] < limit_of(held, entry["budget"]):
-            over.append(f"{name}: {BEFORE:.0f} s before its step, {sum(RESTORING[group] for group in held):.0f} restoring, {entry['budget']} minutes of step, {ENDING + AFTER:.0f} s ending and after it, are over its {entry['limit']} minutes")
+        if entry["budget"] != budget_of(held, entry["limit"]):
+            over.append(f"{name}: its {entry['limit']} minutes leave {budget_of(held, entry['limit'])} of step after {BEFORE:.0f} s before it, {restoring(held):.0f} restoring and {ENDING + AFTER:.0f} ending and after it; the entry gives {entry['budget']}")
+        if entry["budget"] * 60 < need(packed.seconds):
+            over.append(f"{name}: {packed.seconds:.0f} s packed need {need(packed.seconds):.0f} s of step at {SLOWDOWN}x with its {COLLECTION:.0f} s besides, over its {entry['budget']} minutes")
         if entry["limit"] > allowed(held, packed.tests, costs):
             over.append(f"{name}: {entry['limit']} minutes, where no test it holds needs more than {allowed(held, packed.tests, costs)} alone: cut the set into more shards")
     assert not over, "\n".join(over)
