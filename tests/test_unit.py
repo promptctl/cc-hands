@@ -10,7 +10,8 @@ import subprocess
 
 import pytest
 
-from conftest import OUTSIDE_TESTS, REFUSED, RUN, groups, held, layered, refused, weighed, weights_of
+from conftest import OUTSIDE_TESTS, REFUSED, RUN, held, layered, refused, weighed, weights_of
+from fetches import groups
 
 
 def test_a_process_start_is_refused_in_a_layer_run_and_made_in_any_other(pytestconfig: pytest.Config) -> None:
@@ -117,15 +118,15 @@ def test_both_by_two_marks():
 @pytest.mark.parametrize(
     "asked, taken",
     [
-        ((), ["test_none"]),
-        (("whisper",), ["test_whisper"]),
-        (("smart_turn", "whisper"), ["test_both", "test_both_by_two_marks"]),
+        ("none", ["test_none"]),
+        ("whisper", ["test_whisper"]),
+        ("smart_turn,whisper", ["test_both", "test_both_by_two_marks"]),
     ],
 )
-def test_a_run_told_its_weights_takes_the_tests_that_load_exactly_those(asked: tuple[str, ...], taken: list[str], pytester: pytest.Pytester) -> None:
+def test_a_run_told_its_weights_takes_the_tests_that_load_exactly_those(asked: str, taken: list[str], pytester: pytest.Pytester) -> None:
     items = pytester.getitems(WEIGHED)
     chosen = list(items)
-    weighed(items[0].config, chosen, frozenset(asked))
+    weighed(items[0].config, chosen, groups(asked))
     assert [item.name for item in chosen] == taken
 
 
@@ -139,11 +140,18 @@ def test_the_outside_tests_a_run_collected_are_known_whatever_layer_takes_them(p
     assert isinstance(pytestconfig.stash[OUTSIDE_TESTS], dict)
 
 
-def test_weights_are_group_names_of_the_pins_and_nothing_else() -> None:
-    assert groups("") == ()
-    assert groups("whisper,smart_turn") == ("whisper", "smart_turn")
-    with pytest.raises(argparse.ArgumentTypeError, match=r"\['wispr'\]"):
-        groups("whisper,wispr")
+def test_weights_are_group_names_of_the_pins_or_none_and_nothing_else() -> None:
+    assert groups("none") == frozenset()
+    assert groups("whisper,smart_turn") == groups("smart_turn,whisper") == frozenset({"whisper", "smart_turn"})
+    for named, unknown in (("whisper,wispr", r"\['wispr'\]"), ("", r"\[''\]")):
+        with pytest.raises(argparse.ArgumentTypeError, match=unknown):
+            groups(named)
+
+
+def test_a_weights_mark_naming_a_group_the_pins_do_not_have_stops_the_run_naming_the_test(pytester: pytest.Pytester) -> None:
+    (item,) = pytester.getitems("import pytest\n\n@pytest.mark.weights('wispr')\ndef test_misnamed():\n    pass\n")
+    with pytest.raises(pytest.UsageError, match=r"test_misnamed is marked to load the weights \['wispr'\]"):
+        weights_of(item)
 
 
 def test_an_audit_reads_its_strict_expected_failure_before_a_quarantines(pytester: pytest.Pytester) -> None:

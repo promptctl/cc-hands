@@ -19,14 +19,14 @@ check-types:
 	cd wake-training && uv run --locked pyright
 
 # The tests marked `outside`, with no hold: the speech models, the pinned Claude Code, a Chrome page. outside.yml's jobs each run
-# one shard (SHARD=K/N) of the tests that load exactly the groups of weights WEIGHTS names (hands/voice/pins.py; `WEIGHTS=` none,
-# and a WEIGHTS not given on the command line takes every test and fetches every group), as a developer's whole run does.
+# one shard (SHARD=K/N) of the tests that load exactly the groups of weights WEIGHTS names (hands/voice/pins.py, comma-separated,
+# or `none`); with no WEIGHTS the run takes every test and fetches every group, as a developer's whole run does.
 check-outside:
-	uv run pytest --layer=outside --shard=$(SHARD) $(if $(filter command line,$(origin WEIGHTS)),--weights=$(WEIGHTS)) --report-log=.pytest_cache/$@-log.jsonl
+	uv run pytest --layer=outside --shard=$(SHARD) $(if $(WEIGHTS),--weights=$(WEIGHTS)) --report-log=.pytest_cache/$@-log.jsonl
 
 # outside.yml's `weights` job: the weights of one group, into the hub's cache, which the job saves for the jobs that restore it.
 fetch-weights:
-	uv run python tests/fetches.py $(GROUP)
+	uv run python tests/fetches.py --weights=$(GROUP)
 
 # fritter's Go tests and wake-training's suite, each a job of outside.yml. With `check` and `check-outside`, the whole suite.
 check-fritter:

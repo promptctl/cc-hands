@@ -6,6 +6,7 @@ a run that resolved a name to fetch would go on resolving names once it is offli
 Warm, each fetch is a look at what is already there. The process reads its Fetches on stdin, writes a line for each
 fetch, and fails naming what it could not fetch and why."""
 
+import argparse
 import asyncio
 import json
 import os
@@ -13,7 +14,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
 from http.client import HTTPException
@@ -57,6 +58,20 @@ LOADS: Mapping[pins.Pin, Callable[[], object]] = {
 }
 
 
+# Every group of weights: what a run fetches when it is not told which its tests load.
+EVERY = frozenset(pins.GROUPS)
+
+
+def groups(text: str) -> frozenset[str]:
+    """A `--weights` value: group names of hands/voice/pins.py, comma-separated, or `none`, the tests that load none."""
+    if text == "none":
+        return frozenset()
+    named = frozenset(text.split(","))
+    if unknown := sorted(named - EVERY):
+        raise argparse.ArgumentTypeError(f"--weights names {unknown}: it takes {', '.join(sorted(EVERY))}, comma-separated, or none")
+    return named
+
+
 # The wake words whose models a switch to the wake word loads.
 WAKE_WORDS = (Pretrained("Hey Jarvis"), Pretrained("Hey Mycroft"))
 
@@ -73,27 +88,23 @@ class Fetches:
     dtln: Path
     runtime: Path
     machine: dict[str, str]
-    # The run is the unit layer's, held to nothing outside the process (tests/offline.py): of all this, its tests read only
-    # the sentence tokenizer, so that is all it fetches. The rest is a weight it cannot read or a process it cannot start.
-    unit: bool = False
-    # The groups of weights (pins.GROUPS) the run fetches: a held run reads none of them.
-    weights: tuple[str, ...] = ()
-
-    def __post_init__(self) -> None:
-        if self.unit and self.weights:
-            raise ValueError(f"a unit run fetches no weights, not {self.weights}")
+    # The groups of weights (hands/voice/pins.py) the run fetches, with all else an outside test reads. None for a run held to
+    # nothing outside the process (tests/offline.py): of all this, its tests read only the sentence tokenizer, so that is all it
+    # fetches. The rest is a weight it cannot read or a process it cannot start.
+    weights: frozenset[str] | None
 
     def mock_binary(self) -> Path:
         """The mock at MOCK_RELEASE, in its release's own directory."""
         return self.mock / MOCK_RELEASE / "mock-anthropic"
 
     def written(self) -> str:
-        return json.dumps(asdict(self), default=str)
+        return json.dumps({**asdict(self), "weights": None if self.weights is None else sorted(self.weights)}, default=str)
 
     @staticmethod
     def read(text: str) -> "Fetches":
         read = json.loads(text)
-        return Fetches(Path(read["nltk_data"]), Path(read["wake_word"]), Path(read["claude_code"]), Path(read["mock"]), Path(read["dtln"]), Path(read["runtime"]), read["machine"], read["unit"], tuple(read["weights"]))
+        weights = None if read["weights"] is None else frozenset(read["weights"])
+        return Fetches(Path(read["nltk_data"]), Path(read["wake_word"]), Path(read["claude_code"]), Path(read["mock"]), Path(read["dtln"]), Path(read["runtime"]), read["machine"], weights)
 
 
 def fetching[T](write: Callable[[str], object], what: str, failures: tuple[type[Exception], ...], fetch: Callable[[], T]) -> T:
@@ -122,11 +133,11 @@ def installed_mock(binary: Path, machine: Mapping[str, str]) -> Path:
     return binary
 
 
-def fetch_weights(groups: Iterable[str], write: Callable[[str], object]) -> None:
-    """The weights of `groups` (hands/voice/pins.py) into the hub's cache, each named by `write` as it goes: what a run
+def fetch_weights(held: frozenset[str], write: Callable[[str], object]) -> None:
+    """The weights of the groups `held` (hands/voice/pins.py) into the hub's cache, each named by `write` as it goes: what a run
     fetches of them, and what outside.yml's `weights` jobs fetch to fill the cache of a group."""
     disable_progress_bars()
-    for pin in (pin for group in groups for pin in pins.GROUPS[group]):
+    for pin in (pin for group in sorted(held) for pin in pins.GROUPS[group]):
         # The hub's failures are its client's, its own OSErrors, and a revision it could not resolve with nothing in the cache.
         fetching(write, f"{pin.what} from the Hugging Face hub", (httpx.HTTPError, OSError, RevisionResolutionError), LOADS[pin])
 
@@ -136,7 +147,7 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
     # The line each fetch writes says what the run is fetching; the hub's bars would break it.
     disable_progress_bars()
     fetching(write, f"NLTK's punkt_tab sentence tokenizer at {PUNKT_TAB.sha256[:12]}", INSTALL_FAILURES, partial(asyncio.run, install(PUNKT_TAB, fetches.nltk_data, partial(pinned.download, pinned.STALL_SECONDS))))
-    if fetches.unit:
+    if fetches.weights is None:
         return
     fetching(write, f"DTLN-aec's models at {dtln.REVISION[:12]}", (OSError, HTTPException, Mismatch), partial(dtln.fetched, fetches.dtln))
     fetch_weights(fetches.weights, write)
@@ -179,12 +190,14 @@ def failed(returncode: int) -> str:
 
 
 if __name__ == "__main__":
+    arguments = argparse.ArgumentParser(description="Every fetch of the run whose Fetches are on stdin, as conftest's child is given them; with --weights, those groups' weights alone, as outside.yml's `weights` jobs fetch them to fill a group's cache.")
+    arguments.add_argument("--weights", type=groups, metavar="GROUPS")
+    told: frozenset[str] | None = arguments.parse_args().weights
     try:
-        # Named groups, as outside.yml's `weights` jobs ask, or the run's own Fetches on stdin, as conftest's child does.
-        if sys.argv[1:]:
-            fetch_weights(sys.argv[1:], partial(print, end="", flush=True))
-        else:
+        if told is None:
             fetch_all(Fetches.read(sys.stdin.read()), partial(print, end="", flush=True))
+        else:
+            fetch_weights(told, partial(print, end="", flush=True))
     except pytest.UsageError as error:
         print(error, file=sys.stderr)
         sys.exit(CANNOT_FETCH)

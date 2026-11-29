@@ -78,7 +78,7 @@ class Entry:
         return budget_of(self.weights, self.limit)
 
     def line(self) -> str:
-        return f'          - {{ weights: "{",".join(sorted(self.weights))}", shard: {self.shard}, budget: {self.budget}, limit: {self.limit} }}'
+        return f'          - {{ weights: "{",".join(sorted(self.weights)) or "none"}", shard: {self.shard}, budget: {self.budget}, limit: {self.limit} }}'
 
 
 def allowed(held: frozenset[str], tests: frozenset[str], costs: Costs) -> int:

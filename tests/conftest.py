@@ -1,6 +1,5 @@
 """Fixtures more than one test module needs."""
 
-import argparse
 import asyncio
 import gc
 import json
@@ -59,12 +58,11 @@ from hands.sessions.registry import unread as reads_no_panes
 from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
 from hands.voice import streaming, transcription
-from hands.voice import pins as weight_pins
 from hands.voice.mlxthread import OnMLX
 from hands.voice.ptt import Gate, GateWritten, KeyedAudio, PushToTalk
 from claudelogin import auth_status
 from sentences import PUNKT_TAB
-from fetches import Fetches, fetched_apart
+from fetches import EVERY, Fetches, fetched_apart, groups
 from fixtures import pins
 from fixtures.fakemachine import UNMANAGED
 import offline
@@ -102,16 +100,12 @@ def held(config: pytest.Config) -> bool:
 
 
 def weights_of(item: pytest.Item) -> frozenset[str]:
-    """The groups of weights (hands/voice/pins.py) a test loads, by its `weights` marks: none for a test with no mark."""
-    return frozenset(group for marker in item.iter_markers("weights") for group in marker.args)
-
-
-def groups(text: str) -> tuple[str, ...]:
-    """A `--weights` value: group names of hands/voice/pins.py, comma-separated; empty names none."""
-    named = tuple(name for name in text.split(",") if name)
-    if unknown := [name for name in named if name not in weight_pins.GROUPS]:
-        raise argparse.ArgumentTypeError(f"--weights names {unknown}, and the groups are {sorted(weight_pins.GROUPS)}")
-    return named
+    """[LAW:one-source-of-truth] the groups of weights (hands/voice/pins.py) a test loads, by its `weights` marks, the one
+    statement of them: none for a test with no mark. A mark naming a group there is not stops the run, naming the test."""
+    marked = frozenset(group for marker in item.iter_markers("weights") for group in marker.args)
+    if unknown := sorted(marked - EVERY):
+        raise pytest.UsageError(f"{item.nodeid} is marked to load the weights {unknown}, and the groups are {', '.join(sorted(EVERY))}")
+    return marked
 
 
 CALLED = pytest.StashKey[pytest.TestReport]()
@@ -121,7 +115,7 @@ OUTSIDE_TESTS = pytest.StashKey[dict[str, frozenset[str]]]()
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption("--layer", choices=LAYERS, help="the tests a run takes: `unit` those not marked outside, `audit` those that are, each expected to be refused by the unit layer's hold (tests/offline.py), and `outside` those that are, held to nothing")
-    parser.addoption("--weights", type=groups, default=None, metavar="GROUPS", help="the groups of weights (hands/voice/pins.py) the run fetches, and the only ones its tests load: the tests marked with exactly these run (`--weights=` those that load none); without it the run fetches every group and takes the tests it is given")
+    parser.addoption("--weights", type=groups, default=None, metavar="GROUPS", help="the groups of weights (hands/voice/pins.py) the run fetches, comma-separated, and the only ones its tests load: the tests marked with exactly these run (`none`, those that load none); without it the run fetches every group and takes the tests it is given")
     parser.addoption("--shard", type=shards.Shard.parse, default=shards.WHOLE, metavar="K/N", help="run the Kth of N shards of the tests this run would run (tests/shards.py): CI's jobs each run one, and the N of them are the whole")
     parser.addoption("--record-decodes", action="store_true", help="a test that passes on the real pair writes the recording of the run it made (tests/recordings.py)")
 
@@ -223,7 +217,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if (layer := config.getoption("layer", None)) is not None:
         layered(config, items, layer)
     if (weights := config.getoption("weights", None)) is not None:
-        weighed(config, items, frozenset(weights))
+        weighed(config, items, weights)
 
 
 def weighed(config: pytest.Config, items: list[pytest.Item], weights: frozenset[str]) -> None:
@@ -801,10 +795,11 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
     dtln_models = config.cache.mkdir("dtln-aec")
     monkeypatch.setattr(dtln, "CACHE", dtln_models)
     runtime = config.cache.mkdir("onnxruntime-web")
-    # A run not told which groups its tests load fetches them all, as a developer's does; a held run reads none.
-    asked = config.getoption("weights", None)
-    weights = () if held(config) else tuple(weight_pins.GROUPS) if asked is None else asked
-    fetches = Fetches(nltk_data, wake_word, claude_code, config.cache.mkdir("mock-anthropic"), dtln_models, runtime, machine, unit=held(config), weights=weights)
+    # A held run reads no weights; any other fetches the groups its tests load, every one for a run not told which, as a
+    # developer's whole run is.
+    told: frozenset[str] | None = config.getoption("weights", None)
+    weights = None if held(config) else EVERY if told is None else told
+    fetches = Fetches(nltk_data, wake_word, claude_code, config.cache.mkdir("mock-anthropic"), dtln_models, runtime, machine, weights)
     # The fetches' lines go to the terminal below what this process has written to it.
     terminal.flush()
     fetched_apart(fetches)

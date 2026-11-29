@@ -14,6 +14,7 @@ import pytest
 import yaml
 
 from conftest import OUTSIDE_TESTS
+from fetches import groups
 from hands.voice import pins
 from outside_jobs import AFTER, BEFORE, COLLECTION, ENDING, LIMIT, RESTORING, SLOWDOWN, allowed, budget_of, need, restoring
 from shards import OUTSIDE_COSTS, Costs, Shard, partition
@@ -27,7 +28,7 @@ def entries() -> list[dict[str, Any]]:
 
 
 def groups_of(entry: dict[str, Any]) -> frozenset[str]:
-    return frozenset(name for name in entry["weights"].split(",") if name)
+    return groups(entry["weights"])
 
 
 def test_the_restoring_costs_are_of_the_groups_the_pins_name() -> None:

@@ -149,8 +149,9 @@ class Sharding:
         ids = [item.nodeid for item in items]
         self.digest = digest(ids)
         # [LAW:single-enforcer] "each test is in exactly one shard" holds when every job collected these same ids: the jobs
-        # record the digest, and test.yml's verdict holds them to one (tests/agreement.py).
-        config.cache.set(DIGEST, {"shard": self.shard.index, "total": self.shard.total, "digest": self.digest, "weights": config.getoption("weights", None)})
+        # record the digest, and the verdict holds them to one in each set of weights, named sorted (tests/agreement.py).
+        weights: frozenset[str] | None = config.getoption("weights", None)
+        config.cache.set(DIGEST, {"shard": self.shard.index, "total": self.shard.total, "digest": self.digest, "weights": None if weights is None else sorted(weights)})
         self.packed = packed = partition(ids, self.costs, self.shard.total)[self.shard.index - 1]
         kept = [item for item in items if item.nodeid in packed.tests]
         # [LAW:no-silent-failure] a shard with no test is a job that passes having run nothing.

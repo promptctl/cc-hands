@@ -50,11 +50,7 @@ def test_the_voice_modules_load_what_the_pins_name() -> None:
     assert (voiceprints.MODEL, voiceprints.REVISION, voiceprints.FILE) == (pins.VOICEPRINT.repo, pins.VOICEPRINT.revision, pins.VOICEPRINT.file)
 
 
-def fetches(unit: bool, weights: tuple[str, ...]) -> Fetches:
-    return Fetches(Path("/n"), Path("/w"), Path("/c"), Path("/m"), Path("/d"), Path("/r"), {}, unit, weights)
-
-
-def test_a_unit_run_that_fetches_weights_is_not_a_run() -> None:
-    with pytest.raises(ValueError, match="a unit run fetches no weights"):
-        fetches(True, ("whisper",))
-    assert Fetches.read(fetches(False, ("whisper",)).written()).weights == ("whisper",)
+@pytest.mark.parametrize("weights", [None, frozenset(), frozenset({"whisper", "streaming"})], ids=["held", "none", "two"])
+def test_the_groups_a_run_fetches_reach_its_fetch_process_as_they_were_given(weights: frozenset[str] | None) -> None:
+    fetches = Fetches(Path("/n"), Path("/w"), Path("/c"), Path("/m"), Path("/d"), Path("/r"), {}, weights)
+    assert Fetches.read(fetches.written()) == fetches

@@ -1,7 +1,7 @@
 """Whether the shards of a run collected the same tests, which is what puts each test in exactly one of them: every shard cuts
 the collection alone (tests/shards.py), so a collection that differs between jobs loses or doubles a test and no job fails.
 
-Each shard records its number, the number of shards, the groups of weights its tests load (None for a run not told), and a
+Each shard records its number, the number of shards, the groups of weights its tests load, sorted (None for a run not told), and a
 digest of the test ids it collected; the verdict job of test.yml and outside.yml holds what they recorded to one with
 
     python3 -I tests/agreement.py RECORD...

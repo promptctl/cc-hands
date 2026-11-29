@@ -53,7 +53,7 @@ jobs:
   # entries, and tests/test_outside_jobs.py holds them to the tests collected: every outside test is in one, and each is priced to
   # fit its budget. fail-fast is off, so a red job does not hide what the others found.
   tests:
-    name: ${{ matrix.weights || 'no weights' }} ${{ matrix.shard }}
+    name: ${{ matrix.weights }} ${{ matrix.shard }}
     needs: weights
     runs-on: macos-15
     timeout-minutes: ${{ matrix.limit }}
@@ -61,11 +61,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { weights: "", shard: 1/5, budget: 7.5, limit: 10 }
-          - { weights: "", shard: 2/5, budget: 7.5, limit: 10 }
-          - { weights: "", shard: 3/5, budget: 7.5, limit: 10 }
-          - { weights: "", shard: 4/5, budget: 7.5, limit: 10 }
-          - { weights: "", shard: 5/5, budget: 7.5, limit: 10 }
+          - { weights: "none", shard: 1/5, budget: 7.5, limit: 10 }
+          - { weights: "none", shard: 2/5, budget: 7.5, limit: 10 }
+          - { weights: "none", shard: 3/5, budget: 7.5, limit: 10 }
+          - { weights: "none", shard: 4/5, budget: 7.5, limit: 10 }
+          - { weights: "none", shard: 5/5, budget: 7.5, limit: 10 }
           - { weights: "smart_turn", shard: 1/1, budget: 7.5, limit: 10 }
           - { weights: "smart_turn,streaming", shard: 1/1, budget: 6.5, limit: 10 }
           - { weights: "streaming", shard: 1/5, budget: 6.5, limit: 10 }
