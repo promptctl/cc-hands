@@ -111,9 +111,10 @@ _PATH = re.compile(
 _COMMAND = re.compile(r"(?<![\w/.])/([A-Za-z][\w-]*(?::[\w-]+)*)(?![\w/])")
 _FLAG = re.compile(r"(?<![\w-])--?([A-Za-z][\w-]*)(=)?")
 # A Claude model's id as Anthropic writes it: claude, the family, the version's numbers, then the date of a snapshot, and
-# a variant Claude Code marks in brackets after them ("claude-opus-5-5[1m]"). Only a whole one, so an id of another form
-# that holds one ("us.anthropic.claude-opus-5-5-v1:0") is not cut in two.
-_MODEL = re.compile(r"(?<![\w.-])claude-(?P<family>[a-z]+)-(?P<major>\d+)(?:-(?P<minor>\d{1,2}))?(?:-\d{8})?(?:\[[^\]]*\])?(?![\w-])")
+# Claude Code's mark for the model on its million-token context window ("claude-opus-5-5[1m]"). The families are the tell,
+# so "claude-code-2.1.308" and a plugin's "claude-flow-2" are no model; a new family is one more of them. Only a whole id,
+# so one of another form that holds it ("us.anthropic.claude-opus-5-5-v1:0") is not cut in two.
+_MODEL = re.compile(r"(?<![\w.-])claude-(?P<family>opus|sonnet|haiku|fable)-(?P<major>\d+)(?:-(?P<minor>\d{1,2}))?(?:-\d{8})?(?P<million>\[1m\])?(?![\w-])")
 _DOTTED_CALL = re.compile(r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\b(?=\s*\()")
 # Three names joined by dots is a module; two is "e.g." or a sentence that ended without a space after it.
 _DOTTED_NAME = re.compile(r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*){2,}\b")
@@ -541,7 +542,9 @@ def _models(text: str) -> str:
 
 def _model_name(found: re.Match[str]) -> str:
     version = found["major"] if found["minor"] is None else f"{found['major']}.{found['minor']}"
-    return f"{found['family'].capitalize()} {version}"
+    # The window is a choice of its own, as /model offers it, where a snapshot's date is not.
+    window = "" if found["million"] is None else " with a million-token context window"
+    return f"{found['family'].capitalize()} {version}{window}"
 
 
 def _identifiers(text: str) -> str:

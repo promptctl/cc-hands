@@ -4,10 +4,13 @@ second is refused before it is said, and one that ends without a restart frees t
 import pytest
 
 from hands.core.playback import Labelled
+from hands.core.runningon import RunningOn
 from hands.core.spoken import spoken
 from hands.sessions.payload import Rejected
+from hands.voice.microphone import Devices
 from hands.voice.modelswitch import BargedIn, Switch, Switches
 from hands.voice.offeredmodels import OFFERED_MODELS, OfferedModel
+from hands.voice.system import Started, system_text
 
 
 class Hearing:
@@ -62,18 +65,30 @@ async def test_a_switch_talked_over_or_whose_keep_fails_frees_the_way_for_the_ne
     ]
 
 
+# The name each model hands offers is heard by, written out: a model it comes to offer fails here until it has one.
+NAMES: dict[OfferedModel, str] = {"claude-sonnet-5-5": "Sonnet 5.5", "claude-opus-5-5": "Opus 5.5", "claude-fable-5-1": "Fable 5.1"}
+
+
 @pytest.mark.parametrize("model", OFFERED_MODELS)
 async def test_a_switch_and_every_refusal_of_one_is_heard_naming_the_model_as_the_start_does(model: OfferedModel) -> None:
-    # hands says a switch's lines, and the brain says aloud the refusals it is handed; each crosses the one filter in front
-    # of the speaker, as the start's line does with the id it writes, so each is heard here as that filter has it.
+    # hands writes a model by its id as it starts and at a switch, and the brain says aloud the refusals it is handed with
+    # the id in them; each crosses the one filter in front of the speaker, so each is heard here as that filter has it.
     hearing, kept = Hearing(False), list[OfferedModel]()
     switches = Switches(hearing)
     with pytest.raises(BargedIn) as talked_over:
         await switches.announced(switch(model, kept))
-    failing = await switches.announced(switch(model, kept, refusal="config.toml was saved by hand"))
+    failing = await switches.announced(switch(model, kept, refusal="the file was saved by hand"))
     with pytest.raises(Rejected) as underway:
         await switches.announced(switch(model, kept))
     with pytest.raises(Rejected):
         await failing.effect()
-    heard = [spoken(line).text for line in (*hearing.said, str(talked_over.value), str(underway.value))]
-    assert len(heard) == 5 and all(spoken(model).text in line and model not in line for line in heard)
+    started = system_text(Started(after_crash=False, running_on=RunningOn(model, None), devices=Devices(input="MacBook Pro Microphone", output="MacBook Pro Speakers")))
+    name = NAMES[model]
+    assert [spoken(line).text for line in (started, *hearing.said, str(talked_over.value), str(underway.value))] == [
+        f"hands is up on {name}, its context used not known.",
+        f"Switching to {name}. I'll be back in a few seconds.",
+        f"Switching to {name}. I'll be back in a few seconds.",
+        f"The switch to {name} did not happen: the file was saved by hand",
+        f"The user spoke over hands saying it would switch to {name}, so it did not switch.",
+        f"hands is switching to {name} already, and is back on it in a few seconds",
+    ]
