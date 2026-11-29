@@ -164,7 +164,7 @@ def _built(
     """A brain built as `start` builds it, of fakes: its terminal and typist the test's, fritter 4241 wrapping Claude
     Code PID in session SESSION, working in CWD; read as `reading` reads it, on `clock`, which only the test moves."""
     keys = _Keys()
-    # What the start takes and hands the brain, but its pane, which is the test's terminal.
+    # What the brain lets go of as it stops beside its terminal: a listener and a socket dir the test can see go.
     taken = contextlib.AsyncExitStack()
     taken.push_async_callback((FakeListener() if listener is None else listener).close)
     taken.callback(shutil.rmtree, sockets)
