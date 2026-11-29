@@ -11,14 +11,14 @@ from faketerminals import Exited, FakeFritters, FakePane, FakeServer, FakeTermin
 from hands.core.effects import Fritter, Writer
 from hands.core.tmux import Pane
 from hands.sessions.panes import socket_directory
-from hands.sessions.terminals import Opened
-from terminalscontract import DRAWN, VALUE, VARIABLE, Ending, TerminalsContract
+from hands.sessions.terminals import Opened, Watched
+from terminalscontract import STYLED, VALUE, VARIABLE, WATCHED, Ending, TerminalsContract
 
 ENVIRONMENT = {"TMUX_TMPDIR": "/private/tmp/hands-contract"}
 
 
 class Fake:
-    """The fake terminals, in which a window's program draws DRAWN as it opens, and a fritter is an address put there."""
+    """The fake terminals, in which a window's program draws STYLED as it opens, and a fritter is an address put there."""
 
     def __init__(self) -> None:
         self.terminals = FakeTerminals(opened=self._drawn)
@@ -27,7 +27,7 @@ class Fake:
 
     @staticmethod
     def _drawn(pane: FakePane, command: Sequence[str], environment: Mapping[str, str]) -> None:
-        pane.screen = DRAWN
+        pane.screen = STYLED
 
     @property
     def socket(self) -> Path:
@@ -45,6 +45,14 @@ class Fake:
         opened = await self.terminals.open(session, Path("/code"), ("program",), {VARIABLE: VALUE}, {**ENVIRONMENT, **(environment or {})})
         assert isinstance(opened, Opened)
         return opened
+
+    async def made(self, session: str) -> Opened:
+        made = await self.terminals.make(session, Path("/code"), ("program",), ENVIRONMENT, WATCHED)
+        assert isinstance(made, Opened)
+        return made
+
+    def lives(self, session: str) -> Watched | None:
+        return self._server.watched.get(session)
 
     def given(self, window: Opened) -> str | None:
         return self._pane(window).environment.get(VARIABLE)

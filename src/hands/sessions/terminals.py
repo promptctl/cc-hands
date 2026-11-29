@@ -4,13 +4,14 @@ the clients attached to it (`Terminals`), and the fritters that wrapped sessions
 every other module is handed the interface."""
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
 from hands.core.effects import Fritter, Input, Type
 from hands.core.tmux import Pane, Server, Unanswered
+from hands.sessions.child import Children
 
 
 class Untyped(Exception):
@@ -38,6 +39,27 @@ class Unopened:
     """tmux answered that it opened no window, and why."""
 
     reason: str
+
+
+@dataclass(frozen=True)
+class Watched:
+    """How a session hands makes to show a program lives (`Terminals.make`): until a client first attaches to it, then
+    only while one is; its window closed as its program ends; and its clients let go, never moved to another session,
+    once it is destroyed. Its window is `columns` by `rows` until a client attached sizes it."""
+
+    columns: int
+    rows: int
+
+
+@dataclass(frozen=True)
+class Unended:
+    """tmux answered that it ended no session, and why."""
+
+    reason: str
+
+
+# A session ended by its name, or none there by that name to end.
+type Ended = Literal["ended", "none"]
 
 
 # A pane as its server says it is: running its process, dead (its process ended, the pane kept by remain-on-exit), or
@@ -68,6 +90,11 @@ class Terminals(Protocol):
         tmux's notice that it is dead, which takes a line of what its program drew off the screen (tmux 3.8)."""
         ...
 
+    async def styled(self, socket: Path, pane: str) -> str | Unanswered:
+        """What pane `pane` of the server at `socket` shows now, as `shown` says, with the attributes each character is
+        drawn in kept as SGR."""
+        ...
+
     async def tail(self, socket: Path, pane: str, lines: int) -> str | Unanswered:
         """The last `lines` lines holding text that pane `pane` of the server at `socket` has drawn, from its history and
         then its screen: what a dead pane's program drew before it ended among them, and none of the empty rows between
@@ -85,10 +112,26 @@ class Terminals(Protocol):
         Unanswered where tmux gave no answer, so a window may have opened."""
         ...
 
+    async def make(self, session: str, folder: Path, command: Sequence[str], environment: Mapping[str, str], watched: Watched) -> Opened | Unopened | Unanswered:
+        """Make tmux session `session`, its one window in `folder` running `command`, living as `watched` says from the
+        moment it is made, in the server `open` would pick in `environment`. Unopened where a session by that name is
+        there already, and nothing is opened in it; Unanswered where tmux gave no answer, so it may have been made."""
+        ...
+
+    async def end(self, session: str, environment: Mapping[str, str]) -> Ended | Unended | Unanswered:
+        """End tmux session `session`, its windows and what they run, in the server `open` would pick in `environment`:
+        "none" where that server holds no session by that name, or none listens. Unanswered where tmux gave no answer,
+        so it may have been ended."""
+        ...
+
     async def type(self, pane: Pane, input: Input) -> None:
         """Type `input` into `pane` as someone at its keyboard would. Raises Untyped saying why nothing was typed, or
         Unconfirmed where tmux gave no answer, so it may have been."""
         ...
+
+
+# The user's tmux servers, asked through the children given.
+type TerminalsOn = Callable[[Children], Terminals]
 
 
 class Fritters(Protocol):
