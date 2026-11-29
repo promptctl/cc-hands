@@ -27,7 +27,7 @@ from hands.voice.dtln import pretrained
 from hands.clock import SYSTEM
 from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
-from hands.voice import engaged, mlxthread, streaming
+from hands.voice import engaged, hub, mlxthread, streaming
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip, Fate, Sound, decoded
 from hands.voice.mlxthread import OnMLX
@@ -330,8 +330,8 @@ async def test_clips_spoken_while_the_models_load_are_heard_once_they_have() -> 
     assert (load.outcome, model_facts(load)) == (
         "ok",
         {
-            "model": streaming.MODEL, "revision": streaming.REVISION, "diarization": streaming.DIARIZATION,
-            "diarization_revision": streaming.DIARIZATION_REVISION, "preset": "ultra_low", "gating": streaming.GATING, "transcription_delay_ms": 160,
+            "model": hub.STREAMING.repo, "revision": hub.STREAMING.revision, "diarization": hub.DIARIZATION.repo,
+            "diarization_revision": hub.DIARIZATION.revision, "preset": "ultra_low", "gating": streaming.GATING, "transcription_delay_ms": 160,
         },
     )
 

@@ -29,7 +29,7 @@ from hands.daemon.smoke import FOLDER, QUIET_SECS, WORDS, Caller, Ear, Line, Not
 from hands.sessions import heartbeat
 from hands.sessions.audit import ClipHeard, Typing, TypingConfirmed, TypingFailed, TypingUnconfirmed, Unsaid, encoded, segment
 from hands.sessions.home import Home
-from hands.voice import transcription
+from hands.voice import hub, transcription
 from hands.voice.mlxthread import OnMLX
 from hands.sessions.wide import Fact, Outcome, WideEvent
 from fakeprocesses import FakeProcesses, Running, processes
@@ -238,7 +238,7 @@ def test_a_run_that_stops_after_up_says_on_its_event_what_it_reached_and_why_it_
     [command] = events(home)
     facts = command["facts"]
     assert facts["word"] in WORDS and facts["folder"] == str((home.root / FOLDER).resolve())
-    assert facts["model"] == transcription.MODEL
+    assert facts["model"] == hub.WHISPER.repo
     assert (facts["reached"], facts["failed_at"], facts["daemon_errors"]) == ("up", "joined", [])
     assert command["error"] == "exited 1: joined: there is no `claude` on PATH"
     assert isinstance(facts["up_ms"], int) and facts["up"].startswith(f"hands is up: pid {HANDS}") and "joined_ms" not in facts

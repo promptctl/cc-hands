@@ -13,7 +13,7 @@ from conftest import events, model_facts
 from speech import spoken
 from hands.clock import SYSTEM
 from hands.sessions.audit import ClipHeard, Entry
-from hands.voice import transcription
+from hands.voice import hub, transcription
 from hands.voice.clips import Clip, Played, Sound
 from hands.voice.mlxthread import OnMLX
 from hands.voice.whisper import Whisper
@@ -87,7 +87,7 @@ async def test_whisper_has_loaded_the_model_its_clips_transcribe_with_once_built
     assert (loaded, bool(np.abs(heard).max() > 0.1)) == (transcribed, True)
     # The load is a unit of work of its own, saying which model the start waited on.
     [event] = events(recorded, "whisper.loaded")
-    assert (event.outcome, model_facts(event)) == ("ok", {"model": transcription.MODEL, "revision": transcription.REVISION})
+    assert (event.outcome, model_facts(event)) == ("ok", {"model": hub.WHISPER.repo, "revision": hub.WHISPER.revision})
 
 
 async def test_each_clip_is_transcribed_from_its_samples_primed_with_the_vocabulary_as_it_is_then(model: Model) -> None:

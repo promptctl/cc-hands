@@ -19,7 +19,7 @@ check-types:
 	cd wake-training && uv run --locked pyright
 
 # The tests marked `outside`, with no hold: the speech models, the pinned Claude Code, a Chrome page. outside.yml's jobs each run
-# one shard (SHARD=K/N) of the tests that load exactly the groups of weights WEIGHTS names (hands/voice/pins.py, comma-separated,
+# one shard (SHARD=K/N) of the tests that load exactly the groups of weights WEIGHTS names (hands/voice/hub.py, comma-separated,
 # or `none`); with no WEIGHTS the run takes every test and fetches every group, as a developer's whole run does.
 check-outside:
 	uv run pytest --layer=outside --shard=$(SHARD) $(if $(WEIGHTS),--weights=$(WEIGHTS)) --report-log=.pytest_cache/$@-log.jsonl

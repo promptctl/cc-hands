@@ -25,11 +25,10 @@ import huggingface_hub.constants
 import pytest
 from huggingface_hub.errors import RevisionResolutionError
 from huggingface_hub.utils.tqdm import disable_progress_bars
-from mlx_audio.utils import get_model_path
 
 from hands.brain import pinned
 from hands.clock import SYSTEM
-from hands.voice import dtln, pins, transcription, voiceprints
+from hands.voice import dtln, engaged, hub, streaming, transcription, voiceprints
 from hands.voice import ortweb
 from hands.voice.pinnedfile import Mismatch, Release, Unserved
 from hands.voice.wakemodels import WakeModels
@@ -43,27 +42,22 @@ MOCK_MODULE = "github.com/promptctl/mock-anthropic"
 MOCK_RELEASE = "v0.1.0"
 
 
-def loaded_by_mlx_audio(pin: pins.Pin) -> Callable[[], object]:
-    return partial(get_model_path, pin.repo, revision=pin.revision)
-
-
-# [LAW:one-source-of-truth] how each pin is fetched, the call its load makes, so the run fetches what a load would: the
-# pins themselves, and the groups a run fetches them in, are src/hands/voice/pins.py's.
-LOADS: Mapping[pins.Pin, Callable[[], object]] = {
-    pins.STREAMING: loaded_by_mlx_audio(pins.STREAMING),
-    pins.DIARIZATION: loaded_by_mlx_audio(pins.DIARIZATION),
-    pins.SMART_TURN: loaded_by_mlx_audio(pins.SMART_TURN),
-    pins.WHISPER: transcription.weights,
-    pins.VOICEPRINT: voiceprints.weights,
+# [LAW:one-source-of-truth] each group fetched by the module that loads it, with the call its load fetches by, so the run
+# fetches what a load would: the pins of each group are src/hands/voice/hub.py's.
+LOADS: Mapping[str, Callable[[], object]] = {
+    "streaming": streaming.weights,
+    "smart_turn": engaged.weights,
+    "whisper": transcription.weights,
+    "voiceprint": voiceprints.weights,
 }
 
 
 # Every group of weights: what a run fetches when it is not told which its tests load.
-EVERY = frozenset(pins.GROUPS)
+EVERY = frozenset(hub.GROUPS)
 
 
 def groups(text: str) -> frozenset[str]:
-    """A `--weights` value: group names of hands/voice/pins.py, comma-separated, or `none`, the tests that load none."""
+    """A `--weights` value: group names of hands/voice/hub.py, comma-separated, or `none`, the tests that load none."""
     if text == "none":
         return frozenset()
     named = frozenset(text.split(","))
@@ -88,7 +82,7 @@ class Fetches:
     dtln: Path
     runtime: Path
     machine: dict[str, str]
-    # The groups of weights (hands/voice/pins.py) the run fetches, with all else an outside test reads. None for a run held to
+    # The groups of weights (hands/voice/hub.py) the run fetches, with all else an outside test reads. None for a run held to
     # nothing outside the process (tests/offline.py): of all this, its tests read only the sentence tokenizer, so that is all it
     # fetches. The rest is a weight it cannot read or a process it cannot start.
     weights: frozenset[str] | None
@@ -134,12 +128,12 @@ def installed_mock(binary: Path, machine: Mapping[str, str]) -> Path:
 
 
 def fetch_weights(held: frozenset[str], write: Callable[[str], object]) -> None:
-    """The weights of the groups `held` (hands/voice/pins.py) into the hub's cache, each named by `write` as it goes: what a run
+    """The weights of the groups `held` (hands/voice/hub.py) into the hub's cache, each named by `write` as it goes: what a run
     fetches of them, and what outside.yml's `weights` jobs fetch to fill the cache of a group."""
     disable_progress_bars()
-    for pin in (pin for group in sorted(held) for pin in pins.GROUPS[group]):
+    for group in sorted(held):
         # The hub's failures are its client's, its own OSErrors, and a revision it could not resolve with nothing in the cache.
-        fetching(write, f"{pin.what} from the Hugging Face hub", (httpx.HTTPError, OSError, RevisionResolutionError), LOADS[pin])
+        fetching(write, f"{' and '.join(pin.what for pin in hub.GROUPS[group])} from the Hugging Face hub", (httpx.HTTPError, OSError, RevisionResolutionError), LOADS[group])
 
 
 def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:

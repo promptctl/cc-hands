@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # A group's weights (src/hands/voice/pins.py) into the hub's cache, saved for the jobs that restore them. [LAW:no-ambient-temporal-coupling]
+  # A group's weights (src/hands/voice/hub.py) into the hub's cache, saved for the jobs that restore them. [LAW:no-ambient-temporal-coupling]
   # the cache is filled here, never by a test job: a test job cancelled at its limit saves nothing, so a cold cache it had to fill
   # would stay cold, and cancel the next day's job the same way. Cold, the largest group took 136 s of this job's 10 minutes (run
   # 46270611842); a warm one is a look at the cache, and the test jobs start when every group's look is done.
@@ -37,7 +37,7 @@ jobs:
       # Python writes the keys itself, from the pins and with nothing installed: what an import prints on stdout cannot become part of one.
       - name: The weights' cache keys
         id: keys
-        run: python3 -I src/hands/voice/pins.py github-output >> "$GITHUB_OUTPUT"
+        run: python3 -I src/hands/voice/hub.py github-output >> "$GITHUB_OUTPUT"
       # [LAW:carrying-cost] a look, not a restore: this job has no use for weights the cache holds. Each repository of the hub's
       # cache holds its own blobs and the snapshots linking into them, so a group's directories are saved on their own.
       - id: cache
@@ -52,7 +52,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: make fetch-weights GROUP=${{ matrix.group }}
 
-  # [LAW:one-source-of-truth] one entry per shard: `weights` the groups its tests load (src/hands/voice/pins.py, each test's
+  # [LAW:one-source-of-truth] one entry per shard: `weights` the groups its tests load (src/hands/voice/hub.py, each test's
   # `weights` mark; `none`, none), `shard` its K/N of the tests that load exactly those, and `budget` the minutes of its tests'
   # step, all the job's limit leaves after what the job pays around the step. The entries are derived: tests/test_outside_jobs.py
   # holds them to the ones tests/outside_jobs.py sizes from the outside tests collected and their costs, and prints those when they
@@ -132,7 +132,7 @@ jobs:
           key: mock-anthropic-${{ steps.e2e.outputs.mock }}
       # [LAW:one-source-of-truth] a job restores the groups of weights its tests load, and no others: the entry's `weights`, which
       # `make` gives the run to fetch and to take its tests by, is the list each call reads. One call a group, every group of
-      # src/hands/voice/pins.py's GROUPS (tests/test_outside_jobs.py holds them to it).
+      # src/hands/voice/hub.py's GROUPS (tests/test_outside_jobs.py holds them to it).
       - uses: ./.github/actions/weights
         with: { group: streaming, weights: "${{ matrix.weights }}" }
       - uses: ./.github/actions/weights

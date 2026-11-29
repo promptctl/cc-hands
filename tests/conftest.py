@@ -57,7 +57,7 @@ from hands.sessions.registry import Sessions, untyped
 from hands.sessions.registry import unread as reads_no_panes
 from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
-from hands.voice import streaming, transcription
+from hands.voice import hub, streaming, transcription
 from hands.voice.mlxthread import OnMLX
 from hands.voice.ptt import Gate, GateWritten, KeyedAudio, PushToTalk
 from claudelogin import auth_status
@@ -100,7 +100,7 @@ def held(config: pytest.Config) -> bool:
 
 
 def weights_of(item: pytest.Item) -> frozenset[str]:
-    """[LAW:one-source-of-truth] the groups of weights (hands/voice/pins.py) a test loads, by its `weights` marks, the one
+    """[LAW:one-source-of-truth] the groups of weights (hands/voice/hub.py) a test loads, by its `weights` marks, the one
     statement of them: none for a test with no mark. A mark naming a group there is not stops the run, naming the test."""
     marked = frozenset(group for marker in item.iter_markers("weights") for group in marker.args)
     if unknown := sorted(marked - EVERY):
@@ -115,7 +115,7 @@ OUTSIDE_TESTS = pytest.StashKey[dict[str, frozenset[str]]]()
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption("--layer", choices=LAYERS, help="the tests a run takes: `unit` those not marked outside, `audit` those that are, each expected to be refused by the unit layer's hold (tests/offline.py), and `outside` those that are, held to nothing")
-    parser.addoption("--weights", type=groups, default=None, metavar="GROUPS", help="the groups of weights (hands/voice/pins.py) the run fetches, comma-separated, and the only ones its tests load: the tests marked with exactly these run (`none`, those that load none); without it the run fetches every group and takes the tests it is given")
+    parser.addoption("--weights", type=groups, default=None, metavar="GROUPS", help="the groups of weights (hands/voice/hub.py) the run fetches, comma-separated, and the only ones its tests load: the tests marked with exactly these run (`none`, those that load none); without it the run fetches every group and takes the tests it is given")
     parser.addoption("--shard", type=shards.Shard.parse, default=shards.WHOLE, metavar="K/N", help="run the Kth of N shards of the tests this run would run (tests/shards.py): CI's jobs each run one, and the N of them are the whole")
     parser.addoption("--record-decodes", action="store_true", help="a test that passes on the real pair writes the recording of the run it made (tests/recordings.py)")
 
@@ -456,7 +456,7 @@ def no_whisper_weights(monkeypatch: pytest.MonkeyPatch) -> None:
     def transcribe(_audio: object, **_options: object) -> dict[str, object]:
         return {"segments": []}
 
-    monkeypatch.setattr(transcription, "weights", lambda: Path(f"{transcription.MODEL}@{transcription.REVISION}"))
+    monkeypatch.setattr(transcription, "weights", lambda: Path(f"{hub.WHISPER.repo}@{hub.WHISPER.revision}"))
     monkeypatch.setattr(mlx_whisper, "transcribe", transcribe)
 
 

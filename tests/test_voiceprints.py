@@ -1,9 +1,11 @@
 """The voiceprint model: its prints are of unit length, and a model that does not load fails loudly, naming its file."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
-from hands.voice import voiceprints
+from hands.voice import hub, voiceprints
 from hands.voice.clips import RATE
 
 
@@ -15,6 +17,6 @@ def test_the_model_loads_and_prints_are_of_unit_length() -> None:
 
 
 def test_a_model_that_does_not_load_fails_loudly_naming_its_file(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(voiceprints, "FILE", "no_such_model.onnx")
+    monkeypatch.setattr(hub, "VOICEPRINT", replace(hub.VOICEPRINT, file="no_such_model.onnx"))
     with pytest.raises(RuntimeError, match="the voiceprint model no_such_model.onnx from csukuangfj/speaker-embedding-models at 0743f30"):
         voiceprints.load()

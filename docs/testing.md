@@ -104,7 +104,7 @@ holds a fetch, or fails one, does it with Playwright's `route`, not a fake in th
 
 - `make check`: the unit layer (`make check-unit`) and the type checks, `pyright` and wake-training's (`make check-types`). Run it on every turn.
 - `make check-outside`: every `outside` test, with no hold. `WEIGHTS=` and `SHARD=K/N` run a part of it, as outside.yml's jobs do:
-  `WEIGHTS=whisper,smart_turn` the tests that load exactly those groups of weights (the `weights` marks; hands/voice/pins.py names
+  `WEIGHTS=whisper,smart_turn` the tests that load exactly those groups of weights (the `weights` marks; hands/voice/hub.py names
   the groups), none of them for `WEIGHTS=none`. Given neither, it fetches every group and runs every test.
 - `make check-fritter` and `make check-wake-training`: fritter's Go tests and wake-training's suite.
 - `make audit`: the `outside` tests under the same hold, each expected to be refused. One that is not does not need its
@@ -126,7 +126,7 @@ of the jobs did and the shards' digests are one: a test is in exactly one shard 
 
 `.github/workflows/outside.yml`, daily and on request, runs what `test` leaves out: the tests marked `outside`, as shards of
 `make check-outside`, and fritter's Go tests and wake-training's suite, a job each. A shard holds tests that load the same groups
-of weights (src/hands/voice/pins.py), and its job restores those and no others, which a `weights` job per group has cached
+of weights (src/hands/voice/hub.py), and its job restores those and no others, which a `weights` job per group has cached
 first. Every job ends inside 10 minutes, and a shard's tests inside a step that has all the job's limit leaves it, so a test
 that outgrew its price is named by the cost report its job still prints, where a cancellation would name nothing.
 tests/test_outside_jobs.py holds outside.yml's matrix, on every PR, to the shards the outside tests collected and
