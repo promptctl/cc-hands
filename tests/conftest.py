@@ -134,7 +134,7 @@ def utc_today() -> date:
 
 @dataclass(frozen=True)
 class Quarantine:
-    """One quarantine on a test, inside its week: the ticket that will fix or delete it, and the day its week ends."""
+    """One quarantine on a test: the ticket that will fix or delete it, and the day its week ends."""
 
     ticket: str
     until: date
