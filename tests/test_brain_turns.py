@@ -28,16 +28,18 @@ from hands.sessions.hooks import hook_output
 from hands.core.session import DenyAndInterrupt, Held, Keystroke, Permission, RequestId
 from hands.sessions.audit import Entry, LoginReported, Record
 from conftest import events, laid_out, patiently, settled, taken
+from turns import RECORDINGS, Line, Posted, Recording, StatusSet, Written, played, project_name, shifted, status_file, transcribed
 from fakechildren import FakeChildren
 from fixtures.pins import LAID_OUT
 from hands.core.session import Runnable
-from hands.daemon import readiness, run
-from hands.sessions import heartbeat
+from hands.daemon import readiness
+from hands.sessions import heartbeat, statusfile
+from hands.sessions.hookconfig import BRAIN_HOOKS
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 from brains import dialogs, permissions, unasked
 
-from hands.core.events import Abandoned, Dequeued, Ending, Interrupted, Located, Prompted, Removed, StatusReported, Stopped, Taken, UnknownSource, Unqueued
+from hands.core.events import Abandoned, Dequeued, Ending, Interrupted, Located, Prompted, StatusReported, Stopped, UnknownSource, Unqueued
 from hands.core.status import Busy, Idle, Report, Stamp
 from hands.core.session import Membership, PromptId, SessionId
 from hands.core.wire import MainTurn, Sent
@@ -118,14 +120,19 @@ def _launch(clock: VirtualClock) -> Span:
         return here()
 
 
-def _read_every_hundredth(reader: Reader) -> Awaitable[None]:
-    """A brain's Claude Code read on a period of its own, as a running brain's is (`_read_on_its_period`)."""
-    return reader.keep_reading(0.01)
+# A brain's Claude Code read as a running brain's is (`read_every`), on a period finer than any step a test moves the clock
+# by, so each step passes a read.
+READ = 0.01
+_read_every_hundredth = process.read_every(READ)
 
 
 async def _unread(_reader: Reader) -> None:
     """A brain's Claude Code read only as its test reads it: its own reading reads nothing until the brain is stopped."""
     await asyncio.Event().wait()
+
+
+# The brain's Claude Code, as `_built` builds it: its session, its pid, and the directory it works in.
+SESSION, PID, CWD = "b1", 4242, "/brain/cwd"
 
 
 def _built(
@@ -141,7 +148,7 @@ def _built(
     """A brain built as `start` builds it, of fakes: its terminal and typist the test's, fritter 4241 wrapping Claude
     Code 4242 in session b1, working in /brain/cwd; read as `reading` reads it, on `clock`, which only the test moves."""
     keys = _Keys()
-    brain = Brain(keys, 4241, 4240, BrainSession(SessionId("b1")), keys, _Listener() if listener is None else listener, sockets, config_dir, Path("/brain/cwd"), record, _launch(clock) if launched is None else launched, clock, reading)
+    brain = Brain(keys, 4241, 4240, BrainSession(SessionId(SESSION)), keys, _Listener() if listener is None else listener, sockets, config_dir, Path(CWD), record, _launch(clock) if launched is None else launched, clock, reading)
     return brain, keys
 
 
@@ -235,55 +242,111 @@ async def read_through[T](clock: VirtualClock, hook: Awaitable[T]) -> T:
     return await held
 
 
-@pytest.mark.parametrize(("delivered", "answer", "matched"), [(True, "p1", "id"), (False, "p2", "behind")], ids=["taken into the turn running", "run after it"])
-async def test_words_filed_under_a_running_turn_are_answered_by_the_turn_that_answers_them(delivered: bool, answer: str, matched: str) -> None:
-    # [LAW:one-source-of-truth] which turn answers them is the model's to say, from Claude Code's queue records: the turn
-    # they were typed into, when a remove took them out of the queue before its Stop, or the turn they ran as after it.
+def _hook(line: Line) -> str | None:
+    """The hook `line` posts, if it is one."""
+    return line.body["hook_event_name"] if isinstance(line, Posted) else None
+
+
+def _queued(line: Line) -> bool:
+    """Whether `line` is the record of words put in Claude Code's queue."""
+    return isinstance(line, Written) and line.record["type"] == "queue-operation" and line.record["operation"] == "enqueue"
+
+
+def _prompts(lines: Recording) -> list[int]:
+    """The index of each UserPromptSubmit `lines` post, in order."""
+    return [index for index, line in enumerate(lines) if _hook(line) == "UserPromptSubmit"]
+
+
+def _words(lines: Recording, index: int) -> str:
+    """The words the UserPromptSubmit at `index` of `lines` took."""
+    return cast(Posted, lines[index]).body["prompt"]
+
+
+def _typed_at_its_stop(lines: Recording) -> Recording:
+    """`lines`, words queued behind their first prompt, as Claude Code says them when the words are typed in the instant
+    after that prompt's Stop is heard, while its other Stop hooks still run: their UserPromptSubmit, still under the first
+    prompt's id, and their enqueue come just after that Stop, and the rest as recorded. So the brain's transcript said it
+    on 2026-10-19 (promptctl-warnings-2d80.gr7); promptctl-testing-c3u.lhy records it."""
+    stop = next(index for index, line in enumerate(lines) if _hook(line) == "Stop")
+    moved = {_prompts(lines)[1], next(index for index, line in enumerate(lines) if _queued(line))}
+    after = tuple(shifted(lines[index], lines[stop].at - lines[index].at) for index in sorted(moved))
+    kept = [line for index, line in enumerate(lines) if index not in moved]
+    stop -= len(moved)
+    return (*kept[: stop + 1], *after, *kept[stop + 1 :])
+
+
+async def _read_on(clock: VirtualClock, when: float) -> None:
+    """`clock` moved to `when` and the brain's period read done there, once `when` is as late as that read: earlier, the
+    clock stays, as a line said within one period of the last is read with it."""
+    if when >= clock.at + READ:
+        clock.advance_to(when)
+        await clock.sleeping(when + READ)
+
+
+async def _play(brain: Brain, lines: Sequence[Line], config_dir: Path) -> None:
+    """`lines` of a turn Claude Code was recorded running (tests/turns.py) said to a brain `_built` on `config_dir` and
+    read every hundredth, each at its time on the brain's clock, whose zero is the recording's: each hook posted to the
+    brain and waited on, as Claude Code waits on the brain's hooks, each record appended to the session's transcript, and
+    each status set in the session's file, so each reaches the brain by the path its running Claude Code's do."""
+    clock = cast(VirtualClock, brain._clock)  # pyright: ignore[reportPrivateUsage]
+    transcript = config_dir / "projects" / project_name(CWD) / f"{SESSION}.jsonl"
+    status = statusfile.status_file(Membership(SessionId(SESSION), PID, Path(CWD), transcript))
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    status.parent.mkdir(parents=True, exist_ok=True)
+    wall = clock.wall().timestamp() - clock.at
+    for line in lines:
+        await _read_on(clock, line.at)
+        match shifted(line, wall):
+            case Posted(body=body):
+                hook = {"session_id": SESSION, "transcript_path": str(transcript), "cwd": CWD, "permission_mode": "default", **body}
+                posting = asyncio.ensure_future(brain.posted(body["hook_event_name"], json.dumps(hook).encode()))
+                await settled()
+                # A Stop with words waiting is held until the transcript is read since (`Brain._ordered`).
+                while not posting.done():
+                    await _read_on(clock, clock.at + READ)
+                    await settled()
+                await posting
+            case Written(record=record):
+                with transcript.open("a") as file:
+                    file.write(transcribed(record))
+            case StatusSet() as stated:
+                status.write_text(status_file(stated, pid=PID, session=SESSION))
+
+
+QUEUED_BEHIND = played(RECORDINGS["joined_as_next_prompt"], subscribed=list(BRAIN_HOOKS), session=SESSION)
+
+
+@pytest.mark.parametrize(
+    ("lines", "typed", "answer", "matched"),
+    [
+        (taken_into := played(RECORDINGS["joined_at_boundary"], subscribed=list(BRAIN_HOOKS), session=SESSION), ((_prompts(taken_into)[0], _prompts(taken_into)[1]),), "p1", "id"),
+        (QUEUED_BEHIND, ((_prompts(QUEUED_BEHIND)[0], _prompts(QUEUED_BEHIND)[1]),), "p2", "behind"),
+        (at_stop := _typed_at_its_stop(QUEUED_BEHIND), ((_prompts(at_stop)[0], _prompts(at_stop)[0]), (_prompts(at_stop)[1], _prompts(at_stop)[1])), "p2", "behind"),
+    ],
+    ids=["taken into the turn running", "run after it", "typed as the last one's Stop hooks end"],
+)
+async def test_words_filed_under_a_running_turn_are_answered_once_by_the_turn_that_runs_them(lines: Recording, typed: tuple[tuple[int, int], ...], answer: str, matched: str, tmp_path: Path) -> None:
+    # [LAW:one-source-of-truth] which turn answers them is the model's to say, from what Claude Code says on each channel:
+    # the turn they were typed into, when a remove took them out of the queue before its Stop, or the turn they ran as
+    # after it. Each of `typed` is where hands types a turn, and the prompt hook whose words it types: as a person submits
+    # the turn's first prompt at the pane, hands pastes words Claude Code files under it, and once that prompt's Stop is
+    # heard, hands types its next turn at once.
     clock = VirtualClock()
-    # Read on its period, as a running brain's model is: a Stop with words waiting is held until the transcript is read
-    # through it, and let go unread, the order of the brain's turns is lost (`Brain._ordered`).
-    brain, _ = _built(clock, reading=_read_every_hundredth)
-    # A person submits at the pane as hands pastes its turn: Claude Code runs the person's words as p1, and files the
-    # turn's words under its id.
-    turn = await _typed_turn(brain, "and add 3?")
-    await brain.posted("UserPromptSubmit", _hooked("UserPromptSubmit", "p1", prompt="count to ten"))  # pyright: ignore[reportPrivateUsage]
-    await brain._apply(StatusReported(SessionId("b1"), Report(Busy(), Stamp(2000)), 2.0))  # pyright: ignore[reportPrivateUsage]
-    await brain.posted("UserPromptSubmit", _hooked("UserPromptSubmit", "p1", prompt="and add 3?"))  # pyright: ignore[reportPrivateUsage]
-    assert (turn.taken.done(), turn.taken_under, turn.queued) == (True, "p1", True)
-    if delivered:
-        await brain._apply(Unqueued(SessionId("b1"), Removed("and add 3?")))  # pyright: ignore[reportPrivateUsage]
-    await read_through(clock, brain.posted("Stop", _hooked("Stop", "p1", last_assistant_message="Ten.", stop_hook_active=False)))  # pyright: ignore[reportPrivateUsage]
-    if not delivered:
-        assert not turn.answered.done()
-        await brain._apply(Unqueued(SessionId("b1"), Dequeued()))  # pyright: ignore[reportPrivateUsage]
-        await brain._apply(Taken(SessionId("b1"), PromptId("p2"), Stamp(3100), 3.1))  # pyright: ignore[reportPrivateUsage]
-        await read_through(clock, brain.posted("Stop", _hooked("Stop", "p2", last_assistant_message="Thirteen.", stop_hook_active=False)))  # pyright: ignore[reportPrivateUsage]
+    brain, keys = _built(clock, reading=_read_every_hundredth, config_dir=tmp_path)
+    turns: list[_Turn] = []  # pyright: ignore[reportPrivateUsage]
+    played_to = 0
+    for index, words in typed:
+        await _play(brain, lines[played_to:index], tmp_path)
+        # The turn before is answered as its Stop is heard, so the next is typed at once, never behind it.
+        assert [earlier.answered.done() for earlier in turns] == [True] * len(turns)
+        turns.append(await _typed_turn(brain, _words(lines, words)))
+        played_to = index
+    await _play(brain, lines[played_to:], tmp_path)
+    *before, turn = turns
     assert turn.running is not None
-    assert (turn.answered.result(), turn.running.ids, turn.running.matched) == (BrainAnswered(answer, None), frozenset({PromptId(answer)}), matched)
-
-
-async def test_a_turn_typed_as_the_last_ones_stop_hooks_end_is_taken_once_by_the_prompt_claude_code_queued_it_as() -> None:
-    # The next turn is typed the moment the last one's Stop is heard, while Claude Code's other Stop hooks still run: it is
-    # queued, its UserPromptSubmit comes under the last prompt's id with the queued words, and it runs as a prompt of its own.
-    recorded: list[Entry] = []
-    clock = VirtualClock()
-    brain, keys = _built(clock, recorded.append, reading=_read_every_hundredth)
-    first = await _typed_turn(brain, "first")
-    await brain.posted("UserPromptSubmit", _hooked("UserPromptSubmit", "p1", prompt="first"))
-    await brain._apply(StatusReported(SessionId("b1"), Report(Busy(), Stamp(2000)), 2.0))  # pyright: ignore[reportPrivateUsage]
-    await brain.posted("Stop", _hooked("Stop", "p1", last_assistant_message="One.", stop_hook_active=False))
-    assert first.answered.result() == BrainAnswered("p1", None)
-    second = await _typed_turn(brain, "second")
-    await brain.posted("UserPromptSubmit", _hooked("UserPromptSubmit", "p1", prompt="second"))
-    await brain._apply(Unqueued(SessionId("b1"), Dequeued()))  # pyright: ignore[reportPrivateUsage]
-    await brain._apply(Taken(SessionId("b1"), PromptId("p2"), Stamp(3100), 3.1))  # pyright: ignore[reportPrivateUsage]
-    await brain.posted("Stop", _hooked("Stop", "p2", last_assistant_message="Two.", stop_hook_active=False))
-    assert second.answered.result() == BrainAnswered("p2", None)
-    await brain.drained()
-    _, event = events(recorded, "brain.turn")
-    # Taken under the last prompt's id and run once, as p2, with no key pressed into the brain but the two turns: the turn
-    # behind the one told, which no hook opened, named by its own telling.
-    assert (keys.pressed, event.facts["taken"], event.facts["queued"], event.facts["told"], event.facts["ids"], event.facts["matched"]) == ([" first", " second"], "p1", True, "p2", ("p2",), "behind")
+    assert (turn.answered.result(), turn.taken_under, turn.queued, turn.running.ids, turn.running.matched) == (BrainAnswered(answer, None), "p1", True, frozenset({PromptId(answer)}), matched)
+    # Each turn is answered once, its words typed once and nothing stopped: none of Claude Code's turns was no turn's.
+    assert ([earlier.answered.result() for earlier in before], keys.pressed) == ([BrainAnswered("p1", None)] * len(before), [f" {_words(lines, words)}" for _, words in typed])
 
 
 async def test_a_permission_of_a_turn_dequeued_under_a_new_id_is_asked_in_it_though_only_the_transcript_says_it_opened(tmp_path: Path) -> None:
@@ -798,7 +861,7 @@ class _Keys:
 
     def __init__(self) -> None:
         # The Claude Code it types into.
-        self.pid = 4242
+        self.pid = PID
         self.pressed: list[str] = []
         self.claude_code = ClaudeScreen(CHORD)
         self.looked = 0
@@ -1008,20 +1071,14 @@ async def test_a_turn_told_with_another_failure_ends_with_it_as_claude_code_said
     assert (turn.answered.result(), brain.login) == (BrainAnswered(PromptId("p1"), lost), None)
 
 
-async def test_the_run_says_the_brains_login_expired_in_every_beat_once_a_turn_says_so_until_a_later_one_says_otherwise() -> None:
-    # Through the hooks Claude Code posts: a StopFailure as an expired login fails a turn, then a later turn's Stop.
+async def test_a_turn_claude_code_failed_with_an_expired_login_degrades_hands_saying_so() -> None:
+    # Through the StopFailure hook Claude Code posts; when a later turn clears the report is the brain's `login`'s.
     brain, _ = _built(VirtualClock())
-    degraded = [run._login(brain.login)]  # pyright: ignore[reportPrivateUsage]
-    for prompt, words, ended in (
-        ("p1", "fail expired", ("StopFailure", {"error": REFRESH_REFUSED.kind, "last_assistant_message": REFRESH_REFUSED.message})),
-        ("p2", "and now?", ("Stop", {"last_assistant_message": "Yes.", "stop_hook_active": False})),
-    ):
-        turn = await _typed_turn(brain, words)
-        await brain.posted("UserPromptSubmit", _hooked("UserPromptSubmit", prompt, prompt=words))
-        await brain.posted(ended[0], _hooked(ended[0], prompt, **ended[1]))
-        await asyncio.wait({turn.answered})
-        degraded.append(run._login(brain.login))  # pyright: ignore[reportPrivateUsage]
-    assert degraded == [(), (heartbeat.LOGIN_EXPIRED,), ()]
+    turn = await _typed_turn(brain, "hello")
+    await brain.posted("UserPromptSubmit", _hooked("UserPromptSubmit", "p1", prompt="hello"))
+    before = brain.degraded()
+    await brain.posted("StopFailure", _hooked("StopFailure", "p1", error=REFRESH_REFUSED.kind, last_assistant_message=REFRESH_REFUSED.message))
+    assert (before, turn.answered.result(), brain.degraded()) == ((), BrainAnswered(PromptId("p1"), LoginExpired(REFRESH_REFUSED)), (heartbeat.LOGIN_EXPIRED,))
 
 
 async def test_the_brain_reports_the_login_as_the_latest_turn_claude_code_ended_said_it() -> None:
@@ -1058,7 +1115,7 @@ async def test_hands_check_says_the_login_the_running_brain_reported_expired_unt
     brain = _owning(clock)
 
     def checked() -> readiness.Finding:
-        heart.beat("running", None, 0, listening=False, degraded=run._login(brain.login))  # pyright: ignore[reportPrivateUsage]
+        heart.beat("running", None, 0, listening=False, degraded=brain.degraded())
         # Judged as `look` judges the hands it finds running, on the brain's own clock.
         children = FakeChildren(clock)
         found = readiness.configured(children, home, LAID_OUT, UNMANAGED, {}, heartbeat.judge(home.status, heartbeat.read(home.status), clock.wall(), alive=True))

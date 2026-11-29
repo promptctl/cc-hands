@@ -63,6 +63,7 @@ from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import parse_pid
 from hands.sessions.child import Children, Exited, Lost, NeverStarted, Ran, SpawnedChildren, Unreaped, said
 from hands.sessions.files import replace_whole
+from hands.sessions.heartbeat import LOGIN_EXPIRED, Degradation
 from hands.sessions.pseudoterminal import COLS, ROWS, STOP_SECONDS, ClaudeCode, Pseudoterminals, SpawnedPseudoterminals
 from hands.core.tmux import Unanswered
 from hands.sessions.panes import socket_directory
@@ -838,6 +839,11 @@ class _Turn:
     # Why the order of the brain's turns was lost while this one was in flight, if it was (`Brain._lost`).
     order_lost: str | None = None
 
+    def typed_as(self, words: str) -> bool:
+        """[LAW:single-enforcer] whether `words`, a prompt Claude Code took or holds, are what the turn typed, as Claude
+        Code keeps a prompt (`kept`)."""
+        return kept(words) == kept(self.typed)
+
 
 class Unran(Exception):
     """Words typed for a turn, waiting to run as the turn behind another, whose turn ended before Claude Code ran them."""
@@ -1162,11 +1168,11 @@ class Brain:
         self._shutdown: asyncio.Task[None] | None = None
         # When the last stop pressed Ctrl-C, on the brain's clock.
         self._cleared = float("-inf")
-        # [LAW:no-ambient-temporal-coupling] the words of the turn last pasted and not taken, as `kept` reads them, until
-        # the next prompt Claude Code takes: it reads its input in order, so only that one can be them, taken late.
-        self._untaken: str | None = None
+        # [LAW:no-ambient-temporal-coupling] the turn last pasted and not taken, until the next prompt Claude Code takes:
+        # it reads its input in order, so only that one can be its words, taken late.
+        self._untaken: _Turn | None = None
         with continuing(launched):
-            # Claude Code's status and transcript, read for as long as `reading` reads them (`_read_on_its_period`).
+            # Claude Code's status and transcript, read for as long as `reading` reads them (`read_every`).
             self._reading = asyncio.ensure_future(reading(self._reader))
             self._exit = asyncio.ensure_future(self._run_out(begun(self._clock)))
 
@@ -1990,12 +1996,12 @@ class Brain:
         [LAW:single-enforcer] a turn is taken by the prompt Claude Code took that is what it typed, by the words, whatever
         turn it was filed under."""
         turn = self._turn
-        words, kind = kept(submitted.words), opener(submitted.words)
-        ours = turn is not None and turn.pasted and not turn.answered.done() and not turn.taken.done() and words == kept(turn.typed)
+        kind = opener(submitted.words)
+        ours = turn is not None and turn.pasted and not turn.answered.done() and not turn.taken.done() and turn.typed_as(submitted.words)
         # Words of a turn its asker heard was not taken, which Claude Code took late: the turn they run in is stopped
         # (`_late`), whatever it is filed under. Only words read from its input are next in it: a turn Claude Code opens
         # itself, a task's result, posts its hook as it is delivered, whatever waits in the input.
-        late = not ours and words == self._untaken
+        late = not ours and self._untaken is not None and self._untaken.typed_as(submitted.words)
         if kind == OTHER:
             self._untaken = None
         if not submitted.queued:
@@ -2029,7 +2035,7 @@ class Brain:
         running = self._claude_turns.telling(told)
         turn = self._turn
         theirs = turn is not None and running is not None and turn.running is running and not turn.answered.done()
-        ours = theirs and turn is not None and any(kept(words) == kept(turn.typed) for words in told.waiting)
+        ours = theirs and turn is not None and any(turn.typed_as(words) for words in told.waiting)
         # [LAW:one-source-of-truth] what still waits as a turn is told runs next, as the turn behind it, whoever's it is.
         behind = None if not told.waiting else self._claude_turns.behind(TYPED if ours else opener(told.waiting[0]), awaited=ours)
         if running is None:
@@ -2066,6 +2072,14 @@ class Brain:
         """The expired login the brain's turns last reported, or None where none has: which is no proof the login works."""
         return self._login
 
+    def degraded(self) -> tuple[Degradation, ...]:
+        """How the brain degrades hands now, as the heartbeat says it: its login, where its turns last said it expired."""
+        match self._login:
+            case LoginExpired():
+                return (LOGIN_EXPIRED,)
+            case None:
+                return ()
+
     def _settle(self, running: ClaudeTurn, ending: TurnEnding | None) -> None:
         """[LAW:single-enforcer] the turn in flight that rides `running` ends with it, whatever ended it: its telling, a
         clear, the order lost, the brain's exit. A turn stopped is `_stopping`'s to end. Every turn of Claude Code's ends
@@ -2092,7 +2106,7 @@ class Brain:
         if turn.answered.done():
             return
         if isinstance(outcome, Untaken) and turn.pasted:
-            self._untaken = kept(turn.typed)
+            self._untaken = turn
         # A broken turn ends with what broke it, whatever ended it: its Stop, its stop's Escape, or the brain's exit.
         match outcome if turn.broken is None else turn.broken:
             case BrainAnswered() | BrainStopped() as ended:
@@ -2157,7 +2171,7 @@ async def start(clock: Clock, launch: Launch, session: BrainSession, record: Rec
             annotate(tmux_session=brain_session(station.config_dir))
             typist, wrapper, shell = await _until(clock, running, by, partial(_typist, running, sockets))
             annotate(pid=wrapper)
-            brain = Brain(running, wrapper, shell, session, typist, listener, sockets, station.config_dir, station.cwd, record, here(), clock, _read_on_its_period)
+            brain = Brain(running, wrapper, shell, session, typist, listener, sockets, station.config_dir, station.cwd, record, here(), clock, read_every(READ_SECONDS))
             posting.set_result(brain.posted)
             # [LAW:no-ambient-temporal-coupling] up once its input is and its own start is applied, the conversation it
             # launched in held, so the next start resumes what this one says. The brain answers every hook from here,
@@ -2201,9 +2215,10 @@ def parse_running_on(body: bytes) -> RunningOn:
     return RunningOn(payload.text("model"), payload.optional_integer("tokens"))
 
 
-def _read_on_its_period(reader: Reader) -> Awaitable[None]:
-    """The brain's Claude Code read as every working session's is: its status and transcript, once each READ_SECONDS."""
-    return reader.keep_reading(READ_SECONDS)
+def read_every(seconds: float) -> Callable[[Reader], Awaitable[None]]:
+    """The brain's Claude Code read as every working session's is, its status and transcript, once each `seconds`: each
+    READ_SECONDS, as `start` reads it."""
+    return lambda reader: reader.keep_reading(seconds)
 
 
 async def _listen(posting: "asyncio.Future[Callable[[str, bytes], Awaitable[Mapping[str, object]]]]") -> tuple[web.AppRunner, str]:
