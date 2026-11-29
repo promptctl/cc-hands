@@ -894,7 +894,7 @@ def faked(tmp: Path) -> Path:
 @pytest.fixture
 def fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A `claude` for the brain, at faked(tmp_path), the pinned claude of a brain `pin` lays it in, that reports its login from LOGGED_IN, or from an `auth login` or a first run (`--setting-sources user` alone, which also records its onboarding, the trust of the directory it ran in, and its approval of an API key its settings.json sets) it recorded, made by AUTH_METHOD (claude.ai unless named, api_key after an `auth login --console`, holding what Claude Code says of each) through API_PROVIDER (firstParty unless named), and as the brain is Claude Code at a keyboard: it
-    reads its terminal raw, STARTS_AFTER seconds in if named, in bursts, takes a prompt when a Return that ends a burst sends it, and says each turn as Claude Code does on each channel hands reads: the hooks its --settings name, as Claude Code fills them, the records of its transcript, and the status in its sessions/<pid>.json, idle as it starts; a prompt sent within STOP_TAIL seconds of a Stop, if named, is queued as Claude Code queues one sent while its other Stop hooks still run. Everything it
+    reads its terminal raw, STARTS_AFTER seconds in if named, in bursts, takes a prompt when a Return that ends a burst sends it, and says each turn as Claude Code does on each channel hands reads: the hooks its --settings name, as Claude Code fills them, the records of its transcript, and the status in its sessions/<pid>.json, idle as it starts. Everything it
     reads is written, one line each, to the file TYPED names, a side question with the session it was asked under, and
     each prompt a Return sent is a line in the file ANSWERED names once it is done with all it does with it at once; a side
     question it is started with, after `--`, is taken as if typed. A turn "wait" runs until Escape, "stuck" runs whatever is pressed, "fail" is failed by the API, "fail expired" as an expired login fails it, "deaf"
@@ -1013,8 +1013,6 @@ def chord_submits():
     except (OSError, ValueError, KeyError, TypeError):
         return False
     return bound.get("ctrl+q") == "chat:submit" and "enter" in bound and bound["enter"] is None
-# The last prompt to end, and until when its other Stop hooks run on after hands' own was answered: STOP_TAIL seconds.
-last, tail = None, 0.0
 # A prompt as Claude Code's UserPromptSubmit says it took it: a paste of four lines or more in its tags, with a
 # line end added where it had none, and any other with its trailing whitespace trimmed.
 def taken(text):
@@ -1036,7 +1034,7 @@ def ended(event, prompt, reply, **fields):
 # each status set in its file, in the order Claude Code said them and each stamped as it is said, the words typed the
 # opening prompt on both channels that carry it. It runs the recording's prompts, the typed one first.
 def play(name, text):
-    global prompts, last, tail
+    global prompts
     lines = turns.played(turns.RECORDINGS[name], subscribed=list(hooks), session=session, first=prompts, prompt=taken(text))
     opening, pause = True, float(os.environ.get("PLAY_PAUSE", "0"))
     with open(os.path.join(os.path.dirname(os.environ["TYPED"]), "said.log"), "a", buffering=1) as said:
@@ -1059,10 +1057,9 @@ def play(name, text):
                     file.write(turns.status_file(line, pid=os.getpid(), session=session))
                 os.replace(status + ".tmp", status)
     prompts += turns.prompts(turns.RECORDINGS[name]) - 1
-    last, tail = turns.stops(lines)[-1], time.monotonic() + float(os.environ.get("STOP_TAIL", "0"))
     typed(["played", name])
 def submit(text):
-    global turn, turn_text, prompts, last, tail
+    global turn, turn_text, prompts
     if text.startswith("/btw "):
         if text == "/btw stubborn":
             signal.signal(signal.SIGTERM, lambda *_: typed(["sigterm", text, session]))
@@ -1078,24 +1075,6 @@ def submit(text):
     if text.startswith("/resume "):
         typed(["prompt", text])
         moved("resume", text[len("/resume "):])
-        return
-    if time.monotonic() < tail:
-        # Sent while the last prompt's other Stop hooks still run: queued, and taken as they end. Its UserPromptSubmit is
-        # posted before it has a prompt id of its own, under the last prompt's, holding what was queued, which Claude Code
-        # trims of its leading whitespace; Claude Code's queue records say it was queued and taken out to run, and it
-        # then runs under an id of its own, which its records and its Stop name.
-        time.sleep(tail - time.monotonic())
-        kept = taken(text.lstrip())
-        post("UserPromptSubmit", prompt_id=last, prompt=kept)
-        typed(["prompt", text])
-        written({{"type": "queue-operation", "operation": "enqueue", "content": kept}})
-        written({{"type": "queue-operation", "operation": "dequeue"}})
-        prompts += 1
-        last = f"p{{prompts}}"
-        stated("busy")
-        written({{"type": "user", "promptId": last, "message": {{"role": "user", "content": text.strip()}}}})
-        ended("Stop", last, "Two.", last_assistant_message="Two.", stop_hook_active=False)
-        tail = time.monotonic() + float(os.environ["STOP_TAIL"])
         return
     typed(["prompt", text])
     prompts += 1
@@ -1174,7 +1153,6 @@ def submit(text):
         ended("StopFailure", prompt, "")
     else:
         ended("Stop", prompt, "Two.", last_assistant_message="Two.", stop_hook_active=False)
-    last, tail = prompt, time.monotonic() + float(os.environ.get("STOP_TAIL", "0"))
 # As Claude Code reads its options: --mcp-config takes every word up to the next option or `--`, each a config or a
 # config's file, and one that is neither ends the program (a prompt read as a path: ENAMETOOLONG, exit 1).
 end = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)

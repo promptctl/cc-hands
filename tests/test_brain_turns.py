@@ -262,6 +262,30 @@ async def test_words_filed_under_a_running_turn_are_answered_by_the_turn_that_an
     assert (turn.answered.result(), turn.running.ids, turn.running.matched) == (BrainAnswered(answer, None), frozenset({PromptId(answer)}), matched)
 
 
+async def test_a_turn_typed_as_the_last_ones_stop_hooks_end_is_taken_once_by_the_prompt_claude_code_queued_it_as() -> None:
+    # The next turn is typed the moment the last one's Stop is heard, while Claude Code's other Stop hooks still run: it is
+    # queued, its UserPromptSubmit comes under the last prompt's id with the queued words, and it runs as a prompt of its own.
+    recorded: list[Entry] = []
+    clock = VirtualClock()
+    brain, keys = _built(clock, recorded.append, reading=_read_every_hundredth)
+    first = await _typed_turn(brain, "first")
+    await brain.posted("UserPromptSubmit", _hooked("UserPromptSubmit", "p1", prompt="first"))
+    await brain._apply(StatusReported(SessionId("b1"), Report(Busy(), Stamp(2000)), 2.0))  # pyright: ignore[reportPrivateUsage]
+    await brain.posted("Stop", _hooked("Stop", "p1", last_assistant_message="One.", stop_hook_active=False))
+    assert first.answered.result() == BrainAnswered("p1", None)
+    second = await _typed_turn(brain, "second")
+    await brain.posted("UserPromptSubmit", _hooked("UserPromptSubmit", "p1", prompt="second"))
+    await brain._apply(Unqueued(SessionId("b1"), Dequeued()))  # pyright: ignore[reportPrivateUsage]
+    await brain._apply(Taken(SessionId("b1"), PromptId("p2"), Stamp(3100), 3.1))  # pyright: ignore[reportPrivateUsage]
+    await brain.posted("Stop", _hooked("Stop", "p2", last_assistant_message="Two.", stop_hook_active=False))
+    assert second.answered.result() == BrainAnswered("p2", None)
+    await brain.drained()
+    _, event = events(recorded, "brain.turn")
+    # Taken under the last prompt's id and run once, as p2, with no key pressed into the brain but the two turns: the turn
+    # behind the one told, which no hook opened, named by its own telling.
+    assert (keys.pressed, event.facts["taken"], event.facts["queued"], event.facts["told"], event.facts["ids"], event.facts["matched"]) == ([" first", " second"], "p1", True, "p2", ("p2",), "behind")
+
+
 async def test_a_permission_of_a_turn_dequeued_under_a_new_id_is_asked_in_it_though_only_the_transcript_says_it_opened(tmp_path: Path) -> None:
     # [LAW:no-ambient-temporal-coupling] the permission is owned once Claude Code is read through now, not when a period
     # next reads the record that opened the turn it asks in.
@@ -982,6 +1006,22 @@ async def test_a_turn_told_with_another_failure_ends_with_it_as_claude_code_said
     _took(brain, "p1", "hello")
     _told(brain, "p1", ("p1",), ending=ToldByStop("Done.", lost := StopFailed("server_error", "API Error: Connection lost mid-response.")))
     assert (turn.answered.result(), brain.login) == (BrainAnswered(PromptId("p1"), lost), None)
+
+
+async def test_the_run_says_the_brains_login_expired_in_every_beat_once_a_turn_says_so_until_a_later_one_says_otherwise() -> None:
+    # Through the hooks Claude Code posts: a StopFailure as an expired login fails a turn, then a later turn's Stop.
+    brain, _ = _built(VirtualClock())
+    degraded = [run._login(brain.login)]  # pyright: ignore[reportPrivateUsage]
+    for prompt, words, ended in (
+        ("p1", "fail expired", ("StopFailure", {"error": REFRESH_REFUSED.kind, "last_assistant_message": REFRESH_REFUSED.message})),
+        ("p2", "and now?", ("Stop", {"last_assistant_message": "Yes.", "stop_hook_active": False})),
+    ):
+        turn = await _typed_turn(brain, words)
+        await brain.posted("UserPromptSubmit", _hooked("UserPromptSubmit", prompt, prompt=words))
+        await brain.posted(ended[0], _hooked(ended[0], prompt, **ended[1]))
+        await asyncio.wait({turn.answered})
+        degraded.append(run._login(brain.login))  # pyright: ignore[reportPrivateUsage]
+    assert degraded == [(), (heartbeat.LOGIN_EXPIRED,), ()]
 
 
 async def test_the_brain_reports_the_login_as_the_latest_turn_claude_code_ended_said_it() -> None:
