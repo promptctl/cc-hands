@@ -1401,18 +1401,12 @@ async def test_the_brains_pane_has_none_of_the_tmux_servers_own_environment(tmp_
         shutil.rmtree(workspace)
 
 
-# How a hands starts a Claude Code of its own, and the pids of what it started: its brain under fritter, and the pane's
-# shell, which outlives fritter to write its status and what the pane showed into the brain's socket dir.
-BRAIN = """
-children = SpawnedChildren(SYSTEM, lambda _entry: None)
-brain = (await start(launch, BrainSession(launch.session), clock=SYSTEM, record=lambda _entry: None, children=children, pseudoterminals=SpawnedPseudoterminals(children), listen=listen_on_loopback)).brain
-print(brain.shell, brain.pid, _child_of(brain.pid), flush=True)
-"""
+# Each run by the test it is named for, in a process of its own: a hands that dies, and loops that end as it starts.
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
 @pytest.mark.outside
-@pytest.mark.parametrize("started", [BRAIN], ids=["brain"])
-async def test_a_hands_that_dies_without_stopping_its_claude_code_leaves_nothing_it_started_running(tmp_path: Path, fake_claude: Path, started: str) -> None:
-    # hands killed outright: no stop, no cleanup, only the kernel's hangup of the terminal it held.
-    # Its temp dir is the test's, so what a dead hands leaves there - the brain's socket dir - goes with the test.
+async def test_a_hands_that_dies_without_stopping_its_claude_code_leaves_nothing_it_started_running(tmp_path: Path, fake_claude: Path) -> None:
     temp = Path(tempfile.mkdtemp(dir="/tmp"))  # short: the sockets in it are held to the unix socket path limit
     pids: list[int] = []
 
@@ -1423,9 +1417,7 @@ async def test_a_hands_that_dies_without_stopping_its_claude_code_leaves_nothing
             return False
         return True
 
-    script = "import asyncio, os, pickle, sys\nfrom hands.brain.session import BrainSession\nfrom hands.brain.process import _child_of, listen_on_loopback, start\nfrom hands.clock import SYSTEM\nfrom hands.sessions.child import SpawnedChildren\nfrom hands.sessions.pseudoterminal import SpawnedPseudoterminals\nasync def main():\n    launch = pickle.load(sys.stdin.buffer)\n"
-    script += "".join(f"    {line}\n" for line in started.strip().splitlines()) + "    os._exit(0)\nasyncio.run(main())\n"
-    hands = await asyncio.create_subprocess_exec(sys.executable, "-c", script, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, "TMPDIR": str(temp)})
+    hands = await asyncio.create_subprocess_exec(sys.executable, str(FIXTURES / "brain_dies.py"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, "TMPDIR": str(temp)})
     try:
         out, err = await asyncio.wait_for(hands.communicate(pickle.dumps(launch(tmp_path))), 30)
         assert hands.returncode == 0, err.decode()
@@ -1443,53 +1435,6 @@ async def test_a_hands_that_dies_without_stopping_its_claude_code_leaves_nothing
         shutil.rmtree(temp)
 
 
-# A loop that ends as the brain starts: asyncio.run cancels every task at once, the launch's included, wherever it is.
-# Ended a tick later each time, so one ends in the tick the brain is spawned in, which no step in time is sure to hit;
-# then a tenth of a second later each time, so others end past the spawn: in the launch's own stop of what it spawned, or
-# in the stop of the brain it started, as the daemon stops the brain it holds.
-# Run in a process of its own, since a loop that never closes would take the test run down with it.
-SHUT_DOWN = """
-import asyncio, contextlib, math, os, pickle, sys
-from hands.brain.session import BrainSession
-from hands.brain.process import listen_on_loopback, start
-from hands.clock import SYSTEM
-from hands.sessions import pseudoterminal
-from hands.sessions.child import SpawnedChildren
-
-launch = pickle.load(sys.stdin.buffer)
-# A close that only a fallback would end, the stop's kill or giving up on the terminal, is a hang here, and so fails,
-# where on the real clock it was a close seconds late that only a bound on the time could tell from a loaded machine.
-pseudoterminal.STOP_SECONDS = pseudoterminal.DRAIN_SECONDS = math.inf
-
-class Ended(Exception):
-    pass
-
-async def run() -> None:
-    children = SpawnedChildren(SYSTEM, lambda _entry: None)
-    brain = (await start(launch, BrainSession(launch.session), clock=SYSTEM, record=lambda _entry: None, children=children, pseudoterminals=pseudoterminal.SpawnedPseudoterminals(children), listen=listen_on_loopback)).brain
-    await brain.stop()
-
-async def ends(ticks: int, seconds: float) -> None:
-    launched = asyncio.create_task(run())
-    for _ in range(ticks):
-        await asyncio.sleep(0)
-    await asyncio.sleep(seconds)
-    # A launch that failed before the loop ended is the test's failure, never a loop that closed with nothing started.
-    if launched.done() and not launched.cancelled() and (error := launched.exception()) is not None:
-        raise error
-    raise Ended
-
-for ticks, seconds in [*((ticks, 0.0) for ticks in range(40)), *((0, tenths / 10) for tenths in range(1, 16))]:
-    with contextlib.suppress(Ended):
-        asyncio.run(ends(ticks, seconds))
-    try:
-        os.waitpid(-1, os.WNOHANG)
-        sys.exit(f"a fritter was left unreaped when the loop ended {ticks} ticks and {seconds}s into the launch")
-    except ChildProcessError:
-        pass
-    # This loop closed, with nothing it started left unreaped.
-    print(ticks, seconds, flush=True)
-"""
 # One loop is a launch and its close, each in a process of its own: 0.4 s at most at load 50. A loop this long without
 # closing is not closing.
 LOOP_SECS = 30.0
@@ -1499,12 +1444,13 @@ LOOP_SECS = 30.0
 @pytest.mark.outside
 @pytest.mark.timeout(600)
 async def test_a_loop_ended_as_the_brain_starts_closes_and_leaves_nothing_it_started_running(tmp_path: Path, fake_claude: Path) -> None:
-    """The daemon's shutdown cancels the brain's launch wherever it is, and must not then wait for ever on what it spawned.
+    """The daemon's shutdown cancels the brain's launch wherever it is, and must not then wait for ever on what it spawned,
+    nor close only through a fallback: a kill of what did not stop, or a terminal given up on.
 
     Python 3.12's asyncio subprocesses did: cancelled before the transport's own task first ran, they waited for an exit
     nothing would deliver."""
     temp = Path(tempfile.mkdtemp(dir="/tmp"))  # short: the sockets in it are held to the unix socket path limit
-    hands = await asyncio.create_subprocess_exec(sys.executable, "-c", SHUT_DOWN, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, "TMPDIR": str(temp)})
+    hands = await asyncio.create_subprocess_exec(sys.executable, str(FIXTURES / "brain_shut_down.py"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, "TMPDIR": str(temp)})
     assert hands.stdin is not None and hands.stdout is not None and hands.stderr is not None
     errors = asyncio.ensure_future(hands.stderr.read())
     closed: list[str] = []
@@ -1527,6 +1473,8 @@ async def test_a_loop_ended_as_the_brain_starts_closes_and_leaves_nothing_it_sta
             await hands.wait()
         shutil.rmtree(temp)
     assert hands.returncode == 0, (await errors).decode()[-2000:]
+    # The loops reached past the brain's spawn, so its close was among what they ended.
+    assert any(line.split()[2] == "True" for line in closed), closed
     # The claude each fritter started ends with the terminal its fritter's end hangs up.
     await until(lambda: not running(tmp_path))
 

@@ -37,8 +37,7 @@ def main_on_fakes(argv: Sequence[str], clock: Clock = SYSTEM, pin: pinned.Pin = 
     edit here: a table of launchd alone, indicators that start nothing, a Mac with no managed policy, and children that
     stand in for `security` alone, a keychain holding no token, and pseudo-terminals that stand in for no program, where
     the test names none of its own."""
-    return cli.main(
-        argv, clock, pin, release,
+    return cli.main(argv, clock, pin, release, parties=cli.Parties(
         processes=named.get("processes", processes()), indicators=named.get("indicators", FakeIndicators()), machine=named.get("machine", UNMANAGED),
         children_on=named.get("children_on", Programs({"security": NO_TOKEN})), pseudoterminals_on=named.get("pseudoterminals_on", lambda _clock, _emit: FakePseudoterminals()),
-    )  # fmt: skip
+    ))  # fmt: skip

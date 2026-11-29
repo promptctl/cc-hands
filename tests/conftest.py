@@ -42,12 +42,12 @@ from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.workers.runner import WorkerRunner
 
 from hands.brain import pinned
-from hands.brain.process import BrainStart, listen_on_loopback, start
+from hands.brain.process import BrainStart
 from hands.clock import SYSTEM, Clock
 from hands.virtualclock import VirtualClock
 from hands.voice import dtln
 from hands.core.front import FrontUnread, InFront
-from hands.daemon import watchdog
+from hands.daemon import cli, watchdog
 from hands.sessions.audit import Entry, Record, SettingsEdited
 from hands.sessions.delta import BASELINING, PATIENCE, Deltas
 from hands.sessions.child import ChildrenOn, SpawnedChildren
@@ -332,10 +332,9 @@ def spawned_terminals(clock: Clock) -> SpawnedPseudoterminals:
 
 
 def spawned_brain(clock: Clock, record: Record) -> BrainStart:
-    """The brain's start on the real parties, as hands.daemon.cli binds it, for an `outside` test: on the clock the test
-    names, its children's events recorded with the brain's, and its hooks heard on loopback."""
-    children = SpawnedChildren(clock, record)
-    return partial(start, clock=clock, record=record, children=children, pseudoterminals=SpawnedPseudoterminals(children), listen=listen_on_loopback)
+    """The brain's start on the real parties, bound by hands.daemon.cli's `brain_start`, for an `outside` test: on the
+    clock the test names, its children's events recorded with the brain's."""
+    return cli.brain_start(SpawnedChildren(clock, record), cli.spawned_pseudoterminals, record)
 
 
 def shell_without_hands_settings() -> dict[str, str]:

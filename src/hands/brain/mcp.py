@@ -19,10 +19,10 @@ from aiohttp import web
 from loguru import logger
 
 from hands.clock import Clock
-from hands.core import loopback
 from hands.core.bearer import bearer, bears
 from hands.core.trace import Span
 from hands.sessions.audit import Record, said
+from hands.sessions.onloopback import on_loopback
 from hands.sessions.payload import NotJson, Payload, Rejected
 from hands.sessions.wide import annotate, begun, continuing, fail, unit
 from hands.voice.answered import answered_then
@@ -175,10 +175,7 @@ async def serve_mcp(clock: Clock, tools: Sequence[Tool[Answer]], record: Record,
     # [LAW:no-ambient-temporal-coupling] a client that hangs up mid-call does not cancel it: a tool whose effect is half
     # done is worse than one whose result nobody reads, and the draft tools say so of themselves.
     runner = web.AppRunner(app, access_log=None, handler_cancellation=False)
-    await runner.setup()
-    site = web.TCPSite(runner, loopback.HOST, 0)
-    await site.start()
-    host, port = runner.addresses[0][:2]
+    host, port = await on_loopback(runner)
     return McpServer(url=f"http://{host}:{port}{PATH}", token=token, runner=runner)
 
 

@@ -48,7 +48,7 @@ from hands.voice.portaudio import Listed, Lists, default_input, default_output, 
 if TYPE_CHECKING:
     from loguru import Message, Record
 
-    from hands.brain.process import Method
+    from hands.brain.process import BrainStart, Method
 
 # loguru's default line, with the message in its visible form.
 LINE = (
@@ -202,18 +202,43 @@ def spawned_pseudoterminals(clock: Clock, emit: Callable[[wide.WideEvent], None]
     return SpawnedPseudoterminals(SpawnedChildren(clock, emit))
 
 
+@dataclass(frozen=True)
+class Parties:
+    """[LAW:effects-at-boundaries] what every command reaches the world through, bound once by `entry`: the processes it
+    reads and signals, what shows a run's indicator, the Mac whose Claude Code policy the brain runs under, what makes
+    the children each command runs, and what makes the pseudo-terminals a command runs a program on.
+
+    [LAW:locality-or-seam] handed down whole, so a party the root gains is a field here and its binding in `entry`, and
+    only what reaches it changes."""
+
+    processes: Processes
+    indicators: Indicators
+    machine: configdir.Machine
+    children_on: ChildrenOn
+    pseudoterminals_on: PseudoterminalsOn
+
+
 def entry() -> int:
     """The `hands` script: loguru's default sink, DEBUG on stderr, let go of once as the process starts, so what it prints
     is the terminal's that `logging_to` sets up; then the command its arguments name."""
     logger.remove(0)
-    return main(processes=KERNEL, indicators=SpawnedIndicators(), machine=configdir.this_machine(), children_on=SpawnedChildren, pseudoterminals_on=spawned_pseudoterminals)
+    return main(parties=Parties(processes=KERNEL, indicators=SpawnedIndicators(), machine=configdir.this_machine(), children_on=SpawnedChildren, pseudoterminals_on=spawned_pseudoterminals))
+
+
+def brain_start(children: Children, pseudoterminals_on: PseudoterminalsOn, record: audit.Record) -> "BrainStart":
+    """[LAW:one-source-of-truth] the brain's start, as every run binds it: on `children` and their clock, hands' client of
+    its pane on the pseudo-terminals `pseudoterminals_on` makes on that clock, its events in `record`, and its hooks heard
+    on loopback."""
+    # Imported here, as in `loaded`, so that `hands status` answers without loading Pipecat.
+    from hands.brain import process
+
+    return partial(process.start, record=record, children=children, pseudoterminals_on=pseudoterminals_on, listen=process.listen_on_loopback)
 
 
 # [LAW:effects-at-boundaries] the one clock every command reads time, ids, and randomness from, the pin of the Claude
-# Code its brain runs, where `hands install-brain` fetches that pin's builds from, the processes every command reads and
-# signals, what shows a run's indicator, the Mac whose Claude Code policy the brain runs under, what makes the children
-# each command runs, and what makes the pseudo-terminals a command runs a program on, each bound here for every command.
-def main(argv: Sequence[str] | None = None, clock: Clock = SYSTEM, pin: pinned.Pin = pinned.PIN, release: pinned.Source = pinned.RELEASE, *, processes: Processes, indicators: Indicators, machine: configdir.Machine, children_on: ChildrenOn, pseudoterminals_on: PseudoterminalsOn) -> int:
+# Code its brain runs, where `hands install-brain` fetches that pin's builds from, and the parties every command reaches
+# the world through, each bound here for every command.
+def main(argv: Sequence[str] | None = None, clock: Clock = SYSTEM, pin: pinned.Pin = pinned.PIN, release: pinned.Source = pinned.RELEASE, *, parties: Parties) -> int:
     parser = argparse.ArgumentParser(prog="hands")
     parser.add_argument("--version", action="version", version=f"hands {version('hands')}", help="print the version of hands installed, which is its release's tag, and exit")
     parser.add_argument("--home", type=Path, help="where the socket, sessions, and heartbeat live (default: HANDS_HOME, or ~/.hands)")
@@ -262,15 +287,15 @@ def main(argv: Sequence[str] | None = None, clock: Clock = SYSTEM, pin: pinned.P
                 # fetches a voice, so no other starts the keychain's reader; once there is a log, which tells of it.
                 from hands.voice.library import hub_token
 
-                if (token := hub_token(children_on(clock, audit_log.record), os.environ)) is not None:
+                if (token := hub_token(parties.children_on(clock, audit_log.record), os.environ)) is not None:
                     os.environ["HF_TOKEN"] = token
                 # [LAW:one-source-of-truth] the live environment, not a copy of it: a restart is execv in this process, so
                 # what the start and every weigh of an edit judge is what the restart runs in.
-                return run_daemon(clock, processes, indicators, children_on, pseudoterminals_on, home, pin, machine, os.environ, audit_log, handover, arguments.model, arguments.level)
+                return run_daemon(clock, parties, home, pin, os.environ, audit_log, handover, arguments.model, arguments.level)
             case "tmux-status":
-                return show_segment(clock, processes, home)
+                return show_segment(clock, parties.processes, home)
             case _:
-                return commanded(clock, processes, children_on, pseudoterminals_on, home, pin, machine, release, audit_log.record, arguments)
+                return commanded(clock, parties, home, pin, release, audit_log.record, arguments)
 
 
 def handed_over(parser: argparse.ArgumentParser, indicator: Pid | None, level: Level | None) -> Handover | None:
@@ -317,7 +342,7 @@ def model_flag(text: str) -> OfferedModel:
         raise Rejected(f"--model: {error}") from error
 
 
-def run_daemon(clock: Clock, processes: Processes, indicators: Indicators, children_on: ChildrenOn, pseudoterminals_on: PseudoterminalsOn, home: Home, pin: pinned.Pin, machine: configdir.Machine, environment: Mapping[str, str], audit_log: audit.AuditLog, handover: Handover | None, model: str | None, level_flag: Level | None) -> int:
+def run_daemon(clock: Clock, parties: Parties, home: Home, pin: pinned.Pin, environment: Mapping[str, str], audit_log: audit.AuditLog, handover: Handover | None, model: str | None, level_flag: Level | None) -> int:
     """`hands run`: the daemon, whose units of work are its start and every one it runs, never one command's.
 
     [LAW:nothing-unseen] it is a command not inside a hands.command event: held open over the run, that event would
@@ -347,15 +372,15 @@ def run_daemon(clock: Clock, processes: Processes, indicators: Indicators, child
                 held = None if handover is None else heart
                 # Read once the home is this run's, before its first heartbeat replaces it. A restart's run before it was
                 # told to stop, which is no crash, however long the start took that its last heartbeat may read as gone quiet.
-                after_crash = handover is None and crashed_before(clock, processes, home)
+                after_crash = handover is None and crashed_before(clock, parties.processes, home)
                 run_start.heard(after_crash=after_crash)
-                settings = door(home, pin, machine, environment, model, run_start)
+                settings = door(home, pin, parties.machine, environment, model, run_start)
             except CannotStart as cannot:
                 run_start.ended(audit_log.record, cannot)
                 refuse(cannot, held)
                 return 1
             try:
-                ran: Literal["quit"] | Handover | CannotStart = run_here(clock, processes, indicators, children_on, pseudoterminals_on, home, pin, machine, environment, handover, after_crash, settings, heart, audit_log, run_start)
+                ran: Literal["quit"] | Handover | CannotStart = run_here(clock, parties, home, pin, environment, handover, after_crash, settings, heart, audit_log, run_start)
             except* CannotStart as cannot:
                 # The run's launch ended the start, failed with this reason, on the edge the settings chose. A start is
                 # refused once, and said so even where another error raised with it is raised on past this block.
@@ -376,7 +401,7 @@ def run_daemon(clock: Clock, processes: Processes, indicators: Indicators, child
                     execv(invocation(home, "run", *next_run.arguments(), *(() if settings.model is None else (f"--model={settings.model}",))))
 
 
-def commanded(clock: Clock, processes: Processes, children_on: ChildrenOn, pseudoterminals_on: PseudoterminalsOn, home: Home, pin: pinned.Pin, machine: configdir.Machine, release: pinned.Source, record: audit.Record, arguments: argparse.Namespace) -> int:
+def commanded(clock: Clock, parties: Parties, home: Home, pin: pinned.Pin, release: pinned.Source, record: audit.Record, arguments: argparse.Namespace) -> int:
     """Run the command `arguments` name as one unit of work, and its exit code.
 
     [LAW:nothing-unseen] the one layer every command but `run` and `tmux-status` passes through, so each invocation is one hands.command
@@ -388,7 +413,7 @@ def commanded(clock: Clock, processes: Processes, children_on: ChildrenOn, pseud
     with wide.unit("hands.command", record, wide.begun(clock)):
         # The home the command ran on, wherever it came from: --home, HANDS_HOME, or ~/.hands.
         wide.annotate(command=arguments.command, home=home.root, **as_facts(arguments))
-        ended = dispatch(clock, processes, children_on, pseudoterminals_on, home, pin, machine, release, arguments, record)
+        ended = dispatch(clock, parties, home, pin, release, arguments, record)
         wide.annotate(exit_code=exits.code_of(ended))
         match ended:
             case exits.Failed(code=code, why=why):
@@ -416,10 +441,11 @@ def as_fact(value: object) -> wide.Fact:
             raise TypeError(f"an argument parsed as a {type(other).__name__}, which no hands.command event carries")
 
 
-def dispatch(clock: Clock, processes: Processes, children_on: ChildrenOn, pseudoterminals_on: PseudoterminalsOn, home: Home, pin: pinned.Pin, machine: configdir.Machine, release: pinned.Source, arguments: argparse.Namespace, record: audit.Record) -> exits.Exit:
+def dispatch(clock: Clock, parties: Parties, home: Home, pin: pinned.Pin, release: pinned.Source, arguments: argparse.Namespace, record: audit.Record) -> exits.Exit:
     """Run the command `arguments` name, other than `run`, recording through `record`; its exit code."""
     # What runs the command's children: on its clock, each child's event recorded with its own.
-    children = children_on(clock, record)
+    children = parties.children_on(clock, record)
+    processes, machine = parties.processes, parties.machine
     match arguments.command:
         case "status":
             return report(clock, processes, home)
@@ -451,7 +477,7 @@ def dispatch(clock: Clock, processes: Processes, children_on: ChildrenOn, pseudo
             # Imported here so that no other command loads aiortc.
             from hands.daemon.smoke import run_smoke
 
-            return run_smoke(children, pseudoterminals_on(clock, record), processes, home)
+            return run_smoke(children, parties.pseudoterminals_on(clock, record), processes, home)
         case "indicator":
             # Imported here so that nothing else in `hands` loads AppKit.
             # [LAW:no-ambient-temporal-coupling] the parent is read before AppKit loads, not after: a parent that exits
@@ -560,17 +586,17 @@ def holder(descriptor: int) -> int | None:
     return None if kind == fcntl.F_UNLCK else pid
 
 
-def run_here(clock: Clock, processes: Processes, indicators: Indicators, children_on: ChildrenOn, pseudoterminals_on: PseudoterminalsOn, home: Home, pin: pinned.Pin, machine: configdir.Machine, environment: Mapping[str, str], handover: Handover | None, after_crash: bool, settings: Settings, heart: heartbeat.Heart, audit_log: audit.AuditLog, run_start: Start) -> Literal["quit"] | Handover:
+def run_here(clock: Clock, parties: Parties, home: Home, pin: pinned.Pin, environment: Mapping[str, str], handover: Handover | None, after_crash: bool, settings: Settings, heart: heartbeat.Heart, audit_log: audit.AuditLog, run_start: Start) -> Literal["quit"] | Handover:
     """hands run in this process, on what the run before handed over if it was one, until it is told to stop: a quit, or
     a restart and what it hands the next run.
     Raises CannotStart where it cannot start, once its heartbeat says starting."""
     # [LAW:no-ambient-temporal-coupling] the first heartbeat goes out before Pipecat is imported and its models load,
     # seconds of silence in which the file would otherwise still name the process that died.
     heart.beat("starting", None, 0, listening=False, degraded=())
-    run_start.heard(previous_indicator=None if handover is None else indicators.retire(handover.indicator, clock))
+    run_start.heard(previous_indicator=None if handover is None else parties.indicators.retire(handover.indicator, clock))
     # [LAW:dataflow-not-control-flow] every run shows itself through an indicator it started, on the code it runs: one
     # kept across a restart would judge this run's heartbeat by the code the run before had.
-    shown = indicators.show(home)
+    shown = parties.indicators.show(home)
     # [LAW:nothing-unseen] the pid a restart hands on to be retired, so the start says which indicator it showed.
     run_start.heard(indicator=shown)
     # [LAW:one-source-of-truth] what the collector is failing to take is folded from the Exported lines as they are written.
@@ -581,7 +607,7 @@ def run_here(clock: Clock, processes: Processes, indicators: Indicators, childre
     levels = Levels(starts_at(handover))
     with exporting(settings.config.collector, exports.record, clock) as exported:
         record = told_on_terminal(exported)
-        ending = asyncio.run(launch(lambda: loaded(clock, processes, children_on, pseudoterminals_on, home, pin, machine, environment, settings, heart, record, exports.degraded, after_crash, run_start, levels, levels), levels, heart, exports.degraded, lambda: edited(home, pin, machine, environment, record, settings, clock), record, run_start, clock))
+        ending = asyncio.run(launch(lambda: loaded(clock, parties, home, pin, environment, settings, heart, record, exports.degraded, after_crash, run_start, levels, levels), levels, heart, exports.degraded, lambda: edited(home, pin, parties.machine, environment, record, settings, clock), record, run_start, clock))
     match ending:
         case "quit":
             return "quit"
@@ -670,10 +696,9 @@ async def launch(
             loop.remove_signal_handler(signal_number)
 
 
-def loaded(clock: Clock, processes: Processes, children_on: ChildrenOn, pseudoterminals_on: PseudoterminalsOn, home: Home, pin: pinned.Pin, machine: configdir.Machine, environment: Mapping[str, str], settings: Settings, heart: heartbeat.Heart, record: audit.Record, degraded: Callable[[], tuple[heartbeat.Degradation, ...]], after_crash: bool, run_start: Start, listening: Listening, driving: Driving) -> Run:
+def loaded(clock: Clock, parties: Parties, home: Home, pin: pinned.Pin, environment: Mapping[str, str], settings: Settings, heart: heartbeat.Heart, record: audit.Record, degraded: Callable[[], tuple[heartbeat.Degradation, ...]], after_crash: bool, run_start: Start, listening: Listening, driving: Driving) -> Run:
     """hands' run, once the seconds it takes to import Pipecat have passed."""
     # Imported here, so that `hands status` answers without loading Pipecat.
-    from hands.brain import process
     from hands.daemon.run import Configured, configured_from, run
     from hands.sessions.launchservices import LaunchServices
     from hands.sessions.typing import FritterSockets
@@ -683,15 +708,14 @@ def loaded(clock: Clock, processes: Processes, children_on: ChildrenOn, pseudote
     mlxthread.call(memory.limit_cache)
 
     path = environment.get("PATH", "")
+    processes, machine = parties.processes, parties.machine
     # [LAW:one-source-of-truth] the run's one children, on its clock, each child's event recorded with the run's: what
-    # its terminals, its screen and its configure are built on here, and the run itself runs on.
-    children = children_on(clock, record)
+    # its terminals, its screen, its brain and its configure are built on here, and the run itself runs on.
+    children = parties.children_on(clock, record)
     # [LAW:effects-at-boundaries] the run's one adapter of the user's tmux servers, found on the run's PATH once; its
     # fritters' and the Mac's screen's are built with the run.
     terminals = tmux.on_path(children, path)
-    # [LAW:effects-at-boundaries] the brain started on the run's clock and children, its events recorded with the run's,
-    # hands' client of its pane on pseudo-terminals made on them, and its hooks heard on loopback.
-    start_brain = partial(process.start, clock=clock, record=record, children=children, pseudoterminals=pseudoterminals_on(clock, record), listen=process.listen_on_loopback)
+    start_brain = brain_start(children, parties.pseudoterminals_on, record)
     # This run is hands running, and the backend it reaches is the one it was configured on.
     running = readiness.Ready("hands running", f"hands is running here: pid {os.getpid()}")
 

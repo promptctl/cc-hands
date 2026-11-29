@@ -25,13 +25,9 @@ from hands.brain import configdir, pinned
 from hands.clock import SYSTEM, Clock
 from hands.daemon import cli, watchdog
 from hands.daemon.config import Config, Settings
-from hands.daemon.indicatorprocess import Indicators
 from hands.daemon.starting import CannotStart, Handover, Start
 from hands.sessions import audit, heartbeat
-from hands.sessions.child import ChildrenOn
-from hands.sessions.pseudoterminal import PseudoterminalsOn
 from hands.sessions.home import Home
-from hands.sessions.processes import Processes
 
 # How often `beats` kicks: a twentieth of the deadline, so only a stall of nearly all of it ends the run.
 KICKS_PER_DEADLINE = 20
@@ -48,7 +44,7 @@ def stuck() -> NoReturn:
         time.sleep(0.05)
 
 
-def hung(clock: Clock, processes: Processes, indicators: Indicators, children_on: ChildrenOn, pseudoterminals_on: PseudoterminalsOn, home: Home, pin: pinned.Pin, machine: configdir.Machine, environment: Mapping[str, str], handover: Handover | None, after_crash: bool, settings: Settings, heart: heartbeat.Heart, audit_log: audit.AuditLog, run_start: Start) -> Literal["quit"] | Handover:
+def hung(clock: Clock, parties: cli.Parties, home: Home, pin: pinned.Pin, environment: Mapping[str, str], handover: Handover | None, after_crash: bool, settings: Settings, heart: heartbeat.Heart, audit_log: audit.AuditLog, run_start: Start) -> Literal["quit"] | Handover:
     heart.beat("starting", None, 0, listening=False, degraded=())
     stuck()
 

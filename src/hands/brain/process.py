@@ -54,6 +54,7 @@ from hands.core.runningon import RunningOn
 from hands.voice.offeredmodels import OfferedModel
 from hands.darwin import child_pids
 from hands.sessions.audit import LoginReported, Record
+from hands.sessions.onloopback import on_loopback
 from hands.sessions.registry import Sessions, StopHeld, unread, untyped
 from hands.sessions.reader import READ_SECONDS, Reader
 from hands.sessions.tail import Tails
@@ -64,7 +65,7 @@ from hands.sessions.processes import parse_pid
 from hands.sessions.child import Children, Exited, Lost, NeverStarted, Ran, Unreaped, said
 from hands.sessions.files import replace_whole
 from hands.sessions.heartbeat import LOGIN_EXPIRED, Degradation
-from hands.sessions.pseudoterminal import COLS, ROWS, STOP_SECONDS, ClaudeCode, Pseudoterminals
+from hands.sessions.pseudoterminal import COLS, ROWS, STOP_SECONDS, ClaudeCode, Pseudoterminals, PseudoterminalsOn
 from hands.core.tmux import Unanswered
 from hands.sessions.panes import socket_directory
 from hands.sessions.terminals import Unconfirmed, Untyped
@@ -469,9 +470,10 @@ class InTmux:
         # and by kill(pid, 0) alone, which a reused pid passes, until promptctl-testing-c3u.fhu.
         while not (self._workspace / "status").exists() and (shell := self.shell) is not None and _alive(shell):
             await self._children.clock.sleep(0.02)
+        # [LAW:parse-dont-validate] the shell moves the status into place whole, so one there is fritter's code.
         try:
             return int((self._workspace / "status").read_text())
-        except (FileNotFoundError, ValueError):
+        except FileNotFoundError:
             return PANE_ENDED
 
     async def stop(self) -> None:
@@ -567,7 +569,7 @@ async def in_tmux(children: Children, pseudoterminals: Pseudoterminals, station:
         # What the pane showed as fritter ended, kept past the pane: what hands' client drew is tmux's repaint of it.
         # Kept only when it was read: a pane already gone leaves what hands' client drew as the word.
         f'{shlex.quote(tmux)} -S {shlex.quote(str(socket))} capture-pane -p -J -t "$TMUX_PANE" > {shlex.quote(str(workspace / "shown.new"))} && mv {shlex.quote(str(workspace / "shown.new"))} {shlex.quote(str(workspace / "shown"))}\n'
-        f"echo $code > {shlex.quote(str(status))}\n"
+        f"echo $code > {shlex.quote(str(workspace / 'status.new'))} && mv {shlex.quote(str(workspace / 'status.new'))} {shlex.quote(str(status))}\n"
         f'{shlex.quote(tmux)} -S {shlex.quote(str(socket))} kill-session -t "$TMUX_PANE"\n'
     )
     tmuxed = shlex.join([tmux, "-S", str(socket)])
@@ -1092,18 +1094,21 @@ class BrainTypist(Protocol):
     def press(self, key: Keystroke) -> None: ...
 
 
-class HookListener(Protocol):
-    """Where the brain's hooks are posted, as the brain's stop lets go of it: an aiohttp `AppRunner`, or a test's."""
+@dataclass(frozen=True)
+class HookListener:
+    """Where the brain's hooks are posted: the URL the brain is told to post each to, and what lets go of it as the
+    brain stops."""
 
-    async def cleanup(self) -> None: ...
+    url: str
+    close: Callable[[], Awaitable[None]]
 
 
 # What answers a hook the brain posted, by its event and body, with the body its post is answered with: the brain's
 # `posted`, once there is a brain.
 type Posting = Callable[[str, bytes], Awaitable[Mapping[str, object]]]
-# What starts the listener the brain posts its hooks to, each answered by the Posting it is handed once there is one:
-# the listener, and the URL the brain is told to post to. `listen_on_loopback` is the real one.
-type Listen = Callable[["asyncio.Future[Posting]"], Awaitable[tuple[HookListener, str]]]
+# What starts the listener the brain posts its hooks to, each answered by the Posting it is handed once there is one.
+# `listen_on_loopback` is the real one.
+type Listen = Callable[[asyncio.Future[Posting]], Awaitable[HookListener]]
 
 
 class Brain:
@@ -1703,7 +1708,7 @@ class Brain:
             # Each let go however the steps went: last held, first let go.
             async with contextlib.AsyncExitStack() as held:
                 held.callback(shutil.rmtree, self._sockets)
-                held.push_async_callback(self._listener.cleanup)
+                held.push_async_callback(self._listener.close)
                 held.push_async_callback(cancel_and_wait, self._reading)
                 # [LAW:single-enforcer] the turn in flight is stopped the one way a turn is, and nothing if none is; a turn
                 # Claude Code opened itself, which no turn waits on, ends with the terminal.
@@ -2128,17 +2133,20 @@ class BrainUp:
     running_on: RunningOn
 
 
-# What starts the brain on a launch, in the conversation it is moved through: `start`, with the clock, the record and the
-# parties it reaches the world through bound by the composition root.
+# What starts the brain on a launch, in the conversation it is moved through: `start`, with the record and the parties
+# it reaches the world through bound by the composition root (hands.daemon.cli.brain_start).
 type BrainStart = Callable[[Launch, BrainSession], Awaitable[BrainUp]]
 
 
-async def start(launch: Launch, session: BrainSession, *, clock: Clock, record: Record, children: Children, pseudoterminals: Pseudoterminals, listen: Listen) -> BrainUp:
-    """Start the brain under fritter in its tmux session (`in_tmux`), on the login its backend was parsed with; every bound
-    the brain keeps, a typed turn's take among them, passes on `clock`. `session` is moved by the brain alone, as its
-    Claude Code moves: whatever reads it reads where the brain is. [LAW:effects-at-boundaries] it runs tmux with
-    `children`, starts hands' client of its pane on `pseudoterminals`, and listens for its hooks with `listen`, each
-    bound by the composition root."""
+async def start(launch: Launch, session: BrainSession, *, record: Record, children: Children, pseudoterminals_on: PseudoterminalsOn, listen: Listen) -> BrainUp:
+    """Start the brain under fritter in its tmux session (`in_tmux`), on the login its backend was parsed with. `session`
+    is moved by the brain alone, as its Claude Code moves: whatever reads it reads where the brain is.
+
+    [LAW:one-source-of-truth] the brain's one clock is its children's: every bound it keeps, a typed turn's take among
+    them, passes on it, and hands' client of its pane runs on pseudo-terminals made on it, their events in `record`.
+    [LAW:effects-at-boundaries] it runs tmux with `children`, that client on `pseudoterminals_on`'s pseudo-terminals,
+    and hears its hooks through `listen`."""
+    clock = children.clock
     station = launch.station
     # [LAW:nothing-unseen] the launch is one event, from the spawn until the brain's own start is applied, or what failed it.
     with unit("brain.launch", record, begun(clock)):
@@ -2162,54 +2170,55 @@ async def start(launch: Launch, session: BrainSession, *, clock: Clock, record: 
         # Whole or not at all: Claude Code reloads the file as it changes, and a half-written one binds nothing.
         replace_whole(station.config_dir / "keybindings.json", json.dumps(KEYBINDINGS, indent=2) + "\n", 0o644)
         annotate(keybindings=SUBMIT)
-        # [LAW:no-ambient-temporal-coupling] the listener is up before the brain is spawned, and the brain exists once
-        # fritter has started its Claude Code: a hook posted between waits for the brain, behind no other hook. No turn
-        # is typed in that window, so only its start, or an MCP server's Elicitation, can come.
-        posting: asyncio.Future[Posting] = asyncio.get_running_loop().create_future()
-        listener, url = await listen(posting)
-        # A unix socket's path is capped near 104 bytes on macOS, so not under the brain's own directory.
-        sockets = Path(tempfile.mkdtemp(prefix="hands-brain-"))
-        running: InTmux | None = None
-        brain: Brain | None = None
-        # [LAW:single-enforcer] one bound on the whole launch, from the spawn to its own start.
-        by = clock.now() + START_SECONDS
         try:
-            running = await in_tmux(children, pseudoterminals, station, launch.account, [str(fritter), "--socket-dir", str(sockets), "--", *command(launch, url)], sockets)
-            annotate(tmux_session=brain_session(station.config_dir))
-            typist, wrapper, shell = await _until(clock, running, by, partial(_typist, running, sockets))
-            annotate(pid=wrapper)
-            brain = Brain(running, wrapper, shell, session, typist, listener, sockets, station.config_dir, station.cwd, record, here(), clock, read_every(READ_SECONDS))
-            posting.set_result(brain.posted)
-            # [LAW:no-ambient-temporal-coupling] up once its input is and its own start is applied, the conversation it
-            # launched in held, so the next start resumes what this one says. The brain answers every hook from here,
-            # in whichever order the two come, since Claude Code may wait on its start before it turns its input on.
-            await _until(clock, running, by, partial(_input_up, typist))
-            await brain.started(by)
-            # Where nothing hands could read was reported, the model is the one the brain was launched on, its context used
-            # not known; the event says which.
-            match await brain.reported(by):
-                case RunningOn() as running_on:
-                    reported = "posted"
-                case unreported:
-                    running_on, reported = RunningOn(station.model, None), unreported
-            annotate(running_on=running_on.model, context_used=running_on.context_used, reported=reported)
-        except BaseException as error:
-            # [LAW:no-silent-failure] a start that fails or is cancelled leaves nothing running: the brain is in a session of
-            # its own, which nothing but hands' own end would hang up. A brain made stops its listener as it stops, so no
-            # start it posts late moves what is let go below.
-            if brain is not None:
-                await brain.stop()
-            else:
-                if running is not None:
-                    await running.stop()
-                posting.cancel()
-                await listener.cleanup()
-                shutil.rmtree(sockets)
-            if isinstance(error, Unstartable):
-                # A conversation the brain could not come up in never fails the starts after it: the next begins anew, and
-                # Claude Code keeps its transcript (it exits "No conversation found" on one it cannot read). A start only
-                # cancelled keeps it: a conversation with no transcript yet is begun anew all the same (`conversation`).
-                annotate(let_go=let_go(station.config_dir))
+            # [LAW:no-silent-failure] a start that fails or is cancelled leaves nothing running: each thing it takes is let
+            # go of by this one owner, last taken first, wherever the start stopped. The brain is in a session of its own,
+            # which nothing but hands' own end would hang up.
+            async with contextlib.AsyncExitStack() as held:
+                # [LAW:no-ambient-temporal-coupling] the listener is up before the brain is spawned, and the brain exists
+                # once fritter has started its Claude Code: a hook posted between waits for the brain, behind no other
+                # hook. No turn is typed in that window, so only its start, or an MCP server's Elicitation, can come.
+                posting: asyncio.Future[Posting] = asyncio.get_running_loop().create_future()
+                listener = await listen(posting)
+                held.push_async_callback(listener.close)
+                held.callback(posting.cancel)
+                # A unix socket's path is capped near 104 bytes on macOS, so not under the brain's own directory.
+                sockets = Path(tempfile.mkdtemp(prefix="hands-brain-"))
+                held.callback(shutil.rmtree, sockets)
+                # Every wait for the brain is bounded by `by`, from the spawn to its own start; the spawn's own tmux
+                # commands each by tmux's answer, so the launch is over by whichever ends later.
+                by = clock.now() + START_SECONDS
+                running = await in_tmux(children, pseudoterminals_on(clock, record), station, launch.account, [str(fritter), "--socket-dir", str(sockets), "--", *command(launch, listener.url)], sockets)
+                held.push_async_callback(running.stop)
+                annotate(tmux_session=brain_session(station.config_dir))
+                typist, wrapper, shell = await _until(clock, running, by, partial(_typist, running, sockets))
+                annotate(pid=wrapper)
+                brain = Brain(running, wrapper, shell, session, typist, listener, sockets, station.config_dir, station.cwd, record, here(), clock, read_every(READ_SECONDS))
+                # The brain lets go of its pane, its listener and its sockets as it stops, so no start it posts late moves
+                # what is let go of.
+                held.pop_all()
+                held.push_async_callback(brain.stop)
+                posting.set_result(brain.posted)
+                # [LAW:no-ambient-temporal-coupling] up once its input is and its own start is applied, the conversation
+                # it launched in held, so the next start resumes what this one says. The brain answers every hook from
+                # here, in whichever order the two come, since Claude Code may wait on its start before it turns its
+                # input on.
+                await _until(clock, running, by, partial(_input_up, typist))
+                await brain.started(by)
+                # Where nothing hands could read was reported, the model is the one the brain was launched on, its
+                # context used not known; the event says which.
+                match await brain.reported(by):
+                    case RunningOn() as running_on:
+                        reported = "posted"
+                    case unreported:
+                        running_on, reported = RunningOn(station.model, None), unreported
+                annotate(running_on=running_on.model, context_used=running_on.context_used, reported=reported)
+                held.pop_all()
+        except Unstartable:
+            # A conversation the brain could not come up in never fails the starts after it: the next begins anew, and
+            # Claude Code keeps its transcript (it exits "No conversation found" on one it cannot read). A start only
+            # cancelled keeps it: a conversation with no transcript yet is begun anew all the same (`conversation`).
+            annotate(let_go=let_go(station.config_dir))
             raise
     return BrainUp(brain, running_on)
 
@@ -2228,7 +2237,7 @@ def read_every(seconds: float) -> Callable[[Reader], Awaitable[None]]:
     return lambda reader: reader.keep_reading(seconds)
 
 
-async def listen_on_loopback(posting: "asyncio.Future[Posting]") -> tuple[web.AppRunner, str]:
+async def listen_on_loopback(posting: asyncio.Future[Posting]) -> HookListener:
     """The listener the brain posts its hooks to, on loopback, each answered with what the brain's `posted` settles for
     it, once there is a brain: the real Listen."""
 
@@ -2244,11 +2253,8 @@ async def listen_on_loopback(posting: "asyncio.Future[Posting]") -> tuple[web.Ap
     app = web.Application()
     app.router.add_post("/{event}", hook)
     runner = web.AppRunner(app, access_log=None)
-    await runner.setup()
-    site = web.TCPSite(runner, loopback.HOST, 0)
-    await site.start()
-    host, port = runner.addresses[0][:2]
-    return runner, f"http://{host}:{port}"
+    host, port = await on_loopback(runner)
+    return HookListener(f"http://{host}:{port}", runner.cleanup)
 
 
 class _NotYet(Exception):

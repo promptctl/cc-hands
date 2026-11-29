@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import cast
 
 import aiohttp
-from aiohttp import web
 import pytest
 from hands.virtualclock import VirtualClock
 
@@ -20,7 +19,7 @@ from hands.brain import process
 from hands.brain.configdir import Unstartable
 from hands.sessions.reader import Reader
 from hands.brain.session import BrainSession
-from hands.brain.process import BROKEN, EXIT_SECONDS, INTERRUPT_SECONDS, LET_GO, NOBODY, STOPPED, SUBMIT, LOOK_SECONDS, SETTLE_SECONDS, TAKE_SECONDS, UNREAD, UNVOICED, Asked, Brain, BrainAnswered, BrainGone, BrainStopped, Posting, Untaken, _Turn, listen_on_loopback  # pyright: ignore[reportPrivateUsage]
+from hands.brain.process import BROKEN, EXIT_SECONDS, INTERRUPT_SECONDS, LET_GO, NOBODY, STOPPED, SUBMIT, LOOK_SECONDS, SETTLE_SECONDS, TAKE_SECONDS, UNREAD, UNVOICED, Asked, Brain, BrainAnswered, BrainGone, BrainStopped, HookListener, Posting, Untaken, _Turn, listen_on_loopback  # pyright: ignore[reportPrivateUsage]
 from hands.core.effects import Allow, Deny, Effect, HookReply, Submitted, Summarise, ToldByRecord, ToldByStop, TurnEnding
 from hands.core.runningon import RunningOn
 from hands.core.stopfailure import LoginExpired, StopFailed
@@ -161,7 +160,7 @@ def _built(
     """A brain built as `start` builds it, of fakes: its terminal and typist the test's, fritter 4241 wrapping Claude
     Code PID in session SESSION, working in CWD; read as `reading` reads it, on `clock`, which only the test moves."""
     keys = _Keys()
-    brain = Brain(keys, 4241, 4240, BrainSession(SessionId(SESSION)), keys, _Listener() if listener is None else listener, sockets, config_dir, Path(CWD), record, _launch(clock) if launched is None else launched, clock, reading)
+    brain = Brain(keys, 4241, 4240, BrainSession(SessionId(SESSION)), keys, (_Listener() if listener is None else listener).listening, sockets, config_dir, Path(CWD), record, _launch(clock) if launched is None else launched, clock, reading)
     return brain, keys
 
 
@@ -172,10 +171,10 @@ async def test_a_dialog_between_turns_or_with_a_body_that_does_not_parse_is_answ
     with unit("brain.launch", recorded.append, begun(clock)):
         launched = here()
     brain = _owning(clock, recorded.append, launched)
-    listener, url = await _serving(brain)
+    listener = await _serving(brain)
 
     async def answered(event: str, body: bytes) -> dict[str, object]:
-        async with aiohttp.ClientSession() as client, client.post(f"{url}/{event}", data=body) as reply:
+        async with aiohttp.ClientSession() as client, client.post(f"{listener.url}/{event}", data=body) as reply:
             assert reply.status == 200
             return (await reply.json())["hookSpecificOutput"]
 
@@ -191,7 +190,7 @@ async def test_a_dialog_between_turns_or_with_a_body_that_does_not_parse_is_answ
         questions: dict[str, object] = {**permission, "tool_name": "AskUserQuestion", "tool_input": {"questions": []}}
         assert (await answered("PermissionRequest", json.dumps(questions).encode()))["decision"] == {"behavior": "deny", "message": UNVOICED}
     finally:
-        await listener.cleanup()
+        await listener.close()
     # Each is one event, a part of the brain's launch, the unreadable ones failed saying so.
     unread, elicited_event = events(recorded, "brain.elicitation")
     assert unread.outcome == "failed" and unread.error is not None and unread.error.startswith("hands could not read the Elicitation hook")
@@ -234,7 +233,7 @@ async def test_a_brain_turn_without_hands_tools_is_an_error(errors: list[str]) -
     assert recorded == []
 
 
-async def _serving(brain: Brain) -> tuple[web.AppRunner, str]:
+async def _serving(brain: Brain) -> HookListener:
     """The listener a brain built of fakes has its hooks posted to, answered by its `posted` as `start` wires it."""
     posting: asyncio.Future[Posting] = asyncio.get_running_loop().create_future()
     posting.set_result(brain.posted)
@@ -429,10 +428,10 @@ async def test_a_hook_whose_hearing_fails_unexpectedly_is_said_once_and_the_hook
     # Claude Code's turn p1 in flight, as the model holds it: the turn taken.
     await brain._apply(Located(Membership(SessionId(SESSION), PID, Path(CWD), Path(TRANSCRIPT))))  # pyright: ignore[reportPrivateUsage]
     await brain._apply(Prompted(SessionId(SESSION), 0.0, "default", PromptId("p1"), "probe"))  # pyright: ignore[reportPrivateUsage]
-    listener, url = await _serving(brain)
+    listener = await _serving(brain)
 
     async def answered(event: str, body: Mapping[str, object]) -> dict[str, object]:
-        async with aiohttp.ClientSession() as client, client.post(f"{url}/{event}", data=json.dumps(body).encode()) as reply:
+        async with aiohttp.ClientSession() as client, client.post(f"{listener.url}/{event}", data=json.dumps(body).encode()) as reply:
             assert reply.status == 200
             return (await reply.json())["hookSpecificOutput"]
 
@@ -442,7 +441,7 @@ async def test_a_hook_whose_hearing_fails_unexpectedly_is_said_once_and_the_hook
         permission = {"hook_event_name": "PermissionRequest", **_envelope(), "tool_name": "Write", "tool_input": {"file_path": "/tmp/x"}}
         assert (await answered("PermissionRequest", permission))["decision"] == {"behavior": "deny", "message": NOBODY}
     finally:
-        await listener.cleanup()
+        await listener.close()
     assert taken(errors) == ["the brain's own work failed: ValueError('the log is full')"]
     assert (turn.broken, turn.answered.done(), brain._turn) == (None, False, turn)  # pyright: ignore[reportPrivateUsage]
     assert [event.event for event in recorded if isinstance(event, WideEvent) and event.event != "applied"] == ["brain.elicitation", "brain.permission"]
@@ -914,11 +913,15 @@ def _keys(brain: Brain) -> _Keys:
 
 
 class _Listener:
-    """The brain's hook listener, as the stop lets go of it."""
+    """The brain's hook listener, as the stop lets go of it, where no hook is posted: whether it was let go of."""
 
     cleaned = False
 
-    async def cleanup(self) -> None:
+    @property
+    def listening(self) -> HookListener:
+        return HookListener("http://127.0.0.1:9", self._close)
+
+    async def _close(self) -> None:
         self.cleaned = True
 
 

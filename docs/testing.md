@@ -59,8 +59,7 @@ process host supplies the executable for a relative invocation, and a process ca
 Session readiness, pane routing, liveness and close-session tests cover how those callers use process information.
 
 The programs hands runs, it runs through `Children` (hands.sessions.child), whose real adapter is `SpawnedChildren`, named
-in hands.daemon.cli and, until promptctl-testing-c3u.fhu, where the brain marks the exception it is
-(test_children_boundary.py): `cli.main` is given what makes each command's children, on its
+in hands.daemon.cli alone (test_children_boundary.py): `cli.main` is given what makes each command's children, on its
 clock, and a test gives it tests/fakechildren.py's `Programs` through tests/fakeparties.py's `main_on_fakes`. A test of
 what hands makes of a run gives its code a FakeChildren, the programs it stands in for as values, kept in `asked`: a run
 of a program it was not given is the test's mistake, raised, so no test passes on a run it never meant, and a program the
