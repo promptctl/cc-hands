@@ -17,7 +17,7 @@ runs:
       id: keys
       if: contains(format(',{0},', inputs.weights), format(',{0},', inputs.group))
       shell: bash
-      run: python3 -I src/hands/voice/hub.py github-output >> "$GITHUB_OUTPUT"
+      run: python3 -I tests/weight_caches.py github-output >> "$GITHUB_OUTPUT"
     # [LAW:no-ambient-temporal-coupling] the cache is filled by the `weights` job, which the test jobs come after, never by a test
     # job: a miss stops the job, since a download is what its limit cannot hold.
     - if: steps.keys.outcome == 'success'

@@ -15,6 +15,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from hands.voice.hub import Group
 from shards import Costs, Packed, Shard, partition
 
 # The limit every job is held to, in minutes. A job pays as many as 4 of them besides its tests, so the limit decides how many jobs
@@ -23,7 +24,7 @@ LIMIT = 10
 # Checkout, the environment and the caches: what a job pays before it restores weights.
 BEFORE = 98.0
 # What each group's restore adds to that; the cache of a group is as large as its weights.
-RESTORING: Mapping[str, float] = {"streaming": 59.0, "smart_turn": 3.0, "whisper": 40.0, "voiceprint": 3.0}
+RESTORING: Mapping[Group, float] = {"streaming": 59.0, "smart_turn": 3.0, "whisper": 40.0, "voiceprint": 3.0}
 # uv's start, pytest's collection of the whole suite and the session's fetches, inside the step, which every job pays whatever its
 # shard holds.
 COLLECTION = 73.0
@@ -35,7 +36,7 @@ AFTER = 21.0
 SLOWDOWN = 1.3
 
 
-def restoring(held: frozenset[str]) -> float:
+def restoring(held: frozenset[Group]) -> float:
     return sum(RESTORING[group] for group in held)
 
 
@@ -45,13 +46,14 @@ def need(packed: float) -> float:
     return packed * SLOWDOWN + COLLECTION
 
 
-def budget_of(held: frozenset[str]) -> float:
+def budget_of(held: frozenset[Group]) -> int:
     """The minutes of step a job leaves once it has paid for what comes before the step, the step's ending and what comes after
-    it, to the half minute below: GitHub reads a limit as a number."""
-    return math.floor((LIMIT * 60 - BEFORE - restoring(held) - ENDING - AFTER) / 30) / 2
+    it, to the whole minute below: GitHub cuts a step's limit to its whole minutes (run 45585411605 timed a step of 1.5 out
+    after 1 minute and one of 2.5 after 2, the second as its tests had passed), so a fraction is time the step never has."""
+    return math.floor((LIMIT * 60 - BEFORE - restoring(held) - ENDING - AFTER) / 60)
 
 
-def fits(held: frozenset[str], packed: Packed) -> bool:
+def fits(held: frozenset[Group], packed: Packed) -> bool:
     """Whether a shard of the tests that load `held` holds a test and fits its step: GitHub's job of a shard of none fails."""
     return bool(packed.tests) and need(packed.seconds) <= budget_of(held) * 60
 
@@ -60,7 +62,7 @@ def fits(held: frozenset[str], packed: Packed) -> bool:
 class Entry:
     """An entry of outside.yml's matrix: the shard of the tests that load the groups `weights`, and its step's minutes."""
 
-    weights: frozenset[str]
+    weights: frozenset[Group]
     shard: Shard
 
     def row(self) -> dict[str, object]:
@@ -72,7 +74,7 @@ class Entry:
         return f'          - {{ weights: "{row["weights"]}", shard: {row["shard"]}, budget: {row["budget"]} }}'
 
 
-def sized(tests_by_set: Mapping[frozenset[str], list[str]], costs: Costs) -> list[Entry]:
+def sized(tests_by_set: Mapping[frozenset[Group], list[str]], costs: Costs) -> list[Entry]:
     """The fewest shards of each set of the tests that load those groups whose every one fits its step.
 
     [LAW:no-silent-failure] a test that does not fit a step alone is refused by name, since no cut of the tests shortens its job:

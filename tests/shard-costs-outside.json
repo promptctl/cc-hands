@@ -1,5 +1,6 @@
 {
  "fallback": 2.384,
+ "setup_fallback": 2.611,
  "setups": {
   "tests/test_answer_permission.py": 0.07,
   "tests/test_asides.py": 0.02,

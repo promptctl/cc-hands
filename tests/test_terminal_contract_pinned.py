@@ -9,16 +9,12 @@ import pytest
 from hands.core.brainwork import Idle
 from pinnedbrain import RESULT, TURN, Hands, MockApi
 from pinnedbrain import claude_code, hands, mock_api, mock_binary  # pyright: ignore[reportUnusedImport]
-from terminalcontract import QUESTION, TerminalContract
+from terminalcontract import LINK, QUESTION, TerminalContract
 
 pytestmark = pytest.mark.outside
 
 # What the model's reply to the turn a paste is sent as says.
 READ = "I read it."
-# The command the case waits on a permission dialog for: a symlink, which no setting of the brain's allows, so Claude Code
-# asks about it in default mode. The machine's policy CI writes allows it (tests/test_workflows.py holds that), so a Claude
-# Code that applied that policy would run it without asking, and the case would wait for a dialog that never comes.
-LINK = "ln -s target"
 
 
 class Pinned:

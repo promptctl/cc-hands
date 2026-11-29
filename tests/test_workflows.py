@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 import offline
-from test_terminal_contract_pinned import LINK
+from terminalcontract import LINK
 
 ROOT = Path(__file__).parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"

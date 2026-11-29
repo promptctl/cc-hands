@@ -10,8 +10,8 @@ import subprocess
 
 import pytest
 
-from conftest import LAYERS, OUTSIDE_TESTS, REFUSED, RUN, held, layer_named, layered, refused, weighed, weights_of
-from fetches import groups
+from conftest import LAYERS, REFUSED, RUN, fetched_weights, held, layer_named, layered, refused, weighed, weights_of
+from fetches import EVERY, groups
 
 
 def test_a_process_start_is_refused_in_a_layer_run_and_made_in_any_other(pytestconfig: pytest.Config) -> None:
@@ -136,10 +136,6 @@ def test_a_test_loads_what_its_weights_marks_name_together(pytester: pytest.Pyte
     assert both["test_both_by_two_marks"] == frozenset({"smart_turn", "whisper"})
 
 
-def test_the_outside_tests_a_run_collected_are_known_whatever_layer_takes_them(pytestconfig: pytest.Config) -> None:
-    assert isinstance(pytestconfig.stash[OUTSIDE_TESTS], dict)
-
-
 def test_weights_are_group_names_of_the_pins_or_none_and_nothing_else() -> None:
     assert groups("none") == frozenset()
     assert groups("whisper,smart_turn") == groups("smart_turn,whisper") == frozenset({"whisper", "smart_turn"})
@@ -176,3 +172,12 @@ def test_a_layer_is_one_of_the_layers_by_its_name_and_nothing_else() -> None:
     assert layer_named("audit") == LAYERS["audit"]
     with pytest.raises(argparse.ArgumentTypeError, match="--layer is unit, audit, outside, not 'units'"):
         layer_named("units")
+
+
+def test_a_held_run_fetches_no_weights_and_is_refused_any_and_another_fetches_what_it_is_told_or_every_group() -> None:
+    assert fetched_weights(LAYERS["unit"], None) is None
+    for name in ("unit", "audit"):
+        with pytest.raises(pytest.UsageError, match=f"the {name} layer's hold reads none"):
+            fetched_weights(LAYERS[name], frozenset())
+    assert fetched_weights(LAYERS["outside"], None) == fetched_weights(None, None) == EVERY
+    assert fetched_weights(LAYERS["outside"], frozenset({"whisper"})) == frozenset({"whisper"})

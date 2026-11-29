@@ -14,7 +14,8 @@ its tests; and a module is cut across shards only when it is more than a share, 
     uv run python tests/shards.py --listed 0 JOBLOG... > tests/shard-costs-outside.json
 
 The outside layer's file (OUTSIDE_COSTS) names every test a run measured, since its tests are few and slow and a job holds only a
-handful: one it does not name yet costs the mean of those it does, and tests/test_outside_jobs.py holds outside.yml's shards to it.
+handful: one it does not name yet costs the mean of those it does, a module's setup the same, and tests/test_outside_jobs.py holds
+outside.yml's shards to it.
 
 JOBLOG is the text of a CI job whose log holds tests/costs.py's report (`gh run view --job <id> --log`), and a log with no row
 of it is refused by name; a test costs the most any log gives it, so the shards hold on a slow runner too.
@@ -33,6 +34,7 @@ import pytest
 
 from agreement import digest
 from costs import module, rows
+from hands.voice.hub import Group
 
 COSTS = Path(__file__).with_name("shard-costs.json")
 # What the outside layer's tests cost, every one a run measured listed: a new one costs their mean until a run measures it.
@@ -77,15 +79,17 @@ WHOLE = Shard(1, 1)
 class Costs:
     tests: Mapping[str, float]
     setups: Mapping[str, float]
+    # What a test, and a module's setup, that the file does not name cost (costs_from).
     fallback: float
+    setup_fallback: float
 
     @classmethod
     def load(cls, path: Path) -> Self:
         try:
             data = json.loads(path.read_text())
-            seconds = [data["fallback"], *data["tests"].values(), *data["setups"].values()]
+            seconds = [data["fallback"], data["setup_fallback"], *data["tests"].values(), *data["setups"].values()]
             if not all(isinstance(each, (int, float)) and not isinstance(each, bool) and math.isfinite(each) and each >= 0 for each in seconds):
-                raise ValueError("fallback, and each test's and each module's setup, are seconds: numbers from 0, and nothing else")
+                raise ValueError("the fallbacks, and each test's and each module's setup, are seconds: numbers from 0, and nothing else")
             return cls(**data)
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise ValueError(f"{path}: {type(error).__name__}: {error}") from error
@@ -94,7 +98,7 @@ class Costs:
         return self.tests.get(test, self.fallback)
 
     def setup(self, name: str) -> float:
-        return self.setups.get(name, 0.0)
+        return self.setups.get(name, self.setup_fallback)
 
 
 @dataclass(frozen=True)
@@ -153,7 +157,7 @@ class Sharding:
         self.digest = digest(ids)
         # [LAW:single-enforcer] "each test is in exactly one shard" holds when every job collected these same ids: the jobs
         # record the digest, and the verdict holds them to one in each set of weights, named sorted (tests/agreement.py).
-        weights: frozenset[str] | None = config.getoption("weights", None)
+        weights: frozenset[Group] | None = config.getoption("weights", None)
         config.cache.set(DIGEST, {"shard": self.shard.index, "total": self.shard.total, "digest": self.digest, "weights": None if weights is None else sorted(weights)})
         self.packed = packed = partition(ids, self.costs, self.shard.total)[self.shard.index - 1]
         kept = [item for item in items if item.nodeid in packed.tests]
@@ -213,13 +217,20 @@ def costs_from(logs: Mapping[str, str], listed: float = LISTED) -> Costs:
         for each, seconds in by_module.items():
             setups[each] = max(setups[each], seconds)
     # A test the file does not name costs the mean of the ones it folds into that price, or of every one when it names them
-    # all (the outside layer's): a new test is packed as an average one, never as one that costs no time.
-    folded = [seconds for seconds in tests.values() if seconds < listed] or list(tests.values())
+    # all (the outside layer's), and a module's setup the same of the setups: a new one is packed as an average one, never as
+    # one that costs no time.
     return Costs(
         {test: round(seconds, 2) for test, seconds in sorted(tests.items()) if seconds >= listed},
         {name: round(seconds, 2) for name, seconds in sorted(setups.items()) if seconds >= listed},
-        round(sum(folded) / len(folded), 4),
+        folded_mean(list(tests.values()), listed),
+        folded_mean(list(setups.values()), listed),
     )
+
+
+def folded_mean(seconds: list[float], listed: float) -> float:
+    """The mean of the seconds under `listed`, which a cost file folds into one price, or of all of them when it folds none."""
+    folded = [each for each in seconds if each < listed] or seconds
+    return round(sum(folded) / len(folded), 4)
 
 
 if __name__ == "__main__":

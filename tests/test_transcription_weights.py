@@ -11,6 +11,7 @@ import huggingface_hub.constants
 import pytest
 from huggingface_hub import hf_hub_url, set_client_factory
 from huggingface_hub.errors import IncompleteSnapshotError
+from huggingface_hub.file_download import repo_folder_name
 from huggingface_hub.utils import _http  # pyright: ignore[reportPrivateUsage]  (the hub exports no name for its default client factory)
 from huggingface_hub.utils.sha import git_hash
 
@@ -31,7 +32,7 @@ def no_whisper_weights() -> None:
 @pytest.fixture(autouse=True)
 def cut_short(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     """The hub's cache in `tmp_path`, holding a snapshot of WHISPER's commit with FETCHED in it and MISSING not."""
-    repo = tmp_path / WHISPER.directory
+    repo = tmp_path / repo_folder_name(repo_id=WHISPER.repo, repo_type="model")
     (repo / "blobs").mkdir(parents=True)
     (repo / "snapshots" / WHISPER.revision).mkdir(parents=True)
     (repo / "trees").mkdir()

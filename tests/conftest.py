@@ -59,11 +59,12 @@ from hands.sessions.registry import unread as reads_no_panes
 from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
 from hands.voice import hub, streaming, transcription
+from hands.voice.hub import Group
 from hands.voice.mlxthread import OnMLX
 from hands.voice.ptt import Gate, GateWritten, KeyedAudio, PushToTalk
 from claudelogin import auth_status
 from sentences import PUNKT_TAB
-from fetches import EVERY, Fetches, fetched_apart, groups
+from fetches import EVERY, NAMED, Fetches, fetched_apart, groups
 from fixtures import pins
 from fixtures.fakemachine import UNMANAGED
 import offline
@@ -87,15 +88,19 @@ def in_ci[R: pytest.TestReport | pytest.CollectReport](report: R) -> R:
 @dataclass(frozen=True)
 class Layer:
     """[LAW:one-source-of-truth] a layer a run can take (`--layer`), all a run's policy reads of it: whether it takes the tests
-    marked `outside` or the others, whether it runs under the unit layer's hold (tests/offline.py), whether it audits the
-    marks, each test it takes an expected failure the hold must refuse, and the cost file that prices its tests for a
-    shard, which a layer whose tests no file prices has none of."""
+    marked `outside` or the others, whether it runs under the unit layer's hold (tests/offline.py), and the cost file that
+    prices its tests for a shard, which a layer whose tests no file prices has none of."""
 
     name: str
     outside: bool
     held: bool
-    audit: bool
     costs: Path | None
+
+    @property
+    def audit(self) -> bool:
+        """Whether the layer audits the marks: it holds the tests marked `outside`, so each is an expected failure the hold
+        must refuse."""
+        return self.outside and self.held
 
 
 # `unit` runs the tests that do not say they need the outside, and `audit` the ones that do, each under the unit layer's hold;
@@ -103,9 +108,9 @@ class Layer:
 LAYERS = {
     layer.name: layer
     for layer in (
-        Layer("unit", outside=False, held=True, audit=False, costs=shards.COSTS),
-        Layer("audit", outside=True, held=True, audit=True, costs=None),
-        Layer("outside", outside=True, held=False, audit=False, costs=shards.OUTSIDE_COSTS),
+        Layer("unit", outside=False, held=True, costs=shards.COSTS),
+        Layer("audit", outside=True, held=True, costs=None),
+        Layer("outside", outside=True, held=False, costs=shards.OUTSIDE_COSTS),
     )
 }
 
@@ -132,18 +137,29 @@ def held(config: pytest.Config) -> bool:
     return (layer := layer_of(config)) is not None and layer.held
 
 
-def weights_of(item: pytest.Item) -> frozenset[str]:
+def fetched_weights(layer: Layer | None, told: frozenset[Group] | None) -> frozenset[Group] | None:
+    """[LAW:single-enforcer] the groups of weights a run fetches (Fetches.weights): None for a held run, which reads none;
+    every group for a run not told which its tests load, as a developer's whole run is; the ones told for any other.
+    [LAW:no-silent-failure] a held run told its weights is refused: it would take the tests that load them and fetch none."""
+    if layer is not None and layer.held:
+        if told is not None:
+            raise pytest.UsageError(f"--weights names the weights a run fetches for the tests it takes, and the {layer.name} layer's hold reads none: give it to --layer=outside, or to a run of no layer")
+        return None
+    return EVERY if told is None else told
+
+
+def weights_of(item: pytest.Item) -> frozenset[Group]:
     """[LAW:one-source-of-truth] the groups of weights (hands/voice/hub.py) a test loads, by its `weights` marks, the one
     statement of them: none for a test with no mark. A mark naming a group there is not stops the run, naming the test."""
-    marked = frozenset(group for marker in item.iter_markers("weights") for group in marker.args)
-    if unknown := sorted(marked - EVERY):
-        raise pytest.UsageError(f"{item.nodeid} is marked to load the weights {unknown}, and the groups are {', '.join(sorted(EVERY))}")
-    return marked
+    marked = [name for marker in item.iter_markers("weights") for name in marker.args]
+    if unknown := sorted(str(name) for name in marked if name not in NAMED):
+        raise pytest.UsageError(f"{item.nodeid} is marked to load the weights {unknown}, and the groups are {', '.join(NAMED)}")
+    return frozenset(NAMED[name] for name in marked)
 
 
 CALLED = pytest.StashKey[pytest.TestReport]()
 # Each outside test collected, by id, and the groups of weights it loads.
-OUTSIDE_TESTS = pytest.StashKey[dict[str, frozenset[str]]]()
+OUTSIDE_TESTS = pytest.StashKey[dict[str, frozenset[Group]]]()
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -253,7 +269,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         weighed(config, items, weights)
 
 
-def weighed(config: pytest.Config, items: list[pytest.Item], weights: frozenset[str]) -> None:
+def weighed(config: pytest.Config, items: list[pytest.Item], weights: frozenset[Group]) -> None:
     """[LAW:single-enforcer] the one owner of which tests a `--weights` run takes: the ones that load exactly these groups,
     which the run fetches and nothing else."""
     config.hook.pytest_deselected(items=[item for item in items if weights_of(item) != weights])
@@ -828,10 +844,7 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
     dtln_models = config.cache.mkdir("dtln-aec")
     monkeypatch.setattr(dtln, "CACHE", dtln_models)
     runtime = config.cache.mkdir("onnxruntime-web")
-    # A held run reads no weights; any other fetches the groups its tests load, every one for a run not told which, as a
-    # developer's whole run is.
-    told: frozenset[str] | None = config.getoption("weights", None)
-    weights = None if held(config) else EVERY if told is None else told
+    weights = fetched_weights(layer_of(config), config.getoption("weights", None))
     fetches = Fetches(nltk_data, wake_word, claude_code, config.cache.mkdir("mock-anthropic"), dtln_models, runtime, machine, weights)
     # The fetches' lines go to the terminal below what this process has written to it.
     terminal.flush()

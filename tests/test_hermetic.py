@@ -128,7 +128,7 @@ def test_what_a_test_leaves_in_its_home_or_its_tmux_directory_no_other_test_find
 
 
 def test_a_test_reaches_no_hub_for_a_weight() -> None:
-    # The run fetched every weight before the first test, and left the hub in this process offline once it had.
+    # The run fetched the weights its tests load before the first test, and left the hub in this process offline once it had.
     with pytest.raises(OfflineModeIsEnabled):
         huggingface_hub.HfApi().model_info(hub.SMART_TURN.repo)
 

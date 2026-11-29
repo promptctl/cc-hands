@@ -30,6 +30,7 @@ from hands.brain import pinned
 from hands.clock import SYSTEM
 from hands.voice import dtln, engaged, hub, streaming, transcription, voiceprints
 from hands.voice import ortweb
+from hands.voice.hub import Group
 from hands.voice.pinnedfile import Mismatch, Release, Unserved
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Pretrained
@@ -44,7 +45,7 @@ MOCK_RELEASE = "v0.1.0"
 
 # [LAW:one-source-of-truth] each group fetched by the module that loads it, with the call its load fetches by, so the run
 # fetches what a load would: the pins of each group are src/hands/voice/hub.py's.
-LOADS: Mapping[str, Callable[[], object]] = {
+LOADS: Mapping[Group, Callable[[], object]] = {
     "streaming": streaming.weights,
     "smart_turn": engaged.weights,
     "whisper": transcription.weights,
@@ -54,16 +55,18 @@ LOADS: Mapping[str, Callable[[], object]] = {
 
 # Every group of weights: what a run fetches when it is not told which its tests load.
 EVERY = frozenset(hub.GROUPS)
+# [LAW:parse-dont-validate] each group by its name, the one reading of a name a run's --weights or a test's mark gives.
+NAMED: Mapping[str, Group] = {group: group for group in hub.GROUPS}
 
 
-def groups(text: str) -> frozenset[str]:
+def groups(text: str) -> frozenset[Group]:
     """A `--weights` value: group names of hands/voice/hub.py, comma-separated, or `none`, the tests that load none."""
     if text == "none":
         return frozenset()
-    named = frozenset(text.split(","))
-    if unknown := sorted(named - EVERY):
-        raise argparse.ArgumentTypeError(f"--weights names {unknown}: it takes {', '.join(sorted(EVERY))}, comma-separated, or none")
-    return named
+    names = text.split(",")
+    if unknown := sorted(name for name in names if name not in NAMED):
+        raise argparse.ArgumentTypeError(f"--weights names {unknown}: it takes {', '.join(NAMED)}, comma-separated, or none")
+    return frozenset(NAMED[name] for name in names)
 
 
 # The wake words whose models a switch to the wake word loads.
@@ -85,7 +88,7 @@ class Fetches:
     # The groups of weights (hands/voice/hub.py) the run fetches, with all else an outside test reads. None for a run held to
     # nothing outside the process (tests/offline.py): of all this, its tests read only the sentence tokenizer, so that is all it
     # fetches. The rest is a weight it cannot read or a process it cannot start.
-    weights: frozenset[str] | None
+    weights: frozenset[Group] | None
 
     def mock_binary(self) -> Path:
         """The mock at MOCK_RELEASE, in its release's own directory."""
@@ -97,7 +100,7 @@ class Fetches:
     @staticmethod
     def read(text: str) -> "Fetches":
         read = json.loads(text)
-        weights = None if read["weights"] is None else frozenset(read["weights"])
+        weights: frozenset[Group] | None = None if read["weights"] is None else frozenset(NAMED[name] for name in read["weights"])
         return Fetches(Path(read["nltk_data"]), Path(read["wake_word"]), Path(read["claude_code"]), Path(read["mock"]), Path(read["dtln"]), Path(read["runtime"]), read["machine"], weights)
 
 
@@ -127,7 +130,7 @@ def installed_mock(binary: Path, machine: Mapping[str, str]) -> Path:
     return binary
 
 
-def fetch_weights(held: frozenset[str], write: Callable[[str], object]) -> None:
+def fetch_weights(held: frozenset[Group], write: Callable[[str], object]) -> None:
     """The weights of the groups `held` (hands/voice/hub.py) into the hub's cache, each named by `write` as it goes: what a run
     fetches of them, and what outside.yml's `weights` jobs fetch to fill the cache of a group."""
     disable_progress_bars()
@@ -186,7 +189,7 @@ def failed(returncode: int) -> str:
 if __name__ == "__main__":
     arguments = argparse.ArgumentParser(description="Every fetch of the run whose Fetches are on stdin, as conftest's child is given them; with --weights, those groups' weights alone, as outside.yml's `weights` jobs fetch them to fill a group's cache.")
     arguments.add_argument("--weights", type=groups, metavar="GROUPS")
-    told: frozenset[str] | None = arguments.parse_args().weights
+    told: frozenset[Group] | None = arguments.parse_args().weights
     try:
         if told is None:
             fetch_all(Fetches.read(sys.stdin.read()), partial(print, end="", flush=True))

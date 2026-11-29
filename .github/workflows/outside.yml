@@ -37,11 +37,11 @@ jobs:
       # Python writes the keys itself, from the pins and with nothing installed: what an import prints on stdout cannot become part of one.
       - name: The weights' cache keys
         id: keys
-        run: python3 -I src/hands/voice/hub.py github-output >> "$GITHUB_OUTPUT"
+        run: python3 -I tests/weight_caches.py github-output >> "$GITHUB_OUTPUT"
       # [LAW:carrying-cost] a look, not a restore: this job has no use for weights the cache holds. Each repository of the hub's
       # cache holds its own blobs and the snapshots linking into them, so a group's directories are saved on their own.
       - id: cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ steps.keys.outputs[format('{0}_paths', matrix.group)] }}
           key: ${{ steps.keys.outputs[format('{0}_key', matrix.group)] }}
@@ -51,6 +51,20 @@ jobs:
       - name: make fetch-weights
         if: steps.cache.outputs.cache-hit != 'true'
         run: make fetch-weights GROUP=${{ matrix.group }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.keys.outputs[format('{0}_paths', matrix.group)] }}
+          key: ${{ steps.keys.outputs[format('{0}_key', matrix.group)] }}
+      # [LAW:no-silent-failure] the job ends as the cache is: a save that found none of its paths, or that the cache refused, is
+      # only a warning of actions/cache's, and a job green on it would leave each test job that restores the group to fail.
+      - name: The group's cache is there
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.keys.outputs[format('{0}_paths', matrix.group)] }}
+          key: ${{ steps.keys.outputs[format('{0}_key', matrix.group)] }}
+          lookup-only: true
+          fail-on-cache-miss: true
 
   # [LAW:one-source-of-truth] one entry per shard: `weights` the groups its tests load (src/hands/voice/hub.py, each test's
   # `weights` mark; `none`, none), `shard` its K/N of the tests that load exactly those, and `budget` the minutes of its tests'
@@ -68,21 +82,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { weights: "none", shard: 1/5, budget: 7.5 }
-          - { weights: "none", shard: 2/5, budget: 7.5 }
-          - { weights: "none", shard: 3/5, budget: 7.5 }
-          - { weights: "none", shard: 4/5, budget: 7.5 }
-          - { weights: "none", shard: 5/5, budget: 7.5 }
-          - { weights: "smart_turn", shard: 1/1, budget: 7.5 }
-          - { weights: "smart_turn,streaming", shard: 1/1, budget: 6.5 }
-          - { weights: "streaming", shard: 1/5, budget: 6.5 }
-          - { weights: "streaming", shard: 2/5, budget: 6.5 }
-          - { weights: "streaming", shard: 3/5, budget: 6.5 }
-          - { weights: "streaming", shard: 4/5, budget: 6.5 }
-          - { weights: "streaming", shard: 5/5, budget: 6.5 }
-          - { weights: "voiceprint", shard: 1/1, budget: 7.5 }
-          - { weights: "whisper", shard: 1/2, budget: 7.0 }
-          - { weights: "whisper", shard: 2/2, budget: 7.0 }
+          - { weights: "none", shard: 1/5, budget: 7 }
+          - { weights: "none", shard: 2/5, budget: 7 }
+          - { weights: "none", shard: 3/5, budget: 7 }
+          - { weights: "none", shard: 4/5, budget: 7 }
+          - { weights: "none", shard: 5/5, budget: 7 }
+          - { weights: "smart_turn", shard: 1/1, budget: 7 }
+          - { weights: "smart_turn,streaming", shard: 1/1, budget: 6 }
+          - { weights: "streaming", shard: 1/6, budget: 6 }
+          - { weights: "streaming", shard: 2/6, budget: 6 }
+          - { weights: "streaming", shard: 3/6, budget: 6 }
+          - { weights: "streaming", shard: 4/6, budget: 6 }
+          - { weights: "streaming", shard: 5/6, budget: 6 }
+          - { weights: "streaming", shard: 6/6, budget: 6 }
+          - { weights: "voiceprint", shard: 1/1, budget: 7 }
+          - { weights: "whisper", shard: 1/2, budget: 7 }
+          - { weights: "whisper", shard: 2/2, budget: 7 }
     steps:
       - uses: actions/checkout@v4
         with:

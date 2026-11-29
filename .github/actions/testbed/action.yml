@@ -33,7 +33,7 @@ runs:
     # A Claude Code policy in its folder and its plists, as a developer's Mac or a managed one has: the run's sandbox must
     # keep it from every Claude Code the run starts (tests/offline.sb), and the run stops before any test if it finds it.
     # [LAW:verifiable-goals] The policy allows the command the terminal contract's pinned case needs a permission dialog for
-    # (LINK, tests/test_terminal_contract_pinned.py; tests/test_workflows.py holds the two to it): a Claude Code that applied
+    # (LINK, tests/terminalcontract.py; tests/test_workflows.py holds the two to it): a Claude Code that applied
     # it would run the command without asking, and that case would wait for a dialog that never comes.
     - name: A machine's Claude Code policy
       shell: bash

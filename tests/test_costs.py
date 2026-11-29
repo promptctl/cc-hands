@@ -55,9 +55,17 @@ def test_a_failed_run_says_how_it_ended() -> None:
 
 
 def test_a_log_with_no_end_says_it_stopped_and_gives_the_tests_it_holds() -> None:
-    told = report(STARTED + spent("tests/test_a.py::test_finished", 1, 1, 1) + phase("tests/test_a.py::test_cancelled_in_its_body", "setup", 1))
-    assert told.startswith("2 tests, 4.000 s: the log stops before the run ended\n")
-    assert "    1.000     1.000     0.000     0.000  tests/test_a.py::test_cancelled_in_its_body\n" in told
+    told = report(STARTED + spent("tests/test_a.py::test_finished", 1, 1, 1) + phase("tests/test_a.py::test_next", "setup", 1) + phase("tests/test_a.py::test_next", "call", 2))
+    assert told.startswith("1 tests, 3.000 s: the log stops before the run ended\nstopped inside tests/test_a.py::test_next, in its teardown (setup 1.000 s, call 2.000 s)\n")
+    assert rows(told) == [Cost("tests/test_a.py::test_finished", 1, 1, 1)]
+
+
+def test_a_run_ended_inside_a_test_names_it_and_prices_it_at_nothing_it_did_not_finish() -> None:
+    # A step's limit interrupts pytest, which ends the session with the test it was in reported only as far as it got.
+    interrupted = json.dumps({"$report_type": "SessionFinish", "exitstatus": 2}) + "\n"
+    told = report(STARTED + spent("tests/test_a.py::test_finished", 1, 1, 1) + phase("tests/test_a.py::test_outgrown", "setup", 0.5) + interrupted)
+    assert told.startswith("1 tests, 3.000 s: the run ended with exit status 2\nstopped inside tests/test_a.py::test_outgrown, in its call (setup 0.500 s)\n")
+    assert rows(told) == [Cost("tests/test_a.py::test_finished", 1, 1, 1)]
 
 
 def test_a_line_still_being_written_is_no_record() -> None:

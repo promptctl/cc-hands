@@ -90,7 +90,7 @@ the test's own and the fritter this checkout carries, `outside` (test_terminals_
 
 tests/test_pages.py runs each phone page's own code in the installed Google Chrome, driven by Playwright, against
 `phonepage.phone_pages`, the routes hands serves the phone, on the route tests' fakes. Chrome must be installed, as it is
-on GitHub's macos-15 runner image, which outside.yml's `rest` job runs on: one that is missing fails the test. Every page test ends by failing on any uncaught error or `console.error`
+on GitHub's macos-15 runner image, which outside.yml's jobs run on: one that is missing fails the test. Every page test ends by failing on any uncaught error or `console.error`
 its pages made, whether the test passed or not.
 
 A page test that needs speech as the microphone is tests/test_phonewakepage.py's kind. The page's `getUserMedia` is replaced by an
@@ -127,10 +127,11 @@ of the jobs did and the shards' digests are one: a test is in exactly one shard 
 `.github/workflows/outside.yml`, daily and on request, runs what `test` leaves out: the tests marked `outside`, as shards of
 `make check-outside`, and fritter's Go tests and wake-training's suite, a job each. A shard holds tests that load the same groups
 of weights (src/hands/voice/hub.py), and its job restores those and no others, which a `weights` job per group has cached
-first. Every job ends inside 10 minutes, and a shard's tests inside a step that has all the job's limit leaves it, so a test
+first. Every job ends inside 10 minutes, and a shard's tests inside a step that has all the job's limit leaves it, in the whole
+minutes GitHub reads a step's limit as, so a test
 that outgrew its price is named by the cost report its job still prints, where a cancellation would name nothing.
 tests/test_outside_jobs.py holds outside.yml's matrix, on every PR, to the shards the outside tests collected and
-tests/shard-costs-outside.json ask for (tests/outside_jobs.py), a test no run has measured priced at the mean of those that were,
+tests/shard-costs-outside.json ask for (tests/outside_jobs.py), a test or a module's setup no run has measured priced at the mean of those that were,
 and prints that matrix when the two differ; a test too long for a job's step alone fails it by name. The check `outside`
 passes when every job did and the shards' digests are one; it is on no path a merge waits on.
 
@@ -143,7 +144,7 @@ the seconds its tests took, which its cost report totals. The limit decides how 
 | outside.yml | test jobs | macOS runner minutes | first test job ends | the run ends |
 |---|---|---|---|---|
 | before: `pair` and `rest`, 40 and 30 minutes (master, 45565455590 and the 4 daily runs after it) | 2 | 36–47 | 13–22 min | 20–36 min: 3 of 5 cancelled at `rest`'s limit, 1 red, 1 green |
-| 5 minutes (45585411605) | 52 | 187 | 11.5 min | 99 min: 12 red on step limits that passing tests outran |
+| 5 minutes (45585411605) | 52 | 187 | 11.5 min | 99 min: 12 red on step limits, 11 of them steps GitHub cut to the whole minute below their budget |
 | 10 minutes (46266691719) | 14 | 75 | 6.7 min | 23 min: 1 red the same way, before a step had all its job leaves it |
 | 10 minutes, the weights cold (46270611842) | 15 | 82 | 5.6 min | 26 min: green |
 
