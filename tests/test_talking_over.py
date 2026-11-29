@@ -41,7 +41,7 @@ from hands.voice.listening import Levels
 from hands.voice.turnstop import SpeechHeard
 
 
-pytestmark = pytest.mark.outside
+pytestmark = [pytest.mark.outside, pytest.mark.weights("streaming", "smart_turn")]
 
 FRAME = 320
 

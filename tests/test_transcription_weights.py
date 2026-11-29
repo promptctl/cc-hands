@@ -1,4 +1,4 @@
-"""Whisper's weights from a snapshot a fetch cut short: the hub's cache holding some of the files of MODEL at REVISION,
+"""Whisper's weights from a snapshot a fetch cut short: the hub's cache holding some of the files of WHISPER's commit,
 beside the list of the commit's files the hub keeps once it starts a fetch, and a hub served in this process."""
 
 import json
@@ -11,11 +11,13 @@ import huggingface_hub.constants
 import pytest
 from huggingface_hub import hf_hub_url, set_client_factory
 from huggingface_hub.errors import IncompleteSnapshotError
+from huggingface_hub.file_download import repo_folder_name
 from huggingface_hub.utils import _http  # pyright: ignore[reportPrivateUsage]  (the hub exports no name for its default client factory)
 from huggingface_hub.utils.sha import git_hash
 
 from hands.sessions.wide import chain
 from hands.voice import transcription
+from hands.voice.hub import WHISPER
 
 # The commit's files: the one a cut-short fetch left in the snapshot, and the one it never linked there.
 FETCHED = ("weights.safetensors", b"the weights")
@@ -29,16 +31,16 @@ def no_whisper_weights() -> None:
 
 @pytest.fixture(autouse=True)
 def cut_short(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
-    """The hub's cache in `tmp_path`, holding a snapshot of MODEL at REVISION with FETCHED in it and MISSING not."""
-    repo = tmp_path / f"models--{transcription.MODEL.replace('/', '--')}"
+    """The hub's cache in `tmp_path`, holding a snapshot of WHISPER's commit with FETCHED in it and MISSING not."""
+    repo = tmp_path / repo_folder_name(repo_id=WHISPER.repo, repo_type="model")
     (repo / "blobs").mkdir(parents=True)
-    (repo / "snapshots" / transcription.REVISION).mkdir(parents=True)
+    (repo / "snapshots" / WHISPER.revision).mkdir(parents=True)
     (repo / "trees").mkdir()
     name, content = FETCHED
     (repo / "blobs" / git_hash(content)).write_bytes(content)
-    (repo / "snapshots" / transcription.REVISION / name).symlink_to(f"../../blobs/{git_hash(content)}")
+    (repo / "snapshots" / WHISPER.revision / name).symlink_to(f"../../blobs/{git_hash(content)}")
     files = {name: {"size": len(content), "blob_id": git_hash(content)} for name, content in (FETCHED, MISSING)}
-    (repo / "trees" / f"{transcription.REVISION}.json").write_text(json.dumps({"format_version": 1, "files": files}))
+    (repo / "trees" / f"{WHISPER.revision}.json").write_text(json.dumps({"format_version": 1, "files": files}))
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path))
     transcription.weights.cache_clear()
     yield
@@ -47,7 +49,7 @@ def cut_short(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[None
 
 def served_at(name: str) -> str:
     """The path the hub's client asks for the commit's file `name` at."""
-    return urlparse(hf_hub_url(transcription.MODEL, name, revision=transcription.REVISION)).path
+    return urlparse(hf_hub_url(WHISPER.repo, name, revision=WHISPER.revision)).path
 
 
 @pytest.fixture
@@ -62,7 +64,7 @@ def hub(monkeypatch: pytest.MonkeyPatch) -> Generator[list[str]]:
         if content is None:
             return httpx.Response(404)
         asked.append(request.url.path)
-        headers = {"X-Repo-Commit": transcription.REVISION, "ETag": f'"{git_hash(content)}"', "Content-Length": str(len(content))}
+        headers = {"X-Repo-Commit": WHISPER.revision, "ETag": f'"{git_hash(content)}"', "Content-Length": str(len(content))}
         return httpx.Response(200, headers=headers, content=b"" if request.method == "HEAD" else content)
 
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)

@@ -28,8 +28,8 @@ def module(test: str) -> str:
 
 @dataclass(frozen=True)
 class Cost:
-    """One test's seconds by the phase it spent them in. Setup stands apart because a fixture shared by a module is charged
-    to the first test that asks for it, and a test the run stopped inside has only the phases it finished."""
+    """One finished test's seconds by the phase it spent them in. Setup stands apart because a fixture shared by a module is
+    charged to the first test that asks for it; a call its setup skipped or failed cost nothing."""
 
     test: str
     setup: float = 0.0
@@ -57,13 +57,18 @@ def report(log: str) -> str:
     for record in records:
         if record["$report_type"] == "TestReport":
             phases[record["nodeid"]][record["when"]] = record["duration"]
-    costs = sorted((Cost(test, **finished) for test, finished in phases.items()), key=lambda cost: cost.total, reverse=True)
+    # [LAW:nothing-unseen] a test is finished once its teardown is reported. What the one the run stopped inside cost, a step's
+    # limit or a cancel ending it, is not known: it is named above the rows, and is none of them for a cost file to price it by.
+    stopped = {test: finished for test, finished in phases.items() if "teardown" not in finished}
+    costs = sorted((Cost(test, **finished) for test, finished in phases.items() if test not in stopped), key=lambda cost: cost.total, reverse=True)
     modules: dict[str, list[Cost]] = defaultdict(list)
     for cost in costs:
         modules[cost.module].append(cost)
     status = next((record["exitstatus"] for record in records if record["$report_type"] == "SessionFinish"), None)
     ended = "the log stops before the run ended" if status is None else f"the run ended with exit status {status}"
-    lines = [f"{len(costs)} tests, {seconds(costs):.3f} s: {ended}", "", f"{'seconds':>9} {'share':>5} {'tests':>5}  module"]
+    lines = [f"{len(costs)} tests, {seconds(costs):.3f} s: {ended}"]
+    lines += [f"stopped inside {test}, in its {'teardown' if 'call' in finished else 'call'} ({', '.join(f'{when} {spent:.3f} s' for when, spent in finished.items())})" for test, finished in stopped.items()]
+    lines += ["", f"{'seconds':>9} {'share':>5} {'tests':>5}  module"]
     for module, tests in sorted(modules.items(), key=lambda item: seconds(item[1]), reverse=True):
         lines.append(f"{seconds(tests):9.3f} {seconds(tests) / seconds(costs):5.0%} {len(tests):5}  {module}")
     lines += ["", f"{'total':>9} {'setup':>9} {'call':>9} {'teardown':>9}  test"]

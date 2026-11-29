@@ -9,11 +9,12 @@ from speech import quiet, spoken
 from hands.voice.dtln import pretrained
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
-from hands.voice.engaged import SMART_TURN, SMART_TURN_REVISION, STOP_SECS, loaded
+from hands.voice import hub
+from hands.voice.engaged import STOP_SECS, loaded
 from test_engaged import Rig, stopped
 
 
-pytestmark = pytest.mark.outside
+pytestmark = [pytest.mark.outside, pytest.mark.weights("smart_turn")]
 
 
 class _Ticking(VirtualClock):
@@ -37,7 +38,7 @@ async def test_loading_the_models_is_its_own_unit_of_work() -> None:
     assert (loaded_event.event, loaded_event.outcome, facts) == (
         "desk.loaded",
         "ok",
-        {"smart_turn": SMART_TURN, "smart_turn_revision": SMART_TURN_REVISION, "vad_stop_secs": STOP_SECS},
+        {"smart_turn": hub.SMART_TURN.repo, "smart_turn_revision": hub.SMART_TURN.revision, "vad_stop_secs": STOP_SECS},
     )
 
 

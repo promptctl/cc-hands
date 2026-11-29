@@ -1,9 +1,10 @@
 # The tests marked `outside` (the real speech models, the pinned Claude Code, a Chrome page), fritter's Go tests and wake-training's
-# suite: what test.yml leaves out. They run daily and on request (`gh workflow run outside.yml`), not on a PR or in the merge queue,
-# and the check named `outside` says whether they passed.
+# suite: what test.yml leaves out. They run daily and on request (`gh workflow run outside.yml`), not on a PR or in the merge
+# queue, and the check named `outside` says whether they passed.
 #
-# Why they are not on the path a merge waits on: docs/testing.md, "Where CI runs the suite". The `pair` and `rest` jobs below are
-# the two tiers as they were, with the limit each needs.
+# Every job ends inside 10 minutes (LIMIT, tests/outside_jobs.py), which decides how many jobs there are: docs/testing.md, "Where
+# CI runs the suite", says how many, the runner time and wall time five runners take to work through them, and why 10 and not 5.
+# tests/test_outside_jobs.py holds each job to what its tests cost.
 name: outside
 
 on:
@@ -17,20 +18,86 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # One matrix is the one list of tiers; the Makefile's targets are what each runs.
-  tiers:
-    name: ${{ matrix.tier }}
+  # A group's weights (src/hands/voice/hub.py) into the hub's cache, saved for the jobs that restore them. [LAW:no-ambient-temporal-coupling]
+  # the cache is filled here, never by a test job: a test job cancelled at its limit saves nothing, so a cold cache it had to fill
+  # would stay cold, and cancel the next day's job the same way. Cold, the largest group took 136 s of this job's 10 minutes (run
+  # 46270611842); a warm one is a look at the cache, and the test jobs start when every group's look is done.
+  weights:
+    name: weights ${{ matrix.group }}
     runs-on: macos-15
-    # A hung test fails the check instead of holding it for GitHub's 6 hours. These are not 5 minutes, which the jobs of test.yml
-    # are: the limit is a hung test's bound, set from the slowest runner seen (pytest's time swings nearly 2x), not a budget.
-    timeout-minutes: ${{ matrix.timeout }}
+    timeout-minutes: 10
     strategy:
-      # A red `pair` leaves `rest` to run: the day's run says what each tier found, since nobody is waiting on it.
+      fail-fast: false
+      matrix:
+        group: [streaming, smart_turn, whisper, voiceprint]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Python writes the keys itself, from the pins and with nothing installed: what an import prints on stdout cannot become part of one.
+      - name: The weights' cache keys
+        id: keys
+        run: python3 -I tests/weight_caches.py github-output >> "$GITHUB_OUTPUT"
+      # [LAW:carrying-cost] a look, not a restore: this job has no use for weights the cache holds. Each repository of the hub's
+      # cache holds its own blobs and the snapshots linking into them, so a group's directories are saved on their own.
+      - id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.keys.outputs[format('{0}_paths', matrix.group)] }}
+          key: ${{ steps.keys.outputs[format('{0}_key', matrix.group)] }}
+          lookup-only: true
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/prepare
+      - name: make fetch-weights
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: make fetch-weights GROUP=${{ matrix.group }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.keys.outputs[format('{0}_paths', matrix.group)] }}
+          key: ${{ steps.keys.outputs[format('{0}_key', matrix.group)] }}
+      # [LAW:no-silent-failure] the job ends as the cache is: a save that found none of its paths, or that the cache refused, is
+      # only a warning of actions/cache's, and a job green on it would leave each test job that restores the group to fail.
+      - name: The group's cache is there
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.keys.outputs[format('{0}_paths', matrix.group)] }}
+          key: ${{ steps.keys.outputs[format('{0}_key', matrix.group)] }}
+          lookup-only: true
+          fail-on-cache-miss: true
+
+  # [LAW:one-source-of-truth] one entry per shard: `weights` the groups its tests load (src/hands/voice/hub.py, each test's
+  # `weights` mark; `none`, none), `shard` its K/N of the tests that load exactly those, and `budget` the minutes of its tests'
+  # step, all the job's limit leaves after what the job pays around the step. The entries are derived: tests/test_outside_jobs.py
+  # holds them to the ones tests/outside_jobs.py sizes from the outside tests collected and their costs, and prints those when they
+  # differ. fail-fast is off, so a red job does not hide what the others found. [LAW:locality-or-seam] a job waits for the `weights`
+  # jobs and not on their passing: a group that could not be fetched fails the jobs that restore it, and no other.
+  tests:
+    name: ${{ matrix.weights }} ${{ matrix.shard }}
+    needs: weights
+    if: ${{ !cancelled() }}
+    runs-on: macos-15
+    timeout-minutes: 10
+    strategy:
       fail-fast: false
       matrix:
         include:
-          - { tier: pair, target: check-pair, timeout: 40 }
-          - { tier: rest, target: check-rest, timeout: 30 }
+          - { weights: "none", shard: 1/5, budget: 7 }
+          - { weights: "none", shard: 2/5, budget: 7 }
+          - { weights: "none", shard: 3/5, budget: 7 }
+          - { weights: "none", shard: 4/5, budget: 7 }
+          - { weights: "none", shard: 5/5, budget: 7 }
+          - { weights: "smart_turn", shard: 1/1, budget: 7 }
+          - { weights: "smart_turn,streaming", shard: 1/1, budget: 6 }
+          - { weights: "streaming", shard: 1/6, budget: 6 }
+          - { weights: "streaming", shard: 2/6, budget: 6 }
+          - { weights: "streaming", shard: 3/6, budget: 6 }
+          - { weights: "streaming", shard: 4/6, budget: 6 }
+          - { weights: "streaming", shard: 5/6, budget: 6 }
+          - { weights: "streaming", shard: 6/6, budget: 6 }
+          - { weights: "voiceprint", shard: 1/1, budget: 7 }
+          - { weights: "whisper", shard: 1/2, budget: 7 }
+          - { weights: "whisper", shard: 2/2, budget: 7 }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,6 +117,12 @@ jobs:
         with:
           path: .pytest_cache/d/onnxruntime-web
           key: onnxruntime-web-${{ hashFiles('src/hands/voice/ortweb.py') }}
+      # The echo canceller's two models, which an outside run fetches (tests/fetches.py) at the revision src/hands/voice/dtln.py
+      # pins and the unit layer refuses; kept the same way, for the same reason.
+      - uses: actions/cache@v4
+        with:
+          path: .pytest_cache/d/dtln-aec
+          key: dtln-aec-${{ hashFiles('src/hands/voice/dtln.py') }}
       # The brain's end-to-end tests run the pinned Claude Code, fetched from npm's registry into pytest's cache against its
       # checksum, and the mock of Anthropic's API at the release they name, installed with go; kept the same way, keyed on the
       # pin and on the release.
@@ -72,40 +145,72 @@ jobs:
         with:
           path: .pytest_cache/d/mock-anthropic
           key: mock-anthropic-${{ steps.e2e.outputs.mock }}
-      # The streaming tests run Nemotron Speech Streaming paired with Nemotron 3 Diarization, the engaged tests run
-      # Smart Turn on MLX, the voiceprint tests run ERes2Net, and the Whisper tests Whisper, on real sound, fetched into the
-      # Hugging Face cache at the revisions hands pins; kept across runs, so a download outage cannot fail a run. The whole hub: a model's
-      # directory holds only links into the hub's shared store of blobs, where its weights are.
-      # [LAW:one-source-of-truth] keyed on tests/fetches.py's WEIGHTS, the list the run fetches, so a weight added to the
-      # fetch is a new key and never a hit on a cache saved without it; an edit to the rest of any file still finds them.
-      - name: The speech models' cache key
-        id: speech
-        # Python writes the output itself: whatever an import prints on stdout cannot become part of the key.
-        run: uv run --locked python -c 'import os, sys; sys.path.insert(0, "tests"); from fetches import hub_key; open(os.environ["GITHUB_OUTPUT"], "a").write(f"key={hub_key()}\n")'
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/huggingface/hub
-          key: speech-${{ steps.speech.outputs.key }}
-      # [LAW:one-source-of-truth] what each tier runs is the Makefile's: `make check-pair` for the real streaming pair,
-      # `make check-rest` for every other test that needs the outside.
-      - name: make ${{ matrix.target }}
+      # [LAW:one-source-of-truth] a job restores the groups of weights its tests load, and no others: the entry's `weights`, which
+      # `make` gives the run to fetch and to take its tests by, is the list each call reads. One call a group, every group of
+      # src/hands/voice/hub.py's GROUPS (tests/test_outside_jobs.py holds them to it).
+      - name: The streaming weights
+        uses: ./.github/actions/weights
+        with: { group: streaming, weights: "${{ matrix.weights }}" }
+      - name: The smart_turn weights
+        uses: ./.github/actions/weights
+        with: { group: smart_turn, weights: "${{ matrix.weights }}" }
+      - name: The whisper weights
+        uses: ./.github/actions/weights
+        with: { group: whisper, weights: "${{ matrix.weights }}" }
+      - name: The voiceprint weights
+        uses: ./.github/actions/weights
+        with: { group: voiceprint, weights: "${{ matrix.weights }}" }
+      # [LAW:nothing-unseen] the step's own limit, under the job's: a test that outgrew its price ends this step, and the report
+      # below still runs and names it, where the job's limit would cancel everything and leave a cancellation to read.
+      - name: make check-outside
         id: check
-        run: make ${{ matrix.target }}
+        timeout-minutes: ${{ matrix.budget }}
+        run: make check-outside SHARD=${{ matrix.shard }} WEIGHTS=${{ matrix.weights }}
       # What each test cost, into this job's log, so a cancelled or failed run keeps its numbers (the step of test.yml's of the
       # same name).
       - name: What each test cost
         if: always() && steps.check.outcome != 'skipped'
-        continue-on-error: true
-        run: uv run --no-sync python tests/costs.py .pytest_cache/${{ matrix.target }}-log.jsonl
+        run: uv run --no-sync python tests/costs.py .pytest_cache/check-outside-log.jsonl
+      # The digest of the test ids this shard collected (tests/shards.py), for the verdict to hold each set's shards to one.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: collected-${{ strategy.job-index }}
+          path: .pytest_cache/v/shards/collected
+          include-hidden-files: true
+          if-no-files-found: error
 
-  # The verdict of the tiers, on ubuntu for the same reason as test.yml's.
+  # Go alone: fritter's tests build no Python and link no PortAudio.
+  fritter:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: fritter/go.mod
+          cache-dependency-path: fritter/go.sum
+      - name: make check-fritter
+        run: make check-fritter
+
+  wake-training:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+      - name: make check-wake-training
+        run: make check-wake-training
+
+  # The verdict of the jobs above, on ubuntu for the same reason as test.yml's.
   outside:
-    needs: tiers
+    needs: [weights, tests, fritter, wake-training]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every tier passed
-        env:
-          TIERS: ${{ needs.tiers.result }}
-        run: test "$TIERS" = success || { echo "the tiers' result is $TIERS, not success" >&2; exit 1; }
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/verdict
+        with:
+          needs: ${{ toJSON(needs) }}

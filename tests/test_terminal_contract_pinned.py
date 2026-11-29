@@ -1,5 +1,5 @@
 """The terminal contract (terminalcontract.py) held to the pinned Claude Code itself, in a terminal of hands' own against the
-mock of Anthropic's API: in `make check-rest`."""
+mock of Anthropic's API: in `make check-outside`."""
 
 import json
 from collections.abc import AsyncGenerator, Sequence
@@ -9,7 +9,7 @@ import pytest
 from hands.core.brainwork import Idle
 from pinnedbrain import RESULT, TURN, Hands, MockApi
 from pinnedbrain import claude_code, hands, mock_api, mock_binary  # pyright: ignore[reportUnusedImport]
-from terminalcontract import QUESTION, TerminalContract
+from terminalcontract import LINK, QUESTION, TerminalContract
 
 pytestmark = pytest.mark.outside
 
@@ -25,9 +25,8 @@ class Pinned:
         self.mock_api = mock_api
 
     async def at_dialog(self) -> None:
-        # A symlink is a command no setting of the brain's allows, so Claude Code asks about it in default mode.
         self.mock_api.script("1-left", {"bodyContains": [TURN, RESULT]}, {"type": "text", "text": "I left it unmade."})
-        self.mock_api.script("2-link", {"lastUserContains": ["link the file"], "bodyContains": [TURN]}, {"type": "tool_use", "name": "Bash", "input": {"command": f"ln -s target {self.hands.workdir / 'made'}"}}, stop="tool_use")
+        self.mock_api.script("2-link", {"lastUserContains": ["link the file"], "bodyContains": [TURN]}, {"type": "tool_use", "name": "Bash", "input": {"command": f"{LINK} {self.hands.workdir / 'made'}"}}, stop="tool_use")
         await self.hands.connected()
         await self.hands.say("link the file")
         await self.hands.until(lambda: len(self.hands.held()) == 1 and QUESTION in self.hands.shown())

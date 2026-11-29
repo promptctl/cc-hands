@@ -1,5 +1,6 @@
 """Fixtures more than one test module needs."""
 
+import argparse
 import asyncio
 import gc
 import json
@@ -57,12 +58,13 @@ from hands.sessions.registry import Sessions, untyped
 from hands.sessions.registry import unread as reads_no_panes
 from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
-from hands.voice import streaming, transcription
+from hands.voice import hub, streaming, transcription
+from hands.voice.hub import Group
 from hands.voice.mlxthread import OnMLX
 from hands.voice.ptt import Gate, GateWritten, KeyedAudio, PushToTalk
 from claudelogin import auth_status
 from sentences import PUNKT_TAB
-from fetches import Fetches, fetched_apart
+from fetches import EVERY, NAMED, Fetches, fetched_apart, groups
 from fixtures import pins
 from fixtures.fakemachine import UNMANAGED
 import offline
@@ -83,33 +85,94 @@ def in_ci[R: pytest.TestReport | pytest.CollectReport](report: R) -> R:
     return report
 
 
-# The layers a run can be held to (tests/offline.py): `unit` runs the tests that do not say they need the outside, and
-# `audit` the ones that do, each under the unit layer's hold.
-LAYERS = ("unit", "audit")
+@dataclass(frozen=True)
+class Layer:
+    """[LAW:one-source-of-truth] a layer a run can take (`--layer`), all a run's policy reads of it: whether it takes the tests
+    marked `outside` or the others, whether it runs under the unit layer's hold (tests/offline.py), and the cost file that
+    prices its tests for a shard, which a layer whose tests no file prices has none of."""
+
+    name: str
+    outside: bool
+    held: bool
+    costs: Path | None
+
+    @property
+    def audit(self) -> bool:
+        """Whether the layer audits the marks: it holds the tests marked `outside`, so each is an expected failure the hold
+        must refuse."""
+        return self.outside and self.held
+
+
+# `unit` runs the tests that do not say they need the outside, and `audit` the ones that do, each under the unit layer's hold;
+# `outside` runs the ones that do, held to nothing, as CI's outside jobs do.
+LAYERS = {
+    layer.name: layer
+    for layer in (
+        Layer("unit", outside=False, held=True, costs=shards.COSTS),
+        Layer("audit", outside=True, held=True, costs=None),
+        Layer("outside", outside=True, held=False, costs=shards.OUTSIDE_COSTS),
+    )
+}
+
+
+def layer_named(text: str) -> Layer:
+    """A `--layer` value: one of LAYERS by its name."""
+    if (layer := LAYERS.get(text)) is None:
+        raise argparse.ArgumentTypeError(f"--layer is {', '.join(LAYERS)}, not {text!r}")
+    return layer
+
 # What a test is given in an audit run: a refusal does not wake a test waiting on what it asked for, so a timeout there is
 # the refusal's outcome, not the 120 s of a test that is let run.
 AUDIT_TIMEOUT = 10.0
 REFUSED = "the unit layer holds a test to nothing outside the process (tests/unit.sb): mark it @pytest.mark.outside if it is about a process, a socket or the models"
 
 
+def layer_of(config: pytest.Config) -> Layer | None:
+    """The run's layer; None for a run given none, which takes every test, held to nothing."""
+    return config.getoption("layer", None)
+
+
 def held(config: pytest.Config) -> bool:
     """Whether the run is in a layer's hold (tests/offline.py)."""
-    return config.getoption("layer", None) is not None
+    return (layer := layer_of(config)) is not None and layer.held
+
+
+def fetched_weights(layer: Layer | None, told: frozenset[Group] | None) -> frozenset[Group] | None:
+    """[LAW:single-enforcer] the groups of weights a run fetches (Fetches.weights): None for a held run, which reads none;
+    every group for a run not told which its tests load, as a developer's whole run is; the ones told for any other.
+    [LAW:no-silent-failure] a held run told its weights is refused: it would take the tests that load them and fetch none."""
+    if layer is not None and layer.held:
+        if told is not None:
+            raise pytest.UsageError(f"--weights names the weights a run fetches for the tests it takes, and the {layer.name} layer's hold reads none: give it to --layer=outside, or to a run of no layer")
+        return None
+    return EVERY if told is None else told
+
+
+def weights_of(item: pytest.Item) -> frozenset[Group]:
+    """[LAW:one-source-of-truth] the groups of weights (hands/voice/hub.py) a test loads, by its `weights` marks, the one
+    statement of them: none for a test with no mark. A mark naming a group there is not stops the run, naming the test."""
+    marked = [name for marker in item.iter_markers("weights") for name in marker.args]
+    if unknown := sorted(str(name) for name in marked if name not in NAMED):
+        raise pytest.UsageError(f"{item.nodeid} is marked to load the weights {unknown}, and the groups are {', '.join(NAMED)}")
+    return frozenset(NAMED[name] for name in marked)
 
 
 CALLED = pytest.StashKey[pytest.TestReport]()
+# Each outside test collected, by id, and the groups of weights it loads.
+OUTSIDE_TESTS = pytest.StashKey[dict[str, frozenset[Group]]]()
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    parser.addoption("--layer", choices=LAYERS, help="hold the run to the unit layer (tests/offline.py): `unit` runs the tests not marked outside, `audit` those that are, each expected to be refused")
+    parser.addoption("--layer", type=layer_named, default=None, metavar="|".join(LAYERS), help="the tests a run takes: `unit` those not marked outside, `audit` those that are, each expected to be refused by the unit layer's hold (tests/offline.py), and `outside` those that are, held to nothing")
+    parser.addoption("--weights", type=groups, default=None, metavar="GROUPS", help="the groups of weights (hands/voice/hub.py) the run fetches, comma-separated, and the only ones its tests load: the tests marked with exactly these run (`none`, those that load none); without it the run fetches every group and takes the tests it is given")
     parser.addoption("--shard", type=shards.Shard.parse, default=shards.WHOLE, metavar="K/N", help="run the Kth of N shards of the tests this run would run (tests/shards.py): CI's jobs each run one, and the N of them are the whole")
     parser.addoption("--record-decodes", action="store_true", help="a test that passes on the real pair writes the recording of the run it made (tests/recordings.py)")
 
 
-def refused[R: pytest.TestReport](report: R, layer: str | None) -> R:
+def refused[R: pytest.TestReport](report: R, layer: Layer | None) -> R:
     """[LAW:nothing-unseen] a test the unit layer's hold refused says what the layer is, beside the OS's own refusal, so
-    its author knows the mark that moves it out and why."""
-    if layer == "unit" and report.failed and "Operation not permitted" in str(report.longrepr):
+    its author knows the mark that moves it out and why: a test of a held layer that takes the unmarked ones."""
+    if layer is not None and layer.held and not layer.outside and report.failed and "Operation not permitted" in str(report.longrepr):
         report.sections.append(("the unit layer", REFUSED))
     return report
 
@@ -118,7 +181,7 @@ def refused[R: pytest.TestReport](report: R, layer: str | None) -> R:
 # skipped as it is collected.
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item: pytest.Item) -> Generator[None, pytest.TestReport, pytest.TestReport]:
-    report = refused(in_ci((yield)), item.config.getoption("layer", None))
+    report = refused(in_ci((yield)), layer_of(item.config))
     # What a fixture's teardown can ask of the test it served: whether it passed.
     if report.when == "call":
         item.stash[CALLED] = report
@@ -197,8 +260,20 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if stops:
         # pytest prints each argument of a UsageError as its own ERROR line.
         raise pytest.UsageError(*(stop.line for stop in stops))
-    if (layer := config.getoption("layer", None)) is not None:
+    # [LAW:one-source-of-truth] the outside tests collected, whichever layer takes them: tests/test_outside_jobs.py holds each one
+    # to a job and a price from here, in the run that cannot take them.
+    config.stash[OUTSIDE_TESTS] = {item.nodeid: weights_of(item) for item in items if needs_the_outside(item)}
+    if (layer := layer_of(config)) is not None:
         layered(config, items, layer)
+    if (weights := config.getoption("weights", None)) is not None:
+        weighed(config, items, weights)
+
+
+def weighed(config: pytest.Config, items: list[pytest.Item], weights: frozenset[Group]) -> None:
+    """[LAW:single-enforcer] the one owner of which tests a `--weights` run takes: the ones that load exactly these groups,
+    which the run fetches and nothing else."""
+    config.hook.pytest_deselected(items=[item for item in items if weights_of(item) != weights])
+    items[:] = [item for item in items if weights_of(item) == weights]
 
 
 def needs_the_outside(item: pytest.Item) -> bool:
@@ -206,16 +281,16 @@ def needs_the_outside(item: pytest.Item) -> bool:
     return item.get_closest_marker("outside") is not None
 
 
-def layered(config: pytest.Config, items: list[pytest.Item], layer: str) -> None:
+def layered(config: pytest.Config, items: list[pytest.Item], layer: Layer) -> None:
     """[LAW:single-enforcer] the one owner of which tests a layer run takes: the unit layer's, the tests no mark says need
-    the outside; an audit's, the ones that do, each an expected failure that must fail, since a marked test the hold
-    refuses nothing for does not need its mark."""
+    the outside; the outside layer's, the ones that do; an audit's, the same, each an expected failure that must fail, since
+    a marked test the hold refuses nothing for does not need its mark."""
     outside = [item for item in items if needs_the_outside(item)]
     inside = [item for item in items if not needs_the_outside(item)]
-    kept, dropped = (inside, outside) if layer == "unit" else (outside, inside)
+    kept, dropped = (outside, inside) if layer.outside else (inside, outside)
     config.hook.pytest_deselected(items=dropped)
     items[:] = kept
-    if layer == "audit":
+    if layer.audit:
         for item in kept:
             # First, since pytest reads the first xfail on a test: a quarantine's non-strict one would let a mark nothing refuses pass.
             item.add_marker(pytest.mark.xfail(reason="marked outside, and nothing the hold refuses stopped it: drop the mark", strict=True), append=False)
@@ -430,7 +505,7 @@ def no_whisper_weights(monkeypatch: pytest.MonkeyPatch) -> None:
     def transcribe(_audio: object, **_options: object) -> dict[str, object]:
         return {"segments": []}
 
-    monkeypatch.setattr(transcription, "weights", lambda: Path(f"{transcription.MODEL}@{transcription.REVISION}"))
+    monkeypatch.setattr(transcription, "weights", lambda: Path(f"{hub.WHISPER.repo}@{hub.WHISPER.revision}"))
     monkeypatch.setattr(mlx_whisper, "transcribe", transcribe)
 
 
@@ -631,14 +706,15 @@ def pytest_configure(config: pytest.Config) -> None:
     the run to fetch into, and a fixture shared by many tests counts against none of their timeouts (tests/timeouts.py)."""
     if not config.pluginmanager.has_plugin("timeout"):
         raise pytest.UsageError("pytest-timeout bounds every test the suite runs, and it is off: --timeout=0 lifts the bound")
-    if config.getoption("layer", None) == "audit":
+    layer = layer_of(config)
+    if layer is not None and layer.audit:
         config.option.timeout = AUDIT_TIMEOUT
     config.pluginmanager.register(timeouts, "timeouts")
-    # The cost file prices the unit layer's tests and no others', so the unit layer is what the plugin cuts, and `make check` is a cut of 1 of 1 through it: a cost file it never read would be one only CI's jobs find broken.
-    if config.getoption("layer", None) == "unit":
-        config.pluginmanager.register(shards.Sharding(cast(shards.Shard, config.getoption("shard", shards.WHOLE)), shards.Costs.load(shards.COSTS)), "shards")
+    # A cost file prices one layer's tests and no others', so a layer it prices is what the plugin cuts, and `make check` is a cut of 1 of 1 through the unit layer: a cost file it never read would be one only CI's jobs find broken.
+    if layer is not None and layer.costs is not None:
+        config.pluginmanager.register(shards.Sharding(cast(shards.Shard, config.getoption("shard", shards.WHOLE)), layer.costs), "shards")
     elif config.getoption("shard", shards.WHOLE) != shards.WHOLE:
-        raise pytest.UsageError("--shard cuts the unit layer, which the cost file prices: run it with --layer=unit")
+        raise pytest.UsageError(f"--shard cuts a layer whose tests a cost file prices: run it with --layer={' or --layer='.join(name for name, each in LAYERS.items() if each.costs is not None)}")
     clockwatch.register(config, clockwatch.TO_MOVE, clockwatch.PERMANENT, needs_the_outside)
     if not config.pluginmanager.has_plugin("cacheprovider"):
         raise pytest.UsageError("the run fetches what its tests need into pytest's cache, and the cache provider is off")
@@ -763,21 +839,22 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
     stack.enter_context(contextmanager(entered)(monkeypatch, machine, tools, sentences, home))
     wake_word = config.cache.mkdir("wake-word")
     claude_code = config.cache.mkdir("claude-code")
-    layer = config.getoption("layer", None)
     # The echo canceller's model is read by the outside tests of what it takes out, from a directory of the run's, not each
     # test's own HOME; the unit layer's tests give the canceller parts of no inference (tests/fakedtln.py).
     dtln_models = config.cache.mkdir("dtln-aec")
     monkeypatch.setattr(dtln, "CACHE", dtln_models)
     runtime = config.cache.mkdir("onnxruntime-web")
-    fetches = Fetches(nltk_data, wake_word, claude_code, config.cache.mkdir("mock-anthropic"), dtln_models, runtime, machine, unit=held(config))
+    weights = fetched_weights(layer_of(config), config.getoption("weights", None))
+    fetches = Fetches(nltk_data, wake_word, claude_code, config.cache.mkdir("mock-anthropic"), dtln_models, runtime, machine, weights)
     # The fetches' lines go to the terminal below what this process has written to it.
     terminal.flush()
     fetched_apart(fetches)
-    if not held(config):
-        write(f"offline: nothing past loopback and no Claude Code policy from here ({offline.hold()})\n")
-    else:
-        hold = offline.hold(offline.Unit((Path(huggingface_hub.constants.HF_HUB_CACHE), Path(huggingface_hub.constants.HF_XET_CACHE), wake_word, dtln_models)))
-        write(f"unit layer ({layer}): nothing outside the process, no fetched weight read and no Claude Code policy from here ({hold})\n")
+    match layer_of(config):
+        case Layer(held=True) as layer:
+            hold = offline.hold(offline.Unit((Path(huggingface_hub.constants.HF_HUB_CACHE), Path(huggingface_hub.constants.HF_XET_CACHE), wake_word, dtln_models)))
+            write(f"unit layer ({layer.name}): nothing outside the process, no fetched weight read and no Claude Code policy from here ({hold})\n")
+        case _:
+            write(f"offline: nothing past loopback and no Claude Code policy from here ({offline.hold()})\n")
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
     config.stash[RUN] = Run(machine, tools, sentences, wake_word, pinned.PIN.claude(claude_code), fetches.mock_binary(), runtime)
 

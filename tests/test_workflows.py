@@ -1,6 +1,8 @@
 """What the workflows say of themselves in their headers, held by the files: a PR's run is jobs of 5 minutes at most, that fit the
 Free plan's 5 macOS runners at once, whose shards are every number of their list, and whose verdict waits for all of them."""
 
+import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +10,7 @@ import pytest
 import yaml
 
 import offline
+from terminalcontract import LINK
 
 ROOT = Path(__file__).parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -63,7 +66,17 @@ def test_each_unit_job_runs_the_shard_its_matrix_names_of_as_many_as_the_list_ho
     assert "make check-unit SHARD=${{ matrix.shard }}/${{ strategy.job-total }}" in [step.get("run") for step in steps]
 
 
+TESTBED = ROOT / ".github" / "actions" / "testbed" / "action.yml"
+
+
 def test_the_testbed_writes_the_claude_code_policy_where_the_suites_sandbox_looks_for_it() -> None:
-    action = (ROOT / ".github" / "actions" / "testbed" / "action.yml").read_text()
+    action = TESTBED.read_text()
     for place in (str(offline.POLICY_FOLDER), str(offline.MANAGED_PREFERENCES), offline.POLICY_PLIST):
         assert place in action
+
+
+def test_the_testbeds_policy_allows_the_command_the_pinned_terminal_case_waits_on_a_dialog_for() -> None:
+    (policy,) = re.findall(r"policy='(.*)'", TESTBED.read_text())
+    # A rule `Bash(prefix:*)` allows each command that is the prefix or starts with it and a space.
+    prefixes = [rule.removeprefix("Bash(").removesuffix(":*)") for rule in json.loads(policy)["permissions"]["allow"]]
+    assert any(LINK == prefix or LINK.startswith(f"{prefix} ") for prefix in prefixes), prefixes
