@@ -24,7 +24,7 @@ from hands.brain.session import BrainSession
 from hands.brain.process import BROKEN, EXIT_SECONDS, INTERRUPT_SECONDS, LET_GO, NOBODY, STOPPED, SUBMIT, LOOK_SECONDS, SETTLE_SECONDS, TAKE_SECONDS, UNREAD, UNVOICED, Asked, Brain, BrainAnswered, BrainGone, BrainStopped, PaneEnd, Untaken, _Turn  # pyright: ignore[reportPrivateUsage]
 from hands.brain.hooklistener import HookListener, Posting, listen_on_loopback
 from hands.core.effects import Allow, Deny, Effect, HookReply, Submitted, Summarise, ToldByRecord, ToldByStop, TurnEnding
-from hands.core.runningon import RunningOn
+from hands.core.runningon import NoReport, RunningOn
 from hands.core.stopfailure import LoginExpired, StopFailed
 from hands.sessions.hooks import hook_output
 from hands.core.session import DenyAndInterrupt, Held, Keystroke, Permission, RequestId
@@ -417,7 +417,7 @@ async def test_a_brain_whose_reading_failed_still_lets_go_of_what_it_held_as_it_
     with pytest.raises(OSError, match="the transcript went"):
         brain._reading.result()  # pyright: ignore[reportPrivateUsage]
     [shutdown] = events(recorded, "brain.shutdown")
-    assert (shutdown.outcome, shutdown.facts) == ("ok", {"interrupted": False, "waited_on": 0, "waited_after_exit": 0})
+    assert (shutdown.outcome, shutdown.facts) == ("ok", {"interrupted": False, "waited_on": 0, "pane": "ended", "waited_after_exit": 0})
 
 
 @pytest.mark.outside
@@ -1435,7 +1435,7 @@ def _report(**fields: object) -> bytes:
     return json.dumps(fields).encode()
 
 
-async def _reporting(clock: VirtualClock, config_dir: Path) -> tuple[asyncio.Future[RunningOn | process.Unreported], Brain, "_Keys"]:
+async def _reporting(clock: VirtualClock, config_dir: Path) -> tuple[asyncio.Future[RunningOn | NoReport], Brain, "_Keys"]:
     """A brain whose start is applied, waiting on its plugin's report for START_SECONDS from now on `clock`."""
     starting, brain, keys = _starting(clock, config_dir)
     await brain.posted("SessionStart", _session_hook("SessionStart", SESSION, source="startup"))
@@ -1713,6 +1713,30 @@ async def test_a_brain_stop_cancelled_while_it_drains_still_ends_the_terminal_an
     await brain.stop()
     assert (keys.exit.done(), listener.let_go, (tmp_path / "sockets").exists(), brain._reading.cancelled()) == (True, True, False, True)  # pyright: ignore[reportPrivateUsage]
     assert [shutdown.outcome for shutdown in events(recorded, "brain.shutdown")] == ["ok"]
+
+
+async def test_a_brain_shutdown_cancelled_while_it_drains_as_a_loop_s_end_cancels_it_still_ends_the_terminal_and_lets_go_of_everything(tmp_path: Path) -> None:
+    recorded: list[Entry] = []
+    listener = FakeListener()
+    (tmp_path / "sockets").mkdir()
+    brain, keys = _built(VirtualClock(), recorded.append, listener=listener, sockets=tmp_path / "sockets")
+    gate = threading.Event()
+    try:
+        await _stopping_held(brain, keys, gate)
+        stopping = asyncio.ensure_future(brain.stop())
+        await settled()
+        # The shutdown itself is cancelled while its drain waits on the held Ctrl-C, as a loop's end cancels every task.
+        shutdown = brain._shutdown  # pyright: ignore[reportPrivateUsage]
+        assert shutdown is not None
+        shutdown.cancel()
+        await settled()
+    finally:
+        gate.set()
+    with pytest.raises(asyncio.CancelledError):
+        await stopping
+    assert (keys.exit.done(), listener.let_go, (tmp_path / "sockets").exists(), brain._reading.cancelled()) == (True, True, False, True)  # pyright: ignore[reportPrivateUsage]
+    [ended] = events(recorded, "brain.shutdown")
+    assert (ended.outcome, ended.facts["pane"]) == ("cancelled", "ended")
 
 
 async def test_a_turn_in_flight_as_the_brain_stops_ends_stopped_before_its_terminal_is_ended(tmp_path: Path) -> None:

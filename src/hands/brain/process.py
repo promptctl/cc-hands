@@ -50,7 +50,7 @@ from hands.core import loopback
 from hands.core.wire import ApiRoute, Direct, MainTurn, Observed, Sent, ThroughProxy, tool_names
 from hands.core.trace import Span
 from hands.core.stopfailure import LoginExpired, StopFailed, expired
-from hands.core.runningon import FoundOn, LaunchedOn, RunningOn, Unreported
+from hands.core.runningon import FoundOn, LaunchedOn, NoReport, RunningOn
 from hands.voice.offeredmodels import OfferedModel
 from hands.darwin import child_pids
 from hands.sessions.audit import LoginReported, Record
@@ -423,7 +423,6 @@ class InTmux:
         self._workspace = workspace
         self._pane: str | None = None
         self.exit = asyncio.ensure_future(self._ended())
-        self._stopping: asyncio.Task[PaneEnd] | None = None
 
     @property
     def shell(self) -> int | None:
@@ -482,13 +481,7 @@ class InTmux:
         processes are killed once it has not ended within STOP_SECONDS. Returns how the pane ended.
 
         [LAW:no-ambient-temporal-coupling] the client first: a client stopped while it is still making the session
-        would otherwise make it after the session was ended, and leave the brain running in it. One stop, in a task of
-        its own: every caller awaits it, and a caller's cancel ends only that caller's wait."""
-        if self._stopping is None:
-            self._stopping = asyncio.ensure_future(self._stop())
-        return await asyncio.shield(self._stopping)
-
-    async def _stop(self) -> PaneEnd:
+        would otherwise make it after the session was ended, and leave the brain running in it."""
         stopped = await self._client.stop()
         if isinstance(stopped, Unreaped | Lost):
             # [LAW:no-silent-failure] the session is ended all the same, and the client's own end is said.
@@ -1136,13 +1129,13 @@ class Brain:
         self._adrift: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         # What the plugin reported of the model and the context used as Claude Code started its session, or that what came
         # does not parse (`reported`).
-        self._reported: asyncio.Future[RunningOn | Unreported] = asyncio.get_running_loop().create_future()
+        self._reported: asyncio.Future[RunningOn | NoReport] = asyncio.get_running_loop().create_future()
         self._typist = typist
         # The Claude Code fritter wrapped, and where it works: what its own hooks do not say of it.
         self._pid = typist.pid
         self._cwd = cwd
-        # [LAW:single-enforcer] what the brain's start took for it, its pane, listener and sockets among them: let go of
-        # by the brain alone, as it stops, after its own steps (`_shut_down`).
+        # [LAW:single-enforcer] what the brain's start took for it beside its terminal: its listener, the posting it
+        # answers hooks with, and its sockets, let go of by the brain alone, as it stops, after its own steps (`_shut_down`).
         self._taken = taken
         self._record = record
         # What the brain does that no turn asked for is a part of its launch, in the launch's trace.
@@ -1654,7 +1647,7 @@ class Brain:
         reading = self._reading
         return reading.exception() if reading.done() and not reading.cancelled() else None
 
-    async def reported(self, by: float) -> RunningOn | Unreported:
+    async def reported(self, by: float) -> RunningOn | NoReport:
         """The plugin's report of the model and the context its session has used, once the start is applied: Claude Code
         raises its session.start only once its SessionStart hook is answered (docs/claude-code-behavior.md). Or why there is
         none hands could read by `by`, the launch's deadline. Raises Unstartable where the brain is adrift or its Claude
@@ -1704,13 +1697,17 @@ class Brain:
             async with contextlib.AsyncExitStack() as held:
                 held.push_async_callback(self._taken.aclose)
                 held.push_async_callback(cancel_and_wait, self._reading)
-                # [LAW:single-enforcer] the turn in flight is stopped the one way a turn is, and nothing if none is; a turn
-                # Claude Code opened itself, which no turn waits on, ends with the terminal.
-                annotate(interrupted=self.interrupt(self.answering()))
-                annotate(waited_on=await self.drained())
-                async with self._input:
-                    await self._claude.stop()
-                    await asyncio.shield(self._exit)
+                try:
+                    # [LAW:single-enforcer] the turn in flight is stopped the one way a turn is, and nothing if none is; a
+                    # turn Claude Code opened itself, which no turn waits on, ends with the terminal.
+                    annotate(interrupted=self.interrupt(self.answering()))
+                    annotate(waited_on=await self.drained())
+                finally:
+                    # [LAW:no-silent-failure] the terminal is ended however the wait for its work went, a loop's end
+                    # cancelling it among them: its pane would otherwise run on in a session nothing else ends.
+                    async with self._input:
+                        annotate(pane=await self._claude.stop())
+                        await asyncio.shield(self._exit)
                 annotate(waited_after_exit=await self.drained())
 
     async def _type(self, typing: Callable[[BrainTypist], None]) -> None:
@@ -2170,16 +2167,19 @@ async def start(launch: Launch, session: BrainSession, clock: Clock, record: Rec
             # go of by this one owner, last taken first, wherever the start stopped. The brain is in a session of its own,
             # which nothing but hands' own end would hang up.
             async with contextlib.AsyncExitStack() as held:
+                # What the brain takes over beside its terminal once it exists, and until then the start's to let go of.
+                taken = contextlib.AsyncExitStack()
+                held.push_async_callback(taken.aclose)
                 # [LAW:no-ambient-temporal-coupling] the listener is up before the brain is spawned, and the brain exists
                 # once fritter has started its Claude Code: a hook posted between waits for the brain, behind no other
                 # hook. No turn is typed in that window, so only its start, or an MCP server's Elicitation, can come.
                 posting: asyncio.Future[Posting] = asyncio.get_running_loop().create_future()
                 listener = await listen(posting)
-                held.push_async_callback(listener.close)
-                held.callback(posting.cancel)
+                taken.push_async_callback(listener.close)
+                taken.callback(posting.cancel)
                 # A unix socket's path is capped near 104 bytes on macOS, so not under the brain's own directory.
                 sockets = Path(tempfile.mkdtemp(prefix="hands-brain-"))
-                held.callback(shutil.rmtree, sockets)
+                taken.callback(shutil.rmtree, sockets)
                 # Every wait for the brain is bounded by `by`, from the spawn to its own start; the spawn's own tmux
                 # commands each by tmux's answer, so the launch is over by whichever ends later.
                 by = clock.now() + START_SECONDS
@@ -2188,9 +2188,11 @@ async def start(launch: Launch, session: BrainSession, clock: Clock, record: Rec
                 annotate(tmux_session=brain_session(station.config_dir))
                 typist, wrapper, shell = await _until(clock, running, by, partial(_typist, running, sockets))
                 annotate(pid=wrapper)
-                # The brain takes over all the start took, and lets go of each as it stops, so no start it posts late
-                # moves what is let go of; until it is up, a start that fails or is cancelled stops it.
-                brain = Brain(running, wrapper, shell, session, typist, held.pop_all(), station.config_dir, station.cwd, record, here(), clock, read_every(READ_SECONDS))
+                brain = Brain(running, wrapper, shell, session, typist, taken, station.config_dir, station.cwd, record, here(), clock, read_every(READ_SECONDS))
+                # The brain exists, and has taken over its pane and all else the start took: it lets go of each as it
+                # stops, so no start it posts late moves what is let go of. Until it is up, a start that fails or is
+                # cancelled stops it.
+                held.pop_all()
                 held.push_async_callback(brain.stop)
                 posting.set_result(brain.posted)
                 # [LAW:no-ambient-temporal-coupling] up once its input is and its own start is applied, the conversation
@@ -2234,8 +2236,8 @@ def _found(running_on: FoundOn) -> dict[str, Fact]:
     match running_on:
         case RunningOn(model=model, context_used=used):
             return {"running_on": model, "context_used": used, "reported": "posted"}
-        case LaunchedOn(model=model, unreported=unreported):
-            return {"running_on": model, "context_used": None, "reported": unreported}
+        case LaunchedOn(model=model, no_report=no_report):
+            return {"running_on": model, "context_used": None, "reported": no_report}
 
 
 async def _pane_stopped(running: InTmux) -> None:

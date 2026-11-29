@@ -236,8 +236,11 @@ async def mind(
     usage = Usage(session.id)
     # [LAW:single-enforcer] one event on every tool the brain is served, the voice's own among them.
     served = turn.serve([*tools, usage_tool(usage)])
-    server = await serve_mcp(clock, [each.tool for each in served], record, spans)
-    try:
+    # [LAW:no-silent-failure] what the mind holds is let go of by this one owner, last taken first, however each before
+    # it went: a close of the side questions that raises still stops the brain.
+    async with AsyncExitStack() as held:
+        server = await serve_mcp(clock, [each.tool for each in served], record, spans)
+        held.push_async_callback(server.close)
         station = Station(llm.config_dir, workdir(llm.config_dir), llm.model, through, environment)
         try:
             up = await start_brain(Launch(station, llm.account, brain_instruction(log, llm.config_dir, hands, config.personality), server.config(), talk, llm.brain), session, clock, record)
@@ -245,22 +248,18 @@ async def mind(
             # hands runs on no brain it could not start: its start is refused, saying why.
             raise CannotStart(str(error)) from error
         brain = up.brain
+        held.push_async_callback(brain.stop)
         # [LAW:single-enforcer] everything hands asks in the background is asked here, as a /btw forked from the
         # brain's newest main turn: nothing but the user's turns is ever typed into the brain.
         asides = Asides(clock, through, Newest(session), record)
-        try:
-            stage = BrainStage(brain, served, tail, refocus, front, modality, opened, record, spans, next_barge_in, aloud, clock)
-            keeper = Keeper(clock, partial(asides.ask, AsideKind.LINE, within=LINE_TIME), store, EVERY, record)
-            with wire.joined(Kept(stage, keeper, asides, brain, usage)):
-                watches = (Watch("the brain", lambda: outlived(brain)), Watch("the brain's turns", stage.ask_each), Watch("the brain's context", keeper.keep_asking))
-                # A summary is as long as its reply makes it: only its time is the summary's own.
-                # The brain's stage notes each turn of the user's itself, as it types it.
-                yield Mind(stage, watches, lambda kind, instruction, timeout: aside(partial(asides.ask, kind), instruction, timeout), brain.degraded, up.running_on)
-        finally:
-            await asides.close()
-            await brain.stop()
-    finally:
-        await server.close()
+        held.push_async_callback(asides.close)
+        stage = BrainStage(brain, served, tail, refocus, front, modality, opened, record, spans, next_barge_in, aloud, clock)
+        keeper = Keeper(clock, partial(asides.ask, AsideKind.LINE, within=LINE_TIME), store, EVERY, record)
+        with wire.joined(Kept(stage, keeper, asides, brain, usage)):
+            watches = (Watch("the brain", lambda: outlived(brain)), Watch("the brain's turns", stage.ask_each), Watch("the brain's context", keeper.keep_asking))
+            # A summary is as long as its reply makes it: only its time is the summary's own.
+            # The brain's stage notes each turn of the user's itself, as it types it.
+            yield Mind(stage, watches, lambda kind, instruction, timeout: aside(partial(asides.ask, kind), instruction, timeout), brain.degraded, up.running_on)
 
 
 async def outlived(brain: Brain) -> None:
@@ -281,8 +280,9 @@ async def run(
     driving: Driving,
 ) -> Ended:
     """[LAW:effects-at-boundaries] `children` runs every child the run runs, and its clock is the one clock every part of
-    the run reads time, ids, and randomness from: the run's clock is its children's, and the parties handed in built on
-    them, its terminals, its screen, the brain's start and its configure, are on it too, so no part of the run is on another.
+    the run reads time, ids, and randomness from: the run's clock is its children's, the parties handed in built on them,
+    its terminals, its screen and its configure, are on it too, and the brain's start makes its own on it, so no part of
+    the run is on another.
 
     [LAW:one-source-of-truth] `listening` and `driving` are the one owner of the level the desk listens at
     (`hands.voice.listening.Levels`), made before the run so a restart reads the level last chosen whatever the run

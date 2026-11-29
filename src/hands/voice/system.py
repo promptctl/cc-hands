@@ -17,7 +17,7 @@ from pipecat.utils.errors import ErrorCategory
 
 from hands.clock import Clock
 from hands.core.playback import hands_says
-from hands.core.runningon import FoundOn, LaunchedOn, RunningOn, Unreported
+from hands.core.runningon import FoundOn, LaunchedOn, NoReport, RunningOn
 from hands.core.spoken import counted
 from hands.sessions.audit import Announced, Record
 from hands.voice.devicechoice import HeardOn, Instead, Missing, Off, PlayedOn
@@ -130,15 +130,15 @@ def _up(after_crash: bool, running_on: FoundOn) -> str:
         case RunningOn(model=model, context_used=used):
             up = f"hands is back on {model} after a crash" if after_crash else f"hands is up on {model}"
             return f"{up}, {_context_used(used)}"
-        case LaunchedOn(model=model, unreported=unreported):
+        case LaunchedOn(model=model, no_report=no_report):
             # [LAW:no-silent-failure] a model Claude Code never said it runs on is said as only the one it was launched on,
             # and why.
             up = "hands is back after a crash" if after_crash else "hands is up"
-            return f"{up}, launched on {model}, though {_unreported(unreported)}"
+            return f"{up}, launched on {model}, though {_no_report(no_report)}"
 
 
-def _unreported(unreported: Unreported) -> str:
-    match unreported:
+def _no_report(no_report: NoReport) -> str:
+    match no_report:
         case "unparsed":
             return "what Claude Code said it runs on could not be read"
         case "late":

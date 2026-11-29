@@ -6,10 +6,6 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 
-from aiohttp import web
-
-from hands.sessions.onloopback import on_loopback
-
 
 @dataclass(frozen=True)
 class HookListener:
@@ -31,6 +27,11 @@ type Listen = Callable[[asyncio.Future[Posting]], Awaitable[HookListener]]
 async def listen_on_loopback(posting: asyncio.Future[Posting]) -> HookListener:
     """The listener the brain posts its hooks to, on loopback, each answered with what the brain's `posted` settles for
     it, once there is a brain: the real Listen."""
+    # Imported here, so the root binds it without loading aiohttp's server: `hands tmux-status` answers on every
+    # refresh of tmux's status line.
+    from aiohttp import web
+
+    from hands.sessions.onloopback import on_loopback
 
     async def hook(request: web.Request) -> web.Response:
         # The event read off the path, so a body hands cannot read is still answered as its hook asks, by the brain,

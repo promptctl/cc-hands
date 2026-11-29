@@ -718,7 +718,8 @@ def loaded(clock: Clock, parties: Parties, home: Home, pin: pinned.Pin, environm
     path = environment.get("PATH", "")
     processes, machine = parties.processes, parties.machine
     # [LAW:one-source-of-truth] the run's one children, on its clock, each child's event recorded with the run's: what
-    # its terminals, its screen, its brain and its configure are built on here, and the run itself runs on.
+    # its terminals, its screen and its configure are built on here, and the run itself runs on. The brain's start makes
+    # its own on the same clock and record, as `mind` hands it them.
     children = parties.children_on(clock, record)
     # [LAW:effects-at-boundaries] the run's one adapter of the user's tmux servers, found on the run's PATH once; its
     # fritters' and the Mac's screen's are built with the run.

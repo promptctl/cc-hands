@@ -17,7 +17,7 @@ class RunningOn:
 
 
 # Why a start has no report of the model and context used: what came did not parse, or nothing came by the deadline.
-type Unreported = Literal["unparsed", "late"]
+type NoReport = Literal["unparsed", "late"]
 
 
 @dataclass(frozen=True)
@@ -26,7 +26,7 @@ class LaunchedOn:
     was told to run on, never one it said it runs on, and no context used, which only its report says."""
 
     model: str
-    unreported: Unreported
+    no_report: NoReport
 
 
 # [LAW:types-are-the-program] what the brain's start found of the model it runs on: reported, or only launched on.
