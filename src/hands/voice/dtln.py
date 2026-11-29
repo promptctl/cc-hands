@@ -128,6 +128,11 @@ def tflite_stages(first: Path, second: Path) -> Stages:
     return Stages(mask, refine, mask_state, refine_state)
 
 
+def pretrained() -> Stages:
+    """The 512-unit model as pinned at REVISION, its two parts as TFLite runs them."""
+    return tflite_stages(*weights())
+
+
 class Dtln:
     """DTLN-aec over a stream, in frames of any length: `cancel` takes the microphone's and the reference's, the same
     length, and returns the microphone's cleaned, the same length, `LATENCY` samples behind it.

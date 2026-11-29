@@ -6,9 +6,10 @@ import pytest
 from hands.sessions.wide import begun
 from hands.virtualclock import VirtualClock
 from hands.voice.clips import RATE, SLOT, Reference, Playhead, Sound, Synthesis
-from hands.voice.dtln import Dtln
+from hands.voice.dtln import Dtln, pretrained
 from hands.voice.echo import Cancelled, EchoCanceller, EchoPath, Reading, echo_path
 from echoes import CANCELLED, NO_ECHO, OPENING, cut_in, replayed, take
+from fakedtln import passing
 
 HEARD_RATE, PLAYED_RATE = 16000, 24000
 
@@ -29,7 +30,7 @@ def _noise(seconds: float, rate: int, seed: int) -> np.ndarray:
 
 
 def test_the_echo_of_what_the_speaker_played_is_taken_out_of_what_the_microphone_hears() -> None:
-    canceller = EchoCanceller()
+    canceller = EchoCanceller(pretrained())
     played = _noise(6.0, PLAYED_RATE, seed=1)
     # The room: the speaker's sound 120 ms later at half strength, at the microphone's rate.
     at_microphone = np.interp(np.arange(0, len(played), PLAYED_RATE / HEARD_RATE), np.arange(len(played)), played) * 0.5
@@ -51,7 +52,7 @@ def test_the_echo_of_what_the_speaker_played_is_taken_out_of_what_the_microphone
 
 
 def test_a_voice_with_nothing_playing_is_heard_as_it_was_said() -> None:
-    canceller = EchoCanceller()
+    canceller = EchoCanceller(passing())
     voice = _noise(2.0, HEARD_RATE, seed=2).tobytes()
     cleaned = b"".join(canceller.heard(voice[start : start + 640], HEARD_RATE, 1).heard for start in range(0, len(voice), 640))
     assert abs(_power_db(cleaned[16000:]) - _power_db(voice[16000:])) < 3
@@ -59,7 +60,7 @@ def test_a_voice_with_nothing_playing_is_heard_as_it_was_said() -> None:
 
 def test_a_voice_after_the_speaker_stops_being_written_to_is_heard_as_it_was_said() -> None:
     """The pipeline writes nothing once a reply is interrupted; the canceller's reference goes on, as silence."""
-    canceller = EchoCanceller()
+    canceller = EchoCanceller(passing())
     played = _noise(3.0, HEARD_RATE, seed=1)
     for index in range(len(played) // 320):  # the reply, and its echo straight back
         buffer = played[index * 320 : (index + 1) * 320].tobytes()
@@ -77,16 +78,16 @@ def _delayed(captured: bytes) -> bytes:
 
 def test_a_microphone_buffer_of_part_of_a_frame_is_refused() -> None:
     with pytest.raises(ValueError, match="not whole 10 ms frames"):
-        EchoCanceller().heard(bytes(330), HEARD_RATE, 1)
+        EchoCanceller(passing()).heard(bytes(330), HEARD_RATE, 1)
 
 
 def test_a_stereo_microphone_is_refused() -> None:
     with pytest.raises(ValueError, match="2 channels"):
-        EchoCanceller().heard(bytes(1280), HEARD_RATE, 2)
+        EchoCanceller(passing()).heard(bytes(1280), HEARD_RATE, 2)
 
 
 def test_the_canceller_counts_frames_heard_with_nothing_playing_and_sound_it_had_to_drop() -> None:
-    canceller = EchoCanceller()
+    canceller = EchoCanceller(passing())
     canceller.heard(bytes(640), HEARD_RATE, 1)  # two frames, nothing played
     canceller.played(bytes(320 * 102), HEARD_RATE, 1, ())  # 102 frames played to a microphone that takes none
     canceller.heard(bytes(320), HEARD_RATE, 1)
@@ -95,7 +96,7 @@ def test_the_canceller_counts_frames_heard_with_nothing_playing_and_sound_it_had
 
 def test_reference_held_through_a_whole_second_that_never_needed_it_is_slipped_but_for_one_buffer() -> None:
     """As a speaker started before the microphone leaves it: 30 frames ahead, then one played for every one heard."""
-    canceller = EchoCanceller()
+    canceller = EchoCanceller(passing())
     canceller.played(bytes(320 * 30), HEARD_RATE, 1, ())
     for _ in range(50):  # one second of 20 ms buffers
         canceller.played(bytes(640), HEARD_RATE, 1, ())
@@ -110,7 +111,7 @@ def test_reference_held_through_a_whole_second_that_never_needed_it_is_slipped_b
 def test_each_microphone_buffer_comes_with_what_the_speaker_played_against_each_of_its_frames_as_it_was_played() -> None:
     """What hands keeps of what it said over a clip: the reference frame each 10 ms of the microphone was matched with,
     in the speaker's own format, untouched on the capture thread, where it was hands' TTS; None for anything else."""
-    canceller = EchoCanceller()
+    canceller = EchoCanceller(passing())
     tone = (8000 * np.sin(2 * np.pi * 440 * np.arange(int(0.02 * PLAYED_RATE)) / PLAYED_RATE)).astype(np.int16).tobytes()
     canceller.played(tone, PLAYED_RATE, 1, (ALBA,))
     cancelled = canceller.heard(bytes(640), HEARD_RATE, 1)
@@ -124,7 +125,7 @@ def test_each_microphone_buffer_comes_with_what_the_speaker_played_against_each_
 
 
 def test_a_frame_made_of_two_buffers_carries_the_syntheses_of_both() -> None:
-    canceller = EchoCanceller()
+    canceller = EchoCanceller(passing())
     canceller.played(b"\x01\x00" * 150, HEARD_RATE, 1, (ALBA,))  # short of a frame: carried
     canceller.played(b"\x01\x00" * 170, HEARD_RATE, 1, (MARY,))  # completes it, and the next
     played = canceller.heard(bytes(640), HEARD_RATE, 1).played
@@ -229,7 +230,7 @@ def test_the_echo_path_is_unread_again_after_hands_plays_nothing_for_three_secon
 
 
 def test_with_no_echo_path_read_the_microphone_is_heard_as_it_captured_and_each_reference_says_whether_it_reached() -> None:
-    canceller = EchoCanceller()
+    canceller = EchoCanceller(passing())
     played = _noise(4.0, PLAYED_RATE, seed=3)
     room = _dbfs(-62, 4.0, seed=6).astype(np.int16)
     voice = (_dbfs(-30, 4.0, seed=8)).astype(np.int16)  # a person, over hands, in headphones

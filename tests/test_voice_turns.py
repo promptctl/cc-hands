@@ -13,7 +13,7 @@ import queue
 import struct
 import threading
 from pathlib import Path
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import Literal
@@ -60,7 +60,7 @@ from hands.core.status import Busy, Stamp
 from hands.voice.speech import Aloud, Narrated, Unprompted
 from hands.voice.clips import Clip, Reference, Sound, Playhead, Synthesis
 from hands.voice.turnstop import TurnOpened, TurnResolved, Typed
-from hands.voice import clipowner, desk, shortcut, streaming, voiceturn
+from hands.voice import clipowner, desk, dtln, shortcut, streaming, voiceturn
 from hands.voice.desk import Act
 from hands.voice.clipowner import ClipOwner
 from hands.voice.shortcut import Idle, KeyEvent, Move, Pressed, Released
@@ -293,6 +293,21 @@ async def rig(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncGenerator
         yield made
 
 
+def voiced(tmp_path: Path, llm: FrameProcessor, prompt: Callable[[], Awaitable[str | None]], recorded: list[Entry]) -> built.Voice:
+    """The voice as build_voice wires it, each entry it records kept in `recorded`."""
+    return built.build_voice(
+        SYSTEM,
+        built.VoiceConfig(llm=ClaudeCodeBackend(model="claude-sonnet-5-5", config_dir=tmp_path, account=Account("claude.ai", None), brain=Runnable(PinnedClaude(pinned.PIN.claude(tmp_path), pinned.PIN.version), None)), voice=voicechoice.DEFAULT),
+        llm=llm,
+        key=PushToTalk(SYSTEM, recorded.append),
+        player=Player(recorded.append),
+        floor=Floor(lambda id: id, dict, SYSTEM),
+        prompt=prompt,
+        clips=tmp_path / "clips",
+        record=recorded.append,
+    )
+
+
 @asynccontextmanager
 async def rigged(
     monkeypatch: pytest.MonkeyPatch,
@@ -315,17 +330,7 @@ async def rigged(
     async def vocabulary() -> None:
         primed.append(None)
 
-    voice = built.build_voice(
-        SYSTEM,
-        built.VoiceConfig(llm=ClaudeCodeBackend(model="claude-sonnet-5-5", config_dir=tmp_path, account=Account("claude.ai", None), brain=Runnable(PinnedClaude(pinned.PIN.claude(tmp_path), pinned.PIN.version), None)), voice=voicechoice.DEFAULT),
-        llm=llm,
-        key=PushToTalk(SYSTEM, recorded.append),
-        player=Player(recorded.append),
-        floor=Floor(lambda id: id, dict, SYSTEM),
-        prompt=vocabulary,
-        clips=tmp_path / "clips",
-        record=recorded.append,
-    )
+    voice = voiced(tmp_path, llm, vocabulary, recorded)
     out, clock, live = Recorded(), VirtualClock(), dict[SessionId, Session]()
     texts: asyncio.Queue[str] = asyncio.Queue()
     heard: list[bytes] = []
@@ -349,6 +354,23 @@ async def rigged(
 async def test_pocket_tts_loading_as_the_voice_is_built_is_a_load_of_its_own(rig: Rig) -> None:
     [load] = events(rig.recorded, "tts.loaded")
     assert (load.outcome, model_facts(load)) == ("ok", {"voice": voicechoice.DEFAULT})
+
+
+async def test_the_echo_cancellers_model_is_fetched_in_a_load_of_its_own_before_the_transport_makes_a_canceller(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The transport makes its first canceller as it is made, and a canceller reads the model's files: fetched there, the
+    41 MB of a first run would be timed by no load, and a fetch that failed said by none."""
+
+    def unfetched() -> tuple[Path, Path]:
+        raise OSError("the network is unreachable")
+
+    async def vocabulary() -> None: ...
+
+    monkeypatch.setattr(dtln, "weights", unfetched)
+    recorded: list[Entry] = []
+    with pytest.raises(OSError, match="the network is unreachable"):
+        voiced(tmp_path, FrameProcessor(), vocabulary, recorded)
+    [load] = events(recorded, "echo.loaded")
+    assert (load.outcome, load.error) == ("failed", "OSError: the network is unreachable")
 
 
 async def test_a_spoken_clip_is_sent(rig: Rig) -> None:

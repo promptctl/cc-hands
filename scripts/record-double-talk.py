@@ -40,6 +40,7 @@ import soundfile
 
 from hands.clock import SYSTEM
 from hands.voice.clips import RATE, SLOT, Playhead
+from hands.voice.dtln import pretrained
 from hands.voice.echo import EchoCanceller
 from hands.voice.recorder import track
 from hands.voice.render import Rendered, Saying, render
@@ -224,7 +225,7 @@ def main(fixture: Path, script: Script, gain: float) -> None:
     out = np.clip((hands * gain + other) * 32767, -32768, 32767).astype(np.int16).tobytes()
     reference = np.clip(hands * 32767, -32768, 32767).astype(np.int16).tobytes()
 
-    echo = EchoCanceller()
+    echo = EchoCanceller(pretrained())
     heard, captured, played = bytearray(), bytearray(), []
     position = 0
     done = threading.Event()

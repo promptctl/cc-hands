@@ -58,6 +58,7 @@ from hands.voice.clips import Playhead
 from hands.voice.cues import Cue, sound
 from hands.sessions.audit import Played, Record
 from hands.sessions.wide import annotate, begun, count, unit
+from hands.voice.dtln import pretrained
 from hands.voice.echo import COUNTS, SAMPLE_BYTES, Echo, EchoCanceller, frame_bytes, seconds
 from hands.voice.phone import Phone
 from hands.voice.portaudio import Channels, Lists, default_input, device_index, name_of
@@ -862,7 +863,7 @@ class KeyedAudioTransport(LocalAudioTransport):
         portaudio: Callable[[], PortAudio] = lambda: cast(PortAudio, pyaudio.PyAudio()),
         hardware: Callable[[], Hardware] = coreaudio.hardware,
         built_ins: BuiltIns = coreaudio.BUILT_INS,
-        echo: Callable[[], Echo] = EchoCanceller,
+        echo: Callable[[], Echo] = lambda: EchoCanceller(pretrained()),
         choices: Choices = Choices(),
     ) -> None:
         # [LAW:one-source-of-truth] where the streams are is read where PortAudio lists the devices, just before it

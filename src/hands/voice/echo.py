@@ -17,7 +17,7 @@ import soxr
 from livekit import rtc
 
 from hands.voice.clips import Reference, Playhead
-from hands.voice.dtln import MAX_DELAY, SAMPLE_RATE, Dtln, tflite_stages, weights
+from hands.voice.dtln import MAX_DELAY, SAMPLE_RATE, Dtln, Stages
 
 # The canceller works on 10 ms frames, in both directions.
 _FRAMES_PER_SECOND = 100
@@ -243,10 +243,12 @@ class EchoCanceller:
 
     What it hears trails the microphone by `Dtln.LATENCY`, whichever it takes, cleaned or as captured, so the two never
     jump when the echo path's reading changes.
+
+    The model is the `stages` it is given: at the desk the one pretrained (`hands.voice.dtln.pretrained`).
     """
 
-    def __init__(self) -> None:
-        self._dtln = Dtln(tflite_stages(*weights()))
+    def __init__(self, stages: Stages) -> None:
+        self._dtln = Dtln(stages)
         # The microphone as captured, held back as far as DTLN-aec holds what it cleans, so that what is heard moves from
         # one to the other with the echo path's reading and neither jumps. Silence for the first of it.
         self._line = bytes(Dtln.LATENCY * SAMPLE_BYTES)
