@@ -1790,7 +1790,7 @@ so a frame whose gate was read before a write is delivered ahead of it, whicheve
 A turn's outcome is not a key position: the gate records, in order,
 the outcome of every turn it has ended, sent or discarded, and each write carries that record. The clip owner
 ends its clip at the write that extends the record, with the `fate` recorded for it: no turn waits on a frame
-to end, so a phone gone quiet or a call hung up still sends its clip. One write can end several
+to end, so a phone gone quiet, its microphone fallen asleep, or a call hung up still sends its clip. One write can end several
 turns: the open clip ends first, and each other turn ended with no frame captured while it was open,
 which the owner pushes as `TurnUnheard` and records as a `turn.unheard` event, so every turn the gate
 ends is either a clip or unheard. The key is also the mute: microphone bytes become silence
@@ -2172,7 +2172,7 @@ driver (`hands.voice.atphone`) that runs the shared life of a voice turn on the 
 turn: it hears from the wake on, never the second the page sent before it, and asks the gate to end
 the turn by the same rules as the desk's wake word turn, one `phone.turn` event for each turn
 followed: how it ended, by which move (the limit is `timeout`, a wake nothing was asked after `drop`), and what
-ended it, a trigger, a call, or the level going off. The brain's `listening_level` and `set_listening_level` speak for the place hands is at:
+ended it, a trigger, a call, the level going off, or the phone's microphone falling asleep. The brain's `listening_level` and `set_listening_level` speak for the place hands is at:
 at the phone they say the phone's level and that the page's `Phone wake word` button sets it, and
 change neither level. Each move of hands
 between the places is one `place.moved` event: from where to where, what made it (the trigger, or a
@@ -2423,8 +2423,12 @@ after its page fell silent shows it. An offer with no data channel is refused, a
 page sends a message every 20 ms for as long as its microphone runs. A browser may put the microphone to sleep (the page
 sent to the background, the phone's audio lent to a call, Siri or an alarm), so the page hears the state of the audio
 it runs on and wakes it as it falls asleep, as a call is made, as the page comes back to the front, and at a press, the
-gesture a browser may ask for; it tells hands each state as each call opens and as it changes, and a waking that fails
-with its reason, each a `phone.microphone` event, so a call carrying nothing is seen as it starts to. Those messages are
+gesture a browser may ask for. It tells hands its microphone in one report, as each call opens and as it changes: the
+browser's state, and, asleep, why the last waking failed, or none; a waking that fails after another has woken the
+microphone tells nothing. Each report is a `phone.microphone` event, failed for a waking that failed, so a call carrying
+nothing is seen as it starts to. A turn open at the phone as its microphone falls asleep is sent as it stands, in the
+gate's write for that report (`PushToTalk.asleep`), so a page sending nothing more loses none of what it heard; its press
+is let go, and the page says so as the clip is released. Those messages are
 the pipeline's clock, each one a frame, and
 what is in one depends on whether a turn is open: inside a turn, the microphone as 16-bit audio; outside one, a `quiet`,
 `{"kind": "quiet", "samples": N}`, which counts the samples the page held back and carries none of them, and which `Phone`
@@ -2433,7 +2437,7 @@ a turn: a press and a release each wait for the tap's mark to come back, which e
 was gathered before a press goes as a count and what was gathered before a release goes as audio, ahead of `release`. A
 message that hands cannot read (audio or a count of more than 100 ms, which is five of the page's messages, a count of
 no samples, audio that is not whole samples, anything else) is rejected, logged, and counted on the call's event. The
-page does the same the other way: hands' hang-up closes its channel, and a phone that slept through it, or a hands gone
+page does the same the other way: hands ending its call, for a newer one or as hands stops, closes its channel, and a phone that slept through it, or a hands gone
 without a word, fails the page's own consent checks, so a page whose channel closes or connection fails takes its call
 as dropped and calls again on its own, after 1 s, then doubling to every 8 s, at once when the page is
 brought back to the front. A press whose call never opens is said and not made again: the

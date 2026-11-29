@@ -71,12 +71,12 @@ const OWN = {
 // What an end of the clip may come after: the button down, a wake heard, or the button let go.
 const OPEN = ["held", "woken", "sent"];
 // The milestones hands tells (hands.voice.milestone), each naming the milestones it may come after. The release names the
-// clip it took, so the page takes only its own press's: let go, or still held as a hand at the desk took hands there and
-// sent it, which the page says, since hands hears the desk from then on. The milestones after it are of the turn and carry no clip, so what places them is where they fall: one that
+// clip it took, so the page takes only its own press's: let go, or still held as hands sent it, which the page says: as its
+// microphone fell asleep under it, or as a hand at the desk took hands there, since hands hears the desk from then on. The milestones after it are of the turn and carry no clip, so what places them is where they fall: one that
 // cannot come after the shown clip's last is of a clip the page has let go of, and until hands says it took this clip,
 // nothing else told is of it.
 const TOLD = {
-  "released": {after: OPEN, text: () => held ? "Sent: hands went to the desk, and hears you there now." : "Received. Transcribing…", counts: true},
+  "released": {after: OPEN, text: (clip) => !held ? "Received. Transcribing…" : clip.slept ? "Sent as the microphone fell asleep: hands heard you until then." : "Sent: hands went to the desk, and hears you there now.", counts: true},
   // The clip was thrown away, so nothing of it was sent: it ends as a release ends it, and no reply is coming.
   "discarded": {after: OPEN, text: nothing, bad: true},
   "transcript": {after: ["released"], text: () => "Heard. Waiting for a reply…", counts: true},
@@ -352,14 +352,19 @@ async function open() {
   // the call that is up, and a microphone fallen asleep woken at once.
   audio.onstatechange = () => {
     if (audio.state === "running") { unwokenWhy = null; drawNote(); }
+    // A press its microphone fell asleep under is one hands sent as it stood (hands.voice.ptt), which its release says.
+    else if (held && clip !== null) clip = {...clip, slept: true};
     call?.tell(microphone(audio));
     wake();
   };
   return {stream, audio, tap};
 }
 
-// What the page tells hands of its microphone: the state of the audio it runs on, running or asleep as the browser has it.
-function microphone(audio) { return {kind: "microphone", state: audio.state}; }
+// [LAW:one-source-of-truth] the page's one report of its microphone, made from one fact: the state of the audio it runs on,
+// running or asleep as the browser has it, and while it sleeps why its last waking failed, null while none has.
+function microphone(audio) {
+  return audio.state === "running" ? {kind: "microphone", state: "running"} : {kind: "microphone", state: audio.state, why: unwokenWhy};
+}
 
 // [LAW:single-enforcer] the one waking of the microphone. A browser may put it to sleep, sending the page to the background or
 // lending the phone's audio to a call, Siri or an alarm, and one asleep sends nothing: it is woken as it falls asleep, as a
@@ -369,10 +374,10 @@ function wake() {
   const audio = media?.audio;
   if (audio === undefined || audio.state === "running") return;
   audio.resume().catch((error) => {
-    // A microphone let go of meanwhile is nothing to tell of.
-    if (media?.audio !== audio) return;
+    // A microphone let go of meanwhile, or woken meanwhile by another waking, sleeps for no reason of this one's.
+    if (media?.audio !== audio || audio.state === "running") return;
     unwokenWhy = wording(error);
-    call?.tell({kind: "microphone", state: "unwoken", why: unwokenWhy});
+    call?.tell(microphone(audio));
     drawNote();
   });
 }

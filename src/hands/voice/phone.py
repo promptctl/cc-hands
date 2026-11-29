@@ -401,29 +401,33 @@ class ScreenUnkept:
     why: str
 
 
-# The state of the audio the page's microphone runs on, as its browser says it: running, or asleep, suspended by the
-# browser or interrupted by the phone (a call, Siri, an alarm).
-MicrophoneState = Literal["running", "suspended", "interrupted"]
+# The states of the audio a sleeping microphone runs on, as the page's browser names them (AudioContext.state): suspended
+# by the browser, or interrupted by the phone (a call, Siri, an alarm).
+Asleep = Literal["suspended", "interrupted"]
 
 
 @dataclass(frozen=True)
-class Microphone:
-    """The page's microphone is in `state`, told as each call opens and as it changes. One asleep sends nothing, which
-    hands could not tell from a user saying nothing."""
-
-    state: MicrophoneState
+class MicrophoneRunning:
+    """The page's microphone runs: the call carries what it hears."""
 
 
 @dataclass(frozen=True)
-class MicrophoneUnwoken:
-    """The page found its microphone asleep and could not wake it, and why: the call carries nothing from it until it wakes."""
+class MicrophoneAsleep:
+    """The page's microphone sleeps, in the browser's `state`, and `why` its last waking failed, None while none has. One
+    asleep sends nothing, which hands could not tell from a user saying nothing."""
 
-    why: str
+    state: Asleep
+    why: str | None
+
+
+# [LAW:types-are-the-program] the page's one report of its microphone, told as each call opens and on every change: a
+# running microphone has no waking that failed, and a failed waking is why one sleeps, no state of the browser's.
+Microphone = MicrophoneRunning | MicrophoneAsleep
 
 
 # What the page sends over the call's data channel: its microphone, the samples it held back, its button, what its
 # detector heard and is set to, whether its screen stays on, and whether its microphone runs.
-Said = Pcm | Quiet | Button | Wake | Unreadable | Level | DetectorLoaded | DetectorWaiting | DetectorAnswered | DetectorFailed | Ignored | ScreenKept | ScreenUnkept | Microphone | MicrophoneUnwoken
+Said = Pcm | Quiet | Button | Wake | Unreadable | Level | DetectorLoaded | DetectorWaiting | DetectorAnswered | DetectorFailed | Ignored | ScreenKept | ScreenUnkept | Microphone
 
 
 def parse_said(message: object, rate: int) -> Said:
@@ -483,12 +487,14 @@ def parse_said(message: object, rate: int) -> Said:
                                 raise Rejected(f"its screen's state is {other!r}, which is neither kept nor unkept")
                     case "microphone":
                         match said.text("state"):
-                            case "running" | "suspended" | "interrupted" as state:
-                                return Microphone(state)
-                            case "unwoken":
-                                return MicrophoneUnwoken(said.text("why"))
+                            case "running" if "why" in said.fields:
+                                raise Rejected("its microphone runs, and says why a waking failed, which a running one has none of")
+                            case "running":
+                                return MicrophoneRunning()
+                            case "suspended" | "interrupted" as state:
+                                return MicrophoneAsleep(state, said.optional_text("why"))
                             case other:
-                                raise Rejected(f"its microphone's state is {other!r}, which is none of running, suspended, interrupted or unwoken")
+                                raise Rejected(f"its microphone's state is {other!r}, which is none of running, suspended or interrupted")
                     case other:
                         raise Rejected(f"its kind is {other!r}, which is not one hands reads")
             except Rejected as error:
@@ -539,6 +545,8 @@ class Call:
     rejected: int = 0
     # How long after its offer hands last read a message from the page, until it reads one.
     heard_ms: float | None = None
+    # The page's last report of its microphone, None until its first.
+    microphone: Microphone | None = None
 
 
 def carried(peer: RTCPeerConnection, sctp: RTCSctpTransport) -> set[RTCDtlsTransport]:
@@ -604,9 +612,10 @@ class Phone:
         peer.addTrack(outbound)
 
         async def gone(reason: PhoneGone) -> None:
-            # Every end of this call that hands does not make itself, up or still offered.
-            if self._end(call, reason):
-                await peer.close()
+            # Every end of this call that hands does not make itself, up or still offered. A peer is closed once however
+            # often it is asked (aiortc), so one already let go of, and closed by whatever let it go, closes nothing again.
+            self._end(call, reason)
+            await peer.close()
 
         @peer.on("datachannel")
         async def opened(channel: RTCDataChannel) -> None:  # pyright: ignore[reportUnusedFunction]
@@ -733,11 +742,28 @@ class Phone:
                     ended("phone.screen", self._record, begun(self._clock), None, state="kept")
                 case ScreenUnkept(why=why):
                     ended("phone.screen", self._record, begun(self._clock), None, why, state="unkept")
-                # [LAW:nothing-unseen] a call whose microphone sleeps is seen as it falls asleep, not when the call ends.
-                case Microphone(state=state):
-                    ended("phone.microphone", self._record, begun(self._clock), None, state=state)
-                case MicrophoneUnwoken(why=why):
-                    ended("phone.microphone", self._record, begun(self._clock), None, why, state="unwoken")
+                case MicrophoneRunning() | MicrophoneAsleep():
+                    self._microphone(call, said)
+
+    def _microphone(self, call: Call, microphone: Microphone) -> None:
+        """The page's report of its microphone: as it falls asleep, what the gate holds at the phone is sent as it stands
+        or let go, and each report is one event, with what the gate made of it."""
+        # [LAW:no-ambient-temporal-coupling] the turn ends on the event, a running microphone reported asleep in the call's
+        # ordered reports, and on no timer: a report that one asleep sleeps on, its waking failed, ends nothing.
+        was, call.microphone = call.microphone, microphone
+        match was, microphone:
+            case MicrophoneRunning(), MicrophoneAsleep():
+                taken = self._key.asleep("phone")
+            case _:
+                taken = ()
+        self.took(taken)
+        # [LAW:nothing-unseen] a call whose microphone sleeps is seen as it falls asleep, not when the call ends, with the
+        # turn it sent or the press it let go; a waking that failed is the event's failure.
+        match microphone:
+            case MicrophoneRunning():
+                ended("phone.microphone", self._record, begun(self._clock), None, state="running", moves=taken)
+            case MicrophoneAsleep(state=state, why=why):
+                ended("phone.microphone", self._record, begun(self._clock), None, why, state=state, moves=taken)
 
     def _wake(self, call: Call, wake: Wake | Unreadable) -> None:
         """The page's detector heard the word: a press the page numbered, which the gate takes or refuses, and either is told to
@@ -817,9 +843,9 @@ class Phone:
                 case None:
                     pass
 
-    def _end(self, call: Call, reason: PhoneGone) -> bool:
-        """End `call`, up or still offered, and say whether it was either: one hands has let go of was ended as it was let
-        go, and is nothing to end again. Its peer is the caller's to close."""
+    def _end(self, call: Call, reason: PhoneGone) -> None:
+        """End `call`, up or still offered: one hands has let go of was ended as it was let go, and is nothing to end again.
+        Its peer is the caller's to close."""
         # [LAW:single-enforcer] [LAW:no-ambient-temporal-coupling] the call's place is checked and emptied in the step that
         # ends it, before any await: no other handler of it ends it again, and the place moves with it, so a speaker reading
         # the gate after this never finds the phone without a call.
@@ -832,18 +858,6 @@ class Phone:
         elif self._offered is call:
             self._offered = None
             call_ended(self._record, call.began, call.remote, call.asked, CallUnreached(reason))
-        else:
-            return False
-        return True
-
-    async def hang_up(self, reason: PhoneGone) -> None:
-        """End the call, if there is one, and be at the desk again."""
-        match self._call:
-            case None:
-                pass
-            case call:
-                self._end(call, reason)
-                await call.peer.close()
 
     async def stop(self) -> None:
         """End the call and let go of any offer, as hands stops."""

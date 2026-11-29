@@ -151,6 +151,33 @@ def test_a_call_that_goes_sends_its_clip_and_one_that_comes_to_a_quiet_desk_take
     assert Gate(Pressing("phone wake word", "shortcut"), "phone", PHONE).called("desk") == (("disarm",), Gate(Resting("shortcut"), "desk"))
 
 
+@pytest.mark.parametrize("opener", ["phone button", "phone wake word"])
+def test_a_microphone_falling_asleep_where_hands_is_sends_the_clip_open_there_as_it_stands_and_lets_go_of_a_press(opener: Trigger) -> None:
+    listening = Gate(Resting("shortcut"), "phone", PHONE)
+    turn = listening.after("arm", opener).after("start", opener)
+    assert turn.asleep("phone") == (("stop",), Gate(Resting(opener), "phone", PHONE, ended=("sent",)))
+    # The place goes on listening and hands stays there: a microphone woken again is heard as ever.
+    assert listening.after("arm", "phone wake word").asleep("phone") == (("disarm",), listening)
+    assert listening.asleep("phone") == ((), listening)
+
+
+@pytest.mark.parametrize("held", [Gate().after("start", "shortcut"), Gate(Resting("shortcut"), "desk", DESK).after("arm", "wake word"), Gate().after("start", "phone button")])
+def test_a_microphone_falling_asleep_where_hands_is_not_touches_nothing(held: Gate) -> None:
+    elsewhere: Place = "phone" if held.place == "desk" else "desk"
+    assert held.asleep(elsewhere) == ((), held)
+
+
+def test_a_turn_a_microphone_falling_asleep_ended_is_told_as_the_microphones_and_hands_stays_where_it_is() -> None:
+    key = PushToTalk(VirtualClock(), lambda _: None)
+    told: list[GateOpened | GateEnded] = []
+    key.watch(told.append)
+    key.go("phone")
+    key.move("start", "phone button")
+    assert key.asleep("phone") == ("stop",)
+    assert told[-1] == GateEnded(TurnId(0), "stop", "microphone")
+    assert (key.gate.place, key.gate.ended) == ("phone", ("sent",))
+
+
 def test_every_move_of_the_place_is_recorded_once_by_what_made_it() -> None:
     recorded: list[Entry] = []
     key = PushToTalk(VirtualClock(), recorded.append)
@@ -388,8 +415,9 @@ def test_a_place_going_deaf_ends_the_turn_its_voice_has_open_as_the_level_and_th
 
 
 def test_every_turn_the_gate_opens_is_ended_once_before_the_next_opens_whatever_order_things_come_in() -> None:
-    # Every sequence of three moves by any trigger, with a call coming or going, from a gate that listens at both places.
-    steps: list[tuple[str, Trigger | Place]] = [*itertools.product(MOVES, TRIGGERS), ("go", "phone"), ("go", "desk")]
+    # Every sequence of three moves by any trigger, with a call coming or going and either place's microphone falling asleep,
+    # from a gate that listens at both places.
+    steps: list[tuple[str, Trigger | Place]] = [*itertools.product(MOVES, TRIGGERS), ("go", "phone"), ("go", "desk"), ("asleep", "phone"), ("asleep", "desk")]
     for sequence in itertools.product(steps, repeat=3):
         key = PushToTalk(VirtualClock(), lambda _: None)
         key.move("listen", "wake word")
@@ -399,6 +427,8 @@ def test_every_turn_the_gate_opens_is_ended_once_before_the_next_opens_whatever_
         for move, by in sequence:
             if move == "go":
                 key.go(by)  # type: ignore[arg-type]
+            elif move == "asleep":
+                key.asleep(by)  # type: ignore[arg-type]
             elif move in get_args(Ending):
                 key.end(key.gate.turn, move, by)  # type: ignore[arg-type]
             else:

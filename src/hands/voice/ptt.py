@@ -52,9 +52,9 @@ Key = Literal["up", "listening", "arming", "down"]
 # opened there.
 Refusal = Literal["elsewhere", "deaf", "busy"]
 
-# What ended a turn: the trigger whose move it was, a call that came or went, or a place's listening going off, which no
-# trigger is the turn of.
-Cause = Trigger | Literal["call", "level"]
+# What ended a turn: the trigger whose move it was, a call that came or went, a place's listening going off, or the
+# microphone there falling asleep, none of which is any trigger's turn.
+Cause = Trigger | Literal["call", "level", "microphone"]
 
 
 @dataclass(frozen=True)
@@ -242,6 +242,16 @@ class Gate:
             case _:
                 return gate._moved(to)
 
+    def asleep(self, at: Place) -> tuple[tuple[Move, ...], "Gate"]:
+        """The moves made, and the gate, once the microphone at `at` has fallen asleep: nothing more of what is held there
+        will be heard, so a clip open there is sent as it stands and a press there is let go, whoever's, as a call going
+        clears them. Whatever holds the gate is where hands is, so a microphone asleep elsewhere has nothing of it."""
+        match self.position:
+            case Open(by=holder) | Pressing(by=holder) if place_of(holder) == at:
+                return self._vacated(None)
+            case _:
+                return (), self
+
     def _vacated(self, by: Trigger | None) -> tuple[tuple[Move, ...], "Gate"]:
         """The moves made, and the gate, once what is held is cleared for `by`: a clip open is sent as it stands, and a press
         that is not `by`'s is let go. `by` None clears a press whoever's."""
@@ -381,6 +391,12 @@ class PushToTalk:
         """Report that a call has come, `to` the phone, or gone, `to` the desk. A clip it sends is told to the watchers; no
         tone follows it, for the call it would sound to is gone or not the one hands was at."""
         self._become(lambda gate: gate.called(to), "call")
+
+    def asleep(self, at: Place) -> tuple[Move, ...]:
+        """Report that the microphone at `at` has fallen asleep, and get back the moves the gate made, to cue and tell: what
+        it held there is sent as it stands or let go, in a write that reaches the clip owner in-band, so the clip ends
+        with no frame after it."""
+        return self._become(lambda gate: gate.asleep(at), "microphone")
 
     def switch(self, to: Modality) -> None:
         """Report that the user asked to be taken as `to` from now on, until hands next moves between the desk and the phone."""

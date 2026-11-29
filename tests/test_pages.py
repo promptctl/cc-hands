@@ -15,7 +15,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import BaseTestServer, TestServer
 from conftest import captured_under, consuming, events, patiently, spawned_on
-from playwright.async_api import Browser, BrowserContext, ConsoleMessage, ElementHandle, FloatRect, Locator, Page, ViewportSize, async_playwright, expect
+from playwright.async_api import Browser, BrowserContext, ConsoleMessage, ElementHandle, FloatRect, Locator, Page, Route, ViewportSize, async_playwright, expect
 
 from hands.clock import SYSTEM
 from hands.sessions.audit import AuditLog, Entry, Replied, Transcribed
@@ -27,7 +27,7 @@ from hands.voice.modelswitch import Switches
 from hands.voice.clips import KEPT_SECONDS, Clip
 from hands.voice.gallerypage import Gallery
 from hands.voice.keyed import UNKEYED, Handler
-from hands.voice.milestone import ClipDiscarded, ClipOpened, TurnUnopened
+from hands.voice.milestone import ClipDiscarded, ClipOpened, ClipReleased, TurnUnopened
 from hands.voice.phone import CallLeft, Phone
 from hands.voice.phoneaddress import keyed_address, phone_key
 from hands.voice.phonepage import APP_PATHS, ROW, phone_pages
@@ -397,9 +397,10 @@ async def test_a_microphone_that_will_not_wake_is_told_to_hands_and_said_and_a_p
       AudioContext.prototype.resume = () => Promise.reject(new Error("the browser waits on a press"));
     }""")
     await page.evaluate("tapped.suspend()")
-    assert await microphone_told(hands, 3) == ["running", "suspended", "unwoken"]
-    [*_, unwoken] = events(hands.recorded, "phone.microphone")
-    assert (unwoken.outcome, unwoken.error) == ("failed", "the browser waits on a press")
+    # Asleep, then asleep still with why its waking failed: one report, of the browser's own state.
+    assert await microphone_told(hands, 3) == ["running", "suspended", "suspended"]
+    [_, slept, unwoken] = events(hands.recorded, "phone.microphone")
+    assert (slept.outcome, unwoken.outcome, unwoken.error) == ("ok", "failed", "the browser waits on a press")
     await expect(page.locator("#wake-note")).to_have_text("The microphone is asleep, so hands hears nothing from this phone: the browser waits on a press. A press of the button wakes it.")
     # The call stays up, hands at the phone, for a press to wake it.
     assert hands.requests.count("/offer") == 1
@@ -409,9 +410,89 @@ async def test_a_microphone_that_will_not_wake_is_told_to_hands_and_said_and_a_p
     await page.mouse.move(talk["x"] + talk["width"] / 2, talk["y"] + talk["height"] / 2)
     await page.mouse.down()
     # Woken by the press, the microphone runs, the note goes, and the turn the press opened carries what it hears.
-    assert await microphone_told(hands, 4) == ["running", "suspended", "unwoken", "running"]
+    assert await microphone_told(hands, 4) == ["running", "suspended", "suspended", "running"]
     await expect(page.locator("#wake-note")).to_have_text("")
     await until_sent(page, "audio", 3)
+    await page.mouse.up()
+
+
+# The browser will not wake the page's microphone, as one may until a press.
+UNWAKEABLE = '() => { tapped.resume = () => Promise.reject(new Error("the browser waits on a press")); }'
+
+
+async def test_a_waking_that_failed_before_the_call_opened_reaches_hands_as_it_opens_with_why(browser: Opened, hands: Hands) -> None:
+    await browser.context.add_init_script(NEVER_SILENT)
+    await browser.context.add_init_script(WAKE_OFF)
+    page = await browser.open(hands.address("/"))
+    asleep = asyncio.Event()
+
+    async def held_until_asleep(route: Route) -> None:
+        # [LAW:no-ambient-temporal-coupling] the offer waits on the page having found its microphone asleep and unwakeable,
+        # so the waking fails before the call can open, whatever either takes.
+        asleep.set()
+        await expect(page.locator("#wake-note")).to_contain_text("The microphone is asleep")
+        await route.continue_()
+
+    await page.route("**/offer", held_until_asleep)
+    await page.get_by_role("button", name="Connect").click()
+    async with asyncio.timeout(10):
+        await asleep.wait()
+    await page.evaluate(UNWAKEABLE)
+    await page.evaluate("tapped.suspend()")
+    await expect(page.locator("#state")).to_have_text(CONNECTED)
+    # The call's first report says the microphone sleeps, and why its waking failed.
+    assert await microphone_told(hands, 1) == ["suspended"]
+    [first] = events(hands.recorded, "phone.microphone")
+    assert (first.outcome, first.error) == ("failed", "the browser waits on a press")
+
+
+async def test_a_waking_that_fails_after_another_has_woken_the_microphone_tells_hands_nothing(browser: Opened, hands: Hands) -> None:
+    await browser.context.add_init_script(NEVER_SILENT)
+    page = await on_the_call(browser, hands)
+    # The waking the microphone's falling asleep starts is held, and every one after it wakes it as the browser does.
+    await page.evaluate("""() => {
+      const resume = tapped.resume.bind(tapped);
+      let first = true;
+      tapped.resume = () => {
+        if (!first) return resume();
+        first = false;
+        return new Promise((_, reject) => { window.rejectHeld = reject; });
+      };
+    }""")
+    await page.evaluate("tapped.suspend()")
+    assert await microphone_told(hands, 2) == ["running", "suspended"]
+    talk = (await page.locator("#talk").bounding_box()) or {}
+    await page.mouse.move(talk["x"] + talk["width"] / 2, talk["y"] + talk["height"] / 2)
+    await page.mouse.down()
+    assert await microphone_told(hands, 3) == ["running", "suspended", "running"]
+    await page.mouse.up()
+    # The held waking fails now, with the microphone running: a task later, its rejection has been handled.
+    await page.evaluate("async () => { rejectHeld(new Error('too late')); await new Promise((done) => setTimeout(done)); }")
+    await expect(page.locator("#wake-note")).to_have_text("")
+    # The next report is the next change of the browser's, with no failed waking between: the late one told nothing. (The
+    # page wakes the microphone again after it, which may be told by now too.)
+    await page.evaluate("tapped.suspend()")
+    assert (await microphone_told(hands, 4))[:4] == ["running", "suspended", "running", "suspended"]
+    assert all(event.outcome == "ok" for event in events(hands.recorded, "phone.microphone"))
+
+
+async def test_a_press_whose_microphone_falls_asleep_under_it_is_sent_as_it_stood_and_the_page_says_so(browser: Opened, hands: Hands) -> None:
+    await browser.context.add_init_script(NEVER_SILENT)
+    page = await on_the_call(browser, hands)
+    await page.evaluate(UNWAKEABLE)
+    talk = (await page.locator("#talk").bounding_box()) or {}
+    await page.mouse.move(talk["x"] + talk["width"] / 2, talk["y"] + talk["height"] / 2)
+    await page.mouse.down()
+    await until_sent(page, "audio", 3)
+    held = Clip(4, "phone button")
+    hands.phone.tell(ClipOpened(held, 0))
+    await expect(page.locator("#state")).to_have_text("Listening…")
+    await page.evaluate("tapped.suspend()")
+    # hands sends the clip as the page reports its microphone asleep, the button still down.
+    await patiently(lambda: hands.gate.gate.ended == ("sent",), lambda: hands.gate.gate)
+    assert (hands.gate.gate.place, hands.gate.gate.turn_open) == ("phone", False)
+    hands.phone.tell(ClipReleased(held))
+    await expect(page.locator("#state")).to_have_text("Sent as the microphone fell asleep: hands heard you until then.")
     await page.mouse.up()
 
 

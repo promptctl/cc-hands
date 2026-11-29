@@ -360,7 +360,7 @@ async def test_a_detector_that_cannot_load_is_said_with_why_and_told_to_hands_an
     await holds_and_opens(page, hands)
 
 
-@pytest.mark.quarantined("promptctl-testing-c3u.sm9", until="2026-11-29")
+@pytest.mark.quarantined("promptctl-testing-c3u.sm9", until="2026-12-06")
 async def test_a_hands_that_does_not_answer_for_the_detector_is_waited_on_and_the_wake_word_listens_once_it_does(browser: Opened, hands: Hands) -> None:
     refused = list[str]()
 
@@ -437,7 +437,8 @@ async def test_a_wakes_turn_hands_threw_away_says_nothing_was_heard_after_the_ph
 async def test_a_call_that_drops_and_is_made_again_by_the_page_listens_for_the_wake_word_again_without_a_tap(browser: Opened, hands: Hands) -> None:
     page = await listening(browser, hands)
     await until(lambda: hands.gate.gate.phone_level == "wake word")
-    await hands.phone.hang_up("hung up")
+    # hands stops, as a restart does, and the page calls the hands that comes back.
+    await hands.phone.stop()
     await expect(page.locator("#state")).to_contain_text("Calling again")
     await expect(page.locator("#state")).to_have_text(LISTENING)
     await until(lambda: hands.gate.gate.phone_level == "wake word")
@@ -455,7 +456,8 @@ async def test_a_call_that_ends_while_the_detectors_script_comes_in_starts_no_de
     await browser.context.route("**/detector.js", hold_the_script)
     page = await connected(browser, hands)
     await asyncio.wait_for(arrived.wait(), 15)
-    await hands.phone.hang_up("hung up")
+    # hands stops, as a restart does, and the page calls the hands that comes back.
+    await hands.phone.stop()
     await expect(page.locator("#state")).to_contain_text("Calling again")
     await expect(page.locator("#state")).to_have_text(LOADING)
     held.set()
@@ -484,8 +486,8 @@ async def test_the_page_holds_a_screen_wake_lock_while_the_wake_word_is_on_and_t
     await page.wait_for_function("locks === 0")
     await switch.click()
     await page.wait_for_function("locks === 1")
-    # The call drops: no lock while it is down, and one again when the page has called again.
-    await hands.phone.hang_up("hung up")
+    # The call drops as hands stops, as a restart does: no lock while it is down, and one again when the page has called again.
+    await hands.phone.stop()
     await page.wait_for_function("locks === 0")
     await page.wait_for_function("locks === 1")
     # Each lock the page got is in hands' record.

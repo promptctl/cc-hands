@@ -16,7 +16,6 @@ from unittest.mock import Mock
 from typing import Literal, cast, get_args
 
 import aioice.ice
-import aioice.stun
 import numpy as np
 import pytest
 from aiohttp import ClientSession, web
@@ -138,6 +137,15 @@ def left(event: WideEvent) -> CallLeft:
             pytest.fail(f"the call was not up as it ended: {ended}")
 
 
+async def hung_up(page: Page, key: PushToTalk) -> None:
+    """The page hangs up as call.js does, its channel and then its connection, until hands is back at the desk."""
+    page.channel.close()
+    await page.peer.close()
+    async with asyncio.timeout(10):
+        while key.gate.place != "desk":
+            await asyncio.sleep(0.01)
+
+
 @dataclass
 class Call:
     phone: Phone
@@ -201,7 +209,7 @@ async def test_the_moves_a_call_makes_are_part_of_its_trace() -> None:
     async with asyncio.timeout(10):
         while key.gate.place != "phone":
             await asyncio.sleep(0.01)
-    await phone.hang_up("hung up")
+    await hung_up(page, key)
     [made] = calls(recorded)
     moves = [(move.facts["after"], move.trace_id, move.parent_id) for move in events(recorded, "place.moved")]
     assert moves == [("phone", made.trace_id, made.span_id), ("desk", made.trace_id, made.span_id)]
@@ -271,7 +279,7 @@ async def test_the_page_is_told_each_milestone_of_its_turn_and_each_line_of_the_
         {"kind": "saying", "text": "Its tests pass.", "chars_per_sec": 12.5},
         {"kind": "bargein"},
     ]
-    await call.phone.hang_up("stopped")
+    await call.phone.stop()
     [event] = calls(call.recorded)
     assert (left(event).told, left(event).lines) == (len(TOLD), len(LINES))
 
@@ -299,7 +307,7 @@ async def test_each_press_is_answered_once_under_its_own_number_as_opened_or_as_
     await call.until(lambda: len(call.page.told) == 2)
     # A turn that is not one of the page's presses, the desk's, is nothing of the page's.
     call.phone.tell(TurnUnopened(7))
-    await call.phone.hang_up("stopped")
+    await call.phone.stop()
     assert [json.loads(cast(str, told)) for told in call.page.told] == [
         {"kind": "unopened", "press": 1, "reason": "unheard", "why": UNHEARD},
         {"kind": "opened", "press": 2, "clip": 5},
@@ -516,7 +524,7 @@ async def test_a_page_resuming_with_no_call_up_is_answered() -> None:
     phone = Phone(SYSTEM, key, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
     asked = Asked("a page hands restarted under", "resume")
     page = await connected(phone, asked)
-    await phone.hang_up("stopped")
+    await phone.stop()
     [event] = calls(recorded)
     assert (event.facts["asked"], left(event).reason) == (asked, "stopped")
     await page.peer.close()
@@ -779,7 +787,7 @@ async def test_an_offer_without_the_phone_key_is_refused_and_recorded(page_serve
     async with asyncio.timeout(10):
         while key.gate.place != "phone":
             await asyncio.sleep(0.01)
-    await phone.hang_up("hung up")
+    await hung_up(page, key)
     [_, up] = calls(recorded)
     assert (up.facts["remote"], left(up).reason) == ("127.0.0.1", "hung up")
     await page.peer.close()
@@ -930,32 +938,41 @@ async def vanished(page: RTCPeerConnection, channel: RTCDataChannel) -> None:
         await dtls.transport.stop()
 
 
-def consent_shortened(monkeypatch: pytest.MonkeyPatch) -> Callable[[], int]:
-    """aiortc's own ICE, its consent checks every 50 ms and each given 50 ms, the six unanswered in a row that fail a
-    connection kept: and how many checks either end has answered so far."""
-    monkeypatch.setattr(aioice.ice, "CONSENT_INTERVAL", 0.05)
-    monkeypatch.setattr(aioice.stun, "RETRY_RTO", 0.05)
-    answered = 0
-    answer = aioice.ice.Connection.request_received
+def consent_held(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """aiortc's own ICE, its consent freshness (RFC 7675) held by the test: every connection keeps its consent until the
+    function returned expires it, and then loses it as aioice loses it once its checks go unanswered, its connection
+    closed. Each call expires the consent of the connections checking it then, and of none connected after. A verdict
+    follows from what the test makes the page do, and from no window of aioice's timers a stalled loop can outrun."""
+    checking: list[asyncio.Event] = []
 
-    def answering(connection: aioice.ice.Connection, message: aioice.stun.Message, addr: tuple[str, int], protocol: aioice.ice.StunProtocol, raw: bytes) -> None:
-        nonlocal answered
-        answered += 1
-        answer(connection, message, addr, protocol, raw)
+    async def query_consent(connection: aioice.ice.Connection) -> None:
+        expired = asyncio.Event()
+        checking.append(expired)
+        await expired.wait()
+        # aioice's own steps as consent expires (aioice.ice.Connection.query_consent): the check's task let go of, so the
+        # close does not cancel the task it runs in, and the connection closed.
+        connection._query_consent_task = None  # pyright: ignore[reportPrivateUsage]
+        await connection.close()
 
-    monkeypatch.setattr(aioice.ice.Connection, "request_received", answering)
-    return lambda: answered
+    def expire() -> None:
+        assert checking, "no connection checks its consent yet, so none has any to lose"
+        for each in checking:
+            each.set()
+
+    monkeypatch.setattr(aioice.ice.Connection, "query_consent", query_consent)
+    return expire
 
 
 @pytest.mark.outside
-async def test_a_page_that_sends_nothing_outlasts_consent_and_one_gone_without_a_word_fails_its_call(monkeypatch: pytest.MonkeyPatch) -> None:
-    answered = consent_shortened(monkeypatch)
+async def test_a_page_gone_without_a_word_is_up_until_its_consent_expires_and_then_fails_its_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    expire = consent_held(monkeypatch)
     async with calling() as up:
         up.page.send(LOUD)
-        # There, and sending nothing, through twice the checks each end makes before it gives up on one gone: still up.
-        await up.until(lambda: answered() >= 4 * aioice.ice.CONSENT_FAILURES)
-        assert (up.key.gate.place, calls(up.recorded)) == ("phone", [])
+        await up.until(lambda: up.received.qsize() >= 2)  # the call's move to the phone, and the frame hands framed from it
         await vanished(up.page.peer, up.page.channel)
+        # Gone, and nothing has told hands: no channel closed and no alert, so the call is up until its consent expires.
+        assert (up.key.gate.place, calls(up.recorded)) == ("phone", [])
+        expire()
         await up.until(lambda: up.key.gate.place == "desk")
         [event] = calls(up.recorded)
         ended = left(event)
@@ -966,7 +983,7 @@ async def test_a_page_that_sends_nothing_outlasts_consent_and_one_gone_without_a
 
 @pytest.mark.outside
 async def test_an_offer_whose_page_is_gone_before_its_channel_opens_is_let_go_and_another_pages_resume_is_answered(monkeypatch: pytest.MonkeyPatch) -> None:
-    consent_shortened(monkeypatch)
+    expire = consent_held(monkeypatch)
     recorded = list[Entry]()
     key = PushToTalk(SYSTEM, recorded.append)
     phone = Phone(SYSTEM, key, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
@@ -981,6 +998,7 @@ async def test_an_offer_whose_page_is_gone_before_its_channel_opens_is_let_go_an
         while page.connectionState != "connected":
             await asyncio.sleep(0.01)
     await vanished(page, channel)
+    expire()
     async with asyncio.timeout(10):
         while not calls(recorded):
             await asyncio.sleep(0.01)

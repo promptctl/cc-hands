@@ -5,7 +5,7 @@ next ticket's page will send."""
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import cast
@@ -15,17 +15,18 @@ import pytest
 from conftest import Running, events, running
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import WideEvent
-from hands.clock import SYSTEM
+from hands.clock import SYSTEM, Clock
 from hands.voice.clips import Clip, Sound
 from hands.voice.clipowner import ClipOwner
 from hands.voice.latency import LatencyObserver
 from hands.voice.milestone import ClipOpened
-from hands.voice.phone import DetectorAnswered, DetectorFailed, DetectorLoaded, DetectorWaiting, Ignored, Level, Microphone, MicrophoneUnwoken, ScreenKept, ScreenUnkept, Unreadable, Wake, parse_said
+from hands.voice.phone import DetectorAnswered, DetectorFailed, DetectorLoaded, DetectorWaiting, Ignored, Level, MicrophoneAsleep, MicrophoneRunning, ScreenKept, ScreenUnkept, Unreadable, Wake, parse_said
 from hands.voice.ptt import GateWritten, KeyedAudio
 from hands.voice.trigger import PHONE_WAKE
+from hands.virtualclock import VirtualClock
 from hands.voice.wakeword import THRESHOLD
-from test_clipowner import Heeding, Scripted
-from test_phone import LOUD, Call, calling, quiet_message
+from test_clipowner import Heeding, Scripted, Seen
+from test_phone import LOUD, Call, calling, calls, hung_up, quiet_message
 
 # The quiet the page sends outside a turn, and the second it keeps ahead of a wake.
 QUIET = quiet_message(960)
@@ -44,6 +45,11 @@ def detector_message(state: str, why: str | None = None) -> str:
     return json.dumps({"kind": "detector", "state": state, "browser": "Safari 26", **({} if why is None else {"why": why})})
 
 
+def microphone_message(state: str, why: str | None = None) -> str:
+    """The page's report of its microphone, as call.js makes it: a sleeping one says why its last waking failed, or null."""
+    return json.dumps({"kind": "microphone", "state": state, **({} if state == "running" else {"why": why})})
+
+
 @pytest.mark.parametrize(
     ("said", "read"),
     [
@@ -59,9 +65,9 @@ def detector_message(state: str, why: str | None = None) -> str:
         (json.dumps({"kind": "ignored", "score": 0.8}), Ignored(0.8)),
         (json.dumps({"kind": "screen", "state": "kept"}), ScreenKept()),
         (json.dumps({"kind": "screen", "state": "unkept", "why": "this browser has no screen wake lock"}), ScreenUnkept("this browser has no screen wake lock")),
-        (json.dumps({"kind": "microphone", "state": "running"}), Microphone("running")),
-        (json.dumps({"kind": "microphone", "state": "interrupted"}), Microphone("interrupted")),
-        (json.dumps({"kind": "microphone", "state": "unwoken", "why": "the browser waits on a press"}), MicrophoneUnwoken("the browser waits on a press")),
+        (microphone_message("running"), MicrophoneRunning()),
+        (microphone_message("interrupted"), MicrophoneAsleep("interrupted", None)),
+        (microphone_message("suspended", "the browser waits on a press"), MicrophoneAsleep("suspended", "the browser waits on a press")),
     ],
 )
 def test_what_the_page_says_of_itself_is_read(said: str, read: object) -> None:
@@ -94,9 +100,12 @@ def test_a_wake_with_no_score_is_still_a_wake() -> None:
         json.dumps({"kind": "ignored"}),
         json.dumps({"kind": "screen", "state": "unkept"}),
         json.dumps({"kind": "screen", "state": "asleep"}),
-        # A microphone the page let go of is told of no more, and one that would not wake says why.
+        # A microphone the page let go of is told of no more, a waking that failed is why one sleeps and no state of the
+        # browser's, and a running one has no waking that failed.
         json.dumps({"kind": "microphone", "state": "closed"}),
-        json.dumps({"kind": "microphone", "state": "unwoken"}),
+        json.dumps({"kind": "microphone", "state": "unwoken", "why": "the browser waits on a press"}),
+        json.dumps({"kind": "microphone", "state": "running", "why": "the browser waits on a press"}),
+        json.dumps({"kind": "microphone", "state": "running", "why": None}),
         json.dumps({"kind": "hello"}),
     ],
 )
@@ -108,19 +117,22 @@ def test_what_the_page_says_of_itself_that_hands_cannot_read_is_not_read(said: s
 @dataclass
 class Heard:
     """The pipeline's input from the call, fed to a clip owner whose observer tells the page, with a listener that keeps what
-    each clip opened with."""
+    each clip opened with, the transcriber, and what leaves the owner."""
 
     given: list[GateWritten | KeyedAudio]
     heeding: Heeding
     run: Running
+    transcriber: Scripted
+    seen: Seen
 
 
 @asynccontextmanager
-async def hearing(call: Call) -> AsyncGenerator[Heard]:
-    heeding = Heeding("kept")
-    owner = ClipOwner(SYSTEM, Scripted([None, None, None]), (heeding,), call.recorded.append)
+async def hearing(call: Call, clock: Clock = SYSTEM, said: Sequence[str | None] = (None, None, None)) -> AsyncGenerator[Heard]:
+    """The clip owner hands runs, on `clock`, whose transcriber finds `said` in each clip in turn."""
+    heeding, transcriber, seen = Heeding("kept"), Scripted(list(said)), Seen()
+    owner = ClipOwner(clock, transcriber, (heeding,), call.recorded.append)
     given: list[GateWritten | KeyedAudio] = []
-    async with running([owner], [LatencyObserver(SYSTEM, owner, call.phone.tell)]) as run:
+    async with running([owner, seen], [LatencyObserver(clock, owner, call.phone.tell)]) as run:
 
         async def feed() -> None:
             while True:
@@ -129,7 +141,7 @@ async def hearing(call: Call) -> AsyncGenerator[Heard]:
 
         feeding = asyncio.create_task(feed())
         try:
-            yield Heard(given, heeding, run)
+            yield Heard(given, heeding, run, transcriber, seen)
         finally:
             feeding.cancel()
 
@@ -234,7 +246,7 @@ async def test_the_phone_listens_where_its_page_says_and_each_change_is_an_event
         assert (call.key.gate.key, call.key.gate.at_phone) == ("listening", "wake word")
         assert [event.facts for event in events(call.recorded, "phone.leveled")] == [{"was": "off", "now": "wake word", "by": "level"}, {"was": "wake word", "now": "off", "by": "level"}, {"was": "off", "now": "wake word", "by": "level"}]
         # The call ending takes the listening with it, and a call that comes starts at off.
-        await call.phone.hang_up("hung up")
+        await hung_up(call.page, call.key)
         assert call.key.gate.phone_level == "off"
 
 
@@ -249,7 +261,7 @@ async def test_the_desks_level_and_the_phones_do_not_move_each_other() -> None:
         call.page.send(level_message("off"))
         await call.until(lambda: call.key.gate.key == "up")
         # Hands is back at the desk and the desk is listening again.
-        await call.phone.hang_up("hung up")
+        await hung_up(call.page, call.key)
         assert call.key.gate.key == "listening"
 
 
@@ -304,7 +316,7 @@ async def test_the_call_ending_during_a_wakes_turn_sends_it_and_tells_the_page_n
         for said in [QUIET, wake_message(), LOUD]:
             call.page.send(said)
         await call.until(lambda: call.key.gate.key == "down")
-        await call.phone.hang_up("hung up")
+        await hung_up(call.page, call.key)
         assert (call.key.gate.place, call.key.gate.ended) == ("desk", ("sent",))
         assert told(call) == []
 
@@ -336,12 +348,48 @@ async def test_a_word_the_page_heard_and_opened_no_turn_for_is_an_event_with_its
 
 
 @pytest.mark.outside
-async def test_what_the_page_tells_of_its_microphone_is_an_event_and_one_that_would_not_wake_is_a_failed_one() -> None:
+async def test_what_the_page_tells_of_its_microphone_is_an_event_and_one_asleep_whose_waking_failed_is_a_failed_one() -> None:
     async with calling() as call:
-        for said in [{"kind": "microphone", "state": "suspended"}, {"kind": "microphone", "state": "unwoken", "why": "the browser waits on a press"}, {"kind": "microphone", "state": "running"}]:
-            call.page.send(json.dumps(said))
+        for said in [microphone_message("suspended"), microphone_message("suspended", "the browser waits on a press"), microphone_message("running")]:
+            call.page.send(said)
         await call.until(lambda: len(events(call.recorded, "phone.microphone")) == 3)
         asleep, unwoken, woken = events(call.recorded, "phone.microphone")
-        assert (asleep.outcome, asleep.facts) == ("ok", {"state": "suspended"})
-        assert (unwoken.outcome, unwoken.error, unwoken.facts) == ("failed", "the browser waits on a press", {"state": "unwoken"})
-        assert (woken.outcome, woken.facts) == ("ok", {"state": "running"})
+        assert (asleep.outcome, asleep.facts) == ("ok", {"state": "suspended", "moves": ()})
+        assert (unwoken.outcome, unwoken.error, unwoken.facts) == ("failed", "the browser waits on a press", {"state": "suspended", "moves": ()})
+        assert (woken.outcome, woken.facts) == ("ok", {"state": "running", "moves": ()})
+
+
+@pytest.mark.outside
+async def test_a_turn_open_at_the_phone_is_sent_as_its_microphone_falls_asleep_with_nothing_more_from_the_page_and_its_words_go_on() -> None:
+    # [LAW:no-ambient-temporal-coupling] hands' clock is held still, so nothing hands times can end the clip: only the
+    # page's report does.
+    clock = VirtualClock()
+    async with calling(clock) as call, hearing(call, clock, ["what time is it"]) as heard:
+        for said in [microphone_message("running"), "press", LOUD, LOUD, microphone_message("suspended")]:
+            call.page.send(said)
+        # The page sends nothing after its report: no audio, no quiet, and no release.
+        async with asyncio.timeout(5):
+            await heard.seen.resolved(1)
+        assert heard.seen.ends == [("sent", 1)]
+        assert ("words", "what time is it") in heard.seen.seen
+        [clip] = heard.transcriber.given
+        assert any(clip.heard)
+        await call.until(lambda: len(call.page.told) >= 2)
+        assert told(call)[:2] == [{"kind": "opened", "press": 1, "clip": 1}, {"kind": "milestone", "milestone": "released", "clip": 1}]
+        # The call is up, with hands at the phone, and the report that ended the turn says it sent it.
+        assert (call.key.gate.place, call.key.gate.ended, calls(call.recorded)) == ("phone", ("sent",), [])
+        assert [event.facts for event in events(call.recorded, "phone.microphone")] == [{"state": "running", "moves": ()}, {"state": "suspended", "moves": ("stop",)}]
+
+
+@pytest.mark.outside
+async def test_a_report_that_a_sleeping_microphone_sleeps_on_ends_no_turn_and_one_woken_that_falls_asleep_again_does() -> None:
+    async with calling(VirtualClock()) as call:
+        # Asleep, then a press, which the page wakes the microphone for, then the waking that came before it failing.
+        for said in [microphone_message("running"), microphone_message("suspended"), "press", microphone_message("suspended", "the browser waits on a press")]:
+            call.page.send(said)
+        await call.until(lambda: len(events(call.recorded, "phone.microphone")) == 3)
+        assert call.key.gate.turn_open
+        for said in [microphone_message("running"), microphone_message("interrupted")]:
+            call.page.send(said)
+        await call.until(lambda: not call.key.gate.turn_open)
+        assert (call.key.gate.place, call.key.gate.ended) == ("phone", ("sent",))
