@@ -469,7 +469,7 @@ async def _ticket(lit: Lit, store: SummaryStore, project: Path, ticket: str, ful
             }
             if not full:
                 return placed
-            description = backlog.words[ticket].description
+            description = backlog.descriptions[ticket]
         case Sighted():
             match (await lookup(lit, project, (ticket,))).get(ticket):
                 case None:
@@ -478,7 +478,9 @@ async def _ticket(lit: Lit, store: SummaryStore, project: Path, ticket: str, ful
                     placed = _kept_line(kept)
             if not full:
                 return placed
-            description = (await read_words(lit, project, (ticket,)))[ticket].description
+            # Its title with its description from the one document of its words, as a ticket the backlog holds has them.
+            words = (await read_words(lit, project, (ticket,)))[ticket]
+            placed, description = {**placed, "title": words.title}, words.description
     # The export is the one place lit writes what was said on a ticket, a deleted one's included.
     match await read_workspace(lit, project):
         case Untracked() as untracked:

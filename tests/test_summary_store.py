@@ -265,11 +265,12 @@ def test_what_was_said_on_a_ticket_is_in_the_order_said_however_lit_wrote_each_t
         parse_export(export(comments=[{**COMMENTS[0], "created_at": "yesterday"}]))
 
 
-def test_a_tickets_summary_is_made_of_its_words_as_the_one_read_of_them_wrote_them() -> None:
-    # Retitled between the listing and the read of its words: the text its summary is made of and keyed by is the
-    # ticket as that one read has it, not the listing's title over its description.
+def test_a_described_ticket_has_the_one_title_its_words_were_written_with_and_its_summary_is_made_of() -> None:
+    # Retitled between the listing and the read of its words: the ticket is the one read of its words has it, drawn and
+    # summarised alike, and in the place the listing has it.
     listed = backlog_of(parse_listing(b"t1 | open | task | voice | - | Fix the flaky test\n"), {})
-    backlog = Described(listed.tickets, listed.outside, {"t1": Words("Fix the flaky mic test", "It fails one run in five.")})
+    backlog = Described.of(listed, {"t1": Words("Fix the flaky mic test", "It fails one run in five.")})
+    assert backlog.tickets["t1"] == Ticket("t1", "Fix the flaky mic test", "task", "voice", None, "open")
     assert backlog.thing().parts[0].text == "Fix the flaky mic test\n\nIt fails one run in five."
 
 

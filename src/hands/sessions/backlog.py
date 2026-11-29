@@ -13,7 +13,7 @@ import errno
 import re
 from collections import Counter
 from collections.abc import Awaitable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import cached_property
 from pathlib import Path
@@ -282,11 +282,6 @@ class Words:
 
     title: str
     description: str
-
-    @property
-    def text(self) -> str:
-        """What a ticket says, and so what its summary is made of and keyed by."""
-        return f"{self.title}\n\n{self.description}"
 
 
 def parse_words(raw: bytes) -> Mapping[str, Words]:
@@ -574,13 +569,24 @@ class Described(Backlog):
     """A backlog with each of its tickets' own words, read by their ids once lit listed them: what its summaries are
     made of. Made by `read_described`, which has lit describe every ticket the backlog holds."""
 
-    words: Mapping[str, Words]
+    descriptions: Mapping[str, str]
+
+    @classmethod
+    def of(cls, backlog: Backlog, words: Mapping[str, Words]) -> "Described":
+        """[LAW:one-source-of-truth] `backlog` with the words lit wrote of each of its tickets: each ticket's place is the
+        listing's, and its title and description are the one document of its words, so it has one title, the one its
+        summary is made of."""
+        return cls({id: replace(ticket, title=words[id].title) for id, ticket in backlog.tickets.items()}, backlog.outside, {id: words[id].description for id in backlog.tickets})
+
+    def text(self, id: str) -> str:
+        """What a ticket says, and so what its summary is made of and keyed by."""
+        return f"{self.tickets[id].title}\n\n{self.descriptions[id]}"
 
     def thing(self) -> Thing:
         """The backlog as a thing to be said: its roots, each over its children."""
 
         def of(id: str) -> Thing:
-            return Thing(id, self.words[id].text, tuple(of(child) for child in self.children.get(id, ())))
+            return Thing(id, self.text(id), tuple(of(child) for child in self.children.get(id, ())))
 
         # The backlog has no text of its own: it is what it holds.
         return Thing(BACKLOG, "", tuple(of(id) for id in self.roots()))
@@ -615,7 +621,7 @@ async def _backlog(lit: Lit, project: Path) -> Backlog:
 
 async def _described(lit: Lit, project: Path) -> Described:
     backlog = await _backlog(lit, project)
-    return Described(backlog.tickets, backlog.outside, await read_words(lit, project, backlog.tickets.keys()))
+    return Described.of(backlog, await read_words(lit, project, backlog.tickets.keys()))
 
 
 async def lookup(lit: Lit, project: Path, ids: Collection[str]) -> Mapping[str, Listed]:
@@ -655,9 +661,9 @@ async def read_done(lit: Lit, project: Path, backlog: Backlog, parents: Collecti
 
 
 def ticket_id(named: str) -> str:
-    """[LAW:parse-dont-validate] `named` as the id of one ticket, where an id comes from outside lit's own listings: lit
-    is asked for tickets by a comma-separated list of ids, so one is never empty and holds no comma. Raises Rejected
-    naming why it is no id."""
+    """[LAW:single-enforcer] `named` as the id of one ticket, checked where an id comes from outside lit's own listings,
+    which hold no other: lit is asked for tickets by a comma-separated list of ids, so one is never empty and holds no
+    comma. Raises Rejected naming why it is no id."""
     if not named or "," in named:
         raise Rejected(f"{named!r} is no ticket id: an id is never empty and holds no comma")
     return named
@@ -706,7 +712,12 @@ class Workspace:
 
 async def read_workspace(lit: Lit, project: Path) -> Workspace | Untracked:
     """The workspace `lit` keeps for `project`, or that it has none; raises LitFailed when lit cannot say, and Rejected
-    when what it said does not parse. It is the whole export, so it costs everything the workspace ever held."""
+    when what it said does not parse. It is the whole export, so it costs everything the workspace ever held.
+
+    [LAW:escape-local-minima] exception: lit writes what was said on a ticket, and when and into what it was closed, in
+    structure only in its export, so its readers fail past the bytes hands reads of lit; kept until lit has a read of
+    them by id (promptctl-warnings-tow5.2cq, then promptctl-warnings-tow5.f84).
+    """
     return await tracked(project, _workspace(lit, project))
 
 

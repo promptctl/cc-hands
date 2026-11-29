@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from hands.sessions.backlog import LIT_TIMEOUT_SECONDS, Backlog, Described, Failure, Inherited, Lit, LitFailed, Move, NewEpic, Person, Place, Reasoned, Unexplained, Words, Workspace, adopt, comment, file_ticket, lookup, make_epic, rank, read_backlog, read_described, read_done, read_workspace
+from hands.sessions.backlog import LIT_TIMEOUT_SECONDS, Backlog, Described, Failure, Inherited, Lit, LitFailed, Move, NewEpic, Person, Place, Reasoned, Unexplained, Workspace, adopt, comment, file_ticket, lookup, make_epic, rank, read_backlog, read_described, read_done, read_workspace
 from hands.sessions.child import Children, Exited, Ran
 from fakechildren import Answer as Ended, exited
 from fixtures import litevents
@@ -181,7 +181,7 @@ class LitContract:
         ticket = await filed(lit, project, epic, "Mic | parser | tail")
         read = await described(lit, project)
         assert (read.tickets[epic].title, read.tickets[ticket].title) == ("Voice | wire", "Mic | parser | tail")
-        assert read.words[ticket] == Words("Mic | parser | tail", "The words of Mic | parser | tail.")
+        assert read.descriptions[ticket] == "The words of Mic | parser | tail."
 
 
 @dataclass(frozen=True)
