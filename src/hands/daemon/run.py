@@ -279,8 +279,8 @@ async def run(
     listening: Listening,
     driving: Driving,
 ) -> Ended:
-    """[LAW:effects-at-boundaries] `children` runs every child the run runs, and its clock is the one clock every part of
-    the run reads time, ids, and randomness from: the run's clock is its children's, the parties handed in built on them,
+    """[LAW:effects-at-boundaries] `children` runs the run's children, and its clock is the one clock every part of the
+    run reads time, ids, and randomness from: the run's clock is its children's, the parties handed in built on them,
     its terminals, its screen and its configure, are on it too, and the brain's start makes its own on it, so no part of
     the run is on another.
 
