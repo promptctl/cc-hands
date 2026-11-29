@@ -95,6 +95,12 @@ jobs:
         with:
           path: .pytest_cache/d/onnxruntime-web
           key: onnxruntime-web-${{ hashFiles('src/hands/voice/ortweb.py') }}
+      # The echo canceller's two models, which an outside run fetches (tests/fetches.py) at the revision src/hands/voice/dtln.py
+      # pins and the unit layer refuses; kept the same way, for the same reason.
+      - uses: actions/cache@v4
+        with:
+          path: .pytest_cache/d/dtln-aec
+          key: dtln-aec-${{ hashFiles('src/hands/voice/dtln.py') }}
       # The brain's end-to-end tests run the pinned Claude Code, fetched from npm's registry into pytest's cache against its
       # checksum, and the mock of Anthropic's API at the release they name, installed with go; kept the same way, keyed on the
       # pin and on the release.
