@@ -220,7 +220,7 @@ async def test_the_phone_listens_where_its_page_says_and_each_change_is_an_event
         assert (call.key.gate.key, call.key.gate.at_phone) == ("listening", "wake word")
         assert [event.facts for event in events(call.recorded, "phone.leveled")] == [{"was": "off", "now": "wake word", "by": "level"}, {"was": "wake word", "now": "off", "by": "level"}, {"was": "off", "now": "wake word", "by": "level"}]
         # The call ending takes the listening with it, and a call that comes starts at off.
-        await call.phone.hang_up("hung up")
+        call.phone.hang_up("hung up")
         assert call.key.gate.phone_level == "off"
 
 
@@ -235,7 +235,7 @@ async def test_the_desks_level_and_the_phones_do_not_move_each_other() -> None:
         call.page.send(level_message("off"))
         await call.until(lambda: call.key.gate.key == "up")
         # Hands is back at the desk and the desk is listening again.
-        await call.phone.hang_up("hung up")
+        call.phone.hang_up("hung up")
         assert call.key.gate.key == "listening"
 
 
@@ -290,7 +290,7 @@ async def test_the_call_ending_during_a_wakes_turn_sends_it_and_tells_the_page_n
         for said in [QUIET, wake_message(), LOUD]:
             call.page.send(said)
         await call.until(lambda: call.key.gate.key == "down")
-        await call.phone.hang_up("hung up")
+        call.phone.hang_up("hung up")
         assert (call.key.gate.place, call.key.gate.ended) == ("desk", ("sent",))
         assert told(call) == []
 

@@ -19,7 +19,7 @@ from aiohttp.test_utils import BaseTestServer, TestServer
 from conftest import captured_under, consuming, events, patiently, running, spawned_on
 from playwright.async_api import Browser, BrowserContext, ConsoleMessage, ElementHandle, FloatRect, Locator, Page, ViewportSize, async_playwright, expect
 
-from hands.clock import SYSTEM
+from hands.clock import SYSTEM, SystemClock, Timeout
 from hands.sessions.audit import AuditLog, Entry, Replied, Transcribed
 from hands.sessions.home import Home
 from hands.sessions.summaries import Summaries
@@ -94,6 +94,15 @@ class Hands:
         return keyed_address(str(self.server.make_url(path).with_query(query)), self.key)
 
 
+class Unwatched(SystemClock):
+    """The machine's clock, but for its timeouts, which never come due. hands' watch on a call is the one timeout the phone
+    sets (hands.voice.phone), so a page under test is hung up only as its page or hands' stop ends its call, however slow
+    the machine runs the test; the phone's audio still goes in real time, as the page plays it."""
+
+    def timeout(self, seconds: float | None) -> Timeout:
+        return super().timeout(None)
+
+
 @pytest.fixture
 def wake_models(request: pytest.FixtureRequest, models: Path, tmp_path: Path) -> WakeModels:
     """The models hands serves the wake word's page: the run's own, already fetched, unless a test parametrizes this with
@@ -108,7 +117,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> 
     key = phone_key(SYSTEM, home)
     recorded = list[Entry]()
     gate = PushToTalk(SYSTEM, lambda _: None)
-    phone = Phone(SYSTEM, gate, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
+    phone = Phone(Unwatched(), gate, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
     brain, typed, voices = Brain(), list[str](), Voicing()
 
     async def typing(text: str) -> None:
@@ -561,6 +570,32 @@ async def test_a_wakes_turn_open_as_the_microphone_falls_asleep_is_let_go_of_by_
     assert (hands.gate.gate.ended, hands.gate.gate.turn_open) == (("sent",), False)
     assert releases(await page.evaluate("timeline")) == [{"button": "release", "press": 1, "cause": "suspended"}]
     assert released(hands) == [(1, "suspended", "ended")]
+
+
+# The page put away, as a browser puts it away: hidden, and told so with a `visibilitychange`.
+PUT_AWAY = """
+window.putAway = () => {
+  Object.defineProperty(document, "hidden", {value: true, configurable: true});
+  Object.defineProperty(document, "visibilityState", {value: "hidden", configurable: true});
+  document.dispatchEvent(new Event("visibilitychange"));
+};
+"""
+
+
+async def test_a_press_held_as_the_page_is_put_away_is_let_go_of_by_the_page_saying_so(browser: Opened, hands: Hands) -> None:
+    for script in (WAKE_OFF, NEVER_SILENT, PUT_AWAY):
+        await browser.context.add_init_script(script)
+    page = await browser.open(hands.address("/"))
+    await page.get_by_role("button", name="Connect").click()
+    await expect(page.locator("#state")).to_have_text("Connected. Hold the button and speak.")
+    await on_the_button(page)
+    await page.mouse.down()
+    await until_sent(page, "audio", 3)
+    # No lift will come from a page put away, so the page lets go of its press, and says why.
+    await page.evaluate("putAway()")
+    await expect(page.locator("#state")).to_have_text("Sent as the page went to the background: hands heard you until then.")
+    await patiently(lambda: released(hands) == [(1, "hidden", "ended")], lambda: released(hands))
+    assert releases(await page.evaluate("timeline")) == [{"button": "release", "press": 1, "cause": "hidden"}]
 
 
 async def test_a_press_over_a_microphone_asleep_wakes_it_and_its_turn_carries_what_it_hears(browser: Opened, hands: Hands) -> None:

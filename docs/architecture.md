@@ -2245,8 +2245,10 @@ A release names the press, or the wake, whose turn it lets go of, and why the pa
 open, and no other: the call keeps the turn each press opened for as long as it is up, so a release however late ends
 its own turn and never one opened since, and one naming a press the page never made is rejected and counted. Each
 release is one `phone.release` event, with its press, its cause, and whether it ended its turn, came after its turn
-was over, or named a press that opened none. The page lets go of a turn as its button lifts (`button`) and as its
-audio stops running under it, in the browser's word for how (`suspended`, or `interrupted`). A phone's browser suspends
+was over, or named a press that opened none. The page lets go of a press as its button lifts (`button`), as the
+browser cancels the pointer under it (`cancelled`), and as the page is put away (`hidden`), from which no lift will
+come; and of any turn it holds as its audio stops running under it, in the browser's word for how (`suspended`, or
+`interrupted`). A phone's browser suspends
 the page's audio when the page goes to the background, the screen locks, or a call, Siri or an alarm takes the phone's
 audio; nothing more of the turn is coming, so the page lets go of it at once and says hands heard it until then. The
 page resumes its audio as it stops running, as a call is made over it, as the page comes back to the front, and at a
@@ -2460,7 +2462,8 @@ as it ends: refused at the page, for no key or no offer; declined, as a resume; 
 before it connected; or left after hands was at it, with how long after its offer it
 arrived; and why. Each one read names the page and what it asked (`asked`). One whose
 body could not be read, or that hands could not answer, is failed with what raised. One that a handler of hands' own
-raised in, on its connection or its channel, is ended `errored`, failed, with the traceback in hands' log.
+raised in, on its connection or its channel, is ended `errored` in the step it raised in, failed with what raised, on
+its event and in hands' log.
 
 **One audio owner.** Pipecat's output transport is the only thing that plays sound.
 When two sessions finish at once, their utterances line up behind it instead of

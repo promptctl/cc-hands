@@ -212,7 +212,7 @@ async def test_the_moves_a_call_makes_are_part_of_its_trace() -> None:
     async with asyncio.timeout(10):
         while key.gate.place != "phone":
             await asyncio.sleep(0.01)
-    await phone.hang_up("hung up")
+    phone.hang_up("hung up")
     [made] = calls(recorded)
     moves = [(move.facts["after"], move.trace_id, move.parent_id) for move in events(recorded, "place.moved")]
     assert moves == [("phone", made.trace_id, made.span_id), ("desk", made.trace_id, made.span_id)]
@@ -282,7 +282,7 @@ async def test_the_page_is_told_each_milestone_of_its_turn_and_each_line_of_the_
         {"kind": "saying", "text": "Its tests pass.", "chars_per_sec": 12.5},
         {"kind": "bargein"},
     ]
-    await call.phone.hang_up("stopped")
+    call.phone.hang_up("stopped")
     [event] = calls(call.recorded)
     assert (left(event).told, left(event).lines) == (len(TOLD), len(LINES))
 
@@ -310,7 +310,7 @@ async def test_each_press_is_answered_once_under_its_own_number_as_opened_or_as_
     await call.until(lambda: len(call.page.told) == 2)
     # A turn that is not one of the page's presses, the desk's, is nothing of the page's.
     call.phone.tell(TurnUnopened(7))
-    await call.phone.hang_up("stopped")
+    call.phone.hang_up("stopped")
     assert [json.loads(cast(str, told)) for told in call.page.told] == [
         {"kind": "unopened", "press": 1, "reason": "unheard", "why": UNHEARD},
         {"kind": "opened", "press": 2, "clip": 5},
@@ -518,28 +518,44 @@ async def test_a_release_of_a_press_the_page_never_made_is_refused_counted_and_e
 async def test_each_release_is_its_own_event_with_its_press_why_the_page_let_go_and_what_it_ended() -> None:
     async with announced() as up:
         # A wake at the desk's level opens no turn; a press opens one, which its release ends; a release of it again comes
-        # after its turn is over.
+        # after its turn is over; and each press after it is let go of for each other reason the page has.
         up.says(wake_message(), release_message(1, "suspended"), "press", release_message(2, "button"), release_message(2, "interrupted"))
-        assert (up.key.gate.ended, up.key.gate.turn_open) == (("sent",), False)
+        up.says("press", release_message(3, "cancelled"), "press", release_message(4, "hidden"))
+        assert (up.key.gate.ended, up.key.gate.turn_open) == (("sent", "sent", "sent"), False)
     released = [(event.outcome, event.facts["press"], event.facts["cause"], event.facts["turn"]) for event in events(up.recorded, "phone.release")]
-    assert released == [("ok", 1, "suspended", "none"), ("ok", 2, "button", "ended"), ("ok", 2, "interrupted", "over")]
+    assert released == [("ok", 1, "suspended", "none"), ("ok", 2, "button", "ended"), ("ok", 2, "interrupted", "over"), ("ok", 3, "cancelled", "ended"), ("ok", 4, "hidden", "ended")]
 
 
-async def test_a_handler_of_hands_own_that_raises_ends_the_call_errored_and_raises_nothing_into_aiortc(errors: list[str]) -> None:
+async def test_a_handler_of_hands_own_that_raises_ends_the_call_errored_in_its_step_and_raises_nothing_into_aiortc(errors: list[str]) -> None:
     def broken(_: Framed) -> None:
         raise RuntimeError("a follower's own fault")
 
     async with announced() as up:
         up.phone.follow(broken)
-        # Emitted as aiortc emits what reaches the channel: what the handler raised does not come back into it.
-        up.says(LOUD)
-        async with asyncio.timeout(5):
-            while calls(up.recorded) == []:
-                await asyncio.sleep(0.01)
-        assert up.key.gate.place == "desk"
-    [event] = calls(up.recorded)
-    assert (event.outcome, event.error, left(event).reason) == ("failed", "hands' own handling of the call raised", "errored")
+        # Emitted as aiortc emits what reaches the channel, a press behind the audio in the same step: what the handler raised
+        # does not come back into aiortc, and nothing after it is heard for the call hands has ended.
+        up.says(LOUD, "press")
+        assert (up.key.gate.place, up.key.gate.turn_open) == ("desk", False)
+        [event] = calls(up.recorded)
+    assert (event.outcome, event.error, left(event).reason) == ("failed", "RuntimeError: a follower's own fault", "errored")
+    assert any("broken" in line for line in event.stacktrace)
     assert taken(errors) == ["hands' own handling of the phone's call raised"]
+
+
+async def test_a_close_of_a_calls_connection_that_raises_is_said(errors: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    async with announced() as up:
+        peer = up.phone._call.peer  # pyright: ignore[reportPrivateUsage, reportOptionalMemberAccess]
+        close = peer.close
+
+        async def raising() -> None:
+            await close()
+            raise RuntimeError("aiortc's own fault")
+
+        monkeypatch.setattr(peer, "close", raising)
+        up.phone.hang_up("hung up")
+        # The close is hands' to hold, and nothing awaits it to raise to: stopping waits it out, and it is said as it raises.
+        await up.phone.stop()
+        assert taken(errors) == ["closing a phone call's connection raised"]
 
 
 async def test_each_report_of_the_pages_microphone_is_its_own_event_in_the_browsers_states_and_ends_no_turn() -> None:
@@ -651,7 +667,7 @@ async def test_a_page_resuming_with_no_call_up_is_answered() -> None:
     phone = Phone(SYSTEM, key, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
     asked = Asked("a page hands restarted under", "resume")
     page = await connected(phone, asked)
-    await phone.hang_up("stopped")
+    phone.hang_up("stopped")
     [event] = calls(recorded)
     assert (event.facts["asked"], left(event).reason) == (asked, "stopped")
     await page.peer.close()
@@ -932,7 +948,7 @@ async def test_an_offer_without_the_phone_key_is_refused_and_recorded(page_serve
     async with asyncio.timeout(10):
         while key.gate.place != "phone":
             await asyncio.sleep(0.01)
-    await phone.hang_up("hung up")
+    phone.hang_up("hung up")
     [_, up] = calls(recorded)
     assert (up.facts["remote"], left(up).reason) == ("127.0.0.1", "hung up")
     await page.peer.close()

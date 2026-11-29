@@ -63,11 +63,23 @@ FRAME_SECS = 0.02
 QUIET_SECS = 3.0
 
 
-# Why a call ended: a newer call took its place, the page hung up, the connection failed, the page stopped sending
-# (closed outright, or the phone asleep), hands' own handling of the call raised, or hands stopped.
-PhoneGone = Literal["replaced", "hung up", "failed", "went quiet", "errored", "stopped"]
-# The ends of a call that are failures, in their words: the rest are a call's ordinary ends.
-FAILURES: dict[PhoneGone, str] = {"failed": "the call's connection failed", "errored": "hands' own handling of the call raised"}
+# Why hands ends a call, but for a fault of its own: a newer call took its place, the page hung up, the connection failed,
+# the page stopped sending (closed outright, or the phone asleep), or hands stopped.
+Ending = Literal["replaced", "hung up", "failed", "went quiet", "stopped"]
+# Why a call ended, as its event says it: an `Ending`, or `errored`, hands' own handling of the call having raised.
+PhoneGone = Ending | Literal["errored"]
+
+
+def failure(reason: PhoneGone) -> str | None:
+    """[LAW:types-are-the-program] the words of an end of a call that is a failure, or None for one of a call's ordinary
+    ends, decided for every reason in one place: a reason added to the set is a type error here until it is."""
+    match reason:
+        case "failed":
+            return "the call's connection failed"
+        case "errored":
+            return "hands' own handling of the call raised"
+        case "replaced" | "hung up" | "went quiet" | "stopped":
+            return None
 
 # What an offer asks of the phone: to take it from whatever page has it, as a press of the page's Connect asks, or to
 # resume it, as a page whose call dropped asks on its own, which no other page's call or offer gives way to.
@@ -115,14 +127,31 @@ class CallDeclined:
     """A resume offered while another page had the call or an offer in: not answered, and that page keeps the phone."""
 
 
+@dataclass(frozen=True)
+class CallErrored:
+    """A call that hands' own handling of raised in, offered or up: its end, `errored`, and what raised."""
+
+    end: CallUnreached | CallLeft
+    raised: Exception
+
+
 # How a call ended; or what raised as hands answered it.
-CallEnd = CallRefused | CallDeclined | CallUnreached | CallLeft | BaseException
+CallEnd = CallRefused | CallDeclined | CallUnreached | CallLeft | CallErrored | BaseException
+
+
+def gone(end: Callable[[PhoneGone], CallUnreached | CallLeft], why: Ending | Exception) -> CallEnd:
+    """The end of a call that went for `why`, as `end` writes it: `errored`, with what raised, for a raise of hands' own."""
+    match why:
+        case Exception():
+            return CallErrored(end("errored"), why)
+        case reason:
+            return end(reason)
 
 
 def call_ended(record: Record, began: Begun, remote: str, asked: Asked | None, end: CallEnd) -> None:
     """[LAW:single-enforcer] the one place a call's event is written, as it ends, however it ends: failed where it was
-    refused, where its connection failed, or where answering it raised. `asked` is None for an offer refused before it
-    was read."""
+    refused, where its connection failed, or where answering or handling it raised. `asked` is None for an offer refused
+    before it was read."""
     facts: dict[str, Fact] = {"remote": remote} if asked is None else {"remote": remote, "asked": asked}
     match end:
         case BaseException():
@@ -131,8 +160,10 @@ def call_ended(record: Record, began: Begun, remote: str, asked: Asked | None, e
             ended("phone.call", record, began, None, why, **facts, ended=end)
         case CallDeclined():
             ended("phone.call", record, began, None, **facts, ended=end)
+        case CallErrored(end=errored, raised=raised):
+            ended("phone.call", record, began, raised, **facts, ended=errored)
         case CallUnreached(reason=reason) | CallLeft(reason=reason):
-            ended("phone.call", record, began, None, FAILURES.get(reason), **facts, ended=end)
+            ended("phone.call", record, began, None, failure(reason), **facts, ended=end)
 
 
 def kind(line: type[Line]) -> str:
@@ -330,8 +361,9 @@ Press = Literal["start"]
 # The browser's words for the page's audio not running: `suspended`, and `interrupted`, which only WebKit on iOS says, as a
 # call, Siri or an alarm takes the phone's audio.
 Asleep = Literal["suspended", "interrupted"]
-# Why the page let go of a turn: its button let go of it, or its audio stopped running under it, in the browser's word.
-ReleaseCause = Literal["button"] | Asleep
+# Why the page let go of a turn: its button lifted (`button`), the browser cancelling the press under it (`cancelled`), the
+# page put away mid-press (`hidden`), or its audio stopped running under it, in the browser's word.
+ReleaseCause = Literal["button", "cancelled", "hidden"] | Asleep
 
 
 @dataclass(frozen=True)
@@ -469,10 +501,10 @@ def parse_said(message: object, rate: int, presses: int) -> Said:
                         match said.integer("press"), said.text("cause"):
                             case press, _ if not 1 <= press <= presses:
                                 raise Rejected(f"it lets go of its press {press}, and hands has heard {presses}")
-                            case press, ("button" | "suspended" | "interrupted") as cause:
+                            case press, ("button" | "cancelled" | "hidden" | "suspended" | "interrupted") as cause:
                                 return Release(press, cause)
                             case _, other:
-                                raise Rejected(f"it lets go for {other!r}, which is none of button, suspended or interrupted")
+                                raise Rejected(f"it lets go for {other!r}, which is none of button, cancelled, hidden, suspended or interrupted")
                     case "microphone":
                         match said.text("state"), said.optional_text("why"):
                             case "running", None:
@@ -602,7 +634,7 @@ class Phone:
         # The call hands is at, and the newest offer answered and not yet up.
         self._call: Call | None = None
         self._offered: Call | None = None
-        # The closes of replaced calls' peers still under way, each begun as the call that replaced it arrived.
+        # Every close of a call's peer still under way, each begun as its call ended (`_close`).
         self._closing: set[asyncio.Task[None]] = set()
         # The moves the page's button has made, as the gate took them, for what follows a move: its tone and its words.
         self.moves: asyncio.Queue[Move] = asyncio.Queue()
@@ -629,11 +661,13 @@ class Phone:
         peer.addTrack(outbound)
 
         # [LAW:no-silent-failure] what raises in a handler of the call's, its peer's or its channel's, is hands' own fault: it
-        # ends the call, said with its traceback. Unheard, pyee would raise it into aiortc, which closes the call's transport
-        # with a warning of its own and leaves hands half way through what the handler was doing.
-        async def broke(error: Exception) -> None:
+        # ends the call, said with its traceback, and its event carries what raised. Unheard, pyee would raise it into aiortc,
+        # which closes the call's transport with a warning of its own and leaves hands half way through what the handler was
+        # doing. [LAW:no-ambient-temporal-coupling] heard in the step it raised in, so nothing aiortc delivers after it in that
+        # step is heard for a call hands has ended.
+        def broke(error: Exception) -> None:
             logger.opt(exception=error).error("hands' own handling of the phone's call raised")
-            await self._end(call, "errored")
+            self._end(call, error)
 
         peer.on("error", broke)
 
@@ -646,9 +680,8 @@ class Phone:
 
             # The page closes its channel as it goes: the plainest word that the user hung up.
             @channel.on("close")
-            async def closed() -> None:  # pyright: ignore[reportUnusedFunction]
-                if self._call is call:
-                    await self.hang_up("hung up")
+            def closed() -> None:  # pyright: ignore[reportUnusedFunction]
+                self._end(call, "hung up")
 
             @channel.on("message")
             def said(message: object) -> None:  # pyright: ignore[reportUnusedFunction]
@@ -671,68 +704,67 @@ class Phone:
                 self._arrive(call, channel)
 
         @peer.on("connectionstatechange")
-        async def changed() -> None:  # pyright: ignore[reportUnusedFunction]
+        def changed() -> None:  # pyright: ignore[reportUnusedFunction]
             if peer.connectionState == "failed":
-                await self._end(call, "failed")
+                self._end(call, "failed")
 
         try:
             await peer.setRemoteDescription(RTCSessionDescription(offer.sdp, offer.type))
             await peer.setLocalDescription(await peer.createAnswer())
         except BaseException as error:
-            # Never offered, so nothing else ends its call or holds the peer to close it.
+            # Never offered, so nothing else ends its call: its event is written here, and its peer closed.
             call_ended(self._record, began, remote, offer.asked, error)
-            await peer.close()
+            self._close(call)
             raise
         # [LAW:single-enforcer] checked where the offer is put in, after every await of its answering: a press put in
         # while a resume was being answered is the page in the user's hand.
         if offer.asked.claim == "resume" and any(held.asked.page != offer.asked.page for held in (self._call, self._offered) if held is not None):
             call_ended(self._record, began, remote, offer.asked, CallDeclined())
-            await peer.close()
+            self._close(call)
             return CallDeclined()
-        older, self._offered = self._offered, call
-        await self._let_go(older, "replaced")
+        if self._offered is not None:
+            self._end(self._offered, "replaced")
+        self._offered = call
         return peer.localDescription
 
     def _arrive(self, call: Call, channel: RTCDataChannel) -> None:
-        """Make `call` the call hands is at, over `channel`, and close the call it replaced."""
+        """Make `call` the call hands is at, over `channel`, ending the call it replaced."""
         # [LAW:no-ambient-temporal-coupling] the call that was up goes, and this one comes, in one step: a speaker reading
         # the gate between them never finds the phone without a call.
         self._offered = None
-        replaced = self._leave("replaced")
+        if self._call is not None:
+            self._end(self._call, "replaced")
         self._call, call.channel, call.arrived_ms = call, channel, since(call.began.clock, call.began.began)
         # [LAW:nothing-unseen] the move a call makes is part of that call, in its trace, wherever the call's end is noticed.
         with continuing(call.began.span):
             self._key.go("phone")
         # Watched from the channel's opening: the page sends nothing before it.
         call.watch = asyncio.create_task(self._watch(call), name="the phone's call watch")
-        match replaced:
-            case None:
-                pass
-            case Call():
-                # [LAW:no-ambient-temporal-coupling] closed by a task hands holds, from a step that cannot wait for it, so
-                # `stop` waits for it as it waits for every other close.
-                closing = asyncio.create_task(replaced.peer.close(), name="the replaced phone call's close")
-                self._closing.add(closing)
-                closing.add_done_callback(self._closing.discard)
 
-    async def _end(self, call: Call, reason: PhoneGone) -> None:
-        """End `call` for `reason`, whether hands is at it or it is offered. One half arrived, neither, as an arrival that
-        raised leaves it, has its peer closed too; a peer closed already is closed at once."""
+    def _end(self, call: Call, why: Ending | Exception) -> None:
+        """[LAW:single-enforcer] the one end of a call, in the step its end is heard, for `why`: the call hands is at is left
+        for the desk, an offer is let go of, and either's event is written; then its peer is closed. So no other handler of it
+        acts again: each asks whether its call is still the one up or offered. A call already ended, or one whose arrival
+        raised half way, is only closed again, which aiortc does at once."""
         if self._call is call:
-            await self.hang_up(reason)
-        if self._offered is call:
+            self._leave(call, why)
+        elif self._offered is call:
             self._offered = None
-            await self._let_go(call, reason)
-        await call.peer.close()
+            call_ended(self._record, call.began, call.remote, call.asked, gone(CallUnreached, why))
+        self._close(call)
 
-    async def _let_go(self, offered: Call | None, reason: PhoneGone) -> None:
-        # An offer is let go of once it is no longer the one offered, so no other handler of it acts again.
-        match offered:
-            case None:
-                pass
-            case Call():
-                call_ended(self._record, offered.began, offered.remote, offered.asked, CallUnreached(reason))
-                await offered.peer.close()
+    def _close(self, call: Call) -> None:
+        """[LAW:single-enforcer] the one close of a call's peer: a task hands holds, begun from a step that cannot wait for
+        it, which `stop` waits for, and whose failure is said as it fails."""
+        closing = asyncio.create_task(call.peer.close(), name="a phone call's close")
+        self._closing.add(closing)
+        closing.add_done_callback(self._closed)
+
+    def _closed(self, closing: "asyncio.Task[None]") -> None:
+        self._closing.discard(closing)
+        # [LAW:no-silent-failure] nothing awaits a close to raise to, so what one raised is said here.
+        if not closing.cancelled() and (error := closing.exception()) is not None:
+            logger.opt(exception=error).error("closing a phone call's connection raised")
 
     async def _watch(self, call: Call) -> None:
         while True:
@@ -740,8 +772,7 @@ class Phone:
                 async with self._clock.timeout(QUIET_SECS):
                     await call.heard.wait()
             except TimeoutError:
-                if self._call is call:
-                    await self.hang_up("went quiet")
+                self._end(call, "went quiet")
                 return
             call.heard.clear()
 
@@ -879,36 +910,30 @@ class Phone:
                 case None:
                     pass
 
-    def _leave(self, reason: PhoneGone) -> Call | None:
+    def _leave(self, call: Call, why: Ending | Exception) -> None:
+        """hands leaves `call`, the call it is at, for the desk, and writes its event."""
         # [LAW:no-ambient-temporal-coupling] the place moves in the same step the call goes, before any await: a
         # speaker reading the gate after this never finds the phone without a call.
-        call, self._call = self._call, None
-        match call:
-            case None:
-                return None
-            case Call():
-                with continuing(call.began.span):
-                    self._key.go("desk")
-                call.outbound.stop()
-                if call.watch is not None and call.watch is not asyncio.current_task():
-                    call.watch.cancel()
-                call_ended(self._record, call.began, call.remote, call.asked, CallLeft(reason, call.arrived_ms, call.told, call.lines, call.held_back, call.rejected))
-                return call
+        self._call = None
+        with continuing(call.began.span):
+            self._key.go("desk")
+        call.outbound.stop()
+        if call.watch is not None and call.watch is not asyncio.current_task():
+            call.watch.cancel()
+        call_ended(self._record, call.began, call.remote, call.asked, gone(lambda reason: CallLeft(reason, call.arrived_ms, call.told, call.lines, call.held_back, call.rejected), why))
 
-    async def hang_up(self, reason: PhoneGone) -> None:
+    def hang_up(self, reason: Ending) -> None:
         """End the call, if there is one, and be at the desk again."""
-        match self._leave(reason):
-            case None:
-                pass
-            case call:
-                await call.peer.close()
+        if self._call is not None:
+            self._end(self._call, reason)
 
     async def stop(self) -> None:
-        """End the call and let go of any offer, as hands stops."""
-        offered, self._offered = self._offered, None
-        await self._let_go(offered, "stopped")
-        await self.hang_up("stopped")
-        await asyncio.gather(*self._closing)
+        """End the call and let go of any offer, as hands stops, and wait out every close of a call's peer hands began."""
+        for call in (self._offered, self._call):
+            if call is not None:
+                self._end(call, "stopped")
+        # What any close raised is said as it raised (`_closed`), so it is not raised again here.
+        await asyncio.gather(*self._closing, return_exceptions=True)
 
     def tell(self, told: Told | Line) -> None:
         """Tell the page a milestone of the turn it is waiting on, or a line of the transcript, over the call's channel, as the
