@@ -160,12 +160,28 @@ class Hands:
     # The model the brain runs on and the context it has used, as its start found them.
     running_on: RunningOn
 
-    async def until(self, what: Callable[[], bool | Awaitable[bool]]) -> None:
-        """Until `what` holds, awaited where it reads the brain's pane."""
+    async def until(self, what: Callable[[], bool]) -> None:
+        """Until `what` holds."""
+
+        async def holding() -> bool:
+            return what()
+
+        await self._waited(holding)
+
+    async def shows(self, text: str) -> str:
+        """The brain's screen as text, once it shows `text`."""
+
+        async def showing() -> bool:
+            return text in await self.screen()
+
+        await self._waited(showing)
+        return await self.screen()
+
+    async def _waited(self, holds: Callable[[], Awaitable[bool]]) -> None:
         patience = asyncio.timeout(PATIENCE_SECONDS)
         try:
             async with patience:
-                while not await _holds(what()):
+                while not await holds():
                     # [LAW:no-silent-failure] a watch that ends stops hands' run, and an error the pipeline raises is said to
                     # the user, so here each fails the test with its reason, not a minute later as a timeout.
                     assert not self.errors, self.errors
@@ -180,9 +196,9 @@ class Hands:
             # [LAW:no-silent-failure] a wait that runs out says where hands was: what it said, what the brain was doing,
             # and its screen, or why it could not be read.
             try:
-                screen = await self.shown()
+                screen = await self.screen()
             except BrainGone as gone:
-                screen = str(gone)
+                screen = f"(unread: {gone})"
             raise AssertionError(f"waited {PATIENCE_SECONDS:g}s: hands said {self.out.said()!r}, the brain's work {self.stage.work()!r}, after {len(self.sent)} requests through hands' proxy, the brain's screen:\n{screen}") from None
 
     async def say(self, words: str) -> None:
@@ -206,8 +222,8 @@ class Hands:
         before, so a turn typed sooner goes to the model without them, and whether it does is a race the test must not have."""
         await self.until(lambda: any(isinstance(entry, WideEvent) and entry.event == "mcp.request" and entry.facts.get("method") == "tools/list" for entry in self.recorded))
 
-    async def shown(self) -> str:
-        """What the brain's pane shows now, as text, read as hands reads it: no terminal of hands' draws it."""
+    async def screen(self) -> str:
+        """What the brain's terminal shows now, as text: for a test to wait on, and to say where a wait ran out."""
         return plain(await self._claude().screen())  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
 
     def held(self) -> tuple[object, ...]:
@@ -233,11 +249,6 @@ class Hands:
 
     def _claude(self) -> Any:
         return self.stage._brain._claude  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
-
-
-async def _holds(answer: bool | Awaitable[bool]) -> bool:
-    """A wait's condition as it holds now: awaited where it reads the brain's pane."""
-    return answer if isinstance(answer, bool) else await answer
 
 
 def _runnable(brain: Path) -> Runnable:

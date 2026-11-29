@@ -30,11 +30,8 @@ class Pinned:
         self.mock_api.script("2-link", {"lastUserContains": ["link the file"], "bodyContains": [TURN]}, {"type": "tool_use", "name": "Bash", "input": {"command": f"ln -s target {self.hands.workdir / 'made'}"}}, stop="tool_use")
         await self.hands.connected()
         await self.hands.say("link the file")
-
-        async def asked() -> bool:
-            return len(self.hands.held()) == 1 and QUESTION in await self.hands.shown()
-
-        await self.hands.until(asked)
+        await self.hands.until(lambda: len(self.hands.held()) == 1)
+        await self.hands.shows(QUESTION)
 
     async def paste(self, text: str) -> None:
         # The model's reply to a turn holding the first and the last line of what is pasted: the turn the chord sends.
@@ -50,11 +47,7 @@ class Pinned:
         await self.hands.keyed(name)
 
     async def shows(self, text: str) -> str:
-        async def showing() -> bool:
-            return text in await self.hands.shown()
-
-        await self.hands.until(showing)
-        return await self.hands.shown()
+        return await self.hands.shows(text)
 
     async def ran(self) -> bool:
         # The symlink the dialog's command makes: a chord that said yes would have it run.

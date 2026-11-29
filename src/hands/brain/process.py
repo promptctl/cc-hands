@@ -61,7 +61,7 @@ from hands.sessions.hookconfig import BRAIN_HOOKS, BRAIN_REPLY_BY_SECONDS, TAKE_
 from hands.sessions.hooks import Hook, PermissionHook, hook_output, parse_own_hook
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import parse_pid
-from hands.sessions.child import Children, Exited, Lost, NeverStarted, Ran, SpawnedChildren, Unreaped, said
+from hands.sessions.child import Children, Exited, Killed, Lost, NeverStarted, Ran, SpawnedChildren, Unreaped, said
 from hands.sessions.files import replace_whole
 from hands.sessions.heartbeat import LOGIN_EXPIRED, Degradation
 from hands.sessions.pseudoterminal import COLS, ROWS, STOP_SECONDS, ClaudeCode, Pseudoterminals, SpawnedPseudoterminals
@@ -406,13 +406,15 @@ def _pid(path: Path) -> int | None:
 
 
 class InTmux:
-    """The brain's fritter in its tmux session (`in_tmux`), and the lifeline on hands' terminal that made the session.
+    """The brain's fritter in its tmux session (`in_tmux`), and the lifeline that made the session: the controlling
+    process of hands' terminal.
 
     [LAW:single-enforcer] the brain's end is its pane's: the pane's shell writes fritter's status as fritter ends, and
     ends the session with it, so neither a window a person opens beside it nor any client, attached, detached or moved
     to another session, keeps it or ends it. hands attaches no client of its own, which a `switch-client` naming no
-    client would move: hands' end reaches the brain as the hangup of the lifeline's terminal, and the brain's end
-    reaches hands as the lifeline's exit."""
+    client would move. hands' end reaches the brain through the lifeline alone: the kernel hangs up hands' terminal at
+    any end of hands', a crash among them, and `stop` stops the lifeline; either way it ends the session and exits once
+    the pane has ended, so the brain's end reaches hands as the lifeline's exit."""
 
     def __init__(self, children: Children, lifeline: ClaudeCode, tmux: str, socket: Path, session: str, workspace: Path) -> None:
         self._children = children
@@ -456,57 +458,48 @@ class InTmux:
                 return shown
 
     def shown(self) -> str:
-        """The last lines the pane showed as it ended, once it has; else what the lifeline's terminal shows, which holds
-        tmux's own word where it could not make the session."""
+        """The last lines the pane showed as it ended, once it has; else tmux's own word on the lifeline's terminal,
+        where it could not make the session. A pane still running is shown on no terminal of hands', and that is said."""
         try:
             return (self._workspace / "shown").read_text().rstrip()
         except FileNotFoundError:
-            return self._lifeline.shown()
+            return self._lifeline.shown() or "(nothing: no terminal of hands' shows the brain's pane)"
 
     async def _ended(self) -> int:
-        # The lifeline exits once the pane's shell has, having written fritter's status, or once no session was made.
+        # The lifeline exits once the pane's shell has, which wrote fritter's status whole before it exited where fritter
+        # ended under it; or once there was no pane to wait on.
         await asyncio.shield(self._lifeline.exit)
-        # A lifeline stopped, as `stop` stops it first, ends before the pane's shell has written fritter's status.
-        # [LAW:effects-at-boundaries] exception: the pane's shell is asked after through the machine, not Processes,
-        # and by kill(pid, 0) alone, which a reused pid passes, until promptctl-testing-c3u.fhu.
-        while not (self._workspace / "status").exists() and (shell := self.shell) is not None and _alive(shell):
-            await self._children.clock.sleep(0.02)
         try:
             return int((self._workspace / "status").read_text())
-        except (FileNotFoundError, ValueError):
+        except FileNotFoundError:
             return PANE_ENDED
 
     async def stop(self) -> None:
-        """Stop the lifeline, then end the session, which hangs up fritter, and wait for its status; the pane's
-        processes are killed once it has not ended within STOP_SECONDS.
+        """Stop the lifeline, which ends the session as it does at hands' end, hanging fritter up, and exits once the
+        pane has ended; the pane's processes are killed once it has not within the lifeline's STOP_SECONDS.
 
-        [LAW:no-ambient-temporal-coupling] the lifeline first: one stopped while it is still making the session would
-        otherwise make it after the session was ended, and leave the brain running in it."""
-        stopped = await self._lifeline.stop()
-        if isinstance(stopped, Unreaped | Lost):
-            # [LAW:no-silent-failure] the session is ended all the same, and the lifeline's own end is said.
-            logger.error(f"the lifeline of the brain's session {said(stopped)}")
-        await self.end_session()
-        try:
-            async with self._children.clock.timeout(STOP_SECONDS):
-                await asyncio.shield(self.exit)
-        except TimeoutError:
-            if (shell := self.shell) is not None:
-                # [LAW:effects-at-boundaries] exception: the pane's group is signalled through the machine, not
-                # Processes, until promptctl-testing-c3u.fhu.
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(shell, signal.SIGKILL)
-                logger.info(f"killed the brain's pane ({shell}): it had not ended {STOP_SECONDS:.0f}s after its session was")
-            await asyncio.shield(self.exit)
-
-    async def end_session(self) -> None:
-        match await ran_at(self._children, Path(self._tmux), self._socket, ("kill-session", "-t", f"={self._session}")):
-            case TmuxUnstarted(reason=reason) | Unanswered(reason=reason):
-                logger.warning(f"the brain's tmux server did not end its session: {reason}")
-            case TmuxExit(code=code, err=err) if code != 0 and not _UNHELD.search(err):
-                logger.warning(f"the brain's tmux server did not end its session: {err.decode(errors='replace').strip()}")
-            case TmuxExit():
+        [LAW:no-ambient-temporal-coupling] a lifeline stopped while it is still making the session ends the session
+        once it is made, so none is left running after the stop."""
+        match await self._lifeline.stop():
+            case Killed():
+                # The lifeline is killed once the pane has not ended within its grace: so is the pane.
+                if (shell := self.shell) is not None:
+                    # [LAW:effects-at-boundaries] exception: the pane's group is signalled through the machine, not
+                    # Processes, until promptctl-testing-c3u.fhu.
+                    try:
+                        os.killpg(shell, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass  # Its group had ended by then.
+                    except PermissionError as error:
+                        logger.error(f"the brain's pane ({shell}) could not be killed, as its pid is now another's: {error}")
+                    else:
+                        logger.info(f"killed the brain's pane ({shell}): it had not ended {STOP_SECONDS:.0f}s after its lifeline was stopped")
+            case Unreaped() | Lost() as stopped:
+                # [LAW:no-silent-failure] the lifeline's own end is said; the brain's is its exit's to say.
+                logger.error(f"the lifeline of the brain's session {said(stopped)}")
+            case _:
                 pass
+        await asyncio.shield(self.exit)
 
 
 async def in_tmux(children: Children, pseudoterminals: Pseudoterminals, station: Station, account: Account, argv: Sequence[str], workspace: Path) -> InTmux:
@@ -525,8 +518,8 @@ async def in_tmux(children: Children, pseudoterminals: Pseudoterminals, station:
     socket = socket_directory(inherited, os.getuid()) / "default"
     socket.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     session = brain_session(station.config_dir)
-    # Two brains on one config directory would share one conversation: one left by a hands whose end never reached it
-    # is ended first.
+    # Two brains on one config directory would share one conversation: a session already there, whatever left it, is
+    # ended first.
     match await ran_at(children, Path(tmux), socket, ("kill-session", "-t", f"={session}")):
         case TmuxExit(code=0):
             logger.info(f"ended tmux session {session}, a brain left by an earlier hands")
@@ -556,41 +549,49 @@ async def in_tmux(children: Children, pseudoterminals: Pseudoterminals, station:
         "try:\n    os.execve(sys.argv[2], sys.argv[2:], {**json.load(open(sys.argv[1])), **os.environ})\n"
         "except OSError as error:\n    sys.exit(print(f'{sys.argv[2]}: {error.strerror}', file=sys.stderr) or (127 if isinstance(error, FileNotFoundError) else 126))\n"
     )
+    tmuxed = shlex.join([tmux, "-S", str(socket)])
     (workspace / "pane.sh").write_text(
-        # Before the hangup is passed to fritter: a shell whose lifeline is already gone waits here for a reader that
+        # Before the hangup is passed to fritter: a shell whose lifeline no longer reads waits here for a reader that
         # never comes, and the hangup of the session the lifeline ended ends it.
         f"exec 3> {shlex.quote(str(fifo))}\n"
         f"echo $$ > {shlex.quote(str(pid))}\n"
         f'echo "$TMUX_PANE" > {shlex.quote(str(workspace / "pane_id"))}\n'
         # A hangup reaches only the pane's shell, its session's leader, on macOS: passed on to fritter, which the
-        # shell waits on for its status. Run in the background so the wait can be broken by the hangup, with the
-        # pane's terminal for its input, which a background command is otherwise not given. Started without the FIFO,
-        # so neither fritter nor anything its Claude Code starts holds the pane's end open.
-        'trap \'kill -HUP "$fritter" 2>/dev/null\' HUP\n'
+        # shell waits on for its status, and a hangup that comes before fritter is started passed on once it is; a
+        # fritter that has already ended has none to take, which is no failure to say.
+        # Run in the background so the wait can be broken by the hangup, with the pane's terminal for its input, which
+        # a background command is otherwise not given. Started without the FIFO, so neither fritter nor anything its
+        # Claude Code starts holds the pane's end open.
+        "fritter= hung_up=\n"
+        'trap \'hung_up=1; [ -z "$fritter" ] || kill -HUP "$fritter" 2>/dev/null\' HUP\n'
         f'env -i TERM="$TERM" TMUX="$TMUX" TMUX_PANE="$TMUX_PANE" {shlex.join([sys.executable, "-I", "-c", launch, str(workspace / "env"), *argv])} <&0 3>&- &\n'
         "fritter=$!\n"
+        '[ -z "$hung_up" ] || kill -HUP "$fritter" 2>/dev/null\n'
         f'echo "$fritter" > {shlex.quote(str(workspace / "fritter"))}\n'
         # A wait the hangup broke off says 128+HUP; fritter is waited on again until the shell has its status, which a
         # wait for a child already collected answers 127 to.
         'wait "$fritter"; code=$?\n'
         'while [ "$code" -gt 128 ]; do wait "$fritter" 2>/dev/null; again=$?; [ "$again" -eq 127 ] && break; code=$again; done\n'
         # What the pane showed as fritter ended, kept past the pane. Kept only when it was read: a pane already gone
-        # leaves the lifeline's terminal as the word.
-        f'{shlex.quote(tmux)} -S {shlex.quote(str(socket))} capture-pane -p -J -t "$TMUX_PANE" > {shlex.quote(str(workspace / "shown.new"))} && mv {shlex.quote(str(workspace / "shown.new"))} {shlex.quote(str(workspace / "shown"))}\n'
-        f"echo $code > {shlex.quote(str(status))}\n"
-        f'{shlex.quote(tmux)} -S {shlex.quote(str(socket))} kill-session -t "$TMUX_PANE"\n'
+        # leaves nothing of it.
+        f'{tmuxed} capture-pane -p -J -t "$TMUX_PANE" > {shlex.quote(str(workspace / "shown.new"))} && mv {shlex.quote(str(workspace / "shown.new"))} {shlex.quote(str(workspace / "shown"))}\n'
+        # Written whole before it is there to read.
+        f"echo $code > {shlex.quote(str(status))}.new && mv {shlex.quote(str(status))}.new {shlex.quote(str(status))}\n"
+        f'{tmuxed} kill-session -t "$TMUX_PANE"\n'
     )
-    tmuxed = shlex.join([tmux, "-S", str(socket)])
     # In hands' own environment, never the brain's: a server the lifeline starts gives the user's own windows its environment.
     (workspace / "lifeline.sh").write_text(
-        # The kernel hangs up hands' terminal at any end of hands', a crash among them, and the hangup reaches this
-        # shell, its session's leader: the brain's session is ended whoever is attached to it, and the script with it,
-        # so a hangup that comes before the session is made leaves none made.
-        f'hung_up() {{ kill "$reader"; {tmuxed} kill-session -t ={session}; exit 129; }}\n'
-        "trap hung_up HUP\n"
-        # The pane's end, waited on in the background: only a wait lets the hangup's trap run at once.
+        # The pane's end, waited on in the background: only a wait lets a trap run at once.
         f"read _ < {shlex.quote(str(fifo))} &\n"
         "reader=$!\n"
+        # [LAW:single-enforcer] the one end of the brain's session, whoever is attached to it: the session is ended,
+        # and the lifeline exits once its pane has, a pane whose shell never opened the FIFO among them, whose reader
+        # still waits to open it and is let go by the FIFO opened here and closed at once.
+        f"ended() {{ trap '' HUP TERM; {tmuxed} kill-session -t ={session}; exec 4<> {shlex.quote(str(fifo))} 4<&-; wait \"$reader\"; exit; }}\n"
+        # The kernel hangs up hands' terminal at any end of hands', a crash among them, and the hangup reaches this
+        # shell, the terminal's controlling process; hands' stop asks it to end. Either, while tmux makes the session,
+        # ends the session once it is made.
+        "trap ended HUP TERM\n"
         + f"{tmuxed} " + shlex.join([
             "new-session", "-d", "-s", session, "-x", str(COLS), "-y", str(ROWS), "-c", str(station.cwd), "/bin/sh", str(workspace / "pane.sh"), ";",
             # Named plainly: tmux finds no session by =name in the command list that makes it.
@@ -599,8 +600,8 @@ async def in_tmux(children: Children, pseudoterminals: Pseudoterminals, station:
             "set-option", "-t", session, "destroy-unattached", "off", ";",
             "set-option", "-w", "-t", f"{session}:", "remain-on-exit", "off",
         ])
-        # A session tmux did not make ends the lifeline with tmux's status, what tmux said on its terminal.
-        + " || exit\n"
+        # A command list tmux did not carry out whole ends whatever it made: tmux's word is on the lifeline's terminal.
+        + " || ended\n"
         'wait "$reader"\n'
     )
     match await pseudoterminals.start(["/bin/sh", str(workspace / "lifeline.sh")], station.cwd, inherited):
@@ -2300,18 +2301,6 @@ def _unstarted(exit: asyncio.Future[int], shown: str, waiting: str) -> Unstartab
     if exit.done():
         return Unstartable(f"{exited(exit.result())} while {waiting}; it showed:\n{shown}")
     return Unstartable(f"{waiting} after {START_SECONDS:.0f}s; it showed:\n{shown}")
-
-
-def _alive(pid: int) -> bool:
-    try:
-        # [LAW:effects-at-boundaries] exception: asked of the machine, not Processes, until promptctl-testing-c3u.fhu.
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        # Another user's: the pane's shell is gone and its pid reused.
-        return False
-    return True
 
 
 def exited(code: int) -> str:
