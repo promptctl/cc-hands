@@ -213,7 +213,8 @@ def events(recorded: Sequence[Entry], name: str) -> list[WideEvent]:
 
 
 class Contended:
-    """A lock that says when one who takes it must wait for it: a race forced, where a test needs one step to wait on another."""
+    """A lock that signals contention: it sets `waited` when an acquirer has to wait, so a test can force one thread's
+    step to wait on another's."""
 
     def __init__(self, waited: threading.Event) -> None:
         self._lock = threading.Lock()
@@ -228,11 +229,11 @@ class Contended:
         self._lock.release()
 
 
-def captured_under(heard: Iterable[GateWritten | KeyedAudio]) -> list[tuple[Gate, KeyedAudio]]:
-    """Each frame of what the pipeline heard, with the gate it was captured under: the last written ahead of it, or the gate
-    every run starts at."""
+def captured_under(received: Iterable[GateWritten | KeyedAudio]) -> list[tuple[Gate, KeyedAudio]]:
+    """Each audio frame the pipeline received, with the gate it was captured under: the last gate written ahead of it, or
+    the gate every run starts at."""
     gate, frames = Gate(), list[tuple[Gate, KeyedAudio]]()
-    for each in heard:
+    for each in received:
         match each:
             case GateWritten(gate=written):
                 gate = written
@@ -242,21 +243,21 @@ def captured_under(heard: Iterable[GateWritten | KeyedAudio]) -> list[tuple[Gate
 
 
 @asynccontextmanager
-async def taking(key: PushToTalk, take: Callable[[GateWritten | KeyedAudio], Awaitable[object]]) -> AsyncGenerator[None]:
-    """Everything the pipeline hears from `key`, from its first write on, each write of the gate and each frame, handed to
-    `take` in order as the keyed microphone's task takes it, while the block runs: a queue a test reads, or a pipeline's."""
+async def consuming(key: PushToTalk, take: Callable[[GateWritten | KeyedAudio], Awaitable[object]]) -> AsyncGenerator[None]:
+    """The pipeline's input from `key`, from its first write on, each gate write and each frame, handed to `take` in order
+    as the keyed microphone's forwarding task hands it on, while the block runs: to a queue a test reads, or to a pipeline."""
 
-    async def taken() -> None:
-        async with aclosing(key.heard()) as each:
-            async for item in each:
+    async def consumed() -> None:
+        async with aclosing(key.frames()) as frames:
+            async for item in frames:
                 await take(item)
 
-    task = asyncio.create_task(taken())
+    task = asyncio.create_task(consumed())
     try:
         yield
     finally:
         task.cancel()
-        # [LAW:no-silent-failure] what `take` raised fails the test; only the cancel that ends it is let go.
+        # [LAW:no-silent-failure] what `take` raised fails the test; only the cancel that ends it is suppressed.
         with suppress(asyncio.CancelledError):
             await task
 

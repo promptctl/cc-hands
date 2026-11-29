@@ -103,7 +103,7 @@ class Rig:
         self.microphone.get_event_loop = asyncio.get_running_loop
         self.speaker.get_event_loop = asyncio.get_running_loop
         # As the pipeline's start starts it.
-        self.hearing = asyncio.create_task(self.microphone._hear())  # pyright: ignore[reportPrivateUsage]
+        self.forwarding = asyncio.create_task(self.microphone._forward())  # pyright: ignore[reportPrivateUsage]
 
     async def play(self, audio: bytes, at: float) -> None:
         self.clock.at = at
@@ -129,10 +129,10 @@ async def devices() -> AsyncGenerator[Rig, None]:
     """The rig, its speaker cleaned up as the test ends, which ends its stream's writer."""
     rig = Rig()
     yield rig
-    rig.hearing.cancel()
+    rig.forwarding.cancel()
     # [LAW:no-silent-failure] what the microphone's task raised fails the test; only the cancel that ends it is let go.
     with contextlib.suppress(asyncio.CancelledError):
-        await rig.hearing
+        await rig.forwarding
     await rig.speaker.cleanup()
 
 
@@ -257,7 +257,7 @@ async def test_what_the_pipeline_hears_that_cannot_be_handed_on_ends_the_pipelin
     async def push_frame(frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
         match frame:
             case KeyedAudio():
-                raise RuntimeError("the frame could not be handed on")
+                raise RuntimeError("the frame could not be forwarded")
             case _:
                 pushed.append((type(frame), direction))
 
@@ -265,9 +265,9 @@ async def test_what_the_pipeline_hears_that_cannot_be_handed_on_ends_the_pipelin
     setattr(devices.microphone, "push_frame", push_frame)
     devices.key.move("start", "shortcut")
     await devices.capture(at=1.0)
-    assert errors == ["the microphone stopped: what it hears could not be handed on: the frame could not be handed on"]
+    assert errors == ["the microphone stopped: its input could not be forwarded: the frame could not be forwarded"]
     assert pushed == [(GateWritten, FrameDirection.DOWNSTREAM), (EndWorkerFrame, FrameDirection.UPSTREAM)]
-    assert devices.hearing.done()
+    assert devices.forwarding.done()
 
 
 async def test_a_press_while_the_reply_plays_is_heard_at_once(devices: Rig) -> None:

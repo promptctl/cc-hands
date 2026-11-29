@@ -1,4 +1,4 @@
-"""Blocking work run off the event loop on threads the process does not wait for, and what threads hand the loop.
+"""Blocking work run off the event loop on threads the process does not wait for, and a queue from threads to the loop.
 
 asyncio.to_thread's executor threads are joined at exit, so work that never returns — a model still loading, a
 write to an audio device that is gone — would hold a stopped daemon open for as long as it hangs.
@@ -145,35 +145,35 @@ def _copied[T](done: concurrent.futures.Future[T], settled: asyncio.Future[T], n
 
 
 class ThreadsafeQueue[Item]:
-    """What `asyncio.Queue` is to the loop, for any thread: each item put, from whichever thread, is taken on the loop in the
-    order it was put, by one taker at a time.
+    """A multi-producer, single-consumer (MPSC) FIFO queue: any thread may put, and one consumer on the event loop receives
+    the items in the order they were put.
 
-    [LAW:no-ambient-temporal-coupling] a put is in line the moment it returns, on whichever thread: the order is the queue's,
-    never the order the loop gets to callbacks scheduled from two threads."""
+    [LAW:no-ambient-temporal-coupling] a put is ordered the moment it returns, on whichever thread: the order is the
+    queue's, never the order in which the loop runs callbacks scheduled from two threads."""
 
     def __init__(self) -> None:
         self._items: queue.SimpleQueue[Item] = queue.SimpleQueue()
-        # How a put wakes the one taker; None while nobody takes, when what is put waits for the next, which takes it first.
-        self._taker: Callable[[], None] | None = None
+        # Wakes the consumer after a put; None while there is no consumer, and items put meanwhile wait for the next one.
+        self._wake_consumer: Callable[[], None] | None = None
 
     def put(self, item: Item) -> None:
         """Queue `item` behind everything put before it, from any thread."""
         self._items.put(item)
-        match self._taker:
+        match self._wake_consumer:
             case None:
                 pass
-            case woken:
-                woken()
+            case wake:
+                wake()
 
-    async def taken(self) -> AsyncGenerator[Item]:
+    async def consume(self) -> AsyncGenerator[Item]:
         """Every item put, before this began and after, in the order put, on the loop this runs on, until it is closed.
 
-        [LAW:single-enforcer] one taker at a time: a second, while one takes, raises, since each would wait on puts the
-        other was woken for."""
-        if self._taker is not None:
-            raise RuntimeError("this queue is already being taken from, and is taken from by one taker at a time")
+        [LAW:single-enforcer] one consumer at a time: a second, while one is consuming, raises, since each would wait on
+        puts that woke the other."""
+        if self._wake_consumer is not None:
+            raise RuntimeError("this queue already has a consumer, and allows one consumer at a time")
         loop, put = asyncio.get_running_loop(), asyncio.Event()
-        self._taker = lambda: tell(loop, put.set)
+        self._wake_consumer = lambda: tell(loop, put.set)
         try:
             while True:
                 put.clear()
@@ -181,7 +181,7 @@ class ThreadsafeQueue[Item]:
                     yield self._items.get_nowait()
                 await put.wait()
         finally:
-            self._taker = None
+            self._wake_consumer = None
 
 
 def tell[*Args](loop: asyncio.AbstractEventLoop, callback: Callable[[*Args], object], *args: *Args) -> None:

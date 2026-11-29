@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import BaseTestServer, TestServer
-from conftest import captured_under, events, patiently, spawned_on, taking
+from conftest import captured_under, consuming, events, patiently, spawned_on
 from playwright.async_api import Browser, BrowserContext, ConsoleMessage, ElementHandle, FloatRect, Locator, Page, ViewportSize, async_playwright, expect
 
 from hands.clock import SYSTEM
@@ -81,8 +81,8 @@ class Hands:
     recorded: list[Entry]
     # The gate the phone moves, which a test moves as the desk's key or the pipeline would.
     gate: PushToTalk
-    # What the pipeline hears, from the gate's first write on: each write and each frame, in order.
-    heard: asyncio.Queue[GateWritten | KeyedAudio]
+    # The pipeline's input, from the gate's first write on: each write and each frame, in order.
+    received: asyncio.Queue[GateWritten | KeyedAudio]
 
     def address(self, path: str, **query: str) -> str:
         """`path` on this server, carrying the phone's key as `hands phone` prints it."""
@@ -120,9 +120,9 @@ async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> 
         return await handler(request)
 
     pages.middlewares.append(taken)
-    heard: asyncio.Queue[GateWritten | KeyedAudio] = asyncio.Queue()
-    async with taking(gate, heard.put), TestServer(pages) as server:
-        yield Hands(server, key, phone, brain, typed, a_log(home.audit), voices, requests, recorded, gate, heard)
+    received: asyncio.Queue[GateWritten | KeyedAudio] = asyncio.Queue()
+    async with consuming(gate, received.put), TestServer(pages) as server:
+        yield Hands(server, key, phone, brain, typed, a_log(home.audit), voices, requests, recorded, gate, received)
         await phone.stop()
 
 
@@ -345,12 +345,12 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
             case unknown:
                 pytest.fail(f"the page sent what this test does not know: {unknown}")
     assert [each["button"] for each in timeline if "button" in each] == ["press", "release"] * 2
-    # What hands heard: the tone inside the turns, and the second clip ended by the silence that follows it.
-    heard: list[GateWritten | KeyedAudio] = []
+    # What the pipeline received: the tone inside the turns, and the second clip ended by the silence that follows it.
+    received: list[GateWritten | KeyedAudio] = []
     async with asyncio.timeout(10):
-        while not any(isinstance(each, GateWritten) and len(each.gate.ended) == 2 for each in heard):
-            heard.append(await hands.heard.get())
-    assert any(any(frame.audio) for gate, frame in captured_under(heard) if gate.key == "down")
+        while not any(isinstance(each, GateWritten) and len(each.gate.ended) == 2 for each in received):
+            received.append(await hands.received.get())
+    assert any(any(frame.audio) for gate, frame in captured_under(received) if gate.key == "down")
     # And hands could read every message the page sent: it counted what the page held back and rejected nothing.
     await hands.phone.stop()
     [event] = events(hands.recorded, "phone.call")

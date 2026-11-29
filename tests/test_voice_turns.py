@@ -242,7 +242,7 @@ class Rig:
         for None."""
         syntheses = () if voices is None else tuple(Playhead(Synthesis(voice, "Hands here.", begun(SYSTEM)), 0.0) for voice in voices)
         played = None if voices is None else tuple(Reference(bytes(320), 16000, 1, syntheses, True) for _ in range(len(sound) // 320))
-        heard: list[Frame] = []
+        received: list[Frame] = []
         for key in keys:
             match self.gate.key, key:
                 case "down", "up" | "listening" | "arming":
@@ -252,14 +252,14 @@ class Rig:
                 case _:
                     pass
             self.gate = _under(self.gate, key, by)
-            heard += [GateWritten(gate=self.gate), self.gate.framed(sound, sound if captured is None else captured, played, 16000, 1)]
-        await self.worker.queue_frames(heard)
+            received += [GateWritten(gate=self.gate), self.gate.framed(sound, sound if captured is None else captured, played, 16000, 1)]
+        await self.worker.queue_frames(received)
 
     async def play(self, timeline: "Timeline") -> None:
-        """What a timeline's pipeline heard, after which the rig's gate is the timeline's: the turns it ended are on the gate's
-        record."""
+        """Feed the pipeline a timeline's input, after which the rig's gate is the timeline's: the turns it ended are on the
+        gate's record."""
         self.gate = timeline.gate
-        await self.worker.queue_frames(timeline.heard)
+        await self.worker.queue_frames(timeline.received)
 
     async def capture(self, gate: Gate, sound: bytes) -> None:
         """`gate` written, as it stands after whatever moves made it, and a frame captured under it."""
@@ -814,17 +814,17 @@ SPEECH = bytes([3, 3]) * 320
 
 @dataclass
 class Timeline:
-    """What a timeline's pipeline heard, each write of the gate and each frame captured under it, and every move the trigger
+    """The pipeline's input over a timeline, each gate write and each frame captured under it, and every move the trigger
     made."""
 
-    heard: list[GateWritten | KeyedAudio]
+    received: list[GateWritten | KeyedAudio]
     moves: list[Move]
     # The gate as last written, which the last frame was captured under.
     gate: Gate
 
     def keys(self) -> list[Key]:
-        """The key each frame was captured under, as what the pipeline heard says it."""
-        return [gate.key for gate, _ in captured_under(self.heard)]
+        """The key each frame was captured under, as the gate writes ahead of it record."""
+        return [gate.key for gate, _ in captured_under(self.received)]
 
     def clip_frames(self) -> int:
         """How many frames were captured with the turn open or its press arming: the audio the turn is made of."""
@@ -846,7 +846,7 @@ def play_out[S, E](
     arrival = itertools.count()
     due: list[tuple[float, int, E]] = [(at, next(arrival), event) for at, event in told]
     heapq.heapify(due)
-    gate, heard, moves = Gate(), list[GateWritten | KeyedAudio](), list[Move]()
+    gate, received, moves = Gate(), list[GateWritten | KeyedAudio](), list[Move]()
     for n in range(round(seconds / FRAME_SECONDS)):
         while due and due[0][0] <= n * FRAME_SECONDS:
             _, _, event = heapq.heappop(due)
@@ -862,13 +862,13 @@ def play_out[S, E](
                     case desk.Made(move=move, by=trigger):
                         moves.append(move)
                         gate = gate.after(move, trigger)
-                        heard.append(GateWritten(gate=gate))
+                        received.append(GateWritten(gate=gate))
                     case move:
                         moves.append(move)
                         gate = gate.after(move, by)
-                        heard.append(GateWritten(gate=gate))
-        heard.append(gate.framed(SPEECH, SPEECH, None, 16000, 1))
-    return Timeline(heard, moves, gate)
+                        received.append(GateWritten(gate=gate))
+        received.append(gate.framed(SPEECH, SPEECH, None, 16000, 1))
+    return Timeline(received, moves, gate)
 
 
 def shortcut_timeline(told: Sequence[tuple[float, KeyEvent]], seconds: float) -> Timeline:

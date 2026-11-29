@@ -1,11 +1,10 @@
 """Push-to-talk: the key is the voice activity detector and the microphone mute.
 
 Pipecat's turn machinery, and the clip owner that cuts the clips every model
-hears, both run off the key. So the key *is* the VAD: each write of the gate
-reaches the pipeline in line with the microphone frames, ahead of every frame
-captured under it (`GateWritten`), and the clip owner
-(`hands.voice.clipowner`) says the user started or stopped speaking where the
-writes move the key. The key is also the mute: the microphone bytes are silence unless
+hears, both run off the key. So the key *is* the VAD: every gate write reaches
+the pipeline in-band, as a `GateWritten` frame ahead of the audio frames captured
+under it, and the clip owner (`hands.voice.clipowner`) pushes the user's start
+and stop of speech where those writes move the key. The key is also the mute: the microphone bytes are silence unless
 the key is pressed (applied where they are captured, in
 `hands.voice.microphone`), and a clip's audio begins at its press, so what was
 said before the key meant talk is kept. Audio frames always flow; only their
@@ -110,10 +109,10 @@ class GateEnded:
 
 @dataclass(kw_only=True)
 class KeyedAudio(InputAudioRawFrame):
-    """Microphone audio as the pipeline hears it, muted by the gate it was captured under.
+    """Microphone audio as the pipeline receives it, muted by the gate state it was captured under.
 
-    [LAW:one-source-of-truth] it carries no part of that gate: the gate it was captured under is the last `GateWritten`
-    ahead of it in what the pipeline hears, so no frame can say a gate the writes did not."""
+    [LAW:one-source-of-truth] it carries no copy of that state: the gate it was captured under is the last `GateWritten`
+    ahead of it in the pipeline's input, so no frame can contradict the gate writes."""
 
     # The same sound as the microphone captured it, before the echo canceller and as long as `audio`, muted by the key
     # as it is; the phone is heard through no canceller, so there it is `audio` itself.
@@ -134,8 +133,8 @@ class Gate:
     # at its wake word level, which its page tells for the call and no longer. Each place's own, so the desk's level and the
     # phone's never move each other.
     listening: frozenset[Place] = frozenset()
-    # [LAW:no-ambient-temporal-coupling] how each turn ended is recorded in order, not left in a key position: one move can
-    # end a turn and open the next, so the clip owner reads each turn's end, and which it was, off this record as it grows.
+    # [LAW:no-ambient-temporal-coupling] each turn's outcome is recorded in order, not left in a key position: one move
+    # can end a turn and open the next, so the clip owner reads each turn's end and outcome off this record as it grows.
     ended: tuple[Fate, ...] = ()
 
     @property
@@ -296,38 +295,39 @@ class Gate:
         return audio if self.key in ("listening", "arming", "down") else bytes(len(audio))
 
     def framed(self, audio: bytes, captured: bytes, played: Played, sample_rate: int, num_channels: int) -> KeyedAudio:
-        """Audio captured where hands is, as the pipeline hears it under this gate, as the microphone `captured` it, and what
-        the speaker `played` over it. What was played is not the microphone's, so the key mutes none of it."""
+        """A frame of audio captured at the active input, muted as this gate mutes it: `audio` as the pipeline receives
+        it, `captured` as the microphone captured it, and what the speaker `played` over it, which the key never
+        mutes."""
         return KeyedAudio(audio=self.audible(audio), captured=self.audible(captured), played=played, sample_rate=sample_rate, num_channels=num_channels)
 
 
 @dataclass(kw_only=True)
 class GateWritten(SystemFrame):
-    """The gate as its one writer wrote it, in line with the microphone frames the pipeline hears: every frame after this
-    one, up to the next, was captured under it.
+    """A gate write, delivered in-band with the microphone frames: every frame after this one, up to the next write, was
+    captured under this gate.
 
-    [LAW:no-ambient-temporal-coupling] a system frame, as the microphone's audio is, so no processor's queue takes one ahead
-    of the other."""
+    [LAW:no-ambient-temporal-coupling] a system frame, as `InputAudioRawFrame` is, so no processor's priority queue
+    reorders the two."""
 
     gate: Gate
 
 
 @dataclass(frozen=True)
 class Framed:
-    """A buffer a place's microphone captured, as the pipeline hears it, and the gate it was framed under."""
+    """A captured buffer as the frame the pipeline receives, and the gate state it was captured under."""
 
     gate: Gate
     frame: KeyedAudio
 
 
 class PushToTalk:
-    """The one owner of the key position and of where the user is: the talk key's edge writes, each place's microphone
-    frames what it captures under it, and the pipeline hears both in one order; and whether the user can see a screen
-    there, which the place they talk from sets and they can switch by voice."""
+    """The sole owner of the key position and of where the user is: the talk key's edges write the gate, each input's
+    capture is framed under it, and the pipeline receives the writes and the frames in one order; and whether the user
+    can see a screen there, which the place they talk from sets and they can switch by voice."""
 
     # [LAW:no-shared-mutable-globals] the gate is written and read from either thread, so it lives here once, and `lock`
-    # makes each write, from the gate it steps to the record it puts in line, and each read, with the frame it puts, one
-    # step: a lock, or a test's own, which says when a write waits on a read.
+    # makes each critical section atomic: a write, from the gate it steps from to the `GateWritten` it enqueues, and a
+    # read, with the frame it enqueues. A test passes its own lock to observe when a write waits on a read.
     def __init__(self, clock: Clock, record: Record, lock: Callable[[], AbstractContextManager[object]] = threading.Lock) -> None:
         self._clock = clock
         self._gate = Gate()
@@ -335,31 +335,31 @@ class PushToTalk:
         self._record = record
         # Who is told as the gate opens and ends a turn, however it came to.
         self._watchers: list[Callable[[GateOpened | GateEnded], None]] = []
-        # [LAW:no-ambient-temporal-coupling] what the pipeline hears, in the one order the gate was written and read in:
-        # each write as it is made, and each frame behind every write made before its gate was read, on whichever thread.
+        # [LAW:no-ambient-temporal-coupling] the pipeline's input, in the order the gate was written and read: each
+        # write as it is made, and each frame behind every write made before its gate was read, on whichever thread.
         self._lock = lock()
-        self._heard: ThreadsafeQueue[GateWritten | KeyedAudio] = ThreadsafeQueue()
+        self._frames: ThreadsafeQueue[GateWritten | KeyedAudio] = ThreadsafeQueue()
 
     def captured(self, place: Place, audio: bytes, captured: bytes, played: Played, sample_rate: int, num_channels: int) -> Framed | None:
-        """Report that `place`'s microphone captured a buffer, and get back what the pipeline hears of it, put in line
-        behind every write of the gate before it: the frame, as the gate now has the pipeline hear it, with that gate, where
-        hands is at `place`; None elsewhere. From either thread.
+        """Report that `place`'s microphone captured a buffer. Where hands is at `place`, the buffer is framed under the
+        current gate and enqueued behind every gate write before it, and the frame comes back with that gate; elsewhere,
+        None. Callable from either thread.
 
-        [LAW:single-enforcer] the one place that says which place's microphone the pipeline hears."""
+        [LAW:single-enforcer] the one place that decides which input the pipeline receives."""
         with self._lock:
             gate = self._gate
             match gate.hears(place):
                 case True:
                     framed = Framed(gate, gate.framed(audio, captured, played, sample_rate, num_channels))
-                    self._heard.put(framed.frame)
+                    self._frames.put(framed.frame)
                     return framed
                 case False:
                     return None
 
-    def heard(self) -> AsyncGenerator[GateWritten | KeyedAudio]:
-        """Everything the pipeline hears, in the one order: each write of the gate, and every frame captured under it after
-        it, from the first write and the first frame on, for one taker at a time."""
-        return self._heard.taken()
+    def frames(self) -> AsyncGenerator[GateWritten | KeyedAudio]:
+        """The pipeline's input, in order: each gate write, followed by the frames captured under it, from the first
+        write and the first frame on, for one consumer at a time."""
+        return self._frames.consume()
 
     def watch(self, told: Callable[[GateOpened | GateEnded], None]) -> None:
         """Have `told` called with each turn the gate opens and ends, as it does, in order."""
@@ -390,15 +390,15 @@ class PushToTalk:
         return self._become(lambda gate: gate.step(move, by), "level" if move in ("listen", "deafen") else by)
 
     def _become(self, step: Callable[[Gate], tuple[tuple[Move, ...], Gate]], by: Cause) -> tuple[Move, ...]:
-        """Write the gate `step` takes the gate to, and get back the moves it made."""
-        # [LAW:no-ambient-temporal-coupling] the gate stepped from, the gate written and its record put in line are one
-        # step: a buffer framed on the capture thread is framed wholly before the write or wholly after it, and is heard
-        # on the same side of the write, and no two writes step from one gate.
+        """Write the gate `step` produces from the current one, and return the moves it made."""
+        # [LAW:no-ambient-temporal-coupling] reading the gate, stepping it, storing the result and enqueuing its
+        # `GateWritten` are one critical section: a buffer framed on the capture thread is framed wholly before or
+        # wholly after the write and delivered on the same side of it, and no two writes step from the same gate.
         with self._lock:
             before = self._gate
             moves, gate = step(before)
             self._gate = gate
-            self._heard.put(GateWritten(gate=gate))
+            self._frames.put(GateWritten(gate=gate))
         # [LAW:one-source-of-truth] the moves are the gate's only account of what it did: whoever follows a turn is told
         # from them, in the order the gate made them, and keeps no copy of its own that could outlive the turn.
         number = len(before.ended)

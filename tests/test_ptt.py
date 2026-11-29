@@ -480,36 +480,37 @@ async def test_set_modality_switches_it_says_so_and_refuses_what_is_neither() ->
     assert key.modality == "screen"
 
 
-async def heard(key: PushToTalk, count: int) -> list[Gate | KeyedAudio]:
-    """The first `count` of what the pipeline hears from `key`, in its order: each frame, and the gate of each write, since
-    every frame of Pipecat's is its own."""
-    async with aclosing(key.heard()) as each:
-        return [written.gate if isinstance(written := await anext(each), GateWritten) else written for _ in range(count)]
+async def frames(key: PushToTalk, count: int) -> list[Gate | KeyedAudio]:
+    """The first `count` items of the pipeline's input from `key`, in order: each audio frame, and the gate of each
+    write, since every Pipecat frame carries its own id, so no two compare equal."""
+    async with aclosing(key.frames()) as received:
+        return [written.gate if isinstance(written := await anext(received), GateWritten) else written for _ in range(count)]
 
 
 def framed(captured: Framed | None) -> Framed:
-    """What the pipeline heard of a buffer captured where hands is."""
+    """The frame of a buffer captured at the active input."""
     assert captured is not None, "captured where hands is not"
     return captured
 
 
-async def test_the_pipeline_hears_each_write_of_the_gate_ahead_of_every_frame_captured_under_it_and_only_where_hands_is() -> None:
+async def test_the_pipeline_receives_each_gate_write_ahead_of_every_frame_captured_under_it_and_only_where_hands_is() -> None:
     key = PushToTalk(VirtualClock(), lambda _: None)
     desk = framed(key.captured("desk", LOUD, LOUD, None, 16000, 1))
     key.move("start", "shortcut")
-    # The phone's microphone is not the pipeline's while hands is at the desk: nothing of it is put in line.
+    # The phone's microphone is not the pipeline's input while hands is at the desk: nothing from it is enqueued.
     assert key.captured("phone", LOUD, LOUD, None, 16000, 1) is None
     talking = framed(key.captured("desk", LOUD, LOUD, None, 16000, 1))
     key.end(key.gate.turn, "stop", "shortcut")
-    assert await heard(key, 4) == [desk.frame, Gate(Open("shortcut")), talking.frame, Gate(Resting("shortcut"), ended=("sent",))]
-    # Each frame comes back with the gate it was captured under, and is as that gate has it heard: silence with the key
-    # up, intact while it is down.
+    assert await frames(key, 4) == [desk.frame, Gate(Open("shortcut")), talking.frame, Gate(Resting("shortcut"), ended=("sent",))]
+    # Each frame comes back with the gate it was captured under, muted as that gate mutes it: silence with the key up,
+    # intact while it is down.
     assert [(each.gate, each.frame.audio) for each in (desk, talking)] == [(Gate(), QUIET), (Gate(Open("shortcut")), LOUD)]
 
 
 class HeldInside:
-    """A lock whose first taker is held inside it until a second waits on it: a write made while a capture is inside the
-    gate's one step is a write that waited for it. Where neither waits, the capture is let go of by the test."""
+    """A lock whose first holder is held inside it until a second thread waits on it: a write made while a capture is
+    inside the gate's critical section is a write that waited for it. Where nothing waits, the test releases the
+    capture."""
 
     def __init__(self) -> None:
         self.inside, self.waited = threading.Event(), threading.Event()
@@ -527,11 +528,11 @@ class HeldInside:
         self._lock.__exit__()
 
 
-async def test_a_frame_captured_as_the_gate_is_written_is_heard_under_the_gate_it_was_captured_under_and_ahead_of_the_write() -> None:
-    """[LAW:no-ambient-temporal-coupling] the desk's capture thread frames a buffer as the loop writes the gate: the write
-    waits for the frame to be put, so the frame is heard ahead of it, and muted as the gate it was captured under has it.
-    A write that does not wait is heard first; a capture that does not take the lock is never inside, and the suite's
-    bound fails the test, saying where each thread was."""
+async def test_a_frame_captured_as_the_gate_is_written_is_delivered_under_the_gate_it_was_captured_under_and_ahead_of_the_write() -> None:
+    """[LAW:no-ambient-temporal-coupling] the desk's capture thread frames a buffer as the loop writes the gate: the
+    write waits for the frame to be enqueued, so the frame is delivered ahead of it, muted as the gate it was captured
+    under mutes it. A write that does not wait is delivered first; a capture that does not take the lock never gets
+    inside, and the suite's bound fails the test, saying where each thread was."""
     held = HeldInside()
     key = PushToTalk(VirtualClock(), lambda _: None, lock=lambda: held)
     captured: list[Framed | None] = []
@@ -539,12 +540,12 @@ async def test_a_frame_captured_as_the_gate_is_written_is_heard_under_the_gate_i
     capture.start()
     try:
         held.inside.wait()
-        # On the loop, as the talk key's edge writes it, while the capture is inside its step.
+        # On the loop, as the talk key's edge writes it, while the capture is inside its critical section.
         key.move("start", "shortcut")
     finally:
-        # A capture a write never waited on is let go of here, so no thread outlives the test.
+        # A capture no write waited on is released here, so no thread outlives the test.
         held.waited.set()
         capture.join()
     desk = framed(*captured)
-    assert await heard(key, 2) == [desk.frame, Gate(Open("shortcut"))]
+    assert await frames(key, 2) == [desk.frame, Gate(Open("shortcut"))]
     assert (desk.gate, desk.frame.audio) == (Gate(), QUIET)

@@ -54,7 +54,7 @@ from hands.voice.pinnedfile import Release
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Pretrained
 from hands.voice.synthesis import Ended, Synthesis
-from conftest import captured_under, events, patiently, running, taking
+from conftest import captured_under, consuming, events, patiently, running
 from fakechildren import FakeChildren
 from test_clipowner import Scripted
 
@@ -143,20 +143,20 @@ class Call:
     key: PushToTalk
     page: Page
     recorded: list[Entry]
-    # What the pipeline hears, from the gate's first write on: each write and each frame, in order.
-    heard: asyncio.Queue[GateWritten | KeyedAudio]
+    # The pipeline's input, from the gate's first write on: each write and each frame, in order.
+    received: asyncio.Queue[GateWritten | KeyedAudio]
 
     async def until(self, done: Callable[[], bool]) -> None:
         async with asyncio.timeout(5):
             while not done():
                 await asyncio.sleep(0.01)
 
-    def taken(self) -> list[GateWritten | KeyedAudio]:
-        """What the pipeline has heard and the test has not yet taken."""
-        heard: list[GateWritten | KeyedAudio] = []
-        while not self.heard.empty():
-            heard.append(self.heard.get_nowait())
-        return heard
+    def drain(self) -> list[GateWritten | KeyedAudio]:
+        """What the pipeline has received and the test has not yet drained."""
+        drained: list[GateWritten | KeyedAudio] = []
+        while not self.received.empty():
+            drained.append(self.received.get_nowait())
+        return drained
 
 
 @asynccontextmanager
@@ -166,11 +166,11 @@ async def calling(clock: Clock = SYSTEM) -> AsyncGenerator[Call, None]:
     # [LAW:one-source-of-truth] the gate and the phone write one record, as the daemon runs them.
     key = PushToTalk(SYSTEM, recorded.append)
     phone = Phone(clock, key, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
-    heard: asyncio.Queue[GateWritten | KeyedAudio] = asyncio.Queue()
-    async with taking(key, heard.put):
+    received: asyncio.Queue[GateWritten | KeyedAudio] = asyncio.Queue()
+    async with consuming(key, received.put):
         page = await connected(phone, FIRST, "192.168.7.20")
         try:
-            yield Call(phone, key, page, recorded, heard)
+            yield Call(phone, key, page, recorded, received)
         finally:
             await page.peer.close()
             await phone.stop()
@@ -211,11 +211,11 @@ async def test_the_moves_a_call_makes_are_part_of_its_trace() -> None:
 async def test_a_turn_holds_what_was_said_while_the_button_was_down_and_nothing_else(call: Call) -> None:
     for said in [LOUD, "press", LOUD, LOUD, "release", LOUD]:
         call.page.send(said)
-    await call.until(lambda: call.phone.moves.qsize() == 2 and call.heard.qsize() >= 4)
+    await call.until(lambda: call.phone.moves.qsize() == 2 and call.received.qsize() >= 4)
     await asyncio.sleep(0.1)
-    frames = captured_under(call.taken())
-    # Each message is resampled to the pipeline's rate, and heard behind the button's write as it stood when the message
-    # arrived: the order of what the pipeline hears is the order the page sent it in.
+    frames = captured_under(call.drain())
+    # Each message is resampled to the pipeline's rate and delivered behind the button's write as it stood when the
+    # message arrived: the order of the pipeline's input is the order the page sent it in.
     keyed = [(gate.key, any(frame.audio)) for gate, frame in frames]
     down = [loud for key, loud in keyed if key == "down"]
     assert down and all(down)
@@ -307,7 +307,7 @@ async def test_each_press_is_answered_once_under_its_own_number_as_opened_or_as_
 
 @asynccontextmanager
 async def hearing(call: Call) -> AsyncGenerator[list[GateWritten | KeyedAudio]]:
-    """What the pipeline hears of the call fed to a clip owner whose observer tells the call's page, as hands' pipeline is
+    """The pipeline's input from the call, fed to a clip owner whose observer tells the call's page, as hands' pipeline is
     wired: what it was given, in order. A clip it sends is transcribed to nothing."""
     owner = ClipOwner(SYSTEM, Scripted([None]), (), call.recorded.append)
     given: list[GateWritten | KeyedAudio] = []
@@ -315,7 +315,7 @@ async def hearing(call: Call) -> AsyncGenerator[list[GateWritten | KeyedAudio]]:
 
         async def feed() -> None:
             while True:
-                given.append(await call.heard.get())
+                given.append(await call.received.get())
                 await run.worker.queue_frame(given[-1])
 
         feeding = asyncio.create_task(feed())
@@ -549,7 +549,7 @@ async def heard_from(script: Sequence[bytes | str]) -> list[tuple[str, int, int,
             up.page.send(said)
         # The last press is the script's end: the channel is ordered, so everything before it has been heard.
         await up.until(lambda: up.phone.moves.qsize() == script.count("press") + script.count("release") + 1)
-        return [(gate.key, gate.ended.count("sent"), gate.turn, frame.sample_rate, frame.audio) for gate, frame in captured_under(up.taken())]
+        return [(gate.key, gate.ended.count("sent"), gate.turn, frame.sample_rate, frame.audio) for gate, frame in captured_under(up.drain())]
 
 
 @pytest.mark.outside
@@ -633,7 +633,7 @@ async def test_what_hands_cannot_read_is_said_makes_no_silence_and_is_counted_on
         await call.until(lambda: bool(errors))
     finally:
         logger.remove(sink)
-    assert captured_under(call.taken()) == []
+    assert captured_under(call.drain()) == []
     assert call.key.gate.place == "phone"
     await call.phone.stop()
     [event] = calls(call.recorded)
@@ -773,7 +773,7 @@ async def test_an_offer_without_the_phone_key_is_refused_and_recorded(page_serve
     [event] = calls(recorded)
     assert (event.outcome, event.error, event.parent_id) == ("failed", "offered without the phone's key", None)
     assert dict(event.facts) == {"remote": "127.0.0.1", "ended": CallRefused("offered without the phone's key")}
-    # Nothing of the phone's moved the gate or was heard: with no call, hands is at the desk, and the gate as it began.
+    # Nothing from the phone moved the gate or was received: with no call, hands is at the desk, and the gate as it began.
     assert phone.moves.empty() and key.gate == Gate()
     taken = await client.post("/offer", data=body, headers={"Authorization": f"Bearer {KEY}"})
     assert taken.status == 200
@@ -898,8 +898,8 @@ async def test_while_hands_is_at_the_phone_the_desk_is_neither_heard_nor_played_
     await call.until(lambda: call.key.gate.place == "phone")
     transport.input()._captured(echo, b"\x7f\x7f" * 320, 320, None, 0)  # pyright: ignore[reportPrivateUsage]
     await asyncio.sleep(0.05)
-    # The page sent no audio, so a frame heard would be the desk's.
-    assert captured_under(call.taken()) == []
+    # The page sent no audio, so any frame received would be the desk's.
+    assert captured_under(call.drain()) == []
     speech = (np.full(24000 // 25, 6000, dtype=np.int16)).tobytes()
     assert await asyncio.wait_for(transport.output().write_audio_frame(OutputAudioRawFrame(audio=speech, sample_rate=24000, num_channels=1)), 5)
     assert desk.written == []

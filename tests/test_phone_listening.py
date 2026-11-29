@@ -101,7 +101,7 @@ def test_a_level_a_detector_or_a_screen_hands_cannot_read_is_not_read(said: str)
 
 @dataclass
 class Heard:
-    """What the pipeline hears of the call fed to a clip owner whose observer tells the page, with a listener that keeps what
+    """The pipeline's input from the call, fed to a clip owner whose observer tells the page, with a listener that keeps what
     each clip opened with."""
 
     given: list[GateWritten | KeyedAudio]
@@ -118,7 +118,7 @@ async def hearing(call: Call) -> AsyncGenerator[Heard]:
 
         async def feed() -> None:
             while True:
-                given.append(await call.heard.get())
+                given.append(await call.received.get())
                 await run.worker.queue_frame(given[-1])
 
         feeding = asyncio.create_task(feed())
@@ -284,7 +284,7 @@ async def test_a_hand_at_the_desk_taking_hands_during_a_wakes_turn_sends_it_and_
         for said in [QUIET, wake_message(), LOUD, LOUD]:
             call.page.send(said)
         await call.until(lambda: call.key.gate.key == "down")
-        # The hand's move alone sends the wake's turn: no frame of the desk's is heard after it.
+        # The hand's move alone sends the wake's turn: no desk frame arrives after it.
         call.key.move("start", "shortcut")
         await call.until(lambda: len(call.page.told) == 2)
         assert told(call)[1] == {"kind": "milestone", "milestone": "released", "clip": 1}

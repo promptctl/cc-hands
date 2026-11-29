@@ -656,8 +656,8 @@ class Speaker(LocalAudioOutputTransport):
 
 
 class KeyedMicrophone(LocalAudioInputTransport):
-    """The local microphone, heard through the echo canceller and silent while the key is up; and what the pipeline hears
-    of it and of the phone's, which it hears in its place while hands is at the phone, in line with the gate's writes."""
+    """The pipeline's audio input: the local microphone, through the echo canceller and silent while the key is up, or
+    the phone's microphone while hands is at the phone, delivered in order with the gate writes."""
 
     def __init__(self, py_audio: pyaudio.PyAudio, params: LocalAudioTransportParams, key: PushToTalk, echo: Echo, record: Record, clock: Clock, choice: Choice) -> None:
         super().__init__(py_audio, params)
@@ -667,7 +667,7 @@ class KeyedMicrophone(LocalAudioInputTransport):
         # The canceller the first stream is opened with; each stream after it is opened with its own.
         self._echo = echo
         self._record = record
-        self._hearing: asyncio.Task[None] | None = None
+        self._forwarding: asyncio.Task[None] | None = None
         # What the attached stream was opened on; None until setup opens the first.
         self.opened: Input | None = None
         # Who hears the desk whatever the gate says. [LAW:no-shared-mutable-globals] published to on the event loop
@@ -755,46 +755,47 @@ class KeyedMicrophone(LocalAudioInputTransport):
 
     async def start(self, frame: StartFrame) -> None:
         await super().start(frame)
-        self._hearing = self.create_task(self._hear(), "what the pipeline hears")  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        self._forwarding = self.create_task(self._forward(), "the pipeline's input")  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
 
-    async def _hear(self) -> None:
-        # [LAW:no-ambient-temporal-coupling] one route for both places' frames and the gate's writes, in the order the key
-        # put them in: never Pipecat's audio queue, which a write, being no audio, could not join, and whose task does no
-        # more with a frame than hands' transport params ask, which is to pass it on. Closed as the task ends, so what is
-        # put after is left for the next to take.
+    async def _forward(self) -> None:
+        # [LAW:no-ambient-temporal-coupling] one path for both inputs' frames and the gate writes, in the order the key
+        # enqueued them. Not Pipecat's audio queue: a gate write is not audio and cannot join it, and Pipecat's audio
+        # task does nothing with a frame under hands' transport params except pass it on. The stream is closed when the
+        # task ends, so anything enqueued later waits for the next consumer.
         try:
-            async with aclosing(self._key.heard()) as heard:
-                async for each in heard:
-                    await self.push_frame(each)
+            async with aclosing(self._key.frames()) as frames:
+                async for frame in frames:
+                    await self.push_frame(frame)
         except Exception as error:
-            # [LAW:no-silent-failure] the one route of everything the pipeline hears, at either place: ended, hands would
-            # run on deaf, no turn ending. The pipeline is ended instead, and the run with it.
-            await self._fail("what it hears could not be handed on", error)
+            # [LAW:no-silent-failure] this is the only path into the pipeline from either input: if it ended quietly,
+            # hands would keep running with no audio input and no turn would end. The pipeline is ended instead, and the
+            # run with it.
+            await self._fail("its input could not be forwarded", error)
 
-    async def _stop_hearing(self) -> None:
-        """Push nothing more, as Pipecat stops its own audio task: behind an end, there is nobody to hear it. Done once the
-        task has ended, so a stop and a cancel together each return only then.
+    async def _stop_forwarding(self) -> None:
+        """Push nothing more, as Pipecat stops its own audio task: after the pipeline's end, no processor would receive
+        it. Returns once the task has ended, so a stop and a cancel together each return only then.
 
-        [LAW:no-ambient-temporal-coupling] ahead of Pipecat's own stop, cancel and cleanup, so nothing is pushed into a
-        transport they have taken down."""
-        match self._hearing:
-            case asyncio.Task() as hearing:
-                await self.cancel_task(hearing)  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
-                self._hearing = None
+        [LAW:no-ambient-temporal-coupling] runs ahead of Pipecat's own stop, cancel and cleanup, so nothing is pushed
+        into a transport they have taken down."""
+        match self._forwarding:
+            case asyncio.Task() as forwarding:
+                await self.cancel_task(forwarding)  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+                self._forwarding = None
             case None:
                 # Never started, or stopped already.
                 pass
 
     async def stop(self, frame: EndFrame) -> None:
-        await self._stop_hearing()
+        await self._stop_forwarding()
         await super().stop(frame)
 
     async def cancel(self, frame: CancelFrame) -> None:
-        await self._stop_hearing()
+        await self._stop_forwarding()
         await super().cancel(frame)
 
     async def cleanup(self) -> None:
-        await self._stop_hearing()
+        await self._stop_forwarding()
         # As for the speaker: off the loop, where closing a microphone whose device is gone takes seconds.
         await BaseInputTransport.cleanup(self)
         await _let_go_at_cleanup(self._clock, self._held(), self.let_go, lambda: None)
@@ -810,9 +811,9 @@ class KeyedMicrophone(LocalAudioInputTransport):
             # hands running deaf; the pipeline is ended instead, and the run with it.
             asyncio.run_coroutine_threadsafe(self._fail("its capture failed", error), self.get_event_loop())
             return None, pyaudio.paAbort
-        # [LAW:single-enforcer] the gate alone says which place's microphone the pipeline hears, by a trigger as by the clip
-        # owner: while hands is at the phone, the desk's frames are not the pipeline's at all, so its stream is the phone's
-        # unbroken, and the desk's buffers reach a trigger as silence of the same length, so the room there opens nothing.
+        # [LAW:single-enforcer] the gate alone decides which input the pipeline and the wake-word trigger receive:
+        # while hands is at the phone, no desk frame enters the pipeline, so its input is the phone's unbroken, and the
+        # trigger receives silence of the same length, so sound in the room opens nothing.
         match self._key.captured("desk", cancelled.heard, in_data, cancelled.played, self._sample_rate, self._params.audio_in_channels):
             case Framed():
                 overheard = cancelled.heard

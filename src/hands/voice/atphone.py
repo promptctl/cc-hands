@@ -26,8 +26,8 @@ from hands.voice.voiceturn import Ended, Going, Judging, Told, Turn, Waiting, st
 
 
 class Phoned(Protocol):
-    """The phone, as the driver follows it: the audio it gives the pipeline, each frame with the gate it was framed under, and
-    the moves the gate made that its tones and words follow."""
+    """The phone, as the driver follows it: the audio it gives the pipeline, each frame with the gate it was captured under,
+    and the moves the gate made that its tones and words follow."""
 
     def follow(self, heard: Callable[[Framed], None]) -> None: ...
 
@@ -78,7 +78,7 @@ async def _follow(clock: Clock, key: PushToTalk, phone: Phoned, ears: Ears, emit
                 case Framed(gate=gate, frame=frame) if turn is not None and gate.turn_open and gate.turn == turn.id:
                     # Audio of the turn the gate has open for the wake, and no other: what was captured before it opened, with the
                     # key at rest, is the clip's and not the driver's. [LAW:one-source-of-truth] the gate each frame was
-                    # framed under says so, whenever the frame reaches the driver.
+                    # captured under decides, however late the frame reaches the driver.
                     heard.extend((await life.hear(frame.audio, True, turn)).told())
                 case Framed():
                     pass

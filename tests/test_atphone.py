@@ -38,7 +38,8 @@ class Page(Phone):
         self.hear(self.call, said)
 
     def sounds(self, sound: bytes) -> None:
-        """A frame of the page's audio, as the gate has the pipeline hear it, given to the pipeline and to those who follow it."""
+        """A frame of the page's audio, captured under the gate as it stands and delivered to the pipeline and to the phone's
+        subscribers."""
         match self._key.captured("phone", sound, sound, None, 16000, 1):
             case Framed() as framed:
                 self.hands(framed)
@@ -46,7 +47,7 @@ class Page(Phone):
                 pass
 
     def hands(self, framed: Framed) -> None:
-        """A frame of the page's audio, with the gate it was framed under, handed to those who follow it."""
+        """A frame of the page's audio, with the gate it was captured under, handed to the phone's subscribers."""
         for follower in self._followers:
             follower(framed)
 
@@ -123,9 +124,9 @@ async def test_a_wakes_turn_hears_only_from_the_wake_on_and_is_sent_by_smart_tur
     assert rig.ears.cleared == 1
 
 
-async def test_a_frame_framed_before_the_wake_is_not_the_wakes_however_late_it_reaches_the_driver() -> None:
-    """[LAW:one-source-of-truth] the gate a frame was framed under says whose it is: one framed with the key at rest, which
-    reaches the driver only once the wake has opened its turn, is the clip's, never Smart Turn's."""
+async def test_a_frame_captured_before_the_wake_is_not_the_wakes_however_late_it_reaches_the_driver() -> None:
+    """[LAW:one-source-of-truth] the gate a frame was captured under decides whose it is: one captured with the key at rest,
+    which reaches the driver only once the wake has opened its turn, belongs to the clip, never to Smart Turn."""
     rig = Rig([True])
     await rig.start()
     resting = rig.key.gate

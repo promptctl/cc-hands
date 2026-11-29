@@ -1,5 +1,5 @@
 """A serial thread: its work runs one piece at a time, in order, and a close ends the thread once all of it has run. A
-thread-safe queue: what any thread puts is taken on the loop, in the order put."""
+thread-safe queue: what any thread puts is received on the loop, in the order put."""
 
 import threading
 from contextlib import aclosing
@@ -123,35 +123,35 @@ async def test_work_that_fails_once_nobody_waits_for_it_says_so(errors: list[str
     assert taken(errors) == ["work on abandoned failed after its waiter had gone"]
 
 
-async def test_what_threads_put_is_taken_on_the_loop_in_the_order_put_before_the_taker_began_and_after() -> None:
+async def test_what_threads_put_is_consumed_on_the_loop_in_the_order_put_before_the_consumer_began_and_after() -> None:
     queue = ThreadsafeQueue[int]()
     queue.put(0)
-    async with aclosing(queue.taken()) as items:
+    async with aclosing(queue.consume()) as items:
         assert await anext(items) == 0
-        # Put from another thread while the taker waits for more: each put wakes it.
+        # Put from another thread while the consumer waits for more: each put wakes it.
         putting = threading.Thread(target=lambda: [queue.put(item) for item in (1, 2)])
         putting.start()
         assert [await anext(items), await anext(items)] == [1, 2]
         putting.join()
 
 
-async def test_what_is_put_once_a_taker_has_let_go_waits_for_the_next() -> None:
+async def test_what_is_put_after_a_consumer_closes_waits_for_the_next() -> None:
     queue = ThreadsafeQueue[int]()
     queue.put(0)
-    async with aclosing(queue.taken()) as items:
+    async with aclosing(queue.consume()) as items:
         assert await anext(items) == 0
     queue.put(1)
-    async with aclosing(queue.taken()) as items:
+    async with aclosing(queue.consume()) as items:
         assert await anext(items) == 1
 
 
-async def test_a_second_taker_while_one_takes_is_refused_and_the_first_takes_on() -> None:
-    """[LAW:single-enforcer] two takers would each wait on puts the other was woken for, and neither would take them."""
+async def test_a_second_consumer_is_refused_and_the_first_consumes_on() -> None:
+    """[LAW:single-enforcer] two consumers would each wait on puts that woke the other, and neither would receive them."""
     queue = ThreadsafeQueue[int]()
-    async with aclosing(queue.taken()) as first:
+    async with aclosing(queue.consume()) as first:
         queue.put(0)
         assert await anext(first) == 0
-        with pytest.raises(RuntimeError, match="one taker at a time"):
-            await anext(queue.taken())
+        with pytest.raises(RuntimeError, match="one consumer at a time"):
+            await anext(queue.consume())
         queue.put(1)
         assert await anext(first) == 1

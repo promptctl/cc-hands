@@ -533,8 +533,8 @@ class Phone:
         self._key = key
         # Whether hands is speaking now, as a wake's event says it was.
         self._speaking = speaking
-        # Who is handed each frame of the phone's audio the pipeline is, with the gate it was framed under: the phone's
-        # driver, which hears a wake's turn.
+        # The subscribers to each frame of the phone's audio the pipeline receives, with the gate it was captured under:
+        # the phone's driver, which runs end-of-turn detection on a wake's turn.
         self._followers: list[Callable[[Framed], None]] = []
         self._heard_rate = heard_rate
         self._played_rate = played_rate
@@ -546,8 +546,8 @@ class Phone:
         self.moves: asyncio.Queue[Move] = asyncio.Queue()
 
     def follow(self, heard: Callable[[Framed], None]) -> None:
-        """Have `heard` called with each frame of the phone's audio the pipeline is given, and the gate it was framed under,
-        as it is given, in order."""
+        """Call `heard` with each frame of the phone's audio the pipeline receives, and the gate it was captured under, as
+        it is delivered, in order."""
         self._followers.append(heard)
 
     @property
@@ -765,7 +765,7 @@ class Phone:
         frame.sample_rate = call.rate
         for out in call.resampler.resample(frame):
             heard = out.to_ndarray().astype(np.int16).tobytes()
-            # The phone's microphone as the pipeline hears it, in line with the gate's writes, while hands is at the phone.
+            # The phone's microphone as the pipeline's input, in order with the gate writes, while hands is at the phone.
             match self._key.captured("phone", heard, heard, None, self._heard_rate, 1):
                 case Framed() as framed:
                     for follower in self._followers:
