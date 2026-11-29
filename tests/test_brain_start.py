@@ -2,7 +2,6 @@
 start that does not come up lets go of, wherever it was. The start on the real parties is test_brain.py's, `outside`."""
 
 import asyncio
-import os
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -13,6 +12,7 @@ import pytest
 import fakechildren
 from fakechildren import Answer, Answers, Programs, exited
 from fakelistener import FakeListener
+from fakeprocesses import USER, processes
 from fakepseudoterminals import FakePseudoterminals, Shows
 from hands.brain import pinned
 from hands.brain.configdir import Unstartable
@@ -42,7 +42,8 @@ type Step = Literal["listening", "ending a session left", "starting the client",
 class _Parties:
     """The parties a start makes, each a fake that keeps what it was asked, made on the clock and record the start hands
     their makers, kept in `made_on`: tmux on the PATH, which finds no server of an earlier hands' to end a session on;
-    hands' client of the pane, which shows SHOWN and exits `client`, or runs until it is stopped; and a listener. The
+    hands' client of the pane, which shows SHOWN and exits `client`, or runs until it is stopped; a table with no pane's
+    shell in it; and a listener. The
     party at `held_at` holds the start for ever once it reaches it, and says so in `reached`."""
 
     def __init__(self, tmp: Path, monkeypatch: pytest.MonkeyPatch, client: int | None, held_at: Step | None = None) -> None:
@@ -52,13 +53,14 @@ class _Parties:
         self.tmux = tmp / "bin" / "tmux"
         self.tmux.parent.mkdir()
         self.tmux.touch(mode=0o755)
-        self.socket = tmp / "tmux" / f"tmux-{os.getuid()}" / "default"
+        self.socket = tmp / "tmux" / f"tmux-{USER}" / "default"
         # The start's socket dir is made in the test's own temporary directory, where the test can see it go.
         self.temporary = tmp / "tmp"
         self.temporary.mkdir()
         monkeypatch.setattr(tempfile, "tempdir", str(self.temporary))
         self.programs = Programs({str(self.tmux): Answers(self._tmux)})
         self.terminals = FakePseudoterminals({"/bin/sh": Shows(lambda _asked: SHOWN, client)})
+        self.processes = processes()
         self.listener = FakeListener()
         self.held_at = held_at
         self.reached = asyncio.Event()
@@ -68,7 +70,7 @@ class _Parties:
     def started(self, clock: Clock, record: Record) -> "asyncio.Future[BrainUp]":
         station = Station(self.config_dir, workdir(self.config_dir), "claude-sonnet-5-5", ThroughProxy("127.0.0.1:1", "the-runs-credential", self.config_dir / "trusted.pem"), {"PATH": str(self.tmux.parent), "TMUX_TMPDIR": str(self.socket.parent.parent)})
         launch = Launch(station, Account("claude.ai", "brain@example.com"), "You are hands.", '{"mcpServers": {}}', Fresh(SESSION, None), Runnable(PinnedClaude(self.config_dir / "claude", pinned.PIN.version), None))
-        return asyncio.ensure_future(start(launch, BrainSession(SESSION), clock, record, children_on=self._children_on, pseudoterminals_on=self._pseudoterminals_on, listen=self._listen))
+        return asyncio.ensure_future(start(launch, BrainSession(SESSION), clock, record, children_on=self._children_on, pseudoterminals_on=self._pseudoterminals_on, processes=self.processes, listen=self._listen))
 
     def ran(self) -> list[tuple[str, ...]]:
         """What tmux was run with, through the children the start made, oldest first."""

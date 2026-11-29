@@ -1,12 +1,10 @@
 """The processes on the Mac as hands asks after them: the process table, when each started, what one was started as and
-where it runs, whether it reads and writes its terminal, and a signal sent to one; and, from those, which of the user's
-processes run at a terminal and whether a pid still names the process it named before.
+where it runs, whether it reads and writes its terminal, and a signal sent to one or to the group one leads; and, from
+those, which of the user's processes run at a terminal and whether a pid still names the process it named before.
 
-[LAW:effects-at-boundaries] `Processes` is the way the daemon and its sessions reach another process.
+[LAW:effects-at-boundaries] `Processes` is the way the daemon, its sessions and the brain's pane reach another process.
 `hands.sessions.kernel.KERNEL` asks the kernel, the composition root hands it on, and tests/fakeprocesses.py holds a table as
-values. Children hands starts and waits on are
-`hands.sessions.child`'s. The brain still reads and signals its own pane's processes itself, each read marked as the
-exception it is, until promptctl-testing-c3u.fhu puts the brain on its fakes.
+values. Children hands starts and waits on are `hands.sessions.child`'s.
 
 A pid is a number the OS hands out again. A running process under a remembered pid is the remembered process only if it
 was already running when it was remembered; one that started later took the number of one that is dead. The session
@@ -139,6 +137,12 @@ class Processes(Protocol):
     def interactive(self, process: TerminalProcess) -> bool | Undescribed | None:
         """Whether its stdin and stdout are both its terminal, as `[ -t 0 ] && [ -t 1 ]` finds them at a terminal: its
         controlling terminal's device, or /dev/tty, which is that terminal under the name each process has for its own."""
+        ...
+
+    def signal_group(self, leader: int, signum: signal.Signals) -> bool:
+        """Send `signum` to every process in the group `leader` leads, named by its leader's pid as a terminal's shell
+        leads the group of what it runs: whether it was sent, False where no process is in that group. Raises Rejected
+        for a number no process could have, and OSError where the kernel refused it."""
         ...
 
     def signal(self, pid: int, signum: signal.Signals) -> bool:

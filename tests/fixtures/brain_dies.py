@@ -18,6 +18,7 @@ from hands.brain.session import BrainSession
 from hands.clock import SYSTEM
 from hands.daemon import cli
 from hands.sessions.audit import Entry
+from hands.sessions.kernel import KERNEL
 
 
 def unrecorded(_entry: Entry) -> None:
@@ -27,7 +28,7 @@ def unrecorded(_entry: Entry) -> None:
 async def main() -> None:
     launch: Launch = pickle.load(sys.stdin.buffer)
     brain = (await cli.brain_start(cli.parties_on(UNMANAGED))(launch, BrainSession(launch.session), SYSTEM, unrecorded)).brain
-    print(brain.shell, brain.pid, _child_of(brain.pid), flush=True)
+    print(brain.shell, brain.pid, _child_of(KERNEL.table(), brain.pid), flush=True)
     os._exit(0)
 
 

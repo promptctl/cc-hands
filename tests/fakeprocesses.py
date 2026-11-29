@@ -53,6 +53,8 @@ class Running:
     refused: Mapping[str, int] = field(default_factory=dict[str, int])
     # The signals it catches and lives on; any other ends it.
     caught: frozenset[signal.Signals] = frozenset()
+    # The process group it is in, by its leader's pid: its own, unless a test names another, as a shell's child is in its.
+    group: int | None = None
 
 
 @dataclass
@@ -63,6 +65,8 @@ class FakeProcesses:
     user: int = USER
     # Every signal sent through it, to a pid that had a process or not, in order.
     signalled: list[tuple[int, signal.Signals]] = field(default_factory=list[tuple[int, signal.Signals]])
+    # Every signal sent to a group through it, by the group's leader, whether any process was in it or not, in order.
+    signalled_groups: list[tuple[int, signal.Signals]] = field(default_factory=list[tuple[int, signal.Signals]])
 
     def add(self, *running: Running) -> None:
         self.running.update((each.pid, each) for each in running)
@@ -110,6 +114,18 @@ class FakeProcesses:
                 return refused
             case _:
                 return None
+
+    def signal_group(self, leader: int, signum: signal.Signals) -> bool:
+        leader = parse_pid(leader)
+        members = [each for each in self.running.values() if (each.pid if each.group is None else each.group) == leader]
+        if (refusal := next((refused for each in members if (refused := each.refused.get(KILL)) is not None), None)) is not None:
+            # As os.killpg raises it, where the kernel will not signal one of the group.
+            raise OSError(refusal, os.strerror(refusal))
+        self.signalled_groups.append((leader, signum))
+        for each in members:
+            if signum not in each.caught:
+                self.end(each.pid)
+        return bool(members)
 
     def signal(self, pid: int, signum: signal.Signals) -> bool:
         pid = parse_pid(pid)

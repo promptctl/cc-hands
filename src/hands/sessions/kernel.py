@@ -50,6 +50,15 @@ class KernelProcesses:
         terminal = {process.tty, os.stat("/dev/tty").st_rdev}
         return _described(process.pid, process.parent, lambda: all(_device(process.pid, fd) in terminal for fd in (0, 1)))
 
+    def signal_group(self, leader: int, signum: signal.Signals) -> bool:
+        # [LAW:parse-dont-validate] killpg(0) signals hands' own group.
+        leader = parse_pid(leader)
+        try:
+            os.killpg(leader, signum)
+        except ProcessLookupError:
+            return False
+        return True
+
     def signal(self, pid: int, signum: signal.Signals) -> bool:
         # [LAW:parse-dont-validate] kill(0) and a negative pid signal a whole group, and kern.proc.pid answers for 0.
         pid = parse_pid(pid)
