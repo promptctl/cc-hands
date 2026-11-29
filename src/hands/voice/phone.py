@@ -23,6 +23,12 @@ The page also tells hands when its detector heard the wake word (`wake`), which 
 word it heard that opened no turn because one was open (`ignored`), and whether the screen stays on (`screen`). A wake is a
 press the page numbered, which the gate may refuse: it opens a turn made by no hand, or is answered `unopened` with the reason.
 
+The page lets go of the turn it holds as a `release` naming the press or wake that opened it and why it let go: hands ends
+that turn, if it is still open, and no other, each release one `phone.release` event. The page reports its microphone
+(`microphone`) in the browser's states as the channel opens and on every change, one `phone.microphone` event each, and a
+report ends nothing: only the page sees its presses, its wakes and its audio in one order, so a turn its audio stopped
+under is let go of by the page.
+
 A page whose call drops calls again on its own, and says so in its offer: it resumes the phone, where a press of its
 Connect takes it. A resume is declined while another page has the call or an offer in, so two pages left open never take
 the phone back and forth between them; only a press takes it from another page.
@@ -836,11 +842,11 @@ class Phone:
             case _:
                 self._unopened(call, press, reason)
         score = wake.score if isinstance(wake, Wake) else None
-        failure = None
+        mistake = None
         if reason is not None and (why := _why(reason)).mistake:
             # An unreadable wake says what could not be read of it, which is more than the page is told.
-            failure = f"the page's wake opened nothing: {wake.why if isinstance(wake, Unreadable) else why.words}"
-        ended("phone.wake", self._record, begun(self._clock), None, failure, score=score, threshold=THRESHOLD, while_speaking=self._speaking(), opened=reason is None, press=press)
+            mistake = f"the page's wake opened nothing: {wake.why if isinstance(wake, Unreadable) else why.words}"
+        ended("phone.wake", self._record, begun(self._clock), None, mistake, score=score, threshold=THRESHOLD, while_speaking=self._speaking(), opened=reason is None, press=press)
 
     def _unopened(self, call: Call, press: int, reason: UnopenedReason) -> None:
         """A press of the page's that hands answers at once, for it opened no clip."""
@@ -932,8 +938,10 @@ class Phone:
         for call in (self._offered, self._call):
             if call is not None:
                 self._end(call, "stopped")
-        # What any close raised is said as it raised (`_closed`), so it is not raised again here.
-        await asyncio.gather(*self._closing, return_exceptions=True)
+        # A peer closing closes its channel, whose handler closes it again: waited out until no close is left. What any
+        # close raised is said as it raised (`_closed`), so it is not raised again here.
+        while self._closing:
+            await asyncio.gather(*self._closing, return_exceptions=True)
 
     def tell(self, told: Told | Line) -> None:
         """Tell the page a milestone of the turn it is waiting on, or a line of the transcript, over the call's channel, as the
