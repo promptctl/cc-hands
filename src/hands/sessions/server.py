@@ -4,12 +4,14 @@ import asyncio
 from pathlib import Path
 
 from aiohttp import web
+from hands.core import loopback
 from hands.core.events import Prompted, Stopped
 from hands.core.session import Membership, RequestId
 from hands.sessions.home import Home
 from hands.sessions.audit import Record
 from hands.sessions.hooks import PermissionHook, hook_output, name_output, parse_display, parse_hook
 from hands.sessions.names import Due, Finished, NameGiven, NameUnread, NameWithheld, Names
+from hands.sessions.onloopback import on_loopback
 from hands.sessions.payload import Rejected
 from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
@@ -102,8 +104,8 @@ async def serve_hooks(home: Home, sessions: Sessions, names: Names, record: Reco
     return runner
 
 
-async def serve_display(sessions: Sessions, host: str, port: int, path: str, record: Record) -> web.AppRunner:
-    """Listen on `host`:`port` for MessageDisplay alone, until the returned runner is cleaned up.
+async def serve_display(sessions: Sessions, port: int, path: str, record: Record) -> web.AppRunner:
+    """Listen on loopback's `port` for MessageDisplay alone, until the returned runner is cleaned up.
 
     Raises RuntimeError when the port is taken: a daemon that cannot hear what Claude writes does not start as though it
     could, and the plugin's hooks name this port alone.
@@ -125,12 +127,10 @@ async def serve_display(sessions: Sessions, host: str, port: int, path: str, rec
     app = web.Application()
     app.router.add_post(path, displayed)
     runner = web.AppRunner(app, access_log=None)
-    await runner.setup()
     try:
-        await web.TCPSite(runner, host, port).start()
+        await on_loopback(runner, port)
     except OSError as error:
-        await runner.cleanup()
-        raise RuntimeError(f"cannot listen for the text Claude Code displays on {host}:{port}: {error}") from error
+        raise RuntimeError(f"cannot listen for the text Claude Code displays on {loopback.HOST}:{port}: {error}") from error
     return runner
 
 

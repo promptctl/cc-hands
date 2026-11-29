@@ -3,6 +3,7 @@ the brain as its session starts (`hands/brain/plugin/hooks/report.js`), parsed b
 starts. [LAW:one-way-deps] here in core, which loads no Pipecat, so the brain's process and the voice both read it."""
 
 from dataclasses import dataclass
+from typing import Literal
 
 
 @dataclass(frozen=True)
@@ -13,3 +14,20 @@ class RunningOn:
 
     model: str
     context_used: int | None
+
+
+# Why a start has no report of the model and context used: what came did not parse, or nothing came by the deadline.
+type NoReport = Literal["unparsed", "late"]
+
+
+@dataclass(frozen=True)
+class LaunchedOn:
+    """The model the brain was launched on, where nothing its Claude Code reported could be read, and why: the model it
+    was told to run on, never one it said it runs on, and no context used, which only its report says."""
+
+    model: str
+    no_report: NoReport
+
+
+# [LAW:types-are-the-program] what the brain's start found of the model it runs on: reported, or only launched on.
+type FoundOn = RunningOn | LaunchedOn

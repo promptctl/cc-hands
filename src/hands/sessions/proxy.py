@@ -32,7 +32,6 @@ from multidict import CIMultiDict
 from yarl import URL
 
 from hands.clock import Clock
-from hands.core import loopback
 from hands.core.wire import (
     API_HOST,
     PROXY_USER,
@@ -70,6 +69,7 @@ from hands.core.wire import (
 from hands.sessions.audit import Record
 from hands.sessions.authority import Uninterceptable, also_trusted, mint, onward_trust, trusted
 from hands.sessions.connect import Admitted, Connects, Unadmitted, admission, host_port, outward
+from hands.sessions.onloopback import on_loopback
 from hands.sessions.replies import reply_reader, sent_of, shielded, spent
 from hands.sessions.untap import untapped
 from hands.sessions import wide
@@ -368,14 +368,11 @@ async def serve_proxy(upstream: str, observe: Observe, route: Router, clock: Clo
     connects = Connects(authority, reach, inside, clock, record)
     runner = web.ServerRunner(_server(served), shutdown_timeout=SHUTDOWN_SECONDS)
     try:
-        await runner.setup()
-        await web.TCPSite(runner, loopback.HOST, 0).start()
+        host, port = await on_loopback(runner)
     except BaseException:
         # A proxy that never listened closes what it opened for its requests before it says why.
-        await runner.cleanup()
         await client.close()
         raise
-    host, port = runner.addresses[0][:2]
     through = ThroughProxy(host_port(host, port), password, written)
     return Proxy(through=through, runner=runner, inside=inside, connects=connects, client=client)
 

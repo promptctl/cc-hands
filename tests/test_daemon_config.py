@@ -25,6 +25,7 @@ from fakeindicators import FIRST, FakeIndicators
 from hands.core.front import FrontUnread
 from fixtures.pins import LAID_OUT
 from hands.brain import configdir, pinned, process
+from hands.brain.session import BrainSession
 from hands.core.session import PinnedClaude, Runnable
 from hands.clock import SYSTEM, Clock
 from hands.daemon import cli, config, preflight, run
@@ -40,8 +41,8 @@ from hands.sessions.audit import Entry, SettingsEdited
 from hands.sessions.hookconfig import DISPLAY_PATH
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
-from hands.sessions.child import ChildrenOn, SpawnedChildren
-from hands.sessions.processes import Processes, parse_pid
+from hands.sessions.child import SpawnedChildren
+from hands.sessions.processes import parse_pid
 from hands.sessions.registry import Sessions
 from hands.sessions.wide import WideEvent
 from hands.core.wire import UPSTREAM
@@ -290,7 +291,7 @@ def test_a_restart_runs_again_on_the_model_flag_the_run_was_given_listening_at_t
     def hold(_clock: Clock, _home: Home, _record: object, *, restarted: bool) -> None:
         pass
 
-    def loaded(clock: Clock, _processes: Processes, _children_on: ChildrenOn, home: Home, pin: pinned.Pin, machine: configdir.Machine, environment: Mapping[str, str], settings: config.Settings, heart: heartbeat.Heart, record: audit.Record, degraded: Callable[[], tuple[heartbeat.Degradation, ...]], after_crash: bool, run_start: Start, listening: Listening, driving: Driving) -> cli.Run:
+    def loaded(clock: Clock, _parties: cli.Parties, home: Home, pin: pinned.Pin, environment: Mapping[str, str], settings: config.Settings, heart: heartbeat.Heart, record: audit.Record, degraded: Callable[[], tuple[heartbeat.Degradation, ...]], after_crash: bool, run_start: Start, listening: Listening, driving: Driving) -> cli.Run:
         loaded_on.append(settings.model)
         started.append((listening.level, driving.last_chosen))
 
@@ -489,12 +490,15 @@ async def test_a_start_says_where_the_run_listens_as_it_serves_each(monkeypatch:
     def refused(_checked: preflight.Preflight) -> run.Configured:
         raise CannotStart("no key")
 
+    async def unstarted(_launch: process.Launch, _session: BrainSession, _clock: Clock, _record: audit.Record) -> process.BrainUp:
+        raise AssertionError("a run refused at its settings started its brain")
+
     run_start = Start(restarted=False, clock=SYSTEM)
     recorded: list[Entry] = []
     levels = Levels("off")
     try:
         with pytest.raises(CannotStart, match="no key"), run_start.ending(recorded.append):
-            await run.run(refused, lambda _: None, processes(), SpawnedChildren(SYSTEM, recorded.append), FakeTerminals(), FakeFritters(), FakeScreen(FrontUnread("no screen in tests")), home, heart, recorded.append, lambda: (), Stop(), False, {}, LAID_OUT, UNMANAGED, run_start, config.OwnModel(home, LAID_OUT, UNMANAGED, {}, _NO_FILE), levels, levels)
+            await run.run(refused, lambda _: None, processes(), SpawnedChildren(SYSTEM, recorded.append), FakeTerminals(), FakeFritters(), FakeScreen(FrontUnread("no screen in tests")), unstarted, home, heart, recorded.append, lambda: (), Stop(), False, {}, LAID_OUT, UNMANAGED, run_start, config.OwnModel(home, LAID_OUT, UNMANAGED, {}, _NO_FILE), levels, levels)
     finally:
         shutil.rmtree(root)
     # Refused at its settings, after every server was up: the start says where each listened.
@@ -522,12 +526,12 @@ def test_a_start_refused_says_why_in_the_audit_log_and_in_hands_status(tmp_path:
     # Exported in the process, so the refusal is of what `main` hands down to the run, not of an environment the test makes up.
     monkeypatch.setenv("HANDS_LLM", "claude")
 
-    def loaded(clock: Clock, processes: Processes, children_on: ChildrenOn, home: Home, pin: pinned.Pin, machine: configdir.Machine, environment: Mapping[str, str], settings: config.Settings, heart: heartbeat.Heart, record: audit.Record, _degraded: Callable[[], tuple[heartbeat.Degradation, ...]], _after_crash: bool, run_start: Start, _listening: Listening, _driving: Driving) -> cli.Run:
+    def loaded(clock: Clock, parties: cli.Parties, home: Home, pin: pinned.Pin, environment: Mapping[str, str], settings: config.Settings, heart: heartbeat.Heart, record: audit.Record, _degraded: Callable[[], tuple[heartbeat.Degradation, ...]], _after_crash: bool, run_start: Start, _listening: Listening, _driving: Driving) -> cli.Run:
         sessions = new_sessions(clock=SYSTEM, record=record)
 
         async def refused(stop: Stop) -> Ended:
-            configure = partial(run.configured_from, children_on(clock, record), home, settings)
-            await start(lambda: run.configured(configure, lambda _: None, processes, home, pin, UNMANAGED, environment, sessions, run_start), heart, sessions.live_count, lambda: (), stop, clock)
+            configure = partial(run.configured_from, parties.children_on(clock, record), home, settings)
+            await start(lambda: run.configured(configure, lambda _: None, parties.processes, home, pin, UNMANAGED, environment, sessions, run_start), heart, sessions.live_count, lambda: (), stop, clock)
             raise AssertionError("a start with HANDS_LLM set went on")
 
         return refused

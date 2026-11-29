@@ -17,7 +17,7 @@ from pipecat.utils.errors import ErrorCategory
 
 from hands.clock import Clock
 from hands.core.playback import hands_says
-from hands.core.runningon import RunningOn
+from hands.core.runningon import FoundOn, LaunchedOn, NoReport, RunningOn
 from hands.core.spoken import counted
 from hands.sessions.audit import Announced, Record
 from hands.voice.devicechoice import HeardOn, Instead, Missing, Off, PlayedOn
@@ -36,7 +36,7 @@ class Started:
     before this one ended without being stopped."""
 
     after_crash: bool
-    running_on: RunningOn
+    running_on: FoundOn
     devices: Devices
 
 
@@ -75,9 +75,8 @@ SystemFact = ModelFact | Started | TranscriptionFailed | NoMicrophone | Micropho
 
 def system_text(fact: SystemFact) -> str:
     match fact:
-        case Started(after_crash=after_crash, running_on=RunningOn(model=model, context_used=used), devices=Devices(input=heard, output=played)):
-            up = f"hands is back on {model} after a crash" if after_crash else f"hands is up on {model}"
-            return f"{up}, {_context_used(used)}{_started_hearing(heard)}{_started_playing(played)}."
+        case Started(after_crash=after_crash, running_on=running_on, devices=Devices(input=heard, output=played)):
+            return f"{_up(after_crash, running_on)}{_started_hearing(heard)}{_started_playing(played)}."
         case ModelUnreachable():
             return "The language model is unreachable."
         case ModelFailed(category=category):
@@ -123,6 +122,27 @@ def _moved(heard: HeardOn, played: PlayedOn) -> str:
 
 def _sentence(text: str) -> str:
     return text[:1].upper() + text[1:]
+
+
+def _up(after_crash: bool, running_on: FoundOn) -> str:
+    """What a start says of the model the brain runs on, and of the context it has used."""
+    match running_on:
+        case RunningOn(model=model, context_used=used):
+            up = f"hands is back on {model} after a crash" if after_crash else f"hands is up on {model}"
+            return f"{up}, {_context_used(used)}"
+        case LaunchedOn(model=model, no_report=no_report):
+            # [LAW:no-silent-failure] a model Claude Code never said it runs on is said as only the one it was launched on,
+            # and why.
+            up = "hands is back after a crash" if after_crash else "hands is up"
+            return f"{up}, launched on {model}, though {_no_report(no_report)}"
+
+
+def _no_report(no_report: NoReport) -> str:
+    match no_report:
+        case "unparsed":
+            return "what Claude Code said it runs on could not be read"
+        case "late":
+            return "Claude Code had not said what it runs on as hands started"
 
 
 def _context_used(used: int | None) -> str:
@@ -377,7 +397,7 @@ def told(move: Move, devices: Devices) -> tuple[NoMicrophone | MicrophoneOff | T
             return ()
 
 
-def listen(voice: Voice, channel: SystemChannel, after_crash: bool, running_on: RunningOn) -> None:
+def listen(voice: Voice, channel: SystemChannel, after_crash: bool, running_on: FoundOn) -> None:
     """Connect the pipeline's own reports to the channel: its start, on the model the brain runs on, and its errors."""
 
     @voice.worker.event_handler("on_pipeline_started")

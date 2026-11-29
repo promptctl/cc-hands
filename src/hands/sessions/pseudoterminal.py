@@ -4,8 +4,8 @@ The brain and the smoke test's working session both run so; what each runs, and 
 is theirs to say.
 
 [LAW:effects-at-boundaries] `Pseudoterminals` is the way hands runs a program so: `SpawnedPseudoterminals` on the
-processes SpawnedChildren starts, named only at the root and where an exception is marked (test_children_boundary.py),
-and tests/fakepseudoterminals.py in tests, the two held to one contract (tests/pseudoterminalcontract.py).
+processes SpawnedChildren starts, named only at the root (test_children_boundary.py), and tests/fakepseudoterminals.py
+in tests, the two held to one contract (tests/pseudoterminalcontract.py).
 """
 
 import asyncio

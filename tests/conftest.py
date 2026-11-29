@@ -42,11 +42,12 @@ from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.workers.runner import WorkerRunner
 
 from hands.brain import pinned
+from hands.brain.process import BrainStart
 from hands.clock import SYSTEM, Clock
 from hands.virtualclock import VirtualClock
 from hands.voice import dtln
 from hands.core.front import FrontUnread, InFront
-from hands.daemon import watchdog
+from hands.daemon import cli, watchdog
 from hands.sessions.audit import Entry, Record, SettingsEdited
 from hands.sessions.delta import BASELINING, PATIENCE, Deltas
 from hands.sessions.child import ChildrenOn, SpawnedChildren
@@ -63,6 +64,7 @@ from claudelogin import auth_status
 from sentences import PUNKT_TAB
 from fetches import Fetches, fetched_apart
 from fixtures import pins
+from fixtures.fakemachine import UNMANAGED
 import offline
 import clockwatch
 import shards
@@ -328,6 +330,11 @@ def spawned_terminals(clock: Clock) -> SpawnedPseudoterminals:
     children: a test of what hands makes of a program on a terminal hands its code a FakePseudoterminals
     (tests/fakepseudoterminals.py)."""
     return SpawnedPseudoterminals(spawned_on(clock))
+
+
+# The brain's start on the real parties, bound as hands.daemon.cli binds it, for an `outside` test: on the clock and
+# record the test starts it on.
+spawned_brain: BrainStart = cli.brain_start(cli.parties_on(UNMANAGED))
 
 
 def shell_without_hands_settings() -> dict[str, str]:
