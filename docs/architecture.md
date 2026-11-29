@@ -1657,12 +1657,13 @@ tickets are ~145K tokens through `lit show`, and one summary each is ~3K. So
 `read_backlog` and `read_ticket` serve a summary per ticket from the summary store, and
 the ticket's own words only when asked (`full`). The backlog is read fresh from lit at
 every call (`hands.sessions.backlog`); the store holds only summaries. It is asked for alone:
-`lit ls` in rank order says which tickets are unfinished and where each is, a listing by id
+`lit ls` says which tickets are unfinished and where each is, in the order lit lists them, a listing by id
 says what lit did with a parent it names and does not list, and the same listing by the
 listed ids as yaml gives their words, title and description from one document (`read_described`), which only what is said of
 the backlog needs: a leveling on the backlog page reads the tree alone (`read_backlog`). The
 runs are made one after another, so a read that fails leaves no lit of its own running. So a
-read costs what the backlog holds, never what the workspace's history holds: `lit export`,
+read costs what the backlog holds, and the voice tools' count of the work done beneath an epic
+the ids of its closed children (`read_done`), never the rest of the workspace's history: `lit export`,
 which writes every ticket, comment and event, had passed the 16 MiB hands reads of lit in
 projects with a long history. Only what no listing holds is read from the export
 (`read_workspace`): what was said on a ticket, which `read_ticket` hands over with `full` and

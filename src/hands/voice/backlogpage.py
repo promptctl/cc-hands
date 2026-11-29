@@ -28,7 +28,7 @@ from typing import Literal
 from aiohttp import web
 
 from hands.sessions.audit import Record
-from hands.sessions.backlog import LEVELS, Backlog, Described, Level, Lit, LitFailed, Move, NewEpic, Person, Place, ProjectGone, Standing, Unfinished, Unlaunched, Untracked, Workspace, adopt, comment, make_epic, parse_level, rank, read_backlog, read_described, read_workspace
+from hands.sessions.backlog import LEVELS, Backlog, Described, Epic, Level, Lit, LitFailed, Move, NewEpic, Person, Place, ProjectGone, Standing, Unfinished, Unlaunched, Untracked, Workspace, adopt, comment, make_epic, parse_level, rank, read_backlog, read_described, read_workspace
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import annotate, count, fail
 from hands.voice.keyed import keyed
@@ -127,7 +127,7 @@ def drawn(read: Sighted) -> tuple[Node, ...]:
 
     def held(ids: tuple[str, ...]) -> tuple[Node, ...]:
         # A ticket is drawn; an epic only over what is drawn beneath it.
-        return tuple(each for each in map(node, ids) if each.kind != "epic" or each.children)
+        return tuple(each for each in map(node, ids) if not isinstance(backlog.tickets[each.id], Epic) or each.children)
 
     return held(backlog.roots())
 

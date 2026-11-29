@@ -163,7 +163,7 @@ def test_an_id_said_twice_is_said_by_neither() -> None:
 # --- the backlog lit lists
 
 
-async def test_the_backlog_is_every_unfinished_root_in_rank_order_over_its_unfinished_children() -> None:
+async def test_the_backlog_is_every_unfinished_root_in_the_order_lit_lists_them_over_its_unfinished_children() -> None:
     backlog = await described((ISSUES, RELATIONS))
     assert backlog.roots() == ("e1", "t1")
     assert backlog.children["e1"] == ("e1.a", "e1.b")
@@ -246,7 +246,7 @@ def test_the_backlog_is_made_of_unfinished_tickets_each_in_the_status_lit_lists(
     with pytest.raises(Rejected, match="lit listed t2 as closed:wontfix"):
         backlog_of(parse_listing(b"t2 | closed:wontfix | task | voice | - | Old bug\n"), {})
     # An epic is listed in the status its tickets add up to, which puts it in the backlog, and has none of its own.
-    assert backlog_of(listing, {}).tickets == {"e1": Epic("e1", "The wire", "voice", None), "e1.a": Ticket("e1.a", "The proxy", "task", "voice", "e1", "open")}
+    assert backlog_of(listing, {}).tickets == {"e1": Epic("e1", "The wire", "voice", None), "e1.a": Ticket("e1.a", "The proxy", "task", "e1", "open")}
 
 
 async def test_each_ticket_asked_for_by_its_id_is_described_whatever_became_of_it_or_the_read_is_refused(fake: FakeLit) -> None:
@@ -270,7 +270,7 @@ def test_a_described_ticket_has_the_one_title_its_words_were_written_with_and_it
     # summarised alike, and in the place the listing has it.
     listed = backlog_of(parse_listing(b"t1 | open | task | voice | - | Fix the flaky test\n"), {})
     backlog = Described.of(listed, {"t1": Words("Fix the flaky mic test", "It fails one run in five.")})
-    assert backlog.tickets["t1"] == Ticket("t1", "Fix the flaky mic test", "task", "voice", None, "open")
+    assert backlog.tickets["t1"] == Ticket("t1", "Fix the flaky mic test", "task", None, "open")
     assert backlog.thing().parts[0].text == "Fix the flaky mic test\n\nIt fails one run in five."
 
 
@@ -752,7 +752,7 @@ async def test_read_ticket_refuses_what_cannot_be_one_ticket_id_without_asking_l
     assert fake.calls == []
 
 
-async def test_the_backlog_tools_read_the_same_bytes_however_much_history_the_workspace_gains(fake: FakeLit, tmp_path: Path) -> None:
+async def test_the_backlog_tools_read_the_same_bytes_however_much_history_the_workspace_gains_beside_the_epics_they_answer_of(fake: FakeLit, tmp_path: Path) -> None:
     answers: list[tuple[object, object, list[bytes]]] = []
     for at, lit in enumerate((fake, grown())):
         bodies = await tools(PROJECT, SummaryStore(Summaries(tmp_path / f"summaries{at}.db")), lit.lit())

@@ -45,7 +45,7 @@ hands-attention = "hands.sessions.attention:entry"
 # quickjs runs the phone pages' script (src/hands/voice/hands.js) in the test's own process, its jobs stepped by the test, so
 # the unit layer, which refuses a process start, holds for it.
 # playwright drives the installed Google Chrome through the phone's pages (tests/test_pages.py), and downloads no browser.
-dev = ["nltk>=3.10", "playwright>=1.50", "pyright>=1.1", "pytest>=8", "pytest-asyncio>=0.24", "pytest-reportlog>=1", "pytest-timeout>=2.3,<3", "pyyaml>=6", "quickjs>=1.19", "soundfile>=0.13"]
+dev = ["nltk>=3.10", "playwright>=1.50", "pyright>=1.1", "pytest>=8", "pytest-asyncio>=0.24", "pytest-reportlog>=1", "pytest-timeout>=2.3,<3", "quickjs>=1.19", "soundfile>=0.13"]
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]
@@ -93,10 +93,11 @@ pythonpath = ["scripts"]
 # runs to it is seen before it is crossed.
 # --report-log: what every test cost, tests/costs.py's to read, line by line as each phase ends, so a run CI cancels keeps
 # what it finished; a report written at the session's end would be lost, as the runner's cancel never reaches pytest.
-addopts = ["-p", "pytester", "-rxX", "--durations=20", "--report-log=.pytest_cache/report-log.jsonl", "--report-log-exclude-logs-on-passed-tests"]
+addopts = ["-p", "pytester", "-rfExX", "--durations=20", "--report-log=.pytest_cache/report-log.jsonl", "--report-log-exclude-logs-on-passed-tests"]
 # quarantined(ticket, until): a flaky test that still runs and reports and whose failure cannot fail the run; the run stops
-# once its `until` date is past (tests/conftest.py). -rxX: the summary lists each quarantined test that failed (XFAIL) and each
-# that passed (XPASS, a quarantine its flake may have left), with its ticket and date, beside the log's pass count.
+# once its `until` date is past (tests/conftest.py). -rfExX: the summary names each test that failed or erred, pytest's own
+# default, so a flake is named from the run it failed in, and each quarantined test that failed (XFAIL) and each that passed
+# (XPASS, a quarantine its flake may have left), with its ticket and date, beside the log's pass count.
 markers = [
     "quarantined(ticket, until): a flaky test that runs and reports, and cannot fail the run until its date is past",
     "outside: a test that needs a process, a socket or the speech models' weights, so it is not in the unit layer (tests/offline.py); `pytest --layer=audit` fails one the unit layer's hold stops nothing for",

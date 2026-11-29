@@ -316,7 +316,6 @@ class Ticket:
     id: str
     title: str
     kind: str
-    topic: str
     # The parent lit ranks it inside, held in the backlog or outside it (`Backlog.above`); None for one lit ranks among
     # the roots, which a ticket whose parent lit deleted is.
     parent: str | None
@@ -475,9 +474,9 @@ class Backlog:
             case "below":
                 return frame[at + 1 : at + 2] == (move.ticket,)
 
-    def level_of(self, epic: str) -> Level | None:
+    def level_of(self, epic: Epic) -> Level | None:
         """The level an epic is its topic's epic for, read off its exact title; None for an epic of no level."""
-        return next((level for level in LEVELS if self.tickets[epic].title == level_title(self.tickets[epic].topic, level)), None)
+        return next((level for level in LEVELS if epic.title == level_title(epic.topic, level)), None)
 
     def level_epics(self, topic: str, frame: str | None) -> Mapping[Level, str]:
         """`topic`'s epic for each level it has one for inside `frame` (None for the roots): the epic the backlog holds
@@ -490,21 +489,26 @@ class Backlog:
         """
         epics: dict[Level, str] = {}
         for id, ticket in self.tickets.items():  # each frame in rank order, so the first ranked is kept
-            if isinstance(ticket, Epic) and ticket.topic == topic and ticket.parent == frame and (level := self.level_of(id)) is not None:
+            if isinstance(ticket, Epic) and ticket.topic == topic and ticket.parent == frame and (level := self.level_of(ticket)) is not None:
                 epics.setdefault(level, id)
         return epics
 
-    def standing(self, id: str) -> Standing | None:
-        """Where a ticket stands among its topic's levels, read off the title and topic of the epic it is inside; None
-        for one no level holds: an epic, a ticket inside no epic the backlog holds, or one whose epic lit ranks inside
-        anything but the roots or an epic the backlog holds. A level's epic is found and made inside its epic's frame,
-        and lit files a ticket only inside an epic, so none is made inside a ticket; and none inside work lit closed or
-        put away (archived), which the tree does not draw."""
+    def leveled(self, id: str) -> Epic | None:
+        """The epic among whose topic's levels a ticket stands; None for one no level holds: an epic, a ticket inside no
+        epic the backlog holds, or one whose epic lit ranks inside anything but the roots or an epic the backlog holds.
+        A level's epic is found and made inside its epic's frame, and lit files a ticket only inside an epic, so none is
+        made inside a ticket; and none inside work lit closed or put away (archived), which the tree does not draw."""
         match self.tickets[id], self.above(id):
-            case Ticket(), Epic(id=epic) if isinstance(self.above(epic), Epic | None):
-                return Standing(epic, self.level_of(epic))
+            case Ticket(), Epic() as epic if isinstance(self.above(epic.id), Epic | None):
+                return epic
             case _:
                 return None
+
+    def standing(self, id: str) -> Standing | None:
+        """Where a ticket stands among its topic's levels, read off the title and topic of the epic it is inside; None
+        for one no level holds (`leveled`)."""
+        epic = self.leveled(id)
+        return None if epic is None else Standing(epic.id, self.level_of(epic))
 
     def leveling(self, ticket: str, level: Level) -> Leveling:
         """`ticket` moved into its epic's topic's epic for `level`, in the frame of its epic; raises Rejected naming why
@@ -518,14 +522,14 @@ class Backlog:
         # A closed ticket is not in the backlog, so it is put at no level.
         if ticket not in self.tickets:
             raise Rejected(f"the backlog has no ticket {ticket}")
-        match self.standing(ticket):
+        match self.leveled(ticket):
             case None:
                 raise Rejected(f"{ticket} is an epic, inside no epic the backlog holds, or inside an epic lit ranks under neither the roots nor an epic the backlog holds, so it has no level")
-            case Standing(epic=epic, level=at) if at == level:
-                raise Rejected(f"{ticket} is already in {epic}, its topic's {level} epic")
-            case Standing(epic=epic):
+            case Epic() as epic if self.level_of(epic) == level:
+                raise Rejected(f"{ticket} is already in {epic.id}, its topic's {level} epic")
+            case Epic() as epic:
                 pass
-        topic, parent, frame = self.tickets[epic].topic, self.tickets[epic].parent, self.frame(epic)
+        topic, parent, frame = epic.topic, epic.parent, self.frame(epic.id)
         epics = self.level_epics(topic, parent)
         # The topic's level epics beside the ticket's epic, in rank order, each by how far down the levels it is.
         ladder = sorted(((id, LEVELS.index(at)) for at, id in epics.items()), key=lambda rung: frame.index(rung[0]))
@@ -533,7 +537,7 @@ class Backlog:
         place = (
             next((Place("above", id) for id, at in ladder if at > rung), None)
             or next((Place("below", id) for id, at in reversed(ladder) if at < rung), None)
-            or Place("above" if level == "high" else "below", epic)
+            or Place("above" if level == "high" else "below", epic.id)
         )
         found = epics.get(level)
         return Leveling(ticket, level, NewEpic(topic, level_title(topic, level), parent, place) if found is None else found)
@@ -559,11 +563,11 @@ def backlog_of(listing: Sequence[Listed], parents: Mapping[str, Listed]) -> Back
 
 
 def _ticket(row: Listed, parent: str | None) -> Epic | Ticket:
-    """[LAW:parse-dont-validate] a row of lit's listing as the backlog holds it: the one place lit's type is read for
-    whether it is an epic."""
+    """[LAW:parse-dont-validate] a row of lit's listing as the backlog holds it: the one place a listed row's type is read
+    for whether the backlog holds it as an epic."""
     match row.state:
         case State(status=status, retention=None) if status in UNFINISHED:
-            return Epic(row.id, row.title, row.topic, parent) if row.kind == "epic" else Ticket(row.id, row.title, row.kind, row.topic, parent, status)
+            return Epic(row.id, row.title, row.topic, parent) if row.kind == "epic" else Ticket(row.id, row.title, row.kind, parent, status)
         case state:
             raise Rejected(f"lit listed {row.id} as {state}, and its listing holds only {' and '.join(UNFINISHED)} tickets")
 
