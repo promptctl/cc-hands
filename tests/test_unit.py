@@ -10,7 +10,7 @@ import subprocess
 
 import pytest
 
-from conftest import OUTSIDE_TESTS, REFUSED, RUN, held, layered, refused, weighed, weights_of
+from conftest import LAYERS, OUTSIDE_TESTS, REFUSED, RUN, held, layer_named, layered, refused, weighed, weights_of
 from fetches import groups
 
 
@@ -73,8 +73,8 @@ def test_a_fixture_that_reaches_outside_fails_every_test_that_uses_it_whichever_
 def test_a_layer_run_takes_the_tests_no_mark_sends_outside_or_the_ones_that_it_does(pytester: pytest.Pytester) -> None:
     items = pytester.getitems("import pytest\n\ndef test_in():\n    pass\n\n@pytest.mark.outside\ndef test_out():\n    pass\n")
     unit, audit = list(items), list(items)
-    layered(items[0].config, unit, "unit")
-    layered(items[0].config, audit, "audit")
+    layered(items[0].config, unit, LAYERS["unit"])
+    layered(items[0].config, audit, LAYERS["audit"])
     assert [item.name for item in unit] == ["test_in"]
     assert [item.name for item in audit] == ["test_out"]
     (strict,) = audit[0].iter_markers("xfail")
@@ -84,7 +84,7 @@ def test_a_layer_run_takes_the_tests_no_mark_sends_outside_or_the_ones_that_it_d
 def test_the_outside_layer_takes_the_tests_marked_outside_and_holds_them_to_nothing(pytester: pytest.Pytester) -> None:
     items = pytester.getitems("import pytest\n\ndef test_in():\n    pass\n\n@pytest.mark.outside\ndef test_out():\n    pass\n")
     outside = list(items)
-    layered(items[0].config, outside, "outside")
+    layered(items[0].config, outside, LAYERS["outside"])
     assert [item.name for item in outside] == ["test_out"]
     assert not list(outside[0].iter_markers("xfail"))
     assert not held(items[0].config)
@@ -157,7 +157,7 @@ def test_a_weights_mark_naming_a_group_the_pins_do_not_have_stops_the_run_naming
 def test_an_audit_reads_its_strict_expected_failure_before_a_quarantines(pytester: pytest.Pytester) -> None:
     [item] = pytester.getitems("import pytest\n\n@pytest.mark.outside\ndef test_out():\n    pass\n")
     item.add_marker(pytest.mark.xfail(reason="quarantined", strict=False))
-    layered(item.config, [item], "audit")
+    layered(item.config, [item], LAYERS["audit"])
     assert next(item.iter_markers("xfail")).kwargs["strict"] is True
 
 
@@ -166,6 +166,13 @@ def failed_with(text: str) -> pytest.TestReport:
 
 
 def test_a_failure_the_unit_layer_refused_says_what_the_layer_is_and_no_other_failure_does() -> None:
-    assert refused(failed_with("PermissionError: [Errno 1] Operation not permitted: 'tmux'"), "unit").sections == [("the unit layer", REFUSED)]
-    assert refused(failed_with("AssertionError: 1 == 2"), "unit").sections == []
+    assert refused(failed_with("PermissionError: [Errno 1] Operation not permitted: 'tmux'"), LAYERS["unit"]).sections == [("the unit layer", REFUSED)]
+    assert refused(failed_with("AssertionError: 1 == 2"), LAYERS["unit"]).sections == []
+    assert refused(failed_with("PermissionError: [Errno 1] Operation not permitted: 'tmux'"), LAYERS["audit"]).sections == []
     assert refused(failed_with("PermissionError: [Errno 1] Operation not permitted: 'tmux'"), None).sections == []
+
+
+def test_a_layer_is_one_of_the_layers_by_its_name_and_nothing_else() -> None:
+    assert layer_named("audit") == LAYERS["audit"]
+    with pytest.raises(argparse.ArgumentTypeError, match="--layer is unit, audit, outside, not 'units'"):
+        layer_named("units")

@@ -135,14 +135,17 @@ class Sharding:
     is of the tests this run would have run whole."""
 
     shard: Shard
-    costs: Costs
-    # The file `costs` was read from, which the summary names where it says the file is stale.
-    file: Path = COSTS
+    # The cost file the shard is packed by, which the summary names where it says the file is stale.
+    file: Path
+    costs: Costs = field(init=False)
     # None until the collection is cut: a run that stops in collection has packed nothing, and says so by printing no panel.
     packed: Packed | None = None
     digest: str = ""
     spent: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     setups: dict[str, float] = field(default_factory=lambda: defaultdict(float))
+
+    def __post_init__(self) -> None:
+        self.costs = Costs.load(self.file)
 
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, config: pytest.Config, items: list[pytest.Item]) -> None:

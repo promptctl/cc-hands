@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 from collections import Counter
+from dataclasses import asdict
 from pathlib import Path
 from collections.abc import Generator
 import pytest
@@ -142,10 +143,17 @@ def test_{n}():
 """
 
 
+def priced(directory: Path, costs: Costs) -> Path:
+    """A cost file of `costs` in `directory`, named as the unit layer's is."""
+    file = directory / COSTS.name
+    file.write_text(json.dumps(asdict(costs)))
+    return file
+
+
 def shard_run(pytester: pytest.Pytester, shard: Shard, costs: Costs, *args: str) -> pytest.RunResult:
     for module in ("a", "b", "c"):
         pytester.makepyfile(**{f"test_{module}": "\n".join(SUITE.format(n=n) for n in range(4))})
-    return pytester.runpytest_inprocess("-v", "-p", "no:randomly", *args, plugins=[Sharding(shard, costs)])
+    return pytester.runpytest_inprocess("-v", "-p", "no:randomly", *args, plugins=[Sharding(shard, priced(pytester.path, costs))])
 
 
 def test_a_shards_run_keeps_its_tests_and_says_what_it_was_packed_at(pytester: pytest.Pytester) -> None:
@@ -188,14 +196,14 @@ class Takes:
 
 def test_a_slow_test_the_file_does_not_name_is_said_to_be_missing_from_it(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(test_slow="def test_slept():\n    pass\n")
-    result = pytester.runpytest_inprocess("-p", "no:randomly", plugins=[Takes(0.6), Sharding(Shard(1, 1), Costs({}, {}, 0.0))])
+    result = pytester.runpytest_inprocess("-p", "no:randomly", plugins=[Takes(0.6), Sharding(Shard(1, 1), priced(pytester.path, Costs({}, {}, 0.0)))])
     result.stdout.fnmatch_lines(["*cost 0.6 s and not in tests/shard-costs.json: test_slow.py::test_slept"])
 
 
 def test_a_slow_module_setup_the_file_does_not_name_is_said_to_be_missing_from_it(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(test_fixture="import pytest\n\n@pytest.fixture\ndef slow():\n    pass\n\ndef test_uses(slow):\n    pass\n")
     pytester.makeconftest("import pytest\n\n@pytest.hookimpl(wrapper=True)\ndef pytest_runtest_makereport(call):\n    report = yield\n    if call.when == 'setup':\n        report.duration = 0.7\n    return report\n")
-    result = pytester.runpytest_inprocess("-p", "no:randomly", plugins=[Sharding(Shard(1, 1), Costs({}, {}, 0.0))])
+    result = pytester.runpytest_inprocess("-p", "no:randomly", plugins=[Sharding(Shard(1, 1), priced(pytester.path, Costs({}, {}, 0.0)))])
     result.stdout.fnmatch_lines(["*setup, call and teardown: 0.7 s, packed at 0.0 s", "*setup cost 0.7 s and not in tests/shard-costs.json: test_fixture.py"])
 
 
@@ -212,8 +220,8 @@ def test_every_shard_of_one_suite_records_the_same_digest_and_another_suite_anot
     assert json.loads((pytester.path / ".pytest_cache" / "v" / DIGEST).read_text())["digest"] not in digests
 
 
-def test_a_shard_never_cut_says_so_and_not_that_it_packed_nothing() -> None:
-    sharding = Sharding(Shard(1, 4), Costs({}, {}, 0.0))
+def test_a_shard_never_cut_says_so_and_not_that_it_packed_nothing(tmp_path: Path) -> None:
+    sharding = Sharding(Shard(1, 4), priced(tmp_path, Costs({}, {}, 0.0)))
     assert sharding.pytest_report_collectionfinish([]) == "shard 1/4: not cut, the collection stopped before its tests were chosen"
 
 
