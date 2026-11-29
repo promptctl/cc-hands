@@ -235,12 +235,12 @@ def entry() -> int:
 
 
 def brain_start(parties: Parties) -> "BrainStart":
-    """[LAW:one-source-of-truth] the brain's start, as every run binds it: on the children, the pseudo-terminals and the
-    hook listener `parties` make for it, on the clock and record of the unit that starts it."""
+    """[LAW:one-source-of-truth] the brain's start, as every run binds it: on the children and the pseudo-terminals
+    `parties` make for it, on the clock and record of the unit that starts it, and on their processes and hook listener."""
     # Imported here, so that `hands status` answers without loading Pipecat.
     from hands.brain import process
 
-    return partial(process.start, children_on=parties.children_on, pseudoterminals_on=parties.pseudoterminals_on, listen=parties.listen)
+    return partial(process.start, children_on=parties.children_on, pseudoterminals_on=parties.pseudoterminals_on, processes=parties.processes, listen=parties.listen)
 
 
 # [LAW:effects-at-boundaries] the one clock every command reads time, ids, and randomness from, the pin of the Claude

@@ -1,12 +1,11 @@
 """The processes on the Mac as hands asks after them: the process table, when each started, what one was started as and
-where it runs, whether it reads and writes its terminal, and a signal sent to one; and, from those, which of the user's
-processes run at a terminal and whether a pid still names the process it named before.
+where it runs, whether it reads and writes its terminal, and a signal sent to one or to the group one leads; and, from
+those, which of the user's processes run at a terminal and whether a pid still names the process it named before.
 
-[LAW:effects-at-boundaries] `Processes` is the way the daemon and its sessions reach another process.
-`hands.sessions.kernel.KERNEL` asks the kernel, the composition root hands it on, and tests/fakeprocesses.py holds a table as
-values. Children hands starts and waits on are
-`hands.sessions.child`'s. The brain still reads and signals its own pane's processes itself, each read marked as the
-exception it is, until promptctl-testing-c3u.fhu puts the brain on its fakes.
+[LAW:effects-at-boundaries] `Processes` is the way hands reaches a process it did not start: the daemon's sessions, a daemon
+before it, and the brain's pane, which tmux runs. `hands.sessions.kernel.KERNEL` asks the kernel, the composition root
+hands it on, and tests/fakeprocesses.py holds a table as values. Children hands starts and waits on are
+`hands.sessions.child`'s, and the indicator each run shows is `hands.daemon.indicatorprocess`'s.
 
 A pid is a number the OS hands out again. A running process under a remembered pid is the remembered process only if it
 was already running when it was remembered; one that started later took the number of one that is dead. The session
@@ -17,7 +16,7 @@ import signal
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NewType, Protocol
+from typing import Literal, NewType, Protocol
 
 from hands.sessions.payload import Rejected
 
@@ -141,6 +140,12 @@ class Processes(Protocol):
         controlling terminal's device, or /dev/tty, which is that terminal under the name each process has for its own."""
         ...
 
+    def signal_group(self, leader: Pid, signum: signal.Signals) -> bool:
+        """Send `signum` to every process in the group `leader` leads, named by its leader's pid as a terminal's shell
+        leads the group of what it runs: whether it was sent, False where no process that has not exited is in that
+        group. Raises OSError where the kernel would signal none of them."""
+        ...
+
     def signal(self, pid: int, signum: signal.Signals) -> bool:
         """Send `signum` to the process `pid` names: whether it was sent, False where no process has the pid. Raises
         Rejected for a number no process could have, as 0 or a negative one, which would name a group; and OSError where
@@ -184,6 +189,29 @@ def still_running(pid: int, seen_at: float, starts: Mapping[int, float]) -> bool
     return start is not None and start <= seen_at + START_SLACK_SECONDS
 
 
+@dataclass(frozen=True)
+class Unseen:
+    """The kernel would not say when a pid's process started, and what it said."""
+
+    reason: str
+
+
+# What a pid a process was seen running under names now: that process, still running; no process; a later process,
+# which took the pid of the one seen; or the kernel's refusal to say.
+type Seen = Literal["running", "gone", "taken"] | Unseen
+
+
+def seen_again(processes: Processes, pid: int, seen_at: float) -> Seen:
+    """What pid, under which a process was running at seen_at (wall-clock seconds), names now, as `processes` says."""
+    try:
+        starts = processes.starts([pid])
+    except OSError as refused:
+        return Unseen(str(refused))
+    if still_running(pid, seen_at, starts):
+        return "running"
+    return "taken" if pid in starts else "gone"
+
+
 def terminal_processes(processes: Processes) -> TerminalProcesses:
     """Every process of this user's that has a controlling terminal: interactive programs, never daemons or apps."""
     own = processes.user
@@ -217,6 +245,11 @@ def ancestors(pid: int, table: Mapping[int, Process]) -> Iterator[Process]:
     while process is not None:
         yield process
         process = table.get(process.parent)
+
+
+def children(pid: int, table: Mapping[int, Process]) -> tuple[int, ...]:
+    """The pids of the processes pid started that the process table holds, lowest first."""
+    return tuple(sorted(process.pid for process in table.values() if process.parent == pid))
 
 
 def ancestor_terminals(pid: int, table: Mapping[int, Process]) -> Iterator[int]:

@@ -4,11 +4,12 @@ to them."""
 import errno
 import os
 import signal
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
+from typing import NoReturn
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from hands.sessions.processes import ControllingTerminal, Process, StartedAs, TerminalProcess, Undescribed, parse_pid
+from hands.sessions.processes import ControllingTerminal, Pid, Process, StartedAs, TerminalProcess, Undescribed, parse_pid
 
 LAUNCHD = 1
 KILL = "kill"
@@ -53,6 +54,20 @@ class Running:
     refused: Mapping[str, int] = field(default_factory=dict[str, int])
     # The signals it catches and lives on; any other ends it.
     caught: frozenset[signal.Signals] = frozenset()
+    # The leader of the process group it is in, where that is another, as a shell's background job is in the shell's.
+    leader: int | None = None
+
+    @property
+    def group(self) -> int:
+        """The process group it is in, by its leader's pid."""
+        return self.pid if self.leader is None else self.leader
+
+
+@dataclass(frozen=True)
+class Group:
+    """A process group, by its leader's pid, as a signal sent to it names it."""
+
+    leader: int
 
 
 @dataclass
@@ -61,8 +76,8 @@ class FakeProcesses:
 
     running: dict[int, Running]
     user: int = USER
-    # Every signal sent through it, to a pid that had a process or not, in order.
-    signalled: list[tuple[int, signal.Signals]] = field(default_factory=list[tuple[int, signal.Signals]])
+    # Every signal sent through it, to a pid or a group, that had a process or not, in order.
+    signalled: list[tuple[int | Group, signal.Signals]] = field(default_factory=list[tuple[int | Group, signal.Signals]])
 
     def add(self, *running: Running) -> None:
         self.running.update((each.pid, each) for each in running)
@@ -111,18 +126,31 @@ class FakeProcesses:
             case _:
                 return None
 
+    def _sent(self, to: int | Group, reached: Sequence[Running], signum: signal.Signals) -> bool:
+        """[LAW:single-enforcer] a signal sent: recorded, and ending each process it reached that does not catch it;
+        whether it reached any."""
+        self.signalled.append((to, signum))
+        for each in reached:
+            if signum not in each.caught:
+                self.end(each.pid)
+        return bool(reached)
+
+    def signal_group(self, leader: Pid, signum: signal.Signals) -> bool:
+        # As macOS's killpg sends it: to each process of the group it may signal, refused only where it may signal none.
+        members = [each.pid for each in self.running.values() if each.group == leader]
+        refusals = {pid: refusal for pid in members if (refusal := self._refusal(pid, KILL)) is not None}
+        if (reached := [self.running[pid] for pid in members if pid not in refusals]) or not members:
+            return self._sent(Group(leader), reached, signum)
+        # As os.killpg raises it, naming nothing but the errno.
+        refusal = refusals[members[0]]
+        raise OSError(refusal, os.strerror(refusal))
+
     def signal(self, pid: int, signum: signal.Signals) -> bool:
         pid = parse_pid(pid)
         if (refusal := self._refusal(pid, KILL)) is not None:
             # As os.kill raises it, naming nothing but the errno.
             raise OSError(refusal, os.strerror(refusal))
-        self.signalled.append((pid, signum))
-        sent = self.running.get(pid)
-        if sent is None:
-            return False
-        if signum not in sent.caught:
-            self.end(pid)
-        return True
+        return self._sent(pid, [sent] if (sent := self.running.get(pid)) is not None else [], signum)
 
     def _refusal(self, pid: int, call: str) -> int | None:
         found = self.running.get(pid)
@@ -133,6 +161,13 @@ class FakeProcesses:
         if found is None or call not in found.refused:
             return found
         return Undescribed(found.pid, found.parent, call, found.refused[call])
+
+
+class RefusingTable(FakeProcesses):
+    """Processes whose table the kernel refuses, as the Processes interface declares it may."""
+
+    def table(self) -> NoReturn:
+        raise OSError(errno.EPERM, "kern.proc.all could not be read: Operation not permitted")
 
 
 def processes(*running: Running) -> FakeProcesses:

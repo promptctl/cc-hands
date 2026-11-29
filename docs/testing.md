@@ -48,9 +48,8 @@ smoke test, the happy path through hands' proxy, and tests/test_session_contract
 
 ## The Mac's processes
 
-The daemon and its sessions read and signal other processes through `Processes` (hands.sessions.processes), whose one
-real adapter, hands.sessions.kernel's `KERNEL`, only a composition root imports (tests/test_processes_boundary.py); the
-brain's reads of its own pane's processes are the exception left, each marked, until promptctl-testing-c3u.fhu. A test of
+The daemon, its sessions and the brain's pane read and signal other processes through `Processes`
+(hands.sessions.processes), whose one real adapter, hands.sessions.kernel's `KERNEL`, only a composition root imports (tests/test_processes_boundary.py). A test of
 what hands makes of the process table gives its code a fake table, tests/fakeprocesses.py, whose rows hold the facts the
 kernel answers from: which file each process has open as its stdin and stdout, and which call the kernel refuses about it.
 The `hands check` diagnostic uses this host's terminal processes to find Claude runs that may have missed registration.
