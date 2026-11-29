@@ -266,7 +266,7 @@ def main(argv: Sequence[str] | None = None, clock: Clock = SYSTEM, pin: pinned.P
                     os.environ["HF_TOKEN"] = token
                 # [LAW:one-source-of-truth] the live environment, not a copy of it: a restart is execv in this process, so
                 # what the start and every weigh of an edit judge is what the restart runs in.
-                return run_daemon(clock, processes, indicators, children_on, home, pin, machine, os.environ, audit_log, handover, arguments.model, arguments.level)
+                return run_daemon(clock, processes, indicators, children_on, pseudoterminals_on, home, pin, machine, os.environ, audit_log, handover, arguments.model, arguments.level)
             case "tmux-status":
                 return show_segment(clock, processes, home)
             case _:
@@ -317,7 +317,7 @@ def model_flag(text: str) -> OfferedModel:
         raise Rejected(f"--model: {error}") from error
 
 
-def run_daemon(clock: Clock, processes: Processes, indicators: Indicators, children_on: ChildrenOn, home: Home, pin: pinned.Pin, machine: configdir.Machine, environment: Mapping[str, str], audit_log: audit.AuditLog, handover: Handover | None, model: str | None, level_flag: Level | None) -> int:
+def run_daemon(clock: Clock, processes: Processes, indicators: Indicators, children_on: ChildrenOn, pseudoterminals_on: PseudoterminalsOn, home: Home, pin: pinned.Pin, machine: configdir.Machine, environment: Mapping[str, str], audit_log: audit.AuditLog, handover: Handover | None, model: str | None, level_flag: Level | None) -> int:
     """`hands run`: the daemon, whose units of work are its start and every one it runs, never one command's.
 
     [LAW:nothing-unseen] it is a command not inside a hands.command event: held open over the run, that event would
@@ -355,7 +355,7 @@ def run_daemon(clock: Clock, processes: Processes, indicators: Indicators, child
                 refuse(cannot, held)
                 return 1
             try:
-                ran: Literal["quit"] | Handover | CannotStart = run_here(clock, processes, indicators, children_on, home, pin, machine, environment, handover, after_crash, settings, heart, audit_log, run_start)
+                ran: Literal["quit"] | Handover | CannotStart = run_here(clock, processes, indicators, children_on, pseudoterminals_on, home, pin, machine, environment, handover, after_crash, settings, heart, audit_log, run_start)
             except* CannotStart as cannot:
                 # The run's launch ended the start, failed with this reason, on the edge the settings chose. A start is
                 # refused once, and said so even where another error raised with it is raised on past this block.
@@ -560,7 +560,7 @@ def holder(descriptor: int) -> int | None:
     return None if kind == fcntl.F_UNLCK else pid
 
 
-def run_here(clock: Clock, processes: Processes, indicators: Indicators, children_on: ChildrenOn, home: Home, pin: pinned.Pin, machine: configdir.Machine, environment: Mapping[str, str], handover: Handover | None, after_crash: bool, settings: Settings, heart: heartbeat.Heart, audit_log: audit.AuditLog, run_start: Start) -> Literal["quit"] | Handover:
+def run_here(clock: Clock, processes: Processes, indicators: Indicators, children_on: ChildrenOn, pseudoterminals_on: PseudoterminalsOn, home: Home, pin: pinned.Pin, machine: configdir.Machine, environment: Mapping[str, str], handover: Handover | None, after_crash: bool, settings: Settings, heart: heartbeat.Heart, audit_log: audit.AuditLog, run_start: Start) -> Literal["quit"] | Handover:
     """hands run in this process, on what the run before handed over if it was one, until it is told to stop: a quit, or
     a restart and what it hands the next run.
     Raises CannotStart where it cannot start, once its heartbeat says starting."""
@@ -581,7 +581,7 @@ def run_here(clock: Clock, processes: Processes, indicators: Indicators, childre
     levels = Levels(starts_at(handover))
     with exporting(settings.config.collector, exports.record, clock) as exported:
         record = told_on_terminal(exported)
-        ending = asyncio.run(launch(lambda: loaded(clock, processes, children_on, home, pin, machine, environment, settings, heart, record, exports.degraded, after_crash, run_start, levels, levels), levels, heart, exports.degraded, lambda: edited(home, pin, machine, environment, record, settings, clock), record, run_start, clock))
+        ending = asyncio.run(launch(lambda: loaded(clock, processes, children_on, pseudoterminals_on, home, pin, machine, environment, settings, heart, record, exports.degraded, after_crash, run_start, levels, levels), levels, heart, exports.degraded, lambda: edited(home, pin, machine, environment, record, settings, clock), record, run_start, clock))
     match ending:
         case "quit":
             return "quit"
@@ -670,9 +670,10 @@ async def launch(
             loop.remove_signal_handler(signal_number)
 
 
-def loaded(clock: Clock, processes: Processes, children_on: ChildrenOn, home: Home, pin: pinned.Pin, machine: configdir.Machine, environment: Mapping[str, str], settings: Settings, heart: heartbeat.Heart, record: audit.Record, degraded: Callable[[], tuple[heartbeat.Degradation, ...]], after_crash: bool, run_start: Start, listening: Listening, driving: Driving) -> Run:
+def loaded(clock: Clock, processes: Processes, children_on: ChildrenOn, pseudoterminals_on: PseudoterminalsOn, home: Home, pin: pinned.Pin, machine: configdir.Machine, environment: Mapping[str, str], settings: Settings, heart: heartbeat.Heart, record: audit.Record, degraded: Callable[[], tuple[heartbeat.Degradation, ...]], after_crash: bool, run_start: Start, listening: Listening, driving: Driving) -> Run:
     """hands' run, once the seconds it takes to import Pipecat have passed."""
     # Imported here, so that `hands status` answers without loading Pipecat.
+    from hands.brain import process
     from hands.daemon.run import Configured, configured_from, run
     from hands.sessions.launchservices import LaunchServices
     from hands.sessions.typing import FritterSockets
@@ -688,6 +689,9 @@ def loaded(clock: Clock, processes: Processes, children_on: ChildrenOn, home: Ho
     # [LAW:effects-at-boundaries] the run's one adapter of the user's tmux servers, found on the run's PATH once; its
     # fritters' and the Mac's screen's are built with the run.
     terminals = tmux.on_path(children, path)
+    # [LAW:effects-at-boundaries] the brain started on the run's clock and children, its events recorded with the run's,
+    # hands' client of its pane on pseudo-terminals made on them, and its hooks heard on loopback.
+    start_brain = partial(process.start, clock=clock, record=record, children=children, pseudoterminals=pseudoterminals_on(clock, record), listen=process.listen_on_loopback)
     # This run is hands running, and the backend it reaches is the one it was configured on.
     running = readiness.Ready("hands running", f"hands is running here: pid {os.getpid()}")
 
@@ -701,7 +705,7 @@ def loaded(clock: Clock, processes: Processes, children_on: ChildrenOn, home: Ho
                 reached = readiness.unstartable(str(error))
         survey(readiness.check(children, processes, home, path, True, reached, running, partial(keyboards, terminals, processes)))
 
-    return lambda stop: run(partial(configured_from, children, home, settings), surveyed, processes, children, terminals, FritterSockets(), LaunchServices(children), home, heart, record, degraded, stop, after_crash, environment, pin, machine, run_start, OwnModel(home, pin, machine, environment, settings), listening, driving)
+    return lambda stop: run(partial(configured_from, children, home, settings), surveyed, processes, children, terminals, FritterSockets(), LaunchServices(children), start_brain, home, heart, record, degraded, stop, after_crash, environment, pin, machine, run_start, OwnModel(home, pin, machine, environment, settings), listening, driving)
 
 
 def report(clock: Clock, processes: Processes, home: Home) -> exits.Exit:

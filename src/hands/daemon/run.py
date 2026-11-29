@@ -118,7 +118,7 @@ from hands.brain.fork import Newest
 from hands.brain.session import BrainSession
 from hands.brain import configdir, pinned
 from hands.brain.configdir import Unstartable
-from hands.brain.process import Brain, Launch, Station, conversation, exited, start as start_brain, workdir
+from hands.brain.process import Brain, BrainStart, Launch, Station, conversation, exited, workdir
 from hands.brain.context import EVERY, LINE_TIME, Keeper, Kept, Store
 from hands.brain.stage import BrainStage
 from hands.brain.usage import Usage
@@ -219,12 +219,13 @@ async def front_now(screen: Screen, terminals: Terminals, processes: Processes, 
 
 @asynccontextmanager
 async def mind(
-    clock: Clock, config: VoiceConfig, tools: Sequence[Tool[Answer]], turn: BrainDoor, tail: Callable[[], str], front: Callable[[], Awaitable[InFront]], modality: Callable[[], Modality], opened: Callable[[], Trigger], refocus: Refocus, through: ThroughProxy, wire: Wire, store: Store,
+    clock: Clock, start_brain: BrainStart, config: VoiceConfig, tools: Sequence[Tool[Answer]], turn: BrainDoor, tail: Callable[[], str], front: Callable[[], Awaitable[InFront]], modality: Callable[[], Modality], opened: Callable[[], Trigger], refocus: Refocus, through: ThroughProxy, wire: Wire, store: Store,
     log: Path, hands: str, record: Record, environment: Mapping[str, str], next_barge_in: Callable[[], asyncio.Future[Bookmark]], aloud: Callable[[], Attention],
 ) -> AsyncGenerator[Mind]:
-    """The model for the whole conversation: the brain's process, the MCP server it reaches hands through, the stage that
-    speaks for it from the wire, the keeper of its context, and what answers hands' side questions. The brain is served
-    hands' own `tools`, and the one that reads its usage, through the voice `turn`, and each call is its event."""
+    """The model for the whole conversation: the brain's process, started by `start_brain`, the MCP server it reaches hands
+    through, the stage that speaks for it from the wire, the keeper of its context, and what answers hands' side questions.
+    The brain is served hands' own `tools`, and the one that reads its usage, through the voice `turn`, and each call is
+    its event."""
     llm = config.llm
     spans = CallSpans()
     talk = conversation(llm.config_dir, SessionId(dashed(clock)))
@@ -239,7 +240,7 @@ async def mind(
     try:
         station = Station(llm.config_dir, workdir(llm.config_dir), llm.model, through, environment)
         try:
-            up = await start_brain(clock, Launch(station, llm.account, brain_instruction(log, llm.config_dir, hands, config.personality), server.config(), talk, llm.brain), session, record)
+            up = await start_brain(Launch(station, llm.account, brain_instruction(log, llm.config_dir, hands, config.personality), server.config(), talk, llm.brain), session)
         except Unstartable as error:
             # hands runs on no brain it could not start: its start is refused, saying why.
             raise CannotStart(str(error)) from error
@@ -269,7 +270,7 @@ async def outlived(brain: Brain) -> None:
 
 
 async def run(
-    configure: Callable[[preflight.Preflight], Configured], survey: Callable[[Configured | CannotStart], None], processes: Processes, children: Children, terminals: Terminals, fritters: Fritters, screen: Screen, home: Home,
+    configure: Callable[[preflight.Preflight], Configured], survey: Callable[[Configured | CannotStart], None], processes: Processes, children: Children, terminals: Terminals, fritters: Fritters, screen: Screen, start_brain: BrainStart, home: Home,
     heart: heartbeat.Heart, record: Record, degraded: Callable[[], tuple[heartbeat.Degradation, ...]], stop: Stop, after_crash: bool,
     environment: Mapping[str, str],
     pin: pinned.Pin,
@@ -281,7 +282,7 @@ async def run(
 ) -> Ended:
     """[LAW:effects-at-boundaries] `children` runs every child the run runs, and its clock is the one clock every part of
     the run reads time, ids, and randomness from: the run's clock is its children's, and the parties handed in built on
-    them, its terminals, its screen and its configure, are on it too, so no part of the run is on another.
+    them, its terminals, its screen, the brain's start and its configure, are on it too, so no part of the run is on another.
 
     [LAW:one-source-of-truth] `listening` and `driving` are the one owner of the level the desk listens at
     (`hands.voice.listening.Levels`), made before the run so a restart reads the level last chosen whatever the run
@@ -353,7 +354,7 @@ async def run(
             switches = Switches(player)
             gallery = Gallery(voices=voice_choices, levels=listening, desk=key, own=own, switches=switches, wake=config.wake)
             # [LAW:no-ambient-temporal-coupling] the model is up before the voice is built around its stage.
-            async with mind(clock, config, tools, brain_door(sessions, home, player, refocus, lambda: quiet_cues.owe(WORKING), switches), lambda: as_sent(sessions, home), lambda: front_now(screen, terminals, processes, sessions, environment), lambda: key.modality, lambda: key.opened, refocus, proxy.through, wire, store, home.audit, shlex.join(invocation(home)), record, environment, player.next_barge_in, lambda: attention(home)) as minded:
+            async with mind(clock, start_brain, config, tools, brain_door(sessions, home, player, refocus, lambda: quiet_cues.owe(WORKING), switches), lambda: as_sent(sessions, home), lambda: front_now(screen, terminals, processes, sessions, environment), lambda: key.modality, lambda: key.opened, refocus, proxy.through, wire, store, home.audit, shlex.join(invocation(home)), record, environment, player.next_barge_in, lambda: attention(home)) as minded:
                 # What Whisper is primed with, read as each clip is transcribed.
                 lexicon = Lexicon(sessions, children, home, environment, record)
                 floor = Floor(lambda id: spoken_name(sessions, id), sessions.live_sessions, clock)

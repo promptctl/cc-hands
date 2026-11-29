@@ -42,6 +42,7 @@ from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.workers.runner import WorkerRunner
 
 from hands.brain import pinned
+from hands.brain.process import BrainStart, listen_on_loopback, start
 from hands.clock import SYSTEM, Clock
 from hands.virtualclock import VirtualClock
 from hands.voice import dtln
@@ -328,6 +329,13 @@ def spawned_terminals(clock: Clock) -> SpawnedPseudoterminals:
     children: a test of what hands makes of a program on a terminal hands its code a FakePseudoterminals
     (tests/fakepseudoterminals.py)."""
     return SpawnedPseudoterminals(spawned_on(clock))
+
+
+def spawned_brain(clock: Clock, record: Record) -> BrainStart:
+    """The brain's start on the real parties, as hands.daemon.cli binds it, for an `outside` test: on the clock the test
+    names, its children's events recorded with the brain's, and its hooks heard on loopback."""
+    children = SpawnedChildren(clock, record)
+    return partial(start, clock=clock, record=record, children=children, pseudoterminals=SpawnedPseudoterminals(children), listen=listen_on_loopback)
 
 
 def shell_without_hands_settings() -> dict[str, str]:

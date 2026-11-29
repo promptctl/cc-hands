@@ -20,7 +20,7 @@ from hands.brain import process
 from hands.brain.configdir import Unstartable
 from hands.sessions.reader import Reader
 from hands.brain.session import BrainSession
-from hands.brain.process import BROKEN, EXIT_SECONDS, INTERRUPT_SECONDS, LET_GO, NOBODY, STOPPED, SUBMIT, LOOK_SECONDS, SETTLE_SECONDS, TAKE_SECONDS, UNREAD, UNVOICED, Asked, Brain, BrainAnswered, BrainGone, BrainStopped, Untaken, _listen, _Turn  # pyright: ignore[reportPrivateUsage]
+from hands.brain.process import BROKEN, EXIT_SECONDS, INTERRUPT_SECONDS, LET_GO, NOBODY, STOPPED, SUBMIT, LOOK_SECONDS, SETTLE_SECONDS, TAKE_SECONDS, UNREAD, UNVOICED, Asked, Brain, BrainAnswered, BrainGone, BrainStopped, Posting, Untaken, _Turn, listen_on_loopback  # pyright: ignore[reportPrivateUsage]
 from hands.core.effects import Allow, Deny, Effect, HookReply, Submitted, Summarise, ToldByRecord, ToldByStop, TurnEnding
 from hands.core.runningon import RunningOn
 from hands.core.stopfailure import LoginExpired, StopFailed
@@ -236,9 +236,9 @@ async def test_a_brain_turn_without_hands_tools_is_an_error(errors: list[str]) -
 
 async def _serving(brain: Brain) -> tuple[web.AppRunner, str]:
     """The listener a brain built of fakes has its hooks posted to, answered by its `posted` as `start` wires it."""
-    posting: asyncio.Future[Callable[[str, bytes], Awaitable[Mapping[str, object]]]] = asyncio.get_running_loop().create_future()
+    posting: asyncio.Future[Posting] = asyncio.get_running_loop().create_future()
     posting.set_result(brain.posted)
-    return await _listen(posting)  # pyright: ignore[reportPrivateUsage]
+    return await listen_on_loopback(posting)
 
 
 def _hooked(event: str, id: str, **fields: object) -> bytes:

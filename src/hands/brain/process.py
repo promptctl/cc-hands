@@ -61,10 +61,10 @@ from hands.sessions.hookconfig import BRAIN_HOOKS, BRAIN_REPLY_BY_SECONDS, TAKE_
 from hands.sessions.hooks import Hook, PermissionHook, hook_output, parse_own_hook
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import parse_pid
-from hands.sessions.child import Children, Exited, Lost, NeverStarted, Ran, SpawnedChildren, Unreaped, said
+from hands.sessions.child import Children, Exited, Lost, NeverStarted, Ran, Unreaped, said
 from hands.sessions.files import replace_whole
 from hands.sessions.heartbeat import LOGIN_EXPIRED, Degradation
-from hands.sessions.pseudoterminal import COLS, ROWS, STOP_SECONDS, ClaudeCode, Pseudoterminals, SpawnedPseudoterminals
+from hands.sessions.pseudoterminal import COLS, ROWS, STOP_SECONDS, ClaudeCode, Pseudoterminals
 from hands.core.tmux import Unanswered
 from hands.sessions.panes import socket_directory
 from hands.sessions.terminals import Unconfirmed, Untyped
@@ -1098,6 +1098,14 @@ class HookListener(Protocol):
     async def cleanup(self) -> None: ...
 
 
+# What answers a hook the brain posted, by its event and body, with the body its post is answered with: the brain's
+# `posted`, once there is a brain.
+type Posting = Callable[[str, bytes], Awaitable[Mapping[str, object]]]
+# What starts the listener the brain posts its hooks to, each answered by the Posting it is handed once there is one:
+# the listener, and the URL the brain is told to post to. `listen_on_loopback` is the real one.
+type Listen = Callable[["asyncio.Future[Posting]"], Awaitable[tuple[HookListener, str]]]
+
+
 class Brain:
     """A running brain: a turn is asked with `ask`, which returns once the brain has said the turn is over."""
 
@@ -2120,10 +2128,17 @@ class BrainUp:
     running_on: RunningOn
 
 
-async def start(clock: Clock, launch: Launch, session: BrainSession, record: Record) -> BrainUp:
+# What starts the brain on a launch, in the conversation it is moved through: `start`, with the clock, the record and the
+# parties it reaches the world through bound by the composition root.
+type BrainStart = Callable[[Launch, BrainSession], Awaitable[BrainUp]]
+
+
+async def start(launch: Launch, session: BrainSession, *, clock: Clock, record: Record, children: Children, pseudoterminals: Pseudoterminals, listen: Listen) -> BrainUp:
     """Start the brain under fritter in its tmux session (`in_tmux`), on the login its backend was parsed with; every bound
     the brain keeps, a typed turn's take among them, passes on `clock`. `session` is moved by the brain alone, as its
-    Claude Code moves: whatever reads it reads where the brain is."""
+    Claude Code moves: whatever reads it reads where the brain is. [LAW:effects-at-boundaries] it runs tmux with
+    `children`, starts hands' client of its pane on `pseudoterminals`, and listens for its hooks with `listen`, each
+    bound by the composition root."""
     station = launch.station
     # [LAW:nothing-unseen] the launch is one event, from the spawn until the brain's own start is applied, or what failed it.
     with unit("brain.launch", record, begun(clock)):
@@ -2150,8 +2165,8 @@ async def start(clock: Clock, launch: Launch, session: BrainSession, record: Rec
         # [LAW:no-ambient-temporal-coupling] the listener is up before the brain is spawned, and the brain exists once
         # fritter has started its Claude Code: a hook posted between waits for the brain, behind no other hook. No turn
         # is typed in that window, so only its start, or an MCP server's Elicitation, can come.
-        posting: asyncio.Future[Callable[[str, bytes], Awaitable[Mapping[str, object]]]] = asyncio.get_running_loop().create_future()
-        listener, url = await _listen(posting)
+        posting: asyncio.Future[Posting] = asyncio.get_running_loop().create_future()
+        listener, url = await listen(posting)
         # A unix socket's path is capped near 104 bytes on macOS, so not under the brain's own directory.
         sockets = Path(tempfile.mkdtemp(prefix="hands-brain-"))
         running: InTmux | None = None
@@ -2159,10 +2174,7 @@ async def start(clock: Clock, launch: Launch, session: BrainSession, record: Rec
         # [LAW:single-enforcer] one bound on the whole launch, from the spawn to its own start.
         by = clock.now() + START_SECONDS
         try:
-            # [LAW:effects-at-boundaries] exception: the brain builds the children it runs tmux with and the terminals it
-            # starts its pane's client on, where it is to be handed them, until promptctl-testing-c3u.fhu.
-            terminals = SpawnedPseudoterminals(spawned := SpawnedChildren(clock, record))
-            running = await in_tmux(spawned, terminals, station, launch.account, [str(fritter), "--socket-dir", str(sockets), "--", *command(launch, url)], sockets)
+            running = await in_tmux(children, pseudoterminals, station, launch.account, [str(fritter), "--socket-dir", str(sockets), "--", *command(launch, url)], sockets)
             annotate(tmux_session=brain_session(station.config_dir))
             typist, wrapper, shell = await _until(clock, running, by, partial(_typist, running, sockets))
             annotate(pid=wrapper)
@@ -2216,9 +2228,9 @@ def read_every(seconds: float) -> Callable[[Reader], Awaitable[None]]:
     return lambda reader: reader.keep_reading(seconds)
 
 
-async def _listen(posting: "asyncio.Future[Callable[[str, bytes], Awaitable[Mapping[str, object]]]]") -> tuple[web.AppRunner, str]:
+async def listen_on_loopback(posting: "asyncio.Future[Posting]") -> tuple[web.AppRunner, str]:
     """The listener the brain posts its hooks to, on loopback, each answered with what the brain's `posted` settles for
-    it, once there is a brain."""
+    it, once there is a brain: the real Listen."""
 
     async def hook(request: web.Request) -> web.Response:
         # The event read off the path, so a body hands cannot read is still answered as its hook asks, by the brain,
