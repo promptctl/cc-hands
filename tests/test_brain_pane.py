@@ -10,13 +10,15 @@ from pathlib import Path
 import pytest
 
 from conftest import settled, taken
-from fakechildren import FakeChildren, exited
+from fakechildren import FakeChildren
 from fakeprocesses import KILL, LAUNCHD, PROC_PID, FakeProcesses, Group, RefusingTable, Running, processes
 from fakepseudoterminals import FakePseudoterminals, Shows
+from faketerminals import FakeTerminals
 from hands.brain.configdir import Unstartable
 from hands.brain.process import PANE_ENDED, PANE_LOOK_SECONDS, InTmux, Unkilled, Wrote, _brain_of, _child_of  # pyright: ignore[reportPrivateUsage]
 from hands.sessions.child import NeverStarted
 from hands.sessions.processes import START_SLACK_SECONDS, parse_pid
+from hands.sessions.terminals import Opened
 from hands.sessions.pseudoterminal import STOP_SECONDS
 from hands.virtualclock import VirtualClock
 
@@ -43,7 +45,7 @@ async def _pane(clock: VirtualClock, workspace: Path, table: FakeProcesses, code
     it is stopped with None."""
     client = await FakePseudoterminals({"/bin/sh": Shows(lambda _asked: "", code)}).start(["/bin/sh"], workspace, {})
     assert not isinstance(client, NeverStarted)
-    return InTmux(FakeChildren(clock, {"tmux": exited(0)}), table, client, "tmux", workspace / "default", "hands-brain-pane", workspace)
+    return InTmux(FakeTerminals(), FakeChildren(clock, {}), table, client, Opened(True, workspace / "default", "%0", 7000), "hands-brain-pane", {}, workspace)
 
 
 @pytest.mark.parametrize("since", [-1.0, START_SLACK_SECONDS / 2], ids=["started before it wrote its pid", "started within the slack of its write"])

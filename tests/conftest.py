@@ -52,6 +52,8 @@ from hands.sessions.audit import Entry, Record, SettingsEdited
 from hands.sessions.delta import BASELINING, PATIENCE, Deltas
 from hands.sessions.child import ChildrenOn, SpawnedChildren
 from hands.sessions.pseudoterminal import SpawnedPseudoterminals
+from hands.sessions.terminals import Terminals
+from hands.sessions.tmux import on_path
 from hands.sessions.home import Home
 from hands.sessions.registry import Sessions, untyped
 from hands.sessions.registry import unread as reads_no_panes
@@ -332,9 +334,15 @@ def spawned_terminals(clock: Clock) -> SpawnedPseudoterminals:
     return SpawnedPseudoterminals(spawned_on(clock))
 
 
+def spawned_tmux(clock: Clock) -> Terminals:
+    """The user's tmux servers through the tmux on this process's PATH, as hands.daemon.cli binds them, for an `outside`
+    test, on spawned_on's children."""
+    return on_path(spawned_on(clock), os.environ.get("PATH", ""))
+
+
 # The brain's start on the real parties, bound as hands.daemon.cli binds it, for an `outside` test: on the clock and
 # record the test starts it on.
-spawned_brain: BrainStart = cli.brain_start(cli.parties_on(UNMANAGED))
+spawned_brain: BrainStart = cli.brain_start(cli.parties_on(UNMANAGED), os.environ.get("PATH", ""))
 
 
 def shell_without_hands_settings() -> dict[str, str]:

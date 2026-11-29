@@ -11,13 +11,13 @@ from test_processes_boundary import importers
 PACKAGE = Path(hands.__file__).parent
 # The root that builds the run, and `hands status`'s check of which pane a session's keys reach.
 ROOT = "daemon/cli.py"
-# The brain runs its own pane through tmux and fritter past both interfaces, marked as the exception it is;
-# promptctl-testing-c3u.fhu hands it Terminals and Fritters and deletes it from here.
+# The brain types into its own pane through fritter past Fritters, marked as the exception it is;
+# promptctl-testing-c3u.fhu hands it Fritters and deletes it from here.
 BRAIN = "brain/process.py"
 
 
-def test_only_the_root_reaches_tmux_but_the_brain_on_its_own_pane() -> None:
-    assert importers(PACKAGE, "hands.sessions.tmux") == sorted([ROOT, BRAIN])
+def test_only_the_root_reaches_tmux() -> None:
+    assert importers(PACKAGE, "hands.sessions.tmux") == [ROOT]
 
 
 def test_only_the_root_reaches_fritter_but_the_brain_on_its_own_pane() -> None:

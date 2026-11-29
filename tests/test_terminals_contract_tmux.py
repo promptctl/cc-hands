@@ -20,20 +20,20 @@ import pytest
 
 from hands.clock import SYSTEM
 from hands.core.effects import Fritter, Writer
-from hands.core.tmux import Pane
+from hands.core.tmux import Pane, Unanswered
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.panes import socket_directory
-from hands.sessions.terminals import Opened, Unopened, Untyped
+from hands.sessions.terminals import Opened, Unopened, Untyped, Watched
 from hands.sessions.tmux import TYPING, TmuxExit, TmuxTerminals, ran_at
 from hands.sessions.typing import FritterSockets, Typist
-from terminalscontract import DRAWN, VALUE, VARIABLE, Ending, TerminalsContract
+from terminalscontract import DRAWN, STYLED, VALUE, VARIABLE, WATCHED, Ending, TerminalsContract
 
 pytestmark = pytest.mark.outside
 
 # How long tmux and fritter have to answer in this world: far past any load, inside the suite's own timeout, which is
 # what bounds a wait here (pyproject.toml). The world's stopped ones are given up on at once: they never answer.
 PATIENT, AT_ONCE = 60.0, 0.2
-# A window's program: it draws DRAWN, asks its terminal for bracketed paste, then reads its terminal raw, recording what
+# A window's program: it draws STYLED, asks its terminal for bracketed paste, then reads its terminal raw, recording what
 # it was given as VARIABLE, the device of its terminal, its pid and its parent's, and every byte it reads, under the
 # directory it is given.
 RECORDER = r"""
@@ -95,6 +95,24 @@ class Tmux:
 
     async def window(self, session: str, environment: Mapping[str, str] | None = None) -> Opened:
         return (await self._opened(session, [], environment or {}))[0]
+
+    async def made(self, session: str) -> Opened:
+        where = self._root / f"w{next(self._names)}"
+        made = await self.terminals.make(session, self._root, [sys.executable, "-c", RECORDER, str(where), STYLED, VARIABLE], self._environment, WATCHED)
+        return await self._up(made, where, drawn=True)
+
+    def lives(self, session: str) -> Watched | None:
+        lives = (
+            self._ask("show-options", "-v", "-t", session, "destroy-unattached"),
+            self._ask("show-hooks", "-t", session, "client-attached"),
+            self._ask("show-options", "-v", "-w", "-t", f"{session}:", "remain-on-exit"),
+            self._ask("show-options", "-v", "-t", session, "detach-on-destroy"),
+        )
+        # As tmux 3.8a shows them.
+        if lives != ("off\n", "client-attached[0] set-option destroy-unattached on\n", "off\n", "on\n"):
+            return None
+        columns, rows = self._ask("display-message", "-p", "-t", f"{session}:", "#{window_width} #{window_height}").split()
+        return Watched(int(columns), int(rows))
 
     def given(self, window: Opened) -> str | None:
         given = self._recorders[window.pane] / "variable"
@@ -191,13 +209,17 @@ class Tmux:
 
     async def _opened(self, session: str, wrapper: list[str], environment: Mapping[str, str]) -> tuple[Opened, Path]:
         where = self._root / f"w{next(self._names)}"
-        opened = await self.terminals.open(session, self._root, [*wrapper, sys.executable, "-c", RECORDER, str(where), DRAWN, VARIABLE], {VARIABLE: VALUE}, {**self._environment, **environment})
+        opened = await self.terminals.open(session, self._root, [*wrapper, sys.executable, "-c", RECORDER, str(where), STYLED, VARIABLE], {VARIABLE: VALUE}, {**self._environment, **environment})
+        return await self._up(opened, where, drawn=not wrapper), where
+
+    async def _up(self, opened: Opened | Unopened | Unanswered, where: Path, drawn: bool) -> Opened:
+        """`opened`'s window once its program, recording under `where`, is up, and, where it is `drawn`, has drawn."""
         assert isinstance(opened, Opened), opened
         self._recorders[opened.pane] = where
         await self._until(lambda: (where / "pid").exists() and (where / "tty").exists())
-        if not wrapper:
+        if drawn:
             await self._until(lambda: DRAWN in self._ask("capture-pane", "-p", "-t", opened.pane))
-        return opened, where
+        return opened
 
     def _ask(self, *arguments: str) -> str:
         return subprocess.run([self._tmux, "-S", str(self.socket), *arguments], capture_output=True, text=True, check=True).stdout

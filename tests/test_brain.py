@@ -25,6 +25,7 @@ from hands.clock import SYSTEM, Clock, SystemClock
 from hands.sessions.child import Children, NeverStarted, SpawnedChildren
 from hands.sessions.startsession import SESSION_GIVEN
 from hands.sessions.pseudoterminal import Pseudoterminals
+from hands.sessions.terminals import Terminals
 
 from hands.core.playback import Bookmark
 from hands.brain import configdir, mcp, pinned, process
@@ -42,7 +43,7 @@ from hands.core.stopfailure import StopFailed
 from hands.core.attention import Attention
 from hands.sessions.hookconfig import BRAIN_HOOKS, PERMISSION_HOOK_TIMEOUT_SECONDS, POST_TIMEOUT_SECONDS, relayed
 from hands.sessions.audit import Entry, Record, segment
-from conftest import spawned_brain, spawned_on, spawned_terminals, events, faked, new_sessions, onboard, PATIENCE_SECS, patiently, pin, taken, unread
+from conftest import spawned_brain, spawned_on, spawned_terminals, spawned_tmux, events, faked, new_sessions, onboard, PATIENCE_SECS, patiently, pin, taken, unread
 import turns
 from turns import RECORDINGS, prompts, stops
 from brains import dialogs, permissions, unasked
@@ -517,7 +518,7 @@ async def test_every_claude_code_of_hands_own_runs_with_its_auto_updater_off(tmp
     assert environment(tmp_path / "brain", THROUGH, inherited)["DISABLE_AUTOUPDATER"] == "1"
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     try:
-        running = await in_tmux(spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, inherited), PLAN, [str(recorder)], workspace)
+        running = await in_tmux(spawned_tmux(SYSTEM), spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, inherited), PLAN, [str(recorder)], workspace)
         assert await running.exit == 0
     finally:
         shutil.rmtree(workspace)
@@ -1283,13 +1284,12 @@ async def test_an_asker_that_stops_waiting_leaves_the_turn_to_its_stop_and_the_n
 
 
 def tmux_at(*arguments: str) -> subprocess.CompletedProcess[str]:
-    """What the user's default tmux server, the one `tmux attach` reaches, answers `arguments` with."""
-    environment = {name: value for name, value in os.environ.items() if name != "TMUX"}
-    return subprocess.run(["tmux", *arguments], capture_output=True, text=True, env=environment)
+    """What the tmux server a `tmux` typed here reaches, the brain's on this environment, answers `arguments` with."""
+    return subprocess.run(["tmux", *arguments], capture_output=True, text=True)
 
 
 @pytest.mark.outside
-async def test_the_brain_runs_in_a_tmux_session_of_its_own_on_the_default_server_that_a_person_can_attach_to(tmp_path: Path, fake_claude: Path) -> None:
+async def test_the_brain_runs_in_a_tmux_session_of_its_own_on_the_server_a_tmux_typed_here_reaches_that_a_person_can_attach_to(tmp_path: Path, fake_claude: Path) -> None:
     brain = await launched_brain(SYSTEM, launch(tmp_path), lambda _entry: None)
     try:
         session = brain_session(tmp_path / "brain")
@@ -1306,7 +1306,7 @@ async def test_the_brain_runs_in_a_tmux_session_of_its_own_on_the_default_server
 async def test_a_brain_session_a_person_is_attached_to_outlives_hands_client_and_ends_once_they_leave(tmp_path: Path) -> None:
     station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
-    running = await in_tmux(spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", "sleep 60"], workspace)
+    running = await in_tmux(spawned_tmux(SYSTEM), spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", "sleep 60"], workspace)
     try:
         session = brain_session(station.config_dir)
         await until(lambda: tmux_at("has-session", "-t", f"={session}").returncode == 0)
@@ -1330,10 +1330,10 @@ async def test_a_brain_session_a_person_is_attached_to_outlives_hands_client_and
 async def test_the_brains_exit_is_its_fritters_status_whether_it_ends_itself_or_its_session_is_ended_under_it(tmp_path: Path) -> None:
     station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
-    assert await (await in_tmux(spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", "exit 3"], workspace)).exit == 3
+    assert await (await in_tmux(spawned_tmux(SYSTEM), spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", "exit 3"], workspace)).exit == 3
     (workspace / "status").unlink()
     (workspace / "pane").unlink()
-    ended = await in_tmux(spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", "sleep 60"], workspace)
+    ended = await in_tmux(spawned_tmux(SYSTEM), spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", "sleep 60"], workspace)
     try:
         await until(lambda: tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode == 0)
         tmux_at("kill-session", "-t", f"={brain_session(station.config_dir)}")
@@ -1349,7 +1349,7 @@ async def test_a_person_who_detaches_hands_client_or_opens_a_window_beside_the_b
     station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     go = tmp_path / "go"
-    running = await in_tmux(spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", f"while [ ! -e {go} ]; do sleep 0.05; done; exit 5"], workspace)
+    running = await in_tmux(spawned_tmux(SYSTEM), spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", f"while [ ! -e {go} ]; do sleep 0.05; done; exit 5"], workspace)
     try:
         session = brain_session(station.config_dir)
         await until(lambda: tmux_at("list-clients", "-t", f"={session}").stdout.count("\n") == 1)
@@ -1376,7 +1376,7 @@ async def test_a_stopped_brain_waits_for_its_fritters_status_and_leaves_no_sessi
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     try:
         ready = tmp_path / "ready"
-        running = await in_tmux(spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", f"trap 'exit 7' HUP; touch {ready}; while :; do sleep 0.05; done"], workspace)
+        running = await in_tmux(spawned_tmux(SYSTEM), spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", f"trap 'exit 7' HUP; touch {ready}; while :; do sleep 0.05; done"], workspace)
         await until(ready.exists)
         await running.stop()
         assert running.exit.result() == 7
@@ -1395,7 +1395,7 @@ async def test_the_brains_pane_has_none_of_the_tmux_servers_own_environment(tmp_
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     try:
         seen = tmp_path / "seen"
-        assert await (await in_tmux(spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", f'printf "%s" "${{ANTHROPIC_API_KEY-unset}} $CLAUDE_CONFIG_DIR" > {seen}'], workspace)).exit == 0
+        assert await (await in_tmux(spawned_tmux(SYSTEM), spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", f'printf "%s" "${{ANTHROPIC_API_KEY-unset}} $CLAUDE_CONFIG_DIR" > {seen}'], workspace)).exit == 0
         assert seen.read_text() == f"unset {tmp_path / 'brain'}"
     finally:
         tmux_at("kill-session", "-t", "=theirs")
@@ -1457,8 +1457,8 @@ async def test_a_brain_that_never_turns_its_input_on_is_refused_with_what_it_sho
     # a loaded machine a second can pass before the pane is drawn, and the refusal would show only tmux's status line.
     panes: list[InTmux] = []
 
-    async def recording(children: Children, pseudoterminals: Pseudoterminals, processes: Processes, station: Station, account: Account, argv: Sequence[str], workspace: Path) -> InTmux:
-        panes.append(await in_tmux(children, pseudoterminals, processes, station, account, argv, workspace))
+    async def recording(terminals: Terminals, children: Children, pseudoterminals: Pseudoterminals, processes: Processes, station: Station, account: Account, argv: Sequence[str], workspace: Path) -> InTmux:
+        panes.append(await in_tmux(terminals, children, pseudoterminals, processes, station, account, argv, workspace))
         return panes[-1]
 
     monkeypatch.setattr("hands.brain.process.in_tmux", recording)
