@@ -64,6 +64,7 @@ from claudelogin import auth_status
 from sentences import PUNKT_TAB
 from fetches import Fetches, fetched_apart
 from fixtures import pins
+from fixtures.fakemachine import UNMANAGED
 import offline
 import clockwatch
 import shards
@@ -331,10 +332,9 @@ def spawned_terminals(clock: Clock) -> SpawnedPseudoterminals:
     return SpawnedPseudoterminals(spawned_on(clock))
 
 
-def spawned_brain(clock: Clock, record: Record) -> BrainStart:
-    """The brain's start on the real parties, bound by hands.daemon.cli's `brain_start`, for an `outside` test: on the
-    clock the test names, its children's events recorded with the brain's."""
-    return cli.brain_start(SpawnedChildren(clock, record), cli.spawned_pseudoterminals, record)
+# The brain's start on the real parties, bound as hands.daemon.cli binds it, for an `outside` test: on the clock and
+# record the test starts it on.
+spawned_brain: BrainStart = cli.brain_start(cli.parties_on(UNMANAGED))
 
 
 def shell_without_hands_settings() -> dict[str, str]:

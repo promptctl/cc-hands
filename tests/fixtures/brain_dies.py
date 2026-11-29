@@ -12,12 +12,12 @@ import os
 import pickle
 import sys
 
+from fakemachine import UNMANAGED
 from hands.brain.process import Launch, _child_of  # pyright: ignore[reportPrivateUsage]
 from hands.brain.session import BrainSession
 from hands.clock import SYSTEM
 from hands.daemon import cli
 from hands.sessions.audit import Entry
-from hands.sessions.child import SpawnedChildren
 
 
 def unrecorded(_entry: Entry) -> None:
@@ -26,8 +26,7 @@ def unrecorded(_entry: Entry) -> None:
 
 async def main() -> None:
     launch: Launch = pickle.load(sys.stdin.buffer)
-    started = cli.brain_start(SpawnedChildren(SYSTEM, unrecorded), cli.spawned_pseudoterminals, unrecorded)
-    brain = (await started(launch, BrainSession(launch.session))).brain
+    brain = (await cli.brain_start(cli.parties_on(UNMANAGED))(launch, BrainSession(launch.session), SYSTEM, unrecorded)).brain
     print(brain.shell, brain.pid, _child_of(brain.pid), flush=True)
     os._exit(0)
 

@@ -43,7 +43,7 @@ from hands.core.playback import Bookmark
 from hands.core.runningon import FoundOn
 from hands.core.wire import UPSTREAM, Answering, Exchanged, Heard, Observed, Received, Sent, ThroughProxy
 from hands.sessions.audit import Record
-from hands.sessions.hookconfig import DISPLAY_HOST, DISPLAY_PATH, DISPLAY_PORT
+from hands.sessions.hookconfig import DISPLAY_PATH, DISPLAY_PORT
 from hands.sessions.front import read_front
 from hands.sessions.liveness import keep_sweeping, sweep
 from hands.sessions.processes import Processes
@@ -207,7 +207,7 @@ class Mind:
     summariser: Callable[[AsideKind, str, float], Summariser]
     # [LAW:dataflow-not-control-flow] how the brain degrades hands now, as the heartbeat says it (`Brain.degraded`).
     degraded: Callable[[], tuple[heartbeat.Degradation, ...]]
-    # The model the brain runs on and the context it has used, as its start found them, which hands says as it starts.
+    # What the brain's start found of the model it runs on, which hands says as it starts.
     running_on: FoundOn
 
 
@@ -240,7 +240,7 @@ async def mind(
     try:
         station = Station(llm.config_dir, workdir(llm.config_dir), llm.model, through, environment)
         try:
-            up = await start_brain(Launch(station, llm.account, brain_instruction(log, llm.config_dir, hands, config.personality), server.config(), talk, llm.brain), session)
+            up = await start_brain(Launch(station, llm.account, brain_instruction(log, llm.config_dir, hands, config.personality), server.config(), talk, llm.brain), session, clock, record)
         except Unstartable as error:
             # hands runs on no brain it could not start: its start is refused, saying why.
             raise CannotStart(str(error)) from error
@@ -323,7 +323,7 @@ async def run(
         tap = await serve_tap(home.wire, tap_observer(logged, sessions.hear), record, clock=clock)
         held.push_async_callback(tap.close)
         run_start.heard(tap=home.wire)
-        display = await serve_display(sessions, DISPLAY_HOST, DISPLAY_PORT, DISPLAY_PATH, record)
+        display = await serve_display(sessions, DISPLAY_PORT, DISPLAY_PATH, record)
         held.push_async_callback(display.cleanup)
         # [LAW:one-source-of-truth] the address the server bound, which the hooks' DISPLAY_URL must name.
         [(display_host, display_port, *_)] = display.addresses

@@ -156,7 +156,7 @@ class Hands:
     errors: list[ErrorFrame]
     # The directory the brain works in, where what it makes is made.
     workdir: Path
-    # The model the brain runs on and the context it has used, as its start found them.
+    # What the brain's start found of the model it runs on.
     running_on: FoundOn
 
     async def until(self, what: Callable[[], bool]) -> None:
@@ -277,7 +277,7 @@ async def hands(tmp_path: Path, mock_api: MockApi, mock_binary: Path, claude_cod
         config = VoiceConfig(llm=ClaudeCodeBackend(model="claude-sonnet-5-5", config_dir=brain, account=ACCOUNT, brain=_runnable(brain)), voice=voicechoice.DEFAULT)
         out = Spoken()
         store = SummaryStore(Summaries(tmp_path / "summaries.db"))
-        async with mind(SYSTEM, spawned_brain(SYSTEM, recorded.append), config, [], BrainDoor({}, [stay_silent_tool()], Home(tmp_path / "hands"), lambda: None, Switches(Player(lambda _entry: None))), lambda: "", unread, lambda: "screen", lambda: "shortcut", refocus, proxy.through, wire, store, tmp_path / "audit", "hands", recorded.append, environment, out.next_barge_in, Attention) as minded:
+        async with mind(SYSTEM, spawned_brain, config, [], BrainDoor({}, [stay_silent_tool()], Home(tmp_path / "hands"), lambda: None, Switches(Player(lambda _entry: None))), lambda: "", unread, lambda: "screen", lambda: "shortcut", refocus, proxy.through, wire, store, tmp_path / "audit", "hands", recorded.append, environment, out.next_barge_in, Attention) as minded:
             async with running([minded.llm, out]) as run:
                 watches = [asyncio.create_task(watch.run(), name=watch.name) for watch in minded.watches]
                 try:

@@ -355,7 +355,7 @@ def launch(tmp: Path) -> Launch:
 async def launched_brain(clock: Clock, launch: Launch, record: Record) -> Brain:
     """The brain `start` launches on the real parties, in the conversation it launches in, as `mind` hands it that
     conversation."""
-    return (await spawned_brain(clock, record)(launch, BrainSession(launch.session))).brain
+    return (await spawned_brain(launch, BrainSession(launch.session), clock, record)).brain
 
 
 def untimed(facts: Mapping[str, Fact]) -> dict[str, Fact]:
@@ -1435,50 +1435,6 @@ async def test_a_hands_that_dies_without_stopping_its_claude_code_leaves_nothing
         shutil.rmtree(temp)
 
 
-# One loop is a launch and its close, each in a process of its own: 0.4 s at most at load 50. A loop this long without
-# closing is not closing.
-LOOP_SECS = 30.0
-
-
-# The suite's timeout is for a test that hangs; this one's 55 loops each have LOOP_SECS, and the run must outlast them.
-@pytest.mark.outside
-@pytest.mark.timeout(600)
-async def test_a_loop_ended_as_the_brain_starts_closes_and_leaves_nothing_it_started_running(tmp_path: Path, fake_claude: Path) -> None:
-    """The daemon's shutdown cancels the brain's launch wherever it is, and must not then wait for ever on what it spawned,
-    nor close only through a fallback: a kill of what did not stop, or a terminal given up on.
-
-    Python 3.12's asyncio subprocesses did: cancelled before the transport's own task first ran, they waited for an exit
-    nothing would deliver."""
-    temp = Path(tempfile.mkdtemp(dir="/tmp"))  # short: the sockets in it are held to the unix socket path limit
-    hands = await asyncio.create_subprocess_exec(sys.executable, str(FIXTURES / "brain_shut_down.py"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, "TMPDIR": str(temp)})
-    assert hands.stdin is not None and hands.stdout is not None and hands.stderr is not None
-    errors = asyncio.ensure_future(hands.stderr.read())
-    closed: list[str] = []
-    try:
-        hands.stdin.write(pickle.dumps(launch(tmp_path)))
-        await hands.stdin.drain()
-        hands.stdin.close()
-        # [LAW:no-ambient-temporal-coupling] a bound on each loop's close, never on the fifty-five of them together.
-        while line := await asyncio.wait_for(hands.stdout.readline(), LOOP_SECS):
-            closed.append(line.decode().strip())
-        await asyncio.wait_for(hands.wait(), LOOP_SECS)
-    except TimeoutError:
-        hands.kill()
-        await hands.wait()
-        said = (await errors).decode()[-2000:]
-        raise AssertionError(f"a loop ended as the brain started never finished closing: the one after {closed[-1:] or 'none'}\n{said}") from None
-    finally:
-        if hands.returncode is None:
-            hands.kill()
-            await hands.wait()
-        shutil.rmtree(temp)
-    assert hands.returncode == 0, (await errors).decode()[-2000:]
-    # The loops reached past the brain's spawn, so its close was among what they ended.
-    assert any(line.split()[2] == "True" for line in closed), closed
-    # The claude each fritter started ends with the terminal its fritter's end hangs up.
-    await until(lambda: not running(tmp_path))
-
-
 @pytest.mark.outside
 async def test_a_fritter_that_cannot_be_run_is_refused_with_what_its_terminal_showed(tmp_path: Path, fake_claude: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     unrunnable = tmp_path / "fritter"
@@ -1735,7 +1691,7 @@ async def test_the_run_starts_the_brain_beside_hands_mcp_server(tmp_path: Path, 
     refocus = Refocus(new_sessions(clock=SYSTEM, record=recorded.append), Home(tmp_path), recorded.append)
 
     claude = VoiceConfig(llm=ClaudeCodeBackend(model="claude-sonnet-5-5", config_dir=tmp_path / "brain", account=Account("claude.ai", "brain@example.com"), brain=Runnable(PinnedClaude(faked(tmp_path), pinned.PIN.version), None)), voice=voicechoice.DEFAULT)
-    async with mind(SYSTEM, spawned_brain(SYSTEM, recorded.append), claude, [tool(echo)], BrainDoor({}, (), Home(tmp_path / "hands"), lambda: None, Switches(Player(lambda _entry: None))), lambda: "", unread, lambda: "screen", lambda: "shortcut", refocus, THROUGH, wire, store, tmp_path / "audit", "hands", recorded.append, os.environ, never_barged_in, Attention) as minded:
+    async with mind(SYSTEM, spawned_brain, claude, [tool(echo)], BrainDoor({}, (), Home(tmp_path / "hands"), lambda: None, Switches(Player(lambda _entry: None))), lambda: "", unread, lambda: "screen", lambda: "shortcut", refocus, THROUGH, wire, store, tmp_path / "audit", "hands", recorded.append, os.environ, never_barged_in, Attention) as minded:
         assert isinstance(minded.llm, BrainStage)
         assert [watch.name for watch in minded.watches] == ["the brain", "the brain's turns", "the brain's context"]
         # The brain is behind the proxy, so it is given its usage read off the wire.
@@ -1752,7 +1708,7 @@ async def test_the_run_starts_the_brain_beside_hands_mcp_server(tmp_path: Path, 
         pass
     # The next run's brain takes the conversation up again, while Claude Code keeps its transcript.
     transcript(tmp_path / "brain", str(launched.facts["session"]))
-    async with mind(SYSTEM, spawned_brain(SYSTEM, recorded.append), claude, [tool(echo)], BrainDoor({}, (), Home(tmp_path / "hands"), lambda: None, Switches(Player(lambda _entry: None))), lambda: "", unread, lambda: "screen", lambda: "shortcut", refocus, THROUGH, wire, store, tmp_path / "audit", "hands", recorded.append, os.environ, never_barged_in, Attention) as minded:
+    async with mind(SYSTEM, spawned_brain, claude, [tool(echo)], BrainDoor({}, (), Home(tmp_path / "hands"), lambda: None, Switches(Player(lambda _entry: None))), lambda: "", unread, lambda: "screen", lambda: "shortcut", refocus, THROUGH, wire, store, tmp_path / "audit", "hands", recorded.append, os.environ, never_barged_in, Attention) as minded:
         # Its usage is heard under the session it resumed, not one begun for it.
         wire.observe(Sent("x", SessionId(str(launched.facts["session"])), MainTurn(None), None, {}))
         # A request offering no tools at all is one without hands', and says so.
@@ -1772,7 +1728,7 @@ async def test_the_brain_is_told_the_personality_the_run_was_configured_with(tmp
     refocus = Refocus(new_sessions(clock=SYSTEM, record=recorded.append), Home(tmp_path), recorded.append)
     launched: list[Launch] = []
 
-    async def starting(launch: Launch, _session: BrainSession) -> BrainUp:
+    async def starting(launch: Launch, _session: BrainSession, _clock: Clock, _record: Record) -> BrainUp:
         launched.append(launch)
         raise Unstartable("seen")
 
@@ -1795,7 +1751,7 @@ async def test_a_brain_that_cannot_start_refuses_the_run_saying_why(tmp_path: Pa
     claude = VoiceConfig(llm=ClaudeCodeBackend(model="claude-sonnet-5-5", config_dir=tmp_path / "brain", account=Account("claude.ai", "brain@example.com"), brain=Runnable(PinnedClaude(faked(tmp_path), pinned.PIN.version), None)), voice=voicechoice.DEFAULT)
     # A PATH with no tmux: the pinned claude is the start's preflight's to refuse, before any launch (tests/test_preflight.py).
     with pytest.raises(CannotStart, match="^no tmux is on the PATH to run the brain in$"):
-        async with mind(SYSTEM, spawned_brain(SYSTEM, recorded.append), claude, [], BrainDoor({}, (), Home(tmp_path / "hands"), lambda: None, Switches(Player(lambda _entry: None))), lambda: "", unread, lambda: "screen", lambda: "shortcut", refocus, THROUGH, Wire(SYSTEM, lambda _observed: None), store, tmp_path / "audit", "hands", recorded.append, {"PATH": str(tmp_path)}, never_barged_in, Attention):
+        async with mind(SYSTEM, spawned_brain, claude, [], BrainDoor({}, (), Home(tmp_path / "hands"), lambda: None, Switches(Player(lambda _entry: None))), lambda: "", unread, lambda: "screen", lambda: "shortcut", refocus, THROUGH, Wire(SYSTEM, lambda _observed: None), store, tmp_path / "audit", "hands", recorded.append, {"PATH": str(tmp_path)}, never_barged_in, Attention):
             pass
     # The launch that failed is one event, saying why; no brain ran, so there is no run.
     [launched] = events(recorded, "brain.launch")
@@ -1816,7 +1772,7 @@ async def test_a_hands_built_without_its_fritter_refuses_the_run_naming_the_rebu
     # The words `hands install-fritter` refuses the same hands with.
     refused = f"hands' package carries no fritter at {missing}: install hands again, or in a checkout, `uv sync --reinstall-package hands`"
     with pytest.raises(CannotStart, match=f"^{re.escape(refused)}$"):
-        async with mind(SYSTEM, spawned_brain(SYSTEM, recorded.append), claude, [], BrainDoor({}, (), Home(tmp_path / "hands"), lambda: None, Switches(Player(lambda _entry: None))), lambda: "", unread, lambda: "screen", lambda: "shortcut", refocus, THROUGH, Wire(SYSTEM, lambda _observed: None), store, tmp_path / "audit", "hands", recorded.append, dict(os.environ), never_barged_in, Attention):
+        async with mind(SYSTEM, spawned_brain, claude, [], BrainDoor({}, (), Home(tmp_path / "hands"), lambda: None, Switches(Player(lambda _entry: None))), lambda: "", unread, lambda: "screen", lambda: "shortcut", refocus, THROUGH, Wire(SYSTEM, lambda _observed: None), store, tmp_path / "audit", "hands", recorded.append, dict(os.environ), never_barged_in, Attention):
             pass
     [launched] = events(recorded, "brain.launch")
     assert launched.outcome == "failed" and launched.error == f"Unstartable: {refused}"

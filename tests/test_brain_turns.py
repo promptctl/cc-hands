@@ -3,10 +3,12 @@ Code takes and tells to the turns it asked, and answers the hooks it posts, with
 
 from types import SimpleNamespace
 import asyncio
+import contextlib
 import os
 import json
 import threading
 import re
+import shutil
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import cast
@@ -19,7 +21,8 @@ from hands.brain import process
 from hands.brain.configdir import Unstartable
 from hands.sessions.reader import Reader
 from hands.brain.session import BrainSession
-from hands.brain.process import BROKEN, EXIT_SECONDS, INTERRUPT_SECONDS, LET_GO, NOBODY, STOPPED, SUBMIT, LOOK_SECONDS, SETTLE_SECONDS, TAKE_SECONDS, UNREAD, UNVOICED, Asked, Brain, BrainAnswered, BrainGone, BrainStopped, HookListener, Posting, Untaken, _Turn, listen_on_loopback  # pyright: ignore[reportPrivateUsage]
+from hands.brain.process import BROKEN, EXIT_SECONDS, INTERRUPT_SECONDS, LET_GO, NOBODY, STOPPED, SUBMIT, LOOK_SECONDS, SETTLE_SECONDS, TAKE_SECONDS, UNREAD, UNVOICED, Asked, Brain, BrainAnswered, BrainGone, BrainStopped, PaneEnd, Untaken, _Turn  # pyright: ignore[reportPrivateUsage]
+from hands.brain.hooklistener import HookListener, Posting, listen_on_loopback
 from hands.core.effects import Allow, Deny, Effect, HookReply, Submitted, Summarise, ToldByRecord, ToldByStop, TurnEnding
 from hands.core.runningon import RunningOn
 from hands.core.stopfailure import LoginExpired, StopFailed
@@ -29,6 +32,7 @@ from hands.sessions.audit import Entry, LoginReported, Record
 from conftest import events, laid_out, patiently, settled, taken
 from turns import RECORDINGS, Line, Posted, Recording, StatusSet, Written, played, project_name, shifted, status_file, transcribed
 from fakechildren import FakeChildren
+from fakelistener import FakeListener
 from fixtures.pins import LAID_OUT
 from hands.core.session import Runnable
 from hands.daemon import readiness
@@ -151,7 +155,7 @@ def _built(
     clock: VirtualClock,
     record: Record = lambda _entry: None,
     *,
-    listener: "_Listener | None" = None,
+    listener: FakeListener | None = None,
     sockets: Path = Path("/brain/sockets"),
     config_dir: Path = CONFIG,
     launched: Span | None = None,
@@ -160,7 +164,11 @@ def _built(
     """A brain built as `start` builds it, of fakes: its terminal and typist the test's, fritter 4241 wrapping Claude
     Code PID in session SESSION, working in CWD; read as `reading` reads it, on `clock`, which only the test moves."""
     keys = _Keys()
-    brain = Brain(keys, 4241, 4240, BrainSession(SessionId(SESSION)), keys, (_Listener() if listener is None else listener).listening, sockets, config_dir, Path(CWD), record, _launch(clock) if launched is None else launched, clock, reading)
+    # What the start takes and hands the brain, but its pane, which is the test's terminal.
+    taken = contextlib.AsyncExitStack()
+    taken.push_async_callback((FakeListener() if listener is None else listener).close)
+    taken.callback(shutil.rmtree, sockets)
+    brain = Brain(keys, 4241, 4240, BrainSession(SessionId(SESSION)), keys, taken, config_dir, Path(CWD), record, _launch(clock) if launched is None else launched, clock, reading)
     return brain, keys
 
 
@@ -400,12 +408,12 @@ async def test_a_brain_whose_reading_failed_still_lets_go_of_what_it_held_as_it_
     async def reading(_reader: Reader) -> None:
         raise OSError("the transcript went")
 
-    listener = _Listener()
+    listener = FakeListener()
     (tmp_path / "sockets").mkdir()
     brain, _ = _built(VirtualClock(), recorded.append, listener=listener, sockets=tmp_path / "sockets", reading=reading)
     await asyncio.wait({brain._reading})  # pyright: ignore[reportPrivateUsage]
     await brain.stop()
-    assert (listener.cleaned, (tmp_path / "sockets").exists()) == (True, False)
+    assert (listener.let_go, (tmp_path / "sockets").exists()) == (True, False)
     with pytest.raises(OSError, match="the transcript went"):
         brain._reading.result()  # pyright: ignore[reportPrivateUsage]
     [shutdown] = events(recorded, "brain.shutdown")
@@ -895,8 +903,9 @@ class _Keys:
             self.before[key]()
         self.claude_code.key(tmux_key(key))
 
-    async def stop(self) -> None:
+    async def stop(self) -> PaneEnd:
         self.exit.set_result(0)
+        return "ended"
 
     async def screen(self) -> str:
         self.looked += 1
@@ -910,19 +919,6 @@ class _Keys:
 def _keys(brain: Brain) -> _Keys:
     """The typist of the test's that `_built` built `brain` with."""
     return cast(_Keys, brain._typist)  # pyright: ignore[reportPrivateUsage]
-
-
-class _Listener:
-    """The brain's hook listener, as the stop lets go of it, where no hook is posted: whether it was let go of."""
-
-    cleaned = False
-
-    @property
-    def listening(self) -> HookListener:
-        return HookListener("http://127.0.0.1:9", self._close)
-
-    async def _close(self) -> None:
-        self.cleaned = True
 
 
 async def passed(clock: VirtualClock, seconds: float) -> None:
@@ -1673,7 +1669,7 @@ async def test_a_turn_in_flight_whose_escape_is_refused_as_claude_code_s_own_tur
 
 async def test_a_brain_stopped_while_a_stop_of_its_own_holds_ctrl_c_ends_its_terminal_only_once_the_key_has_gone(tmp_path: Path) -> None:
     recorded: list[Entry] = []
-    listener = _Listener()
+    listener = FakeListener()
     (tmp_path / "sockets").mkdir()
     brain, keys = _built(VirtualClock(), recorded.append, listener=listener, sockets=tmp_path / "sockets")
     gate = threading.Event()
@@ -1682,7 +1678,7 @@ async def test_a_brain_stopped_while_a_stop_of_its_own_holds_ctrl_c_ends_its_ter
         stopping = asyncio.ensure_future(brain.stop())
         await settled()
         # The terminal still takes keys: the stop waits on its own work first.
-        assert (stopping.done(), keys.exit.done(), listener.cleaned) == (False, False, False)
+        assert (stopping.done(), keys.exit.done(), listener.let_go) == (False, False, False)
         # No turn is asked of a brain being stopped, the turn in flight still running or not.
         with pytest.raises(BrainGone, match="being stopped"):
             await brain.ask("and now?", unasked)
@@ -1690,14 +1686,14 @@ async def test_a_brain_stopped_while_a_stop_of_its_own_holds_ctrl_c_ends_its_ter
         gate.set()
     await stopping
     assert (keys.pressed, turn.answered.result(), keys.exit.done()) == ([" hello", "escape", "ctrl_c"], BrainStopped(), True)
-    assert (listener.cleaned, (tmp_path / "sockets").exists(), brain._reading.cancelled()) == (True, False, True)  # pyright: ignore[reportPrivateUsage]
+    assert (listener.let_go, (tmp_path / "sockets").exists(), brain._reading.cancelled()) == (True, False, True)  # pyright: ignore[reportPrivateUsage]
     [shutdown] = events(recorded, "brain.shutdown")
     assert (shutdown.outcome, shutdown.facts["interrupted"], shutdown.facts["waited_after_exit"]) == ("ok", True, 0)
 
 
 async def test_a_brain_stop_cancelled_while_it_drains_still_ends_the_terminal_and_lets_go_of_everything(tmp_path: Path) -> None:
     recorded: list[Entry] = []
-    listener = _Listener()
+    listener = FakeListener()
     (tmp_path / "sockets").mkdir()
     brain, keys = _built(VirtualClock(), recorded.append, listener=listener, sockets=tmp_path / "sockets")
     gate = threading.Event()
@@ -1715,7 +1711,7 @@ async def test_a_brain_stop_cancelled_while_it_drains_still_ends_the_terminal_an
         await stopping
     # The shutdown runs on, whole, however its caller left it: a stop made again awaits that one.
     await brain.stop()
-    assert (keys.exit.done(), listener.cleaned, (tmp_path / "sockets").exists(), brain._reading.cancelled()) == (True, True, False, True)  # pyright: ignore[reportPrivateUsage]
+    assert (keys.exit.done(), listener.let_go, (tmp_path / "sockets").exists(), brain._reading.cancelled()) == (True, True, False, True)  # pyright: ignore[reportPrivateUsage]
     assert [shutdown.outcome for shutdown in events(recorded, "brain.shutdown")] == ["ok"]
 
 

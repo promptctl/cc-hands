@@ -66,7 +66,7 @@ async def test_the_route_applies_what_was_displayed_and_refuses_anything_else() 
     sessions = Applying()
     port = _free_port()
     recorded: list[Entry] = []
-    runner = await serve_display(sessions, "127.0.0.1", port, "/hands/display", recorded.append)  # pyright: ignore[reportArgumentType]  (only now() and apply() are asked)
+    runner = await serve_display(sessions, port, "/hands/display", recorded.append)  # pyright: ignore[reportArgumentType]  (only now() and apply() are asked)
     try:
         async with aiohttp.ClientSession() as client:
             async with client.post(f"http://127.0.0.1:{port}/hands/display", json=DISPLAYED) as taken:
@@ -91,7 +91,7 @@ async def test_a_daemon_that_cannot_take_the_port_does_not_start() -> None:
         held.listen()
         port = held.getsockname()[1]
         with pytest.raises(RuntimeError, match=f"127.0.0.1:{port}"):
-            await serve_display(Applying(), "127.0.0.1", port, "/hands/display", lambda _: None)  # pyright: ignore[reportArgumentType]
+            await serve_display(Applying(), port, "/hands/display", lambda _: None)  # pyright: ignore[reportArgumentType]
 
 
 def _free_port() -> int:

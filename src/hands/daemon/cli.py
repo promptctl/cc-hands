@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Literal, TextIO, cast
 from loguru import logger
 
 from hands.brain import configdir, pinned
+from hands.brain.hooklistener import Listen, listen_on_loopback
 from hands.clock import SYSTEM, Clock
 from hands.daemon import exits, indicator, preflight, readiness, update, watchdog
 from hands.daemon.indicatorprocess import Indicators, SpawnedIndicators
@@ -206,7 +207,8 @@ def spawned_pseudoterminals(clock: Clock, emit: Callable[[wide.WideEvent], None]
 class Parties:
     """[LAW:effects-at-boundaries] what every command reaches the world through, bound once by `entry`: the processes it
     reads and signals, what shows a run's indicator, the Mac whose Claude Code policy the brain runs under, what makes
-    the children each command runs, and what makes the pseudo-terminals a command runs a program on.
+    the children each command runs, what makes the pseudo-terminals a command runs a program on, and what the brain's
+    hooks are heard through.
 
     [LAW:locality-or-seam] handed down whole, so a party the root gains is a field here and its binding in `entry`, and
     only what reaches it changes."""
@@ -216,23 +218,29 @@ class Parties:
     machine: configdir.Machine
     children_on: ChildrenOn
     pseudoterminals_on: PseudoterminalsOn
+    listen: Listen
+
+
+def parties_on(machine: configdir.Machine) -> Parties:
+    """[LAW:one-source-of-truth] the real parties, on this Mac's processes, with the brain under `machine`'s policy: what
+    `entry` binds."""
+    return Parties(processes=KERNEL, indicators=SpawnedIndicators(), machine=machine, children_on=SpawnedChildren, pseudoterminals_on=spawned_pseudoterminals, listen=listen_on_loopback)
 
 
 def entry() -> int:
     """The `hands` script: loguru's default sink, DEBUG on stderr, let go of once as the process starts, so what it prints
     is the terminal's that `logging_to` sets up; then the command its arguments name."""
     logger.remove(0)
-    return main(parties=Parties(processes=KERNEL, indicators=SpawnedIndicators(), machine=configdir.this_machine(), children_on=SpawnedChildren, pseudoterminals_on=spawned_pseudoterminals))
+    return main(parties=parties_on(configdir.this_machine()))
 
 
-def brain_start(children: Children, pseudoterminals_on: PseudoterminalsOn, record: audit.Record) -> "BrainStart":
-    """[LAW:one-source-of-truth] the brain's start, as every run binds it: on `children` and their clock, hands' client of
-    its pane on the pseudo-terminals `pseudoterminals_on` makes on that clock, its events in `record`, and its hooks heard
-    on loopback."""
-    # Imported here, as in `loaded`, so that `hands status` answers without loading Pipecat.
+def brain_start(parties: Parties) -> "BrainStart":
+    """[LAW:one-source-of-truth] the brain's start, as every run binds it: on the children, the pseudo-terminals and the
+    hook listener `parties` make for it, on the clock and record of the unit that starts it."""
+    # Imported here, so that `hands status` answers without loading Pipecat.
     from hands.brain import process
 
-    return partial(process.start, record=record, children=children, pseudoterminals_on=pseudoterminals_on, listen=process.listen_on_loopback)
+    return partial(process.start, children_on=parties.children_on, pseudoterminals_on=parties.pseudoterminals_on, listen=parties.listen)
 
 
 # [LAW:effects-at-boundaries] the one clock every command reads time, ids, and randomness from, the pin of the Claude
@@ -715,7 +723,7 @@ def loaded(clock: Clock, parties: Parties, home: Home, pin: pinned.Pin, environm
     # [LAW:effects-at-boundaries] the run's one adapter of the user's tmux servers, found on the run's PATH once; its
     # fritters' and the Mac's screen's are built with the run.
     terminals = tmux.on_path(children, path)
-    start_brain = brain_start(children, parties.pseudoterminals_on, record)
+    start_brain = brain_start(parties)
     # This run is hands running, and the backend it reaches is the one it was configured on.
     running = readiness.Ready("hands running", f"hands is running here: pid {os.getpid()}")
 

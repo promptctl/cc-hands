@@ -490,7 +490,7 @@ async def test_a_start_says_where_the_run_listens_as_it_serves_each(monkeypatch:
     def refused(_checked: preflight.Preflight) -> run.Configured:
         raise CannotStart("no key")
 
-    async def unstarted(_launch: process.Launch, _session: BrainSession) -> process.BrainUp:
+    async def unstarted(_launch: process.Launch, _session: BrainSession, _clock: Clock, _record: audit.Record) -> process.BrainUp:
         raise AssertionError("a run refused at its settings started its brain")
 
     run_start = Start(restarted=False, clock=SYSTEM)
