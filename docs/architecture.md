@@ -2251,7 +2251,8 @@ back to the front, and at a press, the gesture a browser may wait for. One that 
 button, and no call ends for it. The microphone's state as the channel opens, and each change of it, is told to hands
 as `{"kind": "microphone", "state": …, "why": …}`, one `phone.microphone` event each, failed with why its waking
 failed, and it moves nothing. A release made while the microphone sleeps waits on no audio only because the tap
-answers its mark while its audio is suspended: so in Chromium (measured 2026-11-29); Safari is unmeasured.
+answers its mark while its audio is suspended: so in Chromium and in Playwright's WebKit 27.2 (measured 2026-11-29),
+while an iPhone's `interrupted`, which only iOS makes, is unmeasured.
 
 The channel also carries the transcript (`hands.voice.transcript`), which the page
 keeps under a button, hidden until asked for. Every message on it is one JSON
