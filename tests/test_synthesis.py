@@ -8,7 +8,7 @@ from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.microphone import Playout
 from hands.voice.synthesis import Chunking, Cutter, Ended, Made, SpeakingIn, Synthesis, Syntheses, Taken
-from test_microphone import Device, Room, _unfailing  # pyright: ignore[reportPrivateUsage]
+from test_microphone import Device, Room, unfailing
 
 CHUNKING = Chunking(size=8, rate=16_000)
 
@@ -131,7 +131,7 @@ def test_a_cue_inside_a_synthesis_does_not_hide_the_gap_after_it() -> None:
     events: list[WideEvent] = []
     syntheses, alba = Syntheses(events.append), _synthesis()
     device = Device()
-    playout = Playout(device.open, Room(), 16_000, 1, _unfailing, syntheses.took)
+    playout = Playout(device.open, Room(), 16_000, 1, unfailing, syntheses.took)
     syntheses.opened(alba)
     playout.write(b"\x01" * 640, alba)
     device.take()
@@ -182,7 +182,7 @@ def test_a_synthesis_whose_end_never_came_out_is_still_one_event_as_the_speaker_
 def test_the_playout_says_whose_each_byte_taken_is_and_lets_a_synthesis_s_end_out_behind_its_last_byte() -> None:
     reports: list[Taken] = []
     device = Device()
-    playout = Playout(device.open, Room(), 16_000, 1, _unfailing, reports.append)
+    playout = Playout(device.open, Room(), 16_000, 1, unfailing, reports.append)
     alba, mary = _synthesis("alba"), _synthesis("mary")
     ended = Ended(alba, "cut")
     device.take()  # nothing written yet: the device plays silence, and nothing is said of it
@@ -199,7 +199,7 @@ def test_the_playout_says_whose_each_byte_taken_is_and_lets_a_synthesis_s_end_ou
 def test_a_playout_closed_with_ends_still_waiting_lets_each_out() -> None:
     reports: list[Taken] = []
     device = Device()
-    playout = Playout(device.open, Room(), 16_000, 1, _unfailing, reports.append)
+    playout = Playout(device.open, Room(), 16_000, 1, unfailing, reports.append)
     alba = _synthesis()
     ended = Ended(alba, "cut")
     playout.write(b"\x01" * 400, alba)

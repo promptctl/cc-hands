@@ -2,7 +2,6 @@
 
 import asyncio
 import contextlib
-import itertools
 import threading
 import time
 from collections.abc import Mapping
@@ -32,7 +31,7 @@ from hands.sessions.audit import Entry, Record
 from hands.sessions.wide import WideEvent, begun
 from hands.voice.clipowner import ClipOwner
 from hands.voice.cues import OPENED, sound
-from hands.voice.echo import Cancelled
+from hands.voice.echo import Cancelled, Echo
 from hands.voice.clips import Played, Reference, Playhead
 from hands.voice.devicechoice import Auto, BuiltIns, Choices, Closed, DefaultDevices, Hardware, Instead, Missing, Named, Off, OnDefault, OnNamed, Placement
 from hands.voice.microphone import WRITE_AHEAD_SECS, Attached, Devices, Input, KeyedAudioTransport, NoInput, NoOutput, Output, Playout, PortAudio, Pull
@@ -85,7 +84,7 @@ class Rig:
         self.played: list[Played] = []
         self.room = Room()
         params = LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True)
-        self.transport = KeyedAudioTransport(self.clock, params, self.key, self.phone, lambda _: None, echo=lambda: self.room)
+        self.transport = KeyedAudioTransport(self.clock, params, self.key, self.phone, lambda _: None, echo=self.room, next_echo=lambda: self.room)
         self.speaker = self.transport.output()
         self.microphone = self.transport.input()
         self.microphone._sample_rate = 16000  # pyright: ignore[reportPrivateUsage]
@@ -381,10 +380,9 @@ NONE_BUILT_IN = BuiltIns(lambda _: False, lambda _: False)
 def lost_transport(log: list[str], events: list[Entry] | None = None, choices: Choices = Choices(), built_ins: BuiltIns = NONE_BUILT_IN) -> KeyedAudioTransport:
     params = LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True)
     hardware = iter([Hardware(DefaultDevices(input=1, output=1)), Hardware(DefaultDevices(input=2, output=2))])
-    cancellers = iter(Room() for _ in itertools.count(1))
     record: Record = (lambda _: None) if events is None else events.append
     transport = KeyedAudioTransport(SYSTEM, 
-        params, PushToTalk(SYSTEM, lambda _: None), _phone(), record, portaudio=lambda: FreshPortAudio(log), hardware=lambda: next(hardware), built_ins=built_ins, echo=lambda: next(cancellers),
+        params, PushToTalk(SYSTEM, lambda _: None), _phone(), record, portaudio=lambda: FreshPortAudio(log), hardware=lambda: next(hardware), built_ins=built_ins, echo=Room(), next_echo=Room,
         choices=choices,
     )
     speaker, microphone = transport.output(), transport.input()
@@ -476,6 +474,21 @@ async def test_a_reopen_whose_microphone_fails_to_open_stops_the_speaker_it_star
     assert log[log.index("open speaker") :] == ["open speaker", "stop new speaker", "close new speaker"]
 
 
+async def test_a_reopen_whose_canceller_cannot_be_made_ends_no_portaudio_and_starts_none(lost: Lost) -> None:
+    """The streams' canceller is made before PortAudio is ended: one whose model's parts cannot be built fails the reopen
+    with the transport's PortAudio still alive and none started that nothing holds."""
+    log: list[str] = []
+    transport = lost(log)
+
+    def unmade() -> Echo:
+        raise ValueError("Could not open 'dtln_aec_512_1.tflite'.")
+
+    setattr(transport, "_next_echo", unmade)
+    with pytest.raises(ValueError, match="Could not open"):
+        await transport.reopen()
+    assert log == ["stop old speaker", "close old speaker", "stop old microphone", "close old microphone"]
+
+
 async def test_a_frame_given_while_the_transport_reopens_waits_and_plays_on_the_new_stream(devices: Rig) -> None:
     old = devices.speaker.detach()
     devices.clock.at = 1.0
@@ -538,7 +551,7 @@ def test_a_param_only_pipecats_audio_task_applies_is_refused_as_the_transport_is
     only that task applies is refused, never ignored."""
     params = LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True, **ignored)
     with pytest.raises(ValueError, match="unfiltered"):
-        KeyedAudioTransport(SYSTEM, params, PushToTalk(SYSTEM, lambda _: None), _phone(), lambda _: None)
+        KeyedAudioTransport(SYSTEM, params, PushToTalk(SYSTEM, lambda _: None), _phone(), lambda _: None, echo=Room(), next_echo=Room)
 
 
 async def test_the_streams_are_opened_as_pipecat_opens_them() -> None:
@@ -546,9 +559,9 @@ async def test_the_streams_are_opened_as_pipecat_opens_them() -> None:
     ours, pipecats = FreshPortAudio([]), FreshPortAudio([])
     params = LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True)
     setup = FrameProcessorSetup(clock=SystemClock(), task_manager=TaskManager(), pipeline_worker=cast(Any, None), audio_in_sample_rate=16000, audio_out_sample_rate=24000)
-    speaker = KeyedAudioTransport(SYSTEM, params, PushToTalk(SYSTEM, lambda _: None), _phone(), lambda _: None).output()
+    speaker = KeyedAudioTransport(SYSTEM, params, PushToTalk(SYSTEM, lambda _: None), _phone(), lambda _: None, echo=Room(), next_echo=Room).output()
     for portaudio, output, input_ in (
-        (ours, speaker, KeyedAudioTransport(SYSTEM, params, PushToTalk(SYSTEM, lambda _: None), _phone(), lambda _: None).input()),
+        (ours, speaker, KeyedAudioTransport(SYSTEM, params, PushToTalk(SYSTEM, lambda _: None), _phone(), lambda _: None, echo=Room(), next_echo=Room).input()),
         (pipecats, LocalAudioOutputTransport(cast(pyaudio.PyAudio, pipecats), params), LocalAudioInputTransport(cast(pyaudio.PyAudio, pipecats), params)),
     ):
         setattr(output, "_py_audio", portaudio)
@@ -597,7 +610,7 @@ async def test_with_no_microphone_left_the_transport_reopens_to_speak_and_says_i
 
 async def test_a_daemon_started_with_no_microphone_runs_rather_than_failing_its_setup() -> None:
     params = LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True)
-    transport = KeyedAudioTransport(SYSTEM, params, PushToTalk(SYSTEM, lambda _: None), _phone(), lambda _: None, portaudio=lambda: DeafPortAudio([]), hardware=lambda: Hardware(DefaultDevices(0, 1)), echo=Room)
+    transport = KeyedAudioTransport(SYSTEM, params, PushToTalk(SYSTEM, lambda _: None), _phone(), lambda _: None, portaudio=lambda: DeafPortAudio([]), hardware=lambda: Hardware(DefaultDevices(0, 1)), echo=Room(), next_echo=Room)
     assert not transport.deaf  # nothing is said of hearing before setup opens the microphone
     setup = FrameProcessorSetup(clock=SystemClock(), task_manager=TaskManager(), pipeline_worker=cast(Any, None), audio_in_sample_rate=16000, audio_out_sample_rate=24000)
     await transport.input().setup(setup)
@@ -680,7 +693,7 @@ async def test_a_synthesis_s_end_goes_where_its_bytes_went_through_a_reopen_unti
 
 def test_the_canceller_is_given_the_syntheses_in_each_buffer_the_device_takes_and_where_in_each_it_began() -> None:
     room, device = Room(), Device()
-    playout = Playout(device.open, room, 16000, 1, _unfailing, _unreported)
+    playout = Playout(device.open, room, 16000, 1, unfailing, unreported)
     alba, mary = _synthesis("alba"), _synthesis("mary")
     playout.write(LOUD[:400], alba)
     playout.write(LOUD[:400], mary)
@@ -749,11 +762,11 @@ class Device:
     def close(self) -> None: ...
 
 
-def _unfailing(error: Exception) -> None:
+def unfailing(error: Exception) -> None:
     raise AssertionError(f"the playout failed: {error}")
 
 
-def _unreported(taken: Taken) -> None:
+def unreported(taken: Taken) -> None:
     pass
 
 
@@ -765,7 +778,7 @@ def test_the_canceller_is_given_what_the_device_takes_as_it_takes_it_silence_inc
     """The reference keeps the device's time through a silence, so a reading's opening meets its echo where the last
     reading's did: written ahead instead, it moved against its echo by where the first write fell."""
     room, device = Room(), Device()
-    playout = Playout(device.open, room, 16000, 1, _unfailing, _unreported)
+    playout = Playout(device.open, room, 16000, 1, unfailing, unreported)
     taken = [device.take()]  # nothing written yet: the device plays silence, and the canceller is given it
     playout.write(LOUD[:400], None)  # a reading's first chunk, ending partway through the device's next buffer
     taken += [device.take(), device.take()]
@@ -777,7 +790,7 @@ def test_the_canceller_is_given_what_the_device_takes_as_it_takes_it_silence_inc
 
 def test_a_callback_portaudio_says_came_too_late_is_counted() -> None:
     device = Device()
-    playout = Playout(device.open, Room(), 16000, 1, _unfailing, _unreported)
+    playout = Playout(device.open, Room(), 16000, 1, unfailing, unreported)
     assert device.pull is not None
     device.pull(None, 320, {}, pyaudio.paOutputUnderflow)
     device.pull(None, 320, {}, 0)
@@ -786,7 +799,7 @@ def test_a_callback_portaudio_says_came_too_late_is_counted() -> None:
 
 def test_a_write_waits_until_the_write_ahead_has_room_for_all_of_it_and_goes_on_as_the_device_takes_sound() -> None:
     device = Device()
-    playout = Playout(device.open, Room(), 16000, 1, _unfailing, _unreported)
+    playout = Playout(device.open, Room(), 16000, 1, unfailing, unreported)
     playout.write(bytes(round(16000 * WRITE_AHEAD_SECS) * 2 - 2), None)  # a write-ahead full but for one sample
     writing = threading.Thread(target=playout.write, args=(LOUD, ()))
     writing.start()
@@ -800,7 +813,7 @@ def test_a_write_waits_until_the_write_ahead_has_room_for_all_of_it_and_goes_on_
 def test_stopping_the_stream_releases_a_waiting_write_and_refuses_it() -> None:
     """What lets a reopen go on when the device is gone and takes nothing more."""
     device = Device()
-    playout = Playout(device.open, Room(), 16000, 1, _unfailing, _unreported)
+    playout = Playout(device.open, Room(), 16000, 1, unfailing, unreported)
     playout.write(bytes(round(16000 * WRITE_AHEAD_SECS) * 2), None)
     refused: list[OSError] = []
 
@@ -821,7 +834,7 @@ def test_stopping_the_stream_releases_a_waiting_write_and_refuses_it() -> None:
 
 def test_writes_to_no_output_run_no_further_ahead_of_the_sound_than_a_device_lets_them_and_stopping_it_releases_and_refuses_one() -> None:
     """The pipeline's hearing of its own speech is paced by the write, as a device's playout paces it."""
-    nothing = NoOutput(SYSTEM, 1000, 1, _unreported)
+    nothing = NoOutput(SYSTEM, 1000, 1, unreported)
     began = time.monotonic()
     nothing.write(bytes(2 * 300), None)  # 300 ms of 16-bit mono at 1 kHz, of which WRITE_AHEAD_SECS is let go ahead
     nothing.write(bytes(2 * 300), None)

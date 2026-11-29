@@ -23,6 +23,7 @@ from echoes import replayed
 from conftest import CALLED, PAIRS, model_facts
 from listening import LEAD, SHAPES, Live, Timed, turn
 import echoscore
+from hands.voice.dtln import pretrained
 from hands.clock import SYSTEM
 from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
@@ -742,7 +743,7 @@ def overheard(paired: Session) -> Overheard:
 def desk_heard(fixture: Path) -> tuple[echoscore.Take, Samples]:
     """A take as the desk hears it: through the echo canceller."""
     recorded = echoscore.recorded(fixture)
-    sound = replayed(recorded.captured, recorded.reference, recorded.playheads)
+    sound = replayed(pretrained().stages(), recorded.captured, recorded.reference, recorded.playheads)
     return recorded, decoded(sound.heard)
 
 

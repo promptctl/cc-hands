@@ -6,40 +6,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from fakedtln import BINS, passing, recording, referencing
 from fakefetch import Network
 
-from hands.voice.dtln import BLOCK, MAX_DELAY, SHIFT, Dtln, Stages, fetched
+from hands.voice.dtln import MAX_DELAY, SHIFT, Dtln, Stages, fetched, pretrained
 from hands.voice.pinnedfile import Mismatch
 from hands.voice.dtln import _EARLY, _REPLAYED, _SETTLED  # pyright: ignore[reportPrivateUsage]  (the constants the plumbing is held to)
-
-BINS = BLOCK // 2 + 1
-
-
-def passing(seen: list[np.ndarray] | None = None) -> Stages:
-    """Parts that leave the microphone as it is (a mask of ones, and a refinement taking a quarter of each block, as four
-    blocks overlap each sample), and say each state they were given."""
-
-    def mask(microphone: np.ndarray, reference: np.ndarray, state: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        if seen is not None:
-            seen.append(state.copy())
-        return np.ones(BINS, np.float32), state + 1
-
-    def refine(masked: np.ndarray, reference: np.ndarray, state: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        return masked / 4, state
-
-    return Stages(mask, refine, (1,), (1,))
-
-
-def referencing() -> Stages:
-    """Parts that give the reference they were given, so the sound out is the reference read as the model reads it."""
-
-    def mask(microphone: np.ndarray, reference: np.ndarray, state: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        return np.zeros(BINS, np.float32), state
-
-    def refine(masked: np.ndarray, reference: np.ndarray, state: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        return reference / 4, state
-
-    return Stages(mask, refine, (1,), (1,))
 
 
 def streamed(dtln: Dtln, microphone: np.ndarray, reference: np.ndarray, delay: int | None, frame: int) -> np.ndarray:
@@ -81,7 +53,7 @@ def test_with_no_delay_the_microphone_is_heard_as_it_was_and_the_model_is_not_ru
 
 def test_the_model_begins_afresh_where_the_delay_moves_further_than_it_settles_and_not_before() -> None:
     seen: list[np.ndarray] = []
-    dtln = Dtln(passing(seen))
+    dtln = Dtln(recording(seen))
     quiet = np.zeros(SHIFT * 4, np.float32)
     began: list[int] = []
     for delay in (1000, 1000 + _SETTLED, 1000 + _SETTLED + 1, 1000 + _SETTLED + 1 + _SETTLED + 1):
@@ -147,3 +119,9 @@ def test_a_download_that_is_not_the_pinned_file_is_refused_by_name_and_leaves_no
     with pytest.raises(Mismatch, match="dtln_aec_512_1.tflite"):
         fetched(tmp_path)
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.outside
+def test_the_pinned_model_says_how_each_of_its_files_was_come_by_by_name() -> None:
+    """Read from the run's cache, which holds both parts once the run has fetched them (tests/fetches.py)."""
+    assert pretrained().how == {"dtln_aec_512_1.tflite": "kept", "dtln_aec_512_2.tflite": "kept"}

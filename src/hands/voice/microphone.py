@@ -58,7 +58,7 @@ from hands.voice.clips import Playhead
 from hands.voice.cues import Cue, sound
 from hands.sessions.audit import Played, Record
 from hands.sessions.wide import annotate, begun, count, unit
-from hands.voice.echo import COUNTS, SAMPLE_BYTES, Echo, EchoCanceller, frame_bytes, seconds
+from hands.voice.echo import COUNTS, SAMPLE_BYTES, Echo, frame_bytes, seconds
 from hands.voice.phone import Phone
 from hands.voice.portaudio import Channels, Lists, default_input, device_index, name_of
 from hands.voice.ptt import Framed, PushToTalk
@@ -859,15 +859,16 @@ class KeyedAudioTransport(LocalAudioTransport):
         key: PushToTalk,
         phone: Phone,
         record: Record,
+        echo: Echo,
+        next_echo: Callable[[], Echo],
         portaudio: Callable[[], PortAudio] = lambda: cast(PortAudio, pyaudio.PyAudio()),
         hardware: Callable[[], Hardware] = coreaudio.hardware,
         built_ins: BuiltIns = coreaudio.BUILT_INS,
-        echo: Callable[[], Echo] = EchoCanceller,
         choices: Choices = Choices(),
     ) -> None:
         # [LAW:one-source-of-truth] where the streams are is read where PortAudio lists the devices, just before it
         # does, here and at every reopen; a change after the read is one the follower sees. Read any later, it would
-        # miss an unplug during the model load between this and the pipeline's start.
+        # miss an unplug during the models' loads between this and the pipeline's start.
         self._choices = choices
         self._hardware = hardware
         self._built_ins = built_ins
@@ -879,12 +880,12 @@ class KeyedAudioTransport(LocalAudioTransport):
         self._params = params
         self._pyaudio = cast(pyaudio.PyAudio, portaudio())
         # [LAW:one-source-of-truth] one canceller for the streams opened together: what the speaker plays is what it
-        # takes out of what the microphone hears. A reopen opens the next pair with a new one, which learns the new
+        # takes out of what the microphone hears. The first pair's is made before the transport, with its model's load
+        # (`hands.voice.pipeline.build_voice`); a reopen opens the next pair with a new one, which learns the new
         # devices' room from nothing and holds none of the old one's sound.
-        cancelling = echo()
-        self._echo = echo
-        self._speaker = Speaker(self._pyaudio, params, key, phone, cancelling, record, clock, choices.output, lambda: self.deaf)
-        self._microphone = KeyedMicrophone(self._pyaudio, params, key, cancelling, record, clock, choices.input)
+        self._next_echo = next_echo
+        self._speaker = Speaker(self._pyaudio, params, key, phone, echo, record, clock, choices.output, lambda: self.deaf)
+        self._microphone = KeyedMicrophone(self._pyaudio, params, key, echo, record, clock, choices.input)
         self._portaudio = portaudio
 
     def input(self) -> KeyedMicrophone:
@@ -958,10 +959,12 @@ class KeyedAudioTransport(LocalAudioTransport):
         return cast(PortAudio, self._pyaudio)
 
     def _start_again(self, ending: PortAudio) -> "_Started":
+        # [LAW:no-silent-failure] the canceller is made first, its model's parts built: one that fails fails the reopen
+        # before PortAudio is ended, with nothing started to be let go of.
+        cancelling = self._next_echo()
         ending.terminate()
         placement = self.wanted()
         portaudio = self._portaudio()
-        cancelling = self._echo()
         opened: list[Stream] = []
         try:
             speaker = self._speaker.open_stream(portaudio, cancelling)

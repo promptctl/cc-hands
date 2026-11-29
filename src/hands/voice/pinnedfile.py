@@ -9,7 +9,7 @@ import os
 import threading
 import urllib.error
 import urllib.request
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from http.client import HTTPException, IncompleteRead
@@ -57,6 +57,14 @@ class Kept:
 
     path: Path
     how: How
+
+
+def facts(how: Mapping[str, How]) -> dict[str, str]:
+    """What a unit of work says of the pinned files it came by, by name: those it fetched, and those it wrote over."""
+    return {
+        "fetched": ", ".join(name for name, came in how.items() if came == "fetched"),
+        "replaced": ", ".join(name for name, came in how.items() if came == "replaced"),
+    }
 
 
 def digest_of(path: Path) -> str:

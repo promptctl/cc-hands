@@ -91,7 +91,7 @@ class Fetches:
     runtime: Path
     machine: dict[str, str]
     # The run is the unit layer's, held to nothing outside the process (tests/offline.py): of all this, its tests read only
-    # the sentence tokenizer and the echo canceller's model, so that is all it fetches. The rest is a weight it cannot read or a process it cannot start.
+    # the sentence tokenizer, so that is all it fetches. The rest is a weight it cannot read or a process it cannot start.
     unit: bool = False
 
     def mock_binary(self) -> Path:
@@ -138,10 +138,9 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
     # The line each fetch writes says what the run is fetching; the hub's bars would break it.
     disable_progress_bars()
     fetching(write, f"NLTK's punkt_tab sentence tokenizer at {PUNKT_TAB.sha256[:12]}", INSTALL_FAILURES, partial(asyncio.run, install(PUNKT_TAB, fetches.nltk_data, partial(pinned.download, pinned.STALL_SECONDS))))
-    # The echo canceller's model, which the unit layer's tests of the canceller run for real, so it is read there too.
-    fetching(write, f"DTLN-aec's models at {dtln.REVISION[:12]}", (OSError, HTTPException, Mismatch), partial(dtln.fetched, fetches.dtln))
     if fetches.unit:
         return
+    fetching(write, f"DTLN-aec's models at {dtln.REVISION[:12]}", (OSError, HTTPException, Mismatch), partial(dtln.fetched, fetches.dtln))
     for weights in WEIGHTS:
         # The hub's failures are its client's, its own OSErrors, and a revision it could not resolve with nothing in the cache.
         fetching(write, f"{weights.what} from the Hugging Face hub", (httpx.HTTPError, OSError, RevisionResolutionError), weights.fetch)

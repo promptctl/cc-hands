@@ -13,7 +13,7 @@ import queue
 import struct
 import threading
 from pathlib import Path
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import Literal
@@ -36,11 +36,13 @@ from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from conftest import captured_under, events, model_facts, patiently, running, unprimed
+from fakedtln import PASSING, passing
 from hands.brain import pinned
 from hands.virtualclock import VirtualClock
-from hands.clock import SYSTEM
+from hands.clock import SYSTEM, Clock
+from hands.voice.dtln import Model, Stages
 from hands.voice.backends import Account, ClaudeCodeBackend
-from hands.sessions.audit import BargeIn, ClipHeard, Entry, Levels, Replied, Transcribed, TurnStart, UserTurn
+from hands.sessions.audit import BargeIn, ClipHeard, Entry, Levels, Record, Replied, Transcribed, TurnStart, UserTurn
 from hands.voice import voicechoice
 from hands.sessions.wide import Fact, WideEvent, begun
 from hands.voice import pipeline as built
@@ -293,6 +295,23 @@ async def rig(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncGenerator
         yield made
 
 
+def voiced(clock: Clock, tmp_path: Path, voice: voicechoice.Voice, llm: FrameProcessor, prompt: Callable[[], Awaitable[str | None]], record: Record, echo_model: Callable[[], Model]) -> built.Voice:
+    """The voice as build_voice wires it, speaking in `voice`, with what it records said to `record` and its echo
+    canceller on the model `echo_model` loads."""
+    return built.build_voice(
+        clock,
+        built.VoiceConfig(llm=ClaudeCodeBackend(model="claude-sonnet-5-5", config_dir=tmp_path, account=Account("claude.ai", None), brain=Runnable(PinnedClaude(pinned.PIN.claude(tmp_path), pinned.PIN.version), None)), voice=voice),
+        llm=llm,
+        key=PushToTalk(clock, record),
+        player=Player(record),
+        floor=Floor(lambda id: id, dict, clock),
+        prompt=prompt,
+        clips=tmp_path / "clips",
+        record=record,
+        echo_model=echo_model,
+    )
+
+
 @asynccontextmanager
 async def rigged(
     monkeypatch: pytest.MonkeyPatch,
@@ -315,17 +334,7 @@ async def rigged(
     async def vocabulary() -> None:
         primed.append(None)
 
-    voice = built.build_voice(
-        SYSTEM,
-        built.VoiceConfig(llm=ClaudeCodeBackend(model="claude-sonnet-5-5", config_dir=tmp_path, account=Account("claude.ai", None), brain=Runnable(PinnedClaude(pinned.PIN.claude(tmp_path), pinned.PIN.version), None)), voice=voicechoice.DEFAULT),
-        llm=llm,
-        key=PushToTalk(SYSTEM, recorded.append),
-        player=Player(recorded.append),
-        floor=Floor(lambda id: id, dict, SYSTEM),
-        prompt=vocabulary,
-        clips=tmp_path / "clips",
-        record=recorded.append,
-    )
+    voice = voiced(SYSTEM, tmp_path, voicechoice.DEFAULT, llm, vocabulary, recorded.append, lambda: PASSING)
     out, clock, live = Recorded(), VirtualClock(), dict[SessionId, Session]()
     texts: asyncio.Queue[str] = asyncio.Queue()
     heard: list[bytes] = []
@@ -349,6 +358,42 @@ async def rigged(
 async def test_pocket_tts_loading_as_the_voice_is_built_is_a_load_of_its_own(rig: Rig) -> None:
     [load] = events(rig.recorded, "tts.loaded")
     assert (load.outcome, model_facts(load)) == ("ok", {"voice": voicechoice.DEFAULT})
+
+
+async def test_the_echo_cancellers_model_is_loaded_as_a_load_of_its_own_that_says_which_files_it_fetched(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The 41 MB of a first run's fetch, and the first canceller's parts built from them, are timed by a load of their
+    own, before the transport opens its streams on that canceller."""
+    monkeypatch.setattr(voices, "SaidInTTS", NoSpeech)
+
+    async def vocabulary() -> None: ...
+
+    recorded: list[Entry] = []
+    voiced(SYSTEM, tmp_path, voicechoice.DEFAULT, FrameProcessor(), vocabulary, recorded.append, lambda: Model({"dtln_aec_512_1.tflite": "fetched", "dtln_aec_512_2.tflite": "kept"}, passing))
+    [load] = events(recorded, "echo.loaded")
+    assert (load.outcome, load.facts["fetched"], load.facts["replaced"]) == ("ok", "dtln_aec_512_1.tflite", "")
+
+
+def _unfetched() -> Model:
+    raise OSError("the network is unreachable")
+
+
+def _unbuilt() -> Stages:
+    raise ValueError("Could not open 'dtln_aec_512_1.tflite'.")
+
+
+@pytest.mark.parametrize(
+    ("echo_model", "error"),
+    [(_unfetched, "OSError: the network is unreachable"), (lambda: Model({}, _unbuilt), "ValueError: Could not open 'dtln_aec_512_1.tflite'.")],
+    ids=["unfetched", "unbuilt"],
+)
+async def test_an_echo_model_that_cannot_be_fetched_or_whose_parts_cannot_be_built_fails_its_load(tmp_path: Path, echo_model: Callable[[], Model], error: str) -> None:
+    async def vocabulary() -> None: ...
+
+    recorded: list[Entry] = []
+    with pytest.raises((OSError, ValueError)):
+        voiced(SYSTEM, tmp_path, voicechoice.DEFAULT, FrameProcessor(), vocabulary, recorded.append, echo_model)
+    [load] = events(recorded, "echo.loaded")
+    assert (load.outcome, load.error) == ("failed", error)
 
 
 async def test_a_spoken_clip_is_sent(rig: Rig) -> None:
