@@ -1,12 +1,13 @@
 """A serial thread: its work runs one piece at a time, in order, and a close ends the thread once all of it has run. A
 thread-safe queue: what any thread puts is received on the loop, in the order put."""
 
+import asyncio
 import threading
 from contextlib import aclosing
 
 import pytest
 
-from conftest import taken
+from conftest import settled, taken
 from hands.threads import SerialThread, ThreadsafeQueue
 
 
@@ -128,21 +129,16 @@ async def test_what_threads_put_is_consumed_on_the_loop_in_the_order_put_before_
     queue.put(0)
     async with aclosing(queue.consume()) as items:
         assert await anext(items) == 0
-        # Put from another thread while the consumer waits for more: each put wakes it.
-        putting = threading.Thread(target=lambda: [queue.put(item) for item in (1, 2)])
-        putting.start()
-        assert [await anext(items), await anext(items)] == [1, 2]
-        putting.join()
-
-
-async def test_what_is_put_after_a_consumer_closes_waits_for_the_next() -> None:
-    queue = ThreadsafeQueue[int]()
-    queue.put(0)
-    async with aclosing(queue.consume()) as items:
-        assert await anext(items) == 0
-    queue.put(1)
-    async with aclosing(queue.consume()) as items:
-        assert await anext(items) == 1
+        for item in (1, 2):
+            # [LAW:no-ambient-temporal-coupling] the consumer is waiting, with nothing left, before the other thread puts:
+            # only that put's wake can bring it the item, so a lost wake holds the test until the suite's bound fails it.
+            waiting = asyncio.ensure_future(anext(items))
+            await settled()
+            assert not waiting.done()
+            putting = threading.Thread(target=queue.put, args=(item,))
+            putting.start()
+            putting.join()
+            assert await waiting == item
 
 
 async def test_a_second_consumer_is_refused_and_the_first_consumes_on() -> None:
@@ -151,7 +147,19 @@ async def test_a_second_consumer_is_refused_and_the_first_consumes_on() -> None:
     async with aclosing(queue.consume()) as first:
         queue.put(0)
         assert await anext(first) == 0
-        with pytest.raises(RuntimeError, match="one consumer at a time"):
+        with pytest.raises(RuntimeError, match="consumed once"):
             await anext(queue.consume())
         queue.put(1)
         assert await anext(first) == 1
+
+
+async def test_a_consumer_after_the_first_has_closed_is_refused() -> None:
+    """[LAW:one-source-of-truth] an item is read in the context of every item before it: a consumer that began partway
+    through would read the rest against a start it never saw."""
+    queue = ThreadsafeQueue[int]()
+    async with aclosing(queue.consume()) as items:
+        queue.put(0)
+        assert await anext(items) == 0
+    queue.put(1)
+    with pytest.raises(RuntimeError, match="consumed once"):
+        await anext(queue.consume())

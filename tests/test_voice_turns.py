@@ -920,7 +920,8 @@ async def test_a_turn_whose_release_never_comes_is_sent_at_the_limit_with_all_it
     # The three seconds up to the limit, every one; after it the microphone is closed, and the room is no part of it.
     assert timeline.clip_frames() == 150
     assert rig.heard[0].rstrip(b"\x00") == SPEECH * timeline.clip_frames()
-    assert timeline.keys()[-1] == "up"
+    [*_, (_, last)] = captured_under(timeline.received)
+    assert last.audio == bytes(len(SPEECH))
 
 
 async def test_an_engaged_turn_that_never_ends_is_sent_at_the_limit_with_all_it_recorded(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:

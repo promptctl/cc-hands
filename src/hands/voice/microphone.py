@@ -660,6 +660,10 @@ class KeyedMicrophone(LocalAudioInputTransport):
     the phone's microphone while hands is at the phone, delivered in order with the gate writes."""
 
     def __init__(self, py_audio: pyaudio.PyAudio, params: LocalAudioTransportParams, key: PushToTalk, echo: Echo, record: Record, clock: Clock, choice: Choice) -> None:
+        # [LAW:parse-dont-validate] `_forward` pushes the key's stream as it is, never through Pipecat's audio task, so a
+        # param that configures that task is refused here rather than ignored.
+        if params.audio_in_filter is not None or not params.audio_in_passthrough:
+            raise ValueError("the keyed microphone forwards the key's stream unfiltered, and always passes it through")
         super().__init__(py_audio, params)
         self._clock = clock
         self._key = key
@@ -757,11 +761,15 @@ class KeyedMicrophone(LocalAudioInputTransport):
         await super().start(frame)
         self._forwarding = self.create_task(self._forward(), "the pipeline's input")  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
 
+    async def set_transport_ready(self, frame: StartFrame) -> None:
+        # [LAW:single-enforcer] `_forward` is the pipeline's one audio input path, so Pipecat's audio task, which this
+        # hook alone starts, never runs: no queue sits unfed beside the key's stream for a later change to push into.
+        pass
+
     async def _forward(self) -> None:
         # [LAW:no-ambient-temporal-coupling] one path for both inputs' frames and the gate writes, in the order the key
-        # enqueued them. Not Pipecat's audio queue: a gate write is not audio and cannot join it, and Pipecat's audio
-        # task does nothing with a frame under hands' transport params except pass it on. The stream is closed when the
-        # task ends, so anything enqueued later waits for the next consumer.
+        # enqueued them. Not Pipecat's audio queue: a gate write is not audio and cannot join it. The key's stream is
+        # consumed once, here, from the key's first write on.
         try:
             async with aclosing(self._key.frames()) as frames:
                 async for frame in frames:

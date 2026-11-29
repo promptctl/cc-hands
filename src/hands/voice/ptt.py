@@ -325,9 +325,10 @@ class PushToTalk:
     capture is framed under it, and the pipeline receives the writes and the frames in one order; and whether the user
     can see a screen there, which the place they talk from sets and they can switch by voice."""
 
-    # [LAW:no-shared-mutable-globals] the gate is written and read from either thread, so it lives here once, and `lock`
-    # makes each critical section atomic: a write, from the gate it steps from to the `GateWritten` it enqueues, and a
-    # read, with the frame it enqueues. A test passes its own lock to observe when a write waits on a read.
+    # [LAW:no-shared-mutable-globals] the gate lives here once: the loop writes it, and each input's capture reads it on
+    # whichever thread it runs. `lock` makes each critical section atomic: a write, from the gate it steps from to the
+    # `GateWritten` it enqueues, and a read, with the frame it enqueues. A test passes its own lock to observe when a
+    # write waits on a read.
     def __init__(self, clock: Clock, record: Record, lock: Callable[[], AbstractContextManager[object]] = threading.Lock) -> None:
         self._clock = clock
         self._gate = Gate()
@@ -358,7 +359,7 @@ class PushToTalk:
 
     def frames(self) -> AsyncGenerator[GateWritten | KeyedAudio]:
         """The pipeline's input, in order: each gate write, followed by the frames captured under it, from the first
-        write and the first frame on, for one consumer at a time."""
+        write and the first frame on. Consumed once."""
         return self._frames.consume()
 
     def watch(self, told: Callable[[GateOpened | GateEnded], None]) -> None:
@@ -393,7 +394,8 @@ class PushToTalk:
         """Write the gate `step` produces from the current one, and return the moves it made."""
         # [LAW:no-ambient-temporal-coupling] reading the gate, stepping it, storing the result and enqueuing its
         # `GateWritten` are one critical section: a buffer framed on the capture thread is framed wholly before or
-        # wholly after the write and delivered on the same side of it, and no two writes step from the same gate.
+        # wholly after the write, and delivered on the same side of it. What follows the lock runs in write order only
+        # because every write runs on the loop, where the watchers are told.
         with self._lock:
             before = self._gate
             moves, gate = step(before)

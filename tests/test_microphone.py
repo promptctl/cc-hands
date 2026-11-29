@@ -8,10 +8,12 @@ import time
 from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 from collections.abc import AsyncGenerator, Callable
 
 import pyaudio
 import pytest
+from pipecat.audio.filters.base_audio_filter import BaseAudioFilter
 from pipecat.clocks.system_clock import SystemClock
 from pipecat.processors.frame_processor import FrameProcessorSetup
 from pipecat.utils.asyncio.task_manager import TaskManager
@@ -528,6 +530,15 @@ async def test_a_cleanup_still_letting_go_as_a_reopen_attaches_leaves_the_new_st
     released.set()
     await cleaning
     assert speaker.cue(OPENED) == "desk"
+
+
+@pytest.mark.parametrize("ignored", [{"audio_in_filter": Mock(spec=BaseAudioFilter)}, {"audio_in_passthrough": False}], ids=["a filter", "no passthrough"])
+def test_a_param_only_pipecats_audio_task_applies_is_refused_as_the_transport_is_built(ignored: dict[str, Any]) -> None:
+    """[LAW:parse-dont-validate] the key's stream is forwarded as it is, never through Pipecat's audio task, so a param
+    only that task applies is refused, never ignored."""
+    params = LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True, **ignored)
+    with pytest.raises(ValueError, match="unfiltered"):
+        KeyedAudioTransport(SYSTEM, params, PushToTalk(SYSTEM, lambda _: None), _phone(), lambda _: None)
 
 
 async def test_the_streams_are_opened_as_pipecat_opens_them() -> None:

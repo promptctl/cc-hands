@@ -123,8 +123,8 @@ class ClipOwner(FrameProcessor):
         self._listeners = tuple(listeners)
         self._record = record
         # The latest gate write the owner has handled, which every frame since was captured under; before the first, the
-        # gate every run starts at. It is the key's own gate, whole, because the owner receives every write from the
-        # first on (`PushToTalk.frames`).
+        # gate every key starts at. It is the key's own gate, whole, because the key's stream is consumed once, from its
+        # first write on (`PushToTalk.frames`).
         self._gate = Gate()
         self._recording = Recording()
         # How many clips have opened, the key's and those typed; and the key's open clip, from the first frame captured
@@ -251,11 +251,15 @@ class ClipOwner(FrameProcessor):
             match self._open:
                 case _OpenClip() as clip if clip.turn == turn:
                     await self._end(clip, fate)
-                case _:
+                case None:
                     # [LAW:nothing-unseen] a turn with no frame captured while it was open had no clip; it is still one
                     # event, with its outcome, and is pushed as `TurnUnheard`, so nothing waits on it.
                     ended("turn.unheard", self._record, begun(self._clock), None, turn=turn, fate=fate)
                     await self.push_frame(TurnUnheard(turn=turn))
+                case _OpenClip(turn=open_turn):
+                    # [LAW:no-silent-failure] the gate ends its turns in order and a clip belongs to the turn open as it
+                    # opened, so an end that passes the open clip by contradicts the record: it fails, never filed unheard.
+                    raise RuntimeError(f"the gate ended turn {turn} while the open clip was turn {open_turn}'s")
         # The pre-roll is what the active input captured since the key was last up: a turn belongs to one input, a
         # clip's audio begins at its press, a press that turned out to be a Shift chord belongs to no turn, and nothing
         # captured while the key was up belongs to any clip. From listening to arming, or back, the desk's last second is

@@ -6,7 +6,7 @@ import asyncio
 import threading
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -405,6 +405,21 @@ async def test_a_frame_no_clip_can_be_cut_from_fails_as_it_arrives_and_no_listen
         [error] = rig.run.errors
         assert why in error.error
         assert (listener.given, rig.seen.seen) == ([], [])
+
+
+async def test_a_record_that_ends_an_earlier_turn_while_a_later_turns_clip_is_open_fails_and_files_nothing_unheard() -> None:
+    """[LAW:no-silent-failure] the gate ends its turns in order, so an end that passes the open clip by contradicts the
+    record: the owner fails, and the clip's turn is never told unheard."""
+    async with rigged(Scripted([])) as rig:
+        second = started(tap(rig.gate), "shortcut")
+        await rig.frame(second, frame_of(3))
+        # A record that lost its first turn's end, then ends two turns: turn 0's end reaches turn 1's open clip.
+        await rig.write(replace(second, ended=()))
+        await rig.write(replace(second, ended=("sent", "sent")))
+        await rig.until(lambda: len(rig.run.errors) == 1)
+        [error] = rig.run.errors
+        assert "the gate ended turn 0 while the open clip was turn 1's" in error.error
+        assert rig.seen.ends == [("unheard", 0)]
 
 
 async def test_a_listener_that_raises_as_it_is_told_fails_its_own_hearing_and_the_clip_still_resolves() -> None:
