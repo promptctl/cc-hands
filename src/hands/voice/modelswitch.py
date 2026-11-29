@@ -115,6 +115,8 @@ class Switches:
     async def _kept(self, switch: Switch) -> None:
         try:
             await switch()
+        # Not BaseException: a caller cancelled while the keep runs does not stop it (off_loop), so that switch may yet
+        # happen, and is neither said not to have nor freed for another.
         except Exception as error:
             self._underway = None
             # [LAW:no-silent-failure] a switch the user heard said, which did not happen, is heard not to have, whatever

@@ -48,7 +48,7 @@ class SpokenForm(BaseTextFilter):
         said = spoken(text)
         for leak in said.leaks:
             # [LAW:no-silent-failure] the user hears that something was there, and the log says what it
-            # was: a leak means something upstream handed the ear what it owed the summariser, and the
+            # was: a leak means something upstream wrote for the screen what it handed the ear, and the
             # fault is there rather than here. Said either way — never read out, never silently dropped.
             logger.warning(f"{leak} reached the speaker, so it was said as what it was rather than read out")
         return said.text

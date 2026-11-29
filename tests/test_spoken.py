@@ -24,7 +24,7 @@ from conftest import unprimed
 from hands.brain import pinned
 from hands.core.session import PinnedClaude, Runnable
 from hands.virtualclock import VirtualClock
-from hands.core.spoken import Leak, spoken, spoken_count, spoken_model, spoken_ref
+from hands.core.spoken import Leak, spoken, spoken_count, spoken_ref
 from hands.core.turn import Said
 from hands.sessions.backfill import read_transcript
 from hands.voice.backends import Account, ClaudeCodeBackend
@@ -99,6 +99,21 @@ WRITTEN_AND_SPOKEN = [
     # A slash command is its name: a skill run in a subagent is named by the command that invoked it.
     ("its subagent to /code-review high 152", "its subagent to code review high 152"),
     ("Run /lit:next to pull it.", "Run lit next to pull it."),
+    # A Claude model is its name: hands and the brain both write its id, the form each is told it in.
+    ("Switching to claude-opus-5-5. I'll be back in a few seconds.", "Switching to Opus 5.5. I'll be back in a few seconds."),
+    ("Do you still want claude-fable-5-1?", "Do you still want Fable 5.1?"),
+    ("hands was started with --model claude-sonnet-5-5, which it keeps", "hands was started with model Sonnet 5.5, which it keeps"),
+    ("It runs on claude-sonnet-5.", "It runs on Sonnet 5."),
+    # A snapshot's date is no part of the model's name. The million-token window is a choice of its own, as /model offers
+    # it, and the readback of a /model typed into a session is how the user checks which they chose.
+    ("It ran on claude-haiku-4-5-20251001 and claude-sonnet-4-20250514.", "It ran on Haiku 4.5 and Sonnet 4."),
+    ("It ran on claude-opus-5-5@20251001 there.", "It ran on Opus 5.5 there."),
+    ("The brain is on claude-opus-5-5[1m] now.", "The brain is on Opus 5.5 with a million-token context window now."),
+    # Brackets after an id that are not that mark are no part of it, and are not taken with it.
+    ("It ran on claude-opus-5-5[^1] today.", "It ran on Opus 5.5[^1] today."),
+    # An id of another form is not cut in two for the one it holds.
+    ("It ran on claude-3-5-sonnet-20241022.", "It ran on claude-3-5-sonnet-20241022."),
+    ("It ran on us.anthropic.claude-opus-5-5-v1:0 today.", "It ran on us anthropic claude-opus-5-5-v1:0 today."),
 ]
 
 
@@ -130,6 +145,9 @@ PROSE = [
     # A year at the start of a line is a sentence, not the number of a list item.
     "2024. It was a good year.\n1999. It was better.",
     "The well-known issue is that three tests fail. Should it fix them?",
+    # A word joined to claude is a model only when it is a family's: these were heard as "Code 2.1.308" and "Flow 2".
+    "Install claude-code-2.1.308 first.",
+    "The claude-flow-2 plugin is installed.",
 ]
 
 
@@ -300,8 +318,8 @@ def test_nothing_that_cannot_be_heard_survives_a_real_reply(written: str) -> Non
 async def test_the_filter_says_what_it_had_to_leave_out() -> None:
     """[LAW:no-silent-failure] the user hears that something was there; the log says what, and how big.
 
-    A leak is not this filter's fault and cannot be fixed here — it means something upstream handed the
-    ear what it owed the summariser — so the one useful thing to do with it is say so.
+    A leak is not this filter's fault and cannot be fixed here — it means something upstream wrote for the
+    screen what it handed the ear — so the one useful thing to do with it is say so.
     """
     said: list[str] = []
     sink = logger.add(lambda message: said.append(message), level="WARNING")
@@ -407,25 +425,6 @@ def test_a_small_count_is_the_word_a_listener_hears() -> None:
     assert [spoken_count(n) for n in (0, 1, 2, 12)] == ["no", "one", "two", "twelve"]
     # Past the table a digit is read correctly and read shorter, and "forty-seven files" buys nothing.
     assert spoken_count(47) == "47"
-
-
-@pytest.mark.parametrize(
-    ("model", "said"),
-    [
-        ("claude-opus-5-5", "Opus 5.5"),
-        ("claude-fable-5-1", "Fable 5.1"),
-        ("claude-sonnet-5", "Sonnet 5"),
-        # A snapshot's date, and the variant Claude Code marks in brackets, are no part of the model's name.
-        ("claude-haiku-4-5-20251001", "Haiku 4.5"),
-        ("claude-sonnet-4-20250514", "Sonnet 4"),
-        ("claude-opus-5-5[1m]", "Opus 5.5"),
-        # An id of another form is the model's name all the same.
-        ("claude-3-5-sonnet-20241022", "claude-3-5-sonnet-20241022"),
-        ("us.anthropic.claude-opus-5-5-v1:0", "us.anthropic.claude-opus-5-5-v1:0"),
-    ],
-)
-def test_a_claude_model_is_said_by_its_name(model: str, said: str) -> None:
-    assert spoken_model(model) == said
 
 
 def _chunks(reply: str) -> list[str]:

@@ -45,21 +45,6 @@ def counted(many: int, thing: str) -> str:
     return f"{spoken_count(many)} {thing}{'' if many == 1 else 's'}"
 
 
-# A Claude model's id as Anthropic writes it: claude, the family, the version's numbers, then the date of a snapshot, and
-# a variant Claude Code marks in brackets after them ("claude-opus-5-5[1m]").
-_MODEL = re.compile(r"claude-(?P<family>[a-z]+)-(?P<major>\d+)(?:-(?P<minor>\d{1,2}))?(?:-\d{8})?(?:\[[^\]]*\])?")
-
-
-def spoken_model(model: str) -> str:
-    """A Claude model said by its name, "Opus 5.5" for claude-opus-5-5, for a caller whose type already knows it is one.
-    An id of any other form is said as it is written: it is still the model's name."""
-    found = _MODEL.fullmatch(model)
-    if found is None:
-        return model
-    version = found["major"] if found["minor"] is None else f"{found['major']}.{found['minor']}"
-    return f"{found['family'].capitalize()} {version}"
-
-
 # Each rule asks for a tell that ordinary English does not have, because a rule that mangles a sentence
 # costs more than the code name it fixes [LAW:carrying-cost]. That is why a diff must announce itself, a
 # table must be two rows rather than one line with a pipe in it, and a hash must carry a digit and a letter
@@ -125,6 +110,12 @@ _PATH = re.compile(
 # A slash command, or a plugin's: "/code-review", "/lit:next". A slash between two words, as "and/or" has, is no command.
 _COMMAND = re.compile(r"(?<![\w/.])/([A-Za-z][\w-]*(?::[\w-]+)*)(?![\w/])")
 _FLAG = re.compile(r"(?<![\w-])--?([A-Za-z][\w-]*)(=)?")
+# A Claude model's id as Anthropic writes it: claude, the family, the version's numbers, then the date of a snapshot
+# (after an @ on Vertex AI), and Claude Code's mark for the model on its million-token context window
+# ("claude-opus-5-5[1m]"). The families are the tell, so "claude-code-2.1.308" and a plugin's "claude-flow-2" are no
+# model; a new family is one more of them. Only a whole id, so another form that holds one
+# ("us.anthropic.claude-opus-5-5-v1:0") is not cut in two.
+_MODEL = re.compile(r"(?<![\w.-])claude-(?P<family>opus|sonnet|haiku|fable)-(?P<major>\d+)(?:-(?P<minor>\d{1,2}))?(?:[-@]\d{8})?(?P<million>\[1m\])?(?![\w-])")
 _DOTTED_CALL = re.compile(r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\b(?=\s*\()")
 # Three names joined by dots is a module; two is "e.g." or a sentence that ended without a space after it.
 _DOTTED_NAME = re.compile(r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*){2,}\b")
@@ -134,11 +125,12 @@ _CAMEL = re.compile(r"\b[a-z]+(?:[A-Z][a-z0-9]*)+\b")
 
 @dataclass(frozen=True)
 class Leak:
-    """Something speech cannot carry at all, which reached the ear instead of the summariser.
+    """Something speech cannot carry at all, which reached the ear as it was written for the screen.
 
     Said as what it was and how big it was, because a developer who cannot see the screen still needs to
-    know something was there. The daemon logs it: a leak means a summary that should have been made was
-    not, and that is a fault upstream rather than here [LAW:no-silent-failure].
+    know something was there. The daemon logs it: a leak means whatever wrote it, a summary or the
+    intermediary's own reply, wrote for the screen, and that is a fault upstream rather than here
+    [LAW:no-silent-failure].
     """
 
     kind: str
@@ -248,6 +240,7 @@ def spoken(text: str) -> Spoken:
     said = _paths(said)
     said = _commands(said)
     said = _flags(said)
+    said = _models(said)
     said = _identifiers(said)
     return Spoken(_tidied(said), tuple(leaks))
 
@@ -537,6 +530,22 @@ def _flags(text: str) -> str:
     """A flag is its name: the dashes are how it is typed, not what it is called."""
     # The `=` of `--max-count=5` is typing too: what is said is the name and then the value.
     return _FLAG.sub(lambda found: found.group(1).replace("-", " ") + (" " if found.group(2) else ""), text)
+
+
+def _models(text: str) -> str:
+    """A Claude model is heard by its name, "Opus 5.5" for claude-opus-5-5: its id is how it is written.
+
+    [LAW:single-enforcer] hands and the brain both write a model by its id, the form each is told it in, so the name is
+    made here and nowhere else: the start, a switch, and the brain saying what a tool answered all say a model one way.
+    """
+    return _MODEL.sub(_model_name, text)
+
+
+def _model_name(found: re.Match[str]) -> str:
+    version = found["major"] if found["minor"] is None else f"{found['major']}.{found['minor']}"
+    # The window is a choice of its own, as /model offers it, where a snapshot's date is not.
+    window = "" if found["million"] is None else " with a million-token context window"
+    return f"{found['family'].capitalize()} {version}{window}"
 
 
 def _identifiers(text: str) -> str:
