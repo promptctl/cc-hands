@@ -10,7 +10,7 @@ from collections.abc import Callable, Collection
 from pathlib import Path
 
 from hands.darwin import libc, libproc
-from hands.sessions.processes import ControllingTerminal, Process, StartedAs, TerminalProcess, Undescribed, parse_pid
+from hands.sessions.processes import ControllingTerminal, Pid, Process, StartedAs, TerminalProcess, Undescribed, parse_pid
 
 
 class KernelProcesses:
@@ -21,16 +21,8 @@ class KernelProcesses:
         return os.geteuid()
 
     def table(self) -> dict[int, Process]:
-        try:
-            table = _sysctl(_KERN_PROC_ALL, "kern.proc.all")
-        except _Refused as refused:
-            raise OSError(refused.errno, f"kern.proc.all could not be read: {os.strerror(refused.errno)}") from None
-        if len(table) % _KINFO_PROC.size:
-            # A record of another size is a kernel whose struct is not the one laid out below; no errno says so.
-            raise OSError(f"kern.proc.all gave {len(table)} bytes, not a whole number of this kernel's {_KINFO_PROC.size}-byte kinfo_proc")
-        processes = (_process(*fields) for fields in _KINFO_PROC.iter_unpack(table))
         # Not kernel_task, pid 0, which is its own parent: without it every line of parents ends, at launchd.
-        return {process.pid: process for process in processes if process is not None and process.pid != 0}
+        return {process.pid: process for process in _processes(_KERN_PROC_ALL, "kern.proc.all") if process.pid != 0}
 
     def starts(self, pids: Collection[int]) -> dict[int, float]:
         # Two sysctls a pid, tens of microseconds, so it is asked on the event loop and five times a second from the menu
@@ -50,13 +42,17 @@ class KernelProcesses:
         terminal = {process.tty, os.stat("/dev/tty").st_rdev}
         return _described(process.pid, process.parent, lambda: all(_device(process.pid, fd) in terminal for fd in (0, 1)))
 
-    def signal_group(self, leader: int, signum: signal.Signals) -> bool:
-        # [LAW:parse-dont-validate] killpg(0) signals hands' own group.
-        leader = parse_pid(leader)
+    def signal_group(self, leader: Pid, signum: signal.Signals) -> bool:
         try:
             os.killpg(leader, signum)
         except ProcessLookupError:
             return False
+        except PermissionError:
+            # [LAW:one-source-of-truth] macOS answers EPERM wherever it signalled none of the group: where it may signal
+            # none of them, and where every one has exited and is not yet reaped, which leaves nothing to signal.
+            if not _processes((*_KERN_PROC_PGRP, leader), "kern.proc.pgrp"):
+                return False
+            raise
         return True
 
     def signal(self, pid: int, signum: signal.Signals) -> bool:
@@ -94,6 +90,9 @@ _P_CONTROLT = 0x2
 # p_stat of a process that has exited, which the kernel still records until its parent reaps it: [LAW:one-source-of-truth]
 # gone, as libproc, which has nothing on it, has every other question about it answered.
 _SZOMB = 5
+# kern.proc.pgrp.<leader>: a struct kinfo_proc for each process in the group, one that has exited among them until it is
+# reaped.
+_KERN_PROC_PGRP = (1, 14, 2)  # CTL_KERN, KERN_PROC, KERN_PROC_PGRP
 # kern.proc.pid.<pid>: the same `struct kinfo_proc`, the record ps itself reads, or none for a pid no process has. It
 # opens with the process's start, a `struct timeval`: 8 bytes of seconds, then 4 of microseconds; its p_stat is at 36.
 _KERN_PROC_PID = (1, 14, 1)  # CTL_KERN, KERN_PROC, KERN_PROC_PID
@@ -115,6 +114,18 @@ _ARGC = struct.Struct("=i")
 # table does when processes start then, before it is refused: one that outgrows each new size is a Mac starting
 # processes faster than they can be listed.
 _RESIZES = 4
+
+
+def _processes(mib: tuple[int, ...], call: str) -> list[Process]:
+    """The processes sysctl records under `mib`, each a struct kinfo_proc, less those that have exited."""
+    try:
+        records = _sysctl(mib, call)
+    except _Refused as refused:
+        raise OSError(refused.errno, f"{call} could not be read: {os.strerror(refused.errno)}") from None
+    if len(records) % _KINFO_PROC.size:
+        # A record of another size is a kernel whose struct is not the one laid out below; no errno says so.
+        raise OSError(f"{call} gave {len(records)} bytes, not a whole number of this kernel's {_KINFO_PROC.size}-byte kinfo_proc")
+    return [process for fields in _KINFO_PROC.iter_unpack(records) if (process := _process(*fields)) is not None]
 
 
 def _process_start(pid: int) -> float | None:

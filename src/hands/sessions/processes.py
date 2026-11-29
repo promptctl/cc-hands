@@ -2,9 +2,10 @@
 where it runs, whether it reads and writes its terminal, and a signal sent to one or to the group one leads; and, from
 those, which of the user's processes run at a terminal and whether a pid still names the process it named before.
 
-[LAW:effects-at-boundaries] `Processes` is the way the daemon, its sessions and the brain's pane reach another process.
-`hands.sessions.kernel.KERNEL` asks the kernel, the composition root hands it on, and tests/fakeprocesses.py holds a table as
-values. Children hands starts and waits on are `hands.sessions.child`'s.
+[LAW:effects-at-boundaries] `Processes` is the way hands reaches a process it did not start: the daemon's sessions, a daemon
+before it, and the brain's pane, which tmux runs. `hands.sessions.kernel.KERNEL` asks the kernel, the composition root
+hands it on, and tests/fakeprocesses.py holds a table as values. Children hands starts and waits on are
+`hands.sessions.child`'s, and the indicator each run shows is `hands.daemon.indicatorprocess`'s.
 
 A pid is a number the OS hands out again. A running process under a remembered pid is the remembered process only if it
 was already running when it was remembered; one that started later took the number of one that is dead. The session
@@ -139,10 +140,10 @@ class Processes(Protocol):
         controlling terminal's device, or /dev/tty, which is that terminal under the name each process has for its own."""
         ...
 
-    def signal_group(self, leader: int, signum: signal.Signals) -> bool:
+    def signal_group(self, leader: Pid, signum: signal.Signals) -> bool:
         """Send `signum` to every process in the group `leader` leads, named by its leader's pid as a terminal's shell
-        leads the group of what it runs: whether it was sent, False where no process is in that group. Raises Rejected
-        for a number no process could have, and OSError where the kernel refused it."""
+        leads the group of what it runs: whether it was sent, False where no process that has not exited is in that
+        group. Raises OSError where the kernel would signal none of them."""
         ...
 
     def signal(self, pid: int, signum: signal.Signals) -> bool:
@@ -221,6 +222,11 @@ def ancestors(pid: int, table: Mapping[int, Process]) -> Iterator[Process]:
     while process is not None:
         yield process
         process = table.get(process.parent)
+
+
+def children(pid: int, table: Mapping[int, Process]) -> tuple[int, ...]:
+    """The pids of the processes pid started that the process table holds, lowest first."""
+    return tuple(sorted(process.pid for process in table.values() if process.parent == pid))
 
 
 def ancestor_terminals(pid: int, table: Mapping[int, Process]) -> Iterator[int]:

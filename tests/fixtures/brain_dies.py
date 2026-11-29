@@ -18,7 +18,6 @@ from hands.brain.session import BrainSession
 from hands.clock import SYSTEM
 from hands.daemon import cli
 from hands.sessions.audit import Entry
-from hands.sessions.kernel import KERNEL
 
 
 def unrecorded(_entry: Entry) -> None:
@@ -27,8 +26,10 @@ def unrecorded(_entry: Entry) -> None:
 
 async def main() -> None:
     launch: Launch = pickle.load(sys.stdin.buffer)
-    brain = (await cli.brain_start(cli.parties_on(UNMANAGED))(launch, BrainSession(launch.session), SYSTEM, unrecorded)).brain
-    print(brain.shell, brain.pid, _child_of(KERNEL.table(), brain.pid), flush=True)
+    parties = cli.parties_on(UNMANAGED)
+    brain = (await cli.brain_start(parties)(launch, BrainSession(launch.session), SYSTEM, unrecorded)).brain
+    # Its claude as the processes the brain was started on say, which the test waits to see gone.
+    print(brain.shell, brain.pid, _child_of(parties.processes.table(), brain.pid), flush=True)
     os._exit(0)
 
 

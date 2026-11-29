@@ -10,10 +10,9 @@ from imports import imported, qualified
 from test_clock_boundary import ROOTS
 
 KERNEL = "hands.sessions.kernel"
-# The calls that reach another process past Processes: a signal to it, the uid whose processes are the user's, and the
-# children the kernel lists of one; and anything read of the bindings to the kernel's process libraries, whose every
-# call is a word on some process.
-REACHES = frozenset({"os.kill", "os.killpg", "os.getuid", "os.geteuid", "hands.darwin.child_pids"})
+# The calls that reach another process past Processes: a signal to it, and the uid whose processes are the user's; and
+# anything read of the bindings to the kernel's process libraries, whose every call is a word on some process.
+REACHES = frozenset({"os.kill", "os.killpg", "os.getuid", "os.geteuid"})
 BINDINGS = ("hands.darwin.libc", "hands.darwin.libproc")
 # Where those calls belong: the bindings themselves, the kernel's adapter, for any process, hands.sessions.child, for
 # the children hands starts and waits on, and hands.daemon.indicatorprocess, for the indicator each run shows.
@@ -89,7 +88,7 @@ def test_the_reach_check_finds_each_reach_left_unmarked(tmp_path: Path) -> None:
     (root / "sessions").mkdir(parents=True)
     for name, source in {
         "bare.py": "import os\nos.kill(1, 0)\n",
-        "named.py": "from hands.darwin import child_pids\nchild_pids(1)\n",
+        "named.py": "from os import killpg\nkillpg(1, 9)\n",
         "aliased.py": "from hands.darwin import libproc as lp\nlp.proc_pidinfo(1, 3, 0, None, 0)\n",
         "marked.py": f"import os\n# {EXCEPTION}: why.\nos.getuid()\n",
         "enclosing.py": f"import os\n# {EXCEPTION}: why.\nwith open('x'):\n    os.killpg(1, 9)\n",
@@ -98,7 +97,7 @@ def test_the_reach_check_finds_each_reach_left_unmarked(tmp_path: Path) -> None:
         "own.py": "import os\nos.getpid()\n",
     }.items():
         (root / "sessions" / name).write_text(source)
-    (root / "darwin.py").write_text("import ctypes\nlibproc = ctypes.CDLL('libproc')\nlibproc.proc_listchildpids(1, None, 0)\n")
+    (root / "darwin.py").write_text("import ctypes\nlibproc = ctypes.CDLL('libproc')\nlibproc.proc_pidinfo(1, 3, 0, None, 0)\n")
     assert unmarked_reaches(root) == ["sessions/aliased.py:2", "sessions/bare.py:2", "sessions/named.py:2", "sessions/table.py:2"]
 
 

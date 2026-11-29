@@ -20,12 +20,3 @@ def own_rusage(flavor: int, info: ctypes.Structure) -> None:
     if libproc.proc_pid_rusage(os.getpid(), flavor, ctypes.byref(info)) != 0:
         raise_errno("proc_pid_rusage")
 
-
-def child_pids(pid: int) -> tuple[int, ...]:
-    """The pids of the processes `pid` started that are still its children, as the kernel lists them now: none for a
-    pid that is gone. Up to 64, more than any process hands asks after starts."""
-    found = (ctypes.c_int * 64)()
-    count = libproc.proc_listchildpids(pid, found, ctypes.sizeof(found))
-    if count < 0:
-        raise_errno(f"the children of {pid}")
-    return tuple(found[:count])

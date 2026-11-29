@@ -2,6 +2,7 @@
 start that does not come up lets go of, wherever it was. The start on the real parties is test_brain.py's, `outside`."""
 
 import asyncio
+import os
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -12,7 +13,7 @@ import pytest
 import fakechildren
 from fakechildren import Answer, Answers, Programs, exited
 from fakelistener import FakeListener
-from fakeprocesses import USER, processes
+from fakeprocesses import processes
 from fakepseudoterminals import FakePseudoterminals, Shows
 from hands.brain import pinned
 from hands.brain.configdir import Unstartable
@@ -53,7 +54,7 @@ class _Parties:
         self.tmux = tmp / "bin" / "tmux"
         self.tmux.parent.mkdir()
         self.tmux.touch(mode=0o755)
-        self.socket = tmp / "tmux" / f"tmux-{USER}" / "default"
+        self.socket = tmp / "tmux" / f"tmux-{os.getuid()}" / "default"
         # The start's socket dir is made in the test's own temporary directory, where the test can see it go.
         self.temporary = tmp / "tmp"
         self.temporary.mkdir()
