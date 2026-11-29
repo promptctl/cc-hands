@@ -7,8 +7,8 @@ computes it alone, and each test runs in exactly one job when the N of them coll
 digest of (`DIGEST`) for test.yml's verdict to hold them to (tests/agreement.py). A stale file loses no test: it unbalances the
 shards, which each prints the packed seconds of beside what it cost.
 
-The cost model: a test costs its call and teardown, and a module's fixtures cost their setup once to each shard that holds any
-of its tests, which is what keeps a module's tests together while the balance allows.
+The cost model: a test costs its call and teardown; a module's fixtures cost their setup once to each shard that holds any of
+its tests; and a module is cut across shards only when it is more than a share, since a cut pays its setup again.
 
     uv run python tests/shards.py JOBLOG... > tests/shard-costs.json
     uv run python tests/shards.py --listed 0 JOBLOG... > tests/shard-costs-outside.json
@@ -104,19 +104,28 @@ class Packed:
 
 
 def partition(tests: Sequence[str], costs: Costs, total: int) -> list[Packed]:
-    """Each test, costliest first, goes where its shard's load after it is least: the load a module's setup adds counts for a
-    shard that holds none of the module yet, so a module is cut across shards only as far as the balance asks."""
+    """A module whose tests and setup are no more than a share is one unit, and a bigger one is a unit per test. Each unit,
+    costliest first, goes where its shard's load after it is least, its module's setup counted where the shard does not pay
+    it yet: so a cut module's tests go where its setup is paid as far as the balance allows."""
+    by_module: dict[str, list[str]] = defaultdict(list)
+    for test in sorted(set(tests)):
+        by_module[module(test)].append(test)
+    share = (sum(costs.of(test) for held in by_module.values() for test in held) + sum(costs.setup(name) for name in by_module)) / total
+    units: list[tuple[float, str, list[str]]] = []
+    for name, held in by_module.items():
+        whole = costs.setup(name) + sum(costs.of(test) for test in held)
+        units += [(whole, name, held)] if whole <= share else [(costs.of(test), name, [test]) for test in held]
     loads = [0.0] * total
     kept: list[set[str]] = [set() for _ in loads]
-    modules: list[set[str]] = [set() for _ in loads]
-    for test in sorted(set(tests), key=lambda each: (-costs.of(each), each)):
+    holding: list[set[str]] = [set() for _ in loads]
+    for _, name, held in sorted(units, key=lambda unit: (-unit[0], unit[2][0])):
         def after(shard: int) -> float:
-            return loads[shard] + costs.of(test) + (0.0 if module(test) in modules[shard] else costs.setup(module(test)))
+            return loads[shard] + sum(costs.of(test) for test in held) + (0.0 if name in holding[shard] else costs.setup(name))
 
         shard = min(range(total), key=lambda each: (after(each), each))
         loads[shard] = after(shard)
-        modules[shard].add(module(test))
-        kept[shard].add(test)
+        holding[shard].add(name)
+        kept[shard].update(held)
     return [Packed(frozenset(held), seconds) for held, seconds in zip(kept, loads)]
 
 

@@ -50,9 +50,19 @@ def test_the_cut_is_the_same_whatever_order_the_tests_are_collected_in() -> None
 
 
 def test_modules_that_fit_a_share_are_whole_and_the_shards_equal() -> None:
-    costs = cheap(a__t=3, b__t=3, c__t=3, d__t=3)
-    packed = partition(["tests/a.py::t", "tests/b.py::t", "tests/c.py::t", "tests/d.py::t"], costs, 2)
-    assert [each.seconds for each in packed] == [6, 6]
+    tests = ["tests/a.py::test_1", "tests/a.py::test_2", "tests/b.py::test_1", "tests/b.py::test_2"]
+    packed = partition(tests, Costs(dict.fromkeys(tests, 3.0), {"tests/a.py": 2.0, "tests/b.py": 2.0}, 0.0), 2)
+    assert [each.seconds for each in packed] == [8.0, 8.0]
+    assert {each.tests for each in packed} == {frozenset(tests[:2]), frozenset(tests[2:])}
+
+
+def test_a_cut_modules_test_goes_where_its_setup_is_paid_while_that_load_is_the_lighter() -> None:
+    # m is more than a share, so its tests are cut: test_b joins test_a, 40 s with m's setup, at 48 s, where the shard of
+    # q's 35 s would pay m's setup again, at 53 s.
+    costs = Costs({"tests/m.py::test_a": 30.0, "tests/m.py::test_b": 8.0, "tests/q.py::test_x": 35.0}, {"tests/m.py": 10.0}, 0.0)
+    packed = partition(["tests/m.py::test_a", "tests/m.py::test_b", "tests/q.py::test_x"], costs, 2)
+    assert sorted(each.seconds for each in packed) == [35.0, 48.0]
+    assert frozenset({"tests/m.py::test_a", "tests/m.py::test_b"}) in {each.tests for each in packed}
 
 
 def test_a_module_more_than_a_share_is_cut_across_the_shards() -> None:
@@ -151,9 +161,9 @@ def test_a_shards_run_keeps_its_tests_and_says_what_it_was_packed_at(pytester: p
 
 def test_the_shard_comes_after_the_tests_a_selection_drops(pytester: pytest.Pytester) -> None:
     result = shard_run(pytester, Shard(1, 2), Costs({}, {}, 1.0), "-k", "test_0 or test_1")
-    # Six tests are selected, as three modules of two: the shard is half of those six, not half of all twelve.
-    result.stdout.fnmatch_lines(["shard 1/2: 3 tests, packed at 3.0 s, of the ids digest *"])
-    result.assert_outcomes(passed=3, deselected=9)
+    # Six tests are selected, as three modules of two: the shard's two modules, not the eight of a cut of all twelve.
+    result.stdout.fnmatch_lines(["shard 1/2: 4 tests, packed at 4.0 s, of the ids digest *"])
+    result.assert_outcomes(passed=4, deselected=8)
 
 
 def test_a_shard_that_would_run_no_test_stops_the_run_naming_it(pytester: pytest.Pytester) -> None:
