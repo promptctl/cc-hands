@@ -107,6 +107,7 @@ WRITTEN_AND_SPOKEN = [
     # A snapshot's date is no part of the model's name. The million-token window is a choice of its own, as /model offers
     # it, and the readback of a /model typed into a session is how the user checks which they chose.
     ("It ran on claude-haiku-4-5-20251001 and claude-sonnet-4-20250514.", "It ran on Haiku 4.5 and Sonnet 4."),
+    ("It ran on claude-opus-5-5@20251001 there.", "It ran on Opus 5.5 there."),
     ("The brain is on claude-opus-5-5[1m] now.", "The brain is on Opus 5.5 with a million-token context window now."),
     # Brackets after an id that are not that mark are no part of it, and are not taken with it.
     ("It ran on claude-opus-5-5[^1] today.", "It ran on Opus 5.5[^1] today."),
