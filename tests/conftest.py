@@ -14,8 +14,8 @@ import tempfile
 import threading
 import traceback
 import weakref
-from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, ExitStack, asynccontextmanager, contextmanager
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, ExitStack, aclosing, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import partial
@@ -58,6 +58,7 @@ from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
 from hands.voice import streaming, transcription
 from hands.voice.mlxthread import OnMLX
+from hands.voice.ptt import Gate, GateWritten, KeyedAudio, PushToTalk
 from claudelogin import auth_status
 from sentences import PUNKT_TAB
 from fetches import Fetches, fetched_apart
@@ -209,6 +210,56 @@ def pytest_make_collect_report() -> Generator[None, pytest.CollectReport, pytest
 def events(recorded: Sequence[Entry], name: str) -> list[WideEvent]:
     """The wide events named `name`, in the order they were emitted."""
     return [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == name]
+
+
+class Contended:
+    """A lock that signals contention: it sets `waited` when an acquirer has to wait, so a test can force one thread's
+    step to wait on another's."""
+
+    def __init__(self, waited: threading.Event) -> None:
+        self._lock = threading.Lock()
+        self._waited = waited
+
+    def __enter__(self) -> None:
+        if not self._lock.acquire(blocking=False):
+            self._waited.set()
+            self._lock.acquire()
+
+    def __exit__(self, *_: object) -> None:
+        self._lock.release()
+
+
+def captured_under(received: Iterable[GateWritten | KeyedAudio]) -> list[tuple[Gate, KeyedAudio]]:
+    """Each audio frame the pipeline received, with the gate it was captured under: the last gate written ahead of it, or
+    the gate every run starts at."""
+    gate, frames = Gate(), list[tuple[Gate, KeyedAudio]]()
+    for each in received:
+        match each:
+            case GateWritten(gate=written):
+                gate = written
+            case KeyedAudio():
+                frames.append((gate, each))
+    return frames
+
+
+@asynccontextmanager
+async def consuming(key: PushToTalk, take: Callable[[GateWritten | KeyedAudio], Awaitable[object]]) -> AsyncGenerator[None]:
+    """The pipeline's input from `key`, from its first write on, each gate write and each frame, handed to `take` in order
+    as the keyed microphone's forwarding task hands it on, while the block runs: to a queue a test reads, or to a pipeline."""
+
+    async def consumed() -> None:
+        async with aclosing(key.frames()) as frames:
+            async for item in frames:
+                await take(item)
+
+    task = asyncio.create_task(consumed())
+    try:
+        yield
+    finally:
+        task.cancel()
+        # [LAW:no-silent-failure] what `take` raised fails the test; only the cancel that ends it is suppressed.
+        with suppress(asyncio.CancelledError):
+            await task
 
 
 @pytest.fixture

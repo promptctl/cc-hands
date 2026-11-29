@@ -1,38 +1,44 @@
 """What the keyed microphone lets the pipeline hear, decided at capture, with no audio device."""
 
 import asyncio
+import contextlib
 import itertools
 import threading
 import time
 from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 from collections.abc import AsyncGenerator, Callable
 
 import pyaudio
 import pytest
+from pipecat.audio.filters.base_audio_filter import BaseAudioFilter
 from pipecat.clocks.system_clock import SystemClock
 from pipecat.processors.frame_processor import FrameProcessorSetup
 from pipecat.utils.asyncio.task_manager import TaskManager
 
-from pipecat.frames.frames import BotStartedSpeakingFrame, BotStoppedSpeakingFrame, EndWorkerFrame, Frame, InputAudioRawFrame, OutputAudioRawFrame, TTSAudioRawFrame, UserStoppedSpeakingFrame
+from pipecat.frames.frames import BotStartedSpeakingFrame, BotStoppedSpeakingFrame, EndWorkerFrame, Frame, OutputAudioRawFrame, TTSAudioRawFrame, UserStoppedSpeakingFrame
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.transports.local.audio import LocalAudioInputTransport, LocalAudioOutputTransport, LocalAudioTransportParams
 
-from conftest import speaker_writers
+from conftest import running, speaker_writers
+from test_atphone import Page
+from test_clipowner import Scripted, Seen
 
 from hands.virtualclock import VirtualClock
 from hands.clock import SYSTEM
 from hands.sessions.audit import Entry, Record
 from hands.sessions.wide import WideEvent, begun
+from hands.voice.clipowner import ClipOwner
 from hands.voice.cues import OPENED, sound
 from hands.voice.echo import Cancelled
 from hands.voice.clips import Played, Reference, Playhead
 from hands.voice.devicechoice import Auto, BuiltIns, Choices, Closed, DefaultDevices, Hardware, Instead, Missing, Named, Off, OnDefault, OnNamed, Placement
 from hands.voice.microphone import WRITE_AHEAD_SECS, Attached, Devices, Input, KeyedAudioTransport, NoInput, NoOutput, Output, Playout, PortAudio, Pull
 from hands.voice.system import AudioMoved, system_text
-from hands.voice.phone import Phone
-from hands.voice.ptt import KeyedAudio, PushToTalk
+from hands.voice.phone import Pcm, Phone
+from hands.voice.ptt import GateWritten, KeyedAudio, PushToTalk
 from hands.voice.clips import Clip
 from hands.voice.turnstop import TurnOpened
 from hands.voice.synthesis import Ended, SpeakingIn, Synthesis, Syntheses, Taken
@@ -66,7 +72,8 @@ class Room:
 
 
 class Rig:
-    """The transport with its PyAudio calls replaced: the clock is set by hand and pushed audio is kept."""
+    """The transport with its PyAudio calls replaced: the clock is set by hand, and the audio the microphone pushes to the
+    pipeline is kept, by its own task, as it pushes it."""
 
     def __init__(self) -> None:
         self.clock = VirtualClock()
@@ -85,15 +92,20 @@ class Rig:
         self.stream = SimpleStream()
         self.speaker.attach(cast(PortAudio, SimpleNamespace()), Output(self.stream, "MacBook Pro Speakers", self.room))  # as setup attaches the stream it opened
 
-        async def push_audio_frame(frame: InputAudioRawFrame) -> None:
-            assert isinstance(frame, KeyedAudio)
-            self.pushed.append(frame.audio)
-            self.captured.append(frame.captured)
-            self.played.append(frame.played)
+        async def push_frame(frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
+            match frame:
+                case KeyedAudio():
+                    self.pushed.append(frame.audio)
+                    self.captured.append(frame.captured)
+                    self.played.append(frame.played)
+                case _:
+                    pass
 
-        self.microphone.push_audio_frame = push_audio_frame
+        self.microphone.push_frame = push_frame
         self.microphone.get_event_loop = asyncio.get_running_loop
         self.speaker.get_event_loop = asyncio.get_running_loop
+        # As the pipeline's start starts it.
+        self.forwarding = asyncio.create_task(self.microphone._forward())  # pyright: ignore[reportPrivateUsage]
 
     async def play(self, audio: bytes, at: float) -> None:
         self.clock.at = at
@@ -119,6 +131,10 @@ async def devices() -> AsyncGenerator[Rig, None]:
     """The rig, its speaker cleaned up as the test ends, which ends its stream's writer."""
     rig = Rig()
     yield rig
+    rig.forwarding.cancel()
+    # [LAW:no-silent-failure] what the microphone's task raised fails the test; only the cancel that ends it is let go.
+    with contextlib.suppress(asyncio.CancelledError):
+        await rig.forwarding
     await rig.speaker.cleanup()
 
 
@@ -179,6 +195,34 @@ async def test_a_trigger_overhears_the_desk_cleaned_whatever_the_key_says_and_on
     assert devices.pushed == [QUIET]
 
 
+async def test_a_turn_at_the_desk_and_one_at_the_phone_each_end_as_the_gate_writes_it_with_no_frame_after_it(devices: Rig) -> None:
+    """[LAW:no-ambient-temporal-coupling] a turn ended only as the next frame of its place's microphone came, which a phone
+    gone quiet or a call hung up never sends. Here each place sends nothing after its turn's end, and the
+    clip owner is given both clips by the microphone's own task, from the gate's writes and the frames in line with them."""
+    page, transcriber, seen = Page(devices.clock, devices.key, lambda _: None), Scripted([None, None]), Seen()
+    owner = ClipOwner(devices.clock, transcriber, (), lambda _: None)
+    async with running([owner, seen]) as run:
+
+        async def push_frame(frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
+            await run.worker.queue_frame(frame)
+
+        devices.microphone.push_frame = push_frame
+        # At the desk: a press, a buffer captured while it is down, and its release.
+        devices.key.move("start", "shortcut")
+        await devices.capture(at=1.0)
+        devices.key.end(devices.key.gate.turn, "stop", "shortcut")
+        # At the phone: its button takes hands there, a message of its audio, and the button's release.
+        page.says("start")
+        page.says(Pcm(LOUD))
+        page.says("stop")
+        await seen.resolved(2)
+    assert (devices.key.gate.place, devices.key.gate.ended) == ("phone", ("sent", "sent"))
+    # Each sent, and resolved, once, each transcribed over the audio captured before its end and nothing after it.
+    assert seen.ends == [("sent", 1), ("sent", 2)]
+    assert [each for each in seen.seen if each[0] == "resolved"] == [("resolved", 1), ("resolved", 2)]
+    assert [sound.heard for sound in transcriber.given] == [CLEANED, LOUD]
+
+
 class Refusing(Room):
     def heard(self, audio: bytes, sample_rate: int, channels: int) -> Cancelled:
         raise RuntimeError("the audio processing module refused the frame")
@@ -201,6 +245,31 @@ async def test_a_capture_the_canceller_fails_ends_the_pipeline_rather_than_leavi
     assert errors == ["the microphone stopped: its capture failed: the audio processing module refused the frame"]
     assert [(type(frame), direction) for frame, direction in pushed] == [(EndWorkerFrame, FrameDirection.UPSTREAM)]
     assert devices.pushed == []
+
+
+async def test_what_the_pipeline_hears_that_cannot_be_handed_on_ends_the_pipeline_rather_than_leaving_hands_deaf(devices: Rig) -> None:
+    """[LAW:no-silent-failure] the microphone's task is the one route of everything the pipeline hears, at either place:
+    ended, no turn would end. It ends the pipeline instead, saying why."""
+    errors: list[str] = []
+    pushed: list[tuple[type[Frame], FrameDirection]] = []
+
+    async def push_error(error_msg: str, exception: Exception | None = None, fatal: bool = False, category: object = None, force_treat_as_permanent: bool = False) -> None:
+        errors.append(f"{error_msg}: {exception}")
+
+    async def push_frame(frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
+        match frame:
+            case KeyedAudio():
+                raise RuntimeError("the frame could not be forwarded")
+            case _:
+                pushed.append((type(frame), direction))
+
+    setattr(devices.microphone, "push_error", push_error)
+    setattr(devices.microphone, "push_frame", push_frame)
+    devices.key.move("start", "shortcut")
+    await devices.capture(at=1.0)
+    assert errors == ["the microphone stopped: its input could not be forwarded: the frame could not be forwarded"]
+    assert pushed == [(GateWritten, FrameDirection.DOWNSTREAM), (EndWorkerFrame, FrameDirection.UPSTREAM)]
+    assert devices.forwarding.done()
 
 
 async def test_a_press_while_the_reply_plays_is_heard_at_once(devices: Rig) -> None:
@@ -461,6 +530,15 @@ async def test_a_cleanup_still_letting_go_as_a_reopen_attaches_leaves_the_new_st
     released.set()
     await cleaning
     assert speaker.cue(OPENED) == "desk"
+
+
+@pytest.mark.parametrize("ignored", [{"audio_in_filter": Mock(spec=BaseAudioFilter)}, {"audio_in_passthrough": False}], ids=["a filter", "no passthrough"])
+def test_a_param_only_pipecats_audio_task_applies_is_refused_as_the_transport_is_built(ignored: dict[str, Any]) -> None:
+    """[LAW:parse-dont-validate] the key's stream is forwarded as it is, never through Pipecat's audio task, so a param
+    only that task applies is refused, never ignored."""
+    params = LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True, **ignored)
+    with pytest.raises(ValueError, match="unfiltered"):
+        KeyedAudioTransport(SYSTEM, params, PushToTalk(SYSTEM, lambda _: None), _phone(), lambda _: None)
 
 
 async def test_the_streams_are_opened_as_pipecat_opens_them() -> None:

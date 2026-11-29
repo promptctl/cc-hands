@@ -12,6 +12,7 @@ import CoreAudio
 import pytest
 from loguru import logger
 
+from conftest import Contended
 from hands.voice import coreaudio
 
 _TRANSPORT = coreaudio._address(CoreAudio.kAudioDevicePropertyTransportType)
@@ -197,27 +198,11 @@ def test_a_stop_whose_removal_raises_still_calls_nobody(listened: _Listened, sai
     assert (changes, said) == ([], [_LATE])
 
 
-class _Contended:
-    """A lock that says when one who takes it must wait for it."""
-
-    def __init__(self, waited: threading.Event) -> None:
-        self._lock = threading.Lock()
-        self._waited = waited
-
-    def __enter__(self) -> None:
-        if not self._lock.acquire(blocking=False):
-            self._waited.set()
-            self._lock.acquire()
-
-    def __exit__(self, *_: object) -> None:
-        self._lock.release()
-
-
 def test_a_stop_waits_for_a_change_being_passed_on_so_none_is_passed_on_once_it_has_stopped(listened: _Listened, said: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch) -> None:
     # [LAW:no-ambient-temporal-coupling] the interleaving forced, not hoped for: a change is held in who listens while
     # the stop runs, and is let go only once the stop has either waited for it or finished without it.
     waited_or_stopped, passing, let_go = threading.Event(), threading.Event(), threading.Event()
-    monkeypatch.setattr(coreaudio, "_calling", _Contended(waited_or_stopped))
+    monkeypatch.setattr(coreaudio, "_calling", Contended(waited_or_stopped))
     happened: list[str] = []
 
     def held() -> None:

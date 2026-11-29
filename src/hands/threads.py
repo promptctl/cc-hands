@@ -1,4 +1,4 @@
-"""Blocking work run off the event loop on threads the process does not wait for.
+"""Blocking work run off the event loop on threads the process does not wait for, and a queue from threads to the loop.
 
 asyncio.to_thread's executor threads are joined at exit, so work that never returns — a model still loading, a
 write to an audio device that is gone — would hold a stopped daemon open for as long as it hangs.
@@ -9,7 +9,7 @@ import concurrent.futures
 import contextlib
 import queue
 import threading
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
 
 from loguru import logger
 
@@ -142,6 +142,43 @@ def _copied[T](done: concurrent.futures.Future[T], settled: asyncio.Future[T], n
             settled.set_exception(error)
         case error, True:
             logger.opt(exception=error).error(f"work on {name} failed after its waiter had gone")
+
+
+class ThreadsafeQueue[Item]:
+    """A multi-producer, single-consumer (MPSC) FIFO queue, consumed once: any thread may put, and one consumer on the event
+    loop receives every item in the order put.
+
+    [LAW:no-ambient-temporal-coupling] a put needs no loop, unlike a `tell` onto an `asyncio.Queue`: what is put before
+    the consumer begins, from any thread, waits for it in order."""
+
+    def __init__(self) -> None:
+        self._items: queue.SimpleQueue[Item] = queue.SimpleQueue()
+        # Wakes the one consumer after a put; None until it begins, and kept once it has closed, so none begins again.
+        self._wake_consumer: Callable[[], None] | None = None
+
+    def put(self, item: Item) -> None:
+        """Queue `item` behind everything put before it, from any thread."""
+        self._items.put(item)
+        match self._wake_consumer:
+            case None:
+                pass
+            case wake:
+                wake()
+
+    async def consume(self) -> AsyncGenerator[Item]:
+        """Every item put, from the first, in the order put, on the loop this runs on, until it is closed.
+
+        [LAW:single-enforcer] consumed once: an item is read in the context of every item before it, so a second
+        consumer, beside the first or after it, raises rather than begin partway through."""
+        if self._wake_consumer is not None:
+            raise RuntimeError("this queue has already been consumed, and is consumed once")
+        loop, put = asyncio.get_running_loop(), asyncio.Event()
+        self._wake_consumer = lambda: tell(loop, put.set)
+        while True:
+            put.clear()
+            while not self._items.empty():
+                yield self._items.get_nowait()
+            await put.wait()
 
 
 def tell[*Args](loop: asyncio.AbstractEventLoop, callback: Callable[[*Args], object], *args: *Args) -> None:

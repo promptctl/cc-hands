@@ -47,7 +47,7 @@ from hands.sessions.audit import Record
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.wide import Begun, Fact, begun, continuing, ended, since
 from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipOpened, ClipReleased, Milestone, Told, TurnUnopened
-from hands.voice.ptt import KeyedAudio, PushToTalk, Refusal
+from hands.voice.ptt import Framed, PushToTalk, Refusal
 from hands.voice.shortcut import Move
 from hands.voice.transcript import Line
 from hands.voice.trigger import PHONE_WAKE, PhoneLevel, Trigger
@@ -533,21 +533,21 @@ class Phone:
         self._key = key
         # Whether hands is speaking now, as a wake's event says it was.
         self._speaking = speaking
-        # Who is handed each frame of the phone's audio the pipeline is: the phone's driver, which hears a wake's turn.
-        self._followers: list[Callable[[KeyedAudio], None]] = []
+        # The subscribers to each frame of the phone's audio the pipeline receives, with the gate it was captured under:
+        # the phone's driver, which runs end-of-turn detection on a wake's turn.
+        self._followers: list[Callable[[Framed], None]] = []
         self._heard_rate = heard_rate
         self._played_rate = played_rate
         self._record = record
         # The call hands is at, and the newest offer answered and not yet up.
         self._call: Call | None = None
         self._offered: Call | None = None
-        # The phone's microphone as the pipeline hears it: keyed frames at the pipeline's rate, while hands is at the phone.
-        self.heard: asyncio.Queue[KeyedAudio] = asyncio.Queue()
         # The moves the page's button has made, as the gate took them, for what follows a move: its tone and its words.
         self.moves: asyncio.Queue[Move] = asyncio.Queue()
 
-    def follow(self, heard: Callable[[KeyedAudio], None]) -> None:
-        """Have `heard` called with each frame of the phone's audio the pipeline is given, as it is given, in order."""
+    def follow(self, heard: Callable[[Framed], None]) -> None:
+        """Call `heard` with each frame of the phone's audio the pipeline receives, and the gate it was captured under, as
+        it is delivered, in order."""
         self._followers.append(heard)
 
     @property
@@ -764,14 +764,14 @@ class Phone:
         frame = AudioFrame.from_ndarray(np.frombuffer(audio, dtype=np.int16)[None, :], format="s16", layout="mono")
         frame.sample_rate = call.rate
         for out in call.resampler.resample(frame):
-            # One read of the gate per frame, as the desk's capture thread reads it.
-            gate = self._key.gate
-            if gate.hears("phone"):
-                heard = out.to_ndarray().astype(np.int16).tobytes()
-                frame = gate.framed(heard, heard, None, self._heard_rate, 1, "phone")
-                self.heard.put_nowait(frame)
-                for follower in self._followers:
-                    follower(frame)
+            heard = out.to_ndarray().astype(np.int16).tobytes()
+            # The phone's microphone as the pipeline's input, in order with the gate writes, while hands is at the phone.
+            match self._key.captured("phone", heard, heard, None, self._heard_rate, 1):
+                case Framed() as framed:
+                    for follower in self._followers:
+                        follower(framed)
+                case None:
+                    pass
 
     def _leave(self, reason: PhoneGone) -> Call | None:
         # [LAW:no-ambient-temporal-coupling] the place moves in the same step the call goes, before any await: a
