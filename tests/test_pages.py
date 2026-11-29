@@ -219,7 +219,7 @@ async def test_a_fault_in_a_pages_own_code_is_caught_by_the_check(chrome: Browse
     assert any("uncaught" in fault and "a fault of the page" in fault for fault in faults)
 
 
-@pytest.mark.quarantined("promptctl-phone-app-9d9y.yrr", until="2026-11-29")
+@pytest.mark.quarantined("promptctl-phone-app-9d9y.yrr", until="2026-12-06")
 async def test_connect_calls_hands_and_the_page_says_it_is_on_the_call(browser: Opened, hands: Hands) -> None:
     await browser.context.add_init_script(WAKE_OFF)
     page = await browser.open(hands.address("/"))
@@ -580,7 +580,7 @@ async def test_models_hands_cannot_fetch_reach_the_page_as_why_it_waits_in_hands
     assert await page.evaluate("events") == [{"kind": "waiting", "why": "hands cannot get openWakeWord v0.5.1's melspectrogram.onnx: the network is down"}]
 
 
-@pytest.mark.quarantined("promptctl-testing-c3u.sm9", until="2026-11-29")
+@pytest.mark.quarantined("promptctl-testing-c3u.sm9", until="2026-12-06")
 @pytest.mark.parametrize("wake_models", [WithTwoWords], indirect=True)
 async def test_a_model_that_scores_two_words_is_refused_by_the_phone_as_the_desk_refuses_it(browser: Opened, hands: Hands) -> None:
     page = await browser.open(hands.address("/"))

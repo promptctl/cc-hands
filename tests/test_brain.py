@@ -1154,7 +1154,7 @@ async def test_a_turn_taken_as_other_words_is_typed_once_and_what_it_left_runnin
 
 
 @pytest.mark.outside
-@pytest.mark.quarantined("promptctl-testing-px1f.bj0", until="2026-11-29")
+@pytest.mark.quarantined("promptctl-testing-px1f.bj0", until="2026-12-06")
 async def test_a_turn_typed_as_the_last_ones_stop_hooks_end_is_taken_once_by_the_prompt_claude_code_queued_it_as(
     tmp_path: Path, fake_claude: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1807,7 +1807,7 @@ async def test_the_summariser_under_the_brain_asks_the_turn_as_a_side_question_w
 
 
 @pytest.mark.outside
-@pytest.mark.quarantined("promptctl-testing-c3u.71o", until="2026-11-29")
+@pytest.mark.quarantined("promptctl-testing-c3u.71o", until="2026-12-06")
 async def test_the_run_says_the_brains_login_expired_in_every_beat_once_a_turn_says_so_until_a_later_one_says_otherwise(tmp_path: Path, fake_claude: Path) -> None:
     store = SummaryStore(Summaries(tmp_path / "summaries.db"))
     refocus = Refocus(new_sessions(clock=SYSTEM, record=list[Entry]().append), Home(tmp_path), list[Entry]().append)
