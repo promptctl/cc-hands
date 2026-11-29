@@ -1,4 +1,4 @@
-"""What hands relies on of lit's writes and its export, as one contract held to two parties: the fake lit the unit layer
+"""What hands relies on of lit's writes, its listing and its export, as one contract held to two parties: the fake lit the unit layer
 plays (FakeLit in tests/test_backlogpage.py), in `make check`, and lit itself, in a workspace of its own, in the outside
 tests. The cases are written once, here, through hands' own adapter (hands.sessions.backlog), and each holder runs all of
 them against its own `project`, through its own `children`, so each asserts the same of both: that is what holds the fake to lit. A claim lit no
@@ -6,7 +6,9 @@ longer keeps fails the run against lit, and the fake is changed to match.
 
 The claims: an epic is made at the bottom of its frame and found by its frame, title, and topic; a ticket filed is at the
 top of its epic; a rank puts a ticket beside its target; a move keeps the ticket's rank, and the same move again is code 6,
-state_already_holds, the reason lit records on its line of the events file under the trace hands hands it, wherever lit keeps that file, and no reason where it keeps none; a comment is held signed by its signer; each write's first word is the ticket it wrote."""
+state_already_holds, the reason lit records on its line of the events file under the trace hands hands it, wherever lit keeps that file, and no reason where it keeps none; a comment is held signed by its signer; each write's first word is the ticket it wrote; and lit lists no finished ticket,
+an epic being finished once every ticket in it is at every depth, an emptied epic counting for none, with a closed ticket
+found by its id in its state and counted under its parent, and a title holding ` | ` read whole."""
 
 import os
 import sys
@@ -16,8 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from hands.sessions.backlog import Backlog, Failure, Inherited, Lit, LitFailed, Move, NewEpic, Person, Place, Reasoned, Unexplained, adopt, comment, file_ticket, make_epic, rank, read_backlog
-from hands.sessions.child import Children
+from hands.sessions.backlog import LIT_TIMEOUT_SECONDS, Backlog, Failure, Inherited, Lit, LitFailed, Move, NewEpic, Person, Place, Reasoned, Unexplained, Workspace, adopt, comment, file_ticket, lookup, make_epic, rank, read_backlog, read_closed, read_workspace
+from hands.sessions.child import Children, Exited, Ran
 from fakechildren import Answer as Ended, exited
 from fixtures import litevents
 from fixtures.litevents import CODES, refused
@@ -31,10 +33,25 @@ async def read(lit: Lit, project: Path) -> Backlog:
     return backlog
 
 
-async def made(lit: Lit, project: Path, title: str) -> str:
-    """The id of the epic lit made titled `title`, among the roots, the first word it said."""
-    said = await make_epic(lit, project, NewEpic("wake-word", title, None, Place("above", "unused")), SIGNER)
+async def workspace(lit: Lit, project: Path) -> Workspace:
+    read = await read_workspace(lit, project)
+    assert isinstance(read, Workspace), read
+    return read
+
+
+async def made(lit: Lit, project: Path, title: str, inside: str | None = None) -> str:
+    """The id of the epic lit made titled `title`, inside `inside` or among the roots, the first word it said."""
+    said = await make_epic(lit, project, NewEpic("wake-word", title, inside, Place("above", "unused")), SIGNER)
     return said.split()[0]
+
+
+async def done(lit: Lit, project: Path, ticket: str) -> None:
+    """lit closes `ticket` as done. hands makes no such write, so the contract runs lit for it as hands runs lit."""
+    match await lit.children.run("lit", "done", ticket, "--reason", "Landed.", "--by", SIGNER.name, limit=LIT_TIMEOUT_SECONDS, cwd=project, env=lit.environment):
+        case Ran(ending=Exited(code=0)):
+            pass
+        case ran:
+            raise AssertionError(f"lit done {ticket} did not close it: {ran}")
 
 
 async def filed(lit: Lit, project: Path, epic: str, title: str) -> str:
@@ -115,8 +132,29 @@ class LitContract:
         ticket = await filed(lit, project, epic, "Hey hands")
         said = await comment(lit, project, ticket, "Split it", SIGNER)
         assert said.split()[0] == ticket
-        [note] = (await read(lit, project)).comments[ticket]
+        [note] = (await workspace(lit, project)).comments[ticket]
         assert (note.by, note.body) == (SIGNER.name, "Split it")
+
+    async def test_a_finished_ticket_is_out_of_the_backlog_and_an_epic_is_finished_once_its_every_ticket_is(self, project: Path, lit: Lit) -> None:
+        epic = await made(lit, project, "Train a new wake word")
+        emptied = await made(lit, project, "wake word - high", inside=epic)
+        ticket = await filed(lit, project, epic, "Hey | hands")
+        await done(lit, project, ticket)
+        backlog = await read(lit, project)
+        # lit counts the tickets in an epic, at every depth: an epic with none in it is open, and the one holding it and
+        # a closed ticket is closed, so it is listed no more and frames the open one as a root.
+        assert tuple(backlog.tickets) == (emptied,) and backlog.roots() == (emptied,) and backlog.inside == {emptied: epic}
+        assert {id: str(row.state) for id, row in backlog.outside.items()} == {epic: "closed"}
+        found = await lookup(lit, project, (ticket, "probe-nope"))
+        assert {id: (str(row.state), row.title, row.parent) for id, row in found.items()} == {ticket: ("closed", "Hey | hands", epic)}
+        assert await read_closed(lit, project, (epic, emptied)) == {epic: 1}
+
+    async def test_a_title_holding_the_listings_separator_is_read_whole(self, project: Path, lit: Lit) -> None:
+        epic = await made(lit, project, "Voice | wire")
+        ticket = await filed(lit, project, epic, "Mic | parser | tail")
+        backlog = await read(lit, project)
+        assert (backlog.tickets[epic].title, backlog.tickets[ticket].title) == ("Voice | wire", "Mic | parser | tail")
+        assert backlog.tickets[ticket].description == "The words of Mic | parser | tail."
 
 
 @dataclass(frozen=True)

@@ -108,7 +108,7 @@ def sighting(store: SummaryStore, project: Path, backlog: tracker.Backlog) -> Si
     for, to be said in the background, never while the read waits.
     """
     reckoning = store.reckon(backlog.thing())
-    # A thing waiting on its parts has a part due, so nothing due is nothing to say: no pass, and no export for it.
+    # A thing waiting on its parts has a part due, so nothing due is nothing to say: no pass, and no read of lit for it.
     if reckoning.due:
         store.want(project)
     return Sighted(backlog, reckoning.said)

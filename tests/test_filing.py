@@ -199,7 +199,7 @@ def test_an_archived_ticket_still_says_how_far_its_group_was_told(tmp_path: Path
         [issue("e", "0", None), *(issue(f"t{at}", f"{at + 1}", "closed", filing.description(group, LOGS), archived_at="2026-10-24T14:00:00Z") for at, group in enumerate(groups))],
         labels={f"t{at}": group.label for at, group in enumerate(groups)},
     ))
-    assert archived.tickets.keys() == {"e"}
+    assert archived.listed.keys() == {"e"}
     assert filing.filings(groups, archived) == ()
 
 

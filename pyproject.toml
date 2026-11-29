@@ -27,6 +27,7 @@ dependencies = [
     "ai-edge-litert>=2.3,<3",  # hands.voice.dtln runs DTLN-aec's two TFLite parts with its Interpreter
     "mlx==0.32.4",  # hands.voice.memory bounds MLX's buffer cache and reads its allocator's counters, whose functions moved from mx.metal once already; hands.voice.mlxthread lets a weight go on any thread because this release's allocator frees under its mutex, which no release promises: so the version is pinned
     "cryptography>=50,<51",  # hands.sessions.authority mints the authority and the certificate hands' proxy answers the API's host with
+    "pyyaml>=6",  # hands.sessions.backlog reads the descriptions lit lists as yaml, every scalar as text, with its CBaseLoader
 ]
 
 [project.scripts]
