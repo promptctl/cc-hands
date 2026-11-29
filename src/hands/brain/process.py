@@ -2067,11 +2067,6 @@ class Brain:
         held = self._modelled()
         return held is None or all_told(held)
 
-    @property
-    def login(self) -> LoginExpired | None:
-        """The expired login the brain's turns last reported, or None where none has: which is no proof the login works."""
-        return self._login
-
     def degraded(self) -> tuple[Degradation, ...]:
         """How the brain degrades hands now, as the heartbeat says it: its login, where its turns last said it expired."""
         match self._login:
