@@ -7,6 +7,7 @@ import os
 import subprocess
 import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -14,7 +15,7 @@ import numpy as np
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import BaseTestServer, TestServer
-from conftest import captured_under, consuming, events, patiently, spawned_on
+from conftest import captured_under, consuming, events, patiently, running, spawned_on
 from playwright.async_api import Browser, BrowserContext, ConsoleMessage, ElementHandle, FloatRect, Locator, Page, ViewportSize, async_playwright, expect
 
 from hands.clock import SYSTEM
@@ -23,9 +24,11 @@ from hands.sessions.home import Home
 from hands.sessions.summaries import Summaries
 from hands.virtualclock import VirtualClock
 from hands.voice.modelswitch import Switches
+from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import KEPT_SECONDS, Clip
 from hands.voice.gallerypage import Gallery
 from hands.voice.keyed import UNKEYED, Handler
+from hands.voice.latency import LatencyObserver
 from hands.voice.milestone import ClipDiscarded, ClipOpened, TurnUnopened
 from hands.voice.phone import CallLeft, Phone
 from hands.voice.phoneaddress import keyed_address, phone_key
@@ -42,6 +45,7 @@ from hands.voice.wakeword import THRESHOLD, Pretrained
 from speech import RATE, quiet, spoken
 from test_backlogpage import LIT, Workspace, epic, real_lit, workspace  # pyright: ignore[reportUnusedImport]  (a fixture, found by its name)
 from test_brainpage import SLEEPING, Brain
+from test_clipowner import Heeding, Scripted
 from test_conversationpage import a_log, set_trigger
 from test_gallerypage import Desk, Listening, Own, Speaker, Voicing
 
@@ -282,8 +286,13 @@ if (window.isSecureContext) {
     if (typeof message !== "string") {
       const blocks = new Int16Array(message);
       timeline.push({ audio: blocks.length, first: blocks[0], last: blocks[blocks.length - 1] });
-    } else if (message === "press" || message === "release") timeline.push({ button: message });
-    else { const { kind, samples } = JSON.parse(message); timeline.push({ [kind]: samples }); }
+    } else if (message === "press") timeline.push({ button: message });
+    else {
+      const said = JSON.parse(message);
+      if (said.kind === "release") timeline.push({ button: "release" });
+      else if (said.kind === "microphone") timeline.push({ microphone: said.state });
+      else timeline.push({ [said.kind]: said.samples });
+    }
     return sendOnChannel.call(this, message);
   };
 }
@@ -339,6 +348,9 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
                 inside = False
             case {"quiet": _}:
                 assert not inside, "a count was sent inside a turn"
+            case {"microphone": _}:
+                # The page's word on its microphone, which carries none of it.
+                pass
             case {"audio": _}:
                 assert inside, "microphone audio was sent outside a turn"
                 carried.append(each)
@@ -356,6 +368,129 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
     [event] = events(hands.recorded, "phone.call")
     ended = event.facts["ended"]
     assert isinstance(ended, CallLeft) and ended.rejected == 0 and ended.held_back > 0
+
+
+@asynccontextmanager
+async def hearing(hands: Hands) -> AsyncGenerator[Heeding]:
+    """The audio hands is sent cut into clips by a real clip owner, whose observer tells the page what became of each, as the
+    daemon tells it. The listener writes down every clip as it was opened and what it was given."""
+    heeding = Heeding("kept")
+    owner = ClipOwner(SYSTEM, Scripted([None] * 8), (heeding,), hands.recorded.append)
+    async with running([owner], [LatencyObserver(SYSTEM, owner, hands.phone.tell)]) as run:
+
+        async def feed() -> None:
+            while True:
+                await run.worker.queue_frame(await hands.received.get())
+
+        feeding = asyncio.create_task(feed())
+        try:
+            yield heeding
+        finally:
+            feeding.cancel()
+
+
+# The browser's hold on the page's microphone, as a phone's browser has it: `microphone` is the audio the page runs its
+# microphone on, the last one made, which a test puts to sleep as the browser does; and while `refusing`, a waking of it is
+# refused unless it is made in a press, the gesture a phone's browser asks of a page before it lets the audio run.
+SLEEPY = """
+if (window.isSecureContext) {
+  const NativeContext = AudioContext;
+  window.AudioContext = class extends NativeContext { constructor(...made) { super(...made); window.microphone = this; } };
+  window.refusing = false;
+  let pressing = false;
+  addEventListener("pointerdown", () => { pressing = true; }, true);
+  addEventListener("pointerdown", () => { pressing = false; });
+  const resume = NativeContext.prototype.resume;
+  NativeContext.prototype.resume = function () {
+    if (this === window.microphone && refusing && !pressing) return Promise.reject(new DOMException("the browser waits for a press", "NotAllowedError"));
+    return resume.call(this);
+  };
+}
+"""
+REFUSED = "the browser waits for a press"
+# Every line the page shows under its button, in the order it showed them, however soon the next took its place.
+SHOWN = """
+window.shown = [];
+addEventListener("DOMContentLoaded", () => {
+  const state = document.getElementById("state");
+  if (state) new MutationObserver(() => shown.push(state.textContent)).observe(state, {childList: true, characterData: true, subtree: true});
+});
+"""
+SLEPT = "Sent as the microphone fell asleep: hands heard you until then."
+
+
+def microphone_reports(hands: Hands) -> list[tuple[object, str | None]]:
+    """What the page told hands of its microphone, in order: its state, and why it would not wake, if it would not."""
+    return [(event.facts["state"], event.error) for event in events(hands.recorded, "phone.microphone")]
+
+
+async def moved_through_a_turn(hands: Hands) -> list[str]:
+    """The moves hands' gate made for the page, until it sent a turn."""
+    taken = list[str]()
+    async with asyncio.timeout(10):
+        while "stop" not in taken:
+            taken.append(await hands.phone.moves.get())
+    return taken
+
+
+async def on_a_sleepy_call(browser: Opened, hands: Hands) -> Page:
+    """The page on a call, its microphone never silent and its browser refusing a waking made outside a press, and the pointer
+    on the button."""
+    for script in (WAKE_OFF, NEVER_SILENT, SLEEPY, SHOWN):
+        await browser.context.add_init_script(script)
+    page = await browser.open(hands.address("/"))
+    await page.get_by_role("button", name="Connect").click()
+    await expect(page.locator("#state")).to_have_text("Connected. Hold the button and speak.")
+    await page.evaluate("refusing = true")
+    talk = (await page.locator("#talk").bounding_box()) or {}
+    await page.mouse.move(talk["x"] + talk["width"] / 2, talk["y"] + talk["height"] / 2)
+    return page
+
+
+async def test_a_press_held_as_the_microphone_falls_asleep_is_let_go_of_by_the_page_and_sent_with_nothing_more_from_it(browser: Opened, hands: Hands) -> None:
+    async with hearing(hands) as heard:
+        page = await on_a_sleepy_call(browser, hands)
+        await page.mouse.down()
+        await until_sent(page, "audio", 3)
+        # The browser puts the microphone to sleep under the held press, and will not wake it but in a press: nothing more of
+        # the turn is coming, and the button is still down.
+        await page.evaluate("microphone.suspend()")
+        # hands took the clip the press opened, released by the page's letting go, and told the page so.
+        await expect(page.locator("#state")).to_have_text("Received. Transcribing…")
+        assert [(kind, given[1]) for kind, given in heard.given if kind == "ended" and isinstance(given, tuple)] == [("ended", "sent")]
+    await expect(page.locator("#talk")).not_to_have_class("held")
+    shown: list[str] = await page.evaluate("shown")
+    assert [line for at, line in enumerate(shown) if at == 0 or shown[at - 1] != line][-2:] == [SLEPT, "Received. Transcribing…"]
+    assert [move for move in await moved_through_a_turn(hands) if move in ("start", "stop")] == ["start", "stop"]
+    assert (hands.gate.gate.ended, hands.gate.gate.turn_open) == (("sent",), False)
+    # The button let go of afterwards lets go of nothing more.
+    await page.mouse.up()
+    timeline: list[dict[str, int | str]] = await page.evaluate("timeline")
+    assert [each["button"] for each in timeline if "button" in each] == ["press", "release"]
+    # hands heard the microphone running as the call opened, asleep as it fell, and why it would not wake; the page says so.
+    await patiently(lambda: len(microphone_reports(hands)) == 3, lambda: len(hands.recorded))
+    assert microphone_reports(hands) == [("running", None), ("suspended", None), ("suspended", REFUSED)]
+    await expect(page.locator("#wake-note")).to_have_text(f"The microphone is asleep, so hands hears nothing from this phone: {REFUSED}. A press of the button wakes it.")
+    assert hands.phone.moves.empty()
+
+
+async def test_a_press_over_a_microphone_asleep_wakes_it_and_its_turn_carries_what_it_hears(browser: Opened, hands: Hands) -> None:
+    page = await on_a_sleepy_call(browser, hands)
+    await page.evaluate("microphone.suspend()")
+    await expect(page.locator("#wake-note")).to_contain_text(f"The microphone is asleep, so hands hears nothing from this phone: {REFUSED}.")
+    asleep = await page.evaluate("timeline.length")
+    await page.mouse.down()
+    await page.wait_for_function("microphone.state === 'running'")
+    await until_sent(page, "audio", 3)
+    await page.mouse.up()
+    assert [move for move in await moved_through_a_turn(hands) if move in ("start", "stop")] == ["start", "stop"]
+    timeline: list[dict[str, int | str]] = (await page.evaluate("timeline"))[asleep:]
+    buttons = [at for at, each in enumerate(timeline) if "button" in each]
+    assert [timeline[at]["button"] for at in buttons] == ["press", "release"]
+    assert any("audio" in each for each in timeline[buttons[0] : buttons[1]]), "the press's turn carried none of the microphone"
+    await expect(page.locator("#wake-note")).not_to_contain_text("The microphone is asleep")
+    await patiently(lambda: len(microphone_reports(hands)) == 4, lambda: len(hands.recorded))
+    assert microphone_reports(hands) == [("running", None), ("suspended", None), ("suspended", REFUSED), ("running", None)]
 
 
 

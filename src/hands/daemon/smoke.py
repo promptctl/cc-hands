@@ -50,7 +50,7 @@ from hands.sessions.wide import annotate
 from hands.sessions.wrapper import EVERY_RUN
 from hands.threads import off_loop
 from hands.voice import clips, mlxthread, transcription
-from hands.voice.phone import quiet_message
+from hands.voice.phone import quiet_message, release_message
 from hands.voice.phoneaddress import PHONE_PORT, phone_key
 
 # Each stage of the pipeline, in the order the turns reach it: hands running; a session started from the `claude` on
@@ -194,6 +194,8 @@ class Caller:
     # release follows every frame said before it, as the page's does.
     pending: deque[bytes | str] = field(default_factory=deque[bytes | str])
     drained: asyncio.Event = field(default_factory=asyncio.Event)
+    # The presses it has made, numbered as the page numbers its own, so each release names the press it lets go of.
+    presses: int = 0
     # Its voice and its ear, each running for as long as the call is up.
     tasks: list[asyncio.Task[None]] = field(default_factory=list[asyncio.Task[None]])
 
@@ -215,20 +217,18 @@ class Caller:
             self.channel.send(said)
             if not self.pending:
                 self.drained.set()
-            match said:
-                case "press" | "release":
-                    # A press or a release goes out with the message after it, as the page's button does.
-                    pass
-                case bytes() | str():
-                    # Paced by the count sent against the clock at the first, as hands paces what it sends the page.
-                    sent += 1
-                    await self.clock.sleep(max(0.0, start + sent * FRAME_SECS - self.clock.now()))
+            # A press or a release goes out with the message after it, as the page's button does; audio and a quiet are
+            # paced by the count sent against the clock at the first, as hands paces what it sends the page.
+            if isinstance(said, bytes) or said == held_back:
+                sent += 1
+                await self.clock.sleep(max(0.0, start + sent * FRAME_SECS - self.clock.now()))
 
     async def say(self, stage: Stage, audio: bytes) -> float:
         """Hold the button, say `audio`, and let go once it has all gone; when it was let go of, by the call's clock.
         Raises NotReached at `stage` where the call stops before it has."""
         self.drained.clear()
-        self.pending.extend(["press", *(audio[at : at + FRAME_BYTES] for at in range(0, len(audio), FRAME_BYTES)), "release"])
+        self.presses += 1
+        self.pending.extend(["press", *(audio[at : at + FRAME_BYTES] for at in range(0, len(audio), FRAME_BYTES)), release_message(self.presses)])
         drained = asyncio.create_task(self.drained.wait())
         try:
             await asyncio.wait([drained, *self.tasks], return_when=asyncio.FIRST_COMPLETED)

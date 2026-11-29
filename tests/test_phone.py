@@ -21,7 +21,7 @@ from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 from loguru import logger
 from cryptography import x509
-from aiortc import MediaStreamTrack, RTCConfiguration, RTCDataChannel, RTCPeerConnection, RTCSessionDescription
+from aiortc import MediaStreamTrack, RTCConfiguration, RTCDataChannel, RTCDataChannelParameters, RTCPeerConnection, RTCSessionDescription
 from av import AudioFrame
 from pipecat.frames.frames import OutputAudioRawFrame
 from pipecat.transports.local.audio import LocalAudioTransportParams
@@ -36,7 +36,7 @@ from hands.voice.clips import Clip
 from hands.voice.clipowner import ClipOwner
 from hands.voice.latency import LatencyObserver
 from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipOpened, ClipReleased, Milestone, Told, TurnUnopened
-from hands.voice.phone import Asked, CallDeclined, CallLeft, CallRefused, CallUnreached, Offer, Opened, Phone, Quiet, Unopened, UnopenedReason, answer, kind, parse_said, quiet_message
+from hands.voice.phone import Asked, CallDeclined, CallLeft, CallRefused, CallUnreached, Offer, Opened, Phone, Quiet, Unopened, UnopenedReason, answer, kind, parse_said, quiet_message, release_message
 from hands.voice.transcript import BargeIn, Heard, Line, Saying, Spoken
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
@@ -47,7 +47,8 @@ from hands.core.bearer import bearer
 from hands.voice import phonepage
 from hands.voice.phoneaddress import RENEW_DAYS, Tailnet, Untailed, not_after, own_certificate, phone_key, server_context
 from hands.voice.phonepage import APP_PATHS, APP_SCRIPTS, ROW, InApp, app_page, phone_pages
-from hands.voice.ptt import Gate, GateWritten, KeyedAudio, PushToTalk
+from hands.voice.trigger import PHONE_WAKE
+from hands.voice.ptt import Gate, GateWritten, KeyedAudio, Open, PushToTalk
 from hands.voice.summaries import SummaryStore
 from hands.voice.gallerypage import Gallery
 from hands.voice.pinnedfile import Release
@@ -210,7 +211,7 @@ async def test_the_moves_a_call_makes_are_part_of_its_trace() -> None:
 
 @pytest.mark.outside
 async def test_a_turn_holds_what_was_said_while_the_button_was_down_and_nothing_else(call: Call) -> None:
-    for said in [LOUD, "press", LOUD, LOUD, "release", LOUD]:
+    for said in [LOUD, "press", LOUD, LOUD, release_message(1), LOUD]:
         call.page.send(said)
     await call.until(lambda: call.phone.moves.qsize() == 2 and call.received.qsize() >= 4)
     await asyncio.sleep(0.1)
@@ -279,7 +280,7 @@ async def test_the_page_is_told_each_milestone_of_its_turn_and_each_line_of_the_
 @pytest.mark.outside
 async def test_each_press_is_told_the_clip_of_the_turn_it_opened_whenever_that_clip_is_told_and_no_other(call: Call) -> None:
     """A tap, and a press made before the tap's clip is told: each is bound to the gate's turn it opened as it arrived."""
-    for said in ["press", "release", "press"]:
+    for said in ["press", release_message(1), "press"]:
         call.page.send(said)
     await call.until(lambda: call.key.gate.turn == 1 and call.key.gate.key == "down")
     for told in [ClipOpened(Clip(8, "shortcut"), 7), ClipOpened(Clip(5, "phone button"), 1), ClipOpened(Clip(4, "phone button"), 0)]:
@@ -290,7 +291,7 @@ async def test_each_press_is_told_the_clip_of_the_turn_it_opened_whenever_that_c
 
 @pytest.mark.outside
 async def test_each_press_is_answered_once_under_its_own_number_as_opened_or_as_unopened_with_why(call: Call) -> None:
-    for said in ["press", "release", "press"]:
+    for said in ["press", release_message(1), "press"]:
         call.page.send(said)
     await call.until(lambda: call.key.gate.turn == 1 and call.key.gate.key == "down")
     unopened = TurnUnopened(0)
@@ -330,7 +331,7 @@ async def hearing(call: Call) -> AsyncGenerator[list[GateWritten | KeyedAudio]]:
 async def test_a_press_and_release_with_no_audio_between_them_are_answered_unopened_and_the_next_press_under_its_own_number(call: Call) -> None:
     async with hearing(call):
         # The turn nothing was heard in is made by the order of the page's messages: no audio is sent between its two buttons.
-        for said in [quiet_message(960), "press", "release", quiet_message(960), "press", LOUD, "release", quiet_message(960)]:
+        for said in [quiet_message(960), "press", release_message(1), quiet_message(960), "press", LOUD, release_message(2), quiet_message(960)]:
             call.page.send(said)
         await call.until(lambda: len(call.page.told) == 3)
     assert [json.loads(cast(str, told)) for told in call.page.told] == [
@@ -435,6 +436,110 @@ async def test_an_offer_that_never_connects_moves_nothing_and_is_let_go_of_by_th
     await page.peer.close()
 
 
+@dataclass
+class Announced:
+    """A call hands answered, and the page's channel as aiortc announces it to hands: what the page says is emitted on it as
+    aiortc emits what reaches it, with no connection under it."""
+
+    phone: Phone
+    key: PushToTalk
+    recorded: list[Entry]
+    channel: RTCDataChannel
+
+    def says(self, *said: bytes | str) -> None:
+        for each in said:
+            self.channel.emit("message", each)
+
+
+@asynccontextmanager
+async def announced(first: bytes | str | None = None) -> AsyncGenerator[Announced, None]:
+    """A call answered and its channel announced to hands, the page's `first` message emitted on it in the same step."""
+    recorded = list[Entry]()
+    key = PushToTalk(SYSTEM, recorded.append)
+    phone = Phone(SYSTEM, key, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
+    page, offer = await a_page()
+    await answered(phone, offer, "192.168.7.23")
+    peer = phone._offered.peer  # pyright: ignore[reportPrivateUsage, reportOptionalMemberAccess]
+    # As aiortc's SCTP transport announces a channel the page opened: made from the OPEN, open at once, and emitted.
+    channel = RTCDataChannel(peer.sctp, RTCDataChannelParameters(label="talk", ordered=True, id=1), False)  # pyright: ignore[reportArgumentType]
+    channel._setReadyState("open")  # pyright: ignore[reportPrivateUsage]
+    up = Announced(phone, key, recorded, channel)
+    peer.emit("datachannel", channel)
+    if first is not None:
+        up.says(first)
+    try:
+        yield up
+    finally:
+        await phone.stop()
+        await page.peer.close()
+
+
+async def test_what_the_page_sends_as_its_channel_opens_is_heard_though_it_comes_in_the_step_the_channel_is_announced() -> None:
+    # As aiortc's SCTP transport releases the channel's OPEN and the page's first message together, after a loss held the
+    # one behind the other: it announces the channel and emits the message on it in one step, with no turn of the loop
+    # between them.
+    async with announced("press") as up:
+        assert up.key.gate.place == "phone" and up.key.gate.turn_open
+
+
+async def test_a_release_ends_the_turn_its_press_opened_and_a_release_of_a_turn_already_over_ends_nothing_whatever_is_open() -> None:
+    async with announced() as up:
+        up.says("press", release_message(1), "press")
+        assert (up.key.gate.ended, up.key.gate.turn_open) == (("sent",), True)
+        up.says(release_message(1))
+        assert (up.key.gate.ended, up.key.gate.turn_open) == (("sent",), True)
+        up.says(release_message(2))
+        assert (up.key.gate.ended, up.key.gate.turn_open) == (("sent", "sent"), False)
+
+
+async def test_a_release_of_a_wakes_press_sends_the_wakes_turn() -> None:
+    async with announced() as up:
+        up.says(json.dumps({"kind": "level", "level": "wake word"}), json.dumps({"kind": "wake", "score": 0.9}))
+        assert up.key.gate.position == Open(PHONE_WAKE)
+        up.says(release_message(1))
+        assert (up.key.gate.ended, up.key.gate.turn_open) == (("sent",), False)
+
+
+async def test_a_release_of_a_press_the_page_never_made_is_said_counted_and_ends_nothing() -> None:
+    async with announced("press") as up:
+        up.says(release_message(2))
+        assert up.key.gate.turn_open
+        assert up.phone._call.rejected == 1  # pyright: ignore[reportPrivateUsage, reportOptionalMemberAccess]
+
+
+async def test_each_report_of_the_pages_microphone_is_its_own_event_in_the_browsers_states_and_ends_no_turn() -> None:
+    reports = [
+        {"kind": "microphone", "state": "running"},
+        {"kind": "microphone", "state": "suspended", "why": None},
+        {"kind": "microphone", "state": "interrupted", "why": "NotAllowedError: the browser asked for a gesture"},
+    ]
+    async with announced("press") as up:
+        up.says(*map(json.dumps, reports))
+        assert up.key.gate.turn_open
+        recorded = [(event.outcome, event.facts["state"], event.error) for event in events(up.recorded, "phone.microphone")]
+    assert recorded == [("ok", "running", None), ("ok", "suspended", None), ("failed", "interrupted", "NotAllowedError: the browser asked for a gesture")]
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        {"kind": "microphone", "state": "running", "why": "NotAllowedError"},
+        {"kind": "microphone", "state": "closed", "why": None},
+        {"kind": "microphone", "state": "unwoken", "why": "NotAllowedError"},
+        {"kind": "microphone"},
+    ],
+)
+def test_a_report_of_the_microphone_in_no_state_the_browser_has_is_refused(report: dict[str, object]) -> None:
+    with pytest.raises(Rejected):
+        parse_said(json.dumps(report), 48000)
+
+
+@pytest.mark.parametrize("said", [json.dumps({"kind": "release"}), json.dumps({"kind": "release", "press": 0}), "release"])
+def test_a_release_that_names_no_press_of_the_pages_is_refused(said: str) -> None:
+    with pytest.raises(Rejected):
+        parse_said(said, 48000)
+
+
 async def connected(phone: Phone, asked: Asked, remote: str = "192.168.7.30") -> Page:
     """A page `asked` called from `remote`, answered, and hands at it."""
     page, offer = await a_page(asked)
@@ -535,7 +640,7 @@ HELD_BACK = [960, 1024, 1024]
 
 def around_a_press(held: Callable[[int], bytes | str]) -> list[bytes | str]:
     """What such a page sends around one press, each message it held back as `held` writes a count of samples."""
-    return [*map(held, HELD_BACK), "press", LOUD, LOUD, "release", *map(held, HELD_BACK)]
+    return [*map(held, HELD_BACK), "press", LOUD, LOUD, release_message(1), *map(held, HELD_BACK)]
 
 
 def zero_audio(samples: int) -> bytes:
@@ -549,7 +654,7 @@ async def heard_from(script: Sequence[bytes | str]) -> list[tuple[str, int, int,
         for said in [*script, "press"]:
             up.page.send(said)
         # The last press is the script's end: the channel is ordered, so everything before it has been heard.
-        await up.until(lambda: up.phone.moves.qsize() == script.count("press") + script.count("release") + 1)
+        await up.until(lambda: up.phone.moves.qsize() == script.count("press") + script.count(release_message(1)) + 1)
         return [(gate.key, gate.ended.count("sent"), gate.turn, frame.sample_rate, frame.audio) for gate, frame in captured_under(up.drain())]
 
 
@@ -619,9 +724,9 @@ def test_a_quiet_that_counts_no_samples_is_not_made(samples: int) -> None:
         Quiet(samples)
 
 
-def test_audio_is_read_whole_and_the_button_as_the_moves_it_makes() -> None:
+def test_audio_is_read_whole_a_press_as_the_move_it_makes_and_a_release_as_the_press_it_lets_go_of() -> None:
     assert parse_said(LOUD, 48000) == LOUD
-    assert (parse_said("press", 48000), parse_said("release", 48000)) == ("start", "stop")
+    assert (parse_said("press", 48000), parse_said(release_message(1), 48000)) == ("start", phone_module.Release(1))
 
 
 @pytest.mark.outside

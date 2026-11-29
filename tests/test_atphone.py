@@ -17,7 +17,7 @@ from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.atphone import drive
-from hands.voice.phone import Asked, Call, Level, Outbound, Phone, Said, Wake
+from hands.voice.phone import Asked, Call, Level, Outbound, Phone, Release, Said, Wake
 from hands.voice.ptt import Framed, PushToTalk
 from hands.voice.shortcut import TURN_LIMIT_SECONDS, Move
 from hands.voice.trigger import PHONE_WAKE
@@ -235,7 +235,7 @@ async def test_whatever_ends_a_wakes_turn_ends_the_drivers_following_of_it_and_t
     rig.key.go("phone")
     rig.page.says(Level("wake word"))
     rig.page.says("start")
-    rig.page.says("stop")
+    rig.page.says(Release(2))
     rig.page.says(Wake(0.9))
     await rig.hear(b"s", b"S", b"q")
     await rig.stop()

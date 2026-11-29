@@ -36,7 +36,7 @@ from hands.voice.clips import Played, Reference, Playhead
 from hands.voice.devicechoice import Auto, BuiltIns, Choices, Closed, DefaultDevices, Hardware, Instead, Missing, Named, Off, OnDefault, OnNamed, Placement
 from hands.voice.microphone import WRITE_AHEAD_SECS, Attached, Devices, Input, KeyedAudioTransport, NoInput, NoOutput, Output, Playout, PortAudio, Pull
 from hands.voice.system import AudioMoved, system_text
-from hands.voice.phone import Pcm, Phone
+from hands.voice.phone import Pcm, Phone, Release
 from hands.voice.ptt import GateWritten, KeyedAudio, PushToTalk
 from hands.voice.clips import Clip
 from hands.voice.turnstop import TurnOpened
@@ -213,7 +213,7 @@ async def test_a_turn_at_the_desk_and_one_at_the_phone_each_end_as_the_gate_writ
         # At the phone: its button takes hands there, a message of its audio, and the button's release.
         page.says("start")
         page.says(Pcm(LOUD))
-        page.says("stop")
+        page.says(Release(1))
         await seen.resolved(2)
     assert (devices.key.gate.place, devices.key.gate.ended) == ("phone", ("sent", "sent"))
     # Each sent, and resolved, once, each transcribed over the audio captured before its end and nothing after it.

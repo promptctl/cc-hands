@@ -20,7 +20,7 @@ from hands.voice.clips import Clip, Sound
 from hands.voice.clipowner import ClipOwner
 from hands.voice.latency import LatencyObserver
 from hands.voice.milestone import ClipOpened
-from hands.voice.phone import DetectorAnswered, DetectorFailed, DetectorLoaded, DetectorWaiting, Ignored, Level, ScreenKept, ScreenUnkept, Unreadable, Wake, parse_said
+from hands.voice.phone import DetectorAnswered, DetectorFailed, DetectorLoaded, DetectorWaiting, Ignored, Level, ScreenKept, ScreenUnkept, Unreadable, Wake, parse_said, release_message
 from hands.voice.ptt import GateWritten, KeyedAudio
 from hands.voice.trigger import PHONE_WAKE
 from hands.voice.wakeword import THRESHOLD
@@ -175,7 +175,7 @@ async def test_a_wake_while_hands_is_at_the_desk_opens_nothing_and_the_next_one_
         [refused] = wakes(call)
         assert (refused.outcome, refused.facts["opened"]) == ("ok", False)
         # The button brings hands back, and the next wake is a turn and no mistake.
-        for said in ["press", "release"]:
+        for said in ["press", release_message(2)]:
             call.page.send(said)
         await call.until(lambda: call.key.gate.place == "phone" and call.key.gate.turn == 2)
         call.page.send(wake_message())
@@ -265,7 +265,7 @@ async def test_the_level_going_off_during_a_wakes_turn_sends_it_and_the_page_is_
 async def test_a_press_over_a_wakes_turn_sends_it_and_opens_the_buttons_own_each_answered_and_ended_under_its_own_number() -> None:
     async with calling() as call, hearing(call):
         call.page.send(level_message("wake word"))
-        for said in [QUIET, wake_message(), LOUD, "press", LOUD, "release", QUIET]:
+        for said in [QUIET, wake_message(), LOUD, "press", LOUD, release_message(2), QUIET]:
             call.page.send(said)
         await call.until(lambda: len(call.page.told) == 4)
         assert told(call) == [

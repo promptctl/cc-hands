@@ -2240,6 +2240,19 @@ Every clip ends exactly once, as `released` or as `discarded`, naming the clip. 
 says `Heard nothing from that press.` for an unopened press and for a discarded clip, and
 the milestones after it are of no clip it shows.
 
+A release names the press, or the wake, whose turn it lets go of, and hands ends that turn by the trigger that
+opened it, if it is still open, and no other: the call keeps the turn each press opened for as long as it is up, so
+a release however late ends its own turn and never one opened since, and one naming a press the page never made is
+rejected and counted. The page lets go of a turn as its button lifts and as its microphone falls asleep under it. A
+phone's browser suspends the page's audio when the page goes to the background, the screen locks, or a call, Siri or
+an alarm takes the phone's audio; nothing more of the turn is coming, so the page lets go of it at once and says hands
+heard it until then. The page wakes its microphone as it falls asleep, as a call is made over it, as the page comes
+back to the front, and at a press, the gesture a browser may wait for. One that will not wake is said beside the
+button, and no call ends for it. The microphone's state as the channel opens, and each change of it, is told to hands
+as `{"kind": "microphone", "state": …, "why": …}`, one `phone.microphone` event each, failed with why its waking
+failed, and it moves nothing. A release made while the microphone sleeps waits on no audio only because the tap
+answers its mark while its audio is suspended: so in Chromium (measured 2026-11-29); Safari is unmeasured.
+
 The channel also carries the transcript (`hands.voice.transcript`), which the page
 keeps under a button, hidden until asked for. Every message on it is one JSON
 object whose `kind` says which it is: a `milestone`, or a line. The user's words are
@@ -2420,7 +2433,7 @@ what is in one depends on whether a turn is open: inside a turn, the microphone 
 `{"kind": "quiet", "samples": N}`, which counts the samples the page held back and carries none of them, and which `Phone`
 hears as that much silence at the call's rate, through the path audio takes. No microphone sample leaves the phone outside
 a turn: a press and a release each wait for the tap's mark to come back, which ends the message being gathered, so what
-was gathered before a press goes as a count and what was gathered before a release goes as audio, ahead of `release`. A
+was gathered before a press goes as a count and what was gathered before a release goes as audio, ahead of the release. A
 message that hands cannot read (audio or a count of more than 100 ms, which is five of the page's messages, a count of
 no samples, audio that is not whole samples, anything else) is rejected, logged, and counted on the call's event, and does
 not count as the page being alive: a page that sends only those is hung up as one that sends nothing. The page does the same the
