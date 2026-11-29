@@ -135,8 +135,10 @@ and prints that matrix when the two differ; a test too long for a job's step alo
 passes when every job did and the shards' digests are one; it is on no path a merge waits on.
 
 A job pays as much as 250 s besides its tests: up to 98 s on the runner, the tools and the caches, up to 59 s restoring the
-streaming pair's weights, 73 s inside its step on uv and the suite's collection, and 21 s after it. The limit decides how many
-jobs pay that, so it was set by these dispatched runs, on 5 macOS runners no other run held, timed from the run's start:
+streaming pair's weights, 73 s inside its step on uv and the suite's collection, and 21 s after it. Each is the most a
+dispatched run's test jobs took (tests/outside_jobs.py holds them), read off the run's step times (`gh run view <run> --json
+jobs`): the steps before the restores, each group's restore, the steps after `make check-outside`, and that step's length less
+the seconds its tests took, which its cost report totals. The limit decides how many jobs pay that, so it was set by these dispatched runs, on 5 macOS runners no other run held, timed from the run's start:
 
 | outside.yml | test jobs | macOS runner minutes | first test job ends | the run ends |
 |---|---|---|---|---|

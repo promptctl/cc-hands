@@ -25,8 +25,8 @@ def test_the_restoring_costs_are_of_the_groups_the_pins_name() -> None:
 
 def test_every_pinned_group_is_a_weights_job_and_a_restore_of_the_tests_job_for_the_groups_its_entry_names() -> None:
     assert JOBS["weights"]["strategy"]["matrix"]["group"] == list(hub.GROUPS)
-    restores = [step["with"] for step in JOBS["tests"]["steps"] if step.get("uses") == "./.github/actions/weights"]
-    assert restores == [{"group": group, "weights": "${{ matrix.weights }}"} for group in hub.GROUPS]
+    restores = [(step["name"], step["with"]) for step in JOBS["tests"]["steps"] if step.get("uses") == "./.github/actions/weights"]
+    assert restores == [(f"The {group} weights", {"group": group, "weights": "${{ matrix.weights }}"}) for group in hub.GROUPS]
 
 
 def test_no_job_outlasts_the_limit_and_the_tests_job_is_given_all_of_it() -> None:

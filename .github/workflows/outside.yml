@@ -133,13 +133,17 @@ jobs:
       # [LAW:one-source-of-truth] a job restores the groups of weights its tests load, and no others: the entry's `weights`, which
       # `make` gives the run to fetch and to take its tests by, is the list each call reads. One call a group, every group of
       # src/hands/voice/hub.py's GROUPS (tests/test_outside_jobs.py holds them to it).
-      - uses: ./.github/actions/weights
+      - name: The streaming weights
+        uses: ./.github/actions/weights
         with: { group: streaming, weights: "${{ matrix.weights }}" }
-      - uses: ./.github/actions/weights
+      - name: The smart_turn weights
+        uses: ./.github/actions/weights
         with: { group: smart_turn, weights: "${{ matrix.weights }}" }
-      - uses: ./.github/actions/weights
+      - name: The whisper weights
+        uses: ./.github/actions/weights
         with: { group: whisper, weights: "${{ matrix.weights }}" }
-      - uses: ./.github/actions/weights
+      - name: The voiceprint weights
+        uses: ./.github/actions/weights
         with: { group: voiceprint, weights: "${{ matrix.weights }}" }
       # [LAW:nothing-unseen] the step's own limit, under the job's: a test that outgrew its price ends this step, and the report
       # below still runs and names it, where the job's limit would cancel everything and leave a cancellation to read.

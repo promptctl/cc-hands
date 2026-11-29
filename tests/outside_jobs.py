@@ -6,7 +6,8 @@ limit, all the job's limit leaves it, so a test that outgrew its price ends the 
 job's limit would cancel everything and leave a cancellation to read. A set's shards are as few as hold each one's tests inside
 that step.
 
-Every number is the most outside.yml's dispatched runs measured (docs/testing.md says which runs), the slowest of their jobs.
+Every number is the most outside.yml's dispatched runs measured, the slowest of their jobs: docs/testing.md says which runs, and
+where each is read off a run.
 tests/test_outside_jobs.py holds outside.yml's matrix to `sized` of the outside tests a run collects, and prints the one it asks for.
 """
 
