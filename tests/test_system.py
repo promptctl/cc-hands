@@ -24,7 +24,7 @@ from hands.daemon import notify
 from hands.daemon.notify import notification_command, post_notification
 from hands.sessions.home import Home
 from hands.voice.player import LineFrame, Lines, Player
-from hands.core.runningon import RunningOn
+from hands.core.runningon import LaunchedOn, RunningOn
 from hands.core.spoken import spoken
 from hands.core.stopfailure import LoginExpired
 from hands.voice.system import (
@@ -80,6 +80,8 @@ OPUS = RunningOn("claude-opus-5-5", 45_231)
         # Where Claude Code reported no count, none is said.
         (Started(after_crash=False, running_on=RunningOn("claude-sonnet-5-5", None), devices=BUILT_IN), "hands is up on claude-sonnet-5-5, its context used not known."),
         (Started(after_crash=False, running_on=RunningOn("claude-sonnet-5-5", None), devices=DEAF), "hands is up on claude-sonnet-5-5, its context used not known, but there is no microphone, so it cannot hear you."),
+        (Started(after_crash=False, running_on=LaunchedOn("claude-sonnet-5-5"), devices=BUILT_IN), "hands is up, launched on claude-sonnet-5-5, though Claude Code has not said what it runs on."),
+        (Started(after_crash=True, running_on=LaunchedOn("claude-sonnet-5-5"), devices=DEAF), "hands is back after a crash, launched on claude-sonnet-5-5, though Claude Code has not said what it runs on, but there is no microphone, so it cannot hear you."),
         (Started(after_crash=False, running_on=OPUS, devices=DEAF), "hands is up on claude-opus-5-5, with 45231 tokens of context used, but there is no microphone, so it cannot hear you."),
         (Started(after_crash=True, running_on=OPUS, devices=DEAF), "hands is back on claude-opus-5-5 after a crash, with 45231 tokens of context used, but there is no microphone, so it cannot hear you."),
         (AudioMoved(DEAF), "No microphone: hands cannot hear you. Speaking on Mac mini Speakers."),

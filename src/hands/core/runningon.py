@@ -13,3 +13,15 @@ class RunningOn:
 
     model: str
     context_used: int | None
+
+
+@dataclass(frozen=True)
+class LaunchedOn:
+    """The model the brain was launched on, where nothing its Claude Code reported could be read: the model it was told
+    to run on, never one it said it runs on, and no context used, which only its report says."""
+
+    model: str
+
+
+# [LAW:types-are-the-program] what the brain's start found of the model it runs on: reported, or only launched on.
+type FoundOn = RunningOn | LaunchedOn

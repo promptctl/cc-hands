@@ -50,7 +50,7 @@ from hands.core import loopback
 from hands.core.wire import ApiRoute, Direct, MainTurn, Observed, Sent, ThroughProxy, tool_names
 from hands.core.trace import Span
 from hands.core.stopfailure import LoginExpired, StopFailed, expired
-from hands.core.runningon import RunningOn
+from hands.core.runningon import FoundOn, LaunchedOn, RunningOn
 from hands.voice.offeredmodels import OfferedModel
 from hands.darwin import child_pids
 from hands.sessions.audit import LoginReported, Record
@@ -2130,7 +2130,7 @@ class BrainUp:
     """A brain up, and the model it runs on with the context its Claude Code says it has used, as its start found them."""
 
     brain: Brain
-    running_on: RunningOn
+    running_on: FoundOn
 
 
 # What starts the brain on a launch, in the conversation it is moved through: `start`, with the record and the parties
@@ -2205,14 +2205,14 @@ async def start(launch: Launch, session: BrainSession, *, record: Record, childr
                 # input on.
                 await _until(clock, running, by, partial(_input_up, typist))
                 await brain.started(by)
-                # Where nothing hands could read was reported, the model is the one the brain was launched on, its
-                # context used not known; the event says which.
+                # Where nothing hands could read was reported, the model is only the one the brain was launched on.
+                running_on: FoundOn
                 match await brain.reported(by):
-                    case RunningOn() as running_on:
-                        reported = "posted"
+                    case RunningOn(context_used=used) as running_on:
+                        annotate(running_on=running_on.model, context_used=used, reported="posted")
                     case unreported:
-                        running_on, reported = RunningOn(station.model, None), unreported
-                annotate(running_on=running_on.model, context_used=running_on.context_used, reported=reported)
+                        running_on = LaunchedOn(station.model)
+                        annotate(running_on=running_on.model, context_used=None, reported=unreported)
                 held.pop_all()
         except Unstartable:
             # A conversation the brain could not come up in never fails the starts after it: the next begins anew, and

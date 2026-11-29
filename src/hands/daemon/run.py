@@ -40,7 +40,7 @@ from hands.sessions.home import Home
 from hands.core.front import InFront
 from hands.core.place import Modality
 from hands.core.playback import Bookmark
-from hands.core.runningon import RunningOn
+from hands.core.runningon import FoundOn
 from hands.core.wire import UPSTREAM, Answering, Exchanged, Heard, Observed, Received, Sent, ThroughProxy
 from hands.sessions.audit import Record
 from hands.sessions.hookconfig import DISPLAY_HOST, DISPLAY_PATH, DISPLAY_PORT
@@ -208,7 +208,7 @@ class Mind:
     # [LAW:dataflow-not-control-flow] how the brain degrades hands now, as the heartbeat says it (`Brain.degraded`).
     degraded: Callable[[], tuple[heartbeat.Degradation, ...]]
     # The model the brain runs on and the context it has used, as its start found them, which hands says as it starts.
-    running_on: RunningOn
+    running_on: FoundOn
 
 
 async def front_now(screen: Screen, terminals: Terminals, processes: Processes, sessions: Sessions, environment: Mapping[str, str]) -> InFront:

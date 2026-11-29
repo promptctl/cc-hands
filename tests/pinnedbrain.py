@@ -28,7 +28,7 @@ from hands.brain.mcp import SERVER_NAME
 from hands.brain.process import starting_settings, workdir
 from hands.clock import SYSTEM
 from hands.core.attention import Attention
-from hands.core.runningon import RunningOn
+from hands.core.runningon import FoundOn
 from hands.core.session import Runnable
 from hands.core.wire import SIDE_QUESTION_OPENING, Exchanged, Observed, Sent
 from hands.daemon.run import mind
@@ -157,7 +157,7 @@ class Hands:
     # The directory the brain works in, where what it makes is made.
     workdir: Path
     # The model the brain runs on and the context it has used, as its start found them.
-    running_on: RunningOn
+    running_on: FoundOn
 
     async def until(self, what: Callable[[], bool]) -> None:
         patience = asyncio.timeout(PATIENCE_SECONDS)
