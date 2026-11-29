@@ -23,13 +23,13 @@ import pytest
 from hands.voice import pins
 from shards import OUTSIDE_COSTS, Costs, Shard, partition
 
-# The limit every job is held to, in minutes. A job pays up to 4 of them before its first test, so the limit decides how many jobs
+# The limit every job is held to, in minutes. A job pays as many as 4 of them besides its tests, so the limit decides how many jobs
 # the tests take and how much of the runners' time goes to anything but tests: docs/testing.md has the measured tradeoff behind 10.
 LIMIT = 10
 # Checkout, the environment and the caches: what a job pays before it restores weights.
 BEFORE = 98.0
 # What each group's restore adds to that; the cache of a group is as large as its weights.
-RESTORING: Mapping[str, float] = {"streaming": 58.0, "smart_turn": 2.0, "whisper": 40.0, "voiceprint": 1.0}
+RESTORING: Mapping[str, float] = {"streaming": 59.0, "smart_turn": 3.0, "whisper": 40.0, "voiceprint": 3.0}
 # uv's start, pytest's collection of the whole suite and the session's fetches, inside the step, which every job pays whatever its
 # shard holds.
 COLLECTION = 73.0
