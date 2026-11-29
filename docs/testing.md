@@ -105,7 +105,7 @@ holds a fetch, or fails one, does it with Playwright's `route`, not a fake in th
 - `make check`: the unit layer (`make check-unit`) and the type checks, `pyright` and wake-training's (`make check-types`). Run it on every turn.
 - `make check-outside`: every `outside` test, with no hold. `WEIGHTS=` and `SHARD=K/N` run a part of it, as outside.yml's jobs do:
   `WEIGHTS=whisper,smart_turn` the tests that load exactly those groups of weights (the `weights` marks; hands/voice/pins.py names
-  the groups), none of them for `WEIGHTS=`. Given neither, it fetches every group and runs every test.
+  the groups), none of them for `WEIGHTS=none`. Given neither, it fetches every group and runs every test.
 - `make check-fritter` and `make check-wake-training`: fritter's Go tests and wake-training's suite.
 - `make audit`: the `outside` tests under the same hold, each expected to be refused. One that is not does not need its
   mark; run it when a test moves down.
@@ -129,8 +129,9 @@ of the jobs did and the shards' digests are one: a test is in exactly one shard 
 of weights (src/hands/voice/pins.py), and its job restores those and no others, which a `weights` job per group has cached
 first. Every job ends inside 10 minutes, and a shard's tests inside a step that has all the job's limit leaves it, so a test
 that outgrew its price is named by the cost report its job still prints, where a cancellation would name nothing.
-`uv run python tests/outside_jobs.py` prints the shards tests/shard-costs-outside.json asks for, and tests/test_outside_jobs.py
-holds outside.yml to them on every PR, a test no run has measured priced at the mean of those that were. The check `outside`
+tests/test_outside_jobs.py holds outside.yml's matrix, on every PR, to the shards the outside tests collected and
+tests/shard-costs-outside.json ask for (tests/outside_jobs.py), a test no run has measured priced at the mean of those that were,
+and prints that matrix when the two differ; a test too long for a job's step alone fails it by name. The check `outside`
 passes when every job did and the shards' digests are one; it is on no path a merge waits on.
 
 A job pays as much as 250 s besides its tests: up to 98 s on the runner, the tools and the caches, up to 59 s restoring the

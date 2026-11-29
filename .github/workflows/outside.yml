@@ -48,34 +48,34 @@ jobs:
         run: make fetch-weights GROUP=${{ matrix.group }}
 
   # [LAW:one-source-of-truth] one entry per shard: `weights` the groups its tests load (src/hands/voice/pins.py, each test's
-  # `weights` mark), `shard` its K/N of the tests that load exactly those, `limit` the job's minutes, and `budget` the minutes of
-  # its tests' step, all the limit leaves after what the job pays around the step. `uv run python tests/outside_jobs.py` prints the
-  # entries, and tests/test_outside_jobs.py holds them to the tests collected: every outside test is in one, and each is priced to
-  # fit its budget. fail-fast is off, so a red job does not hide what the others found.
+  # `weights` mark; `none`, none), `shard` its K/N of the tests that load exactly those, and `budget` the minutes of its tests'
+  # step, all the job's limit leaves after what the job pays around the step. The entries are derived: tests/test_outside_jobs.py
+  # holds them to the ones tests/outside_jobs.py sizes from the outside tests collected and their costs, and prints those when they
+  # differ. fail-fast is off, so a red job does not hide what the others found.
   tests:
     name: ${{ matrix.weights }} ${{ matrix.shard }}
     needs: weights
     runs-on: macos-15
-    timeout-minutes: ${{ matrix.limit }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { weights: "none", shard: 1/5, budget: 7.5, limit: 10 }
-          - { weights: "none", shard: 2/5, budget: 7.5, limit: 10 }
-          - { weights: "none", shard: 3/5, budget: 7.5, limit: 10 }
-          - { weights: "none", shard: 4/5, budget: 7.5, limit: 10 }
-          - { weights: "none", shard: 5/5, budget: 7.5, limit: 10 }
-          - { weights: "smart_turn", shard: 1/1, budget: 7.5, limit: 10 }
-          - { weights: "smart_turn,streaming", shard: 1/1, budget: 6.5, limit: 10 }
-          - { weights: "streaming", shard: 1/5, budget: 6.5, limit: 10 }
-          - { weights: "streaming", shard: 2/5, budget: 6.5, limit: 10 }
-          - { weights: "streaming", shard: 3/5, budget: 6.5, limit: 10 }
-          - { weights: "streaming", shard: 4/5, budget: 6.5, limit: 10 }
-          - { weights: "streaming", shard: 5/5, budget: 6.5, limit: 10 }
-          - { weights: "voiceprint", shard: 1/1, budget: 7.5, limit: 10 }
-          - { weights: "whisper", shard: 1/2, budget: 7.0, limit: 10 }
-          - { weights: "whisper", shard: 2/2, budget: 7.0, limit: 10 }
+          - { weights: "none", shard: 1/5, budget: 7.5 }
+          - { weights: "none", shard: 2/5, budget: 7.5 }
+          - { weights: "none", shard: 3/5, budget: 7.5 }
+          - { weights: "none", shard: 4/5, budget: 7.5 }
+          - { weights: "none", shard: 5/5, budget: 7.5 }
+          - { weights: "smart_turn", shard: 1/1, budget: 7.5 }
+          - { weights: "smart_turn,streaming", shard: 1/1, budget: 6.5 }
+          - { weights: "streaming", shard: 1/5, budget: 6.5 }
+          - { weights: "streaming", shard: 2/5, budget: 6.5 }
+          - { weights: "streaming", shard: 3/5, budget: 6.5 }
+          - { weights: "streaming", shard: 4/5, budget: 6.5 }
+          - { weights: "streaming", shard: 5/5, budget: 6.5 }
+          - { weights: "voiceprint", shard: 1/1, budget: 7.5 }
+          - { weights: "whisper", shard: 1/2, budget: 7.0 }
+          - { weights: "whisper", shard: 2/2, budget: 7.0 }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -206,7 +206,7 @@ jobs:
     needs: [weights, tests, fritter, wake-training]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - name: Every job passed

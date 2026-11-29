@@ -14,7 +14,7 @@ its tests; and a module is cut across shards only when it is more than a share, 
     uv run python tests/shards.py --listed 0 JOBLOG... > tests/shard-costs-outside.json
 
 The outside layer's file (OUTSIDE_COSTS) names every test a run measured, since its tests are few and slow and a job holds only a
-handful: one it does not name yet costs the mean of those it does, and tests/test_outside_jobs.py holds every job to its limit.
+handful: one it does not name yet costs the mean of those it does, and tests/test_outside_jobs.py holds outside.yml's shards to it.
 
 JOBLOG is the text of a CI job whose log holds tests/costs.py's report (`gh run view --job <id> --log`), and a log with no row
 of it is refused by name; a test costs the most any log gives it, so the shards hold on a slow runner too.
