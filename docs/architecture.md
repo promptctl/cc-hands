@@ -1657,13 +1657,17 @@ tickets are ~145K tokens through `lit show`, and one summary each is ~3K. So
 `read_backlog` and `read_ticket` serve a summary per ticket from the summary store, and
 the ticket's own words only when asked (`full`). The backlog is read fresh from lit at
 every call (`hands.sessions.backlog`); the store holds only summaries. It is asked for alone:
-`lit ls` in rank order says which tickets are unfinished and where each is, and the same
-listing by those ids as yaml gives their descriptions. So a read costs what the backlog
-holds, never what the workspace's history holds: `lit export`, which writes every ticket,
-comment and event, had passed the 16 MiB hands reads of lit in projects with a long history.
-Only what no listing holds is read from the export (`read_workspace`): the comments
-`read_ticket` hands over with `full` and a note on the backlog page is settled by, and the
-labels, closings and comments `hands file-tickets` reads.
+`lit ls` in rank order says which tickets are unfinished and where each is, a listing by id
+says what lit did with a parent it names and does not list, and the same listing by the
+listed ids as yaml gives their descriptions (`read_described`), which only what is said of
+the backlog needs: a leveling on the backlog page reads the tree alone (`read_backlog`). The
+runs are made one after another, so a read that fails leaves no lit of its own running. So a
+read costs what the backlog holds, never what the workspace's history holds: `lit export`,
+which writes every ticket, comment and event, had passed the 16 MiB hands reads of lit in
+projects with a long history. Only what no listing holds is read from the export
+(`read_workspace`): what was said on a ticket, which `read_ticket` hands over with `full` and
+a note on the backlog page is settled by, and when and into what a ticket was closed, which
+`hands file-tickets` reads beside them.
 
 A summary is keyed by a digest of what it was made from (`hands.core.summaries`): the
 summariser's instruction, the thing's own text, and the summary of each thing under it.
@@ -2339,7 +2343,7 @@ any ticket is unsaid, the project asked for to be said in the background, once h
 spelled. Every keyed route of the pages beside the phone's checks the key in one place
 (`hands.voice.keyed`). The page draws the backlog's roots in rank order,
 each over its children, with the summary where one is said and never the description.
-lit ranks a ticket only among those inside the same parent (`Backlog.inside`: a parent lit keeps,
+lit ranks a ticket only among those inside the same parent (`Backlog.above`: a parent lit keeps,
 in the backlog, closed, or archived; one deleted frames nothing), and a rank across parents is not refused by lit: it
 ranks the parent instead and exits 0. So a drop is parsed against a fresh read by `Backlog.move`,
 which refuses any move outside one frame; it is made with `lit rank --above` or `--below`; and the

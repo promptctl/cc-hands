@@ -36,7 +36,7 @@ from hands.core.turn import Budget, Happening, Opening, body, describe, turns
 from hands.sessions.child import Children
 from hands.sessions.processes import Processes
 from hands.sessions.backfill import Reading, read_transcript
-from hands.sessions.backlog import BACKLOG, Backlog, Listed, Lit, LitFailed, Untracked, Workspace, lookup, read_closed, read_workspace
+from hands.sessions.backlog import BACKLOG, Backlog, Listed, Lit, LitFailed, Ticket, Untracked, Workspace, lookup, read_descriptions, read_done, read_workspace
 from hands.sessions import catchup, closesession, panes, startsession
 from hands.sessions.terminals import Terminals
 from hands.sessions.audit import Record
@@ -427,13 +427,14 @@ async def _backlog(lit: Lit, store: SummaryStore, project: Path) -> Result:
     match await sighted(lit, store, project):
         case Untracked() as untracked:
             return {"directory": str(project), "tracked": False, "why": untracked.why, "items": []}
-        case Sighted(backlog=backlog, said=said):
+        case Sighted(described=described, said=said):
+            backlog = described.backlog
             roots = backlog.roots()
-            closed = await read_closed(lit, project, roots)
+            done = await read_done(lit, project, backlog, roots)
             return {
                 "directory": str(project),
                 **({"summary": said[BACKLOG]} if BACKLOG in said else {}),
-                "items": [_ticket_line(backlog, said, closed, id) for id in roots],
+                "items": [_ticket_line(backlog, said, done, id) for id in roots],
                 "unsummarised": sum(id not in said for id in roots),
             }
 
@@ -442,53 +443,59 @@ async def _ticket(lit: Lit, store: SummaryStore, project: Path, ticket: str, ful
     match await sighted(lit, store, project):
         case Untracked() as untracked:
             return {"error": f"{project} has no backlog, so no ticket {ticket}: {untracked.why}"}
-        case Sighted(backlog=backlog, said=said) if ticket in backlog.tickets:
-            children, parent = backlog.children.get(ticket, ()), backlog.inside.get(ticket)
+        case Sighted(described=described, said=said) if ticket in described.backlog.tickets:
+            backlog = described.backlog
+            children, above = backlog.children.get(ticket, ()), backlog.above(ticket)
             # How far each ticket handed over with its counts is: those the backlog holds, a parent outside it not.
-            closed = await read_closed(lit, project, [id for id in (ticket, *children, parent) if id is not None and id in backlog.tickets])
+            done = await read_done(lit, project, backlog, [ticket, *children, *([above.id] if isinstance(above, Ticket) else [])])
             placed = {
-                **_ticket_line(backlog, said, closed, ticket),
-                **({} if parent is None else {"parent": _parent_line(backlog, said, closed, parent)}),
-                "open_children": [_ticket_line(backlog, said, closed, child) for child in children],
+                **_ticket_line(backlog, said, done, ticket),
+                **({} if above is None else {"parent": _parent_line(backlog, said, done, above)}),
+                "open_children": [_ticket_line(backlog, said, done, child) for child in children],
             }
+            if not full:
+                return placed
+            description = described.descriptions[ticket]
         case Sighted():
             match (await lookup(lit, project, (ticket,))).get(ticket):
                 case None:
                     return {"error": f"lit keeps no ticket {ticket} in {project}"}
                 case kept:
                     placed = _kept_line(kept)
-    if not full:
-        return placed
+            if not full:
+                return placed
+            description = (await read_descriptions(lit, project, (ticket,)))[ticket]
+    # The export is the one place lit writes what was said on a ticket, a deleted one's included.
     match await read_workspace(lit, project):
         case Untracked() as untracked:
             return {"error": f"{project} has no backlog, so no ticket {ticket}: {untracked.why}"}
-        case Workspace(kept=kept, comments=comments) if ticket in kept:
+        case Workspace(comments=comments):
             said_on = [{"by": comment.by, "at": comment.at, "body": comment.body} for comment in comments.get(ticket, ())]
-            return {**placed, "description": kept[ticket].description, "comments": said_on}
-        case Workspace():
-            # A ticket lit deleted is in no workspace it keeps, and its state says so.
-            return placed
+            return {**placed, "description": description, "comments": said_on}
 
 
-def _ticket_line(backlog: Backlog, said: Mapping[str, str], closed: Mapping[str, int], id: str) -> dict[str, object]:
+def _ticket_line(backlog: Backlog, said: Mapping[str, str], done: Mapping[str, int], id: str) -> dict[str, object]:
     """A ticket of the backlog as the backlog tools hand it over: its summary where one is said, its state, and for a
-    parent, how far its children are: those in the backlog, and those `closed` counts as done."""
+    parent, how far its children are: those in the backlog, and those `done` counts lit closed."""
     ticket = backlog.tickets[id]
     open_children = len(backlog.children.get(id, ()))
-    done = closed.get(id, 0)
     return {
         "id": id,
         "title": ticket.title,
         **({"summary": said[id]} if id in said else {}),
         # An epic has no status of its own in lit; how far it is lies in its children's counts.
         **({} if ticket.status is None else {"status": ticket.status}),
-        **({"children_open": open_children, "children_done": done} if open_children or done else {}),
+        **({"children_open": open_children, "children_done": done[id]} if open_children or done[id] else {}),
     }
 
 
-def _parent_line(backlog: Backlog, said: Mapping[str, str], closed: Mapping[str, int], id: str) -> dict[str, object]:
+def _parent_line(backlog: Backlog, said: Mapping[str, str], done: Mapping[str, int], parent: Ticket | Listed) -> dict[str, object]:
     """A ticket's parent as the backlog tools hand it over: as a ticket of the backlog, or as lit lists it outside."""
-    return _ticket_line(backlog, said, closed, id) if id in backlog.tickets else _kept_line(backlog.outside[id])
+    match parent:
+        case Ticket(id=id):
+            return _ticket_line(backlog, said, done, id)
+        case Listed() as kept:
+            return _kept_line(kept)
 
 
 def _kept_line(kept: Listed) -> dict[str, object]:

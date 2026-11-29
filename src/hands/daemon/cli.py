@@ -1059,9 +1059,9 @@ async def _filed(lit: backlog.Lit, project: Path, epic: str, groups: Sequence[gr
             return refused("hands file-tickets", 1, f"{project} has no lit backlog to file tickets in: {untracked.why}")
         case backlog.Workspace() as held:
             pass
-    under = held.listed.get(epic)
+    under = held.unarchived.get(epic)
     if under is None or under.kind != "epic":
-        return refused("hands file-tickets", 1, f"the backlog in {project} lists no epic {epic}")
+        return refused("hands file-tickets", 1, f"lit keeps no epic {epic} in {project} that it has not archived")
     planned = filing.filings(groups, held)
     unchanged = len(groups) - len(planned)
     wide.count(unchanged=unchanged)

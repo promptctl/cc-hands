@@ -12,7 +12,7 @@ from pathlib import Path
 import yaml
 
 from hands.clock import Clock
-from hands.sessions.backlog import Backlog, Lit, read_backlog
+from hands.sessions.backlog import Backlog, Described, Lit, read_backlog, read_described
 from hands.sessions.child import Ran
 from hands.virtualclock import VirtualClock
 from fakechildren import NOT_THERE, Answer as Ended, Answers, Asked, FakeChildren, exited
@@ -22,7 +22,7 @@ from litcontract import Refusal, answered
 def issue(id: str, title: str, status: str | None = "open", kind: str = "task", topic: str = "page", description: str | None = None, **extra: str) -> dict[str, object]:
     """An issue as lit's export holds it; an epic's status is None, since lit exports none for one."""
     made: dict[str, object] = {"id": id, "title": title, "description": f"The words of {title}." if description is None else description, "issue_type": kind, "topic": topic, **extra}
-    return made if status is None else {**made, "status": status, **({"closed_at": "2026-10-19T10:00:00Z"} if status == "closed" else {})}
+    return made if status is None else {**made, "status": status, **({"closed_at": "2026-10-19T10:00:00Z"} if status == "closed" and "closed_at" not in extra else {})}
 
 
 def inside(parent: str, child: str) -> dict[str, object]:
@@ -72,8 +72,6 @@ class FakeLit:
     labels: list[dict[str, object]] = field(default_factory=list[dict[str, object]])
     # Each subcommand lit was run for, in order.
     calls: list[str] = field(default_factory=list[str])
-    # Each `lit ls` run, by its arguments.
-    listings: list[tuple[str, ...]] = field(default_factory=list[tuple[str, ...]])
     # What each run wrote out, in order.
     written_out: list[bytes] = field(default_factory=list[bytes])
     gone: bool = False
@@ -140,7 +138,8 @@ class FakeLit:
 
     def status(self, each: Mapping[str, object]) -> str:
         """lit's status of the issue: an epic's is closed once it has a leaf and every leaf is closed, in progress once
-        any is started or closed, and open otherwise (links internal/model/lifecycle, AllOf), an empty epic counting none."""
+        any is started or closed, and open otherwise (links internal/model/lifecycle, AllOf), an empty epic, and a ticket
+        lit archived or deleted, counting none."""
         if each["issue_type"] != "epic":
             return str(each["status"])
         leaves = list(self.leaves(str(each["id"])))
@@ -150,13 +149,12 @@ class FakeLit:
 
     def leaves(self, epic: str) -> Sequence[str]:
         found: list[str] = []
-        for child in (each for each in self.issues if self.parent(str(each["id"])) == epic and "deleted_at" not in each):
+        for child in (each for each in self.issues if self.parent(str(each["id"])) == epic and not {"archived_at", "deleted_at"} & each.keys()):
             found.extend(self.leaves(str(child["id"])) if child["issue_type"] == "epic" else [str(child["status"])])
         return found
 
     def listed(self, rest: Sequence[str]) -> bytes:
         """What `lit ls` with `rest` writes out of this workspace."""
-        self.listings.append(tuple(rest))
         flags: dict[str, str] = {}
         at = 0
         while at < len(rest):
@@ -220,6 +218,9 @@ class FakeLit:
                 closing = next(each for each in self.issues if each["id"] == ticket)
                 closing.update(status="closed", closed_at="2026-11-21T10:00:00Z")
                 return said(f"Ticket {ticket} has been closed.")
+            case "archive", [ticket, *_]:
+                next(each for each in self.issues if each["id"] == ticket).update(archived_at="2026-11-21T10:00:00Z")
+                return said(f"{ticket} archived")
             case _:
                 raise AssertionError(f"the fake lit makes no {command} {rest}")
 
@@ -235,6 +236,14 @@ async def read(held: Held | FakeLit) -> Backlog:
     backlog = await read_backlog(lit.lit(), Path("/project"))
     assert isinstance(backlog, Backlog), backlog
     return backlog
+
+
+async def described(held: Held | FakeLit) -> Described:
+    """The backlog hands reads of `held` with its descriptions, through `read_described` as it reads lit's."""
+    lit = held if isinstance(held, FakeLit) else FakeLit.of(held)
+    read = await read_described(lit.lit(), Path("/project"))
+    assert isinstance(read, Described), read
+    return read
 
 
 # What lit answers while another lit holds its store, and in a directory it has no workspace in.
