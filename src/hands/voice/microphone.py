@@ -859,7 +859,8 @@ class KeyedAudioTransport(LocalAudioTransport):
         key: PushToTalk,
         phone: Phone,
         record: Record,
-        echo: Callable[[], Echo],
+        echo: Echo,
+        next_echo: Callable[[], Echo],
         portaudio: Callable[[], PortAudio] = lambda: cast(PortAudio, pyaudio.PyAudio()),
         hardware: Callable[[], Hardware] = coreaudio.hardware,
         built_ins: BuiltIns = coreaudio.BUILT_INS,
@@ -879,12 +880,12 @@ class KeyedAudioTransport(LocalAudioTransport):
         self._params = params
         self._pyaudio = cast(pyaudio.PyAudio, portaudio())
         # [LAW:one-source-of-truth] one canceller for the streams opened together: what the speaker plays is what it
-        # takes out of what the microphone hears. A reopen opens the next pair with a new one, which learns the new
+        # takes out of what the microphone hears. The first pair's is made before the transport, with its model's load
+        # (`hands.voice.pipeline.build_voice`); a reopen opens the next pair with a new one, which learns the new
         # devices' room from nothing and holds none of the old one's sound.
-        cancelling = echo()
-        self._echo = echo
-        self._speaker = Speaker(self._pyaudio, params, key, phone, cancelling, record, clock, choices.output, lambda: self.deaf)
-        self._microphone = KeyedMicrophone(self._pyaudio, params, key, cancelling, record, clock, choices.input)
+        self._next_echo = next_echo
+        self._speaker = Speaker(self._pyaudio, params, key, phone, echo, record, clock, choices.output, lambda: self.deaf)
+        self._microphone = KeyedMicrophone(self._pyaudio, params, key, echo, record, clock, choices.input)
         self._portaudio = portaudio
 
     def input(self) -> KeyedMicrophone:
@@ -960,7 +961,7 @@ class KeyedAudioTransport(LocalAudioTransport):
     def _start_again(self, ending: PortAudio) -> "_Started":
         # [LAW:no-silent-failure] the canceller is made first, its model's parts built: one that fails fails the reopen
         # before PortAudio is ended, with nothing started to be let go of.
-        cancelling = self._echo()
+        cancelling = self._next_echo()
         ending.terminate()
         placement = self.wanted()
         portaudio = self._portaudio()

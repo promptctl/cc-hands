@@ -9,7 +9,7 @@ import pytest
 from fakedtln import BINS, passing, recording, referencing
 from fakefetch import Network
 
-from hands.voice.dtln import MAX_DELAY, SHIFT, Dtln, Stages, fetched
+from hands.voice.dtln import MAX_DELAY, SHIFT, Dtln, Stages, fetched, pretrained
 from hands.voice.pinnedfile import Mismatch
 from hands.voice.dtln import _EARLY, _REPLAYED, _SETTLED  # pyright: ignore[reportPrivateUsage]  (the constants the plumbing is held to)
 
@@ -119,3 +119,9 @@ def test_a_download_that_is_not_the_pinned_file_is_refused_by_name_and_leaves_no
     with pytest.raises(Mismatch, match="dtln_aec_512_1.tflite"):
         fetched(tmp_path)
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.outside
+def test_the_pinned_model_says_how_each_of_its_files_was_come_by_by_name() -> None:
+    """Read from the run's cache, which holds both parts once the run has fetched them (tests/fetches.py)."""
+    assert pretrained().how == {"dtln_aec_512_1.tflite": "kept", "dtln_aec_512_2.tflite": "kept"}

@@ -40,7 +40,7 @@ from fakedtln import PASSING, passing
 from hands.brain import pinned
 from hands.virtualclock import VirtualClock
 from hands.clock import SYSTEM, Clock
-from hands.voice.dtln import Model
+from hands.voice.dtln import Model, Stages
 from hands.voice.backends import Account, ClaudeCodeBackend
 from hands.sessions.audit import BargeIn, ClipHeard, Entry, Levels, Record, Replied, Transcribed, TurnStart, UserTurn
 from hands.voice import voicechoice
@@ -360,29 +360,40 @@ async def test_pocket_tts_loading_as_the_voice_is_built_is_a_load_of_its_own(rig
     assert (load.outcome, model_facts(load)) == ("ok", {"voice": voicechoice.DEFAULT})
 
 
-async def test_the_echo_cancellers_model_is_loaded_as_a_load_of_its_own_that_says_how_its_files_were_come_by(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """The 41 MB of a first run's fetch are timed by a load of their own, before the transport makes a canceller of it."""
+async def test_the_echo_cancellers_model_is_loaded_as_a_load_of_its_own_that_says_which_files_it_fetched(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The 41 MB of a first run's fetch, and the first canceller's parts built from them, are timed by a load of their
+    own, before the transport opens its streams on that canceller."""
     monkeypatch.setattr(voices, "SaidInTTS", NoSpeech)
 
     async def vocabulary() -> None: ...
 
     recorded: list[Entry] = []
-    voiced(SYSTEM, tmp_path, voicechoice.DEFAULT, FrameProcessor(), vocabulary, recorded.append, lambda: Model(("fetched", "kept"), passing))
+    voiced(SYSTEM, tmp_path, voicechoice.DEFAULT, FrameProcessor(), vocabulary, recorded.append, lambda: Model({"dtln_aec_512_1.tflite": "fetched", "dtln_aec_512_2.tflite": "kept"}, passing))
     [load] = events(recorded, "echo.loaded")
-    assert (load.outcome, load.facts["source"]) == ("ok", ("fetched", "kept"))
+    assert (load.outcome, load.facts["fetched"], load.facts["replaced"]) == ("ok", "dtln_aec_512_1.tflite", "")
 
 
-async def test_a_fetch_of_the_echo_cancellers_model_that_fails_is_said_by_its_load(tmp_path: Path) -> None:
-    def unfetched() -> Model:
-        raise OSError("the network is unreachable")
+def _unfetched() -> Model:
+    raise OSError("the network is unreachable")
 
+
+def _unbuilt() -> Stages:
+    raise ValueError("Could not open 'dtln_aec_512_1.tflite'.")
+
+
+@pytest.mark.parametrize(
+    ("echo_model", "error"),
+    [(_unfetched, "OSError: the network is unreachable"), (lambda: Model({}, _unbuilt), "ValueError: Could not open 'dtln_aec_512_1.tflite'.")],
+    ids=["unfetched", "unbuilt"],
+)
+async def test_an_echo_model_that_cannot_be_fetched_or_whose_parts_cannot_be_built_fails_its_load(tmp_path: Path, echo_model: Callable[[], Model], error: str) -> None:
     async def vocabulary() -> None: ...
 
     recorded: list[Entry] = []
-    with pytest.raises(OSError, match="the network is unreachable"):
-        voiced(SYSTEM, tmp_path, voicechoice.DEFAULT, FrameProcessor(), vocabulary, recorded.append, unfetched)
+    with pytest.raises((OSError, ValueError)):
+        voiced(SYSTEM, tmp_path, voicechoice.DEFAULT, FrameProcessor(), vocabulary, recorded.append, echo_model)
     [load] = events(recorded, "echo.loaded")
-    assert (load.outcome, load.error) == ("failed", "OSError: the network is unreachable")
+    assert (load.outcome, load.error) == ("failed", error)
 
 
 async def test_a_spoken_clip_is_sent(rig: Rig) -> None:

@@ -52,4 +52,4 @@ def silencing() -> Stages:
 
 
 # The model a voice is built with in a test: it has no files, and each canceller's parts leave the microphone as it is.
-PASSING = Model((), passing)
+PASSING = Model({}, passing)

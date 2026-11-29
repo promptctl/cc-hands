@@ -16,7 +16,7 @@ Cost, one thread: 0.38 ms of inference per 8 ms hop. Latency: `Dtln.LATENCY`, 32
 """
 
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -84,18 +84,17 @@ class Stages:
 CACHE = Path.home() / ".cache" / "hands" / "dtln-aec" / REVISION
 
 
-def fetched(directory: Path) -> tuple[Kept, Kept]:
-    """The two parts' files, fetched from the model's repository at REVISION into `directory` unless they are there, each
-    held to its digest, and how each was come by.
+def fetched(directory: Path) -> dict[str, Kept]:
+    """The two parts' files by name, in the order the model runs them, fetched from the model's repository at REVISION
+    into `directory` unless they are there, each held to its digest, and how each was come by.
 
     [LAW:no-silent-failure] a canceller that cancels with other weights would leak hands' voice or eat a person's with
     nothing to say why, so a file that is not the one pinned is refused by name (`hands.voice.pinnedfile`)."""
     directory.mkdir(parents=True, exist_ok=True)
-    first, second = (
-        pinnedfile.fetched(directory, Pin(name, f"https://raw.githubusercontent.com/{REPOSITORY}/{REVISION}/pretrained_models/{name}", digest, REVISION))
+    return {
+        name: pinnedfile.fetched(directory, Pin(name, f"https://raw.githubusercontent.com/{REPOSITORY}/{REVISION}/pretrained_models/{name}", digest, REVISION))
         for name, digest in PARTS
-    )
-    return first, second
+    }
 
 
 def _part(path: Path) -> tuple[Part, tuple[int, ...]]:
@@ -124,18 +123,19 @@ def tflite_stages(first: Path, second: Path) -> Stages:
 
 @dataclass(frozen=True)
 class Model:
-    """DTLN-aec as loaded for cancellers to run: how each of its files was come by (`hands.voice.pinnedfile`; none, where
-    it has none), and its parts, each call of `stages` a canceller's own, since an interpreter holds the tensors of the one
-    stream it runs."""
+    """DTLN-aec as loaded for cancellers to run: how each of its files, by name, was come by (`hands.voice.pinnedfile`;
+    none, where it has none), and its parts, each call of `stages` a canceller's own, since an interpreter holds the
+    tensors of the one stream it runs."""
 
-    source: tuple[How, ...]
+    how: Mapping[str, How]
     stages: Callable[[], Stages]
 
 
 def pretrained() -> Model:
     """The 512-unit model as pinned at REVISION, its files in `CACHE`, fetched if they are not there."""
-    first, second = fetched(CACHE)
-    return Model((first.how, second.how), lambda: tflite_stages(first.path, second.path))
+    parts = fetched(CACHE)
+    first, second = (kept.path for kept in parts.values())
+    return Model({name: kept.how for name, kept in parts.items()}, lambda: tflite_stages(first, second))
 
 
 class Dtln:

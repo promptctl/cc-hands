@@ -11,6 +11,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 
 from hands.clock import Clock
+from hands.voice import pinnedfile
 from hands.voice.pinnedfile import Fetch, How, Pin, Release, Unserved, fetched_off_the_loop
 from hands.voice.wakeword import Phrase, Pretrained, Trained, Word
 
@@ -61,11 +62,7 @@ class Ensured:
 
     def facts(self) -> dict[str, str]:
         """What the unit of work that asked says of it: the files heard with, those it fetched, and those it wrote over."""
-        return {
-            "files": ", ".join(path.name for path in self.files.by_role().values()),
-            "fetched": ", ".join(name for name, how in self.how.items() if how == "fetched"),
-            "replaced": ", ".join(name for name, how in self.how.items() if how == "replaced"),
-        }
+        return {"files": ", ".join(path.name for path in self.files.by_role().values()), **pinnedfile.facts(self.how)}
 
 
 class WakeModels:

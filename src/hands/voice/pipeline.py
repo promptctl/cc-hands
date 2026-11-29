@@ -37,7 +37,7 @@ from hands.voice.ptt import PushToTalk
 from hands.voice.spoken import FenceAggregator
 from hands.voice.turnstart import TriggerTurnStart, interrupting
 from hands.voice.turnstop import KeyTurnStop
-from hands.voice import conversation, dtln, loads, streaming, voices
+from hands.voice import conversation, dtln, loads, pinnedfile, streaming, voices
 from hands.voice import voicechoice
 from hands.voice.recorder import Recorder
 from hands.sessions.wide import annotate
@@ -102,13 +102,17 @@ def build_voice(
     params = PipelineParams(enable_metrics=True)
     # [LAW:one-source-of-truth] the phone's audio is at the pipeline's own rates, as the desk's devices are opened at.
     phone = Phone(clock, key, heard_rate=params.audio_in_sample_rate, played_rate=params.audio_out_sample_rate, record=record, speaking=lambda: transport.output().hands_speaking)
-    # [LAW:nothing-unseen] the echo canceller's model is loaded here, and fetched the first time, not as the microphone opens,
-    # where 41 MB over the network would hold the audio device up; its event says how its files were come by. Each
-    # canceller, the transport's first and one at every reopen, builds the model's parts of its own from it.
+    # [LAW:nothing-unseen] the echo canceller's model is loaded here, fetched the first time, and the first canceller's
+    # parts are built from it, not as the microphone opens, where 41 MB over the network would hold the audio device up:
+    # its event times both, says what they grew the process by, and says which files were fetched or written over. A
+    # reopen's canceller builds parts of its own from the same model.
     with loads.loading(clock, "echo.loaded", record):
         model = echo_model()
-        annotate(source=model.source)
-    transport = KeyedAudioTransport(clock, LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True), key, phone, record, lambda: EchoCanceller(model.stages()), choices=config.devices)
+        annotate(**pinnedfile.facts(model.how))
+        echo = EchoCanceller(model.stages())
+    transport = KeyedAudioTransport(
+        clock, LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True), key, phone, record, echo, lambda: EchoCanceller(model.stages()), choices=config.devices
+    )
     # [LAW:nothing-unseen] PocketTTS loads its model as it is made: a load of its own, as every model's is, and made before
     # the streaming pair starts its load on a thread of its own, so neither load's growth is the other's.
     with loads.loading(clock, "tts.loaded", record):
