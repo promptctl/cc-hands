@@ -5,6 +5,7 @@ import errno
 import os
 import signal
 from collections.abc import Collection, Mapping, Sequence
+from typing import NoReturn
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -136,11 +137,13 @@ class FakeProcesses:
 
     def signal_group(self, leader: Pid, signum: signal.Signals) -> bool:
         # As macOS's killpg sends it: to each process of the group it may signal, refused only where it may signal none.
-        members = [each for each in self.running.values() if each.group == leader]
-        if (reached := [each for each in members if KILL not in each.refused]) or not members:
+        members = [each.pid for each in self.running.values() if each.group == leader]
+        refusals = {pid: refusal for pid in members if (refusal := self._refusal(pid, KILL)) is not None}
+        if (reached := [self.running[pid] for pid in members if pid not in refusals]) or not members:
             return self._sent(Group(leader), reached, signum)
         # As os.killpg raises it, naming nothing but the errno.
-        raise OSError(members[0].refused[KILL], os.strerror(members[0].refused[KILL]))
+        refusal = refusals[members[0]]
+        raise OSError(refusal, os.strerror(refusal))
 
     def signal(self, pid: int, signum: signal.Signals) -> bool:
         pid = parse_pid(pid)
@@ -158,6 +161,13 @@ class FakeProcesses:
         if found is None or call not in found.refused:
             return found
         return Undescribed(found.pid, found.parent, call, found.refused[call])
+
+
+class RefusingTable(FakeProcesses):
+    """Processes whose table the kernel refuses, as the Processes interface declares it may."""
+
+    def table(self) -> NoReturn:
+        raise OSError(errno.EPERM, "kern.proc.all could not be read: Operation not permitted")
 
 
 def processes(*running: Running) -> FakeProcesses:

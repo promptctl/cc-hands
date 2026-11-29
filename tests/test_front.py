@@ -1,6 +1,5 @@
 """What is in front on the Mac's screen: the app, and the session it shows, read off the screen, the processes, and tmux."""
 
-import errno
 from collections.abc import Awaitable
 from pathlib import Path
 from typing import NoReturn
@@ -14,7 +13,7 @@ from hands.sessions.front import _under, read_front  # pyright: ignore[reportPri
 from hands.sessions.panes import socket_directory
 from hands.sessions.processes import ControllingTerminal, ancestor_terminals
 from hands.sessions.screen import FrontApp, FrontTab
-from fakeprocesses import USER, FakeProcesses, Running, processes
+from fakeprocesses import USER, RefusingTable, Running, processes
 from faketerminals import FakePane, FakeScreen, FakeServer, FakeTerminals, Refusing
 
 # Terminals by device number: two tabs, a tmux client in a third, and the panes behind it.
@@ -127,13 +126,6 @@ class Broken(FakeTerminals):
         raise ValueError("not enough values to unpack")
 
 
-class Refused(FakeProcesses):
-    """Processes whose table the kernel refuses, as the Processes interface declares it may."""
-
-    def table(self) -> NoReturn:
-        raise OSError(errno.EPERM, "kern.proc.all could not be read: Operation not permitted")
-
-
 async def faults[T](read: Awaitable[T]) -> tuple[T, list[str]]:
     """What `read` comes to, and every error the log says while it runs."""
     said: list[str] = []
@@ -151,6 +143,6 @@ async def test_a_read_that_breaks_leaves_the_screen_unread_saying_why_and_logs_w
 
 
 async def test_processes_the_kernel_refuses_leave_the_screen_unread_saying_why_and_log_no_fault(tmp_path: Path) -> None:
-    read, said = await faults(read_front(FakeScreen(FrontTab("iTerm2", TAB)), FakeTerminals(), Refused(dict(RUNNING.running)), SESSIONS, {"TMUX_TMPDIR": str(tmp_path)}))
+    read, said = await faults(read_front(FakeScreen(FrontTab("iTerm2", TAB)), FakeTerminals(), RefusingTable(dict(RUNNING.running)), SESSIONS, {"TMUX_TMPDIR": str(tmp_path)}))
     assert read == FrontUnread("the processes could not be read: [Errno 1] kern.proc.all could not be read: Operation not permitted")
     assert said == []

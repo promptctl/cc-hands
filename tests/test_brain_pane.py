@@ -6,16 +6,15 @@ import errno
 import os
 import signal
 from pathlib import Path
-from typing import NoReturn
 
 import pytest
 
 from conftest import settled, taken
 from fakechildren import FakeChildren, exited
-from fakeprocesses import KILL, LAUNCHD, PROC_PID, FakeProcesses, Group, Running, processes
+from fakeprocesses import KILL, LAUNCHD, PROC_PID, FakeProcesses, Group, RefusingTable, Running, processes
 from fakepseudoterminals import FakePseudoterminals, Shows
 from hands.brain.configdir import Unstartable
-from hands.brain.process import PANE_ENDED, PANE_LOOK_SECONDS, InTmux, Wrote, _brain_of, _child_of  # pyright: ignore[reportPrivateUsage]
+from hands.brain.process import PANE_ENDED, PANE_LOOK_SECONDS, InTmux, Unkilled, Wrote, _brain_of, _child_of  # pyright: ignore[reportPrivateUsage]
 from hands.sessions.child import NeverStarted
 from hands.sessions.processes import START_SLACK_SECONDS, parse_pid
 from hands.sessions.pseudoterminal import STOP_SECONDS
@@ -23,6 +22,9 @@ from hands.virtualclock import VirtualClock
 
 # The pane's shell, the fritter it runs in its group, and the Claude Code fritter runs on a terminal of its own.
 SHELL, FRITTER, CLAUDE = 5000, 5001, 5002
+
+# What the pane's wait says of a look at its shell the kernel refused.
+WAITED = f"whether the brain's pane shell ({SHELL}) still runs could not be read, so its status is waited for: [Errno 1] sysctl could not say when pid {SHELL} started: Operation not permitted"
 
 pytestmark = pytest.mark.usefixtures("errors")
 
@@ -79,7 +81,7 @@ async def test_a_pane_whose_shell_the_kernel_will_not_look_at_says_so_once_and_w
     await clock.sleeping(PANE_LOOK_SECONDS)
     clock.advance_to(PANE_LOOK_SECONDS)
     await clock.sleeping(2 * PANE_LOOK_SECONDS)
-    assert (pane.exit.done(), taken(errors)) == (False, [f"whether the brain's pane shell ({SHELL}) still runs could not be read, so its status is waited for: [Errno 1] sysctl could not say when pid {SHELL} started: Operation not permitted"])
+    assert (pane.exit.done(), taken(errors)) == (False, [WAITED])
     (tmp_path / "status").write_text("3\n")
     clock.advance_to(2 * PANE_LOOK_SECONDS)
     assert await pane.exit == 3
@@ -119,27 +121,35 @@ async def test_a_pane_whose_shell_ended_and_whose_pid_another_process_took_as_it
     assert (await stopping, table.signalled, pane.exit.result()) == ("ended", [], PANE_ENDED)
 
 
-async def test_a_pane_whose_kill_the_kernel_refuses_fails_its_stop_naming_it(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("refused", "reason", "said"),
+    [
+        ({KILL: errno.EPERM}, f"its shell's group ({SHELL}) could not be killed: [Errno 1] Operation not permitted", []),
+        ({PROC_PID: errno.EPERM}, f"whether its shell ({SHELL}) still runs could not be read, so its group was not killed: [Errno 1] sysctl could not say when pid {SHELL} started: Operation not permitted", [WAITED]),
+    ],
+    ids=["its kill refused", "a look at its shell refused"],
+)
+async def test_a_pane_that_could_not_be_killed_is_let_go_of_unended_its_stop_saying_why(tmp_path: Path, errors: list[str], refused: dict[str, int], reason: str, said: list[str]) -> None:
     clock = VirtualClock()
-    table = processes(Running(SHELL, start=_written(tmp_path) - 1, refused={KILL: errno.EPERM}))
+    table = processes(Running(SHELL, start=_written(tmp_path) - 1, refused=refused))
     pane = await _pane(clock, tmp_path, table, None)
     stopping = asyncio.ensure_future(pane.stop())
     await clock.scheduled(STOP_SECONDS)
     clock.advance_to(STOP_SECONDS)
+    # Its shell runs on, and nothing is left waiting on its end.
+    assert (await stopping, table.signalled, pane.exit.cancelled(), taken(errors)) == (Unkilled(reason), [], True, said)
+
+
+async def test_a_pane_whose_shell_is_gone_while_fritter_runs_in_its_group_has_the_group_killed(tmp_path: Path) -> None:
+    # No process took the shell's pid, which names its group for as long as any of the group runs.
+    _written(tmp_path)
+    table = processes(Running(FRITTER, parent=LAUNCHD, leader=SHELL))
+    pane = await _pane(VirtualClock(), tmp_path, table, None)
     try:
-        with pytest.raises(OSError, match=rf"the brain's pane \({SHELL}\) had not ended 5s after its session was, and could not be killed: \[Errno 1\] Operation not permitted"):
-            await stopping
-        assert table.signalled == []
+        assert (pane._kill(), table.signalled, sorted(table.running)) == (True, [(Group(SHELL), signal.SIGKILL)], [LAUNCHD])  # pyright: ignore[reportPrivateUsage]
     finally:
-        # Its shell runs on, which the pane's end waits on.
+        # Its client runs on, which the pane's end waits on.
         pane.exit.cancel()
-
-
-class _Refused(FakeProcesses):
-    """Processes whose table the kernel refuses, as the Processes interface declares it may."""
-
-    def table(self) -> NoReturn:
-        raise OSError(errno.EPERM, "kern.proc.all could not be read: Operation not permitted")
 
 
 async def test_the_brain_is_the_process_fritter_started_while_fritter_is_the_process_that_wrote_its_pid() -> None:
@@ -147,8 +157,11 @@ async def test_the_brain_is_the_process_fritter_started_while_fritter_is_the_pro
     assert await _brain_of(processes(Running(FRITTER, parent=SHELL, start=999.0), Running(CLAUDE, parent=FRITTER)), fritter) == CLAUDE
     # A later process that took fritter's pid started none of the brain's.
     assert await _brain_of(processes(Running(FRITTER, parent=SHELL, start=1060.0), Running(CLAUDE, parent=FRITTER)), fritter) is None
-    with pytest.raises(OSError, match=r"fritter's children could not be read: the processes could not be read: \[Errno 1\] kern.proc.all could not be read: Operation not permitted"):
-        await _brain_of(_Refused({}), fritter)
+    # What the kernel refused to say fails the start, at once.
+    with pytest.raises(Unstartable, match=r"the brain fritter started could not be found: the processes could not be read: \[Errno 1\] kern.proc.all could not be read: Operation not permitted"):
+        await _brain_of(RefusingTable({}), fritter)
+    with pytest.raises(Unstartable, match=rf"whether fritter \({FRITTER}\) still runs could not be read: \[Errno 1\] sysctl could not say when pid {FRITTER} started: Operation not permitted"):
+        await _brain_of(processes(Running(FRITTER, parent=SHELL, start=999.0, refused={PROC_PID: errno.EPERM}), Running(CLAUDE, parent=FRITTER)), fritter)
 
 
 def test_the_brain_is_the_one_process_the_table_says_fritter_started_and_several_are_refused_naming_each() -> None:

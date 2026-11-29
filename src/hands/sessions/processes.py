@@ -16,7 +16,7 @@ import signal
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NewType, Protocol
+from typing import Literal, NewType, Protocol
 
 from hands.sessions.payload import Rejected
 
@@ -187,6 +187,29 @@ def still_running(pid: int, seen_at: float, starts: Mapping[int, float]) -> bool
     # [LAW:single-enforcer] the one test for a reused pid: a process that started after seen_at took the number of
     # the one that was seen, which is dead.
     return start is not None and start <= seen_at + START_SLACK_SECONDS
+
+
+@dataclass(frozen=True)
+class Unseen:
+    """The kernel would not say when a pid's process started, and what it said."""
+
+    reason: str
+
+
+# What a pid a process was seen running under names now: that process, still running; no process; a later process,
+# which took the pid of the one seen; or the kernel's refusal to say.
+type Seen = Literal["running", "gone", "taken"] | Unseen
+
+
+def seen_again(processes: Processes, pid: int, seen_at: float) -> Seen:
+    """What pid, under which a process was running at seen_at (wall-clock seconds), names now, as `processes` says."""
+    try:
+        starts = processes.starts([pid])
+    except OSError as refused:
+        return Unseen(str(refused))
+    if still_running(pid, seen_at, starts):
+        return "running"
+    return "taken" if pid in starts else "gone"
 
 
 def terminal_processes(processes: Processes) -> TerminalProcesses:
