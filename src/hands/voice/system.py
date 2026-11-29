@@ -18,7 +18,7 @@ from pipecat.utils.errors import ErrorCategory
 from hands.clock import Clock
 from hands.core.playback import hands_says
 from hands.core.runningon import RunningOn
-from hands.core.spoken import counted, spoken_model
+from hands.core.spoken import counted
 from hands.sessions.audit import Announced, Record
 from hands.voice.devicechoice import HeardOn, Instead, Missing, Off, PlayedOn
 from hands.voice.microphone import Devices
@@ -76,7 +76,7 @@ SystemFact = ModelFact | Started | TranscriptionFailed | NoMicrophone | Micropho
 def system_text(fact: SystemFact) -> str:
     match fact:
         case Started(after_crash=after_crash, running_on=RunningOn(model=model, context_used=used), devices=Devices(input=heard, output=played)):
-            up = f"hands is back on {spoken_model(model)} after a crash" if after_crash else f"hands is up on {spoken_model(model)}"
+            up = f"hands is back on {model} after a crash" if after_crash else f"hands is up on {model}"
             return f"{up}, {_context_used(used)}{_started_hearing(heard)}{_started_playing(played)}."
         case ModelUnreachable():
             return "The language model is unreachable."

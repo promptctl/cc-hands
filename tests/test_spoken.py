@@ -24,7 +24,7 @@ from conftest import unprimed
 from hands.brain import pinned
 from hands.core.session import PinnedClaude, Runnable
 from hands.virtualclock import VirtualClock
-from hands.core.spoken import Leak, spoken, spoken_count, spoken_model, spoken_ref
+from hands.core.spoken import Leak, spoken, spoken_count, spoken_ref
 from hands.core.turn import Said
 from hands.sessions.backfill import read_transcript
 from hands.voice.backends import Account, ClaudeCodeBackend
@@ -99,6 +99,17 @@ WRITTEN_AND_SPOKEN = [
     # A slash command is its name: a skill run in a subagent is named by the command that invoked it.
     ("its subagent to /code-review high 152", "its subagent to code review high 152"),
     ("Run /lit:next to pull it.", "Run lit next to pull it."),
+    # A Claude model is its name: hands and the brain both write its id, the form each is told it in.
+    ("Switching to claude-opus-5-5. I'll be back in a few seconds.", "Switching to Opus 5.5. I'll be back in a few seconds."),
+    ("Do you still want claude-fable-5-1?", "Do you still want Fable 5.1?"),
+    ("hands was started with --model claude-sonnet-5-5, which it keeps", "hands was started with model Sonnet 5.5, which it keeps"),
+    ("It runs on claude-sonnet-5.", "It runs on Sonnet 5."),
+    # A snapshot's date, and the variant Claude Code marks in brackets, are no part of the model's name.
+    ("It ran on claude-haiku-4-5-20251001 and claude-sonnet-4-20250514.", "It ran on Haiku 4.5 and Sonnet 4."),
+    ("The brain is on claude-opus-5-5[1m] now.", "The brain is on Opus 5.5 now."),
+    # An id of another form is not cut in two for the one it holds.
+    ("It ran on claude-3-5-sonnet-20241022.", "It ran on claude-3-5-sonnet-20241022."),
+    ("It ran on us.anthropic.claude-opus-5-5-v1:0 today.", "It ran on us anthropic claude-opus-5-5-v1:0 today."),
 ]
 
 
@@ -407,25 +418,6 @@ def test_a_small_count_is_the_word_a_listener_hears() -> None:
     assert [spoken_count(n) for n in (0, 1, 2, 12)] == ["no", "one", "two", "twelve"]
     # Past the table a digit is read correctly and read shorter, and "forty-seven files" buys nothing.
     assert spoken_count(47) == "47"
-
-
-@pytest.mark.parametrize(
-    ("model", "said"),
-    [
-        ("claude-opus-5-5", "Opus 5.5"),
-        ("claude-fable-5-1", "Fable 5.1"),
-        ("claude-sonnet-5", "Sonnet 5"),
-        # A snapshot's date, and the variant Claude Code marks in brackets, are no part of the model's name.
-        ("claude-haiku-4-5-20251001", "Haiku 4.5"),
-        ("claude-sonnet-4-20250514", "Sonnet 4"),
-        ("claude-opus-5-5[1m]", "Opus 5.5"),
-        # An id of another form is the model's name all the same.
-        ("claude-3-5-sonnet-20241022", "claude-3-5-sonnet-20241022"),
-        ("us.anthropic.claude-opus-5-5-v1:0", "us.anthropic.claude-opus-5-5-v1:0"),
-    ],
-)
-def test_a_claude_model_is_said_by_its_name(model: str, said: str) -> None:
-    assert spoken_model(model) == said
 
 
 def _chunks(reply: str) -> list[str]:
