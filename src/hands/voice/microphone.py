@@ -763,7 +763,8 @@ class KeyedMicrophone(LocalAudioInputTransport):
 
     async def set_transport_ready(self, frame: StartFrame) -> None:
         # [LAW:single-enforcer] `_forward` is the pipeline's one audio input path, so Pipecat's audio task, which this
-        # hook alone starts, never runs: no queue sits unfed beside the key's stream for a later change to push into.
+        # hook starts as the transport starts, is not started: no queue sits unfed beside the key's stream for a later
+        # change to push into. Pipecat's pause on a StopFrame would start one; hands sends no StopFrame.
         pass
 
     async def _forward(self) -> None:
