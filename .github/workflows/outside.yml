@@ -2,9 +2,9 @@
 # suite: what test.yml leaves out. They run daily and on request (`gh workflow run outside.yml`), not on a PR or in the merge
 # queue, and the check named `outside` says whether they passed.
 #
-# Every job that runs them ends inside 5 minutes, which is how many jobs there are: docs/testing.md, "Where CI runs the suite",
-# says how many, how long five runners take to work through them, and where these tests gate a merge. tests/test_outside_jobs.py
-# holds each job to what its tests cost.
+# Every job ends inside 10 minutes (LIMIT, tests/outside_jobs.py), which decides how many jobs there are: docs/testing.md, "Where
+# CI runs the suite", says how many, the runner time and wall time five runners take to work through them, and why 10 and not 5.
+# tests/test_outside_jobs.py holds each job to what its tests cost.
 name: outside
 
 on:
@@ -20,12 +20,12 @@ concurrency:
 jobs:
   # A group's weights (src/hands/voice/pins.py) into the hub's cache, saved for the jobs that restore them. [LAW:no-ambient-temporal-coupling]
   # the cache is filled here, never by a test job: a test job cancelled at its limit saves nothing, so a cold cache it had to fill
-  # would stay cold, and cancel the next day's job the same way. Cold, the largest group took 145 s of this job's 5 minutes
+  # would stay cold, and cancel the next day's job the same way. Cold, the largest group took 145 s of this job's 10 minutes
   # (docs/testing.md); a warm one costs a restore and a look.
   weights:
     name: weights ${{ matrix.group }}
     runs-on: macos-15
-    timeout-minutes: 5
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -48,10 +48,10 @@ jobs:
         run: make fetch-weights GROUP=${{ matrix.group }}
 
   # [LAW:one-source-of-truth] one entry per shard: `weights` the groups its tests load (src/hands/voice/pins.py, each test's
-  # `weights` mark), `shard` its K/N of the tests that load exactly those, and `budget` the minutes its tests' step is held to,
-  # which leaves the job's 5 for what it pays before the first test. tests/test_outside_jobs.py holds the entries to the tests
-  # collected: every outside test is in one, and each is priced to fit its budget. fail-fast is off, so a red job does not hide what
-  # the others found.
+  # `weights` mark), `shard` its K/N of the tests that load exactly those, `budget` the minutes its tests' step is held to, and
+  # `limit` the job's, which holds that step and what the job pays around it. `uv run python tests/outside_jobs.py` prints the
+  # entries, and tests/test_outside_jobs.py holds them to the tests collected: every outside test is in one, and each is priced to
+  # fit its budget. fail-fast is off, so a red job does not hide what the others found.
   tests:
     name: ${{ matrix.weights || 'no weights' }} ${{ matrix.shard }}
     needs: weights
@@ -61,58 +61,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { weights: "", shard: 1/24, budget: 3.0, limit: 6 }
-          - { weights: "", shard: 2/24, budget: 2.0, limit: 5 }
-          - { weights: "", shard: 3/24, budget: 2.0, limit: 5 }
-          - { weights: "", shard: 4/24, budget: 2.5, limit: 5 }
-          - { weights: "", shard: 5/24, budget: 2.5, limit: 5 }
-          - { weights: "", shard: 6/24, budget: 2.5, limit: 5 }
-          - { weights: "", shard: 7/24, budget: 2.0, limit: 5 }
-          - { weights: "", shard: 8/24, budget: 2.5, limit: 5 }
-          - { weights: "", shard: 9/24, budget: 2.0, limit: 5 }
-          - { weights: "", shard: 10/24, budget: 2.5, limit: 5 }
-          - { weights: "", shard: 11/24, budget: 2.5, limit: 5 }
-          - { weights: "", shard: 12/24, budget: 2.5, limit: 5 }
-          - { weights: "", shard: 13/24, budget: 2.0, limit: 5 }
-          - { weights: "", shard: 14/24, budget: 2.5, limit: 5 }
-          - { weights: "", shard: 15/24, budget: 2.5, limit: 5 }
-          - { weights: "", shard: 16/24, budget: 2.5, limit: 5 }
-          - { weights: "", shard: 17/24, budget: 2.5, limit: 5 }
-          - { weights: "", shard: 18/24, budget: 2.0, limit: 5 }
-          - { weights: "", shard: 19/24, budget: 2.5, limit: 5 }
-          - { weights: "", shard: 20/24, budget: 2.5, limit: 5 }
-          - { weights: "", shard: 21/24, budget: 2.0, limit: 5 }
-          - { weights: "", shard: 22/24, budget: 2.5, limit: 5 }
-          - { weights: "", shard: 23/24, budget: 2.0, limit: 5 }
-          - { weights: "", shard: 24/24, budget: 2.0, limit: 5 }
+          - { weights: "", shard: 1/5, budget: 7.5, limit: 10 }
+          - { weights: "", shard: 2/5, budget: 7.5, limit: 10 }
+          - { weights: "", shard: 3/5, budget: 7.5, limit: 10 }
+          - { weights: "", shard: 4/5, budget: 7.5, limit: 10 }
+          - { weights: "", shard: 5/5, budget: 7.5, limit: 10 }
           - { weights: "smart_turn", shard: 1/1, budget: 1.5, limit: 4 }
-          - { weights: "smart_turn,streaming", shard: 1/1, budget: 1.5, limit: 5 }
-          - { weights: "streaming", shard: 1/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 2/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 3/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 4/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 5/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 6/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 7/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 8/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 9/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 10/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 11/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 12/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 13/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 14/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 15/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 16/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 17/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 18/19, budget: 2.5, limit: 6 }
-          - { weights: "streaming", shard: 19/19, budget: 2.5, limit: 6 }
-          - { weights: "voiceprint", shard: 1/1, budget: 1.0, limit: 4 }
-          - { weights: "whisper", shard: 1/6, budget: 2.0, limit: 5 }
-          - { weights: "whisper", shard: 2/6, budget: 2.0, limit: 5 }
-          - { weights: "whisper", shard: 3/6, budget: 2.0, limit: 5 }
-          - { weights: "whisper", shard: 4/6, budget: 2.0, limit: 5 }
-          - { weights: "whisper", shard: 5/6, budget: 2.0, limit: 5 }
-          - { weights: "whisper", shard: 6/6, budget: 2.0, limit: 5 }
+          - { weights: "smart_turn,streaming", shard: 1/1, budget: 2.0, limit: 6 }
+          - { weights: "streaming", shard: 1/4, budget: 6.5, limit: 10 }
+          - { weights: "streaming", shard: 2/4, budget: 6.5, limit: 10 }
+          - { weights: "streaming", shard: 3/4, budget: 6.5, limit: 10 }
+          - { weights: "streaming", shard: 4/4, budget: 6.5, limit: 10 }
+          - { weights: "voiceprint", shard: 1/1, budget: 1.5, limit: 4 }
+          - { weights: "whisper", shard: 1/2, budget: 5.5, limit: 9 }
+          - { weights: "whisper", shard: 2/2, budget: 5.5, limit: 9 }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -156,7 +118,7 @@ jobs:
           key: mock-anthropic-${{ steps.e2e.outputs.mock }}
       # [LAW:one-source-of-truth] a job restores the groups of weights its tests load, and no others: the entry's `weights`, which
       # `make` gives the run to fetch and to take its tests by, is the list these steps read. Restored from what the `weights`
-      # job saved, and a miss stops the job, since a download here is what 5 minutes cannot hold.
+      # job saved, and a miss stops the job, since a download here is what the job's limit cannot hold.
       - name: The weights' cache keys
         id: keys
         run: python3 -I src/hands/voice/pins.py github-output >> "$GITHUB_OUTPUT"
@@ -210,7 +172,7 @@ jobs:
 
   fritter:
     runs-on: macos-15
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -223,7 +185,7 @@ jobs:
 
   wake-training:
     runs-on: macos-15
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -237,7 +199,7 @@ jobs:
     needs: [weights, tests, fritter, wake-training]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Every job passed

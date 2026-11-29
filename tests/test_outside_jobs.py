@@ -1,9 +1,9 @@
 """What outside.yml says of its jobs, held by the tests it runs and what they cost (tests/outside_jobs.py says what a job spends):
-every job ends inside 5 minutes but one that holds a test needing more alone, and its step ends inside the job's limit. Held here,
-on every PR, since a job that outgrows its limit shows on CI as a cancellation and not as the test that grew.
+every job ends inside LIMIT but one that holds a test needing more alone, and its step ends inside the job's limit. Held here, on
+every PR, since a job that outgrows its limit shows on CI as a cancellation and not as the test that grew.
 
 The tests are the outside ones the unit run collects before its layer drops them (conftest's OUTSIDE_TESTS), and what each costs
-is tests/shard-costs-outside.json, which names every one of them."""
+is tests/shard-costs-outside.json, which names every test a run measured and prices a new one at their mean."""
 
 import json
 from pathlib import Path
@@ -39,7 +39,7 @@ def test_every_pinned_group_is_a_weights_job_and_a_restore_step_of_the_tests_job
     assert restores == [f"The {group} weights" for group in pins.GROUPS]
 
 
-def test_every_job_but_the_tests_ends_inside_5_minutes() -> None:
+def test_every_job_but_the_tests_ends_inside_the_limit() -> None:
     limits = {name: job["timeout-minutes"] for name, job in WORKFLOW["jobs"].items() if name != "tests"}
     assert limits == {name: LIMIT for name in limits}
     assert WORKFLOW["jobs"]["tests"]["timeout-minutes"] == "${{ matrix.limit }}"
@@ -59,16 +59,13 @@ def test_the_shards_of_a_set_are_every_number_from_one_to_the_count_of_them_once
         assert {shard.total for shard in held} == {held[0].total}
 
 
-def test_every_outside_test_the_run_collected_is_priced_and_runs_in_a_job(pytestconfig: pytest.Config) -> None:
+def test_every_outside_test_the_run_collected_runs_in_a_job(pytestconfig: pytest.Config) -> None:
     collected = pytestconfig.stash[OUTSIDE_TESTS]
-    costs = Costs.load(OUTSIDE_COSTS)
-    unpriced = sorted(test for test in collected if test not in costs.tests)
-    assert not unpriced, f"{len(unpriced)} outside tests are in no price of {OUTSIDE_COSTS.name}, so no job's budget holds them: {unpriced[:5]} (tests/shards.py writes the file from a run's logs)"
     unrun = sorted({groups for groups in collected.values()} - {groups_of(entry) for entry in entries()}, key=sorted)
     assert not unrun, f"the outside tests that load {[sorted(groups) for groups in unrun]} are in no job of outside.yml"
 
 
-def test_every_shard_fits_its_step_and_its_step_fits_its_job_which_is_5_minutes_unless_a_test_it_holds_needs_more(pytestconfig: pytest.Config) -> None:
+def test_every_shard_fits_its_step_and_its_step_fits_its_job_which_is_the_limit_unless_a_test_it_holds_needs_more(pytestconfig: pytest.Config) -> None:
     collected = pytestconfig.stash[OUTSIDE_TESTS]
     costs = Costs.load(OUTSIDE_COSTS)
     over: list[str] = []
@@ -89,5 +86,6 @@ def test_every_shard_fits_its_step_and_its_step_fits_its_job_which_is_5_minutes_
     assert not over, "\n".join(over)
 
 
-def test_the_cost_file_is_one_of_numbers_in_seconds_that_the_plugin_reads() -> None:
+def test_the_cost_file_is_one_of_numbers_in_seconds_that_the_plugin_reads_and_prices_a_new_test_as_more_than_nothing() -> None:
     assert json.loads(OUTSIDE_COSTS.read_text())["tests"]
+    assert Costs.load(OUTSIDE_COSTS).fallback > 0

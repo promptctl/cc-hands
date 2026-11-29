@@ -82,9 +82,11 @@ def test_costs_come_from_the_most_any_log_gives_each_test_and_each_modules_setup
     assert costs.fallback == pytest.approx(0.015)
 
 
-def test_a_file_made_to_name_every_test_names_the_quick_ones_too() -> None:
+def test_a_file_made_to_name_every_test_names_the_quick_ones_too_and_prices_a_test_it_does_not_name_at_their_mean() -> None:
     log = report(STARTED + spent("tests/a.py::test_slow", 1, 5, 1) + spent("tests/a.py::test_quick", 1, 0.01, 0) + FINISHED)
-    assert costs_from({"log": log}, listed=0.0).tests == {"tests/a.py::test_slow": 6.0, "tests/a.py::test_quick": 0.01}
+    costs = costs_from({"log": log}, listed=0.0)
+    assert costs.tests == {"tests/a.py::test_slow": 6.0, "tests/a.py::test_quick": 0.01}
+    assert costs.of("tests/a.py::test_new") == pytest.approx(3.005)
 
 
 def test_a_log_with_no_row_of_the_report_is_refused_by_name_and_not_made_a_cost_file() -> None:

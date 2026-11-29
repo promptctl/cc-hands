@@ -13,8 +13,8 @@ of its tests, which is what keeps a module's tests together while the balance al
     uv run python tests/shards.py JOBLOG... > tests/shard-costs.json
     uv run python tests/shards.py --listed 0 JOBLOG... > tests/shard-costs-outside.json
 
-The outside layer's file (OUTSIDE_COSTS) names every test, since a job that outgrows its 5 minutes is cancelled with nothing to say
-which test grew: tests/test_outside_jobs.py refuses an outside test the file does not name.
+The outside layer's file (OUTSIDE_COSTS) names every test a run measured, since its tests are few and slow and a job holds only a
+handful: one it does not name yet costs the mean of those it does, and tests/test_outside_jobs.py holds every job to its limit.
 
 JOBLOG is the text of a CI job whose log holds tests/costs.py's report (`gh run view --job <id> --log`), and a log with no row
 of it is refused by name; a test costs the most any log gives it, so the shards hold on a slow runner too.
@@ -35,7 +35,7 @@ from agreement import digest
 from costs import module, rows
 
 COSTS = Path(__file__).with_name("shard-costs.json")
-# What the outside layer's tests cost, every one of them listed: a test the file does not name is refused by tests/test_outside_jobs.py.
+# What the outside layer's tests cost, every one a run measured listed: a new one costs their mean until a run measures it.
 OUTSIDE_COSTS = Path(__file__).with_name("shard-costs-outside.json")
 # A test is named in the file from this many seconds; the ones under it cost what the rest of them did on average.
 LISTED = 0.05
@@ -199,11 +199,13 @@ def costs_from(logs: Mapping[str, str], listed: float = LISTED) -> Costs:
             by_module[cost.module] += cost.setup
         for each, seconds in by_module.items():
             setups[each] = max(setups[each], seconds)
-    quick = [seconds for seconds in tests.values() if seconds < listed]
+    # A test the file does not name costs the mean of the ones it folds into that price, or of every one when it names them
+    # all (the outside layer's): a new test is packed as an average one, never as one that costs no time.
+    folded = [seconds for seconds in tests.values() if seconds < listed] or list(tests.values())
     return Costs(
         {test: round(seconds, 2) for test, seconds in sorted(tests.items()) if seconds >= listed},
         {name: round(seconds, 2) for name, seconds in sorted(setups.items()) if seconds >= listed},
-        round(sum(quick) / len(quick), 4) if quick else 0.0,
+        round(sum(folded) / len(folded), 4),
     )
 
 

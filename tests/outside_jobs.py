@@ -21,17 +21,19 @@ import pytest
 from hands.voice import pins
 from shards import OUTSIDE_COSTS, Costs, Shard, partition
 
-# The limit every job is held to, in minutes.
-LIMIT = 5
+# The limit every job is held to, in minutes. A job pays up to 4 of them before its first test, so the limit decides how many jobs
+# the tests take and how much of the runners' time goes to anything but tests: docs/testing.md has the measured tradeoff behind 10.
+LIMIT = 10
 # Checkout, the environment and the caches: what a job pays before it restores weights.
-BEFORE = 95.0
+BEFORE = 98.0
 # What each group's restore adds to that; the cache of a group is as large as its weights.
-RESTORING: Mapping[str, float] = {"streaming": 70.0, "smart_turn": 10.0, "whisper": 35.0, "voiceprint": 10.0}
-# pytest's collection and session start, inside the step, which every job pays whatever its shard holds.
-COLLECTION = 30.0
+RESTORING: Mapping[str, float] = {"streaming": 58.0, "smart_turn": 2.0, "whisper": 40.0, "voiceprint": 1.0}
+# uv's start, pytest's collection of the whole suite and the session's fetches, inside the step, which every job pays whatever its
+# shard holds.
+COLLECTION = 60.0
 # What a step takes to end after its limit, then what the cost report, the upload and the post steps take after the step.
-ENDING = 13.0
-AFTER = 20.0
+ENDING = 15.0
+AFTER = 21.0
 # Seconds on a runner for each second a shard is priced at. The prices are the most any run of the cost file's logs gave, so this is
 # the room beyond the slowest run seen.
 SLOWDOWN = 1.3
@@ -86,14 +88,15 @@ def sized(tests_by_set: Mapping[frozenset[str], list[str]], costs: Costs) -> lis
 
 
 def collected() -> Mapping[frozenset[str], list[str]]:
-    """The outside tests by the groups they load, as the unit run's collection finds them."""
+    """The outside tests by the groups they load, as the unit run's collection finds them: it records them before its layer
+    drops them, and fetches nothing, where the outside layer's would fetch every weight first."""
     found: dict[str, frozenset[str]] = {}
 
     class Grab:
         def pytest_collection_finish(self, session: pytest.Session) -> None:
             found.update(session.config.stash[sys.modules["conftest"].OUTSIDE_TESTS])
 
-    pytest.main(["--layer=outside", "--collect-only", "-q", "-p", "no:randomly"], plugins=[Grab()])
+    pytest.main(["--layer=unit", "--collect-only", "-q", "-p", "no:randomly"], plugins=[Grab()])
     by_set: dict[frozenset[str], list[str]] = defaultdict(list)
     for test, groups in found.items():
         by_set[groups].append(test)
