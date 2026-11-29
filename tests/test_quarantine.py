@@ -113,6 +113,42 @@ def test_a_quarantine_whose_week_is_past_stops_the_run_before_any_test_naming_it
     ran.stderr.fnmatch_lines(["*test_flaky was quarantined by t-2 until 2026-01-09, and that week is past*"])
 
 
+def test_the_one_stop_names_every_quarantine_outside_its_week(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        """
+        import pytest
+
+        @pytest.mark.quarantined("t-7", until="2026-01-09")
+        def test_past():
+            pass
+
+        @pytest.mark.quarantined("t-8", until="2026-01-12")
+        def test_within():
+            pass
+
+        @pytest.mark.quarantined("t-9", until="2026-01-18")
+        def test_too_far():
+            pass
+
+        @pytest.mark.quarantined("t-10", until="2026-01-08")
+        def test_also_past():
+            pass
+        """
+    )
+    reports = Reports()
+    ran = pytester.runpytest_inprocess("-p", "no:asyncio", plugins=[HOOKS, reports])
+    assert ran.ret != 0 and reports.reports == []
+    named = [line for line in ran.stderr.lines if line.startswith("ERROR: ")]
+    assert len(named) == 3, named
+    ran.stderr.fnmatch_lines_random(
+        [
+            "*test_past was quarantined by t-7 until 2026-01-09, and that week is past*",
+            "*test_too_far is quarantined by t-9 until 2026-01-18, more than 7 days from 2026-01-10*",
+            "*test_also_past was quarantined by t-10 until 2026-01-08, and that week is past*",
+        ]
+    )
+
+
 @pytest.mark.parametrize(
     "marker",
     [
@@ -194,3 +230,20 @@ def test_a_marker_nearer_the_test_does_not_hide_an_expired_one_above_it(pytester
     ran = pytester.runpytest_inprocess("-p", "no:asyncio", plugins=[HOOKS])
     assert ran.ret != 0
     ran.stderr.fnmatch_lines(["*was quarantined by t-6 until 2026-01-09, and that week is past*"])
+
+
+def test_a_test_held_by_two_quarantines_reports_both_nearest_first(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        """
+        import pytest
+
+        pytestmark = pytest.mark.quarantined("t-11", until="2026-01-12")
+
+        @pytest.mark.quarantined("t-12", until="2026-01-11")
+        def test_flaky():
+            assert False
+        """
+    )
+    reports = Reports()
+    pytester.runpytest_inprocess("-p", "no:asyncio", plugins=[HOOKS, reports])
+    assert [report.wasxfail for report in reports.reports if report.skipped] == ["quarantined by t-12 until 2026-01-11, t-11 until 2026-01-12"]

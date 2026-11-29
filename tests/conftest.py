@@ -132,12 +132,19 @@ def utc_today() -> date:
     return SYSTEM.wall().date()
 
 
-def quarantines(item: pytest.Item) -> list[tuple[str, date]]:
-    """The ticket and the date the week ends of each quarantine on `item`, nearest first, read from pytest's own lookup, so
-    a marker on a module, a class, or a parametrized test is read as one on a function is, and one nearer does not hide
-    the others. A marker that is not exactly a ticket and a `YYYY-MM-DD` date stops the run, since a quarantine nobody can
-    close or date is not one."""
-    held: list[tuple[str, date]] = []
+@dataclass(frozen=True)
+class Quarantine:
+    """One quarantine on a test: the ticket that will fix or delete it, and the day its week ends."""
+
+    ticket: str
+    until: date
+
+
+def quarantines(item: pytest.Item) -> list[Quarantine]:
+    """Each quarantine on `item`, nearest first, read from pytest's own lookup, so a marker on a module, a class, or a
+    parametrized test is read as one on a function is, and one nearer does not hide the others. A marker that is not
+    exactly a ticket and a `YYYY-MM-DD` date stops the run, since a quarantine nobody can close or date is not one."""
+    held: list[Quarantine] = []
     for marker in item.iter_markers("quarantined"):
         ticket, until = (marker.args[0] if len(marker.args) == 1 else None), marker.kwargs.get("until")
         # [LAW:no-silent-failure] a spelling the rule would silently ignore, as a keyword it does not read, is refused.
@@ -148,7 +155,7 @@ def quarantines(item: pytest.Item) -> list[tuple[str, date]]:
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", until):
             raise not_a_date
         try:
-            held.append((ticket, date.fromisoformat(until)))
+            held.append(Quarantine(ticket, date.fromisoformat(until)))
         except ValueError:
             raise not_a_date from None
     return held
@@ -157,19 +164,21 @@ def quarantines(item: pytest.Item) -> list[tuple[str, date]]:
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """[LAW:single-enforcer] the one owner of a quarantined test's rule in a run: pytest's own expected failure, so the test
     runs and reports, a failure in setup, call or teardown leaves the run green, and the summary below prints it. [LAW:nothing-unseen]
-    A quarantine past its date, or ending more than QUARANTINE_DAYS from today, stops the run before any test, naming it,
-    since it is the repository's state and not a test's: a quarantine cannot be left to rot or written for longer than its
-    week. Today is the machine's date, in UTC."""
+    A quarantine past its date, or ending more than QUARANTINE_DAYS from today, stops the run before any test, and the one
+    stop names every such quarantine, so a day when several end shows them all at once. It is the repository's state and
+    not a test's: a quarantine cannot be left to rot or written for longer than its week. Today is the machine's date, in
+    UTC."""
     today = utc_today()
+    refused: list[str] = []
     for item in items:
         held = quarantines(item)
-        for ticket, until in held:
-            if until < today:
-                raise pytest.UsageError(f"{item.nodeid} was quarantined by {ticket} until {until}, and that week is past: fix the test or delete it")
-            if until > today + timedelta(days=QUARANTINE_DAYS):
-                raise pytest.UsageError(f"{item.nodeid} is quarantined by {ticket} until {until}, more than {QUARANTINE_DAYS} days from {today}")
+        refused += [f"{item.nodeid} was quarantined by {q.ticket} until {q.until}, and that week is past: fix the test or delete it" for q in held if q.until < today]
+        refused += [f"{item.nodeid} is quarantined by {q.ticket} until {q.until}, more than {QUARANTINE_DAYS} days from {today}" for q in held if q.until > today + timedelta(days=QUARANTINE_DAYS)]
         if held:
-            item.add_marker(pytest.mark.xfail(reason=f"quarantined by {held[0][0]} until {held[0][1]}", strict=False))
+            item.add_marker(pytest.mark.xfail(reason="quarantined by " + ", ".join(f"{q.ticket} until {q.until}" for q in held), strict=False))
+    if refused:
+        # pytest prints each argument of a UsageError as its own ERROR line.
+        raise pytest.UsageError(*refused)
     if (layer := config.getoption("layer", None)) is not None:
         layered(config, items, layer)
 
