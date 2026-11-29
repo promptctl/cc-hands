@@ -425,7 +425,7 @@ async def test_the_clip_owner_is_done_with_every_clip_and_says_nothing_of_one_it
         gate = Gate()
         for _ in range(3):
             for gate in (gate.after("start", "shortcut"), gate.after("start", "shortcut").after("stop", "shortcut")):
-                await run.worker.queue_frames([GateWritten(gate=gate), gate.framed(b"\x00\x00", b"\x00\x00", None, 16000, 1)])
+                await run.worker.queue_frames([GateWritten(gate=gate, by="shortcut"), gate.framed(b"\x00\x00", b"\x00\x00", None, 16000, 1)])
         async with asyncio.timeout(10):
             while len(told.clips) < 4:
                 await asyncio.sleep(0.01)

@@ -1789,8 +1789,9 @@ writer and each input's capture enqueue their writes and frames under one lock (
 so a frame whose gate was read before a write is delivered ahead of it, whichever thread captured it.
 A turn's outcome is not a key position: the gate records, in order,
 the outcome of every turn it has ended, sent or discarded, and each write carries that record. The clip owner
-ends its clip at the write that extends the record, with the `fate` recorded for it: no turn waits on a frame
-to end, so a phone gone quiet, its microphone fallen asleep, or a call hung up still sends its clip. One write can end several
+ends its clip at the write that extends the record, with the `fate` recorded for it, and sends it by what made the write
+(the trigger whose move it was, a call, the level, or the microphone), which the clip's event records as `ended_by`: no
+turn waits on a frame to end, so a phone gone quiet, its microphone fallen asleep, or a call hung up still sends its clip. One write can end several
 turns: the open clip ends first, and each other turn ended with no frame captured while it was open,
 which the owner pushes as `TurnUnheard` and records as a `turn.unheard` event, so every turn the gate
 ends is either a clip or unheard. The key is also the mute: microphone bytes become silence
@@ -2236,7 +2237,8 @@ page was told.
 hands answers every press of the page's exactly once: `opened`, naming the press and
 its clip, or `unopened`, naming the press and why, which is a turn that began and ended
 between two of the page's messages (a tap shorter than one), so the clip owner never heard it open.
-Every clip ends exactly once, as `released` or as `discarded`, naming the clip. The page
+Every clip ends exactly once, as `released` or as `discarded`, naming the clip, and a release
+names what sent it, in the page's words (`user`, `desk` or `microphone`), which the page says. The page
 says `Heard nothing from that press.` for an unopened press and for a discarded clip, and
 the milestones after it are of no clip it shows.
 
@@ -2428,7 +2430,7 @@ browser's state, and, asleep, why the last waking failed, or none; a waking that
 microphone tells nothing. Each report is a `phone.microphone` event, failed for a waking that failed, so a call carrying
 nothing is seen as it starts to. A turn open at the phone as its microphone falls asleep is sent as it stands, in the
 gate's write for that report (`PushToTalk.asleep`), so a page sending nothing more loses none of what it heard; its press
-is let go, and the page says so as the clip is released. Those messages are
+is let go, and the clip's release names the microphone as what sent it. Those messages are
 the pipeline's clock, each one a frame, and
 what is in one depends on whether a turn is open: inside a turn, the microphone as 16-bit audio; outside one, a `quiet`,
 `{"kind": "quiet", "samples": N}`, which counts the samples the page held back and carries none of them, and which `Phone`

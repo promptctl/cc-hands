@@ -98,6 +98,12 @@ def fate_of(move: Ending) -> Fate:
     return "dropped" if move == "drop" else "sent"
 
 
+def cause_of(move: Move, by: Trigger) -> Cause:
+    """What a turn `move` ends, made by `by`, ends as: a place's listening going off is no trigger's turn, so what it ends,
+    it ends as the level."""
+    return "level" if move in ("listen", "deafen") else by
+
+
 @dataclass(frozen=True)
 class GateEnded:
     """The gate ended turn `turn`, by `move`, because `by` moved it."""
@@ -177,7 +183,7 @@ class Gate:
             case "listen", _:
                 return (move,), replace(self, listening=self.listening | {at})
             case "deafen", _:
-                gone, gate = self._without_voice_at(at)
+                gone, gate = self._cleared_at(at, lambda holder: not by_hand(holder))
                 return (*gone, move), replace(gate, listening=gate.listening - {at})
             case "arm", _ if here and (hand or self.refusal(by) is None):
                 left, gate = self._vacated(by)
@@ -246,11 +252,7 @@ class Gate:
         """The moves made, and the gate, once the microphone at `at` has fallen asleep: nothing more of what is held there
         will be heard, so a clip open there is sent as it stands and a press there is let go, whoever's, as a call going
         clears them. Whatever holds the gate is where hands is, so a microphone asleep elsewhere has nothing of it."""
-        match self.position:
-            case Open(by=holder) | Pressing(by=holder) if place_of(holder) == at:
-                return self._vacated(None)
-            case _:
-                return (), self
+        return self._cleared_at(at, lambda _: True)
 
     def _vacated(self, by: Trigger | None) -> tuple[tuple[Move, ...], "Gate"]:
         """The moves made, and the gate, once what is held is cleared for `by`: a clip open is sent as it stands, and a press
@@ -263,10 +265,11 @@ class Gate:
             case _:
                 return (), self
 
-    def _without_voice_at(self, place: Place) -> tuple[tuple[Move, ...], "Gate"]:
-        """The moves made, and the gate, once what a voice holds at `place` is cleared, as the place stops listening."""
+    def _cleared_at(self, place: Place, whose: Callable[[Trigger], bool]) -> tuple[tuple[Move, ...], "Gate"]:
+        """The moves made, and the gate, once what is held at `place` is cleared, if `whose` it is: a voice's, as the place
+        stops listening, or anyone's, as its microphone falls asleep."""
         match self.position:
-            case Open(by=holder) | Pressing(by=holder) if place_of(holder) == place and not by_hand(holder):
+            case Open(by=holder) | Pressing(by=holder) if place_of(holder) == place and whose(holder):
                 return self._vacated(None)
             case _:
                 return (), self
@@ -314,12 +317,13 @@ class Gate:
 @dataclass(kw_only=True)
 class GateWritten(SystemFrame):
     """A gate write, delivered in-band with the microphone frames: every frame after this one, up to the next write, was
-    captured under this gate.
+    captured under this gate. `by` is what made the write, so what it ends ended `by` it, as `GateEnded` says.
 
     [LAW:no-ambient-temporal-coupling] a system frame, as `InputAudioRawFrame` is, so no processor's priority queue
     reorders the two."""
 
     gate: Gate
+    by: Cause
 
 
 @dataclass(frozen=True)
@@ -403,8 +407,7 @@ class PushToTalk:
         self._modality = to
 
     def _take(self, move: Move, by: Trigger) -> tuple[Move, ...]:
-        # A place's listening going off is no trigger's turn: what it ends, it ends as the level.
-        return self._become(lambda gate: gate.step(move, by), "level" if move in ("listen", "deafen") else by)
+        return self._become(lambda gate: gate.step(move, by), cause_of(move, by))
 
     def _become(self, step: Callable[[Gate], tuple[tuple[Move, ...], Gate]], by: Cause) -> tuple[Move, ...]:
         """Write the gate `step` produces from the current one, and return the moves it made."""
@@ -416,7 +419,7 @@ class PushToTalk:
             before = self._gate
             moves, gate = step(before)
             self._gate = gate
-            self._frames.put(GateWritten(gate=gate))
+            self._frames.put(GateWritten(gate=gate, by=by))
         # [LAW:one-source-of-truth] the moves are the gate's only account of what it did: whoever follows a turn is told
         # from them, in the order the gate made them, and keeps no copy of its own that could outlive the turn.
         number = len(before.ended)

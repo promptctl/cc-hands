@@ -111,12 +111,12 @@ class LatencyObserver(BaseObserver):
             case turnstop.TurnUnheard(turn=turn) if data.source is self._clips:
                 self._told(TurnUnopened(turn))
                 return
-            case ClipSent(clip=clip) if data.source is self._clips:
+            case ClipSent(clip=clip, by=by) if data.source is self._clips:
                 # The release is what the window's numbers are measured from, so it is also what opens the window.
                 if self._turn.released is None:
                     self._turn.found = self._window
                 self._window = self._turn.released = Window(released=now)
-                self._told(ClipReleased(clip))
+                self._told(ClipReleased(clip, by))
                 return
             case _:
                 pass

@@ -36,7 +36,7 @@ from hands.voice.clips import Clip
 from hands.voice.clipowner import ClipOwner
 from hands.voice.latency import LatencyObserver
 from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipOpened, ClipReleased, Milestone, Told, TurnUnopened
-from hands.voice.phone import Asked, CallDeclined, CallLeft, CallRefused, CallUnreached, Offer, Opened, Phone, Quiet, Unopened, UnopenedReason, answer, carried, kind, parse_said, quiet_message
+from hands.voice.phone import Asked, CallDeclined, CallLeft, CallRefused, CallUnreached, Offer, Opened, Phone, Quiet, ReleasedBy, Unopened, UnopenedReason, answer, carried, kind, parse_said, quiet_message, released_by
 from hands.voice.transcript import BargeIn, Heard, Line, Saying, Spoken
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
@@ -48,6 +48,7 @@ from hands.voice import phonepage
 from hands.voice.phoneaddress import RENEW_DAYS, Tailnet, Untailed, not_after, own_certificate, phone_key, server_context
 from hands.voice.phonepage import APP_PATHS, APP_SCRIPTS, ROW, InApp, app_page, phone_pages
 from hands.voice.ptt import Gate, GateWritten, KeyedAudio, PushToTalk
+from hands.voice.turnstop import Sender
 from hands.voice.summaries import SummaryStore
 from hands.voice.gallerypage import Gallery
 from hands.voice.pinnedfile import Release
@@ -256,7 +257,7 @@ LINES: list[Line] = [Heard("Is the parser fixed?"), Saying("It is.", 15.0), Spok
 # All a turn answered from the phone tells the page, in its order: the clip its press opened, as the gate's first turn,
 # released, and the turn's milestones.
 PRESSED = Clip(3, "phone button")
-TOLD: list[Told] = [ClipOpened(PRESSED, 0), ClipReleased(PRESSED), ClipDiscarded(PRESSED), *get_args(Milestone)]
+TOLD: list[Told] = [ClipOpened(PRESSED, 0), ClipReleased(PRESSED, "phone button"), ClipDiscarded(PRESSED), *get_args(Milestone)]
 
 
 @pytest.mark.outside
@@ -270,7 +271,7 @@ async def test_the_page_is_told_each_milestone_of_its_turn_and_each_line_of_the_
     await call.until(lambda: len(call.page.told) == len(TOLD) + len(LINES))
     assert [json.loads(cast(str, told)) for told in call.page.told] == [
         {"kind": "opened", "press": 1, "clip": 3},
-        {"kind": "milestone", "milestone": "released", "clip": 3},
+        {"kind": "milestone", "milestone": "released", "clip": 3, "by": "user"},
         {"kind": "milestone", "milestone": "discarded", "clip": 3},
         *({"kind": "milestone", "milestone": milestone} for milestone in get_args(Milestone)),
         {"kind": "heard", "text": "Is the parser fixed?"},
@@ -344,7 +345,7 @@ async def test_a_press_and_release_with_no_audio_between_them_are_answered_unope
     assert [json.loads(cast(str, told)) for told in call.page.told] == [
         {"kind": "unopened", "press": 1, "reason": "unheard", "why": UNHEARD},
         {"kind": "opened", "press": 2, "clip": 1},
-        {"kind": "milestone", "milestone": "released", "clip": 1},
+        {"kind": "milestone", "milestone": "released", "clip": 1, "by": "user"},
     ]
 
 
@@ -366,7 +367,7 @@ async def test_a_clip_thrown_away_is_told_discarded_naming_it_and_never_released
 async def test_a_milestone_with_no_call_up_is_told_to_nobody() -> None:
     """A turn taken at the desk passes the same milestones, and no page is waiting on it."""
     phone = Phone(SYSTEM, PushToTalk(SYSTEM, lambda _: None), heard_rate=16000, played_rate=24000, record=lambda _: None, speaking=lambda: False)
-    phone.tell(ClipReleased(Clip(1, "shortcut")))
+    phone.tell(ClipReleased(Clip(1, "shortcut"), "shortcut"))
 
 
 def test_a_press_is_answered_with_the_clip_its_turn_opened_or_with_why_it_opened_none() -> None:
@@ -386,6 +387,32 @@ def test_the_page_knows_every_reason_hands_opens_no_turn_for() -> None:
     table = page[page.index("const UNOPENED = {") : page.index("};", page.index("const UNOPENED = {"))]
     reasons = [reason for member in get_args(UnopenedReason) for reason in get_args(member)]
     assert reasons != [] and [reason for reason in reasons if f'"{reason}": ' not in table] == []
+
+
+SENT_BY: dict[Sender, ReleasedBy] = {
+    "phone button": "user",
+    "phone wake word": "user",
+    "level": "user",
+    "typed": "user",
+    "shortcut": "desk",
+    "engaged conversation": "desk",
+    "wake word": "desk",
+    "answer window": "desk",
+    "call": "desk",
+    "microphone": "microphone",
+}
+
+
+def test_what_sent_a_clip_is_told_the_page_as_the_user_hands_going_to_the_desk_or_the_phones_microphone_falling_asleep() -> None:
+    senders = [sender for member in get_args(Sender) for sender in get_args(member)]
+    assert sorted(senders) == sorted(SENT_BY)
+    assert {sender: released_by(sender) for sender in senders} == SENT_BY
+
+
+def test_the_page_knows_every_word_hands_tells_it_a_clip_was_sent_by() -> None:
+    page = resources.files("hands.voice").joinpath("call.js").read_text()
+    table = page[page.index("const RELEASED = {") : page.index("};", page.index("const RELEASED = {"))]
+    assert [by for by in get_args(ReleasedBy) if f'"{by}": ' not in table] == []
 
 
 def test_the_page_knows_every_line_of_the_transcript_hands_tells_it() -> None:

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from hands.voice.clips import Clip
+from hands.voice.turnstop import Sender
 
 # In the order a turn that is answered passes them, after its release. `no words` is a turn Whisper found nothing said
 # in, and `failed` a stage failing so that the release goes unanswered, each of which ends the wait. `first audio` is the
@@ -26,12 +27,15 @@ class ClipOpened:
 
 @dataclass(frozen=True)
 class ClipReleased:
-    """A clip taken, to be transcribed and sent: the release its turn's milestones are measured from.
+    """A clip taken, to be transcribed and sent, `by` what sent it: the release its turn's milestones are measured from.
 
     [LAW:types-are-the-program] the release names its clip, since a move between places can send the phone's clip while
-    its button is still held: the page tells its own from another clip by number, never by where the release falls."""
+    its button is still held: the page tells its own from another clip by number, never by where the release falls. And
+    [LAW:one-source-of-truth] it names what sent it, the gate's own word, so the page never guesses why a clip it still
+    holds was sent."""
 
     clip: Clip
+    by: Sender
 
 
 @dataclass(frozen=True)

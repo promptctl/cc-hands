@@ -8,6 +8,7 @@ in is done, so no clip's words are left out of it, and a clip with no words ends
 """
 
 from dataclasses import dataclass
+from typing import Literal
 
 from pipecat.frames.frames import (
     DataFrame,
@@ -22,6 +23,11 @@ from pipecat.turns.types import ProcessFrameResult
 from pipecat.turns.user_stop import BaseUserTurnStopStrategy
 
 from hands.voice.clips import Clip
+from hands.voice.ptt import Cause
+
+# What sent a clip: for a clip of the key's, what ended the gate's turn (`hands.voice.ptt.Cause`), and for one typed, its
+# words being sent.
+Sender = Cause | Literal["typed"]
 
 
 @dataclass(kw_only=True)
@@ -51,9 +57,10 @@ class KeyOpened(TurnOpened):
 
 @dataclass(kw_only=True)
 class ClipSent(VADUserStoppedSpeakingFrame):
-    """The user stopped speaking, and this clip is sent to be transcribed."""
+    """The user stopped speaking, and this clip is sent to be transcribed, `by` what sent it."""
 
     clip: Clip
+    by: Sender
 
 
 @dataclass(kw_only=True)

@@ -22,9 +22,9 @@ from hands.virtualclock import VirtualClock
 from hands.voice import clipowner, transcription
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip, Fate, Heard, Hearings, Recording, Reference, Sound, Playhead, Synthesis, Transcriber, voices
-from hands.voice.ptt import Gate, GateWritten
+from hands.voice.ptt import Cause, Gate, GateWritten
 from hands.voice.trigger import Trigger, by_hand
-from hands.voice.turnstop import ClipDiscarded, ClipSent, SpeechHeard, TurnOpened, TurnResolved, TurnUnheard, Typed, Words
+from hands.voice.turnstop import ClipDiscarded, ClipSent, Sender, SpeechHeard, TurnOpened, TurnResolved, TurnUnheard, Typed, Words
 from hands.voice.mlxthread import OnMLX
 from hands.voice.whisper import Whisper
 
@@ -83,6 +83,8 @@ class Seen(FrameProcessor):
         self.seen: list[tuple[object, ...]] = []
         # How each turn the gate ended was said to end, as (kind, clip or turn number), in the order it was said.
         self.ends: list[tuple[str, int]] = []
+        # What sent each clip sent, by its number.
+        self.sent_by: dict[int, Sender] = {}
         # Set as each frame leaves, so a test waits for what it needs on what the owner says, not on a clock.
         self._left = asyncio.Event()
 
@@ -97,8 +99,9 @@ class Seen(FrameProcessor):
         match frame:
             case TurnOpened(clip=clip):
                 self.seen.append(("opened", clip.number))
-            case ClipSent(clip=clip):
+            case ClipSent(clip=clip, by=by):
                 self.ends.append(("sent", clip.number))
+                self.sent_by[clip.number] = by
             case ClipDiscarded(clip=clip):
                 self.ends.append(("discarded", clip.number))
             case TurnUnheard(turn=turn):
@@ -123,10 +126,10 @@ class Rig:
     recorded: list[Entry]
     gate: Gate = field(default_factory=Gate)
 
-    async def write(self, gate: Gate) -> None:
-        """`gate`, as its one writer wrote it."""
+    async def write(self, gate: Gate, by: Cause = "shortcut") -> None:
+        """`gate`, as its one writer wrote it, `by` what made the write: the talk key, unless said."""
         self.gate = gate
-        await self.run.worker.queue_frame(GateWritten(gate=gate))
+        await self.run.worker.queue_frame(GateWritten(gate=gate, by=by))
 
     async def frame(self, gate: Gate, sound: bytes, voices: tuple[str, ...] = (), reached: bool = True) -> None:
         """`gate` written, and a frame captured under it, hands playing in `voices` over it, its voice `reached` the
@@ -140,7 +143,7 @@ class Rig:
         down = started(self.gate, by)
         for sound in sounds:
             await self.frame(down, sound, voices, reached)
-        await self.write(down.after("stop" if fate == "sent" else "drop", by))
+        await self.write(down.after("stop" if fate == "sent" else "drop", by), by)
 
     def events(self, name: str) -> list[WideEvent]:
         return [entry for entry in self.recorded if isinstance(entry, WideEvent) and entry.event == name]
@@ -656,8 +659,20 @@ async def test_a_clip_ends_as_the_gate_writes_its_end_and_no_frame_after_it_is_w
         await rig.until(lambda: ("resolved", 1) in rig.seen.seen)
         assert rig.seen.ends == [(said, 1)]
         assert listener.given[-1] == ("ended", (Clip(1, "shortcut"), fate, Sound(frame_of(3), frame_of(3), played_with(frame_of(3)))))
-        # [LAW:nothing-unseen] the clip's event names the gate's turn it was the clip of.
-        assert [(event.facts["clip"], event.facts["turn"], event.facts["fate"]) for event in rig.events("clip")] == [(1, 0, fate)]
+        # [LAW:nothing-unseen] the clip's event names the gate's turn it was the clip of, and what ended it.
+        assert [(event.facts["clip"], event.facts["turn"], event.facts["fate"], event.facts["ended_by"]) for event in rig.events("clip")] == [(1, 0, fate, "shortcut")]
+
+
+async def test_a_clip_is_sent_by_what_wrote_its_turns_end_and_its_event_says_so() -> None:
+    """[LAW:one-source-of-truth] what sent a clip is the gate write's own word, carried with the clip: a press at the phone
+    sent as the phone's microphone falls asleep is sent by the microphone, its button still down."""
+    async with rigged(Scripted([None])) as rig:
+        down = started(rig.gate, "phone button")
+        await rig.frame(down, frame_of(3))
+        await rig.write(down.asleep("phone")[1], "microphone")
+        await rig.until(lambda: ("resolved", 1) in rig.seen.seen)
+        assert rig.seen.sent_by == {1: "microphone"}
+        assert [event.facts["ended_by"] for event in rig.events("clip")] == ["microphone"]
 
 
 async def test_a_turn_opened_and_pressed_over_with_no_frame_between_keeps_nothing_the_key_heard_while_up() -> None:

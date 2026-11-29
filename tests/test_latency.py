@@ -56,7 +56,7 @@ def opened(number: int) -> KeyOpened:
 
 
 def sent(number: int) -> ClipSent:
-    return ClipSent(clip=clip(number))
+    return ClipSent(clip=clip(number), by="shortcut")
 
 
 def resolved(number: int) -> TurnResolved:
@@ -65,7 +65,7 @@ def resolved(number: int) -> TurnResolved:
 
 def by_the_key(number: int) -> list[Told]:
     """What is told of a clip of the talk key's as it opens and as it is sent."""
-    return [ClipOpened(clip(number), number - 1), ClipReleased(clip(number))]
+    return [ClipOpened(clip(number), number - 1), ClipReleased(clip(number), "shortcut")]
 
 
 async def told(*frames: Frame) -> list[Told]:
@@ -90,14 +90,14 @@ async def test_a_release_still_crossing_boundaries_as_the_next_clip_opens_is_one
     assert await told(opened(1), release, opened(2), release) == [*by_the_key(1), ClipOpened(clip(2), 1)]
 
 
-async def test_a_release_names_the_clip_it_sent() -> None:
+async def test_a_release_names_the_clip_it_sent_and_what_sent_it() -> None:
     phone = Clip(1, "phone button")
-    assert await told(KeyOpened(clip=phone, turn=4), ClipSent(clip=phone)) == [ClipOpened(phone, 4), ClipReleased(phone)]
+    assert await told(KeyOpened(clip=phone, turn=4), ClipSent(clip=phone, by="microphone")) == [ClipOpened(phone, 4), ClipReleased(phone, "microphone")]
 
 
 async def test_words_typed_open_no_turn_of_the_key_and_are_told_only_as_released() -> None:
     typed = Clip(1, "typed")
-    assert await told(TurnOpened(clip=typed), ClipSent(clip=typed)) == [ClipReleased(typed)]
+    assert await told(TurnOpened(clip=typed), ClipSent(clip=typed, by="typed")) == [ClipReleased(typed, "typed")]
 
 
 def discarded(number: int) -> ClipDiscarded:
@@ -188,7 +188,7 @@ async def test_a_clip_with_no_words_in_a_turn_that_has_some_is_still_answered_an
         LLMTextFrame("Hi"),
         BotStartedSpeakingFrame(),
     )
-    assert milestones == [*by_the_key(1), ClipOpened(clip(2), 1), "transcript", ClipReleased(clip(2)), "first LLM token", "first audio"]
+    assert milestones == [*by_the_key(1), ClipOpened(clip(2), 1), "transcript", ClipReleased(clip(2), "shortcut"), "first LLM token", "first audio"]
     assert lines[-1].startswith("latency: first audio") and "after key release" in lines[-1]
 
 

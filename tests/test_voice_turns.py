@@ -51,7 +51,7 @@ from hands.voice.milestone import ClipOpened, ClipReleased, Told
 from hands.voice import player as played
 from hands.core.playback import hands_says
 from hands.voice.player import Player
-from hands.voice.ptt import Gate, GateWritten, Key, KeyedAudio, Open, Pressing, PushToTalk, Resting
+from hands.voice.ptt import Cause, Gate, GateWritten, Key, KeyedAudio, Open, Pressing, PushToTalk, Resting, cause_of
 from hands.voice.trigger import Trigger, place_of
 from hands.core.effects import Asking, Narrate, SessionGone
 from hands.core.pending import Finished, News
@@ -252,7 +252,7 @@ class Rig:
                 case _:
                     pass
             self.gate = _under(self.gate, key, by)
-            received += [GateWritten(gate=self.gate), self.gate.framed(sound, sound if captured is None else captured, played, 16000, 1)]
+            received += [GateWritten(gate=self.gate, by=by), self.gate.framed(sound, sound if captured is None else captured, played, 16000, 1)]
         await self.worker.queue_frames(received)
 
     async def play(self, timeline: "Timeline") -> None:
@@ -261,10 +261,10 @@ class Rig:
         self.gate = timeline.gate
         await self.worker.queue_frames(timeline.received)
 
-    async def capture(self, gate: Gate, sound: bytes) -> None:
-        """`gate` written, as it stands after whatever moves made it, and a frame captured under it."""
+    async def capture(self, gate: Gate, sound: bytes, by: Cause) -> None:
+        """`gate` written, as it stands after whatever moves `by` made it, and a frame captured under it."""
         self.gate = gate
-        await self.worker.queue_frames([GateWritten(gate=gate), gate.framed(sound, sound, None, 16000, 1)])
+        await self.worker.queue_frames([GateWritten(gate=gate, by=by), gate.framed(sound, sound, None, 16000, 1)])
 
     async def until(self, what: Callable[[], bool]) -> None:
         await until(self.out, what)
@@ -484,8 +484,8 @@ async def test_a_turn_ended_and_the_next_armed_between_two_frames_is_sent(rig: R
     said, more = (bytes([n, n]) * 320 for n in (3, 5))
     turn = Gate().after("listen", "engaged conversation").after("arm", "engaged conversation").after("start", "engaged conversation")
     for _ in range(3):
-        await rig.capture(turn, said)
-    await rig.capture(turn.after("stop", "engaged conversation").after("arm", "engaged conversation"), more)
+        await rig.capture(turn, said, "engaged conversation")
+    await rig.capture(turn.after("stop", "engaged conversation").after("arm", "engaged conversation"), more, "engaged conversation")
     await rig.texts.put("what time is it")
     assert await rig.everything_sent(clips=1) == ["what time is it"]
     assert rig.heard[0].startswith(said * 3) and more not in rig.heard[0]
@@ -862,11 +862,11 @@ def play_out[S, E](
                     case desk.Made(move=move, by=trigger):
                         moves.append(move)
                         gate = gate.after(move, trigger)
-                        received.append(GateWritten(gate=gate))
+                        received.append(GateWritten(gate=gate, by=cause_of(move, trigger)))
                     case move:
                         moves.append(move)
                         gate = gate.after(move, by)
-                        received.append(GateWritten(gate=gate))
+                        received.append(GateWritten(gate=gate, by=cause_of(move, by)))
         received.append(gate.framed(SPEECH, SPEECH, None, 16000, 1))
     return Timeline(received, moves, gate)
 
@@ -971,7 +971,7 @@ async def by_hand(rig: Rig, clip: int) -> None:
 
 def by_the_key(number: int) -> list[Told]:
     """What the page is told of a clip of the talk key's, numbered `number`, as it opens and as it is sent."""
-    return [ClipOpened(Clip(number, "shortcut"), number - 1), ClipReleased(Clip(number, "shortcut"))]
+    return [ClipOpened(Clip(number, "shortcut"), number - 1), ClipReleased(Clip(number, "shortcut"), "shortcut")]
 
 
 async def test_a_turn_with_no_words_is_told_as_that_once_it_ends(rig: Rig) -> None:
@@ -991,7 +991,7 @@ async def test_a_silent_clip_in_a_turn_that_has_words_is_not_told_as_no_words(ri
     await rig.clip(["up"])
     await rig.texts.put("")
     await rig.until(lambda: rig.out.sent == ["what time is it"])
-    assert rig.told == [*by_the_key(1), ClipOpened(Clip(2, "shortcut"), 1), "transcript", ClipReleased(Clip(2, "shortcut"))]
+    assert rig.told == [*by_the_key(1), ClipOpened(Clip(2, "shortcut"), 1), "transcript", ClipReleased(Clip(2, "shortcut"), "shortcut")]
 
 
 async def test_a_clip_whisper_is_slow_to_transcribe_is_sent_with_its_own_turn(rig: Rig) -> None:

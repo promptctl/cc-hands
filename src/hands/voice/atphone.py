@@ -8,7 +8,7 @@ nothing was asked after, being thrown away.
 The driver owns only how that turn ends. [LAW:one-source-of-truth] The gate owns the turn: the driver follows the one it is
 told the gate opened for a wake, hears the phone's audio from then on (never the second the page sent before the wake,
 which was captured with the key at rest), and stops following it when told the gate ended it, whatever ended it: a press,
-the level going off, a hand at the desk, the call; or at once when its own rules end it, which ask the gate to, naming the turn.
+the level going off, a hand at the desk, the call, the phone's microphone falling asleep; or at once when its own rules end it, which ask the gate to, naming the turn.
 """
 
 import asyncio

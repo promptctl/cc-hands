@@ -491,7 +491,7 @@ async def test_a_press_whose_microphone_falls_asleep_under_it_is_sent_as_it_stoo
     # hands sends the clip as the page reports its microphone asleep, the button still down.
     await patiently(lambda: hands.gate.gate.ended == ("sent",), lambda: hands.gate.gate)
     assert (hands.gate.gate.place, hands.gate.gate.turn_open) == ("phone", False)
-    hands.phone.tell(ClipReleased(held))
+    hands.phone.tell(ClipReleased(held, "microphone"))
     await expect(page.locator("#state")).to_have_text("Sent as the microphone fell asleep: hands heard you until then.")
     await page.mouse.up()
 

@@ -11,7 +11,7 @@ let go before it connected, or left after hands was at it, and why; its duration
 The page sends its microphone as plain 16-bit audio over the call's data channel, in order with its button, and only
 inside a turn: outside one it sends, on the same 20 ms, a `quiet` that counts the samples it held back, which hands hears as
 that much silence. Hands plays to the page over an audio track. Over the same channel hands tells the page each milestone of the turn it is waiting on
-(`hands.voice.milestone`): the clip each of its presses opened, by the press's number, or that it opened none and why; the clip taken, or thrown away; its words heard or none found, a stage failing, the reply begun,
+(`hands.voice.milestone`): the clip each of its presses opened, by the press's number, or that it opened none and why; the clip taken, and what sent it, or thrown away; its words heard or none found, a stage failing, the reply begun,
 and the first sound, which the page shows with how long each took; and each line of the transcript
 (`hands.voice.transcript`), which the page shows when asked to. Earbuds keep hands' voice out of the phone's microphone, and the page asks the browser
 for its echo cancellation as well; so the phone's audio is gated by the gate alone, with none of the desk
@@ -20,7 +20,8 @@ its wake begins with the second the page kept from before its detector fired.
 
 The page also tells hands when its detector heard the wake word (`wake`), which of its two levels the phone listens at
 (`level`, `off` at the start of every call), what became of its detector (`detector`: loaded, waiting on hands, hands having answered, or failed), each
-word it heard that opened no turn because one was open (`ignored`), and whether the screen stays on (`screen`). A wake is a
+word it heard that opened no turn because one was open (`ignored`), whether the screen stays on (`screen`), and whether its
+microphone runs (`microphone`), one falling asleep sending a turn open at the phone as it stands. A wake is a
 press the page numbered, which the gate may refuse: it opens a turn made by no hand, or is answered `unopened` with the reason.
 
 A page whose call drops calls again on its own, and says so in its offer: it resumes the phone, where a press of its
@@ -51,7 +52,8 @@ from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipOpened, ClipReleas
 from hands.voice.ptt import Framed, PushToTalk, Refusal
 from hands.voice.shortcut import Move
 from hands.voice.transcript import Line
-from hands.voice.trigger import PHONE_WAKE, PhoneLevel, Trigger
+from hands.voice.trigger import PHONE_WAKE, PhoneLevel, Trigger, place_of
+from hands.voice.turnstop import Sender
 from hands.voice.wakeword import THRESHOLD
 
 
@@ -197,6 +199,25 @@ def answer(press: int, told: ClipOpened | TurnUnopened) -> Opened | Unopened:
             return Unopened(press, "unheard")
 
 
+# What sent a clip, as the page tells its user: the user, letting go or done speaking; hands, going to the desk, which it
+# hears from then on; or hands, as the phone's microphone fell asleep under it.
+ReleasedBy = Literal["user", "desk", "microphone"]
+
+
+def released_by(by: Sender) -> ReleasedBy:
+    """What sent a clip, in the page's words."""
+    match by:
+        case "microphone":
+            return "microphone"
+        case "call":
+            # A call that goes takes hands to the desk; one that comes sends no clip.
+            return "desk"
+        case "level" | "typed":
+            return "user"
+        case trigger:
+            return "desk" if place_of(trigger) == "desk" else "user"
+
+
 def wire(told: Opened | Unopened | ClipReleased | ClipDiscarded | Milestone | Line) -> str:
     """[LAW:single-enforcer] what the page is told, as it reads it: one JSON object, its `kind` saying which."""
     match told:
@@ -204,8 +225,8 @@ def wire(told: Opened | Unopened | ClipReleased | ClipDiscarded | Milestone | Li
             return json.dumps({"kind": "opened", "press": press, "clip": clip})
         case Unopened(press=press, reason=reason):
             return json.dumps({"kind": "unopened", "press": press, "reason": reason, "why": _why(reason).words})
-        case ClipReleased(clip=clip):
-            return json.dumps({"kind": "milestone", "milestone": "released", "clip": clip.number})
+        case ClipReleased(clip=clip, by=by):
+            return json.dumps({"kind": "milestone", "milestone": "released", "clip": clip.number, "by": released_by(by)})
         case ClipDiscarded(clip=clip):
             return json.dumps({"kind": "milestone", "milestone": "discarded", "clip": clip.number})
         case str():
@@ -761,9 +782,10 @@ class Phone:
         # turn it sent or the press it let go; a waking that failed is the event's failure.
         match microphone:
             case MicrophoneRunning():
-                ended("phone.microphone", self._record, begun(self._clock), None, state="running", moves=taken)
+                state, why = "running", None
             case MicrophoneAsleep(state=state, why=why):
-                ended("phone.microphone", self._record, begun(self._clock), None, why, state=state, moves=taken)
+                pass
+        ended("phone.microphone", self._record, begun(self._clock), None, why, state=state, moves=taken)
 
     def _wake(self, call: Call, wake: Wake | Unreadable) -> None:
         """The page's detector heard the word: a press the page numbered, which the gate takes or refuses, and either is told to

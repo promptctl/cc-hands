@@ -275,7 +275,7 @@ async def test_the_level_going_off_during_a_wakes_turn_sends_it_and_the_page_is_
         call.page.send(level_message("off"))
         call.page.send(QUIET)
         await call.until(lambda: len(call.page.told) == 2)
-        assert told(call) == [{"kind": "opened", "press": 1, "clip": 1}, {"kind": "milestone", "milestone": "released", "clip": 1}]
+        assert told(call) == [{"kind": "opened", "press": 1, "clip": 1}, {"kind": "milestone", "milestone": "released", "clip": 1, "by": "user"}]
         assert (call.key.gate.key, call.key.gate.ended) == ("up", ("sent",))
 
 
@@ -288,9 +288,9 @@ async def test_a_press_over_a_wakes_turn_sends_it_and_opens_the_buttons_own_each
         await call.until(lambda: len(call.page.told) == 4)
         assert told(call) == [
             {"kind": "opened", "press": 1, "clip": 1},
-            {"kind": "milestone", "milestone": "released", "clip": 1},
+            {"kind": "milestone", "milestone": "released", "clip": 1, "by": "user"},
             {"kind": "opened", "press": 2, "clip": 2},
-            {"kind": "milestone", "milestone": "released", "clip": 2},
+            {"kind": "milestone", "milestone": "released", "clip": 2, "by": "user"},
         ]
         assert call.key.gate.ended == ("sent", "sent")
 
@@ -305,7 +305,7 @@ async def test_a_hand_at_the_desk_taking_hands_during_a_wakes_turn_sends_it_and_
         # The hand's move alone sends the wake's turn: no desk frame arrives after it.
         call.key.move("start", "shortcut")
         await call.until(lambda: len(call.page.told) == 2)
-        assert told(call)[1] == {"kind": "milestone", "milestone": "released", "clip": 1}
+        assert told(call)[1] == {"kind": "milestone", "milestone": "released", "clip": 1, "by": "desk"}
         assert call.key.gate.place == "desk"
 
 
@@ -375,7 +375,7 @@ async def test_a_turn_open_at_the_phone_is_sent_as_its_microphone_falls_asleep_w
         [clip] = heard.transcriber.given
         assert any(clip.heard)
         await call.until(lambda: len(call.page.told) >= 2)
-        assert told(call)[:2] == [{"kind": "opened", "press": 1, "clip": 1}, {"kind": "milestone", "milestone": "released", "clip": 1}]
+        assert told(call)[:2] == [{"kind": "opened", "press": 1, "clip": 1}, {"kind": "milestone", "milestone": "released", "clip": 1, "by": "microphone"}]
         # The call is up, with hands at the phone, and the report that ended the turn says it sent it.
         assert (call.key.gate.place, call.key.gate.ended, calls(call.recorded)) == ("phone", ("sent",), [])
         assert [event.facts for event in events(call.recorded, "phone.microphone")] == [{"state": "running", "moves": ()}, {"state": "suspended", "moves": ("stop",)}]
