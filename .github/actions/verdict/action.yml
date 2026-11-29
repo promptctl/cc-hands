@@ -1,0 +1,25 @@
+# [LAW:single-enforcer] the verdict of a workflow's jobs, test.yml's and outside.yml's: every job it waited on passed, and its
+# shards collected one set of tests, so each test was in exactly one of them (tests/agreement.py). The caller checks out first.
+name: verdict
+description: Every job passed, and every shard collected the same tests
+inputs:
+  needs:
+    description: The calling job's needs, as toJSON(needs)
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Every job passed
+      shell: bash
+      env:
+        NEEDS: ${{ inputs.needs }}
+      run: |
+        failed=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key) is \(.value.result), not success"' <<< "$NEEDS")
+        test -z "$failed" || { echo "$failed" >&2; exit 1; }
+    - uses: actions/download-artifact@v4
+      with:
+        pattern: collected-*
+        path: collected
+    - name: Every shard collected the same tests
+      shell: bash
+      run: python3 -I tests/agreement.py collected/*/collected

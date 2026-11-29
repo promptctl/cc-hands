@@ -7,39 +7,32 @@ is tests/shard-costs-outside.json, which names every test a run measured and pri
 
 import json
 from collections import defaultdict
-from pathlib import Path
-from typing import Any
 
 import pytest
-import yaml
 
 from conftest import OUTSIDE_TESTS
 from hands.voice import pins
 from outside_jobs import LIMIT, RESTORING, Entry, budget_of, sized
 from shards import OUTSIDE_COSTS, Costs, Shard
+from test_workflows import jobs_of
 
-ROOT = Path(__file__).parents[1]
-WORKFLOW = yaml.safe_load((ROOT / ".github" / "workflows" / "outside.yml").read_text())
-
-
-def entries() -> list[dict[str, Any]]:
-    return WORKFLOW["jobs"]["tests"]["strategy"]["matrix"]["include"]
+JOBS = jobs_of("outside.yml")
 
 
 def test_the_restoring_costs_are_of_the_groups_the_pins_name() -> None:
     assert set(RESTORING) == set(pins.GROUPS)
 
 
-def test_every_pinned_group_is_a_weights_job_and_a_restore_step_of_the_tests_job() -> None:
-    assert WORKFLOW["jobs"]["weights"]["strategy"]["matrix"]["group"] == list(pins.GROUPS)
-    restores = [step["name"] for step in WORKFLOW["jobs"]["tests"]["steps"] if step.get("uses", "").startswith("actions/cache/restore")]
-    assert restores == [f"The {group} weights" for group in pins.GROUPS]
+def test_every_pinned_group_is_a_weights_job_and_a_restore_of_the_tests_job_for_the_groups_its_entry_names() -> None:
+    assert JOBS["weights"]["strategy"]["matrix"]["group"] == list(pins.GROUPS)
+    restores = [step["with"] for step in JOBS["tests"]["steps"] if step.get("uses") == "./.github/actions/weights"]
+    assert restores == [{"group": group, "weights": "${{ matrix.weights }}"} for group in pins.GROUPS]
 
 
 def test_no_job_outlasts_the_limit_and_the_tests_job_is_given_all_of_it() -> None:
     # The tests job's step budgets are what LIMIT leaves of a job (budget_of), so its jobs are held to LIMIT itself.
-    assert {name: job["timeout-minutes"] for name, job in WORKFLOW["jobs"].items() if name != "tests" and job["timeout-minutes"] > LIMIT} == {}
-    assert WORKFLOW["jobs"]["tests"]["timeout-minutes"] == LIMIT
+    assert {name: job["timeout-minutes"] for name, job in JOBS.items() if name != "tests" and job["timeout-minutes"] > LIMIT} == {}
+    assert JOBS["tests"]["timeout-minutes"] == LIMIT
 
 
 def test_the_matrix_is_the_one_the_outside_tests_collected_and_their_costs_ask_for(pytestconfig: pytest.Config) -> None:
@@ -49,7 +42,7 @@ def test_the_matrix_is_the_one_the_outside_tests_collected_and_their_costs_ask_f
     for test, held in pytestconfig.stash[OUTSIDE_TESTS].items():
         by_set[held].append(test)
     wanted = sized(by_set, Costs.load(OUTSIDE_COSTS))
-    assert entries() == [entry.row() for entry in wanted], "the include: of outside.yml's tests job is to be\n" + "\n".join(entry.line() for entry in wanted)
+    assert JOBS["tests"]["strategy"]["matrix"]["include"] == [entry.row() for entry in wanted], "the include: of outside.yml's tests job is to be\n" + "\n".join(entry.line() for entry in wanted)
 
 
 def test_a_set_gets_the_fewest_shards_whose_every_one_fits_its_step() -> None:

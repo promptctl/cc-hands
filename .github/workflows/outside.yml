@@ -20,8 +20,8 @@ concurrency:
 jobs:
   # A group's weights (src/hands/voice/pins.py) into the hub's cache, saved for the jobs that restore them. [LAW:no-ambient-temporal-coupling]
   # the cache is filled here, never by a test job: a test job cancelled at its limit saves nothing, so a cold cache it had to fill
-  # would stay cold, and cancel the next day's job the same way. Cold, the largest group took 145 s of this job's 10 minutes
-  # (docs/testing.md); a warm one costs a restore and a look.
+  # would stay cold, and cancel the next day's job the same way. Cold, the largest group took 136 s of this job's 10 minutes (run
+  # 46270611842); a warm one is a look at the cache, and the test jobs start when every group's look is done.
   weights:
     name: weights ${{ matrix.group }}
     runs-on: macos-15
@@ -34,27 +34,34 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: ./.github/actions/prepare
       # Python writes the keys itself, from the pins and with nothing installed: what an import prints on stdout cannot become part of one.
       - name: The weights' cache keys
         id: keys
         run: python3 -I src/hands/voice/pins.py github-output >> "$GITHUB_OUTPUT"
-      # Each repository of the hub's cache holds its own blobs and the snapshots linking into them, so a group's directories restore on their own.
-      - uses: actions/cache@v4
+      # [LAW:carrying-cost] a look, not a restore: this job has no use for weights the cache holds. Each repository of the hub's
+      # cache holds its own blobs and the snapshots linking into them, so a group's directories are saved on their own.
+      - id: cache
+        uses: actions/cache@v4
         with:
           path: ${{ steps.keys.outputs[format('{0}_paths', matrix.group)] }}
-          key: weights-${{ matrix.group }}-${{ steps.keys.outputs[format('{0}_key', matrix.group)] }}
+          key: ${{ steps.keys.outputs[format('{0}_key', matrix.group)] }}
+          lookup-only: true
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/prepare
       - name: make fetch-weights
+        if: steps.cache.outputs.cache-hit != 'true'
         run: make fetch-weights GROUP=${{ matrix.group }}
 
   # [LAW:one-source-of-truth] one entry per shard: `weights` the groups its tests load (src/hands/voice/pins.py, each test's
   # `weights` mark; `none`, none), `shard` its K/N of the tests that load exactly those, and `budget` the minutes of its tests'
   # step, all the job's limit leaves after what the job pays around the step. The entries are derived: tests/test_outside_jobs.py
   # holds them to the ones tests/outside_jobs.py sizes from the outside tests collected and their costs, and prints those when they
-  # differ. fail-fast is off, so a red job does not hide what the others found.
+  # differ. fail-fast is off, so a red job does not hide what the others found. [LAW:locality-or-seam] a job waits for the `weights`
+  # jobs and not on their passing: a group that could not be fetched fails the jobs that restore it, and no other.
   tests:
     name: ${{ matrix.weights }} ${{ matrix.shard }}
     needs: weights
+    if: ${{ !cancelled() }}
     runs-on: macos-15
     timeout-minutes: 10
     strategy:
@@ -124,41 +131,18 @@ jobs:
           path: .pytest_cache/d/mock-anthropic
           key: mock-anthropic-${{ steps.e2e.outputs.mock }}
       # [LAW:one-source-of-truth] a job restores the groups of weights its tests load, and no others: the entry's `weights`, which
-      # `make` gives the run to fetch and to take its tests by, is the list these steps read. Restored from what the `weights`
-      # job saved, and a miss stops the job, since a download here is what the job's limit cannot hold.
-      - name: The weights' cache keys
-        id: keys
-        run: python3 -I src/hands/voice/pins.py github-output >> "$GITHUB_OUTPUT"
-      - name: The streaming weights
-        if: contains(format(',{0},', matrix.weights), ',streaming,')
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ steps.keys.outputs.streaming_paths }}
-          key: weights-streaming-${{ steps.keys.outputs.streaming_key }}
-          fail-on-cache-miss: true
-      - name: The smart_turn weights
-        if: contains(format(',{0},', matrix.weights), ',smart_turn,')
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ steps.keys.outputs.smart_turn_paths }}
-          key: weights-smart_turn-${{ steps.keys.outputs.smart_turn_key }}
-          fail-on-cache-miss: true
-      - name: The whisper weights
-        if: contains(format(',{0},', matrix.weights), ',whisper,')
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ steps.keys.outputs.whisper_paths }}
-          key: weights-whisper-${{ steps.keys.outputs.whisper_key }}
-          fail-on-cache-miss: true
-      - name: The voiceprint weights
-        if: contains(format(',{0},', matrix.weights), ',voiceprint,')
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ steps.keys.outputs.voiceprint_paths }}
-          key: weights-voiceprint-${{ steps.keys.outputs.voiceprint_key }}
-          fail-on-cache-miss: true
-      # The step's own limit, under the job's: a test that outgrew its price ends this step, and the report below still runs and
-      # names it, where the job's limit would cancel everything and leave a cancellation to read.
+      # `make` gives the run to fetch and to take its tests by, is the list each call reads. One call a group, every group of
+      # src/hands/voice/pins.py's GROUPS (tests/test_outside_jobs.py holds them to it).
+      - uses: ./.github/actions/weights
+        with: { group: streaming, weights: "${{ matrix.weights }}" }
+      - uses: ./.github/actions/weights
+        with: { group: smart_turn, weights: "${{ matrix.weights }}" }
+      - uses: ./.github/actions/weights
+        with: { group: whisper, weights: "${{ matrix.weights }}" }
+      - uses: ./.github/actions/weights
+        with: { group: voiceprint, weights: "${{ matrix.weights }}" }
+      # [LAW:nothing-unseen] the step's own limit, under the job's: a test that outgrew its price ends this step, and the report
+      # below still runs and names it, where the job's limit would cancel everything and leave a cancellation to read.
       - name: make check-outside
         id: check
         timeout-minutes: ${{ matrix.budget }}
@@ -167,7 +151,6 @@ jobs:
       # same name).
       - name: What each test cost
         if: always() && steps.check.outcome != 'skipped'
-        continue-on-error: true
         run: uv run --no-sync python tests/costs.py .pytest_cache/check-outside-log.jsonl
       # The digest of the test ids this shard collected (tests/shards.py), for the verdict to hold each set's shards to one.
       - uses: actions/upload-artifact@v4
@@ -177,16 +160,16 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
+  # Go alone: fritter's tests build no Python and link no PortAudio.
   fritter:
     runs-on: macos-15
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
-          fetch-depth: 0
-      - uses: ./.github/actions/setup
-        with:
-          uv-cache: false
+          go-version-file: fritter/go.mod
+          cache-dependency-path: fritter/go.sum
       - name: make check-fritter
         run: make check-fritter
 
@@ -209,16 +192,6 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: Every job passed
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          failed=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key) is \(.value.result), not success"' <<< "$NEEDS")
-          test -z "$failed" || { echo "$failed" >&2; exit 1; }
-      # [LAW:single-enforcer] a test is in exactly one shard when every shard of its set collected the same ids (tests/agreement.py).
-      - uses: actions/download-artifact@v4
+      - uses: ./.github/actions/verdict
         with:
-          pattern: collected-*
-          path: collected
-      - name: Every shard collected the same tests
-        run: python3 -I tests/agreement.py collected/*/collected
+          needs: ${{ toJSON(needs) }}

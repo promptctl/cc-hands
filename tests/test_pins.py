@@ -29,13 +29,9 @@ def test_the_pins_import_nothing_but_the_standard_library_since_ci_reads_them_wi
     assert imported <= set(sys.stdlib_module_names)
 
 
-def test_a_group_has_the_key_of_what_it_fetches_and_no_other_groups_does() -> None:
-    assert len({pins.key(group) for group in pins.GROUPS}) == len(pins.GROUPS)
-
-
 @pytest.mark.parametrize("moved", [replace(pins.WHISPER, revision="0" * 40), replace(pins.WHISPER, repo="someone/else"), replace(pins.WHISPER, file="model.bin")])
 def test_a_weight_moved_to_another_revision_repository_or_file_is_a_new_key(moved: pins.Pin) -> None:
-    assert pins.fingerprint((moved,)) != pins.key("whisper")
+    assert pins.fingerprint((moved,)) != pins.fingerprint(pins.GROUPS["whisper"])
 
 
 def test_every_pin_of_every_group_has_the_call_that_fetches_it_and_no_other_does() -> None:

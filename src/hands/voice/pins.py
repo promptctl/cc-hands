@@ -57,7 +57,8 @@ def fingerprint(held: tuple[Pin, ...]) -> str:
 
 
 def key(group: str) -> str:
-    return fingerprint(GROUPS[group])
+    """The key of a group's cache, the one both outside.yml's `weights` job and the test jobs restoring it use."""
+    return f"weights-{group}-{fingerprint(GROUPS[group])}"
 
 
 def github_output() -> str:
