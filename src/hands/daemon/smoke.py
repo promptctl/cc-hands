@@ -50,7 +50,7 @@ from hands.sessions.wide import annotate
 from hands.sessions.wrapper import EVERY_RUN
 from hands.threads import off_loop
 from hands.voice import clips, mlxthread, transcription
-from hands.voice.phone import quiet_message
+from hands.voice.phone import quiet_message, release_message
 from hands.voice.phoneaddress import PHONE_PORT, phone_key
 
 # Each stage of the pipeline, in the order the turns reach it: hands running; a session started from the `claude` on
@@ -182,6 +182,13 @@ class Ear:
         return last if last is not None and last >= since and now - last >= QUIET_SECS else None
 
 
+@dataclass(frozen=True)
+class Edge:
+    """A press or a release, as the page's button sends it: a message that carries none of the microphone."""
+
+    message: str
+
+
 @dataclass
 class Caller:
     """The test's end of a call to hands: what it says and presses, in order, at the page's pace, and what it hears."""
@@ -192,8 +199,10 @@ class Caller:
     ear: Ear = field(default_factory=Ear)
     # [LAW:no-ambient-temporal-coupling] the button and the audio go out over one ordered channel, from one queue, so a
     # release follows every frame said before it, as the page's does.
-    pending: deque[bytes | str] = field(default_factory=deque[bytes | str])
+    pending: deque[bytes | Edge] = field(default_factory=deque[bytes | Edge])
     drained: asyncio.Event = field(default_factory=asyncio.Event)
+    # The presses it has made, numbered as the page numbers its own, so each release names the press it lets go of.
+    presses: int = 0
     # Its voice and its ear, each running for as long as the call is up.
     tasks: list[asyncio.Task[None]] = field(default_factory=list[asyncio.Task[None]])
 
@@ -211,24 +220,24 @@ class Caller:
         start, sent = self.clock.now(), 0
         held_back = quiet_message(FRAME_BYTES // 2)
         while True:
-            said = self.pending.popleft() if self.pending else held_back
-            self.channel.send(said)
+            # Audio and a quiet are paced by the count sent against the clock at the first, as hands paces what it sends the
+            # page; a press or a release counts nothing, so it goes out with the message after it, as the page's button does.
+            match self.pending.popleft() if self.pending else held_back:
+                case Edge(message=message):
+                    self.channel.send(message)
+                case said:
+                    self.channel.send(said)
+                    sent += 1
             if not self.pending:
                 self.drained.set()
-            match said:
-                case "press" | "release":
-                    # A press or a release goes out with the message after it, as the page's button does.
-                    pass
-                case bytes() | str():
-                    # Paced by the count sent against the clock at the first, as hands paces what it sends the page.
-                    sent += 1
-                    await self.clock.sleep(max(0.0, start + sent * FRAME_SECS - self.clock.now()))
+            await self.clock.sleep(max(0.0, start + sent * FRAME_SECS - self.clock.now()))
 
     async def say(self, stage: Stage, audio: bytes) -> float:
         """Hold the button, say `audio`, and let go once it has all gone; when it was let go of, by the call's clock.
         Raises NotReached at `stage` where the call stops before it has."""
         self.drained.clear()
-        self.pending.extend(["press", *(audio[at : at + FRAME_BYTES] for at in range(0, len(audio), FRAME_BYTES)), "release"])
+        self.presses += 1
+        self.pending.extend([Edge("press"), *(audio[at : at + FRAME_BYTES] for at in range(0, len(audio), FRAME_BYTES)), Edge(release_message(self.presses, "button"))])
         drained = asyncio.create_task(self.drained.wait())
         try:
             await asyncio.wait([drained, *self.tasks], return_when=asyncio.FIRST_COMPLETED)

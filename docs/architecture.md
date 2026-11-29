@@ -2253,6 +2253,26 @@ Every clip ends exactly once, as `released` or as `discarded`, naming the clip. 
 says `Heard nothing from that press.` for an unopened press and for a discarded clip, and
 the milestones after it are of no clip it shows.
 
+A release names the press, or the wake, whose turn it lets go of, and why the page let go of it,
+`{"kind": "release", "press": N, "cause": …}`, and hands ends that turn by the trigger that opened it, if it is still
+open, and no other: the call keeps the turn each press opened for as long as it is up, so a release however late ends
+its own turn and never one opened since, and one naming a press the page never made is rejected and counted. Each
+release is one `phone.release` event, with its press, its cause, and whether it ended its turn, came after its turn
+was over, or named a press that opened none. The page lets go of a press as its button lifts (`button`), as the
+browser cancels the pointer under it (`cancelled`), and as the page is put away (`hidden`), from which no lift will
+come; and of any turn it holds as its audio stops running under it, in the browser's word for how (`suspended`, or
+`interrupted`). A phone's browser suspends
+the page's audio when the page goes to the background, the screen locks, or a call, Siri or an alarm takes the phone's
+audio; nothing more of the turn is coming, so the page lets go of it at once and says hands heard it until then. The
+page resumes its audio as it stops running, as a call is made over it, as the page comes back to the front, and at a
+press, the gesture a browser may wait for. While it does not run, that is said beside the button, with why its last
+resume failed, and the page ends no call for it, though hands still hangs up a page that sends nothing for
+`QUIET_SECS`. The microphone's state as the channel opens, and each change of it, is told to hands as
+`{"kind": "microphone", "state": …, "why": …}`, one `phone.microphone` event each, failed with why its resume failed,
+and it moves nothing. A release made while the audio does not run waits on no audio only because the tap answers its
+mark while its audio is suspended: so in Chromium and in Playwright's WebKit 27.2, as measured on the ticket
+promptctl-phone-app-9d9y.xvf, while an iPhone's `interrupted`, which only iOS makes, is unmeasured.
+
 The channel also carries the transcript (`hands.voice.transcript`), which the page
 keeps under a button, hidden until asked for. Every message on it is one JSON
 object whose `kind` says which it is: a `milestone`, or a line. The user's words are
@@ -2434,7 +2454,7 @@ what is in one depends on whether a turn is open: inside a turn, the microphone 
 `{"kind": "quiet", "samples": N}`, which counts the samples the page held back and carries none of them, and which `Phone`
 hears as that much silence at the call's rate, through the path audio takes. No microphone sample leaves the phone outside
 a turn: a press and a release each wait for the tap's mark to come back, which ends the message being gathered, so what
-was gathered before a press goes as a count and what was gathered before a release goes as audio, ahead of `release`. A
+was gathered before a press goes as a count and what was gathered before a release goes as audio, ahead of the release. A
 message that hands cannot read (audio or a count of more than 100 ms, which is five of the page's messages, a count of
 no samples, audio that is not whole samples, anything else) is rejected, logged, and counted on the call's event, and does
 not count as the page being alive: a page that sends only those is hung up as one that sends nothing. The page does the same the
@@ -2455,7 +2475,9 @@ hung up replaces it. Each call is one
 as it ends: refused at the page, for no key or no offer; declined, as a resume; let go
 before it connected; or left after hands was at it, with how long after its offer it
 arrived; and why. Each one read names the page and what it asked (`asked`). One whose
-body could not be read, or that hands could not answer, is failed with what raised.
+body could not be read, or that hands could not answer, is failed with what raised. One that a handler of hands' own
+raised in, on its connection or its channel, is ended `errored` in the step it raised in, failed with what raised, on
+its event and in hands' log.
 
 **One audio owner.** Pipecat's output transport is the only thing that plays sound.
 When two sessions finish at once, their utterances line up behind it instead of

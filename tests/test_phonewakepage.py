@@ -6,23 +6,19 @@ at hands: the gate the phone moves and the clips a real clip owner cuts from the
 import asyncio
 import base64
 import re
-from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Callable
 from functools import partial
 from typing import Any
 
 import numpy as np
 import pytest
-from conftest import events, running
+from conftest import events
 from playwright.async_api import Page, Route, expect
 from speech import spoken
-from test_clipowner import Heeding, Scripted
-from test_pages import IN_PASSING, PHRASE, Hands, Opened, browser, chrome, hands, not_pinned, wake_models  # pyright: ignore[reportUnusedImport]  (fixtures, found by their names)
+from test_clipowner import Heeding
+from test_pages import IN_PASSING, PHRASE, Hands, Opened, browser, chrome, hands, hearing, not_pinned, on_the_button, wake_models  # pyright: ignore[reportUnusedImport]  (fixtures, found by their names)
 
-from hands.clock import SYSTEM
-from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import KEPT_SECONDS, Clip, Sound
-from hands.voice.latency import LatencyObserver
 from hands.voice.ptt import Ending
 from hands.voice.trigger import PHONE_WAKE
 
@@ -44,8 +40,11 @@ if (window.isSecureContext) {
       let peak = 0;
       for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
       sent.push({ audio: samples.length, peak });
-    } else if (message === "press" || message === "release") sent.push({ button: message });
-    else sent.push(JSON.parse(message));
+    } else if (message === "press") sent.push({ button: message });
+    else {
+      const said = JSON.parse(message);
+      sent.push(said.kind === "release" ? { button: "release", press: said.press, cause: said.cause } : said);
+    }
     return sendOnChannel.call(this, message);
   };
   let context = null, destination = null;
@@ -124,8 +123,7 @@ async def held_open(held: asyncio.Event, route: Route) -> None:
 
 async def button_down(page: Page) -> None:
     """The button goes down and stays down."""
-    talk = (await page.locator("#talk").bounding_box()) or {}
-    await page.mouse.move(talk["x"] + talk["width"] / 2, talk["y"] + talk["height"] / 2)
+    await on_the_button(page)
     await page.mouse.down()
 
 
@@ -137,25 +135,6 @@ def detector_states(hands: Hands) -> list[object]:
 def hands_ends_the_turn(hands: Hands, how: Ending) -> None:
     """hands ends the turn the gate has open, as its driver does by Smart Turn's verdict or by dropping what nothing was asked after."""
     hands.phone.took(hands.gate.end(hands.gate.gate.turn, how, PHONE_WAKE))
-
-
-@asynccontextmanager
-async def hearing(hands: Hands) -> AsyncGenerator[Heeding]:
-    """The audio hands is sent cut into clips by a real clip owner, whose observer tells the page what became of each, as the
-    daemon tells it. The listener writes down every clip as it was opened and what it was given."""
-    heeding = Heeding("kept")
-    owner = ClipOwner(SYSTEM, Scripted([None] * 8), (heeding,), hands.recorded.append)
-    async with running([owner], [LatencyObserver(SYSTEM, owner, hands.phone.tell)]) as run:
-
-        async def feed() -> None:
-            while True:
-                await run.worker.queue_frame(await hands.received.get())
-
-        feeding = asyncio.create_task(feed())
-        try:
-            yield heeding
-        finally:
-            feeding.cancel()
 
 
 def opened(heeding: Heeding) -> list[tuple[Clip, Sound]]:
@@ -295,7 +274,7 @@ async def test_a_word_said_after_a_button_turn_sends_the_kept_second_without_wha
     await speak(page, spoken(PHRASE))
     await until_sent(page, "wake")
     said = await sent(page)
-    sent_after_release = after(said, {"button": "release"})
+    sent_after_release = after(said, {"button": "release", "press": 1, "cause": "button"})
     kept = [each for each in sent_after_release[: wake_at(sent_after_release)] if "audio" in each]
     assert kept and max(each["peak"] for each in kept) <= speech_peak * 1.1
     assert sum(each["audio"] for each in kept) <= KEPT_SECONDS * rate + 128
@@ -430,7 +409,7 @@ async def test_a_wakes_turn_hands_threw_away_says_nothing_was_heard_after_the_ph
 async def test_a_call_that_drops_and_is_made_again_by_the_page_listens_for_the_wake_word_again_without_a_tap(browser: Opened, hands: Hands) -> None:
     page = await listening(browser, hands)
     await until(lambda: hands.gate.gate.phone_level == "wake word")
-    await hands.phone.hang_up("hung up")
+    hands.phone.hang_up("hung up")
     await expect(page.locator("#state")).to_contain_text("Calling again")
     await expect(page.locator("#state")).to_have_text(LISTENING)
     await until(lambda: hands.gate.gate.phone_level == "wake word")
@@ -448,7 +427,7 @@ async def test_a_call_that_ends_while_the_detectors_script_comes_in_starts_no_de
     await browser.context.route("**/detector.js", hold_the_script)
     page = await connected(browser, hands)
     await asyncio.wait_for(arrived.wait(), 15)
-    await hands.phone.hang_up("hung up")
+    hands.phone.hang_up("hung up")
     await expect(page.locator("#state")).to_contain_text("Calling again")
     await expect(page.locator("#state")).to_have_text(LOADING)
     held.set()
@@ -478,7 +457,7 @@ async def test_the_page_holds_a_screen_wake_lock_while_the_wake_word_is_on_and_t
     await switch.click()
     await page.wait_for_function("locks === 1")
     # The call drops: no lock while it is down, and one again when the page has called again.
-    await hands.phone.hang_up("hung up")
+    hands.phone.hang_up("hung up")
     await page.wait_for_function("locks === 0")
     await page.wait_for_function("locks === 1")
     # Each lock the page got is in hands' record.
