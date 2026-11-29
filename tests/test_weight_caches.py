@@ -14,6 +14,7 @@ from huggingface_hub.file_download import repo_folder_name
 import weight_caches
 from hands.voice import hub
 
+LOCK = weight_caches.LOCK.read_text()
 HUB = Path(hub.__file__)
 # What `python3 -I tests/weight_caches.py` runs of the tree besides itself: hub.py and the packages above it.
 READ = (HUB.parent.parent / "__init__.py", HUB.parent / "__init__.py", HUB)
@@ -21,9 +22,9 @@ PINS = [pin for held in hub.GROUPS.values() for pin in held]
 
 
 def test_ci_reads_each_groups_key_and_directories() -> None:
-    lines = weight_caches.github_output().splitlines()
+    lines = weight_caches.github_output(LOCK).splitlines()
     for group, held in hub.GROUPS.items():
-        assert f"{group}_key={weight_caches.key(group)}" in lines
+        assert f"{group}_key={weight_caches.key(group, LOCK)}" in lines
         start = lines.index(f"{group}_paths<<EOF")
         assert lines[start + 1 : start + 1 + len(held)] == [f"{weight_caches.CACHE}/{weight_caches.directory(pin)}" for pin in held]
         assert lines[start + 1 + len(held)] == "EOF"
@@ -52,4 +53,23 @@ def test_what_ci_reads_imports_the_pins_and_the_standard_library_alone_since_ci_
 
 @pytest.mark.parametrize("moved", [hub.Pin(hub.WHISPER.repo, "0" * 40), hub.Pin("someone/else", hub.WHISPER.revision), hub.FilePin(hub.WHISPER.repo, hub.WHISPER.revision, "model.bin")])
 def test_a_weight_moved_to_another_revision_repository_or_file_is_a_new_key(moved: hub.Pin) -> None:
-    assert weight_caches.fingerprint((moved,)) != weight_caches.fingerprint(hub.GROUPS["whisper"])
+    fetched_by = weight_caches.fetchers(LOCK)
+    assert weight_caches.fingerprint((moved,), fetched_by) != weight_caches.fingerprint(hub.GROUPS["whisper"], fetched_by)
+
+
+def locked(**versions: str) -> str:
+    """A uv.lock of the packages `versions` names, a package's `_` its `-`."""
+    return "".join(f'[[package]]\nname = "{name.replace("_", "-")}"\nversion = "{version}"\n\n' for name, version in versions.items())
+
+
+def test_a_release_of_a_library_that_fetches_the_weights_is_a_new_key_and_of_any_other_is_not() -> None:
+    before = locked(huggingface_hub="1.31.0", mlx_audio="0.6.2", numpy="2.0")
+    assert weight_caches.key("streaming", locked(huggingface_hub="1.31.0", mlx_audio="0.6.3", numpy="2.0")) != weight_caches.key("streaming", before)
+    assert weight_caches.key("streaming", locked(huggingface_hub="1.32.0", mlx_audio="0.6.2", numpy="2.0")) != weight_caches.key("streaming", before)
+    assert weight_caches.key("streaming", locked(huggingface_hub="1.31.0", mlx_audio="0.6.2", numpy="2.1")) == weight_caches.key("streaming", before)
+
+
+def test_a_lock_that_pins_a_fetcher_twice_or_not_at_all_is_no_key() -> None:
+    for lock in (locked(huggingface_hub="1.31.0"), locked(huggingface_hub="1.31.0", mlx_audio="0.6.2") + locked(mlx_audio="0.6.3")):
+        with pytest.raises(ValueError):
+            weight_caches.key("streaming", lock)
