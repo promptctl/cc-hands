@@ -25,19 +25,11 @@ from hands.voice.ptt import GateWritten, KeyedAudio
 from hands.voice.trigger import PHONE_WAKE
 from hands.voice.wakeword import THRESHOLD
 from test_clipowner import Heeding, Scripted
-from test_phone import LOUD, Call, calling, quiet_message
+from test_phone import LOUD, Call, calling, level_message, quiet_message, wake_message
 
 # The quiet the page sends outside a turn, and the second it keeps ahead of a wake.
 QUIET = quiet_message(960)
 KEPT = [LOUD] * 5
-
-
-def wake_message(score: object = 0.93) -> str:
-    return json.dumps({"kind": "wake", "score": score})
-
-
-def level_message(level: str) -> str:
-    return json.dumps({"kind": "level", "level": level})
 
 
 def detector_message(state: str, why: str | None = None) -> str:
@@ -62,17 +54,17 @@ def detector_message(state: str, why: str | None = None) -> str:
     ],
 )
 def test_what_the_page_says_of_its_detector_and_its_level_is_read(said: str, read: object) -> None:
-    assert parse_said(said, 48000) == read
+    assert parse_said(said, 48000, 0) == read
 
 
 @pytest.mark.parametrize("score", [-0.1, 1.5, "0.9", None, True, [0.9], float("nan"), float("inf")])
 def test_a_wake_whose_score_is_no_probability_is_still_a_wake_the_page_numbered(score: object) -> None:
     # A wake the page counted is a number hands must answer, so it is read, as unreadable, and never refused outright.
-    assert isinstance(parse_said(wake_message(score), 48000), Unreadable)
+    assert isinstance(parse_said(wake_message(score), 48000, 0), Unreadable)
 
 
 def test_a_wake_with_no_score_is_still_a_wake() -> None:
-    assert isinstance(parse_said(json.dumps({"kind": "wake"}), 48000), Unreadable)
+    assert isinstance(parse_said(json.dumps({"kind": "wake"}), 48000, 0), Unreadable)
 
 
 @pytest.mark.parametrize(
@@ -96,7 +88,7 @@ def test_a_wake_with_no_score_is_still_a_wake() -> None:
 )
 def test_a_level_a_detector_or_a_screen_hands_cannot_read_is_not_read(said: str) -> None:
     with pytest.raises(Rejected):
-        parse_said(said, 48000)
+        parse_said(said, 48000, 0)
 
 
 @dataclass
@@ -175,7 +167,7 @@ async def test_a_wake_while_hands_is_at_the_desk_opens_nothing_and_the_next_one_
         [refused] = wakes(call)
         assert (refused.outcome, refused.facts["opened"]) == ("ok", False)
         # The button brings hands back, and the next wake is a turn and no mistake.
-        for said in ["press", release_message(2)]:
+        for said in ["press", release_message(2, "button")]:
             call.page.send(said)
         await call.until(lambda: call.key.gate.place == "phone" and call.key.gate.turn == 2)
         call.page.send(wake_message())
@@ -265,7 +257,7 @@ async def test_the_level_going_off_during_a_wakes_turn_sends_it_and_the_page_is_
 async def test_a_press_over_a_wakes_turn_sends_it_and_opens_the_buttons_own_each_answered_and_ended_under_its_own_number() -> None:
     async with calling() as call, hearing(call):
         call.page.send(level_message("wake word"))
-        for said in [QUIET, wake_message(), LOUD, "press", LOUD, release_message(2), QUIET]:
+        for said in [QUIET, wake_message(), LOUD, "press", LOUD, release_message(2, "button"), QUIET]:
             call.page.send(said)
         await call.until(lambda: len(call.page.told) == 4)
         assert told(call) == [

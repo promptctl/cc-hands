@@ -16,7 +16,7 @@ from conftest import events
 from playwright.async_api import Page, Route, expect
 from speech import spoken
 from test_clipowner import Heeding
-from test_pages import IN_PASSING, PHRASE, SLEEPY, Hands, Opened, browser, chrome, hands, hearing, not_pinned, wake_models  # pyright: ignore[reportUnusedImport]  (fixtures, found by their names)
+from test_pages import IN_PASSING, PHRASE, Hands, Opened, browser, chrome, hands, hearing, not_pinned, on_the_button, wake_models  # pyright: ignore[reportUnusedImport]  (fixtures, found by their names)
 
 from hands.voice.clips import KEPT_SECONDS, Clip, Sound
 from hands.voice.ptt import Ending
@@ -43,7 +43,7 @@ if (window.isSecureContext) {
     } else if (message === "press") sent.push({ button: message });
     else {
       const said = JSON.parse(message);
-      sent.push(said.kind === "release" ? { button: "release", press: said.press } : said);
+      sent.push(said.kind === "release" ? { button: "release", press: said.press, cause: said.cause } : said);
     }
     return sendOnChannel.call(this, message);
   };
@@ -123,8 +123,7 @@ async def held_open(held: asyncio.Event, route: Route) -> None:
 
 async def button_down(page: Page) -> None:
     """The button goes down and stays down."""
-    talk = (await page.locator("#talk").bounding_box()) or {}
-    await page.mouse.move(talk["x"] + talk["width"] / 2, talk["y"] + talk["height"] / 2)
+    await on_the_button(page)
     await page.mouse.down()
 
 
@@ -275,7 +274,7 @@ async def test_a_word_said_after_a_button_turn_sends_the_kept_second_without_wha
     await speak(page, spoken(PHRASE))
     await until_sent(page, "wake")
     said = await sent(page)
-    sent_after_release = after(said, {"button": "release", "press": 1})
+    sent_after_release = after(said, {"button": "release", "press": 1, "cause": "button"})
     kept = [each for each in sent_after_release[: wake_at(sent_after_release)] if "audio" in each]
     assert kept and max(each["peak"] for each in kept) <= speech_peak * 1.1
     assert sum(each["audio"] for each in kept) <= KEPT_SECONDS * rate + 128
@@ -304,18 +303,6 @@ async def test_turned_off_during_a_wakes_turn_the_turn_is_sent(browser: Opened, 
         await until(lambda: hands.gate.gate.ended == ("sent",))
         await expect(page.locator("#state")).not_to_have_text("Listening…")
         assert hands.gate.gate.phone_level == "off"
-
-
-async def test_a_wakes_turn_open_as_the_microphone_falls_asleep_is_let_go_of_by_the_page_and_sent(browser: Opened, hands: Hands) -> None:
-    page = await listening(browser, hands, SLEEPY)
-    await speak(page, spoken(PHRASE))
-    await until(lambda: hands.gate.gate.turn_open and hands.gate.gate.opened == PHONE_WAKE)
-    await page.evaluate("microphone.suspend()")
-    await until(lambda: hands.gate.gate.ended == ("sent",))
-    assert not hands.gate.gate.turn_open
-    await expect(page.locator("#state")).to_have_text("Sent as the microphone fell asleep: hands heard you until then.")
-    # The wake was the call's first press, and the page let go of the turn it opened by that number.
-    assert [each for each in await sent(page) if each.get("button") == "release"] == [{"button": "release", "press": 1}]
 
 
 async def test_holding_the_button_opens_a_turn_while_the_detector_loads(browser: Opened, hands: Hands) -> None:

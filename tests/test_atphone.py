@@ -112,7 +112,7 @@ async def test_a_wakes_turn_hears_only_from_the_wake_on_and_is_sent_by_smart_tur
     await settled()
     assert rig.ears.detected == [] and rig.ears.afreshed == 1
     # The page's wake is the press the turn is the answer to.
-    assert rig.page.call.pressing == {0: 1}
+    assert rig.page.call.opened == {1: (0, PHONE_WAKE)}
     await rig.hear(b"q", b"s", b"S", b"q")
     await rig.stop()
     assert rig.ears.detected == [b"q", b"s", b"S", b"q"]
@@ -235,7 +235,7 @@ async def test_whatever_ends_a_wakes_turn_ends_the_drivers_following_of_it_and_t
     rig.key.go("phone")
     rig.page.says(Level("wake word"))
     rig.page.says("start")
-    rig.page.says(Release(2))
+    rig.page.says(Release(2, "button"))
     rig.page.says(Wake(0.9))
     await rig.hear(b"s", b"S", b"q")
     await rig.stop()
@@ -255,7 +255,7 @@ async def test_a_wake_the_gate_refused_leaves_the_driver_with_no_turn() -> None:
     await rig.stop()
     assert rig.ears.detected == [] and rig.events("phone.turn") == [] and rig.key.gate.ended == ()
     assert [(event.facts["opened"], event.facts["press"]) for event in rig.events("phone.wake")] == [(False, 1)]
-    assert rig.page.call.pressing == {}
+    assert rig.page.call.opened == {}
 
 
 async def test_a_wake_turn_still_open_as_the_driver_stops_is_one_event_that_says_so() -> None:
@@ -273,4 +273,4 @@ def test_a_second_press_over_the_buttons_own_clip_opens_no_clip_and_leaves_the_f
     rig.page.says("start")
     rig.page.says("start")
     # The page counted two presses; the gate opened one clip, which the first press is the answer to.
-    assert (rig.page.call.presses, rig.page.call.pressing, rig.page.cued()) == (2, {0: 1}, ["listen", "start"])
+    assert (rig.page.call.presses, rig.page.call.opened, rig.page.cued()) == (2, {1: (0, "phone button")}, ["listen", "start"])

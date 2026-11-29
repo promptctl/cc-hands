@@ -3,6 +3,7 @@ the route tests' fakes: a choice made on each page as a person makes it, and wha
 
 import asyncio
 import base64
+import itertools
 import os
 import subprocess
 import threading
@@ -245,6 +246,35 @@ async def test_a_second_page_takes_the_phone_and_the_first_says_so(browser: Open
     await expect(first.locator("#talk")).to_have_text("Connect")
 
 
+# The browser's answer to the page asking for its microphone, held until the test lets it go, and how many times it was asked.
+HELD_MICROPHONE = """
+if (window.isSecureContext) {
+  window.asked = 0;
+  let given = null;
+  const opened = new Promise((done) => { given = done; });
+  window.giveMicrophone = () => given();
+  const ask = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getUserMedia = async (wanted) => { asked += 1; await opened; return ask(wanted); };
+}
+"""
+
+
+async def test_connect_pressed_again_while_its_call_is_being_made_makes_no_second_one(browser: Opened, hands: Hands) -> None:
+    await browser.context.add_init_script(WAKE_OFF)
+    await browser.context.add_init_script(HELD_MICROPHONE)
+    page = await browser.open(hands.address("/"))
+    await page.get_by_role("button", name="Connect").click()
+    await page.wait_for_function("asked === 1")
+    await expect(page.locator("#talk")).to_be_disabled()
+    # A pointer at the button disabled: the browser still gives the page the press, and the page takes none.
+    await on_the_button(page)
+    await page.mouse.down()
+    await page.mouse.up()
+    await page.evaluate("giveMicrophone()")
+    await expect(page.locator("#state")).to_have_text("Connected. Hold the button and speak.")
+    assert (await page.evaluate("asked"), hands.requests.count("/offer")) == (1, 1)
+
+
 # A microphone that is never silent, and a record, in the order the page lived it, of the buttons it sent and the messages
 # of its microphone. Each block the tap posts reaches the page as one number, its own, so a message of audio says which
 # blocks it holds, and a mark says how many the tap had posted before it. While `holding`, what the tap posts waits in the
@@ -289,7 +319,7 @@ if (window.isSecureContext) {
     } else if (message === "press") timeline.push({ button: message });
     else {
       const said = JSON.parse(message);
-      if (said.kind === "release") timeline.push({ button: "release" });
+      if (said.kind === "release") timeline.push({ button: "release", press: said.press, cause: said.cause });
       else if (said.kind === "microphone") timeline.push({ microphone: said.state });
       else timeline.push({ [said.kind]: said.samples });
     }
@@ -323,8 +353,7 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
     page = await browser.open(hands.address("/"))
     await page.get_by_role("button", name="Connect").click()
     await expect(page.locator("#state")).to_have_text("Connected. Hold the button and speak.")
-    talk = (await page.locator("#talk").bounding_box()) or {}
-    await page.mouse.move(talk["x"] + talk["width"] / 2, talk["y"] + talk["height"] / 2)
+    await on_the_button(page)
     for _ in range(2):
         await until_sent(page, "quiet", 3)
         await at_the_edge(page, page.mouse.down)
@@ -401,8 +430,9 @@ if (window.isSecureContext) {
   addEventListener("pointerdown", () => { pressing = true; }, true);
   addEventListener("pointerdown", () => { pressing = false; });
   const resume = NativeContext.prototype.resume;
+  // A resume of audio already running is answered at once, as a browser answers it: there is nothing for it to wait on.
   NativeContext.prototype.resume = function () {
-    if (this === window.microphone && refusing && !pressing) return Promise.reject(new DOMException("the browser waits for a press", "NotAllowedError"));
+    if (this === window.microphone && refusing && !pressing && this.state !== "running") return Promise.reject(new DOMException("the browser waits for a press", "NotAllowedError"));
     return resume.call(this);
   };
 }
@@ -442,9 +472,25 @@ async def on_a_sleepy_call(browser: Opened, hands: Hands) -> Page:
     await page.get_by_role("button", name="Connect").click()
     await expect(page.locator("#state")).to_have_text("Connected. Hold the button and speak.")
     await page.evaluate("refusing = true")
-    talk = (await page.locator("#talk").bounding_box()) or {}
-    await page.mouse.move(talk["x"] + talk["width"] / 2, talk["y"] + talk["height"] / 2)
+    await on_the_button(page)
     return page
+
+
+async def on_the_button(page: Page) -> None:
+    """The pointer on the page's button, where a press of it lands."""
+    talk = await page.locator("#talk").bounding_box()
+    assert talk is not None, "the page's button is not laid out"
+    await page.mouse.move(talk["x"] + talk["width"] / 2, talk["y"] + talk["height"] / 2)
+
+
+def releases(timeline: list[dict[str, int | str]]) -> list[dict[str, int | str]]:
+    """The releases the page sent, each with the press it named and why it let go."""
+    return [each for each in timeline if each.get("button") == "release"]
+
+
+def released(hands: Hands) -> list[tuple[object, object, object]]:
+    """Each release hands heard, as its event has it: the press it named, why the page let go, and what it ended."""
+    return [(event.facts["press"], event.facts["cause"], event.facts["turn"]) for event in events(hands.recorded, "phone.release")]
 
 
 async def test_a_press_held_as_the_microphone_falls_asleep_is_let_go_of_by_the_page_and_sent_with_nothing_more_from_it(browser: Opened, hands: Hands) -> None:
@@ -460,18 +506,61 @@ async def test_a_press_held_as_the_microphone_falls_asleep_is_let_go_of_by_the_p
         assert [(kind, given[1]) for kind, given in heard.given if kind == "ended" and isinstance(given, tuple)] == [("ended", "sent")]
     await expect(page.locator("#talk")).not_to_have_class("held")
     shown: list[str] = await page.evaluate("shown")
-    assert [line for at, line in enumerate(shown) if at == 0 or shown[at - 1] != line][-2:] == [SLEPT, "Received. Transcribing…"]
+    assert [line for line, _ in itertools.groupby(shown)][-2:] == [SLEPT, "Received. Transcribing…"]
     assert [move for move in await moved_through_a_turn(hands) if move in ("start", "stop")] == ["start", "stop"]
     assert (hands.gate.gate.ended, hands.gate.gate.turn_open) == (("sent",), False)
-    # The button let go of afterwards lets go of nothing more.
-    await page.mouse.up()
-    timeline: list[dict[str, int | str]] = await page.evaluate("timeline")
-    assert [each["button"] for each in timeline if "button" in each] == ["press", "release"]
     # hands heard the microphone running as the call opened, asleep as it fell, and why it would not wake; the page says so.
     await patiently(lambda: len(microphone_reports(hands)) == 3, lambda: len(hands.recorded))
     assert microphone_reports(hands) == [("running", None), ("suspended", None), ("suspended", REFUSED)]
     await expect(page.locator("#wake-note")).to_have_text(f"The microphone is asleep, so hands hears nothing from this phone: {REFUSED}. A press of the button wakes it.")
-    assert hands.phone.moves.empty()
+    # The button let go of afterwards lets go of nothing more. [LAW:no-ambient-temporal-coupling] a press after it goes out
+    # behind any edge the lift made, so once hands has opened that press's turn, every release the page made is in.
+    await page.mouse.up()
+    await page.mouse.down()
+    await patiently(lambda: hands.gate.gate.turn_open, lambda: hands.gate.gate)
+    assert releases(await page.evaluate("timeline")) == [{"button": "release", "press": 1, "cause": "suspended"}]
+    assert released(hands) == [(1, "suspended", "ended")]
+
+
+# A detector in place of the models, which loads at once and hears the word when the test says it is said: the page's wake,
+# with nothing of the models' timing in it.
+WORD_ON_CUE = """
+export class Ring {
+  constructor(length) { this.length = length; this.blocks = []; this.held = 0; }
+  push(block) {
+    this.blocks.push(block); this.held += block.length;
+    while (this.held - this.blocks[0].length >= this.length) this.held -= this.blocks.shift().length;
+  }
+  empty() { const blocks = this.blocks; this.blocks = []; this.held = 0; return blocks; }
+}
+export function startDetector({ onReady, onHeard }) {
+  window.sayTheWord = () => onHeard(0.93, 0);
+  setTimeout(() => onReady({ phrase: "Hey Jarvis", threshold: 0.5, keptSeconds: 1 }));
+  return { feed() {}, stop() {} };
+}
+"""
+
+
+async def test_a_wakes_turn_open_as_the_microphone_falls_asleep_is_let_go_of_by_the_page_and_sent(browser: Opened, hands: Hands) -> None:
+    await browser.context.route("**/detector.js", lambda route: route.fulfill(content_type="text/javascript", body=WORD_ON_CUE))
+    for script in (NEVER_SILENT, SLEEPY, SHOWN):
+        await browser.context.add_init_script(script)
+    async with hearing(hands) as heard:
+        page = await browser.open(hands.address("/"))
+        await page.get_by_role("button", name="Connect").click()
+        await expect(page.locator("#state")).to_have_text('Connected. Say "Hey Jarvis", or hold the button.')
+        await page.evaluate("refusing = true")
+        await page.evaluate("sayTheWord()")
+        await until_sent(page, "audio", 3)
+        # The browser puts the microphone to sleep under the wake's turn, before hands has said it is over.
+        await page.evaluate("microphone.suspend()")
+        await expect(page.locator("#state")).to_have_text("Received. Transcribing…")
+        assert [(kind, given[1]) for kind, given in heard.given if kind == "ended" and isinstance(given, tuple)] == [("ended", "sent")]
+    shown: list[str] = await page.evaluate("shown")
+    assert [line for line, _ in itertools.groupby(shown)][-2:] == [SLEPT, "Received. Transcribing…"]
+    assert (hands.gate.gate.ended, hands.gate.gate.turn_open) == (("sent",), False)
+    assert releases(await page.evaluate("timeline")) == [{"button": "release", "press": 1, "cause": "suspended"}]
+    assert released(hands) == [(1, "suspended", "ended")]
 
 
 async def test_a_press_over_a_microphone_asleep_wakes_it_and_its_turn_carries_what_it_hears(browser: Opened, hands: Hands) -> None:
@@ -499,8 +588,7 @@ async def test_the_page_says_it_heard_nothing_from_a_press_hands_opened_no_clip_
     page = await browser.open(hands.address("/"))
     await page.get_by_role("button", name="Connect").click()
     await expect(page.locator("#state")).to_have_text("Connected. Hold the button and speak.")
-    talk = (await page.locator("#talk").bounding_box()) or {}
-    await page.mouse.move(talk["x"] + talk["width"] / 2, talk["y"] + talk["height"] / 2)
+    await on_the_button(page)
 
     async def until_moved(count: int) -> None:
         """Until hands has taken `count` moves of the page's button, so what it tells of a press finds the press."""

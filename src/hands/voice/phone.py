@@ -32,7 +32,7 @@ import asyncio
 import fractions
 import json
 from collections import deque
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Literal, NewType
 
@@ -64,8 +64,10 @@ QUIET_SECS = 3.0
 
 
 # Why a call ended: a newer call took its place, the page hung up, the connection failed, the page stopped sending
-# (closed outright, or the phone asleep), or hands stopped.
-PhoneGone = Literal["replaced", "hung up", "failed", "went quiet", "stopped"]
+# (closed outright, or the phone asleep), hands' own handling of the call raised, or hands stopped.
+PhoneGone = Literal["replaced", "hung up", "failed", "went quiet", "errored", "stopped"]
+# The ends of a call that are failures, in their words: the rest are a call's ordinary ends.
+FAILURES: dict[PhoneGone, str] = {"failed": "the call's connection failed", "errored": "hands' own handling of the call raised"}
 
 # What an offer asks of the phone: to take it from whatever page has it, as a press of the page's Connect asks, or to
 # resume it, as a page whose call dropped asks on its own, which no other page's call or offer gives way to.
@@ -130,8 +132,7 @@ def call_ended(record: Record, began: Begun, remote: str, asked: Asked | None, e
         case CallDeclined():
             ended("phone.call", record, began, None, **facts, ended=end)
         case CallUnreached(reason=reason) | CallLeft(reason=reason):
-            failure = "the call's connection failed" if reason == "failed" else None
-            ended("phone.call", record, began, None, failure, **facts, ended=end)
+            ended("phone.call", record, began, None, FAILURES.get(reason), **facts, ended=end)
 
 
 def kind(line: type[Line]) -> str:
@@ -326,22 +327,26 @@ def quiet_message(samples: int) -> str:
 Press = Literal["start"]
 
 
+# The browser's words for the page's audio not running: `suspended`, and `interrupted`, which only WebKit on iOS says, as a
+# call, Siri or an alarm takes the phone's audio.
+Asleep = Literal["suspended", "interrupted"]
+# Why the page let go of a turn: its button let go of it, or its audio stopped running under it, in the browser's word.
+ReleaseCause = Literal["button"] | Asleep
+
+
 @dataclass(frozen=True)
 class Release:
-    """The page letting go of the turn its press `press` opened, numbered as the page numbers its presses and wakes: its
-    button lifted, or its microphone fallen asleep under the turn."""
+    """The page letting go of the turn its press `press` opened, numbered as the page numbers its presses and wakes, for
+    `cause`. Only `parse_said` reads one from the page, against the presses hands has heard."""
 
     press: int
-
-    def __post_init__(self) -> None:
-        if self.press < 1:
-            raise Rejected(f"the phone's page let go of its press {self.press}, which is not a number from 1")
+    cause: ReleaseCause
 
 
-def release_message(press: int) -> str:
+def release_message(press: int, cause: ReleaseCause) -> str:
     """A release as the Python players of the page write it, the smoke and the tests. The page writes its own in call.js;
     `parse_said` decides whether either is read."""
-    return json.dumps({"kind": "release", "press": press})
+    return json.dumps({"kind": "release", "press": press, "cause": cause})
 
 
 @dataclass(frozen=True)
@@ -424,10 +429,10 @@ class MicrophoneRunning:
 
 @dataclass(frozen=True)
 class MicrophoneAsleep:
-    """The page's microphone sleeps, in the browser's own word for it, and why its last waking failed, or None while none has.
-    A record: what a sleeping microphone ends is the page's to end, by a release."""
+    """The page's microphone sleeps, in the browser's own word for it, and why its last resume failed, or None while none has
+    since the state changed. A record: what a sleeping microphone ends is the page's to end, by a release."""
 
-    state: Literal["suspended", "interrupted"]
+    state: Asleep
     why: str | None
 
 
@@ -436,11 +441,11 @@ class MicrophoneAsleep:
 Said = Pcm | Quiet | Press | Release | MicrophoneRunning | MicrophoneAsleep | Wake | Unreadable | Level | DetectorLoaded | DetectorWaiting | DetectorAnswered | DetectorFailed | Ignored | ScreenKept | ScreenUnkept
 
 
-def parse_said(message: object, rate: int) -> Said:
-    """One message of the page's: 16-bit mono audio at the offer's rate `rate`, a `quiet`, a press, a release naming its press,
-    a report of its microphone, a `wake`, an `ignored` hearing, a `level`, a `detector`, or the `screen`; raises Rejected for anything else, and for
-    audio or a count of more than one message may hold. A `wake` whose score is not a probability is still a wake, returned
-    as `Unreadable`."""
+def parse_said(message: object, rate: int, presses: int) -> Said:
+    """One message of the page's: 16-bit mono audio at the offer's rate `rate`, a `quiet`, a press, a release naming one of
+    the `presses` hands has heard, a report of its microphone, a `wake`, an `ignored` hearing, a `level`, a `detector`, or the
+    `screen`; raises Rejected for anything else, and for audio or a count of more than one message may hold. A `wake` whose
+    score is not a probability is still a wake, returned as `Unreadable`."""
     most = largest_message(rate)
     match message:
         case bytes():
@@ -459,7 +464,15 @@ def parse_said(message: object, rate: int) -> Said:
                             raise Rejected(f"it counts {samples} samples, and one message may count {most} at most")
                         return Quiet(samples)
                     case "release":
-                        return Release(said.integer("press"))
+                        # [LAW:single-enforcer] a release names a press the page made, or the page and hands disagree about
+                        # its presses: refused here, as every message hands cannot read is.
+                        match said.integer("press"), said.text("cause"):
+                            case press, _ if not 1 <= press <= presses:
+                                raise Rejected(f"it lets go of its press {press}, and hands has heard {presses}")
+                            case press, ("button" | "suspended" | "interrupted") as cause:
+                                return Release(press, cause)
+                            case _, other:
+                                raise Rejected(f"it lets go for {other!r}, which is none of button, suspended or interrupted")
                     case "microphone":
                         match said.text("state"), said.optional_text("why"):
                             case "running", None:
@@ -541,14 +554,15 @@ class Call:
     channel: RTCDataChannel | None = None
     watch: asyncio.Task[None] | None = None
     arrived_ms: float = 0.0
-    # How many presses the page has sent, as it numbers them, and the gate's turn each opened, until hands answers the press:
-    # with the clip it opened, or that it opened none.
+    # How many presses and wakes the page has sent, as it numbers them.
     # [LAW:one-source-of-truth] the channel is ordered and reliable, so the call counts every press the page counts.
     presses: int = 0
-    pressing: dict[int, int] = field(default_factory=dict[int, int])
-    # The turn each press opened, and the trigger it opened it for, for as long as the call is up: a release names its press,
-    # and comes however long after hands answered it.
+    # The gate's turn each press opened, by its number, and the trigger it opened it for, for as long as the call is up: hands
+    # answers a press with what became of the turn it opened, and a release names its press however long after that. A press
+    # that opened no turn has none.
     opened: dict[int, tuple[TurnId, Trigger]] = field(default_factory=dict[int, tuple[TurnId, Trigger]])
+    # The presses hands has answered with what became of the turn each opened.
+    answered: set[int] = field(default_factory=set[int])
     # How many milestones of its turns, and lines of the transcript, the page has been told.
     told: int = 0
     lines: int = 0
@@ -588,6 +602,8 @@ class Phone:
         # The call hands is at, and the newest offer answered and not yet up.
         self._call: Call | None = None
         self._offered: Call | None = None
+        # The closes of replaced calls' peers still under way, each begun as the call that replaced it arrived.
+        self._closing: set[asyncio.Task[None]] = set()
         # The moves the page's button has made, as the gate took them, for what follows a move: its tone and its words.
         self.moves: asyncio.Queue[Move] = asyncio.Queue()
 
@@ -612,12 +628,22 @@ class Phone:
         call = Call(peer, outbound, resampler, offer.rate, remote, offer.asked, began, asyncio.Event())
         peer.addTrack(outbound)
 
+        # [LAW:no-silent-failure] what raises in a handler of the call's, its peer's or its channel's, is hands' own fault: it
+        # ends the call, said with its traceback. Unheard, pyee would raise it into aiortc, which closes the call's transport
+        # with a warning of its own and leaves hands half way through what the handler was doing.
+        async def broke(error: Exception) -> None:
+            logger.opt(exception=error).error("hands' own handling of the phone's call raised")
+            await self._end(call, "errored")
+
+        peer.on("error", broke)
+
         @peer.on("datachannel")
-        def opened(channel: RTCDataChannel) -> Coroutine[None, None, None] | None:  # pyright: ignore[reportUnusedFunction]
+        def opened(channel: RTCDataChannel) -> None:  # pyright: ignore[reportUnusedFunction]
             # [LAW:no-ambient-temporal-coupling] run in the step aiortc announces the channel, not a turn of the loop after
             # it: aiortc's ordered reassembly can release the channel's OPEN and what the page sent behind it in one step,
-            # and that message has to find the channel heard and its call arrived. Closing the call this one replaces is what
-            # is left to await, returned for pyee to run as it runs an async handler.
+            # and that message has to find the channel heard and its call arrived.
+            channel.on("error", broke)
+
             # The page closes its channel as it goes: the plainest word that the user hung up.
             @channel.on("close")
             async def closed() -> None:  # pyright: ignore[reportUnusedFunction]
@@ -630,7 +656,7 @@ class Phone:
                     # Queued before its call was let go: the call it spoke for is gone, and hands is elsewhere.
                     return
                 try:
-                    said = parse_said(message, call.rate)
+                    said = parse_said(message, call.rate, call.presses)
                 except Rejected as error:
                     # [LAW:no-silent-failure] the page and hands disagree about what it sends: said, not guessed at. It is
                     # no sign the page is alive: a page that sends only what hands cannot read is hung up as one that
@@ -641,22 +667,13 @@ class Phone:
                 call.heard.set()
                 self.hear(call, said)
 
-            if self._offered is not call:
-                return None
-            match self._arrive(call, channel):
-                case None:
-                    return None
-                case replaced:
-                    return replaced.peer.close()
+            if self._offered is call:
+                self._arrive(call, channel)
 
         @peer.on("connectionstatechange")
         async def changed() -> None:  # pyright: ignore[reportUnusedFunction]
             if peer.connectionState == "failed":
-                if self._call is call:
-                    await self.hang_up("failed")
-                if self._offered is call:
-                    self._offered = None
-                    await self._let_go(call, "failed")
+                await self._end(call, "failed")
 
         try:
             await peer.setRemoteDescription(RTCSessionDescription(offer.sdp, offer.type))
@@ -676,8 +693,8 @@ class Phone:
         await self._let_go(older, "replaced")
         return peer.localDescription
 
-    def _arrive(self, call: Call, channel: RTCDataChannel) -> Call | None:
-        """Make `call` the call hands is at, over `channel`, and return the call it replaced, whose peer is still to close."""
+    def _arrive(self, call: Call, channel: RTCDataChannel) -> None:
+        """Make `call` the call hands is at, over `channel`, and close the call it replaced."""
         # [LAW:no-ambient-temporal-coupling] the call that was up goes, and this one comes, in one step: a speaker reading
         # the gate between them never finds the phone without a call.
         self._offered = None
@@ -688,7 +705,25 @@ class Phone:
             self._key.go("phone")
         # Watched from the channel's opening: the page sends nothing before it.
         call.watch = asyncio.create_task(self._watch(call), name="the phone's call watch")
-        return replaced
+        match replaced:
+            case None:
+                pass
+            case Call():
+                # [LAW:no-ambient-temporal-coupling] closed by a task hands holds, from a step that cannot wait for it, so
+                # `stop` waits for it as it waits for every other close.
+                closing = asyncio.create_task(replaced.peer.close(), name="the replaced phone call's close")
+                self._closing.add(closing)
+                closing.add_done_callback(self._closing.discard)
+
+    async def _end(self, call: Call, reason: PhoneGone) -> None:
+        """End `call` for `reason`, whether hands is at it or it is offered. One half arrived, neither, as an arrival that
+        raised leaves it, has its peer closed too; a peer closed already is closed at once."""
+        if self._call is call:
+            await self.hang_up(reason)
+        if self._offered is call:
+            self._offered = None
+            await self._let_go(call, reason)
+        await call.peer.close()
 
     async def _let_go(self, offered: Call | None, reason: PhoneGone) -> None:
         # An offer is let go of once it is no longer the one offered, so no other handler of it acts again.
@@ -723,8 +758,8 @@ class Phone:
                     self._heard(call, Pcm(bytes(2 * samples)))
                 case "start":
                     self._open(call, self._press(call), "phone button")
-                case Release(press=press):
-                    self._release(call, press)
+                case Release():
+                    self._release(call, said)
                 # [LAW:nothing-unseen] each report of the page's microphone is its own event, so a call that starts to carry
                 # nothing is seen as it starts to; a waking that failed is the failure of a sleeping microphone's.
                 case MicrophoneRunning():
@@ -805,19 +840,19 @@ class Phone:
         call.presses += 1
         return call.presses
 
-    def _release(self, call: Call, press: int) -> None:
-        """The page let go of the turn its press `press` opened: ended by the trigger that opened it, if it is still open, and no
+    def _release(self, call: Call, release: Release) -> None:
+        """The page let go of the turn its press opened: ended by the trigger that opened it, if it is still open, and no
         other. A press that opened no turn ends nothing."""
-        if press > call.presses:
-            # [LAW:no-silent-failure] the page and hands disagree about how many presses it made: said, not guessed at.
-            call.rejected += 1
-            logger.error(f"the phone's page let go of its press {press}, and hands has heard {call.presses}")
-            return
-        match call.opened.get(press):
+        match call.opened.get(release.press):
             case None:
-                pass
-            case (turn, by):
-                self.took(self._key.end(turn, "stop", by))
+                turn = "none"
+            case (opened, by):
+                taken = self._key.end(opened, "stop", by)
+                self.took(taken)
+                turn = "ended" if "stop" in taken else "over"
+        # [LAW:nothing-unseen] each release is its own event, with why the page let go: one that ended its turn, one that came
+        # after its turn was over, and one whose press opened no turn are three different records.
+        ended("phone.release", self._record, begun(self._clock), None, press=release.press, cause=release.cause, turn=turn)
 
     def _open(self, call: Call, press: int, by: Trigger) -> None:
         """`press` asks the gate for a clip at the phone, for `by`. The gate says whether it opened one: the turn it opened is
@@ -826,9 +861,7 @@ class Phone:
         if "start" in taken:
             # [LAW:no-ambient-temporal-coupling] the press is bound to the turn it opened as it opens it, so the page learns its
             # clip exactly, and its release ends that turn exactly, however late any of them reaches the other.
-            turn = self._key.gate.turn
-            call.pressing[turn] = press
-            call.opened[press] = (turn, by)
+            call.opened[press] = (self._key.gate.turn, by)
         else:
             self._unopened(call, press, "busy")
         self.took(taken)
@@ -875,6 +908,7 @@ class Phone:
         offered, self._offered = self._offered, None
         await self._let_go(offered, "stopped")
         await self.hang_up("stopped")
+        await asyncio.gather(*self._closing)
 
     def tell(self, told: Told | Line) -> None:
         """Tell the page a milestone of the turn it is waiting on, or a line of the transcript, over the call's channel, as the
@@ -883,12 +917,13 @@ class Phone:
             case Call(channel=RTCDataChannel(readyState="open") as channel) as call:
                 match told:
                     case ClipOpened(turn=turn) | TurnUnopened(turn=turn):
-                        # [LAW:single-enforcer] a press leaves `pressing` as it is answered, so it is answered once. A turn no
-                        # press of the page's made, the desk's, is nothing of the page's.
-                        match call.pressing.pop(turn, None):
+                        # [LAW:single-enforcer] a press is answered once, under its own number, with what became of the turn it
+                        # opened. A turn no press of the page's opened, the desk's, is nothing of the page's.
+                        match next((press for press, (opened, _) in call.opened.items() if opened == turn and press not in call.answered), None):
                             case None:
                                 pass
                             case press:
+                                call.answered.add(press)
                                 channel.send(wire(answer(press, told)))
                                 call.told += 1
                     case ClipReleased() | ClipDiscarded() | str():

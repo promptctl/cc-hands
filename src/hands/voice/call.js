@@ -31,9 +31,8 @@ registerProcessor("tap", class extends AudioWorkletProcessor {
 
 // The microphone, opened at the first Connect pressed and kept across every call made again after it, which no press
 // starts: a browser opens the microphone for a press, not for a page calling on its own.
-let media = null;  // {stream, audio, tap, unwoken (why its last waking failed, null while none has)}
-let call = null;  // {pc, channel, ended, presses, tell, turn, listening (the detector's phase), listen, retire, unlisten, press, release, close}
-let held = false;
+let media = null;  // {stream, audio, tap, resumeError (why its last resume failed, null while none has since its state changed)}
+let call = null;  // {pc, channel, ended, presses, tell, turn, sending, listening (the detector's phase), listen, retire, unlisten, press, release, close}
 // Whether the page means to be on a call: from its first call's opening after Connect is pressed until hands gives the
 // phone to another page, the page cannot call at all, or it goes. While it does, a call that drops is made again; a
 // press whose call never opens is said, for the user there to press again.
@@ -54,8 +53,9 @@ let wakeOn = true;
 let keptWhy = null;
 try { wakeOn = localStorage.getItem("wake word") !== "off"; } catch (error) { keptWhy = wording(error); }
 
-// What the page says of the clip it shows, by the last milestone of it. Three milestones are the page's own: `held`, the button
-// down, `woken`, the detector hearing the word, and `sent`, the button let go with hands yet to say it took the clip. A
+// What the page says of the clip it shows, by the last milestone of it. Four milestones are the page's own: `held`, the button
+// down, `woken`, the detector hearing the word, `sent`, the button let go with hands yet to say it took the clip, and
+// `suspended`, the turn let go as the page's audio stopped running under it. A
 // milestone that `counts` is waited on: the time since the button was let go counts beside its line. A clip a wake opened
 // carries the phrase that woke it, which its lines say, so they are said as they were whatever the detector has become since.
 const nothing = (clip) => clip.wake ? `Heard nothing after "${clip.wake}".` : "Heard nothing from that press.";
@@ -64,7 +64,7 @@ const OWN = {
   "held": listeningLine,
   "woken": listeningLine,
   "sent": {text: () => "Sent. Waiting for hands…", counts: true},
-  "slept": {text: () => "Sent as the microphone fell asleep: hands heard you until then.", counts: true},
+  "suspended": {text: () => "Sent as the microphone fell asleep: hands heard you until then.", counts: true},
   // Not told as milestones: each entered on hands' `unopened` for the press, which opened no clip, so nothing is coming to wait
   // for. By its reason: the turn was over before hands heard any of it, hands was at the desk, which opens no clip for a wake
   // and only the button brings it, or hands refused it in its own words, which the clip carries.
@@ -73,15 +73,15 @@ const OWN = {
   "refused": {text: (clip) => `hands opened no turn for that: ${clip.why}.`, bad: true},
 };
 // What an end of the clip may come after: the button down, a wake heard, the button let go, or the turn let go as the
-// microphone fell asleep under it.
-const OPEN = ["held", "woken", "sent", "slept"];
+// page's audio stopped running under it.
+const OPEN = ["held", "woken", "sent", "suspended"];
 // The milestones hands tells (hands.voice.milestone), each naming the milestones it may come after. The release names the
 // clip it took, so the page takes only its own press's: let go, or still held as a hand at the desk took hands there and
 // sent it, which the page says, since hands hears the desk from then on. The milestones after it are of the turn and carry no clip, so what places them is where they fall: one that
 // cannot come after the shown clip's last is of a clip the page has let go of, and until hands says it took this clip,
 // nothing else told is of it.
 const TOLD = {
-  "released": {after: OPEN, text: () => held ? "Sent: hands went to the desk, and hears you there now." : "Received. Transcribing…", counts: true},
+  "released": {after: OPEN, text: () => call?.turn.kind === "button" ? "Sent: hands went to the desk, and hears you there now." : "Received. Transcribing…", counts: true},
   // The clip was thrown away, so nothing of it was sent: it ends as a release ends it, and no reply is coming.
   "discarded": {after: OPEN, text: nothing, bad: true},
   "transcript": {after: ["released"], text: () => "Heard. Waiting for a reply…", counts: true},
@@ -203,8 +203,8 @@ const LINES = {
 };
 
 // [LAW:single-enforcer] the wake's turn is open until hands says it is over, and the page never guesses: its press `unopened`, or
-// its clip `released` or `discarded`. Nothing else closes it but the page letting go of it as its microphone falls asleep, and a
-// turn the button took over has no word of the wake's to wait on.
+// its clip `released` or `discarded`. Only two things end it before that: a press, which takes the turn over and has no word of
+// the wake's to wait on, and the page letting go of it as its audio stops running under it.
 function turnTold(made, message) {
   const turn = made.turn;
   switch (turn.kind) {
@@ -269,7 +269,8 @@ function drawNote() {
   else if (listening?.phase === "loading" && listening.waiting !== null) notes.push(`The wake word is waiting on hands: ${listening.waiting}.`);
   if (lockWhy !== null) notes.push(`The screen may go to sleep, which stops the wake word: ${lockWhy}.`);
   if (keptWhy !== null) notes.push(`This browser will not keep the wake word's choice: ${keptWhy}.`);
-  if (media !== null && media.unwoken !== null) notes.push(`The microphone is asleep, so hands hears nothing from this phone: ${media.unwoken}. A press of the button wakes it.`);
+  // [LAW:one-source-of-truth] said from the audio's own state, with why its last resume failed where one has.
+  if (media !== null && media.audio.state !== "running") notes.push(`The microphone is asleep, so hands hears nothing from this phone${media.resumeError === null ? "" : `: ${media.resumeError}`}. A press of the button wakes it.`);
   wakeNote.textContent = notes.join(" ");
   wakeNote.classList.toggle("bad", listening?.phase === "failed");
 }
@@ -352,60 +353,63 @@ async function open() {
   audio.createMediaStreamSource(stream).connect(tap).connect(mute).connect(audio.destination);
   // A microphone taken away (unplugged, or by another app) sends nothing again: no call made over it would be heard.
   stream.getAudioTracks().forEach((track) => { track.onended = () => end("The microphone was taken away. Press Connect to open it again."); });
-  const taken = {stream, audio, tap, unwoken: null};
-  // [LAW:single-enforcer] the browser's word on whether the microphone runs is heard here, from the audio it runs on, in the
-  // order it comes with the page's presses and wakes: a turn the page holds as the microphone falls asleep is let go of, the
-  // call that is up is told, and the microphone is woken.
+  const taken = {stream, audio, tap, resumeError: null};
+  // [LAW:single-enforcer] the browser's word on whether the page's audio runs is heard here, in the order it comes with the
+  // page's presses and wakes. A turn the page holds as its audio stops running is let go of, for nothing more of it is coming;
+  // the call that is up is told the new state, and the audio is resumed. `was` is the state before this change, which the
+  // event does not carry, so a turn made over audio that never ran is ended only by its own lift, or by a later stop.
   let was = audio.state;
   audio.onstatechange = () => {
-    const fell = was === "running" && audio.state !== "running";
+    const stopped = was === "running" && audio.state !== "running";
     was = audio.state;
-    if (audio.state === "running") { taken.unwoken = null; drawNote(); }
-    if (fell) asleep();
+    // A failed resume is of the state it was made in.
+    taken.resumeError = null;
+    if (stopped && call !== null && call.turn.kind !== "waiting") releaseTurn(audio.state);
     call?.tell(microphone(taken));
-    wake();
+    drawNote();
+    resumeAudio();
   };
   return taken;
 }
 
 // [LAW:one-source-of-truth] the page's one report of its microphone, from one fact: the state of the audio it runs on, as the
-// browser has it, and, while it sleeps, why its last waking failed, null while none has. hands records it, and it ends nothing.
-function microphone({audio, unwoken}) {
-  return audio.state === "running" ? {kind: "microphone", state: "running"} : {kind: "microphone", state: audio.state, why: unwoken};
+// browser has it, and, while it does not run, why its last resume failed, null while none has. hands records it, and it ends
+// nothing.
+function microphone({audio, resumeError}) {
+  return audio.state === "running" ? {kind: "microphone", state: "running"} : {kind: "microphone", state: audio.state, why: resumeError};
 }
 
-// [LAW:single-enforcer] the one waking of the microphone. A browser may put it to sleep (sending the page to the background,
-// locking the screen, lending the phone's audio to a call, Siri or an alarm): it is woken as it falls asleep, as a call is made
-// over it, as the page comes back to the front, and at a press, the gesture a browser may ask for. One that will not wake is
-// told to hands and said on the page, and no call is ended for it.
-function wake() {
-  const woken = media;
-  if (woken === null || woken.audio.state === "running") return;
-  woken.audio.resume().catch((error) => {
-    // A microphone let go of meanwhile, or woken meanwhile by another waking, sleeps for no reason of this one's.
-    if (media !== woken || woken.audio.state === "running") return;
-    woken.unwoken = wording(error);
-    call?.tell(microphone(woken));
+// [LAW:single-enforcer] the one resume of the page's audio, which a browser suspends as the page goes to the background, the
+// screen locks, or a call, Siri or an alarm takes the phone's audio. One that fails is told to hands and said on the page, and
+// ends no call: a press resumes it, the gesture a browser may wait for.
+function resumeAudio() {
+  const taken = media;
+  if (taken === null) return;
+  taken.audio.resume().catch((error) => {
+    // A microphone let go of meanwhile is closed, and no longer the page's to tell of.
+    if (media !== taken) return;
+    taken.resumeError = wording(error);
+    call?.tell(microphone(taken));
     drawNote();
   });
 }
 
-// The microphone fell asleep under a turn the page holds: the page lets go of it at once, naming the press or wake that opened
-// it, and hands sends the clip as it stands, for nothing more of it is coming. Only the page sees its presses, its wakes and
-// its microphone in one order, so the end is the page's own; a microphone asleep with no turn held ends nothing.
-function asleep() {
-  if (call === null || (!held && call.turn.kind === "waiting")) return;
-  if (held) { held = false; talk.classList.remove("held"); }
-  if (clip?.milestone === "held" || clip?.milestone === "woken") show({...clip, milestone: "slept", released: performance.now()});
-  call.release();
+// [LAW:single-enforcer] the one letting go of the turn the page holds, for `cause`: its button let go of it (`button`), or its
+// audio stopped running under it, in the browser's word. The page says so, and hands ends the turn the press or wake opened,
+// as it stands, and no other. Only the page sees its presses, its wakes and its audio in one order, so the end is the page's.
+function releaseTurn(cause) {
+  talk.classList.remove("held");
+  if (clip?.milestone === "held" || clip?.milestone === "woken") show({...clip, milestone: cause === "button" ? "sent" : "suspended", released: performance.now()});
+  call.release(cause);
 }
 
 async function connect(claim) {
   talk.disabled = true;
   if (!media) media = await open();
   const taken = media, {audio, tap} = taken;
-  // Not waited on: a browser may hold a waking until a press, and the call made meanwhile tells hands its microphone sleeps.
-  wake();
+  // [LAW:no-ambient-temporal-coupling] not waited on: a browser may hold a resume until a press, and the call made meanwhile
+  // tells hands its microphone does not run, as its channel opens and as that changes.
+  resumeAudio();
   const pc = new RTCPeerConnection();
   pc.addTransceiver("audio", {direction: "recvonly"});
   pc.ontrack = (event) => { out.srcObject = new MediaStream([event.track]); out.play(); };
@@ -427,7 +431,7 @@ async function connect(claim) {
     const listening = made.listening;
     if (listening?.phase === "ready") {
       listening.started.feed(data);
-      if (made.turn.kind === "waiting") listening.ring.push(data);
+      if (made.sending === "quiet") listening.ring.push(data);
     }
     pending.push(data); count += data.length;
     if (count >= per) flush();
@@ -437,7 +441,7 @@ async function connect(claim) {
   function send(data) { if (channel.readyState === "open") channel.send(data); }
   function tell(message) { send(JSON.stringify(message)); }
   function flush() {
-    if (count) send(made.turn.kind === "waiting" ? JSON.stringify({kind: "quiet", samples: count}) : pcm(pending));
+    if (count) send(made.sending === "quiet" ? JSON.stringify({kind: "quiet", samples: count}) : pcm(pending));
     pending = []; count = 0;
   }
   // Each edge of a turn goes out after the one before it has: a press made while a release still waits on its mark is sent
@@ -449,15 +453,15 @@ async function connect(claim) {
   let edges = 0;
   // An edge of a turn waits for the mark to come back through the tap, so every block the tap had when the turn moved has
   // been gathered, and it is flushed as the side of the edge it was gathered on: a count before a press, audio before a
-  // release or before hands' word that a wake's turn is over. Then `act` moves the turn.
+  // release or before hands' word that a wake's turn is over. Then `act` moves what the page sends.
   const edge = (act) => { edges += 1; sent = sent.then(() => new Promise((done) => {
     marked = () => { try { act(); } finally { edges -= 1; done(); } };
     tap.port.postMessage(tag);
   })); };
-  // The turn closes: the ring is emptied, so it holds only what the microphone made after it, as the Mac's clip owner clears
-  // what it kept as a clip ends.
-  const waiting = () => {
-    made.turn = {kind: "waiting"};
+  // The turn's audio ends: the microphone goes as counts again, and the ring is emptied, so it holds only what the
+  // microphone made after it, as the Mac's clip owner clears what it kept as a clip ends.
+  const quieten = () => {
+    made.sending = "quiet";
     const listening = made.listening;
     if (listening?.phase === "ready") listening.ring.empty();
   };
@@ -471,9 +475,11 @@ async function connect(claim) {
     for (const kept of cut(listening.ring.empty(), per)) send(kept);
     pending = []; count = 0;
     tell({kind: "wake", score});
-    // A wake is a press hands numbers, in the order it hears them.
+    // A wake is a press hands numbers, in the order it hears them. It makes its own cut, with no edge ahead of it: the ring
+    // went before the wake, and the microphone goes as audio from here.
     const press = ++made.presses;
     made.turn = {kind: "waking", press};
+    made.sending = "audio";
     show({press, number: null, milestone: "woken", at: null, released: null, heard: null, wake: listening.phrase});
   }
   // [LAW:types-are-the-program] The detector of this call is what is true of it and nothing else: `importing`, its script on its
@@ -536,21 +542,24 @@ async function connect(claim) {
   }
   // Each press is numbered in the call, as hands numbers the presses it hears over the ordered channel.
   const made = call = {pc, channel, ended: false, presses: 0, tell,
-    // What the microphone is going to: `waiting` for a turn, `waking` and `wake` for the wake's, or the button's, each turn with
-    // the number of the press or wake that opened it.
+    // [LAW:one-source-of-truth] the turn the page holds, as the user made it, from the moment they made it: `waiting` for one,
+    // `waking` and `wake` for the wake's, or the button's, each with the number of the press or wake that opened it.
     turn: {kind: "waiting"},
+    // What the page sends of its microphone: `audio` inside a turn, `quiet` outside one. It follows the turn, moved at each
+    // edge's mark, so no sample of one side rides in a message of the other.
+    sending: "quiet",
     listening: null,
     listen,
     // The detector ended with the call, which says nothing: hands is at the desk again as the call goes.
     retire() { this.listening?.stop(); this.listening = null; },
     // The wake word turned off: no detector, while the call goes on.
     unlisten() { if (this.listening !== null) leave(null); },
-    press() { const press = ++this.presses; edge(() => { send("press"); made.turn = {kind: "button", press}; }); return press; },
-    // The turn the page holds let go of, its button lifted or its microphone fallen asleep under it, naming the press that
-    // opened it: hands ends that turn and no other, however late this reaches it.
-    release() { edge(() => { if (made.turn.kind !== "waiting") tell({kind: "release", press: made.turn.press}); waiting(); }); },
-    // The wake's turn is over on hands' word, unless a press has taken it over in the meantime.
-    close() { const turn = this.turn; edge(() => { if (made.turn === turn) waiting(); }); },
+    press() { const press = ++this.presses; this.turn = {kind: "button", press}; edge(() => { send("press"); made.sending = "audio"; }); return press; },
+    // The turn the page holds let go of, for `cause`, naming the press that opened it: hands ends that turn and no other,
+    // however late this reaches it.
+    release(cause) { const {press} = this.turn; this.turn = {kind: "waiting"}; edge(() => { tell({kind: "release", press, cause}); quieten(); }); },
+    // The wake's turn is over on hands' word.
+    close() { this.turn = {kind: "waiting"}; edge(quieten); },
   };
   channel.onopen = () => {
     wanted = true; tries = 0;
@@ -613,7 +622,6 @@ async function watch(made) {
 function hangUp() {
   clearTimeout(retry); retry = null;
   if (call) { call.ended = true; call.retire(); call.channel.close(); call.pc.close(); call = null; }
-  held = false;
   letGo();
   drawNote();
   syncLock();
@@ -640,7 +648,8 @@ function end(why) {
   hangUp();
   if (media) {
     media.stream.getTracks().forEach((t) => t.stop());
-    // A microphone let go of is told as nothing: no call is left to carry it, and `closed` is no state of one that runs.
+    // [LAW:no-ambient-temporal-coupling] a microphone let go of is heard from no more, as it closes or after: whatever call is
+    // made next is over a microphone of its own.
     media.audio.onstatechange = null;
     media.audio.close();
     media = null;
@@ -657,25 +666,23 @@ function place(claim) {
 
 function down(event) {
   event.preventDefault();
+  // [LAW:single-enforcer] a button disabled, as a call is being made, takes no press: Chrome and WebKit still deliver its
+  // pointer events (measured 2026-11-29), and a second Connect would open a second microphone over the first.
+  if (talk.disabled) return;
   // A page whose address carries no key never takes the microphone for a call hands would refuse; whether a key it
   // carries is the phone's is hands' to say.
   if (!carriesKey) { say("Open this page from the address `hands phone` prints.", true); return; }
   if (!call && !retry) { place("take"); return; }
-  if (!call || call.channel.readyState !== "open" || held) return;
-  wake();
+  if (!call || call.channel.readyState !== "open" || call.turn.kind === "button") return;
+  resumeAudio();
   talk.setPointerCapture(event.pointerId);
-  held = true;
   talk.classList.add("held");
   // A new clip takes the place of the one shown: what is shown from here is this clip's.
   show({press: call.press(), number: null, milestone: "held", at: null, released: null, heard: null});
 }
 
 function up() {
-  if (!held) return;
-  held = false;
-  talk.classList.remove("held");
-  if (clip?.milestone === "held") show({...clip, milestone: "sent", released: performance.now()});
-  call.release();
+  if (call?.turn.kind === "button") releaseTurn("button");
 }
 
 talk.addEventListener("pointerdown", down);
@@ -687,7 +694,7 @@ talk.addEventListener("contextmenu", (event) => event.preventDefault());
 document.addEventListener("visibilitychange", () => {
   syncLock();
   if (document.hidden) { up(); return; }
-  wake();
+  resumeAudio();
   if (retry) { clearTimeout(retry); retry = null; place("resume"); }
 });
 wakeButton.addEventListener("click", () => setWake(!wakeOn));
