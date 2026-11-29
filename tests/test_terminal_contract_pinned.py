@@ -15,6 +15,10 @@ pytestmark = pytest.mark.outside
 
 # What the model's reply to the turn a paste is sent as says.
 READ = "I read it."
+# The command the case waits on a permission dialog for: a symlink, which no setting of the brain's allows, so Claude Code
+# asks about it in default mode. The machine's policy CI writes allows it (tests/test_workflows.py holds that), so a Claude
+# Code that applied that policy would run it without asking, and the case would wait for a dialog that never comes.
+LINK = "ln -s target"
 
 
 class Pinned:
@@ -25,9 +29,8 @@ class Pinned:
         self.mock_api = mock_api
 
     async def at_dialog(self) -> None:
-        # A symlink is a command no setting of the brain's allows, so Claude Code asks about it in default mode.
         self.mock_api.script("1-left", {"bodyContains": [TURN, RESULT]}, {"type": "text", "text": "I left it unmade."})
-        self.mock_api.script("2-link", {"lastUserContains": ["link the file"], "bodyContains": [TURN]}, {"type": "tool_use", "name": "Bash", "input": {"command": f"ln -s target {self.hands.workdir / 'made'}"}}, stop="tool_use")
+        self.mock_api.script("2-link", {"lastUserContains": ["link the file"], "bodyContains": [TURN]}, {"type": "tool_use", "name": "Bash", "input": {"command": f"{LINK} {self.hands.workdir / 'made'}"}}, stop="tool_use")
         await self.hands.connected()
         await self.hands.say("link the file")
         await self.hands.until(lambda: len(self.hands.held()) == 1 and QUESTION in self.hands.shown())
