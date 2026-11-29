@@ -85,30 +85,30 @@ class SummaryStore:
 
 @dataclass(frozen=True)
 class Sighted:
-    """A backlog read fresh, and every summary already said of it, by id."""
+    """A backlog read fresh with its tickets' words, and every summary already said of it, by id."""
 
-    backlog: tracker.Backlog
+    described: tracker.Described
     said: Mapping[str, str]
 
 
 async def sighted(lit: tracker.Lit, store: SummaryStore, project: Path) -> Sighted | tracker.Untracked:
     """The backlog in `project` read fresh with every summary already said of it, or that lit has no workspace there;
     raises LitFailed when lit cannot say, and Rejected when what it said does not parse."""
-    match await tracker.read_backlog(lit, project):
+    match await tracker.read_described(lit, project):
         case tracker.Untracked() as untracked:
             return untracked
-        case backlog:
-            return sighting(store, project, backlog)
+        case described:
+            return sighting(store, project, described)
 
 
-def sighting(store: SummaryStore, project: Path, backlog: tracker.Backlog) -> Sighted:
-    """`backlog`, already read from `project`, with every summary already said of it.
+def sighting(store: SummaryStore, project: Path, described: tracker.Described) -> Sighted:
+    """`described`, already read from `project`, with every summary already said of it.
 
     [LAW:one-source-of-truth] the one place a backlog read to be shown is a sighting, whoever shows it: what it finds unsaid is asked
     for, to be said in the background, never while the read waits.
     """
-    reckoning = store.reckon(backlog.thing())
-    # A thing waiting on its parts has a part due, so nothing due is nothing to say: no pass, and no export for it.
+    reckoning = store.reckon(described.thing())
+    # A thing waiting on its parts has a part due, so nothing due is nothing to say: no pass, and no read of lit for it.
     if reckoning.due:
         store.want(project)
-    return Sighted(backlog, reckoning.said)
+    return Sighted(described, reckoning.said)

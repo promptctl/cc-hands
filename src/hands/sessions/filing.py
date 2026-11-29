@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 from hands.sessions.audit import SEGMENT_GLOB
-from hands.sessions.backlog import Backlog, Ticket
+from hands.sessions.backlog import Issue, Workspace
 from hands.sessions.grouping import Group
 from hands.visible import VISIBLE
 
@@ -51,14 +51,14 @@ class Again:
 Filing = New | Again
 
 
-def filings(groups: Iterable[Group], backlog: Backlog) -> tuple[Filing, ...]:
+def filings(groups: Iterable[Group], workspace: Workspace) -> tuple[Filing, ...]:
     """What to file for each group, in the order the groups are given; a group with nothing new files nothing."""
-    return tuple(filing for group in groups if (filing := _filing(group, backlog)) is not None)
+    return tuple(filing for group in groups if (filing := _filing(group, workspace)) is not None)
 
 
-def _filing(group: Group, backlog: Backlog) -> Filing | None:
-    tickets = _standing(group, backlog)
-    told = max((seen for ticket in tickets for seen in _told(group, ticket, backlog)), default=None)
+def _filing(group: Group, workspace: Workspace) -> Filing | None:
+    tickets = _standing(group, workspace)
+    told = max((seen for ticket in tickets for seen in _told(group, ticket, workspace)), default=None)
     fresh = tuple(sighting for sighting in group.sightings if told is None or sighting.at > told)
     if not fresh:
         return None
@@ -67,26 +67,26 @@ def _filing(group: Group, backlog: Backlog) -> Filing | None:
     return New(since) if working is None else Again(working, since)
 
 
-def _standing(group: Group, backlog: Backlog) -> tuple[Ticket, ...]:
+def _standing(group: Group, workspace: Workspace) -> tuple[Issue, ...]:
     """The tickets that have the group, in rank order: those carrying its label, and each ticket one was closed into,
     as far down the chain of closings as it goes. A chain that comes back on itself ends at the first ticket met twice."""
     standing: set[str] = set()
-    for ticket in (ticket for ticket in backlog.kept.values() if group.label in ticket.labels):
+    for ticket in (ticket for ticket in workspace.kept.values() if group.label in ticket.labels):
         while ticket.id not in standing:
             standing.add(ticket.id)
-            if ticket.redirect_target is None or ticket.redirect_target not in backlog.kept:
+            if ticket.redirect_target is None or ticket.redirect_target not in workspace.kept:
                 break
-            ticket = backlog.kept[ticket.redirect_target]
-    # The backlog keeps its tickets in rank order.
-    return tuple(ticket for ticket in backlog.kept.values() if ticket.id in standing)
+            ticket = workspace.kept[ticket.redirect_target]
+    # The workspace keeps its tickets in rank order.
+    return tuple(ticket for ticket in workspace.kept.values() if ticket.id in standing)
 
 
-def _told(group: Group, ticket: Ticket, backlog: Backlog) -> Iterable[datetime]:
+def _told(group: Group, ticket: Issue, workspace: Workspace) -> Iterable[datetime]:
     """Each time `ticket` says the backlog was told of the group up to: when it was closed, and each time a body the
     pass wrote on it says the group was last seen."""
     if ticket.closed_at is not None:
         yield ticket.closed_at
-    bodies = (ticket.description, *(comment.body for comment in backlog.comments.get(ticket.id, ())))
+    bodies = (ticket.description, *(comment.body for comment in workspace.comments.get(ticket.id, ())))
     for body in bodies:
         for found in _LAST_SEEN.finditer(body):
             if found["label"] == group.label:

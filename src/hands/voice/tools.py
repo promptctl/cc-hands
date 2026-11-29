@@ -36,7 +36,7 @@ from hands.core.turn import Budget, Happening, Opening, body, describe, turns
 from hands.sessions.child import Children
 from hands.sessions.processes import Processes
 from hands.sessions.backfill import Reading, read_transcript
-from hands.sessions.backlog import BACKLOG, Backlog, Lit, LitFailed, Untracked
+from hands.sessions.backlog import BACKLOG, Backlog, Epic, Listed, Lit, LitFailed, Ticket, Untracked, Workspace, lookup, read_done, read_words, read_workspace, ticket_id, tracked
 from hands.sessions import catchup, closesession, panes, startsession
 from hands.sessions.terminals import Terminals
 from hands.sessions.audit import Record
@@ -387,84 +387,136 @@ def backlog_tools(sessions: Sessions, store: SummaryStore, lit: Lit) -> list[Too
         Args:
             session: The id, from list_sessions, of a session working in the project.
         """
-        match await _backlog(sessions, store, session, lit):
-            case str() as error:
-                return {"error": error}
-            case Untracked(project) as untracked:
-                return {"directory": str(project), "tracked": False, "why": untracked.why, "items": []}
-            case (project, Sighted(backlog=backlog, said=said)):
-                roots = backlog.roots()
-                return {
-                    "directory": str(project),
-                    **({"summary": said[BACKLOG]} if BACKLOG in said else {}),
-                    "items": [_ticket_line(backlog, said, id) for id in roots],
-                    "unsummarised": sum(id not in said for id in roots),
-                }
+        return await _answered(sessions, session, lambda project: _backlog(lit, store, project), _no_backlog)
 
     async def read_ticket(session: str, ticket: str, full: bool = False) -> Result:
         """One ticket or epic from a session's project backlog: its summary, where it sits, and what is still open under it.
 
         Call this when the user asks about a ticket or an epic, such as how an epic is going. Set `full` only when
         the user wants the detail the summary leaves out: it hands over the ticket's whole description and every
-        comment on it, which is long.
+        comment on it, which is long. A ticket the backlog no longer holds, closed, put away or deleted, is handed
+        over by its title and its `state` as lit lists it, such as `closed`, `closed:duplicate+archived` or
+        `open+deleted`.
 
         Args:
             session: The id, from list_sessions, of a session working in the project.
             ticket: The ticket's id, from read_backlog or an earlier read_ticket.
             full: True to be handed the ticket's own words: its description and its comments.
         """
-        match await _backlog(sessions, store, session, lit):
-            case str() as error:
-                return {"error": error}
-            case Untracked(project) as untracked:
-                return {"error": f"{project} has no backlog, so no ticket {ticket}: {untracked.why}"}
-            case (_, Sighted(backlog=backlog)) if ticket not in backlog.tickets:
-                return {"error": f"the backlog has no ticket {ticket}"}
-            case (_, Sighted(backlog=backlog, said=said)):
-                parent = backlog.parent.get(ticket)
-                found = backlog.tickets[ticket]
-                return {
-                    **_ticket_line(backlog, said, ticket),
-                    **({} if parent is None else {"parent": _ticket_line(backlog, said, parent)}),
-                    "open_children": [_ticket_line(backlog, said, child) for child in backlog.open_children(ticket)],
-                    **({"description": found.description, "comments": [{"by": comment.by, "at": comment.at, "body": comment.body} for comment in backlog.comments.get(ticket, ())]} if full else {}),
-                }
+        try:
+            id = ticket_id(ticket)
+        except Rejected as error:
+            return {"error": str(error)}
+        return await _answered(sessions, session, lambda project: _ticket(lit, store, project, id, full), lambda untracked: {"error": f"{untracked.project} has no backlog, so no ticket {id}: {untracked.why}"})
 
     return [tool(read_backlog), tool(read_ticket)]
 
 
-async def _backlog(sessions: Sessions, store: SummaryStore, session: str, lit: Lit) -> tuple[Path, Sighted] | Untracked | str:
-    """The session's project and its backlog sighted there by `lit`; that lit has no workspace there, so it has no backlog; or
-    why it could not be read."""
+async def _answered(sessions: Sessions, session: str, answer: Callable[[Path], Awaitable[Result | Untracked]], untracked: Callable[[Untracked], Result]) -> Result:
+    """What `answer` says of the backlog of the project `session` works in, what the tool says where it has none
+    (`untracked`), or why it could not be read.
+
+    [LAW:single-enforcer] the one place a backlog tool's read of lit fails into its answer, whichever read it was: the
+    whole answer is read inside `tracked`, so a project lit holds no backlog in is said so whichever of its runs found it.
+    """
     member = sessions.membership(SessionId(session))
     if member is None:
-        return f"there is no session {session}"
+        return {"error": f"there is no session {session}"}
     try:
-        read = await sighted(lit, store, member.cwd)
+        match await tracked(member.cwd, answer(member.cwd)):
+            case Untracked() as none:
+                return untracked(none)
+            case answered:
+                return answered
     except (LitFailed, Rejected) as error:
         # [LAW:no-silent-failure] the model is told why it got nothing, and the log keeps it.
         logger.error(f"cannot read the backlog of session {session} in {member.cwd}: {error}")
-        return f"the backlog in {member.cwd} could not be read: {error}"
-    match read:
-        case Untracked():
-            return read
+        return {"error": f"the backlog in {member.cwd} could not be read: {error}"}
+
+
+def _no_backlog(untracked: Untracked) -> Result:
+    """read_backlog's answer for a project with no backlog: an empty one, and why."""
+    return {"directory": str(untracked.project), "tracked": False, "why": untracked.why, "items": []}
+
+
+async def _backlog(lit: Lit, store: SummaryStore, project: Path) -> Result | Untracked:
+    match await sighted(lit, store, project):
+        case Untracked() as untracked:
+            return untracked
+        case Sighted(described=backlog, said=said):
+            roots = backlog.roots()
+            done = await read_done(lit, project, backlog, roots)
+            return {
+                "directory": str(project),
+                **({"summary": said[BACKLOG]} if BACKLOG in said else {}),
+                "items": [_ticket_line(backlog, said, done, id) for id in roots],
+                "unsummarised": sum(id not in said for id in roots),
+            }
+
+
+async def _ticket(lit: Lit, store: SummaryStore, project: Path, ticket: str, full: bool) -> Result | Untracked:
+    match await sighted(lit, store, project):
+        case Untracked() as untracked:
+            return untracked
+        case Sighted(described=backlog, said=said) if ticket in backlog.tickets:
+            children, above = backlog.children.get(ticket, ()), backlog.above(ticket)
+            # How far each ticket handed over with its counts is: those the backlog holds, a parent outside it not.
+            done = await read_done(lit, project, backlog, [ticket, *children, *([above.id] if isinstance(above, Epic | Ticket) else [])])
+            placed = {
+                **_ticket_line(backlog, said, done, ticket),
+                **({} if above is None else {"parent": _parent_line(backlog, said, done, above)}),
+                "open_children": [_ticket_line(backlog, said, done, child) for child in children],
+            }
+            if not full:
+                return placed
+            description = backlog.descriptions[ticket]
         case Sighted():
-            return member.cwd, read
+            match (await lookup(lit, project, (ticket,))).get(ticket):
+                case None:
+                    return {"error": f"lit keeps no ticket {ticket} in {project}"}
+                case kept:
+                    placed = _kept_line(kept)
+            if not full:
+                return placed
+            # Its title with its description from the one document of its words, as a ticket the backlog holds has them.
+            words = (await read_words(lit, project, (ticket,)))[ticket]
+            placed, description = {**placed, "title": words.title}, words.description
+    # The export is the one place lit writes what was said on a ticket, a deleted one's included.
+    match await read_workspace(lit, project):
+        case Untracked() as untracked:
+            return untracked
+        case Workspace(comments=comments):
+            said_on = [{"by": comment.by, "at": comment.at.isoformat(), "body": comment.body} for comment in comments.get(ticket, ())]
+            return {**placed, "description": description, "comments": said_on}
 
 
-def _ticket_line(backlog: Backlog, said: Mapping[str, str], id: str) -> dict[str, object]:
-    """A ticket as the backlog tools hand it over: its summary where one is said, its state, and for a parent, how far its children are."""
+def _ticket_line(backlog: Backlog, said: Mapping[str, str], done: Mapping[str, int], id: str) -> dict[str, object]:
+    """A ticket of the backlog as the backlog tools hand it over: its summary where one is said, its state, and for a
+    parent, how far its children are: those in the backlog, and those `done` counts lit closed."""
     ticket = backlog.tickets[id]
-    children = backlog.children.get(id, ())
-    open_children = backlog.open_children(id)
+    open_children = len(backlog.children.get(id, ()))
     return {
         "id": id,
         "title": ticket.title,
         **({"summary": said[id]} if id in said else {}),
         # An epic has no status of its own in lit; how far it is lies in its children's counts.
         **({} if ticket.status is None else {"status": ticket.status}),
-        **({"children_open": len(open_children), "children_done": len(children) - len(open_children)} if children else {}),
+        **({"children_open": open_children, "children_done": done[id]} if open_children or done[id] else {}),
     }
+
+
+def _parent_line(backlog: Backlog, said: Mapping[str, str], done: Mapping[str, int], parent: Epic | Ticket | Listed) -> dict[str, object]:
+    """A ticket's parent as the backlog tools hand it over: as a ticket of the backlog, or as lit lists it outside."""
+    match parent:
+        case Epic(id=id) | Ticket(id=id):
+            return _ticket_line(backlog, said, done, id)
+        case Listed() as kept:
+            return _kept_line(kept)
+
+
+def _kept_line(kept: Listed) -> dict[str, object]:
+    """A ticket the backlog does not hold, as the backlog tools hand it over: its title and its state as lit lists it."""
+    return {"id": kept.id, "title": kept.title, "state": str(kept.state)}
 
 
 def standing(sessions: Sessions) -> list[dict[str, str]]:

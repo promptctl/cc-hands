@@ -1655,13 +1655,26 @@ one file.
 A project's backlog is too large to read raw into a spoken conversation: 132 open links
 tickets are ~145K tokens through `lit show`, and one summary each is ~3K. So
 `read_backlog` and `read_ticket` serve a summary per ticket from the summary store, and
-the ticket's own words only when asked (`full`). The backlog is read fresh from
-`lit export` at every call (`hands.sessions.backlog`); the store holds only summaries.
+the ticket's own words only when asked (`full`). The backlog is read fresh from lit at
+every call (`hands.sessions.backlog`); the store holds only summaries. It is asked for alone:
+`lit ls` says which tickets are unfinished and where each is, in the order lit lists them, a listing by id
+says what lit did with a parent it names and does not list, and the same listing by the
+listed ids as yaml gives their words, title and description from one document (`read_described`), which only what is said of
+the backlog needs: a leveling on the backlog page reads the tree alone (`read_backlog`). The
+runs are made one after another, so a read that fails leaves no lit of its own running. So a
+read costs what the backlog holds, and the voice tools' count of the work done beneath an epic
+the ids of its closed children (`read_done`), never the rest of the workspace's history: `lit export`,
+which writes every ticket, comment and event, had passed the 16 MiB hands reads of lit in
+projects with a long history. Only what no listing holds is read from the export
+(`read_workspace`): what was said on a ticket, which `read_ticket` hands over with `full` and
+a note on the backlog page is settled by, and when and into what a ticket was closed, which
+`hands file-tickets` reads beside them.
 
 A summary is keyed by a digest of what it was made from (`hands.core.summaries`): the
 summariser's instruction, the thing's own text, and the summary of each thing under it.
-The tree is the backlog over its unfinished tickets with no unfinished parent (epics, loose
-tickets, and follow-ups filed under a closed ticket), each over its unfinished children. Editing one ticket changes its key and its ancestors' and no other,
+The tree is the backlog over its tickets with no parent in it (epics, loose tickets, and
+follow-ups filed under a closed ticket), each over its children: lit's listing holds no
+closed ticket, and no epic whose every ticket is closed. Editing one ticket changes its key and its ancestors' and no other,
 and stops rising at the first summary that comes back unchanged; a rerank or a status
 change changes no key; an edit to the instruction changes every backlog key (a turn's key
 is its identity, below). The rows live in
@@ -1676,7 +1689,7 @@ calls, failed calls, and stray reply lines, and the things a reply left out (`le
 what each failed call raised (`errors`), and, once lit has answered, whether it has a workspace there (`tracked`). A
 directory lit has none in — `lit init` never ran, or it is in no git repository — has no
 backlog: its pass is ok, `tracked` false and every count zero, and `read_backlog` answers an
-empty backlog with `tracked` false. A pass fails with lit's error when the export could not
+empty backlog with `tracked` false. A pass fails with lit's error when the backlog could not
 be read, and with the last failed call's error when one failed, either kind of pass. A tool
 never waits on it: a thing with no summary yet is served by its title and counted in
 `unsummarised`. Measured 2026-09-29 on this repo: 52 summaries in 5 calls and 45 s cold,
@@ -2326,13 +2339,13 @@ were typed. A request without the key or with no words is refused, and its event
 **The backlog page is a project's lit backlog, ordered by dragging** (`hands.voice.backlogpage`).
 It is served beside the conversation page, at `/backlog?project=<directory>`, under the same key.
 Every read is `sighted` (`hands.voice.summaries`), the one read of a backlog the `read_backlog`
-tool makes too: `lit export` run fresh, each ticket's summary from the summary store, and, while
+tool makes too: the backlog lit lists, read fresh, each ticket's summary from the summary store, and, while
 any ticket is unsaid, the project asked for to be said in the background, once however its path is
 spelled. Every keyed route of the pages beside the phone's checks the key in one place
-(`hands.voice.keyed`). The page draws the unfinished roots in rank order,
-each over its unfinished children, with the summary where one is said and never the description.
-lit ranks a ticket only among those inside the same parent (`Backlog.inside`: a listed or an
-archived parent; one deleted frames nothing), and a rank across parents is not refused by lit: it
+(`hands.voice.keyed`). The page draws the backlog's roots in the order lit lists them: lit's roots in rank order, and
+a ticket inside an epic lit closed or archived in that epic's place; each over its children, with the summary where one is said and never the description.
+lit ranks a ticket only among those inside the same parent (`Backlog.above`: a parent lit keeps,
+in the backlog, closed, or archived; one deleted frames nothing), and a rank across parents is not refused by lit: it
 ranks the parent instead and exits 0. So a drop is parsed against a fresh read by `Backlog.move`,
 which refuses any move outside one frame; it is made with `lit rank --above` or `--below`; and the
 read after it must have the ticket directly beside its target, or the answer is a conflict saying
@@ -2352,12 +2365,13 @@ Each epic is drawn shut, with how many open tickets it holds, until it is tapped
 epics are open is the page's own state, kept across every redraw. An epic with no open ticket beneath it is not drawn,
 as a finished one is not; the brain's summary still holds it. Every ticket inside an epic has a High, a Normal, and a
 Low button (`Level`, the one vocabulary the buttons, the titles, and the parse derive from), but for one whose epic lit
-ranks inside an epic it archived, where nothing can be made beside it. A press moves the ticket with `lit parent set`,
-keeping its id, into the epic of its epic's topic for that level: the epic, finished or not, the first ranked where
+ranks inside anything but the roots or an epic the backlog holds: lit files a ticket only inside an epic, and nothing is
+made inside work lit closed or put away. A press moves the ticket with `lit parent set`,
+keeping its id, into the epic of its epic's topic for that level: the epic lit lists, emptied or not, the first ranked where
 there are more, inside the same parent as the ticket's epic, whose lit topic is that of the ticket's epic and whose title is exactly `<topic> - <level>`, the
 topic's hyphens shown as spaces, as in `wake word - high` (`Backlog.level_epics`, the one way it is found; a press never
-makes a second epic for a level lit lists in the frame, and one lit archived is put away and not listed, so a press
-makes another epic for the level). lit holds which epic is which level, in its title and topic, read fresh; hands
+makes a second epic for a level lit lists in the frame; one whose every ticket is closed is finished work, and one lit
+archived is put away, and lit lists neither, so a press makes another epic for the level). lit holds which epic is which level, in its title and topic, read fresh; hands
 keeps none of it, and lit's own priority is not touched. Where there is none, `lit new --type epic` makes it in that
 parent, the backlog is read again to find it by its title and topic, and it is ranked through `Backlog.move` so the
 topic's levels stay high over normal over low: directly above the first of its epics for a lower level, else directly

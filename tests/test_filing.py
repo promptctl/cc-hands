@@ -14,6 +14,7 @@ import pytest
 
 from fakechildren import FakeChildren, exited
 from fakeparties import main_on_fakes
+import fakelit
 from hands.virtualclock import VirtualClock
 from hands.sessions import audit, backlog, filing, grouping
 from hands.sessions.audit import AuditLog, Entry, Logged, Transcribed
@@ -102,19 +103,20 @@ def test_every_kind_of_line_the_log_can_judge_a_warning_or_an_error_says_its_cau
     assert kinds - ALWAYS_INFO <= set(grouping.CAUSES)
 
 
-def issue(id: str, rank: str, status: str | None, description: str = "", **extra: object) -> dict[str, object]:
-    made: dict[str, object] = {"id": id, "title": id, "description": description, "issue_type": "bug" if status else "epic", "topic": "warnings", "rank": rank, **extra}
+def issue(id: str, status: str | None, description: str = "", **extra: str) -> dict[str, object]:
+    """A ticket of the warnings topic as lit's export holds it, titled by its id: a bug, or with no status an epic; one
+    closed was closed at noon unless `extra` says when."""
     closed = {"closed_at": "2026-10-24T12:00:00Z"} if status == "closed" and "closed_at" not in extra else {}
-    return made if status is None else {**made, "status": status, **closed}
+    return fakelit.issue(id, id, status, kind="bug" if status else "epic", topic="warnings", description=description, **closed, **extra)
 
 
 def export(issues: list[dict[str, object]], labels: dict[str, str] = {}, comments: list[tuple[str, str]] = []) -> bytes:
-    return json.dumps({
-        "version": 5, "workspace_id": "w", "issues": issues, "relations": [],
-        "comments": [{"id": f"c{at}", "issue_id": on, "body": body, "created_by": "hands", "created_at": f"2026-10-24T13:{at:02d}:00Z"} for at, (on, body) in enumerate(comments)],
-        "labels": [{"issue_id": on, "name": name, "created_at": "", "created_by": ""} for on, name in labels.items()],
-        "events": [], "purges": [], "plan_reviews": [],
-    }).encode()
+    """`issues` exported in the order given, with each one's label, and what was said on each, a minute apart."""
+    return fakelit.export(
+        issues, (),
+        [{"id": f"c{at}", "issue_id": on, "body": body, "created_by": "hands", "created_at": f"2026-10-24T13:{at:02d}:00Z"} for at, (on, body) in enumerate(comments)],
+        [{"issue_id": on, "name": name, "created_at": "", "created_by": ""} for on, name in labels.items()],
+    )
 
 
 def groups_of(tmp_path: Path) -> tuple[grouping.Group, ...]:
@@ -125,11 +127,11 @@ def test_each_group_no_ticket_has_is_a_new_ticket_and_the_same_lines_against_tho
     clock = Clock()
     write_audit(tmp_path / "audit", clock)
     groups = groups_of(tmp_path)
-    first = filing.filings(groups, parse_export(export([issue("e", "0", None)])))
+    first = filing.filings(groups, parse_export(export([issue("e", None)])))
     assert [type(each).__name__ for each in first] == ["New", "New"]
     # The tickets those make, as lit would hold them.
     filed = parse_export(export(
-        [issue("e", "0", None), *(issue(f"t{at}", f"{at + 1}", "open", filing.description(each.group, LOGS)) for at, each in enumerate(first))],
+        [issue("e", None), *(issue(f"t{at}", "open", filing.description(each.group, LOGS)) for at, each in enumerate(first))],
         labels={f"t{at}": each.group.label for at, each in enumerate(first)},
     ))
     assert filing.filings(groups, filed) == ()
@@ -160,7 +162,7 @@ def test_a_group_seen_again_is_a_comment_on_its_open_ticket_and_a_new_ticket_onc
     log.record(Logged(level="warning", source="hands.sessions.delta:_git", message="git add in /code/y did not answer in 0.2s", where="/x/delta.py:515", stacktrace=()))
     again = groups_of(tmp_path)
     held = parse_export(export(
-        [issue("e", "0", None), issue("t1", "1", "in_progress", told["t1"]), issue("t2", "2", "closed", told["t2"])],
+        [issue("e", None), issue("t1", "in_progress", told["t1"]), issue("t2", "closed", told["t2"])],
         labels={"t1": copy.label, "t2": git.label},
     ))
     [comment, new] = filing.filings(again, held)
@@ -170,7 +172,7 @@ def test_a_group_seen_again_is_a_comment_on_its_open_ticket_and_a_new_ticket_onc
     assert isinstance(new, filing.New) and [sighting.at for sighting in new.group.sightings] == [START + timedelta(minutes=7)]
     # A comment's Last seen line moves the cursor as a description's does.
     commented = parse_export(export(
-        [issue("e", "0", None), issue("t1", "1", "open", told["t1"]), issue("t3", "3", "open", filing.description(new.group, LOGS))],
+        [issue("e", None), issue("t1", "open", told["t1"]), issue("t3", "open", filing.description(new.group, LOGS))],
         labels={"t1": copy.label, "t3": git.label}, comments=[("t1", filing.comment(comment.group, LOGS))],
     ))
     assert filing.filings(again, commented) == ()
@@ -184,7 +186,7 @@ def test_a_group_whose_ticket_was_closed_into_another_is_a_comment_on_that_one(t
     log.record(broke("4ce425fb-670d-4936-b5c2-f9b045875d8d", "/tmp/d.jsonl", 9))
     again = groups_of(tmp_path)
     held = parse_export(export(
-        [issue("e", "0", None), issue("t1", "1", "closed", filing.description(copy, LOGS), resolution=resolution, redirect_target="t9"), issue("t9", "2", "open")],
+        [issue("e", None), issue("t1", "closed", filing.description(copy, LOGS), resolution=resolution, redirect_target="t9"), issue("t9", "open")],
         labels={"t1": copy.label},
     ))
     [comment] = [each for each in filing.filings(again, held) if each.group.label == copy.label]
@@ -196,10 +198,10 @@ def test_an_archived_ticket_still_says_how_far_its_group_was_told(tmp_path: Path
     write_audit(tmp_path / "audit", clock)
     groups = groups_of(tmp_path)
     archived = parse_export(export(
-        [issue("e", "0", None), *(issue(f"t{at}", f"{at + 1}", "closed", filing.description(group, LOGS), archived_at="2026-10-24T14:00:00Z") for at, group in enumerate(groups))],
+        [issue("e", None), *(issue(f"t{at}", "closed", filing.description(group, LOGS), archived_at="2026-10-24T14:00:00Z") for at, group in enumerate(groups))],
         labels={f"t{at}": group.label for at, group in enumerate(groups)},
     ))
-    assert archived.tickets.keys() == {"e"}
+    assert archived.unarchived.keys() == {"e"}
     assert filing.filings(groups, archived) == ()
 
 
@@ -211,8 +213,8 @@ def test_two_groups_closed_into_one_ticket_keep_their_own_cursors(tmp_path: Path
     later = next(group for group in groups_of(tmp_path) if group.label == copy.label)
     # The git group was last told after the copy group's new sighting; its line on the shared ticket is not the copy group's.
     held = parse_export(export(
-        [issue("e", "0", None), issue("t1", "1", "closed", filing.description(copy, LOGS), resolution="duplicate", redirect_target="t9"),
-         issue("t2", "2", "closed", "", resolution="duplicate", redirect_target="t9"), issue("t9", "3", "open")],
+        [issue("e", None), issue("t1", "closed", filing.description(copy, LOGS), resolution="duplicate", redirect_target="t9"),
+         issue("t2", "closed", "", resolution="duplicate", redirect_target="t9"), issue("t9", "open")],
         labels={"t1": copy.label, "t2": git.label},
         comments=[("t9", f"Last seen: 2026-10-24T13:00:00.000+00:00 ({git.label})")],
     ))
@@ -284,10 +286,10 @@ def test_file_tickets_names_an_epic_the_backlog_lists_or_fails_saying_so(tmp_pat
     write_audit(home / "audit", Clock())
     monkeypatch.chdir(repository)
     assert main_on_fakes(["--home", str(home), "file-tickets", "no-such-epic"], children_on=SpawnedChildren) == 1
-    assert f"hands file-tickets: the backlog in {repository} lists no epic no-such-epic" in capsys.readouterr().err
+    assert f"hands file-tickets: lit keeps no epic no-such-epic in {repository} that it has not archived" in capsys.readouterr().err
     assert bugs(repository) == []
     [event] = [line for line in map(json.loads, audit.forwards(home / "audit")) if line.get("event") == "tickets.file"]
-    assert (event["outcome"], event["error"]) == ("failed", f"the backlog in {repository} lists no epic no-such-epic")
+    assert (event["outcome"], event["error"]) == ("failed", f"lit keeps no epic no-such-epic in {repository} that it has not archived")
     # The command failed because the pass inside it did: one cause, and the next pass files it once.
     found = grouping.read(audit.forwards(home / "audit"))
     assert [group.origin for group in found.groups].count("tickets.file") == 1
@@ -376,7 +378,7 @@ def test_a_last_seen_line_the_pass_did_not_write_is_not_read_as_one(tmp_path: Pa
     write_audit(tmp_path / "audit", Clock())
     [copy, _] = groups_of(tmp_path)
     for said in (f"Last seen: yesterday ({copy.label})", f"Last seen: 2026-10-24T13:00:00 ({copy.label})"):
-        held = parse_export(export([issue("e", "0", None), issue("t1", "1", "open", said)], labels={"t1": copy.label}))
+        held = parse_export(export([issue("e", None), issue("t1", "open", said)], labels={"t1": copy.label}))
         [again] = filing.filings([copy], held)
         assert isinstance(again, filing.Again) and again.group.sightings == copy.sightings
 
@@ -393,11 +395,11 @@ def test_a_ticket_closed_answers_for_every_sighting_before_it_was_closed(tmp_pat
     log.record(broke("4ce425fb-670d-4936-b5c2-f9b045875d8d", "/tmp/d.jsonl", 9))
     [later, _] = groups_of(tmp_path)
     # Told up to 12:05, seen again at 12:06, and closed fixed at 12:30: nothing is new.
-    fixed = issue("t1", "1", "closed", filing.description(copy, LOGS), resolution="fixed", closed_at="2026-10-24T12:30:00Z")
-    assert filing.filings([later], parse_export(export([issue("e", "0", None), fixed], labels={"t1": copy.label}))) == ()
+    fixed = issue("t1", "closed", filing.description(copy, LOGS), resolution="fixed", closed_at="2026-10-24T12:30:00Z")
+    assert filing.filings([later], parse_export(export([issue("e", None), fixed], labels={"t1": copy.label}))) == ()
     # Seen again after it was closed, it is a new ticket of what came after.
-    early = issue("t1", "1", "closed", filing.description(copy, LOGS), resolution="fixed", closed_at="2026-10-24T12:05:30Z")
-    [new] = filing.filings([later], parse_export(export([issue("e", "0", None), early], labels={"t1": copy.label})))
+    early = issue("t1", "closed", filing.description(copy, LOGS), resolution="fixed", closed_at="2026-10-24T12:05:30Z")
+    [new] = filing.filings([later], parse_export(export([issue("e", None), early], labels={"t1": copy.label})))
     assert isinstance(new, filing.New) and [sighting.stamp for sighting in new.group.sightings] == ["2026-10-24T12:06:00.000+00:00"]
 
 
