@@ -98,12 +98,21 @@ async def test_a_system_sleep_cancelled_as_its_timer_fires_is_over_with_nothing_
     loop.set_exception_handler(None)
 
 
+@pytest.mark.parametrize("make", [lambda: SYSTEM, VirtualClock], ids=["system", "virtual"])
+async def test_a_block_entered_once_its_deadline_has_come_never_runs_and_is_timed_out(make: Callable[[], Clock]) -> None:
+    ran: list[str] = []
+    bound = make().timeout(0.0)
+    with pytest.raises(TimeoutError):
+        async with bound:
+            ran.append("ran")
+    assert (ran, bound.expired()) == ([], True)
+
+
 async def test_a_virtual_timeout_left_before_its_due_cancel_runs_leaves_no_cancel_behind() -> None:
     clock = VirtualClock()
-    done = asyncio.get_running_loop().create_future()
-    done.set_result(None)
-    async with clock.timeout(0.0):
-        await done
+    async with clock.timeout(1.0):
+        # Due here, its cancel runs on the loop's next step, after the block has ended.
+        clock.advance(1.0)
     await asyncio.sleep(0)
     assert asyncio.current_task().cancelling() == 0  # type: ignore[union-attr]
 

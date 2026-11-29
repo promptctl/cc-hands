@@ -24,6 +24,7 @@ from hands.core.status import Stamp
 if TYPE_CHECKING:
     import asyncio
     import queue
+    from types import TracebackType
 
 
 class Scheduled(Protocol):
@@ -33,13 +34,17 @@ class Scheduled(Protocol):
 
 
 class Timeout(AbstractAsyncContextManager["Timeout"], Protocol):
-    """`asyncio.Timeout` on a clock: the block it guards is cancelled and raises `TimeoutError` once `now()` reaches its
-    deadline, and a deadline of None never comes."""
+    """`asyncio.Timeout` on a clock: the block it guards is cancelled at its next wait once `now()` reaches its deadline,
+    and raises `TimeoutError`; a deadline of None never comes.
+
+    [LAW:dataflow-not-control-flow] a block entered once its deadline has come does not run, and raises `TimeoutError` as
+    it is entered: asyncio's runs it, so one that never waits would end ok past its deadline, and what a budget spent
+    before its work began came to would hang on the work's shape."""
 
     def reschedule(self, when: float | None) -> None: ...
 
     def expired(self) -> bool:
-        """Whether the deadline came due, so the block was cancelled by it."""
+        """Whether the deadline came due, so the block was cancelled by it or never ran."""
         ...
 
 
@@ -123,7 +128,7 @@ class SystemClock:
     def timeout(self, seconds: float | None) -> Timeout:
         import asyncio
 
-        return asyncio.timeout(seconds)
+        return _SystemTimeout(asyncio.timeout(seconds))
 
     def token(self, nbytes: int) -> str:
         import secrets
@@ -140,6 +145,33 @@ class SystemClock:
 
     def take[T](self, source: queue.Queue[T] | queue.SimpleQueue[T], seconds: float) -> T:
         return source.get(timeout=seconds)
+
+
+class _SystemTimeout:
+    """`asyncio.Timeout`, held to the Clock's `Timeout`: a block entered once its deadline has come does not run."""
+
+    def __init__(self, timeout: asyncio.Timeout) -> None:
+        self._timeout = timeout
+        self._refused = False
+
+    async def __aenter__(self) -> _SystemTimeout:
+        import asyncio
+
+        when = self._timeout.when()
+        if when is not None and when <= asyncio.get_running_loop().time():
+            self._refused = True
+            raise TimeoutError
+        await self._timeout.__aenter__()
+        return self
+
+    async def __aexit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> bool | None:
+        return await self._timeout.__aexit__(kind, error, trace)
+
+    def reschedule(self, when: float | None) -> None:
+        self._timeout.reschedule(when)
+
+    def expired(self) -> bool:
+        return self._refused or self._timeout.expired()
 
 
 SYSTEM = SystemClock()

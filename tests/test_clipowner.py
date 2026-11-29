@@ -316,19 +316,24 @@ async def test_a_hearing_that_never_returns_fails_on_its_event_and_the_listener_
         # [LAW:no-ambient-temporal-coupling] the clock moves once the hung hearing is inside its bound.
         await clock.scheduled(clock.at + clipowner.HEARING_SECONDS)
         clock.advance(clipowner.HEARING_SECONDS)
-        # Returned once the hung one failed, the next hearing has its whole bound.
+        # Returned at HEARING_SECONDS, the next hearing's bound runs from there.
         await rig.frame(down, frame_of(3))
         await rig.until(lambda: ("barge_in", 1, 0.0) in rig.seen.seen)
         failed, heard = rig.events("hearing")
-        assert (failed.outcome, failed.error) == ("failed", "TimeoutError: ")
+        assert (failed.outcome, failed.error) == ("failed", f"TimeoutError: nothing after {clipowner.HEARING_SECONDS:g} s")
         assert heard.outcome == "ok"
 
 
 async def test_a_hearing_queued_behind_a_hung_one_is_given_what_is_left_of_its_own_bound() -> None:
+    ran: list[str] = []
+    answered = asyncio.get_running_loop().create_future()
+
     async def too_late() -> Heard:
+        ran.append("too late")
         return Heard("too long in line", 0.0)
 
     async def in_time() -> Heard:
+        await answered
         return Heard("in time", 0.5)
 
     # Returned with the hung one, a hearing whose bound runs out as the hung one's does; and one returned halfway through.
@@ -345,14 +350,19 @@ async def test_a_hearing_queued_behind_a_hung_one_is_given_what_is_left_of_its_o
         await rig.frame(down, frame_of(3))
         await rig.until(lambda: [kind for kind, _ in listener.given].count("heard") == 2)
         clock.advance(bound / 2)
-        await rig.until(lambda: len(rig.events("hearing")) == 3)
+        # Reached as the hung one fails, the third has the half of its bound it did not wait: its deadline is its own.
+        await clock.scheduled(bound / 2 + bound)
+        answered.set_result(None)
+        await rig.until(lambda: ("barge_in", 1, 0.5) in rig.seen.seen)
         hung_one, in_line, heard = rig.events("hearing")
-        assert [(event.error, event.duration_ms) for event in (hung_one, in_line)] == [
-            ("TimeoutError: ", bound * 1000),
-            (f"TimeoutError: its {bound:g} s ran out while it waited in line", bound * 1000),
+        spent = f"TimeoutError: nothing after {bound:g} s"
+        assert [(event.error, event.duration_ms, event.facts["queued_ms"]) for event in (hung_one, in_line)] == [
+            (spent, bound * 1000, 0),
+            (spent, bound * 1000, bound * 1000),
         ]
-        # Its words are heard, half its bound after it was returned, and cut hands off; the late one's never ran.
-        assert (heard.outcome, heard.facts["heard"], heard.duration_ms) == ("ok", "words", bound / 2 * 1000)
+        # The late one never ran. The third's words are heard, half its bound after it was returned, and cut hands off.
+        assert ran == []
+        assert (heard.outcome, heard.facts["heard"], heard.duration_ms, heard.facts["queued_ms"]) == ("ok", "words", bound / 2 * 1000, bound / 2 * 1000)
         assert [entry for entry in rig.seen.seen if entry[0] == "barge_in"] == [("barge_in", 1, 0.5)]
 
 

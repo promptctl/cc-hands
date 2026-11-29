@@ -26,7 +26,7 @@ from pipecat.transcriptions.language import Language
 from hands.clock import Clock
 from hands.core.place import Place
 from hands.sessions.audit import Record
-from hands.sessions.wide import Begun, Fact, annotate, begun, continuing, ended, unit
+from hands.sessions.wide import Begun, Fact, annotate, begun, continuing, ended, since, unit
 from hands.voice.clips import LANGUAGE, RATE, Clip, Fate, Hearing, Hearings, Listener, Recording, Sound, Transcriber, voices
 from hands.voice.ptt import Key, KeyedAudio
 from hands.voice.trigger import turn_start
@@ -418,17 +418,20 @@ class ClipOwner(FrameProcessor):
     async def _heard(self, listener: Listener, clip: Clip, hearing: Hearing, began: Begun) -> None:
         """One hearing, bounded, and what came of it: a speaker who says words in the clip still open cuts hands off."""
         # [LAW:nothing-unseen] the listener puts what its model made of the audio on this event, from inside the hearing;
-        # its duration runs from when the listener returned it, so one that waited behind another says how long it waited.
+        # its duration runs from when the listener returned it, and queued_ms is how much of that it waited in line.
         with continuing(None), unit("hearing", self._record, began):
-            annotate(listener=listener.name, clip=clip.number)
-            left = HEARING_SECONDS - (self._clock.now() - began.began)
-            # [LAW:no-ambient-temporal-coupling] a hearing that waited out its whole bound in line has nothing left, and is not
-            # started: a deadline already come cancels a block only at its first wait, so one whose words are in hand would
-            # come back past its bound and cut on them.
-            if left <= 0:
-                raise TimeoutError(f"its {HEARING_SECONDS:g} s ran out while it waited in line")
-            async with self._clock.timeout(left):
-                heard = await hearing()
+            annotate(listener=listener.name, clip=clip.number, queued_ms=since(self._clock, began.began))
+            # What is left of its own bound: one that waited all of it out in line is timed out unstarted, as the clock's
+            # timeouts refuse a block entered once its deadline has come.
+            bound = self._clock.timeout(began.began + HEARING_SECONDS - self._clock.now())
+            try:
+                async with bound:
+                    heard = await hearing()
+            except TimeoutError as error:
+                # [LAW:one-source-of-truth] its bound running out is said one way, run or not: queued_ms tells which.
+                if bound.expired():
+                    raise TimeoutError(f"nothing after {HEARING_SECONDS:g} s") from error
+                raise
             annotate(heard="nothing" if heard.words is None else "words")
             # A speaker a listener hears say words cuts while their clip is still open. Heard once it has closed, they cut
             # nothing, and the clip's close says what it held.

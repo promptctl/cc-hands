@@ -162,8 +162,9 @@ class _Call:
 
 
 class _VirtualTimeout:
-    """`asyncio.Timeout`'s contract on a `VirtualClock`: the task is cancelled when its deadline comes due, and that one
-    cancellation leaves the block as `TimeoutError`, however the block itself ended."""
+    """The Clock's `Timeout` on a `VirtualClock`: the task is cancelled when its deadline comes due, and that one
+    cancellation leaves the block as `TimeoutError`, however the block itself ended; a block entered once its deadline
+    has come does not run."""
 
     def __init__(self, clock: VirtualClock, when: float | None) -> None:
         self._clock = clock
@@ -175,6 +176,9 @@ class _VirtualTimeout:
         self._exited = False
 
     async def __aenter__(self) -> "_VirtualTimeout":
+        if self._when is not None and self._when <= self._clock.at:
+            self._expired = True
+            raise TimeoutError
         self._task = asyncio.current_task()
         assert self._task is not None, "a timeout guards a block inside a task"
         self._cancelling = self._task.cancelling()
