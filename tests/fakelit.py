@@ -230,6 +230,16 @@ def said(words: str) -> Ran:
     return exited(0, f"{words}\ndeeper guidance: lit quickstart update\n".encode())
 
 
+def with_history(held: Held, comments: Sequence[Mapping[str, object]] = ()) -> FakeLit:
+    """lit holding `held`, with `comments`, and years of finished work beside it: an epic of closed tickets, and what
+    was said on each."""
+    issues, relations = held
+    closed = [issue(f"old{n}", f"Old {n}", "closed", description="What it fixed. " * 100) for n in range(300)]
+    history = [{"id": f"old-c{n}", "issue_id": f"old{n}", "body": "Landed. " * 100, "created_at": "2026-09-29T10:00:00Z", "created_by": "claude"} for n in range(300)]
+    old = ([*issues, issue("old", "Last year", None, "epic"), *closed], [*relations, *(inside("old", f"old{n}") for n in range(300))])
+    return FakeLit.of(old, comments=[*comments, *history])
+
+
 async def read(held: Held | FakeLit) -> Backlog:
     """The backlog hands reads of `held`, through `read_backlog` as it reads lit's."""
     lit = held if isinstance(held, FakeLit) else FakeLit.of(held)

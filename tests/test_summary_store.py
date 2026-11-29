@@ -21,7 +21,7 @@ from hands.sessions.audit import Entry
 from hands.sessions.child import SpawnedChildren
 from hands.sessions import wide
 from hands.sessions.wide import WideEvent
-from hands.sessions.backlog import BACKLOG, Lit, LitFailed, Reasoned, Unexplained, Unlaunched, Untracked, backlog_of, events_file, parse_descriptions, parse_export, parse_listing, read_backlog, read_descriptions, rotated
+from hands.sessions.backlog import BACKLOG, Described, Epic, Lit, LitFailed, Reasoned, Unexplained, Unlaunched, Ticket, Untracked, Words, backlog_of, events_file, parse_export, parse_listing, parse_words, read_backlog, read_words, rotated
 from hands.sessions.payload import Rejected
 from hands.sessions.summaries import Summaries
 from hands.voice.summarising import BACKLOG_PASS, summarise_backlog, told
@@ -31,7 +31,7 @@ from hands.voice.tools import backlog_tools
 from conftest import spawned_on, events, new_sessions, VirtualClock
 from fakechildren import Answer as Ended, Answers, Asked, FakeChildren, exited
 import fakelit
-from fakelit import UNTRACKED, FakeLit, described, inside, issue, read
+from fakelit import UNTRACKED, FakeLit, described, inside, issue, read, with_history
 from fixtures.litevents import refused
 from litcontract import refusing
 
@@ -73,12 +73,9 @@ def fake() -> FakeLit:
     return FakeLit.of((ISSUES, RELATIONS), comments=COMMENTS)
 
 
-def with_history() -> FakeLit:
-    """lit holding the same backlog as `fake`, with years of finished work beside it: closed tickets, an epic of them,
-    and what was said on each."""
-    closed = [ticket(f"old{n}", f"Old {n}", "What it fixed. " * 100, status="closed") for n in range(300)]
-    history = [{"id": f"c{n}", "issue_id": f"old{n}", "body": "Landed. " * 100, "created_at": "2026-09-29T10:00:00Z", "created_by": "claude"} for n in range(300)]
-    return FakeLit.of(([*ISSUES, ticket("e9", "Last year", status=None, kind="epic"), *closed], [*RELATIONS, *(inside("e9", f"old{n}") for n in range(300))]), comments=[*COMMENTS, *history])
+def grown() -> FakeLit:
+    """lit holding the same backlog as `fake`, with years of finished work beside it."""
+    return with_history((ISSUES, RELATIONS), COMMENTS)
 
 
 # --- keys: what changes a summary, and what does not
@@ -167,25 +164,23 @@ def test_an_id_said_twice_is_said_by_neither() -> None:
 
 
 async def test_the_backlog_is_every_unfinished_root_in_rank_order_over_its_unfinished_children() -> None:
-    read = await described((ISSUES, RELATIONS))
-    backlog = read.backlog
+    backlog = await described((ISSUES, RELATIONS))
     assert backlog.roots() == ("e1", "t1")
     assert backlog.children["e1"] == ("e1.a", "e1.b")
     # lit lists no closed ticket, and no epic whose every ticket is closed; an epic has no status of its own.
     assert not {"e1.c", "t2", "e2", "e2.a"} & backlog.tickets.keys() and backlog.tickets["e1"].status is None
-    thing = read.thing()
+    thing = backlog.thing()
     assert thing.id == BACKLOG and [part.id for part in thing.parts] == ["e1", "t1"]
     assert [part.id for part in thing.parts[0].parts] == ["e1.a", "e1.b"]
     assert thing.parts[1].text == "Fix the flaky test\n\nIt fails one run in ten."
 
 
 async def test_a_follow_up_filed_under_a_closed_ticket_stands_as_a_root() -> None:
-    read = await described(([*ISSUES, ticket("t2.f", "Follow up", "What the fix left.")], [*RELATIONS, inside("t2", "t2.f")]))
-    backlog = read.backlog
+    backlog = await described(([*ISSUES, ticket("t2.f", "Follow up", "What the fix left.")], [*RELATIONS, inside("t2", "t2.f")]))
     assert backlog.roots() == ("e1", "t1", "t2.f")
     # lit ranks it among the others inside the closed ticket, which is held as lit lists it.
     assert backlog.above("t2.f") == backlog.outside["t2"] and str(backlog.outside["t2"].state) == "closed"
-    assert [part.id for part in read.thing().parts] == ["e1", "t1", "t2.f"]
+    assert [part.id for part in backlog.thing().parts] == ["e1", "t1", "t2.f"]
 
 
 async def test_a_child_whose_parent_lit_keeps_no_ticket_of_stands_as_a_root() -> None:
@@ -206,9 +201,9 @@ async def test_a_ticket_lit_deleted_or_archived_is_not_in_the_backlog_and_what_w
 
 
 async def test_the_backlog_is_read_in_the_same_bytes_however_much_history_the_workspace_gains(fake: FakeLit) -> None:
-    grown = with_history()
-    assert await described(grown) == await described(fake)
-    assert grown.written_out == fake.written_out
+    history = grown()
+    assert await described(history) == await described(fake)
+    assert history.written_out == fake.written_out
 
 
 @pytest.mark.parametrize(
@@ -231,34 +226,51 @@ def test_a_listing_hands_does_not_read_is_refused(raw: bytes, why: str) -> None:
     "raw, why",
     [
         (b"---\nid: t1\ntitle: Fix it\n", "description"),
+        (b"---\nid: t1\ndescription: Fix it.\n", "title"),
         (b"---\nid: [t1\n", "does not parse"),
         (b"---\n- t1\n", "a ticket lit wrote as yaml"),
     ],
 )
-def test_descriptions_hands_does_not_read_are_refused(raw: bytes, why: str) -> None:
+def test_words_hands_does_not_read_are_refused(raw: bytes, why: str) -> None:
     with pytest.raises(Rejected, match=re.escape(why)):
-        parse_descriptions(raw)
+        parse_words(raw)
 
 
-def test_a_description_is_read_as_the_text_lit_wrote_whatever_it_looks_like() -> None:
-    written = b'---\nid: t1\ndescription: 2026-10-19\n---\nid: t2\ndescription: "no"\n---\nid: t3\ndescription: |-\n  Two\n  lines\n'
-    assert parse_descriptions(written) == {"t1": "2026-10-19", "t2": "no", "t3": "Two\nlines"}
+def test_a_tickets_words_are_read_as_the_text_lit_wrote_whatever_they_look_like() -> None:
+    written = b'---\nid: t1\ntitle: 1.5\ndescription: 2026-10-19\n---\nid: t2\ntitle: "yes"\ndescription: "no"\n---\nid: t3\ntitle: Both\ndescription: |-\n  Two\n  lines\n'
+    assert parse_words(written) == {"t1": Words("1.5", "2026-10-19"), "t2": Words("yes", "no"), "t3": Words("Both", "Two\nlines")}
 
 
 def test_the_backlog_is_made_of_unfinished_tickets_each_in_the_status_lit_lists() -> None:
     listing = parse_listing(b"e1 | in_progress | epic | voice | - | The wire\ne1.a | open | task | voice | e1 | The proxy\n")
     with pytest.raises(Rejected, match="lit listed t2 as closed:wontfix"):
         backlog_of(parse_listing(b"t2 | closed:wontfix | task | voice | - | Old bug\n"), {})
-    backlog = backlog_of(listing, {})
-    # An epic is listed in the status its tickets add up to, and has none of its own.
-    assert (backlog.tickets["e1"].listed, backlog.tickets["e1"].status, backlog.tickets["e1.a"].status) == ("in_progress", None, "open")
+    # An epic is listed in the status its tickets add up to, which puts it in the backlog, and has none of its own.
+    assert backlog_of(listing, {}).tickets == {"e1": Epic("e1", "The wire", "voice", None), "e1.a": Ticket("e1.a", "The proxy", "task", "voice", "e1", "open")}
 
 
 async def test_each_ticket_asked_for_by_its_id_is_described_whatever_became_of_it_or_the_read_is_refused(fake: FakeLit) -> None:
     # One closed since it was listed is described all the same: lit is asked for each in every state it keeps one in.
-    assert await read_descriptions(fake.lit(), PROJECT, ("t2", "e1.a")) == {"t2": "Already fixed.", "e1.a": "Forward every request."}
-    with pytest.raises(Rejected, match="lit wrote no description of nope when asked for each by its id"):
-        await read_descriptions(fake.lit(), PROJECT, ("e1.a", "nope"))
+    assert await read_words(fake.lit(), PROJECT, ("t2", "e1.a")) == {"t2": Words("Old bug", "Already fixed."), "e1.a": Words("The proxy", "Forward every request.")}
+    with pytest.raises(Rejected, match="lit wrote no words of nope when asked for each by its id"):
+        await read_words(fake.lit(), PROJECT, ("e1.a", "nope"))
+
+
+def test_what_was_said_on_a_ticket_is_in_the_order_said_however_lit_wrote_each_time() -> None:
+    # lit drops a fraction's trailing zeros, so as text the later of these sorts first.
+    said = [{**COMMENTS[0], "id": f"c{at}", "body": body, "created_at": when} for at, (body, when) in enumerate((("Second", "2026-09-29T10:00:00.12Z"), ("First", "2026-09-29T10:00:00.1Z")))]
+    workspace = parse_export(export(comments=said))
+    assert [comment.body for comment in workspace.comments["t1"]] == ["First", "Second"]
+    with pytest.raises(Rejected, match="created_at should be a time"):
+        parse_export(export(comments=[{**COMMENTS[0], "created_at": "yesterday"}]))
+
+
+def test_a_tickets_summary_is_made_of_its_words_as_the_one_read_of_them_wrote_them() -> None:
+    # Retitled between the listing and the read of its words: the text its summary is made of and keyed by is the
+    # ticket as that one read has it, not the listing's title over its description.
+    listed = backlog_of(parse_listing(b"t1 | open | task | voice | - | Fix the flaky test\n"), {})
+    backlog = Described(listed.tickets, listed.outside, {"t1": Words("Fix the flaky mic test", "It fails one run in five.")})
+    assert backlog.thing().parts[0].text == "Fix the flaky mic test\n\nIt fails one run in five."
 
 
 @pytest.mark.parametrize(
@@ -709,7 +721,7 @@ async def test_read_ticket_gives_the_summary_and_what_is_open_under_it_and_its_o
     assert leaf["parent"]["id"] == "e1" and leaf["parent"]["children_done"] == 1 and leaf["open_children"] == []
     full = dict(await read_ticket(session="s1", ticket="t1", full=True))
     assert full["description"] == "It fails one run in ten."
-    assert full["comments"] == [{"by": "claude", "at": "2026-09-29T10:00:00Z", "body": "Seen again on CI."}]
+    assert full["comments"] == [{"by": "claude", "at": "2026-09-29T10:00:00+00:00", "body": "Seen again on CI."}]
 
 
 async def test_read_ticket_gives_a_ticket_the_backlog_no_longer_holds_by_its_state_as_lit_lists_it(fake: FakeLit, tmp_path: Path) -> None:
@@ -724,11 +736,24 @@ async def test_read_ticket_gives_a_ticket_the_backlog_no_longer_holds_by_its_sta
     fake.relations.append(inside("t2", "t2.f"))
     assert dict(await read_ticket(session="s1", ticket="t2.f"))["parent"] == {"id": "t2", "title": "Old bug", "state": "closed"}
     assert await read_ticket(session="s1", ticket="nope") == {"error": f"lit keeps no ticket nope in {PROJECT}"}
+    # One lit deleted is kept by lit, and handed over as deleted, with what it said.
+    fake.issues.append({**ticket("t3", "Dropped", "Not needed."), "deleted_at": "2026-10-18T00:00:00Z"})
+    fake.comments.append({"id": "c3", "issue_id": "t3", "body": "Dropping it.", "created_at": "2026-10-18T00:00:00Z", "created_by": "claude"})
+    full = dict(await read_ticket(session="s1", ticket="t3", full=True))
+    assert (full["state"], full["description"], [comment["body"] for comment in full["comments"]]) == ("open+deleted", "Not needed.", ["Dropping it."])
+
+
+async def test_read_ticket_refuses_what_cannot_be_one_ticket_id_without_asking_lit(fake: FakeLit, tmp_path: Path) -> None:
+    read_ticket = (await tools(PROJECT, SummaryStore(Summaries(tmp_path / "summaries.db")), fake.lit()))["read_ticket"]
+    # lit is asked for tickets by a comma-separated list of ids: an empty one is no slot of it, and a comma two.
+    for named in ("", "e1,t1"):
+        assert await read_ticket(session="s1", ticket=named) == {"error": f"{named!r} is no ticket id: an id is never empty and holds no comma"}
+    assert fake.calls == []
 
 
 async def test_the_backlog_tools_read_the_same_bytes_however_much_history_the_workspace_gains(fake: FakeLit, tmp_path: Path) -> None:
     answers: list[tuple[object, object, list[bytes]]] = []
-    for at, lit in enumerate((fake, with_history())):
+    for at, lit in enumerate((fake, grown())):
         bodies = await tools(PROJECT, SummaryStore(Summaries(tmp_path / f"summaries{at}.db")), lit.lit())
         answers.append((await bodies["read_backlog"](session="s1"), await bodies["read_ticket"](session="s1", ticket="e1"), lit.written_out))
     assert answers[0] == answers[1]
@@ -745,6 +770,19 @@ async def test_the_backlog_tools_say_what_they_could_not_read(fake: FakeLit, tmp
     # No backlog is an answer, not an error; a ticket in it is still one the brain asked for that is not there.
     assert await bodies["read_backlog"](session="s1") == {"directory": str(PROJECT), "tracked": False, "why": "lit has no workspace there", "items": []}
     assert "has no backlog, so no ticket t1" in str((await bodies["read_ticket"](session="s1", ticket="t1"))["error"])
+
+
+async def test_a_workspace_gone_partway_through_a_tools_reads_is_no_backlog_whichever_read_found_it(fake: FakeLit, tmp_path: Path) -> None:
+    async def vanishing(asked: Asked) -> Ended:
+        # The listing and the words are read; the workspace is gone before the closed children are counted.
+        if fake.calls == ["ls", "ls"]:
+            fake.reads = UNTRACKED
+        return await fake.run(asked)
+
+    lit = Lit(FakeChildren(VirtualClock(), {"lit": Answers(vanishing)}), os.environ)
+    read_backlog = (await tools(PROJECT, SummaryStore(Summaries(tmp_path / "summaries.db")), lit))["read_backlog"]
+    assert await read_backlog(session="s1") == {"directory": str(PROJECT), "tracked": False, "why": "lit has no workspace there", "items": []}
+    assert fake.calls == ["ls", "ls", "ls"]
 
 
 @pytest.mark.outside

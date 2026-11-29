@@ -10,8 +10,8 @@ address's fragment as the phone's page does.
 [LAW:one-source-of-truth] the order is lit's: every read is the backlog lit lists, read fresh (`read_backlog`); a drop
 is one `lit rank`; a level a `lit parent set` and the `lit rank` that puts the ticket last among its epic's open tickets,
 after a `lit new` and its `lit rank` where the epic is made; a note one `lit comment add`. Each write is settled by what
-lit holds after it: a level by the backlog; a drop by the backlog with its descriptions (`read_described`), which its
-summaries are found by, and it is answered with it; a note by the workspace lit exports, the one read that holds
+lit holds after it: a level by the backlog; a drop by the backlog with its tickets' words (`read_described`), which
+its summaries are found by, and it is answered with it; a note by the workspace lit exports, the one read that holds
 comments (`read_workspace`). Nothing here keeps an order of its own, or which epic is which level.
 """
 
@@ -119,7 +119,7 @@ class Node:
 def drawn(read: Sighted) -> tuple[Node, ...]:
     """Every root of the backlog in rank order, each over its children, and no epic with no open ticket beneath it:
     leveling empties epics, and lit lists one emptied as open, though on the page it is as finished as one lit closed."""
-    backlog, said = read.described.backlog, read.said
+    backlog, said = read.described, read.said
 
     def node(id: str) -> Node:
         ticket = backlog.tickets[id]
@@ -208,10 +208,9 @@ def backlog_routes(lit: Lit, store: SummaryStore, key: str, record: Record) -> l
         project, ticket, place = parse_asked(body)
         async with writing[project]:
             annotate(project=project, ticket=ticket, place=place)
-            move = (await _before(BACKLOG, lit, project)).move(ticket, place)
-            # Settled by the backlog with its descriptions, as it is answered with the backlog said as the page draws it.
-            ranked = Write("ranked", DESCRIBED, lambda described: move if described.backlog.landed(move) else None, str(move))
-            after, _ = await writes.settled(lit, project, rank(lit, project, move, person), ranked)
+            move = (await _before(TREE, lit, project)).move(ticket, place)
+            # Settled by the backlog with its tickets' words, as it is answered with the backlog said as the page draws it.
+            after, _ = await writes.settled(lit, project, rank(lit, project, move, person), _beside("ranked", DESCRIBED, move))
             return web.json_response(shown(sighting(store, project, after)))
 
     @keyed(lit.children.clock, "backlog.leveled", record, key)
@@ -223,26 +222,26 @@ def backlog_routes(lit: Lit, store: SummaryStore, key: str, record: Record) -> l
         project, ticket, level = parse_leveling(body)
         async with writing[project]:
             annotate(project=project, ticket=ticket, level=level)
-            now = await _before(BACKLOG, lit, project)
+            now = await _before(TREE, lit, project)
             match now.leveling(ticket, level).epic:
                 case str(epic):
                     annotate(epic=epic)
                     _landed("unneeded", "created", "ranked")
                 case NewEpic(topic=topic, title=title, parent=frame, place=place) as new:
-                    now, epic = await writes.settled(lit, project, make_epic(lit, project, new, person), Write("created", BACKLOG, lambda backlog: backlog.level_epics(topic, frame).get(level), f"the epic {title}"))
+                    now, epic = await writes.settled(lit, project, make_epic(lit, project, new, person), Write("created", TREE, lambda backlog: backlog.level_epics(topic, frame).get(level), f"the epic {title}"))
                     annotate(epic=epic)
                     try:
                         move = now.move(epic, place)
                     except Rejected as error:
                         raise Halted(409, f"lit made {epic}, {title}, at the bottom of its frame, and it cannot be ranked {place}: {error}") from error
-                    await writes.settled(lit, project, rank(lit, project, move, person), _beside("ranked", move))
-            now, _ = await writes.settled(lit, project, adopt(lit, project, ticket, epic, person), Write("moved", BACKLOG, lambda backlog: epic if backlog.parent.get(ticket) == epic else None, f"{ticket} in {epic}"))
+                    await writes.settled(lit, project, rank(lit, project, move, person), _beside("ranked", TREE, move))
+            now, _ = await writes.settled(lit, project, adopt(lit, project, ticket, epic, person), Write("moved", TREE, lambda backlog: epic if (moved := backlog.tickets.get(ticket)) is not None and moved.parent == epic else None, f"{ticket} in {epic}"))
             # lit keeps a ticket's rank when it moves it, which falls anywhere among its new epic's: it is ranked below
             # the last of the others, unless it is the last there already, alone there included.
             match now.children.get(epic, ()):
                 case (*_, last) if last != ticket:
                     below = now.move(ticket, Place("below", last))
-                    await writes.settled(lit, project, rank(lit, project, below, person), Write("placed", BACKLOG, lambda backlog: ticket if backlog.children.get(epic, ())[-1:] == (ticket,) else None, f"{ticket} last in {epic}"))
+                    await writes.settled(lit, project, rank(lit, project, below, person), Write("placed", TREE, lambda backlog: ticket if backlog.children.get(epic, ())[-1:] == (ticket,) else None, f"{ticket} last in {epic}"))
                 case _:
                     _landed("unneeded", "placed")
             # The page drew the press when it was made and redraws nothing, so a leveling that holds is answered with nothing more.
@@ -287,21 +286,21 @@ class Unread:
 
 
 @dataclass(frozen=True)
-class LitRead[R: Backlog | Described | Workspace]:
+class LitRead[R: Backlog | Workspace]:
     """A read of what lit holds in a project, by `what` it reads, as an answer names it where it cannot be read."""
 
     what: str
     reads: Callable[[Lit, Path], Awaitable[R | Untracked]]
 
 
-# The backlog, which a level is settled by; the backlog with its descriptions, which the page is drawn from, its
+# The backlog's tree, which a level is settled by; the backlog with its tickets' words, which the page is drawn from, its
 # summaries found by them, and so a drop is settled by; and the workspace, which holds the comments a note is settled by.
-BACKLOG = LitRead("the backlog", read_backlog)
+TREE = LitRead("the backlog", read_backlog)
 DESCRIBED = LitRead("the backlog", read_described)
 WORKSPACE = LitRead("the workspace", read_workspace)
 
 
-async def _fresh[R: Backlog | Described | Workspace](read: LitRead[R], lit: Lit, project: Path) -> R | Untracked | Unread:
+async def _fresh[R: Backlog | Workspace](read: LitRead[R], lit: Lit, project: Path) -> R | Untracked | Unread:
     """What `read` reads in `project` fresh by `lit`, before a write or after one; each caller says what each answer is for it."""
     try:
         return await read.reads(lit, project)
@@ -309,7 +308,7 @@ async def _fresh[R: Backlog | Described | Workspace](read: LitRead[R], lit: Lit,
         return Unread(f"{read.what} in {project} could not be read: {error}")
 
 
-async def _before[R: Backlog | Described | Workspace](read: LitRead[R], lit: Lit, project: Path) -> R:
+async def _before[R: Backlog | Workspace](read: LitRead[R], lit: Lit, project: Path) -> R:
     """What `read` reads in `project` that a write is checked against; raises Halted where lit holds no backlog there or cannot give it."""
     match await _fresh(read, lit, project):
         case Untracked(why=why):
@@ -333,7 +332,7 @@ def _landed(landed: Landed, *steps: Step) -> None:
 
 
 @dataclass(frozen=True)
-class Write[R: Backlog | Described | Workspace, T]:
+class Write[R: Backlog | Workspace, T]:
     """One lit write in a drop, a leveling, or a note: its step, the `read` it is settled by, what `holds` proves of
     that read after it where what was asked holds there (None where it does not), and what was `asked`, as the answer
     says it."""
@@ -344,9 +343,10 @@ class Write[R: Backlog | Described | Workspace, T]:
     asked: str
 
 
-def _beside(step: Step, move: Move) -> Write[Backlog, Move]:
-    """A leveling's `lit rank`: the backlog after it has the ticket directly beside its target."""
-    return Write(step, BACKLOG, lambda backlog: move if backlog.landed(move) else None, str(move))
+def _beside[R: Backlog](step: Step, read: LitRead[R], move: Move) -> Write[R, Move]:
+    """[LAW:single-enforcer] a `lit rank`, a drop's or a leveling's: the backlog `read` after it has the ticket directly
+    beside its target."""
+    return Write(step, read, lambda backlog: move if backlog.landed(move) else None, str(move))
 
 
 @dataclass
@@ -373,7 +373,7 @@ class Writes:
         fail(said)
         return web.Response(status=status, text=said)
 
-    async def settled[R: Backlog | Described | Workspace, T](self, lit: Lit, project: Path, writing: Awaitable[str], write: Write[R, T]) -> tuple[R, T]:
+    async def settled[R: Backlog | Workspace, T](self, lit: Lit, project: Path, writing: Awaitable[str], write: Write[R, T]) -> tuple[R, T]:
         """What `lit` holds after `writing` made `write`, read as `write` is settled by, and what `write.holds` proves of
         it, and the step is "yes"; raises Halted where it does not hold there, and the step is "no", and where it cannot
         be read again to see, and the step stays "unknown" [LAW:no-silent-failure].

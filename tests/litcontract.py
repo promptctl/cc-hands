@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from hands.sessions.backlog import LIT_TIMEOUT_SECONDS, Backlog, Described, Failure, Inherited, Lit, LitFailed, Move, NewEpic, Person, Place, Reasoned, Unexplained, Workspace, adopt, comment, file_ticket, lookup, make_epic, rank, read_backlog, read_described, read_done, read_workspace
+from hands.sessions.backlog import LIT_TIMEOUT_SECONDS, Backlog, Described, Failure, Inherited, Lit, LitFailed, Move, NewEpic, Person, Place, Reasoned, Unexplained, Words, Workspace, adopt, comment, file_ticket, lookup, make_epic, rank, read_backlog, read_described, read_done, read_workspace
 from hands.sessions.child import Children, Exited, Ran
 from fakechildren import Answer as Ended, exited
 from fixtures import litevents
@@ -97,7 +97,7 @@ class LitContract:
         second = await filed(lit, project, epic, "Many wake words")
         backlog = await read(lit, project)
         assert backlog.children[epic] == (second, first)
-        assert (backlog.tickets[first].title, backlog.parent[first]) == ("Hey hands", epic)
+        assert (backlog.tickets[first].title, backlog.above(first)) == ("Hey hands", backlog.tickets[epic])
 
     async def test_a_rank_puts_the_ticket_directly_beside_its_target(self, project: Path, lit: Lit) -> None:
         epic = await made(lit, project, "Train a new wake word")
@@ -117,7 +117,7 @@ class LitContract:
         said = await adopt(lit, project, ticket, high, SIGNER)
         assert said.split()[0] == ticket
         backlog = await read(lit, project)
-        assert backlog.parent[ticket] == high and tuple(backlog.tickets) == order
+        assert backlog.above(ticket) == backlog.tickets[high] and tuple(backlog.tickets) == order
         with pytest.raises(LitFailed, match="exited 6") as again:
             await adopt(lit, project, ticket, high, SIGNER)
         assert again.value.failure == Reasoned("state_already_holds")
@@ -162,7 +162,7 @@ class LitContract:
         # a closed ticket is closed, so it is listed no more and frames the open one as a root.
         assert tuple(backlog.tickets) == (emptied,) and backlog.roots() == (emptied,) and backlog.above(emptied) == backlog.outside[epic]
         assert {id: str(row.state) for id, row in backlog.outside.items()} == {epic: "closed"}
-        found = await lookup(lit, project, (ticket, "probe-nope", ""))
+        found = await lookup(lit, project, (ticket, "probe-nope"))
         assert {id: (str(row.state), row.title, row.parent) for id, row in found.items()} == {ticket: ("closed", "Hey | hands", epic)}
         assert await read_done(lit, project, backlog, (epic, emptied)) == {epic: 1, emptied: 0}
 
@@ -180,8 +180,8 @@ class LitContract:
         epic = await made(lit, project, "Voice | wire")
         ticket = await filed(lit, project, epic, "Mic | parser | tail")
         read = await described(lit, project)
-        assert (read.backlog.tickets[epic].title, read.backlog.tickets[ticket].title) == ("Voice | wire", "Mic | parser | tail")
-        assert read.descriptions[ticket] == "The words of Mic | parser | tail."
+        assert (read.tickets[epic].title, read.tickets[ticket].title) == ("Voice | wire", "Mic | parser | tail")
+        assert read.words[ticket] == Words("Mic | parser | tail", "The words of Mic | parser | tail.")
 
 
 @dataclass(frozen=True)

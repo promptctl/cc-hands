@@ -31,7 +31,7 @@ from hands.virtualclock import VirtualClock
 from hands.voice.backlogpage import backlog_routes, parse_asked, parse_leveling, parse_note, parse_project, shown
 from hands.voice.summaries import Sighted, SummaryStore, sighted
 from conftest import SYSTEM_PATH, spawned_on, events, executable
-from fakelit import BUSY, UNTRACKED, FakeLit, Held, Outcome, described, inside, issue, read
+from fakelit import BUSY, UNTRACKED, FakeLit, Held, Outcome, described, inside, issue, read, with_history
 from litcontract import LitContract, Refusal, refusing
 
 KEY = "the-phones-key"
@@ -116,7 +116,7 @@ async def test_an_archived_parent_frames_its_children_and_a_deleted_one_frames_n
     ]
     backlog = await read((issues, [inside("gone", "gone.a"), inside("shelf", "shelf.a")]))
     # Both are roots of the tree the page draws, since lit lists neither parent.
-    assert backlog.roots() == ("r", "gone.a", "shelf.a") and backlog.parent == {}
+    assert backlog.roots() == ("r", "gone.a", "shelf.a") and backlog.children == {}
     assert (backlog.above("gone.a"), backlog.above("shelf.a")) == (None, backlog.outside["shelf"])
     assert backlog.move("gone.a", Place("below", "r")) == Move("gone.a", Place("below", "r"))
     with pytest.raises(Rejected, match="not inside the same parent"):
@@ -259,6 +259,18 @@ async def test_a_level_made_inside_an_epic_is_made_in_the_same_one() -> None:
     assert backlog.leveling("r.w.a", "high").epic == NewEpic("wake", "wake - high", "r", Place("above", "r.w"))
 
 
+async def test_a_level_is_had_only_where_its_epic_can_be_made_inside_the_roots_or_an_epic_the_backlog_holds() -> None:
+    # The same wake word epic inside an epic lit archived, a ticket lit closed, and an open ticket: lit files a ticket
+    # only inside an epic, and nothing is made inside work put away, so no ticket in any of them has a level.
+    frames = [issue("shelf", "Shelf", status=None, kind="epic", archived_at="2026-10-18T00:00:00Z"), issue("old", "Old bug", status="closed"), issue("open", "Open bug")]
+    wakes = [each for frame in ("shelf", "old", "open") for each in (issue(f"{frame}.w", "Wake", status=None, kind="epic", topic="wake"), issue(f"{frame}.w.a", "Hey", topic="wake"))]
+    relations = [each for frame in ("shelf", "old", "open") for each in (inside(frame, f"{frame}.w"), inside(f"{frame}.w", f"{frame}.w.a"))]
+    backlog = await read(([*frames, *wakes], relations))
+    assert [backlog.standing(f"{frame}.w.a") for frame in ("shelf", "old", "open")] == [None, None, None]
+    with pytest.raises(Rejected, match="inside an epic lit ranks under neither the roots nor an epic the backlog holds"):
+        backlog.leveling("old.w.a", "high")
+
+
 @pytest.mark.parametrize(
     "body, why",
     [
@@ -324,14 +336,14 @@ class Routes:
         return event
 
 
-# A read of a backlog whose every parent it holds: lit's listing; and with its descriptions, then theirs, by the ids it listed.
+# A read of a backlog whose every parent it holds: lit's listing; and with its tickets' words, then theirs, by the ids it listed.
 READ = ["ls"]
 DESCRIBED = ["ls", "ls"]
 
 
 def routed(tmp_path: Path, lit: FakeLit) -> Routes:
     project = tmp_path / "project"
-    project.mkdir()
+    project.mkdir(parents=True)
     recorded: list[Entry] = []
     app = web.Application()
     app.add_routes(backlog_routes(Lit(lit.children(VirtualClock()), os.environ), SummaryStore(Summaries(tmp_path / "summaries.db")), KEY, recorded.append))
@@ -469,13 +481,13 @@ async def test_an_epic_made_that_cannot_be_ranked_where_asked_is_said_made_at_th
     assert event.facts["created"] == "yes" and not {"ranked", "moved", "placed"} & event.facts.keys() and lit.calls == [*READ, "new", *READ, "ls"]
 
 
-async def test_the_page_reads_the_backlog_lit_lists_and_never_the_whole_workspace(tmp_path: Path) -> None:
-    # A closed ticket, and what was said on each, are history the page draws nothing of.
-    lit = FakeLit.of(([*DROP[0], issue("e.c", "C", status="closed")], [*DROP[1], inside("e", "e.c")]), comments=[{"id": "c", "issue_id": "e.a", "body": "Said.", "created_at": "", "created_by": "claude"}])
-    routes = routed(tmp_path, lit)
-    status, body = await routes.get("/backlog/tickets")
-    assert status == 200 and [child["id"] for child in json.loads(body)["items"][0]["children"]] == ["e.a", "e.b"]
-    assert lit.calls == DESCRIBED
+async def test_the_page_reads_the_same_bytes_of_lit_however_much_history_the_workspace_gains(tmp_path: Path) -> None:
+    drawn: list[tuple[int, str, list[bytes]]] = []
+    for at, lit in enumerate((FakeLit.of(DROP), with_history(DROP))):
+        routes = routed(tmp_path / str(at), lit)
+        status, body = await routes.get("/backlog/tickets")
+        drawn.append((status, body, lit.written_out))
+    assert drawn[0] == drawn[1] and drawn[0][0] == 200
 
 
 async def test_a_drop_reads_the_backlog_once_after_its_rank_and_answers_with_it(tmp_path: Path) -> None:
@@ -1069,7 +1081,7 @@ async def test_a_ticket_whose_epic_is_inside_an_archived_one_is_refused_before_l
     # Archived, the room still frames the wake word epic's rank, and the tree draws that epic as a root.
     workspace.lit("archive", room, "--reason", "Later.")
     status, body = await leveled(page, workspace, hey, "high")
-    assert status == 400 and body.startswith("not leveled: ") and "under one it closed or archived" in body
+    assert status == 400 and body.startswith("not leveled: ") and "under neither the roots nor an epic the backlog holds" in body
     exported = json.loads(subprocess.run([str(LIT), "export"], cwd=workspace.root, check=True, capture_output=True).stdout)
     assert not [entry for entry in exported["issues"] if entry["title"] == "wake word - high"]
     [event] = page.events("backlog.leveled")

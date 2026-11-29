@@ -85,7 +85,7 @@ class SummaryStore:
 
 @dataclass(frozen=True)
 class Sighted:
-    """A backlog read fresh with its descriptions, and every summary already said of it, by id."""
+    """A backlog read fresh with its tickets' words, and every summary already said of it, by id."""
 
     described: tracker.Described
     said: Mapping[str, str]

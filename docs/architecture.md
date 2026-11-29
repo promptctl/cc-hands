@@ -1659,7 +1659,7 @@ the ticket's own words only when asked (`full`). The backlog is read fresh from 
 every call (`hands.sessions.backlog`); the store holds only summaries. It is asked for alone:
 `lit ls` in rank order says which tickets are unfinished and where each is, a listing by id
 says what lit did with a parent it names and does not list, and the same listing by the
-listed ids as yaml gives their descriptions (`read_described`), which only what is said of
+listed ids as yaml gives their words, title and description from one document (`read_described`), which only what is said of
 the backlog needs: a leveling on the backlog page reads the tree alone (`read_backlog`). The
 runs are made one after another, so a read that fails leaves no lit of its own running. So a
 read costs what the backlog holds, never what the workspace's history holds: `lit export`,
@@ -2364,7 +2364,8 @@ Each epic is drawn shut, with how many open tickets it holds, until it is tapped
 epics are open is the page's own state, kept across every redraw. An epic with no open ticket beneath it is not drawn,
 as a finished one is not; the brain's summary still holds it. Every ticket inside an epic has a High, a Normal, and a
 Low button (`Level`, the one vocabulary the buttons, the titles, and the parse derive from), but for one whose epic lit
-ranks inside an epic it archived, where nothing can be made beside it. A press moves the ticket with `lit parent set`,
+ranks inside anything but the roots or an epic the backlog holds: lit files a ticket only inside an epic, and nothing is
+made inside work lit closed or put away. A press moves the ticket with `lit parent set`,
 keeping its id, into the epic of its epic's topic for that level: the epic, finished or not, the first ranked where
 there are more, inside the same parent as the ticket's epic, whose lit topic is that of the ticket's epic and whose title is exactly `<topic> - <level>`, the
 topic's hyphens shown as spaces, as in `wake word - high` (`Backlog.level_epics`, the one way it is found; a press never
