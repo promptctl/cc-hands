@@ -61,7 +61,7 @@ from hands.sessions.wide import annotate, begun, count, unit
 from hands.voice.echo import COUNTS, SAMPLE_BYTES, Echo, EchoCanceller, frame_bytes, seconds
 from hands.voice.phone import Phone
 from hands.voice.portaudio import Channels, Lists, default_input, device_index, name_of
-from hands.voice.ptt import PushToTalk
+from hands.voice.ptt import Framed, PushToTalk
 from hands.voice.turnstop import TurnOpened
 from hands.voice.synthesis import Chunking, Cutter, Ended, Made, Piece, SpeakingIn, Synthesis, Syntheses, Taken
 from hands.threads import SerialThread, off_loop, tell
@@ -759,17 +759,31 @@ class KeyedMicrophone(LocalAudioInputTransport):
 
     async def _hear(self) -> None:
         # [LAW:no-ambient-temporal-coupling] one route for both places' frames and the gate's writes, in the order the key
-        # put them in: never Pipecat's audio queue, which a write, being no audio, could not join. Closed as the task ends,
-        # so what is put after is left for the next to take.
-        async with aclosing(self._key.heard()) as heard:
-            async for each in heard:
-                await self.push_frame(each)
+        # put them in: never Pipecat's audio queue, which a write, being no audio, could not join, and whose task does no
+        # more with a frame than hands' transport params ask, which is to pass it on. Closed as the task ends, so what is
+        # put after is left for the next to take.
+        try:
+            async with aclosing(self._key.heard()) as heard:
+                async for each in heard:
+                    await self.push_frame(each)
+        except Exception as error:
+            # [LAW:no-silent-failure] the one route of everything the pipeline hears, at either place: ended, hands would
+            # run on deaf, no turn ending. The pipeline is ended instead, and the run with it.
+            await self._fail("what it hears could not be handed on", error)
 
     async def _stop_hearing(self) -> None:
-        """Push nothing more, as Pipecat stops its own audio task: behind an end, there is nobody to hear it."""
-        hearing, self._hearing = self._hearing, None
-        if hearing is not None:
-            await self.cancel_task(hearing)  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        """Push nothing more, as Pipecat stops its own audio task: behind an end, there is nobody to hear it. Done once the
+        task has ended, so a stop and a cancel together each return only then.
+
+        [LAW:no-ambient-temporal-coupling] ahead of Pipecat's own stop, cancel and cleanup, so nothing is pushed into a
+        transport they have taken down."""
+        match self._hearing:
+            case asyncio.Task() as hearing:
+                await self.cancel_task(hearing)  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+                self._hearing = None
+            case None:
+                # Never started, or stopped already.
+                pass
 
     async def stop(self, frame: EndFrame) -> None:
         await self._stop_hearing()
@@ -794,19 +808,23 @@ class KeyedMicrophone(LocalAudioInputTransport):
         except Exception as error:
             # [LAW:no-silent-failure] PyAudio would abort the stream on a raise and say so only on stderr, leaving
             # hands running deaf; the pipeline is ended instead, and the run with it.
-            asyncio.run_coroutine_threadsafe(self._fail(error), self.get_event_loop())
+            asyncio.run_coroutine_threadsafe(self._fail("its capture failed", error), self.get_event_loop())
             return None, pyaudio.paAbort
         # [LAW:single-enforcer] the gate alone says which place's microphone the pipeline hears, by a trigger as by the clip
         # owner: while hands is at the phone, the desk's frames are not the pipeline's at all, so its stream is the phone's
         # unbroken, and the desk's buffers reach a trigger as silence of the same length, so the room there opens nothing.
-        heard = self._key.hear("desk", cancelled.heard, in_data, cancelled.played, self._sample_rate, self._params.audio_in_channels)
-        overheard = cancelled.heard if heard else bytes(len(cancelled.heard))
-        self.get_event_loop().call_soon_threadsafe(self._overheard.publish, overheard)
+        match self._key.captured("desk", cancelled.heard, in_data, cancelled.played, self._sample_rate, self._params.audio_in_channels):
+            case Framed():
+                overheard = cancelled.heard
+            case None:
+                overheard = bytes(len(cancelled.heard))
+        tell(self.get_event_loop(), self._overheard.publish, overheard)
         return None, pyaudio.paContinue
 
-    async def _fail(self, error: Exception) -> None:
-        await self.push_error("the microphone stopped: its capture failed", exception=error, force_treat_as_permanent=True)  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
-        await self.push_frame(EndWorkerFrame(reason="the microphone's capture failed"), FrameDirection.UPSTREAM)
+    async def _fail(self, what: str, error: Exception) -> None:
+        """End the pipeline, saying the microphone stopped because `what` happened."""
+        await self.push_error(f"the microphone stopped: {what}", exception=error, force_treat_as_permanent=True)  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        await self.push_frame(EndWorkerFrame(reason=f"the microphone stopped: {what}"), FrameDirection.UPSTREAM)
 
 
 @dataclass(frozen=True)

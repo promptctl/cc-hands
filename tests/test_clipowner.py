@@ -83,6 +83,14 @@ class Seen(FrameProcessor):
         self.seen: list[tuple[object, ...]] = []
         # How each turn the gate ended was said to end, as (kind, clip or turn number), in the order it was said.
         self.ends: list[tuple[str, int]] = []
+        # Set as each frame leaves, so a test waits for what it needs on what the owner says, not on a clock.
+        self._left = asyncio.Event()
+
+    async def resolved(self, clip: int) -> None:
+        """Once clip `clip` has been resolved."""
+        while ("resolved", clip) not in self.seen:
+            self._left.clear()
+            await self._left.wait()
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -103,6 +111,7 @@ class Seen(FrameProcessor):
                 self.seen.append(("barge_in", clip.number, first))
             case _:
                 pass
+        self._left.set()
         await self.push_frame(frame, direction)
 
 
@@ -624,11 +633,43 @@ async def test_a_clip_thrown_away_is_said_discarded_and_never_sent_though_a_turn
 
 @pytest.mark.parametrize(("fate", "said"), [("sent", "sent"), ("dropped", "discarded")])
 async def test_a_clip_ends_as_the_gate_writes_its_end_and_no_frame_after_it_is_waited_for(fate: Fate, said: str) -> None:
-    """[LAW:no-ambient-temporal-coupling] the microphone may never send again: the place it is at went quiet, its call went,
-    or the run is stopping. The write of the turn's end is the clip's end, and it is resolved on that alone."""
+    """[LAW:no-ambient-temporal-coupling] the microphone may never send again: the place it is at went quiet, or its call
+    went. The write of the turn's end is the clip's end, and it is resolved on that alone."""
     listener = Heeding("given")
     async with rigged(Scripted([None]), (listener,)) as rig:
         await rig.clip([frame_of(3)], fate=fate, by="shortcut")
         await rig.until(lambda: ("resolved", 1) in rig.seen.seen)
         assert rig.seen.ends == [(said, 1)]
         assert listener.given[-1] == ("ended", (Clip(1, "shortcut"), fate, Sound(frame_of(3), frame_of(3), played_with(frame_of(3)))))
+        # [LAW:nothing-unseen] the clip's event names the gate's turn it was the clip of.
+        assert [(event.facts["clip"], event.facts["turn"], event.facts["fate"]) for event in rig.events("clip")] == [(1, 0, fate)]
+
+
+async def test_a_turn_opened_and_pressed_over_with_no_frame_between_keeps_nothing_the_key_heard_while_up() -> None:
+    """A clip's audio begins at its press: what the key heard while up, hands' voice played over it among it, is no clip's,
+    whatever writes came between it and the press with no frame under them."""
+    listener = Heeding("given")
+    async with rigged(Scripted([None]), (listener,)) as rig:
+        await rig.frame(rig.gate, frame_of(1), ("alba",))
+        # A hand opens a turn, and a press over it sends it, in two writes with no frame captured between them.
+        opened = rig.gate.after("start", "shortcut")
+        await rig.write(opened)
+        pressed = opened.after("arm", "shortcut")
+        await rig.write(pressed)
+        await rig.frame(pressed, frame_of(2))
+        down = pressed.after("start", "shortcut")
+        await rig.frame(down, frame_of(3))
+        await rig.write(down.after("stop", "shortcut"))
+        await rig.until(lambda: ("resolved", 1) in rig.seen.seen)
+        assert rig.seen.ends == [("unheard", 0), ("sent", 1)]
+        # The clip keeps what its press heard, and nothing from before it.
+        assert [given for given in listener.given if given[0] == "opened"] == [("opened", (Clip(1, "shortcut"), Sound(frame_of(2), frame_of(2), played_with(frame_of(2)))))]
+
+
+async def test_a_clip_open_as_the_pipeline_stops_is_still_one_clip_event_cancelled_with_no_fate() -> None:
+    """[LAW:nothing-unseen] a clip the gate never ended is told apart from one never opened."""
+    async with rigged(Scripted([])) as rig:
+        await rig.frame(started(rig.gate, "shortcut"), frame_of(3))
+        await rig.until(lambda: ("opened", 1) in rig.seen.seen)
+    [clip] = rig.events("clip")
+    assert (clip.outcome, clip.facts) == ("cancelled", {"clip": 1, "opener": "shortcut", "turn": 0})

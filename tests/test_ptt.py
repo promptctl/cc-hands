@@ -3,18 +3,17 @@
 import itertools
 import threading
 from contextlib import aclosing
-from types import TracebackType
 from typing import cast, get_args
 
 import pytest
 
-from conftest import events
+from conftest import Contended, events
 from hands.core.place import Place
 from hands.virtualclock import VirtualClock
 from hands.voice.clips import Fate, Trigger as TriggerType
 from hands.voice.shortcut import Beginning, Ending, Move
 from hands.sessions.audit import Entry
-from hands.voice.ptt import Gate, GateEnded, GateOpened, GateWritten, KeyedAudio, Open, Position, Pressing, PushToTalk, Resting
+from hands.voice.ptt import Framed, Gate, GateEnded, GateOpened, GateWritten, KeyedAudio, Open, Position, Pressing, PushToTalk, Resting
 from hands.voice.tools import modality_tool
 from hands.voice.trigger import Trigger, by_hand, place_of
 from hands.voice.voiceturn import TurnId
@@ -488,60 +487,64 @@ async def heard(key: PushToTalk, count: int) -> list[Gate | KeyedAudio]:
         return [written.gate if isinstance(written := await anext(each), GateWritten) else written for _ in range(count)]
 
 
+def framed(captured: Framed | None) -> Framed:
+    """What the pipeline heard of a buffer captured where hands is."""
+    assert captured is not None, "captured where hands is not"
+    return captured
+
+
 async def test_the_pipeline_hears_each_write_of_the_gate_ahead_of_every_frame_captured_under_it_and_only_where_hands_is() -> None:
     key = PushToTalk(VirtualClock(), lambda _: None)
-    desk = key.hear("desk", LOUD, LOUD, None, 16000, 1)
+    desk = framed(key.captured("desk", LOUD, LOUD, None, 16000, 1))
     key.move("start", "shortcut")
     # The phone's microphone is not the pipeline's while hands is at the desk: nothing of it is put in line.
-    assert key.hear("phone", LOUD, LOUD, None, 16000, 1) == ()
-    talking = key.hear("desk", LOUD, LOUD, None, 16000, 1)
+    assert key.captured("phone", LOUD, LOUD, None, 16000, 1) is None
+    talking = framed(key.captured("desk", LOUD, LOUD, None, 16000, 1))
     key.end(key.gate.turn, "stop", "shortcut")
-    assert await heard(key, 4) == [
-        *desk,
-        Gate(Open("shortcut")),
-        *talking,
-        Gate(Resting("shortcut"), ended=("sent",)),
-    ]
-    # Each frame is as the gate it was captured under has it heard: silence with the key up, intact while it is down.
-    assert [frame.audio for frame in (*desk, *talking)] == [QUIET, LOUD]
+    assert await heard(key, 4) == [desk.frame, Gate(Open("shortcut")), talking.frame, Gate(Resting("shortcut"), ended=("sent",))]
+    # Each frame comes back with the gate it was captured under, and is as that gate has it heard: silence with the key
+    # up, intact while it is down.
+    assert [(each.gate, each.frame.audio) for each in (desk, talking)] == [(Gate(), QUIET), (Gate(Open("shortcut")), LOUD)]
 
 
-class Contended:
+class HeldInside:
     """A lock whose first taker is held inside it until a second waits on it: a write made while a capture is inside the
-    gate's one step is a write that waited for it. A build in which either does not take it never sees a second taker, and
-    its test is held until the suite's bound fails it, saying where each thread was."""
+    gate's one step is a write that waited for it. Where neither waits, the capture is let go of by the test."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self.inside, self.waited = threading.Event(), threading.Event()
+        self._lock = Contended(self.waited)
         self._first = True
-        self.inside = threading.Event()
-        self._waited = threading.Event()
 
     def __enter__(self) -> None:
-        if not self._lock.acquire(blocking=False):
-            self._waited.set()
-            self._lock.acquire()
-            return
+        self._lock.__enter__()
         first, self._first = self._first, False
         if first:
             self.inside.set()
-            self._waited.wait()
+            self.waited.wait()
 
-    def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
-        self._lock.release()
+    def __exit__(self, *_: object) -> None:
+        self._lock.__exit__()
 
 
 async def test_a_frame_captured_as_the_gate_is_written_is_heard_under_the_gate_it_was_captured_under_and_ahead_of_the_write() -> None:
     """[LAW:no-ambient-temporal-coupling] the desk's capture thread frames a buffer as the loop writes the gate: the write
-    waits for the frame to be put, so the frame is heard ahead of it, and muted as the gate it was captured under has it."""
-    contended = Contended()
-    key = PushToTalk(VirtualClock(), lambda _: None, lock=lambda: contended)
-    captured: list[KeyedAudio] = []
-    capture = threading.Thread(target=lambda: captured.extend(key.hear("desk", LOUD, LOUD, None, 16000, 1)))
+    waits for the frame to be put, so the frame is heard ahead of it, and muted as the gate it was captured under has it.
+    A write that does not wait is heard first; a capture that does not take the lock is never inside, and the suite's
+    bound fails the test, saying where each thread was."""
+    held = HeldInside()
+    key = PushToTalk(VirtualClock(), lambda _: None, lock=lambda: held)
+    captured: list[Framed | None] = []
+    capture = threading.Thread(target=lambda: captured.append(key.captured("desk", LOUD, LOUD, None, 16000, 1)), daemon=True)
     capture.start()
-    contended.inside.wait()
-    # On the loop, as the talk key's edge writes it, while the capture is inside its step.
-    key.move("start", "shortcut")
-    capture.join()
-    assert await heard(key, 2) == [*captured, Gate(Open("shortcut"))]
-    assert [frame.audio for frame in captured] == [QUIET]
+    try:
+        held.inside.wait()
+        # On the loop, as the talk key's edge writes it, while the capture is inside its step.
+        key.move("start", "shortcut")
+    finally:
+        # A capture a write never waited on is let go of here, so no thread outlives the test.
+        held.waited.set()
+        capture.join()
+    desk = framed(*captured)
+    assert await heard(key, 2) == [desk.frame, Gate(Open("shortcut"))]
+    assert (desk.gate, desk.frame.audio) == (Gate(), QUIET)

@@ -1,6 +1,7 @@
 """What the keyed microphone lets the pipeline hear, decided at capture, with no audio device."""
 
 import asyncio
+import contextlib
 import itertools
 import threading
 import time
@@ -35,7 +36,7 @@ from hands.voice.devicechoice import Auto, BuiltIns, Choices, Closed, DefaultDev
 from hands.voice.microphone import WRITE_AHEAD_SECS, Attached, Devices, Input, KeyedAudioTransport, NoInput, NoOutput, Output, Playout, PortAudio, Pull
 from hands.voice.system import AudioMoved, system_text
 from hands.voice.phone import Pcm, Phone
-from hands.voice.ptt import KeyedAudio, PushToTalk
+from hands.voice.ptt import GateWritten, KeyedAudio, PushToTalk
 from hands.voice.clips import Clip
 from hands.voice.turnstop import TurnOpened
 from hands.voice.synthesis import Ended, SpeakingIn, Synthesis, Syntheses, Taken
@@ -129,7 +130,9 @@ async def devices() -> AsyncGenerator[Rig, None]:
     rig = Rig()
     yield rig
     rig.hearing.cancel()
-    await asyncio.gather(rig.hearing, return_exceptions=True)
+    # [LAW:no-silent-failure] what the microphone's task raised fails the test; only the cancel that ends it is let go.
+    with contextlib.suppress(asyncio.CancelledError):
+        await rig.hearing
     await rig.speaker.cleanup()
 
 
@@ -192,10 +195,10 @@ async def test_a_trigger_overhears_the_desk_cleaned_whatever_the_key_says_and_on
 
 async def test_a_turn_at_the_desk_and_one_at_the_phone_each_end_as_the_gate_writes_it_with_no_frame_after_it(devices: Rig) -> None:
     """[LAW:no-ambient-temporal-coupling] a turn ended only as the next frame of its place's microphone came, which a phone
-    gone quiet, a call hung up or a run stopping never sends. Here each place sends nothing after its turn's end, and the
+    gone quiet or a call hung up never sends. Here each place sends nothing after its turn's end, and the
     clip owner is given both clips by the microphone's own task, from the gate's writes and the frames in line with them."""
     page, transcriber, seen = Page(devices.clock, devices.key, lambda _: None), Scripted([None, None]), Seen()
-    owner = ClipOwner(SYSTEM, transcriber, (), lambda _: None)
+    owner = ClipOwner(devices.clock, transcriber, (), lambda _: None)
     async with running([owner, seen]) as run:
 
         async def push_frame(frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
@@ -210,9 +213,7 @@ async def test_a_turn_at_the_desk_and_one_at_the_phone_each_end_as_the_gate_writ
         page.says("start")
         page.says(Pcm(LOUD))
         page.says("stop")
-        async with asyncio.timeout(10):
-            while ("resolved", 2) not in seen.seen:
-                await asyncio.sleep(0.01)
+        await seen.resolved(2)
     assert (devices.key.gate.place, devices.key.gate.ended) == ("phone", ("sent", "sent"))
     # Each sent, and resolved, once, each transcribed over the audio captured before its end and nothing after it.
     assert seen.ends == [("sent", 1), ("sent", 2)]
@@ -242,6 +243,31 @@ async def test_a_capture_the_canceller_fails_ends_the_pipeline_rather_than_leavi
     assert errors == ["the microphone stopped: its capture failed: the audio processing module refused the frame"]
     assert [(type(frame), direction) for frame, direction in pushed] == [(EndWorkerFrame, FrameDirection.UPSTREAM)]
     assert devices.pushed == []
+
+
+async def test_what_the_pipeline_hears_that_cannot_be_handed_on_ends_the_pipeline_rather_than_leaving_hands_deaf(devices: Rig) -> None:
+    """[LAW:no-silent-failure] the microphone's task is the one route of everything the pipeline hears, at either place:
+    ended, no turn would end. It ends the pipeline instead, saying why."""
+    errors: list[str] = []
+    pushed: list[tuple[type[Frame], FrameDirection]] = []
+
+    async def push_error(error_msg: str, exception: Exception | None = None, fatal: bool = False, category: object = None, force_treat_as_permanent: bool = False) -> None:
+        errors.append(f"{error_msg}: {exception}")
+
+    async def push_frame(frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
+        match frame:
+            case KeyedAudio():
+                raise RuntimeError("the frame could not be handed on")
+            case _:
+                pushed.append((type(frame), direction))
+
+    setattr(devices.microphone, "push_error", push_error)
+    setattr(devices.microphone, "push_frame", push_frame)
+    devices.key.move("start", "shortcut")
+    await devices.capture(at=1.0)
+    assert errors == ["the microphone stopped: what it hears could not be handed on: the frame could not be handed on"]
+    assert pushed == [(GateWritten, FrameDirection.DOWNSTREAM), (EndWorkerFrame, FrameDirection.UPSTREAM)]
+    assert devices.hearing.done()
 
 
 async def test_a_press_while_the_reply_plays_is_heard_at_once(devices: Rig) -> None:

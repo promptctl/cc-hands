@@ -31,6 +31,7 @@ from hands.voice.clips import LANGUAGE, RATE, Clip, Fate, Hearing, Hearings, Lis
 from hands.voice.ptt import Gate, GateWritten, KeyedAudio
 from hands.voice.trigger import turn_start
 from hands.voice.turnstop import ClipDiscarded, ClipSent, KeyOpened, SpeechHeard, TurnOpened, TurnResolved, TurnUnheard, Typed, Words
+from hands.voice.voiceturn import TurnId
 
 # What every clip is said in, as Pipecat names it.
 _LANGUAGE = Language(LANGUAGE)
@@ -54,10 +55,20 @@ def _transcribing_seconds(length: float) -> float:
 
 
 @dataclass(frozen=True)
-class _Spoken:
-    """A clip of the key's as it ended: what the gate did with it, its audio, and when it ended."""
+class _InClip:
+    """The key's clip open, and the gate's turn it is the clip of."""
 
     clip: Clip
+    turn: TurnId
+
+
+@dataclass(frozen=True)
+class _Spoken:
+    """A clip of the key's as it ended: the gate's turn it was the clip of, what the gate did with it, its audio, and when
+    it ended."""
+
+    clip: Clip
+    turn: TurnId
     fate: Fate
     sound: Sound
     began: Begun
@@ -88,13 +99,13 @@ class _Unstarted:
 
 
 def _facts(ending: "_Spoken | _Written") -> dict[str, Fact]:
-    """What the `clip` event says of a clip however it ends: which clip and what opened it, and of a spoken one what the
-    gate did with it and how long and loud it was."""
+    """What the `clip` event says of a clip however it ends: which clip and what opened it, and of a spoken one the gate's
+    turn it was the clip of, what the gate did with it, and how long and loud it was."""
     match ending:
         case _Written(clip=clip):
             return dict(clip=clip.number, opener=clip.opener)
-        case _Spoken(clip=clip, fate=fate, sound=sound):
-            return dict(clip=clip.number, opener=clip.opener, fate=fate, seconds=round(sound.seconds, 3), levels=sound.levels)
+        case _Spoken(clip=clip, turn=turn, fate=fate, sound=sound):
+            return dict(clip=clip.number, opener=clip.opener, turn=turn, fate=fate, seconds=round(sound.seconds, 3), levels=sound.levels)
 
 
 class ClipOwner(FrameProcessor):
@@ -112,14 +123,15 @@ class ClipOwner(FrameProcessor):
         self._transcriber = transcriber
         self._listeners = tuple(listeners)
         self._record = record
-        # The gate as it was last written, which every frame since was captured under: until its first write, the gate
-        # every run starts at. [LAW:one-source-of-truth] the gate's own value, never a copy of a part of it.
+        # Where the gate's writes have come to: the last the owner took, which every frame since was captured under, or
+        # before the first, the gate every run starts at. The key's own gate as it was then, for the owner takes every
+        # write from the key's first on (`PushToTalk.heard`), whole: never a copy of a part of it.
         self._gate = Gate()
         self._recording = Recording()
         # How many clips have opened, the key's and those typed; and the key's clip open, from the first frame captured
-        # with the gate's turn open until the write that ends that turn.
+        # with the gate's turn open until the write that records that turn's end.
         self._clips = 0
-        self._open: Clip | None = None
+        self._open: _InClip | None = None
         # What is to be pushed, oldest first; the clips ended and not yet resolved; and each listener's hearings, with the
         # clip open as it returned them and when it did. None ends a queue, as the pipeline ends.
         self._out: asyncio.Queue[Frame | None] = asyncio.Queue()
@@ -154,9 +166,12 @@ class ClipOwner(FrameProcessor):
             case GateWritten(gate=gate):
                 # Taken here, not passed on: the clips it cuts go on in its place.
                 await self._written(gate)
-            case InputAudioRawFrame():
+            case KeyedAudio():
                 await self._captured(frame)
                 await self.push_frame(frame, direction)
+            case InputAudioRawFrame():
+                # [LAW:parse-dont-validate] the keyed microphone makes every frame a clip is cut from, as the gate frames it.
+                raise TypeError(f"{type(frame).__name__} is not the keyed microphone's, which makes every frame a clip is cut from")
             case _:
                 await self.push_frame(frame, direction)
 
@@ -188,8 +203,15 @@ class ClipOwner(FrameProcessor):
                 pass
 
     async def _stop(self) -> None:
-        """End the lanes, which Pipecat leaves to the processor that made them. A clip still to be resolved, and a hearing
-        still to run, end their events cancelled, as the clip and the hearings the lanes were on do."""
+        """End the lanes, which Pipecat leaves to the processor that made them. A clip still open, a clip still to be
+        resolved, and a hearing still to run, end their events cancelled, as the clip and the hearings the lanes were on do."""
+        match self._open:
+            case _InClip(clip=clip, turn=turn):
+                # [LAW:nothing-unseen] a clip the gate never ended is still one event: cancelled, with no fate.
+                self._open = None
+                ended("clip", self._record, begun(self._clock), asyncio.CancelledError(), clip=clip.number, opener=clip.opener, turn=turn)
+            case None:
+                pass
         match self._lanes:
             case _Lanes(pushing=pushing, resolving=resolving, hearing=hearing):
                 self._lanes = _Unstarted()
@@ -218,47 +240,37 @@ class ClipOwner(FrameProcessor):
         await self._ended.put(_Written(clip, text, begun(self._clock)))
 
     async def _written(self, gate: Gate) -> None:
-        """The gate as its writer wrote it: each turn it ended since its last write ends, and a move between places, or a press
-        that was Shift after all, starts again the audio a clip would keep.
+        """The gate as its writer wrote it: each turn it ended since its last write ends, and the audio a clip would keep
+        from before it opened starts again where the write says.
 
         [LAW:no-ambient-temporal-coupling] a turn ends as the gate's record of ended turns grows, never as a microphone next
         sends: the clip open ends here over the audio captured before this write, and nothing after it waits on a frame."""
-        ending = gate.ended[len(self._gate.ended) :]
-        # The clip open, if there is one, is the first to end; each other ended with no frame captured while it was open.
-        match self._open, ending:
-            case Clip() as clip, (fate, *_):
-                await self._end(clip, fate)
-                unheard = ending[1:]
-            case _:
-                unheard = ending
-        for turn, fate in enumerate(unheard, start=len(gate.ended) - len(unheard)):
-            # [LAW:nothing-unseen] a turn no clip was opened for is still one event, with how it ended, and told, so nothing
-            # waits on it.
-            ended("turn.unheard", self._record, begun(self._clock), None, turn=turn, fate=fate)
-            await self.push_frame(TurnUnheard(turn=turn))
-        if gate.place != self._gate.place:
-            # A turn is heard at one place: what the other's microphone heard before it is no part of it.
+        for number, fate in enumerate(gate.ended[len(self._gate.ended) :], start=len(self._gate.ended)):
+            turn = TurnId(number)
+            match self._open:
+                case _InClip() as clip if clip.turn == turn:
+                    await self._end(clip, fate)
+                case _:
+                    # [LAW:nothing-unseen] a turn no frame was captured in while it was open had no clip, and is still one
+                    # event, with how it ended, and told, so nothing waits on it.
+                    ended("turn.unheard", self._record, begun(self._clock), None, turn=turn, fate=fate)
+                    await self.push_frame(TurnUnheard(turn=turn))
+        # What a clip keeps from before it opened is what the place hands is at heard since the key was last up: a turn is
+        # heard at one place, a clip's audio begins at its press, a press that was Shift after all heard no part of any turn,
+        # and what the key heard while up is no clip's. From listening to arming, or back, the second the desk heard is
+        # kept: the turn's first words.
+        if gate.place != self._gate.place or "up" in (self._gate.key, gate.key):
             self._recording.clear()
-        match self._gate.key, gate.key:
-            case ("up", "arming") | ("arming", "up"):
-                # A clip's audio begins at its press, and a press that was Shift after all heard no part of any turn.
-                self._recording.clear()
-            case _:
-                # From listening to arming, or back, the second the desk heard is kept: the turn's first words. A turn the
-                # key opens is a clip from the first frame captured under it.
-                pass
         self._gate = gate
 
-    async def _captured(self, frame: InputAudioRawFrame) -> None:
-        # [LAW:parse-dont-validate] the keyed microphone makes every frame this sees.
-        if not isinstance(frame, KeyedAudio):
-            raise TypeError(f"{type(frame).__name__} is not the keyed microphone's, which makes every frame a clip is cut from")
+    async def _captured(self, frame: KeyedAudio) -> None:
         if (frame.sample_rate, frame.num_channels) != (RATE, 1):
             raise ValueError(f"a frame came as {frame.num_channels} channel(s) at {frame.sample_rate} Hz; every clip is mono at {RATE} Hz")
-        match self._gate.key, self._open:
-            case "down", None:
+        match self._gate.turn_open, self._open:
+            case True, None:
                 self._clips += 1
-                clip = self._open = Clip(self._clips, self._gate.opened)
+                clip = Clip(self._clips, self._gate.opened)
+                self._open = _InClip(clip, self._gate.turn)
                 await self.push_frame(KeyOpened(clip=clip, turn=self._gate.turn))
                 # What the press heard while arming, or the second the desk heard while listening, is the clip's start.
                 before = self._recording.sound
@@ -270,7 +282,7 @@ class ClipOwner(FrameProcessor):
         # SHORTCUT_SECONDS runs, however long.
         self._recording.add(sound, gathering=self._gate.key in ("arming", "down"))
         match self._open:
-            case Clip() as clip:
+            case _InClip(clip=clip):
                 self._tell(clip, lambda listener: listener.heard(sound))
             case None:
                 pass
@@ -294,10 +306,9 @@ class ClipOwner(FrameProcessor):
             ended("hearing", self._record, begun(self._clock), error, listener=listener.name, clip=clip.number)
             return ()
 
-    async def _end(self, clip: Clip, fate: Fate) -> None:
-        """The clip open, `clip`, ends: every listener is told, and it goes in line to be resolved, transcribed where it was
-        sent."""
-        sound = self._recording.sound
+    async def _end(self, ending: _InClip, fate: Fate) -> None:
+        """The clip open ends: every listener is told, and it goes in line to be resolved, transcribed where it was sent."""
+        clip, sound = ending.clip, self._recording.sound
         # [LAW:no-ambient-temporal-coupling] closed before anything is awaited: words a hearing returns while the clip's
         # end is pushed find it closed, and cut nothing.
         self._open = None
@@ -308,7 +319,7 @@ class ClipOwner(FrameProcessor):
                 await self.push_frame(ClipSent(clip=clip))
             case "dropped":
                 await self.push_frame(ClipDiscarded(clip=clip))
-        await self._ended.put(_Spoken(clip, fate, sound, begun(self._clock)))
+        await self._ended.put(_Spoken(clip, ending.turn, fate, sound, begun(self._clock)))
 
     def _clear(self, clip: Clip, first: float) -> bool:
         """Whether speech first heard `first` seconds into `clip` cut hands off.
@@ -316,12 +327,12 @@ class ClipOwner(FrameProcessor):
         [LAW:single-enforcer] the one cut while a clip is open, checked and queued in one step, with nothing awaited between.
         Speech heard once the clip closed cuts nothing, so a late hearing never cuts the turn after it, and the clip's close
         says what it held."""
-        match self._open == clip:
-            case True:
+        match self._open:
+            case _InClip(clip=held) if held == clip:
                 self._out.put_nowait(SpeechHeard(clip=clip, first=first))
                 self._cut.add(clip)
                 return True
-            case False:
+            case _:
                 return False
 
     async def _push(self) -> None:

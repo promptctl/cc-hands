@@ -1785,12 +1785,12 @@ voice-activity frames, so the key is the VAD: each write of the gate reaches the
 with the microphone's frames (`GateWritten`), ahead of every frame captured under it, and the clip owner
 (`hands.voice.clipowner`) pushes the VAD frames where those writes move the key, numbering each clip, so
 the turn the strategies see and the audio every model hears are cut at the same point. The gate's one
-writer and each place's microphone put their writes and frames in line under one lock (`PushToTalk.hear`),
+writer and each place's microphone put their writes and frames in line under one lock (`PushToTalk.captured`),
 so a frame whose gate was read before a write is heard ahead of it, whichever thread captured it.
 How a turn ended is not a key position: the gate keeps, in order,
 how every turn it has ended ended, sent or thrown away, and each write carries that record. The clip owner
 ends its clip at the write that grows the record, by the fate it names for it: no turn waits on a frame to
-end, so a phone gone quiet, a call hung up or a run stopping still sends its clip. One write can end several
+end, so a phone gone quiet or a call hung up still sends its clip. One write can end several
 turns: the clip open ends first, and each other turn ended with no frame captured while it was open,
 which the owner says as `TurnUnheard` and records as a `turn.unheard` event, so every turn the gate
 ends is a clip or that. The key is also the mute: microphone bytes become silence

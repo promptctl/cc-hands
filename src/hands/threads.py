@@ -153,18 +153,27 @@ class ThreadsafeQueue[Item]:
 
     def __init__(self) -> None:
         self._items: queue.SimpleQueue[Item] = queue.SimpleQueue()
-        # How a put wakes the taker: nobody, until one takes, and it takes everything put before it first.
-        self._woken: Callable[[], None] = lambda: None
+        # How a put wakes the one taker; None while nobody takes, when what is put waits for the next, which takes it first.
+        self._taker: Callable[[], None] | None = None
 
     def put(self, item: Item) -> None:
         """Queue `item` behind everything put before it, from any thread."""
         self._items.put(item)
-        self._woken()
+        match self._taker:
+            case None:
+                pass
+            case woken:
+                woken()
 
     async def taken(self) -> AsyncGenerator[Item]:
-        """Every item put, before this began and after, in the order put, on the loop this runs on, until it is closed."""
+        """Every item put, before this began and after, in the order put, on the loop this runs on, until it is closed.
+
+        [LAW:single-enforcer] one taker at a time: a second, while one takes, raises, since each would wait on puts the
+        other was woken for."""
+        if self._taker is not None:
+            raise RuntimeError("this queue is already being taken from, and is taken from by one taker at a time")
         loop, put = asyncio.get_running_loop(), asyncio.Event()
-        self._woken = lambda: tell(loop, put.set)
+        self._taker = lambda: tell(loop, put.set)
         try:
             while True:
                 put.clear()
@@ -172,7 +181,7 @@ class ThreadsafeQueue[Item]:
                     yield self._items.get_nowait()
                 await put.wait()
         finally:
-            self._woken = lambda: None
+            self._taker = None
 
 
 def tell[*Args](loop: asyncio.AbstractEventLoop, callback: Callable[[*Args], object], *args: *Args) -> None:

@@ -18,7 +18,7 @@ from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.atphone import drive
 from hands.voice.phone import Asked, Call, Level, Outbound, Phone, Said, Wake
-from hands.voice.ptt import PushToTalk
+from hands.voice.ptt import Framed, PushToTalk
 from hands.voice.shortcut import TURN_LIMIT_SECONDS, Move
 from hands.voice.trigger import PHONE_WAKE
 from hands.voice.voiceturn import ASK_SECONDS
@@ -39,9 +39,16 @@ class Page(Phone):
 
     def sounds(self, sound: bytes) -> None:
         """A frame of the page's audio, as the gate has the pipeline hear it, given to the pipeline and to those who follow it."""
-        for frame in self._key.hear("phone", sound, sound, None, 16000, 1):
-            for follower in self._followers:
-                follower(frame)
+        match self._key.captured("phone", sound, sound, None, 16000, 1):
+            case Framed() as framed:
+                self.hands(framed)
+            case None:
+                pass
+
+    def hands(self, framed: Framed) -> None:
+        """A frame of the page's audio, with the gate it was framed under, handed to those who follow it."""
+        for follower in self._followers:
+            follower(framed)
 
     def cued(self) -> list[Move]:
         """Every move the page's tones and words have been told to follow so far."""
@@ -114,6 +121,20 @@ async def test_a_wakes_turn_hears_only_from_the_wake_on_and_is_sent_by_smart_tur
     assert (followed.outcome, followed.facts) == ("ok", {"how": "sent", "move": "stop", "ended_by": PHONE_WAKE})
     assert [event.facts["complete"] for event in rig.events("phone.judged")] == [True]
     assert rig.ears.cleared == 1
+
+
+async def test_a_frame_framed_before_the_wake_is_not_the_wakes_however_late_it_reaches_the_driver() -> None:
+    """[LAW:one-source-of-truth] the gate a frame was framed under says whose it is: one framed with the key at rest, which
+    reaches the driver only once the wake has opened its turn, is the clip's, never Smart Turn's."""
+    rig = Rig([True])
+    await rig.start()
+    resting = rig.key.gate
+    rig.page.says(Wake(0.9))
+    await settled()
+    rig.page.hands(Framed(resting, resting.framed(b"S", b"S", None, 16000, 1)))
+    await rig.hear(b"q")
+    await rig.stop()
+    assert rig.ears.detected == [b"q"]
 
 
 async def test_a_wake_nothing_was_asked_after_is_thrown_away_once_ask_seconds_have_passed() -> None:

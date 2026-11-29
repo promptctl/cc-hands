@@ -143,3 +143,15 @@ async def test_what_is_put_once_a_taker_has_let_go_waits_for_the_next() -> None:
     queue.put(1)
     async with aclosing(queue.taken()) as items:
         assert await anext(items) == 1
+
+
+async def test_a_second_taker_while_one_takes_is_refused_and_the_first_takes_on() -> None:
+    """[LAW:single-enforcer] two takers would each wait on puts the other was woken for, and neither would take them."""
+    queue = ThreadsafeQueue[int]()
+    async with aclosing(queue.taken()) as first:
+        queue.put(0)
+        assert await anext(first) == 0
+        with pytest.raises(RuntimeError, match="one taker at a time"):
+            await anext(queue.taken())
+        queue.put(1)
+        assert await anext(first) == 1

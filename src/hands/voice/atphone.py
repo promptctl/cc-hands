@@ -18,7 +18,7 @@ from typing import Protocol
 
 from hands.clock import Clock
 from hands.sessions.wide import Begun, WideEvent, begun, ended
-from hands.voice.ptt import Cause, GateEnded, GateOpened, KeyedAudio, PushToTalk, fate_of
+from hands.voice.ptt import Cause, Framed, GateEnded, GateOpened, PushToTalk, fate_of
 from hands.voice.shortcut import Ending, Move
 from hands.voice.trigger import PHONE_WAKE
 from hands.voice.turnlife import Ears, Life
@@ -26,10 +26,10 @@ from hands.voice.voiceturn import Ended, Going, Judging, Told, Turn, Waiting, st
 
 
 class Phoned(Protocol):
-    """The phone, as the driver follows it: the audio it gives the pipeline, and the moves the gate made that its tones and words
-    follow."""
+    """The phone, as the driver follows it: the audio it gives the pipeline, each frame with the gate it was framed under, and
+    the moves the gate made that its tones and words follow."""
 
-    def follow(self, heard: Callable[[KeyedAudio], None]) -> None: ...
+    def follow(self, heard: Callable[[Framed], None]) -> None: ...
 
     def took(self, taken: tuple[Move, ...]) -> None: ...
 
@@ -41,13 +41,13 @@ def drive(clock: Clock, key: PushToTalk, phone: Phoned, ears: Ears, emit: Callab
 
     [LAW:no-ambient-temporal-coupling] the gate and the phone are followed from here, as it is called, so a wake that comes
     before the returned coroutine first runs is still followed."""
-    events: asyncio.Queue[KeyedAudio | GateOpened | GateEnded | Told] = asyncio.Queue()
+    events: asyncio.Queue[Framed | GateOpened | GateEnded | Told] = asyncio.Queue()
     key.watch(events.put_nowait)
     phone.follow(events.put_nowait)
     return _follow(clock, key, phone, ears, emit, events)
 
 
-async def _follow(clock: Clock, key: PushToTalk, phone: Phoned, ears: Ears, emit: Callable[[WideEvent], None], events: asyncio.Queue[KeyedAudio | GateOpened | GateEnded | Told]) -> None:
+async def _follow(clock: Clock, key: PushToTalk, phone: Phoned, ears: Ears, emit: Callable[[WideEvent], None], events: asyncio.Queue[Framed | GateOpened | GateEnded | Told]) -> None:
     # What has been told and is yet to be stepped, in the order it is stepped.
     heard: deque[Told] = deque()
     life = Life(clock, ears, events.put_nowait, heard.appendleft, emit, "phone")
@@ -75,13 +75,13 @@ async def _follow(clock: Clock, key: PushToTalk, phone: Phoned, ears: Ears, emit
                     closed(move, by)
                 case GateEnded():
                     pass
-                case KeyedAudio() as frame:
+                case Framed(gate=gate, frame=frame) if turn is not None and gate.turn_open and gate.turn == turn.id:
                     # Audio of the turn the gate has open for the wake, and no other: what was captured before it opened, with the
-                    # key at rest, is the clip's and not the driver's. [LAW:no-ambient-temporal-coupling] the phone hands each
-                    # frame on in the step the gate framed it, and the gate tells a turn in the step it writes it, both on the
-                    # loop, so a frame between the wake's opening and its end here was captured with that turn open.
-                    if turn is not None:
-                        heard.extend((await life.hear(frame.audio, True, turn)).told())
+                    # key at rest, is the clip's and not the driver's. [LAW:one-source-of-truth] the gate each frame was
+                    # framed under says so, whenever the frame reaches the driver.
+                    heard.extend((await life.hear(frame.audio, True, turn)).told())
+                case Framed():
+                    pass
                 case told if turn is not None:
                     match step(turn, told):
                         case Going(turn=going):

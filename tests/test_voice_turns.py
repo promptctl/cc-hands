@@ -35,7 +35,7 @@ from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
-from conftest import events, model_facts, patiently, running, unprimed
+from conftest import captured_under, events, model_facts, patiently, running, unprimed
 from hands.brain import pinned
 from hands.virtualclock import VirtualClock
 from hands.clock import SYSTEM
@@ -814,18 +814,21 @@ SPEECH = bytes([3, 3]) * 320
 
 @dataclass
 class Timeline:
-    """What a timeline's pipeline heard, each write of the gate and each frame captured under it; the key each frame was
-    captured under; and every move the trigger made."""
+    """What a timeline's pipeline heard, each write of the gate and each frame captured under it, and every move the trigger
+    made."""
 
     heard: list[GateWritten | KeyedAudio]
-    keys: list[Key]
     moves: list[Move]
     # The gate as last written, which the last frame was captured under.
     gate: Gate
 
+    def keys(self) -> list[Key]:
+        """The key each frame was captured under, as what the pipeline heard says it."""
+        return [gate.key for gate, _ in captured_under(self.heard)]
+
     def clip_frames(self) -> int:
         """How many frames were captured with the turn open or its press arming: the audio the turn is made of."""
-        return sum(key in ("arming", "down") for key in self.keys)
+        return sum(key in ("arming", "down") for key in self.keys())
 
 
 def play_out[S, E](
@@ -843,7 +846,7 @@ def play_out[S, E](
     arrival = itertools.count()
     due: list[tuple[float, int, E]] = [(at, next(arrival), event) for at, event in told]
     heapq.heapify(due)
-    gate, heard, keys, moves = Gate(), list[GateWritten | KeyedAudio](), list[Key](), list[Move]()
+    gate, heard, moves = Gate(), list[GateWritten | KeyedAudio](), list[Move]()
     for n in range(round(seconds / FRAME_SECONDS)):
         while due and due[0][0] <= n * FRAME_SECONDS:
             _, _, event = heapq.heappop(due)
@@ -865,8 +868,7 @@ def play_out[S, E](
                         gate = gate.after(move, by)
                         heard.append(GateWritten(gate=gate))
         heard.append(gate.framed(SPEECH, SPEECH, None, 16000, 1))
-        keys.append(gate.key)
-    return Timeline(heard, keys, moves, gate)
+    return Timeline(heard, moves, gate)
 
 
 def shortcut_timeline(told: Sequence[tuple[float, KeyEvent]], seconds: float) -> Timeline:
@@ -918,7 +920,7 @@ async def test_a_turn_whose_release_never_comes_is_sent_at_the_limit_with_all_it
     # The three seconds up to the limit, every one; after it the microphone is closed, and the room is no part of it.
     assert timeline.clip_frames() == 150
     assert rig.heard[0].rstrip(b"\x00") == SPEECH * timeline.clip_frames()
-    assert timeline.keys[-1] == "up"
+    assert timeline.keys()[-1] == "up"
 
 
 async def test_an_engaged_turn_that_never_ends_is_sent_at_the_limit_with_all_it_recorded(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1184,7 +1186,7 @@ def owned() -> ClipOwner:
 
 async def test_the_clip_owner_hears_only_the_keyed_microphone() -> None:
     with pytest.raises(TypeError, match="is not the keyed microphone's"):
-        await owned()._captured(InputAudioRawFrame(b"\x00\x00", 16000, 1))  # pyright: ignore[reportPrivateUsage]  (what every frame of audio meets)
+        await owned().process_frame(InputAudioRawFrame(b"\x00\x00", 16000, 1), FrameDirection.DOWNSTREAM)
 
 
 async def test_the_clip_owner_hears_only_mono_audio_at_the_rate_every_model_hears() -> None:

@@ -238,7 +238,7 @@ async def test_talking_over_hands_cuts_at_the_first_words_heard_and_a_cough_or_t
             nonlocal captured
             captured += 1
             # As the desk's capture thread hears a buffer: in line behind every write of the gate the desk's moves made.
-            gate.hear("desk", audio, audio, None, RATE, 1)
+            gate.captured("desk", audio, audio, None, RATE, 1)
             # The owner tells its listeners of a frame before it passes it on, so once the frame has passed, every
             # hearing it returned is counted.
             await downstream.reached(captured)

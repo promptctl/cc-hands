@@ -15,7 +15,7 @@ import threading
 import traceback
 import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterable, Iterator, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, ExitStack, aclosing, asynccontextmanager, contextmanager
+from contextlib import AbstractAsyncContextManager, ExitStack, aclosing, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import partial
@@ -212,6 +212,22 @@ def events(recorded: Sequence[Entry], name: str) -> list[WideEvent]:
     return [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == name]
 
 
+class Contended:
+    """A lock that says when one who takes it must wait for it: a race forced, where a test needs one step to wait on another."""
+
+    def __init__(self, waited: threading.Event) -> None:
+        self._lock = threading.Lock()
+        self._waited = waited
+
+    def __enter__(self) -> None:
+        if not self._lock.acquire(blocking=False):
+            self._waited.set()
+            self._lock.acquire()
+
+    def __exit__(self, *_: object) -> None:
+        self._lock.release()
+
+
 def captured_under(heard: Iterable[GateWritten | KeyedAudio]) -> list[tuple[Gate, KeyedAudio]]:
     """Each frame of what the pipeline heard, with the gate it was captured under: the last written ahead of it, or the gate
     every run starts at."""
@@ -240,7 +256,9 @@ async def taking(key: PushToTalk, take: Callable[[GateWritten | KeyedAudio], Awa
         yield
     finally:
         task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        # [LAW:no-silent-failure] what `take` raised fails the test; only the cancel that ends it is let go.
+        with suppress(asyncio.CancelledError):
+            await task
 
 
 @pytest.fixture
