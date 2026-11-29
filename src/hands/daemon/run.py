@@ -41,7 +41,6 @@ from hands.core.front import InFront
 from hands.core.place import Modality
 from hands.core.playback import Bookmark
 from hands.core.runningon import RunningOn
-from hands.core.stopfailure import LoginExpired
 from hands.core.wire import UPSTREAM, Answering, Exchanged, Heard, Observed, Received, Sent, ThroughProxy
 from hands.sessions.audit import Record
 from hands.sessions.hookconfig import DISPLAY_HOST, DISPLAY_PATH, DISPLAY_PORT
@@ -206,8 +205,7 @@ class Mind:
     watches: Sequence[Watch]
     # A summariser, given what it is for, its instruction, and how long it has.
     summariser: Callable[[AsideKind, str, float], Summariser]
-    # [LAW:dataflow-not-control-flow] how the brain degrades hands now, as the heartbeat says it: its login, where its
-    # turns last said it expired (`Brain.login`).
+    # [LAW:dataflow-not-control-flow] how the brain degrades hands now, as the heartbeat says it (`Brain.degraded`).
     degraded: Callable[[], tuple[heartbeat.Degradation, ...]]
     # The model the brain runs on and the context it has used, as its start found them, which hands says as it starts.
     running_on: RunningOn
@@ -256,21 +254,12 @@ async def mind(
                 watches = (Watch("the brain", lambda: outlived(brain)), Watch("the brain's turns", stage.ask_each), Watch("the brain's context", keeper.keep_asking))
                 # A summary is as long as its reply makes it: only its time is the summary's own.
                 # The brain's stage notes each turn of the user's itself, as it types it.
-                yield Mind(stage, watches, lambda kind, instruction, timeout: aside(partial(asides.ask, kind), instruction, timeout), lambda: _login(brain.login), up.running_on)
+                yield Mind(stage, watches, lambda kind, instruction, timeout: aside(partial(asides.ask, kind), instruction, timeout), brain.degraded, up.running_on)
         finally:
             await asides.close()
             await brain.stop()
     finally:
         await server.close()
-
-
-def _login(reported: LoginExpired | None) -> tuple[heartbeat.Degradation, ...]:
-    """What the heartbeat says of the brain's login: that it expired, where its turns last said so."""
-    match reported:
-        case LoginExpired():
-            return (heartbeat.LOGIN_EXPIRED,)
-        case None:
-            return ()
 
 
 async def outlived(brain: Brain) -> None:
