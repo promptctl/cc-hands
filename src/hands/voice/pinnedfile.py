@@ -109,7 +109,7 @@ def fetched(directory: Path, pin: Pin, stop: threading.Event | None = None) -> K
     return Kept(path, how)
 
 
-# A pin's fetch, as `Release` makes it: the directory the file goes in, the file, and the event that is set when the fetch is
+# A pin's fetch, as `PinnedCache` makes it: the directory the file goes in, the file, and the event that is set when the fetch is
 # given up on; it answers where the file is.
 type Fetch = Callable[[Path, Pin, threading.Event], Awaitable[Kept]]
 
@@ -142,7 +142,7 @@ def _transient(error: OSError | HTTPException) -> bool:
             return True
 
 
-class Release:
+class PinnedCache:
     """Pinned files in `directory`, each fetched on the first ask for it and handed out only once its bytes have matched
     its digest.
 

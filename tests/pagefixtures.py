@@ -1,5 +1,5 @@
 """The phone's pages' fixtures, which more than one test module of the pages runs on: hands as its pages reach it, the installed
-Google Chrome, and the pages a test opens, which fail the test for any fault their own code made. tests/conftest.py registers this."""
+Google Chrome, and the pages a test opens, which fail the test for any error their own code made. tests/conftest.py registers this."""
 
 import asyncio
 import os
@@ -28,7 +28,7 @@ from hands.voice.modelswitch import Switches
 from hands.voice.phone import Phone
 from hands.voice.phoneaddress import keyed_address, phone_key
 from hands.voice.phonepage import phone_pages
-from hands.voice.pinnedfile import Fetch, Release
+from hands.voice.pinnedfile import Fetch, PinnedCache
 from hands.voice.ptt import GateWritten, KeyedAudio, PushToTalk
 from hands.voice.summaries import SummaryStore
 from hands.voice.wakemodels import WakeModels
@@ -39,8 +39,8 @@ FAKE_MICROPHONE = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-medi
 
 # What starts every line a page's own code says with console.error, set before any of the page's code runs: Chrome
 # says its own lines, a failed fetch's among them, on the same console.
-FAULT_MARK = "page fault:"
-MARKED = f"const said = console.error; console.error = (...args) => said({FAULT_MARK!r}, ...args);"
+ERROR_MARK = "page error:"
+MARKED = f"const said = console.error; console.error = (...args) => said({ERROR_MARK!r}, ...args);"
 
 
 @dataclass
@@ -120,7 +120,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> 
         dict(os.environ),
         gallery,
         wake_models,
-        Release(onnx_runtime, SYSTEM),
+        PinnedCache(onnx_runtime, SYSTEM),
     )
     requests = list[str]()
 
@@ -145,11 +145,11 @@ async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> 
 
 @dataclass
 class Opened:
-    """The pages a test opened, and every fault their own code made: an error it never caught, or one it said with
+    """The pages a test opened, and every error their own code made: an error it never caught, or one it said with
     console.error."""
 
     context: BrowserContext
-    faults: list[str] = field(default_factory=list[str])
+    errors: list[str] = field(default_factory=list[str])
 
     @classmethod
     async def made(cls, chrome: Browser) -> "Opened":
@@ -164,11 +164,11 @@ class Opened:
         return opened
 
     def _watched(self, page: Page) -> None:
-        page.on("pageerror", lambda error: self.faults.append(f"{page.url}: uncaught {error}"))
+        page.on("pageerror", lambda error: self.errors.append(f"{page.url}: uncaught {error}"))
 
         def said(message: ConsoleMessage) -> None:
-            if message.text.startswith(FAULT_MARK):
-                self.faults.append(f"{page.url}: console.error {message.text.removeprefix(FAULT_MARK)}")
+            if message.text.startswith(ERROR_MARK):
+                self.errors.append(f"{page.url}: console.error {message.text.removeprefix(ERROR_MARK)}")
 
         page.on("console", said)
 
@@ -184,11 +184,11 @@ class Opened:
         return await popup.value
 
     async def closed(self) -> list[str]:
-        """Every fault the pages made, once each is closed: [LAW:no-ambient-temporal-coupling] Playwright delivers a page's
+        """Every error the pages made, once each is closed: [LAW:no-ambient-temporal-coupling] Playwright delivers a page's
         events before its close resolves, so none is still on its way."""
         for page in self.context.pages:
             await page.close()
-        return self.faults
+        return self.errors
 
 
 @pytest.fixture
@@ -203,7 +203,7 @@ async def chrome(hands: Hands) -> AsyncGenerator[Browser]:
 
 @pytest.fixture
 async def browser(chrome: Browser) -> AsyncGenerator[Opened]:
-    """The pages a test opens, checked once it is over, passed or failed: a page fault fails it."""
+    """The pages a test opens, checked once it is over, passed or failed: a page error fails it."""
     opened = await Opened.made(chrome)
     yield opened
     assert await opened.closed() == []
@@ -220,6 +220,6 @@ async def keeping_browser(hands: Hands, tmp_path: Path) -> AsyncGenerator[Opened
             )
         )
         yield opened
-        faults = await opened.closed()
+        errors = await opened.closed()
         await opened.context.close()
-    assert faults == []
+    assert errors == []

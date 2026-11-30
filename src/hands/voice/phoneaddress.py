@@ -3,7 +3,7 @@ certificate shown under each, and the phone's key.
 
 A browser lets a page use the microphone only over HTTPS, so hands serves nothing else. Under its tailnet name it shows
 the certificate Tailscale issues for that name, which the phone trusts as it is; under any other address, a LAN one,
-it shows a certificate of its own, which the phone is asked once to accept.
+it shows a self-signed certificate, which the phone is asked once to accept.
 
 The phone's key is a secret kept in the home and carried in the fragment of the page's address, which a browser never
 sends with the page's request.

@@ -16,7 +16,7 @@ from hands.voice.clips import PRE_ROLL_SECONDS
 from hands.voice.keyed import keyed
 from hands.voice.ortweb import File
 from hands.voice.pagescript import script_route
-from hands.voice.pinnedfile import Release, Unserved
+from hands.voice.pinnedfile import PinnedCache, Unserved
 from hands.voice.wakemodels import ROLES, WakeModels
 from hands.voice.wakeword import THRESHOLD, Word
 
@@ -42,7 +42,7 @@ def unavailable(error: Unserved) -> web.Response:
 
 
 def wake_routes(
-    clock: Clock, word: Word, models: WakeModels, runtime: Release, key: str, record: Record
+    clock: Clock, word: Word, models: WakeModels, runtime: PinnedCache, key: str, record: Record
 ) -> list[web.RouteDef]:
     """The detector's scripts and the runtime it runs on, open as the phone's page is; and the word's settings and its
     models, under the phone's `key`, because the phone's own models are its owner's.

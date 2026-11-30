@@ -39,7 +39,7 @@ from hands.voice.pagescript import script_route
 from hands.voice.phone import PAGE_RATES, Asked, CallDeclined, CallRefused, Offer, Phone, call_ended
 from hands.voice.phoneaddress import PHONE_HOST, PHONE_PORT, Tailnet, Untailed, own_certificate, server_context
 from hands.voice.phonewake import wake_routes
-from hands.voice.pinnedfile import Release
+from hands.voice.pinnedfile import PinnedCache
 from hands.voice.summaries import SummaryStore
 from hands.voice.wakemodels import WakeModels
 
@@ -86,7 +86,7 @@ _ROW_MARKER = "<!--row-->"
 # days are out, so a day is far inside the time a renewed one has before the old one ends.
 RENEW_SECONDS = 24 * 60 * 60.0
 # How soon Tailscale is asked again once it has given no certificate and none is served: it is still starting at login,
-# and connects within a minute or so. Each refusal after doubles the wait, up to RENEW_SECONDS.
+# and connects within a minute or so. Each refusal after backs off exponentially, up to RENEW_SECONDS.
 ASK_AGAIN_SECONDS = 60.0
 
 
@@ -168,7 +168,7 @@ def phone_pages(
     environment: Mapping[str, str],
     gallery: Gallery,
     models: WakeModels,
-    runtime: Release,
+    runtime: PinnedCache,
 ) -> web.Application:
     """Every page the phone opens, under the phone's `key`. The phone's page reads and stops `brain`. The conversation
     page reads the audit log at `audit` and hands `typed` what is typed into it; the backlog page reads its summaries
@@ -235,7 +235,7 @@ class _Served:
     def __init__(self, own: tuple[Path, Path]) -> None:
         self.context = server_context(*own)
         self._tailnet: Tailnet | None = None
-        # The wait after the next refusal with nothing served: exponential backoff, doubling up to a day.
+        # The wait after the next refusal with nothing served: exponential backoff, up to a day.
         self._backoff = ASK_AGAIN_SECONDS
         self.context.sni_callback = self._chosen  # (typeshed types the callback for SSLSocket alone)
 

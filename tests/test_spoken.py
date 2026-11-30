@@ -405,7 +405,7 @@ def test_a_ref_is_said_by_the_caller_that_knows_it_is_one() -> None:
     catch it also catches "and/or", "24/7" and "input/output", and costs every one of them a word. So a ref is
     said where its type already says what it is, and every word of it is kept — a branch is named so it can be
     told from the others, and "release/1.2" heard as "1.2" is the one thing it is not."""
-    assert spoken_ref("feature/narration-tree") == "feature summary tree"
+    assert spoken_ref("feature/narration-tree") == "feature narration tree"
     assert spoken_ref("release/1.2") == "release 1.2"
     assert spoken_ref("fix_the_thing") == "fix the thing"
     assert spoken_ref("main") == "main"

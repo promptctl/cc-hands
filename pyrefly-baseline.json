@@ -14904,7 +14904,14 @@
       "severity": "error"
     },
     {
-      "column": 46,
+      "column": 44,
+      "path": "src/hands/voice/wakemodels.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 39,
       "path": "src/hands/voice/wakemodels.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -14912,13 +14919,6 @@
     },
     {
       "column": 41,
-      "path": "src/hands/voice/wakemodels.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 43,
       "path": "src/hands/voice/wakemodels.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -16192,7 +16192,7 @@
       "severity": "error"
     },
     {
-      "column": 63,
+      "column": 67,
       "path": "tests/fetches.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
@@ -49519,35 +49519,35 @@
       "severity": "error"
     },
     {
-      "column": 27,
+      "column": 25,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 26,
+      "column": 24,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 55,
+      "column": 59,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 27,
+      "column": 25,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 27,
+      "column": 25,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -49561,14 +49561,14 @@
       "severity": "error"
     },
     {
-      "column": 23,
+      "column": 21,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 27,
+      "column": 25,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -49582,7 +49582,7 @@
       "severity": "error"
     },
     {
-      "column": 42,
+      "column": 40,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -49596,7 +49596,7 @@
       "severity": "error"
     },
     {
-      "column": 27,
+      "column": 25,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -49610,14 +49610,14 @@
       "severity": "error"
     },
     {
-      "column": 73,
+      "column": 77,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 59,
+      "column": 63,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -49631,7 +49631,7 @@
       "severity": "error"
     },
     {
-      "column": 41,
+      "column": 39,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -49652,7 +49652,7 @@
       "severity": "error"
     },
     {
-      "column": 43,
+      "column": 41,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -49771,7 +49771,7 @@
       "severity": "error"
     },
     {
-      "column": 49,
+      "column": 53,
       "path": "tests/test_pinnedfile_served.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",

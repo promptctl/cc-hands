@@ -1,7 +1,7 @@
 """What the user hears about a draft, a command, or an interrupt, built from what happened to it, never from the model repeating itself.
 
 A draft is read back so the user can check what will be typed before it is, so its text and resolutions are
-`spelled` rather than left to the speaker's filter, which says a path as its file name and would have the user
+`verbalized` rather than left to the speaker's filter, which says a path as its file name and would have the user
 confirm "fix auth" for `src/auth.py` and `lib/auth.py` alike.
 """
 
@@ -16,7 +16,7 @@ from hands.core.effects import Command, Key, MaybeTyped, NotTyped, Text, Typed
 from hands.core.keyboard import InBackground, KeyboardOutcome, NothingRunning
 from hands.core.reach import AtItsDialog, SessionEnded, UnknownSession, Unwrapped
 from hands.core.session import Known, Mode, PermissionMode, Resolution, SessionId, UnknownMode
-from hands.core.spoken import counted, spelled
+from hands.core.spoken import counted, verbalized
 from hands.core.tmux import Behind, NotInTmux, PaneUnread
 from hands.sessions.registry import Listing, Sessions
 
@@ -130,7 +130,7 @@ def spoken_name(sessions: Sessions, session: SessionId) -> str:
 
 
 def _reading(resolutions: Iterable[Resolution]) -> str:
-    return "".join(f", reading '{resolution.heard}' as {spelled(resolution.meant)}" for resolution in resolutions)
+    return "".join(f", reading '{resolution.heard}' as {verbalized(resolution.meant)}" for resolution in resolutions)
 
 
 # A draft longer than this, in words, is read back as the sentences that changed: past it, hearing the whole draft
@@ -201,15 +201,15 @@ def _between(numbers: list[int], index: int) -> bool:
 
 
 def _sentence(words: list[str], numbers: list[int], sentence: int) -> str:
-    """One sentence as it is read back: its words spelled, without the line break that ends it."""
+    """One sentence as it is read back: its words verbalized, without the line break that ends it."""
     return _spoken([word for word, number in zip(words, numbers, strict=True) if number == sentence and word != "\n"])
 
 
 def _said(text: str) -> str:
-    """A draft as it is read back: its words `spelled`, its line breaks as words, so the speaker's filter finds no
+    """A draft as it is read back: its words `verbalized`, its line breaks as words, so the speaker's filter finds no
     list, quote or heading in it to say instead of what will be typed."""
     return _spoken(_WORDS.findall(text))
 
 
 def _spoken(words: list[str]) -> str:
-    return " ".join("a line break" if word == "\n" else spelled(word) for word in words)
+    return " ".join("a line break" if word == "\n" else verbalized(word) for word in words)

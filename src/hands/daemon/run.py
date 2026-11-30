@@ -101,7 +101,7 @@ from hands.voice.naming import NAME_INSTRUCTION, NAME_TIMEOUT_SECONDS, keep_nami
 from hands.voice.narrator import HeldSummaries, attending, narrate
 from hands.voice.phoneaddress import phone_key, tailnet
 from hands.voice.phonepage import phone_pages, serve_phone
-from hands.voice.pinnedfile import Release
+from hands.voice.pinnedfile import PinnedCache
 from hands.voice.pipeline import Voice, VoiceConfig, build_voice
 from hands.voice.player import Player
 from hands.voice.progress_instruction import EXPLAIN_INSTRUCTION, EXPLAIN_TIMEOUT_SECONDS
@@ -627,7 +627,7 @@ async def converse(
     # [LAW:single-enforcer] one owner of the wake word's models and one of the runtime the phone runs them on: the desk and
     # the phone's page ask the same ones, and what they ask for together is fetched once.
     wake_models = WakeModels(home.wake_word, clock)
-    runtime = Release(home.onnx_runtime, clock)
+    runtime = PinnedCache(home.onnx_runtime, clock)
 
     def beat() -> None:
         # A turn opened with no microphone hears nothing, so it is not listening.

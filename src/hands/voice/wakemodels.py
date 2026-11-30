@@ -12,7 +12,7 @@ from pathlib import Path
 
 from hands.clock import Clock
 from hands.voice import pinnedfile
-from hands.voice.pinnedfile import Fetch, How, Pin, Release, Unserved, fetched_off_the_loop
+from hands.voice.pinnedfile import Fetch, How, Pin, PinnedCache, Unserved, fetched_off_the_loop
 from hands.voice.wakeword import Phrase, Pretrained, Trained, Word
 
 VERSION = "v0.5.1"
@@ -69,20 +69,20 @@ class WakeModels:
     """The wake word's models in `directory`, fetched when they are first asked for."""
 
     def __init__(self, directory: Path, clock: Clock, fetch: Fetch = fetched_off_the_loop) -> None:
-        self._release = Release(directory, clock, fetch)
+        self._cache = PinnedCache(directory, clock, fetch)
 
     async def ensured(self, word: Word) -> Ensured:
         """`word`'s three models, fetched if they are not there; raises Unserved naming why one cannot be had.
 
         A word the user trained is never fetched: its model is theirs, where they keep it.
         """
-        melspectrogram = await self._release.path(MELSPECTROGRAM)
-        embedding = await self._release.path(EMBEDDING)
+        melspectrogram = await self._cache.path(MELSPECTROGRAM)
+        embedding = await self._cache.path(EMBEDDING)
         kept = [(MELSPECTROGRAM, melspectrogram), (EMBEDDING, embedding)]
         match word:
             case Pretrained(phrase=phrase):
                 pin = PRETRAINED[phrase]
-                got = await self._release.path(pin)
+                got = await self._cache.path(pin)
                 kept.append((pin, got))
                 own_path = got.path
             case Trained(model=model):

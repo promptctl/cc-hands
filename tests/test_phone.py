@@ -76,7 +76,7 @@ from hands.voice.phoneaddress import (
     server_context,
 )
 from hands.voice.phonepage import APP_PATHS, APP_SCRIPTS, ROW, InApp, app_page, phone_pages
-from hands.voice.pinnedfile import Release
+from hands.voice.pinnedfile import PinnedCache
 from hands.voice.ptt import Gate, GateWritten, KeyedAudio, PushToTalk
 from hands.voice.summaries import SummaryStore
 from hands.voice.synthesis import Ended, Synthesis
@@ -91,9 +91,9 @@ def unused_gallery() -> Gallery:
     return Gallery(voices=Mock(), levels=Mock(), desk=Mock(), own=Mock(), switches=Mock(), wake=Pretrained())
 
 
-def unused_wake(home: Home) -> tuple[WakeModels, Release]:
+def unused_wake(home: Home) -> tuple[WakeModels, PinnedCache]:
     """The wake word's models and runtime no request in these tests reads: the routes that serve them are tested in test_phonewake."""
-    return WakeModels(home.wake_word, SYSTEM), Release(home.onnx_runtime, SYSTEM)
+    return WakeModels(home.wake_word, SYSTEM), PinnedCache(home.onnx_runtime, SYSTEM)
 
 
 KEY = "the-phone-key"

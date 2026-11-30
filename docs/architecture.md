@@ -2424,7 +2424,7 @@ certificate ends, and when Tailscale is asked again; one Tailscale refused, or w
 certificate would not load, fails in Tailscale's words or the certificate's and keeps the
 one served. While a certificate is served, Tailscale is asked again daily; while none is, as
 at a login where Tailscale is still starting, it is asked again a minute on, the wait
-doubling with each refusal up to a day. The page is open to anyone who reaches the port; a call is not: an
+with exponential backoff on each refusal, up to a day. The page is open to anyone who reaches the port; a call is not: an
 offer must carry the phone's key, a secret in the home that travels in the page
 address's fragment, which a browser never sends with the page request. `hands phone`
 prints the addresses with the key, the first as a QR code. aiortc never notices a
@@ -2440,7 +2440,7 @@ no samples, audio that is not whole samples, anything else) is rejected, logged,
 not count as the page being alive: a page that sends only those is hung up as one that sends nothing. The page does the same the
 other way: hands sends its voice every 20 ms, silence and all, so a page that has received
 none for 3 s, or whose channel closes or connection fails, takes its call as dropped and
-calls again on its own, after 1 s, then doubling to every 8 s, at once when the page is
+calls again on its own, after 1 s, then with exponential backoff to every 8 s, at once when the page is
 brought back to the front. A press whose call never opens is said and not made again: the
 user is there to press once more. It keeps the microphone open between calls, because a
 browser opens one for a press, not for a page calling on its own, and ends when the

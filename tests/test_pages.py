@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from conftest import captured_under, events, patiently
-from pagefixtures import FAULT_MARK, Hands, Opened
+from pagefixtures import ERROR_MARK, Hands, Opened
 from playwright.async_api import (
     Browser,
     ElementHandle,
@@ -56,18 +56,18 @@ WAKE_OFF = 'if (location.protocol.startsWith("http")) localStorage.setItem("wake
 
 
 async def test_a_fault_in_a_pages_own_code_is_caught_by_the_check(chrome: Browser, hands: Hands) -> None:
-    # The check's own pages, not the fixture's, so the faults made here are this test's to assert.
+    # The check's own pages, not the fixture's, so the errors made here are this test's to assert.
     opened = await Opened.made(chrome)
     page = await opened.open(hands.address("/"))
     # A console.error with nothing to say is still the page's.
-    async with page.expect_console_message(lambda message: message.text.startswith(FAULT_MARK)):
+    async with page.expect_console_message(lambda message: message.text.startswith(ERROR_MARK)):
         await page.evaluate("console.error()")
     # And an error nothing catches.
     async with page.expect_event("pageerror"):
-        await page.evaluate("setTimeout(() => { throw new Error('a fault of the page') })")
-    faults = await opened.closed()
-    assert any("console.error" in fault for fault in faults)
-    assert any("uncaught" in fault and "a fault of the page" in fault for fault in faults)
+        await page.evaluate("setTimeout(() => { throw new Error('a error of the page') })")
+    errors = await opened.closed()
+    assert any("console.error" in error for error in errors)
+    assert any("uncaught" in error and "a error of the page" in error for error in errors)
 
 
 @pytest.mark.quarantined("promptctl-phone-app-9d9y.yrr", until="2026-12-06")
@@ -902,9 +902,9 @@ async def test_the_call_button_is_there_when_a_view_of_the_app_fails_to_load(bro
     # The app says on its face that it has no views, and the call is still there to be made.
     await expect(page.locator("#views")).to_be_hidden()
     await expect(page.get_by_role("button", name="Connect")).to_be_visible()
-    assert len(browser.faults) == 1
-    assert "uncaught" in browser.faults[0]
-    browser.faults.clear()
+    assert len(browser.errors) == 1
+    assert "uncaught" in browser.errors[0]
+    browser.errors.clear()
 
 
 async def test_the_melt_can_finish_on_a_screen_as_tall_as_a_phones_whatever_the_call_view_holds(

@@ -21,7 +21,7 @@ from hands.voice.clips import PRE_ROLL_SECONDS
 from hands.voice.keyed import UNKEYED
 from hands.voice.ortweb import FILES
 from hands.voice.phonewake import KEPT_A_YEAR, SCRIPTS, wake_routes
-from hands.voice.pinnedfile import Mismatch, Release
+from hands.voice.pinnedfile import Mismatch, PinnedCache
 from hands.voice.wakemodels import EMBEDDING, MELSPECTROGRAM, PRETRAINED, ROLES, WakeModels
 from hands.voice.wakeword import THRESHOLD, Pretrained, Trained, Word
 
@@ -55,7 +55,7 @@ async def serving(tmp_path: Path, word: Word) -> AsyncGenerator[Served]:
             VirtualClock(),
             word,
             WakeModels(tmp_path / "models", VirtualClock(), models),
-            Release(tmp_path / "runtime", VirtualClock(), runtime),
+            PinnedCache(tmp_path / "runtime", VirtualClock(), runtime),
             KEY,
             recorded.append,
         )

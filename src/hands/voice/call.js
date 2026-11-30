@@ -8,7 +8,7 @@ const PAGE = crypto.randomUUID();
 // hands sends its voice every 20 ms, silence and all, for as long as the call is up: a call it has sent nothing over
 // for this long is gone, as hands takes a page gone that sends nothing for its QUIET_SECS.
 const QUIET_MS = 3000;
-// The waits between calls made again, doubling from the first to the last, which repeats while hands stays out of reach.
+// The exponential backoff between calls made again, from the first wait to the last, which repeats while hands stays out of reach.
 const FIRST_RETRY_MS = 1000, LAST_RETRY_MS = 8000;
 // hands answers an offer within a second or two: one unanswered for this long went to an address the phone can no longer
 // reach, as when it moves off the LAN, and is a call dropped like any other.
@@ -569,7 +569,7 @@ function hangUp() {
   talk.classList.remove("held");
 }
 
-// The call `made` dropped: made again, after a wait that doubles with every try, while the page means to be on one.
+// The call `made` dropped: made again, after exponential backoff, while the page means to be on one.
 function dropped(made, why) {
   if (made !== call || made.ended) return;
   if (!wanted) { end(`Could not connect: ${why}`); return; }
