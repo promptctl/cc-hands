@@ -21,7 +21,7 @@ from test_pages import IN_PASSING, PHRASE, Hands, Opened, browser, chrome, hands
 
 from hands.clock import SYSTEM
 from hands.voice.clipowner import ClipOwner
-from hands.voice.clips import KEPT_SECONDS, Clip, Sound
+from hands.voice.clips import PRE_ROLL_SECONDS, Clip, Sound
 from hands.voice.latency import LatencyObserver
 from hands.voice.ptt import Ending
 from hands.voice.trigger import PHONE_WAKE
@@ -204,11 +204,11 @@ async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_
         await until_sent(page, "wake")
         said = await sent(page)
         wake = wake_at(said)
-        kept = [each for each in said[:wake] if "audio" in each]
-        # The second before the word goes as audio, just ahead of the wake: the quiet comes before it, and nothing else.
-        assert said[wake - len(kept) : wake] == kept and all("audio" not in each for each in said[: wake - len(kept)])
-        assert 0 < sum(each["audio"] for each in kept) <= KEPT_SECONDS * rate + 128
-        assert any(each["peak"] > 0 for each in kept)
+        pre_roll = [each for each in said[:wake] if "audio" in each]
+        # The pre-roll goes as audio, just ahead of the wake: the quiet comes before it, and nothing else.
+        assert said[wake - len(pre_roll) : wake] == pre_roll and all("audio" not in each for each in said[: wake - len(pre_roll)])
+        assert 0 < sum(each["audio"] for each in pre_roll) <= PRE_ROLL_SECONDS * rate + 128
+        assert any(each["peak"] > 0 for each in pre_roll)
         assert said[wake]["score"] >= 0.5
         # From the wake on, the microphone as it comes: audio and no count.
         await until(lambda: hands.gate.gate.turn_open)
@@ -296,9 +296,9 @@ async def test_a_word_said_after_a_button_turn_sends_the_kept_second_without_wha
     await until_sent(page, "wake")
     said = await sent(page)
     sent_after_release = after(said, {"button": "release"})
-    kept = [each for each in sent_after_release[: wake_at(sent_after_release)] if "audio" in each]
-    assert kept and max(each["peak"] for each in kept) <= speech_peak * 1.1
-    assert sum(each["audio"] for each in kept) <= KEPT_SECONDS * rate + 128
+    pre_roll = [each for each in sent_after_release[: wake_at(sent_after_release)] if "audio" in each]
+    assert pre_roll and max(each["peak"] for each in pre_roll) <= speech_peak * 1.1
+    assert sum(each["audio"] for each in pre_roll) <= PRE_ROLL_SECONDS * rate + 128
 
 
 async def test_a_word_said_inside_a_button_turn_opens_nothing_and_is_a_hearing_in_hands_record_with_its_score(browser: Opened, hands: Hands) -> None:

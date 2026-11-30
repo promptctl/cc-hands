@@ -18,7 +18,7 @@ QUIT = "q"
 
 @asynccontextmanager
 async def tapped(clock: Clock, into: Callable[[KeyEvent], None], tap: Callable[[Clock, Callable[[KeyEvent], None]], Callable[[], None]] = talkkey.tap) -> AsyncGenerator[None]:
-    """Hand every event of the talk key to `into` on the event loop while open, each press's Ripe and Overlong too: each
+    """Hand every event of the talk key to `into` on the event loop while open, each press's LongPressed and TimedOut too: each
     event as `tap`, macOS's own unless another is given, hears it on a thread of its own."""
     loop = asyncio.get_running_loop()
 

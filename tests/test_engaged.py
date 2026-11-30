@@ -21,7 +21,7 @@ from hands.voice.engaged import Hears, drive
 from hands.voice.mlxthread import OnMLX
 from hands.voice.turnlife import Ears
 from hands.voice import voiceturn
-from hands.voice.shortcut import KeyEvent, Move, Pressed, Released, Ripe
+from hands.voice.shortcut import KeyEvent, LongPressed, Move, Pressed, Released
 
 # Right Shift's triple tap: what engages, and what disengages.
 TAP: tuple[KeyEvent, ...] = tuple(e for i in range(3) for e in (Pressed(1.0 + i / 10), Released()))
@@ -187,7 +187,7 @@ async def test_off_the_room_opens_nothing_and_the_held_key_still_talks() -> None
     await rig.hear(b"s", b"S", b"q", b"x")
     while not rig.keys:
         await asyncio.sleep(0)
-    for event in (Pressed(1.0), Ripe(1.0), Released()):
+    for event in (Pressed(1.0), LongPressed(1.0), Released()):
         rig.keys[0](event)
     await rig.settle(3)
     await stopped(driving)
@@ -282,7 +282,7 @@ async def test_the_key_talks_while_the_models_load_and_a_level_chosen_then_is_li
     driving = await rig.start_loading()
     while not rig.keys:
         await asyncio.sleep(0)
-    for event in (Pressed(1.0), Ripe(1.0), Released()):
+    for event in (Pressed(1.0), LongPressed(1.0), Released()):
         rig.keys[0](event)
     await rig.settle(3)
     # Chosen while nothing hears the room: the desk listens at off, and its listen move and cue wait for the models.
@@ -376,7 +376,7 @@ async def test_a_verdict_ends_the_turn_it_judged_however_long_smart_turn_thinks(
 
 async def test_a_wake_nothing_is_asked_after_is_dropped_when_the_ask_runs_out(monkeypatch: pytest.MonkeyPatch) -> None:
     # The ask window is moved in its one place, and the desk's drop moves with it.
-    monkeypatch.setattr("hands.voice.voiceturn.ASK_SECONDS", 3.0)
+    monkeypatch.setattr("hands.voice.voiceturn.NO_INPUT_SECONDS", 3.0)
     rig = Rig(verdicts=[])
     spoke = [False]
 
@@ -388,8 +388,8 @@ async def test_a_wake_nothing_is_asked_after_is_dropped_when_the_ask_runs_out(mo
     await rig.choose("wake word")
     await rig.hear(b"q")
     # The wake word's deadlines are set as it opens the turn, from the instant it was heard.
-    await rig.clock.scheduled(voiceturn.ASK_SECONDS)
-    rig.clock.advance_to(voiceturn.ASK_SECONDS)
+    await rig.clock.scheduled(voiceturn.NO_INPUT_SECONDS)
+    rig.clock.advance_to(voiceturn.NO_INPUT_SECONDS)
     await rig.settle(4)
     await stopped(driving)
     assert rig.made_by == [Made("listen", "wake word"), Made("arm", "wake word"), Made("start", "wake word"), Made("drop", "wake word")]
@@ -398,7 +398,7 @@ async def test_a_wake_nothing_is_asked_after_is_dropped_when_the_ask_runs_out(mo
 
 
 async def test_an_engaged_turn_open_to_the_limit_is_sent_as_it_stands(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("hands.voice.shortcut.TURN_LIMIT_SECONDS", 3.0)
+    monkeypatch.setattr("hands.voice.shortcut.MAX_SPEECH_SECONDS", 3.0)
     rig = Rig(verdicts=[])
     driving = rig.start()
     await rig.choose("engaged")

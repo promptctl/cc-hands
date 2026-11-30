@@ -29,7 +29,7 @@ export function startDetector({ rate, onReady, onFailed, onHeard, onWaiting }) {
   const worker = new Worker("/detector-worker.js" + location.hash, { type: "module" });
   worker.onmessage = ({ data }) => {
     switch (data.kind) {
-      case "ready": return onReady({ phrase: data.phrase, threshold: data.threshold, keptSeconds: data.keptSeconds });
+      case "ready": return onReady({ phrase: data.phrase, threshold: data.threshold, preRollSeconds: data.preRollSeconds });
       case "heard": return onHeard(data.score, data.at);
       case "waiting": return onWaiting(data.why);
       case "failed": return onFailed(data.why);

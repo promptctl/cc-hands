@@ -14,8 +14,9 @@ from typing import Literal, NewType
 from hands.voice import shortcut
 from hands.voice.shortcut import Instant
 
-# How long after the wake word what is asked may take to start: past it, the wake is taken for a word misheard.
-ASK_SECONDS = 8.0
+# The no-input timeout (VoiceXML's noinput): how long after the wake word what is asked may take to start. Past it, the
+# wake is taken for a word misheard.
+NO_INPUT_SECONDS = 8.0
 
 
 @dataclass(frozen=True)
@@ -50,21 +51,22 @@ class TurnEnded:
 
 
 @dataclass(frozen=True)
-class TurnTooLong:
-    """`shortcut.TURN_LIMIT_SECONDS` have passed since turn `of` opened."""
+class MaxSpeechTimeout:
+    """The max-speech timeout (VoiceXML's maxspeechtimeout): `shortcut.MAX_SPEECH_SECONDS` have passed since turn `of`
+    opened."""
 
     of: TurnId
 
 
 @dataclass(frozen=True)
-class NothingAsked:
-    """`ASK_SECONDS` have passed since the wake word opened turn `of`."""
+class NoInputTimeout:
+    """The no-input timeout: `NO_INPUT_SECONDS` have passed since the wake word opened turn `of`."""
 
     of: TurnId
 
 
 # What a turn the voice has open is told: the speech, its end, and the deadlines it set itself.
-Told = SpeechStarting | SpeechStarted | SpeechStopped | TurnEnded | TurnTooLong | NothingAsked
+Told = SpeechStarting | SpeechStarted | SpeechStopped | TurnEnded | MaxSpeechTimeout | NoInputTimeout
 
 
 @dataclass(frozen=True)
@@ -119,21 +121,21 @@ def step(turn: Turn, told: Told) -> Going | Judging | Ended:
             return Going(Speaking(id, since))
         # [LAW:no-ambient-temporal-coupling] a wake that nothing asked after, a word misheard in a quiet room, is thrown
         # away, counted only for the wake it was set for; a limit and a verdict count only for the turn they name.
-        case Waiting(id=id), NothingAsked(of=of) if of == id:
+        case Waiting(id=id), NoInputTimeout(of=of) if of == id:
             return Ended("drop", id)
         case Speaking() as speaking, SpeechStopped():
             return Judging(speaking)
         case Speaking(id=id), TurnEnded(of=of) if of == id:
             return Ended("stop", id)
-        case Waiting(id=id) | Speaking(id=id), TurnTooLong(of=of) if of == id:
+        case Waiting(id=id) | Speaking(id=id), MaxSpeechTimeout(of=of) if of == id:
             return Ended("timeout", id)
         # [LAW:types-are-the-program] every other pair is named, so a new turn or a new thing told is a pair the checker
         # reports until it is decided. The pause after the wake word is no end of the turn: Smart Turn judges the wake
         # word complete, so only once what is asked has started does a stop go to it. A verdict, a limit or an ask that
         # names a turn that is not this one leaves this one as it is.
-        case Waiting(), SpeechStarting() | SpeechStopped() | TurnEnded() | TurnTooLong() | NothingAsked():
+        case Waiting(), SpeechStarting() | SpeechStopped() | TurnEnded() | MaxSpeechTimeout() | NoInputTimeout():
             return Going(turn)
-        case Speaking(), SpeechStarting() | SpeechStarted() | TurnEnded() | TurnTooLong() | NothingAsked():
+        case Speaking(), SpeechStarting() | SpeechStarted() | TurnEnded() | MaxSpeechTimeout() | NoInputTimeout():
             return Going(turn)
 
 
@@ -149,19 +151,19 @@ def closed(was: Turn | None, now: Turn | None) -> Turn | None:
     return None if was is None or (now is not None and now.id == was.id) else was
 
 
-def deadlines(turn: Turn) -> tuple[tuple[Instant, TurnTooLong | NothingAsked], ...]:
-    """What a turn that has just opened asks to be told later: once it has been open `TURN_LIMIT_SECONDS`, and a wake's
-    once `ASK_SECONDS` have passed with nothing asked."""
+def deadlines(turn: Turn) -> tuple[tuple[Instant, MaxSpeechTimeout | NoInputTimeout], ...]:
+    """What a turn that has just opened asks to be told later: once it has been open `MAX_SPEECH_SECONDS`, and a wake's
+    once `NO_INPUT_SECONDS` have passed with nothing asked."""
     # [LAW:one-source-of-truth] the limit is read from the shortcut's own name at each use, the one number a held key's
     # turn and a voice turn share.
-    limit = (turn.since + shortcut.TURN_LIMIT_SECONDS, TurnTooLong(turn.id))
+    limit = (turn.since + shortcut.MAX_SPEECH_SECONDS, MaxSpeechTimeout(turn.id))
     match turn:
         case Waiting(id=id, since=since):
-            return limit, (since + ASK_SECONDS, NothingAsked(id))
+            return limit, (since + NO_INPUT_SECONDS, NoInputTimeout(id))
         case Speaking():
             return (limit,)
 
 
-def asked(was: Turn | None, now: Turn | None) -> tuple[tuple[Instant, TurnTooLong | NothingAsked], ...]:
+def asked(was: Turn | None, now: Turn | None) -> tuple[tuple[Instant, MaxSpeechTimeout | NoInputTimeout], ...]:
     """What the owner's turn going from `was` to `now` asks to be told later: the deadlines of the turn it opened, if it did."""
     return () if (turn := opened(was, now)) is None else deadlines(turn)

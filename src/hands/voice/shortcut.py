@@ -1,4 +1,4 @@
-"""The talk shortcut: Right Shift held by itself for `SHORTCUT_SECONDS`. A pure machine from what the keyboard did to what
+"""The talk shortcut: Right Shift held by itself for `LONG_PRESS_SECONDS`. A pure machine from what the keyboard did to what
 the turn does.
 
 Right Shift is also Shift, so the key cannot mean talk the moment it goes down. It means talk only once it has been held
@@ -6,7 +6,7 @@ alone that long; a quick tap is nothing, and a key pressed before then is typing
 is the user's: a key, a click or a scroll while it is open leaves it open, and only its release, or the limit, ends it.
 Right Shift itself is never swallowed, so Shift keeps working as Shift.
 The microphone opens on the press all the same, so words said before the shortcut means talk are kept: they reach a turn
-only if the shortcut opens one, and are thrown away if it turns out to be Shift. A turn still open `TURN_LIMIT_SECONDS`
+only if the shortcut opens one, and are thrown away if it turns out to be Shift. A turn still open `MAX_SPEECH_SECONDS`
 after its press is sent as it stands: a key stuck down, or a release macOS never reported, would otherwise record the room
 forever, and what the turn recorded is the user's all the same, so it reaches the brain rather than being thrown away.
 """
@@ -14,10 +14,11 @@ forever, and what the turn recorded is the user's all the same, so it reaches th
 from dataclasses import dataclass
 from typing import Literal
 
-# 0.3 s opened turns while typing: a rest on Right Shift before a capital, which Whisper filled with "you" or "Okay.".
-SHORTCUT_SECONDS = 0.6
-# Five minutes, as the user asked (promptctl-voice-je8.rqr): dictation runs past two, and a turn the limit ends is sent.
-TURN_LIMIT_SECONDS = 300.0
+# The long-press threshold. 0.3 s opened turns while typing: a rest on Right Shift before a capital, which Whisper filled
+# with "you" or "Okay.".
+LONG_PRESS_SECONDS = 0.6
+# The max-speech timeout: five minutes, because dictation runs past two (promptctl-voice-je8.rqr). A turn it ends is sent.
+MAX_SPEECH_SECONDS = 300.0
 
 Instant = float  # seconds on the monotonic clock
 
@@ -35,20 +36,21 @@ class Released:
 
 
 @dataclass(frozen=True)
-class Typed:
+class OtherInput:
     """Anything else the hand did: another key or modifier, a click, a scroll; or Right Shift pressed in a chord."""
 
 
 @dataclass(frozen=True)
-class Ripe:
-    """`SHORTCUT_SECONDS` have passed since the press made at `pressed_at`, whatever happened in between."""
+class LongPressed:
+    """The long press: `LONG_PRESS_SECONDS` have passed since the press made at `pressed_at`, whatever happened in between."""
 
     pressed_at: Instant
 
 
 @dataclass(frozen=True)
-class Overlong:
-    """`TURN_LIMIT_SECONDS` have passed since the press made at `pressed_at`, whatever happened in between."""
+class TimedOut:
+    """The time-out timer that guards a stuck push-to-talk, as on a two-way radio: `MAX_SPEECH_SECONDS` have passed since
+    the press made at `pressed_at`, whatever happened in between."""
 
     pressed_at: Instant
 
@@ -65,7 +67,7 @@ class CommandReleased:
     """Right Command went up: nothing to the shortcut, which its press has already made Shift, and no break in a tap's count."""
 
 
-KeyEvent = Pressed | Released | Typed | Ripe | Overlong | CommandPressed | CommandReleased
+KeyEvent = Pressed | Released | OtherInput | LongPressed | TimedOut | CommandPressed | CommandReleased
 
 
 @dataclass(frozen=True)
@@ -106,12 +108,12 @@ Ending = Literal["stop", "drop", "timeout"]
 Move = Beginning | Ending
 
 
-def asked(event: KeyEvent) -> tuple[tuple[Instant, Ripe | Overlong], ...]:
-    """What `event` asks to be told later, and at what instant: a press, once it has been held `SHORTCUT_SECONDS` and once
-    `TURN_LIMIT_SECONDS`, counted from the press itself."""
+def asked(event: KeyEvent) -> tuple[tuple[Instant, LongPressed | TimedOut], ...]:
+    """What `event` asks to be told later, and at what instant: a press, once it has been held `LONG_PRESS_SECONDS` and once
+    `MAX_SPEECH_SECONDS`, counted from the press itself."""
     match event:
         case Pressed(at=at):
-            return (at + SHORTCUT_SECONDS, Ripe(at)), (at + TURN_LIMIT_SECONDS, Overlong(at))
+            return (at + LONG_PRESS_SECONDS, LongPressed(at)), (at + MAX_SPEECH_SECONDS, TimedOut(at))
         case _:
             return ()
 
@@ -125,14 +127,14 @@ def step(shortcut: Shortcut, event: KeyEvent) -> tuple[Shortcut, tuple[ShortcutM
             return Arming(at), ("stop", "arm")
         case _, Pressed(at=at):
             return Arming(at), ("arm",)
-        # [LAW:no-ambient-temporal-coupling] a Ripe counts only for the press it was scheduled for: one left over
+        # [LAW:no-ambient-temporal-coupling] a LongPressed counts only for the press it was scheduled for: one left over
         # from an earlier press, released and pressed again since, names another instant and changes nothing.
-        case Arming(since=since), Ripe(pressed_at=pressed_at) if pressed_at == since:
+        case Arming(since=since), LongPressed(pressed_at=pressed_at) if pressed_at == since:
             return Talking(since), ("start",)
         # The key may still be down: its release, when it comes, ends nothing.
-        case Talking(since=since), Overlong(pressed_at=pressed_at) if pressed_at == since:
+        case Talking(since=since), TimedOut(pressed_at=pressed_at) if pressed_at == since:
             return Typing(), ("timeout",)
-        case Arming(), Typed():
+        case Arming(), OtherInput():
             return Typing(), ("disarm",)
         case Talking(), Released():
             return Idle(), ("stop",)

@@ -16,7 +16,7 @@ from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice import ortweb
-from hands.voice.clips import KEPT_SECONDS
+from hands.voice.clips import PRE_ROLL_SECONDS
 from hands.voice.keyed import UNKEYED
 from hands.voice.ortweb import FILES
 from hands.voice.phonewake import KEPT_A_YEAR, SCRIPTS, wake_routes
@@ -111,7 +111,7 @@ async def test_the_settings_are_the_macs_word_and_threshold_the_second_kept_and_
     assert await response.json() == {
         "phrase": "Hey Jarvis",
         "threshold": THRESHOLD,
-        "kept_seconds": KEPT_SECONDS,
+        "pre_roll_seconds": PRE_ROLL_SECONDS,
         "runtime": f"/ort/{ortweb.VERSION}/{SCRIPT}",
         "models": {"melspectrogram": "/wake/models/melspectrogram", "embedding": "/wake/models/embedding", "word": "/wake/models/word"},
     }

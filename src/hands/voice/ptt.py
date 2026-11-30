@@ -65,8 +65,8 @@ class Resting:
 
 
 @dataclass(frozen=True)
-class Pressing:
-    """`by` has the key pressed, not yet meaning talk: arming. `last` is the trigger that opened the last turn."""
+class Arming:
+    """`by` has a press down that does not yet mean talk. `last` is the trigger that opened the last turn."""
 
     by: Trigger
     last: Trigger
@@ -81,7 +81,7 @@ class Open:
 
 # [LAW:types-are-the-program] who has what: nobody, a press that has not yet meant talk, or a clip. A press over a clip, a
 # clip with no opener and a press with no presser are none of them writable.
-Position = Resting | Pressing | Open
+Position = Resting | Arming | Open
 
 
 @dataclass(frozen=True)
@@ -143,7 +143,7 @@ class Gate:
         match self.position:
             case Resting():
                 return "listening" if self.place in self.listening else "up"
-            case Pressing():
+            case Arming():
                 return "arming"
             case Open():
                 return "down"
@@ -153,7 +153,7 @@ class Gate:
         """The trigger that opened the last turn, as it opened it: what reads a clip's opening reads the trigger that opened
         it, whichever is in use by the time its words arrive."""
         match self.position:
-            case Resting(last=last) | Pressing(last=last):
+            case Resting(last=last) | Arming(last=last):
                 return last
             case Open(by=by):
                 return by
@@ -181,8 +181,8 @@ class Gate:
                 return (*gone, move), replace(gate, listening=gate.listening - {at})
             case "arm", _ if here and (hand or self.refusal(by) is None):
                 left, gate = self._vacated(by)
-                return (*left, move), replace(gate, position=Pressing(by, gate.opened))
-            case "disarm", Pressing(by=presser, last=last) if here and presser == by:
+                return (*left, move), replace(gate, position=Arming(by, gate.opened))
+            case "disarm", Arming(by=presser, last=last) if here and presser == by:
                 return (move,), replace(self, position=Resting(last))
             case "start", Open(by=opener) if hand and here and opener == by:
                 # The same trigger's press over its own clip goes on with it: it opens nothing, and the gate makes no move.
@@ -193,7 +193,7 @@ class Gate:
                 left, there = self._moved(at)
                 sent, gate = there._vacated(by)
                 return (*left, *sent, move), replace(gate, position=Open(by))
-            case "start", Pressing(by=presser) if here and presser == by:
+            case "start", Arming(by=presser) if here and presser == by:
                 return (move,), replace(self, position=Open(by))
             case ("stop" | "drop" | "timeout") as ending, Open(by=opener) if here and opener == by:
                 return (ending,), replace(self, position=Resting(by), ended=(*self.ended, fate_of(ending)))
@@ -213,7 +213,7 @@ class Gate:
         match place_of(by) == self.place, self.position:
             case False, _:
                 return "elsewhere"
-            case True, Pressing() | Open():
+            case True, Arming() | Open():
                 return "busy"
             case True, Resting():
                 return None if self.place in self.listening else "deaf"
@@ -237,7 +237,7 @@ class Gate:
         so its clip is sent as it stands. The phone's listening is the call's: a call that comes or goes leaves it off."""
         gate = replace(self, listening=self.listening - {"phone"})
         match to, self.position:
-            case "phone", Pressing() | Open():
+            case "phone", Arming() | Open():
                 return (), gate
             case _:
                 return gate._moved(to)
@@ -248,7 +248,7 @@ class Gate:
         match self.position:
             case Open(by=opener):
                 return ("stop",), replace(self, position=Resting(opener), ended=(*self.ended, "sent"))
-            case Pressing(by=presser, last=last) if presser != by:
+            case Arming(by=presser, last=last) if presser != by:
                 return ("disarm",), replace(self, position=Resting(last))
             case _:
                 return (), self
@@ -256,7 +256,7 @@ class Gate:
     def _without_voice_at(self, place: Place) -> tuple[tuple[Move, ...], "Gate"]:
         """The moves made, and the gate, once what a voice holds at `place` is cleared, as the place stops listening."""
         match self.position:
-            case Open(by=holder) | Pressing(by=holder) if place_of(holder) == place and not by_hand(holder):
+            case Open(by=holder) | Arming(by=holder) if place_of(holder) == place and not by_hand(holder):
                 return self._vacated(None)
             case _:
                 return (), self

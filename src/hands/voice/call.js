@@ -412,14 +412,14 @@ async function connect(claim) {
     const listening = made.listening;
     if (listening?.phase === "ready") listening.ring.empty();
   };
-  // The word the detector heard, at `score`. If no turn is open the page sends the second kept before it, the wake, then the
+  // The word the detector heard, at `score`. If no turn is open the page sends the pre-roll before it, the wake, then the
   // microphone as it comes; else it tells hands it heard the word and sent none, so every hearing is in hands' record while the
   // page's own turn state alone decides what leaves the phone.
   function heardWord(score) {
     if (made.turn.kind !== "waiting" || edges > 0) { tell({kind: "ignored", score}); return; }
     const listening = made.listening;
     // What was gathered since the last message is in the ring, so it goes ahead of the wake and is not sent again.
-    for (const kept of cut(listening.ring.empty(), per)) send(kept);
+    for (const preRoll of cut(listening.ring.empty(), per)) send(preRoll);
     pending = []; count = 0;
     tell({kind: "wake", score});
     // A wake is a press hands numbers, in the order it hears them.
@@ -453,7 +453,7 @@ async function connect(claim) {
     made.listening = {phase: "loading", stop: started.stop, waiting: null};
   }
   function ready(started, word, Ring) {
-    made.listening = {phase: "ready", stop: started.stop, started, ring: new Ring(Math.round(word.keptSeconds * audio.sampleRate)), phrase: word.phrase};
+    made.listening = {phase: "ready", stop: started.stop, started, ring: new Ring(Math.round(word.preRollSeconds * audio.sampleRate)), phrase: word.phrase};
     tell({kind: "detector", state: "loaded", browser: BROWSER});
     tell({kind: "level", level: "wake word"});
     refresh();

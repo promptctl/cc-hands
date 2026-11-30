@@ -16,7 +16,7 @@ import Quartz
 from loguru import logger
 
 from hands.clock import Clock
-from hands.voice.shortcut import CommandPressed, CommandReleased, Instant, KeyEvent, Pressed, Released, Typed
+from hands.voice.shortcut import CommandPressed, CommandReleased, Instant, KeyEvent, OtherInput, Pressed, Released
 
 # kVK_RightShift. Its presses and releases arrive as flag changes, not key downs, as every modifier's do.
 RIGHT_SHIFT = 60
@@ -72,12 +72,12 @@ def event_of(kind: int, keycode: int, flags: int, at: Instant) -> KeyEvent:
     if kind == FLAGS_CHANGED and keycode == RIGHT_SHIFT:
         if not flags & RIGHT_SHIFT_DOWN:
             return Released()
-        return Typed() if flags & OTHER_MODIFIERS else Pressed(at)
+        return OtherInput() if flags & OTHER_MODIFIERS else Pressed(at)
     if kind == FLAGS_CHANGED and keycode == RIGHT_COMMAND:
         if not flags & RIGHT_COMMAND_DOWN:
             return CommandReleased()
-        return Typed() if flags & COMMAND_CHORD else CommandPressed(at)
-    return Typed()
+        return OtherInput() if flags & COMMAND_CHORD else CommandPressed(at)
+    return OtherInput()
 
 
 def tap(clock: Clock, heard: Callable[[KeyEvent], None]) -> Callable[[], None]:

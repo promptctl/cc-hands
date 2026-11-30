@@ -53,7 +53,7 @@ from hands.voice.milestone import ClipOpened, ClipReleased, Told
 from hands.voice import player as played
 from hands.core.playback import hands_says
 from hands.voice.player import Player
-from hands.voice.ptt import Gate, GateWritten, Key, KeyedAudio, Open, Pressing, PushToTalk, Resting
+from hands.voice.ptt import Arming, Gate, GateWritten, Key, KeyedAudio, Open, PushToTalk, Resting
 from hands.voice.trigger import Trigger, place_of
 from hands.core.effects import Asking, Narrate, SessionGone
 from hands.core.pending import Finished, News
@@ -200,7 +200,7 @@ def _under(gate: Gate, key: Captured, by: Trigger) -> Gate:
         case "down":
             return replace(gate, position=Open(by), place=place)
         case "arming":
-            return replace(gate, position=Pressing(by, gate.opened), place=place)
+            return replace(gate, position=Arming(by, gate.opened), place=place)
         case "listening":
             return replace(gate, position=Resting(by), place=place, listening=gate.listening | {place})
         case "up" | "dropped":
@@ -917,7 +917,7 @@ def play_out[S, E](
 
 
 def shortcut_timeline(told: Sequence[tuple[float, KeyEvent]], seconds: float) -> Timeline:
-    """The talk key's shortcut, told `told`, with its press's Ripe and Overlong told as `keys.tapped` tells them."""
+    """The talk key's shortcut, told `told`, with its press's LongPressed and TimedOut told as `keys.tapped` tells them."""
     return play_out(shortcut.step, Idle(), lambda _was, event, _now: shortcut.asked(event), told, seconds, "shortcut")
 
 
@@ -955,7 +955,7 @@ async def test_an_engaged_turn_of_three_minutes_of_speech_reaches_the_brain_whol
 
 
 async def test_a_turn_whose_release_never_comes_is_sent_at_the_limit_with_all_it_recorded(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("hands.voice.shortcut.TURN_LIMIT_SECONDS", 3.0)
+    monkeypatch.setattr("hands.voice.shortcut.MAX_SPEECH_SECONDS", 3.0)
     # Pressed, and never released: a key stuck down, or a release macOS never reported.
     timeline = shortcut_timeline([(0.0, Pressed(0.0))], 5.0)
     assert timeline.moves == ["arm", "start", "timeout"]
@@ -970,7 +970,7 @@ async def test_a_turn_whose_release_never_comes_is_sent_at_the_limit_with_all_it
 
 
 async def test_an_engaged_turn_that_never_ends_is_sent_at_the_limit_with_all_it_recorded(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("hands.voice.shortcut.TURN_LIMIT_SECONDS", 3.0)
+    monkeypatch.setattr("hands.voice.shortcut.MAX_SPEECH_SECONDS", 3.0)
     engage = [(1.0, desk.Chosen("engaged", "tool"))]
     # Speech that never stops and is never judged ended.
     timeline = engaged_conversation([*engage, (2.0, voiceturn.SpeechStarted(2.0))], 6.0)

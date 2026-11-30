@@ -27,9 +27,9 @@ from hands.voice.wakeword import THRESHOLD
 from test_clipowner import Heeding, Scripted
 from test_phone import LOUD, Call, calling, quiet_message
 
-# The quiet the page sends outside a turn, and the second it keeps ahead of a wake.
+# The quiet the page sends outside a turn, and the pre-roll it keeps ahead of a wake.
 QUIET = quiet_message(960)
-KEPT = [LOUD] * 5
+PRE_ROLL = [LOUD] * 5
 
 
 def wake_message(score: object = 0.93) -> str:
@@ -137,9 +137,9 @@ def wakes(call: Call) -> list[WideEvent]:
 
 
 @pytest.mark.outside
-async def test_a_wake_opens_a_turn_at_the_phone_made_by_no_hand_that_starts_with_the_second_sent_before_it() -> None:
+async def test_a_wake_opens_a_turn_at_the_phone_made_by_no_hand_that_starts_with_the_pre_roll_sent_before_it() -> None:
     async with calling() as call, hearing(call) as heard:
-        for said in [level_message("wake word"), QUIET, *KEPT, QUIET]:
+        for said in [level_message("wake word"), QUIET, *PRE_ROLL, QUIET]:
             call.page.send(said)
         await call.until(lambda: call.key.gate.key == "listening")
         for said in [wake_message(), LOUD, LOUD]:
@@ -149,7 +149,7 @@ async def test_a_wake_opens_a_turn_at_the_phone_made_by_no_hand_that_starts_with
         assert (call.key.gate.key, call.key.gate.opened, call.key.gate.place) == ("down", PHONE_WAKE, "phone")
         # The tones follow the moves the gate made, as the button's do: the press arms, and the turn starts.
         assert [call.phone.moves.get_nowait() for _ in range(3)] == ["listen", "arm", "start"]
-        # The clip was opened with what the phone sent while it listened: the kept second, before the wake.
+        # The clip was opened with what the phone sent while it listened: the pre-roll, before the wake.
         match heard.heeding.given[0]:
             case ("opened", (Clip() as clip, Sound() as before)):
                 assert clip == Clip(1, PHONE_WAKE) and any(before.heard)
