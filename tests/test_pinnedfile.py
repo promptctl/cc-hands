@@ -106,7 +106,7 @@ async def test_a_held_file_that_has_gone_from_the_directory_is_fetched_again(tmp
 # Bytes that are not the pinned ones, an address the server refuses, and a directory hands may not write would be the
 # same fetched again; the network's failures, a read cut short, one that took too long, and the server's own may pass.
 @pytest.mark.parametrize(
-    ("failure", "passing"),
+    ("failure", "transient"),
     [
         (Mismatch("second.bin at release 2 is aaa, not the bbb pinned"), False),
         (urllib.error.HTTPError("https://example.invalid/second.bin", 404, "Not Found", Message(), None), False),
@@ -122,7 +122,7 @@ async def test_a_held_file_that_has_gone_from_the_directory_is_fetched_again(tmp
     ],
 )
 async def test_a_fetch_that_fails_is_unserved_with_the_reason_and_whether_it_may_pass_and_the_next_ask_fetches_again(
-    tmp_path: Path, failure: Exception, passing: bool
+    tmp_path: Path, failure: Exception, transient: bool
 ) -> None:
     fetching = Fetching()
     release = Release(tmp_path, VirtualClock(), fetching)
@@ -133,7 +133,7 @@ async def test_a_fetch_that_fails_is_unserved_with_the_reason_and_whether_it_may
         str(unserved.value).startswith("hands cannot get release 2's second.bin: "),
         str(failure) in str(unserved.value),
     ) == (True, True)
-    assert unserved.value.passing is passing
+    assert unserved.value.transient is transient
     fetching.failure = None
     assert (await release.path(SECOND)).path == tmp_path / "second.bin"
     assert len(fetching.calls) == 2
