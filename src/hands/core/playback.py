@@ -1,6 +1,6 @@
 """Where playback is: the reading on the speaker, how far it has played, and where earlier readings were cut off.
 
-The user cuts in often, to ask which file or to answer something else, so every interrupted reading must be resumable.
+The user barges in often, to ask which file or to answer something else, so every interrupted reading must be resumable.
 Where it stopped lives here, in the daemon, never in the model's memory: a model asked to go back paraphrases what it
 remembers, and the user hears a different reading than the one they cut off.
 
@@ -18,7 +18,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 # How many cut-off readings are kept to go back to. Each barge-in that is never resumed leaves one, so the stack is
-# bounded by the user's own cutting in, and past this the oldest goes: nobody goes back nine readings by voice.
+# bounded by the user's own barging in, and past this the oldest goes: nobody goes back nine readings by voice.
 BOOKMARKS = 8
 
 
@@ -185,8 +185,8 @@ Played = Replay | NothingBargedIn | NothingSaid | LastOne
 
 
 def resume(playback: Playback) -> tuple[Playback, Played]:
-    """ "Go back to what you were talking about": the latest reading cut off before the one the user just cut in on, from
-    the start of the sentence it stopped on. The one cut in on is what they are going back from, and is left; with none
+    """ "Go back to what you were talking about": the latest reading cut off before the one the user just barged in on,
+    from the start of the sentence it stopped on. The one barged in on is what they are going back from, and is left; with none
     before it, it is the one gone back to."""
     return _popped(playback, playback.interrupted or _held(playback.stopped), 0)
 

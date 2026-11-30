@@ -436,7 +436,7 @@ async def test_a_barge_in_with_hands_close_queued_behind_its_speech_ends_the_syn
     None
 ):
     """Pipecat's sender keeps its audio task, and the write in progress, running through this barge-in: the close of what
-    hands said is uninterruptible. The TTS had made all of alba's sentence, so the cut is in what of it played."""
+    hands said is uninterruptible. The TTS had made all of alba's sentence, so the barge-in is in what of it played."""
     speakers, recorded = Speakers(), list[Entry]()
     alba, mary = _synthesis("alba"), _synthesis("mary")
     try:

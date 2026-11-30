@@ -50,7 +50,7 @@ from hands.voice.tool import audited
 from hands.voice.voices import SaidInTTS
 
 # What happens at the speaker, as the taps report it: a line handed to it (a sentence's text is a sentence of the brain's),
-# one played to its end, the user cutting in.
+# one played to its end, the user barging in.
 Happening = str | Labelled
 
 # A draft read back, which the brain is told of by its label alone.
@@ -62,13 +62,13 @@ def own(*texts: str) -> tuple[Own, ...]:
 
 
 def played(*happenings: Happening) -> Playback:
-    """Playback after the happenings in order: a line handed, "done" the next one finished, and "cut" a barge-in."""
+    """Playback after the happenings in order: a line handed, "done" the next one finished, and "barge-in" a barge-in."""
 
     def step(playback: Playback, happening: Happening) -> Playback:
         match happening:
             case "done":
                 return finished(playback)
-            case "cut":
+            case "barge-in":
                 return barge_in(playback)
             case Labelled() as line:
                 return handed(playback, line)
@@ -86,41 +86,46 @@ def all_queued(playback: Playback, lines: tuple[Line, ...]) -> Playback:
     ("happenings", "act", "replayed", "left"),
     [
         # Cut in on the second sentence: going back says it again from its start, and what followed it.
-        (("A.", "B.", "C.", "done", "cut"), resume, Replay(own("B.", "C.")), ()),
+        (("A.", "B.", "C.", "done", "barge-in"), resume, Replay(own("B.", "C.")), ()),
         # Cut in on the first: it is said again whole.
-        (("A.", "B.", "cut"), resume, Replay(own("A.", "B.")), ()),
+        (("A.", "B.", "barge-in"), resume, Replay(own("A.", "B.")), ()),
         # Skipping goes on from the sentence after the one cut off.
-        (("A.", "B.", "C.", "done", "cut"), skip, Replay(own("C.")), ()),
-        (("A.", "B.", "done", "cut"), skip, LastOne(), ()),
+        (("A.", "B.", "C.", "done", "barge-in"), skip, Replay(own("C.")), ()),
+        (("A.", "B.", "done", "barge-in"), skip, LastOne(), ()),
         # Saying it again says the whole reading, cut off or not, and one said whole no longer waits to be gone back to.
-        (("A.", "B.", "done", "cut"), repeat, Replay(own("A.", "B.")), ()),
-        (("A.", "B.", "done", "done", "cut"), repeat, Replay(own("A.", "B.")), ()),
-        # The model said a word of its own before asking: what is said again is what the user cut in on, not that word.
-        (("A.", "done", "cut", "Sure."), repeat, Replay(own("A.")), ()),
+        (("A.", "B.", "done", "barge-in"), repeat, Replay(own("A.", "B.")), ()),
+        (("A.", "B.", "done", "done", "barge-in"), repeat, Replay(own("A.", "B.")), ()),
+        # The model said a word of its own before asking: what is said again is what the user barged in on, not that word.
+        (("A.", "done", "barge-in", "Sure."), repeat, Replay(own("A.")), ()),
         # A reading played to its end was not cut off, whenever the user speaks next.
-        (("A.", "done", "cut"), resume, NothingBargedIn(), ()),
+        (("A.", "done", "barge-in"), resume, NothingBargedIn(), ()),
         ((), resume, NothingBargedIn(), ()),
         ((), skip, NothingBargedIn(), ()),
         ((), repeat, NothingSaid(), ()),
         # Cut in on the answer to a side question to say "go back": it goes back past that answer, which is left, to
         # the reading cut off before it.
-        (("A.", "B.", "cut", "C.", "D.", "done", "cut"), resume, Replay(own("A.", "B.")), ()),
+        (("A.", "B.", "barge-in", "C.", "D.", "done", "barge-in"), resume, Replay(own("A.", "B.")), ()),
         # The answer had played to its end: going back is to the reading cut off before it all the same.
-        (("A.", "B.", "cut", "C.", "done", "cut"), resume, Replay(own("A.", "B.")), ()),
-        # Skipping skips what was cut in on.
+        (("A.", "B.", "barge-in", "C.", "done", "barge-in"), resume, Replay(own("A.", "B.")), ()),
+        # Skipping skips what was barged in on.
         (
-            ("A.", "B.", "cut", "C.", "D.", "E.", "done", "cut"),
+            ("A.", "B.", "barge-in", "C.", "D.", "E.", "done", "barge-in"),
             skip,
             Replay(own("E.")),
             (Bookmark(own("A.", "B."), 0),),
         ),
         # Readings cut off one after another, each played to its end since, are gone back to latest first.
-        (("A.", "cut", "B.", "cut", "C.", "done", "cut"), resume, Replay(own("B.")), (Bookmark(own("A."), 0),)),
+        (
+            ("A.", "barge-in", "B.", "barge-in", "C.", "done", "barge-in"),
+            resume,
+            Replay(own("B.")),
+            (Bookmark(own("A."), 0),),
+        ),
         # A report of a sentence finishing after its reading was cut changes nothing.
-        (("A.", "B.", "cut", "done"), resume, Replay(own("A.", "B.")), ()),
+        (("A.", "B.", "barge-in", "done"), resume, Replay(own("A.", "B.")), ()),
         # A line hands said as written is gone back to as itself, among the brain's words.
-        (("A.", DRAFT, "B.", "done", "cut"), resume, Replay((DRAFT, Own("B."))), ()),
-        (("A.", DRAFT, "B.", "done", "cut"), repeat, Replay((Own("A."), DRAFT, Own("B."))), ()),
+        (("A.", DRAFT, "B.", "done", "barge-in"), resume, Replay((DRAFT, Own("B."))), ()),
+        (("A.", DRAFT, "B.", "done", "barge-in"), repeat, Replay((Own("A."), DRAFT, Own("B."))), ()),
     ],
 )
 def test_each_act_says_what_the_speaker_was_at(
@@ -138,11 +143,11 @@ def test_a_sentence_handed_after_a_reading_ended_starts_a_new_one_and_one_handed
     assert played("A.", "done", "B.").reading == own("B.")
     assert played("A.", "B.", "done", "C.").reading == own("A.", "B.", "C.")
     # A reading cut off is over: what is said next is another.
-    assert played("A.", "cut", "B.").reading == own("B.")
+    assert played("A.", "barge-in", "B.").reading == own("B.")
 
 
 def test_what_is_said_again_is_itself_a_reading_that_can_be_cut_and_gone_back_to() -> None:
-    playback, _ = resume(played("A.", DRAFT, "C.", "cut"))
+    playback, _ = resume(played("A.", DRAFT, "C.", "barge-in"))
     lines = (Own("A."), DRAFT, Own("C."))
     again = reduce(handed, lines, all_queued(playback, lines))
     after, said = resume(barge_in(finished(again)))
@@ -292,10 +297,10 @@ async def test_a_line_that_crosses_the_lines_is_coming_so_a_barge_in_before_it_r
         await run.worker.queue_frame(spoken("Here it is."))
         await run.worker.queue_frame(line_frame(DRAFT))
         await heard.until(1, LineFrame)
-        cut = player.next_barge_in()
+        stopped = player.next_barge_in()
         await run.worker.queue_frame(InterruptionFrame())
         # The speaker here passes the frame on as it is, so the line never reached it: it is unheard with the rest.
-        assert await asyncio.wait_for(cut, 2.0) == Bookmark((Own("Here it is."), DRAFT), 0)
+        assert await asyncio.wait_for(stopped, 2.0) == Bookmark((Own("Here it is."), DRAFT), 0)
 
 
 class CutAtFirstLine(FrameProcessor):
@@ -393,7 +398,7 @@ async def test_each_playback_tool_answers_with_what_was_said_and_how_many_readin
 
 
 def test_skipping_the_last_sentence_says_so() -> None:
-    assert said(skip(played("A.", "B.", "done", "cut"))[1]) == (hands_says("That was the last of it."),)
+    assert said(skip(played("A.", "B.", "done", "barge-in"))[1]) == (hands_says("That was the last of it."),)
 
 
 async def test_a_barge_in_on_an_idle_speaker_is_a_line_that_cut_nothing_off() -> None:

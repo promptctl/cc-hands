@@ -10,7 +10,7 @@ clip to the last: a new session, or the session's own end, numbers everyone from
 
 It is one listener on the clip owner (`hands.voice.clipowner`), which cuts hands off on the first words a speaker says in a
 clip still open: the sound it hears has hands' voice taken out of it (`hands.voice.echo`), so speech left in it is a
-person's, and a turn the voice opened cuts while the user is still speaking over hands, not once they stop.
+person's, and a turn the voice opened barges in while the user is still speaking over hands, not once they stop.
 Its words are never sent: the model is weak on conversational speech (about 20% WER on AMI, against 6 to 8% for the
 batch models measured beside it), so the transcriber (`hands.voice.whisper`) says what each clip held.
 """

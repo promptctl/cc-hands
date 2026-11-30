@@ -5,7 +5,7 @@ Two kinds: ones observed in Happy (`~/code/happy`, read 2026-09-08, citations ar
 prevents it. The rules are the point — the catalogue exists to produce them.
 
 **Read this as a defect list, not a verdict.** Happy's core workflow works well in
-practice. Its approach — a conversational agent between you and running coding
+practice. Its approach — a conversational agent between the user and running coding
 agents — is proven, which is exactly why it's worth studying. What it was, in real use,
 is unreliable and fiddly, and that is a different axis from most of what follows. See
 §11 for where the actual pain was.
@@ -166,22 +166,22 @@ no process is spawned per batch.
 
 ### 13. The permission timeout expires mid-sentence
 
-`PermissionRequest` blocks while you decide out loud. You will sometimes be slow, or
-across the room, or talking to someone else.
+`PermissionRequest` blocks while the user decides out loud. They will sometimes be slow,
+or across the room, or talking to someone else.
 
-**Rule:** the budget is declared, not discovered, and it is never yours to beat. The
+**Rule:** the budget is declared, not discovered, and it is never the user's to beat. The
 shim's hook config sets the `timeout` on its `PermissionRequest` entry to a day, and hands
 puts no deadline of its own on a request, counts nothing down, and denies nothing for
-silence: the request waits on you as its dialog on the screen does.
+silence: the request waits on the user as its dialog on the screen does.
 
 ### 14. The daemon dies and everything stays quiet
 
 The worst one, because it's invisible. The daemon is the single process that also holds
 the pipeline, so a dead daemon is also a silent pipeline. Hooks POST and don't care
-about the response, Claude Code runs normally, and you simply stop hearing things —
+about the response, Claude Code runs normally, and the user simply stops hearing things —
 indistinguishable from "the agent is still working."
 
-**Rule:** the daemon emits a heartbeat you can hear or see, and a shim that can't reach
+**Rule:** the daemon emits a heartbeat the user can hear or see, and a shim that can't reach
 the socket leaves a visible trace. Never let a dead pipeline look like a working one with
 nothing to say. The design is the "Loud failure" section of `architecture.md`: the
 daemon runs in a terminal, where its death is seen, `status.json` is the heartbeat, the
@@ -198,12 +198,12 @@ output transport is that single owner.
 ### 16. The brain does the work itself
 
 Give it `Edit` and eventually it will decide that editing the file is faster than routing
-your request.
+the user's request.
 
 **Rule:** it has the tools listed in `architecture.md` and nothing else. They route,
 name, and read session records; none reads or writes a file in a repository.
 
-### 17. Something is sent that you didn't approve
+### 17. Something is sent that the user didn't approve
 
 The model loses track of whether it's mid-draft and sends one, once the virtual
 keyboard makes sending possible.
@@ -217,19 +217,19 @@ repeating itself.
 "auth middleware" becomes a filename guess; a flag becomes a word.
 
 **Rule:** the readback speaks what *changed* — resolutions, guesses, inferred targets —
-not a recitation of your sentence. If it guessed, you hear the guess.
+not a recitation of the user's sentence. If it guessed, the user hears the guess.
 
 ### 19. The virtual keyboard collides with the UI
 
 This applies to target sessions, the only thing the daemon will type into, through the
 planned virtual keyboard. Text beginning with `/` or `@` triggers Claude Code's own
 completion; sending mid-turn races the input box; a permission dialog takes Enter as
-"Yes". Synthetic keystrokes add two more: keys typed while you are typing interleave
-with yours, and keys sent while another window has focus land in that window.
+"Yes". Synthetic keystrokes add two more: keys typed while the user is typing interleave
+with theirs, and keys sent while another window has focus land in that window.
 
 **Rule:** the daemon escapes leading sigils, refuses a send to a session blocked on a
 permission, and never holds a hidden queue. How keys reach the right session's window
-without taking over your typing, and how a send is confirmed, are settled before the
+without taking over the user's typing, and how a send is confirmed, are settled before the
 keyboard types anything.
 
 ### 20. The session registry goes stale
@@ -259,13 +259,13 @@ call and the notification's `<summary>` always name the job.
 ### 22. TTS output leaks into the mic
 
 Speakers and microphone share a room. An open mic during playback feeds the pipeline's
-own speech back in as your next utterance.
+own speech back in as the user's next utterance.
 
 **Rule:** the gate closes the mic unless push-to-talk is held; VAD is off.
 
 ### 23. "That part" can't be resolved
 
-You ask for detail on something it narrated. If narration is just text, resolving that
+The user asks for detail on something it narrated. If narration is just text, resolving that
 means fuzzy-matching back through what it said.
 
 **Rule:** every segment of a narration carries the `uuid`s of the records it summarises.
@@ -287,7 +287,7 @@ model reply that slips a backtick through is caught there too.
 
 ### 25. An interruption loses the thread
 
-You cut in to ask "which file?" in the middle of a summary. The answer comes, and the
+The user barges in to ask "which file?" in the middle of a summary. The answer comes, and the
 rest of the summary is gone, because the model's only memory of where it was is its own
 context, which now ends at the interruption.
 

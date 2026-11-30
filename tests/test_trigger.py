@@ -28,12 +28,12 @@ def listening_at(mode: ListeningMode) -> Desk:
 OFF = "The microphone is off between turns, but for a few seconds after each reply, so you can answer. Hold Right Shift to talk, and let go to send. Triple tap Right Command for the wake word, or Right Shift for conversation mode."
 
 
-async def test_the_level_is_said_and_starts_off() -> None:
+async def test_the_listening_mode_is_said_and_starts_off() -> None:
     said, _ = listening_tools(ListeningModes("off"), lambda: None, Pretrained())
     assert await said.body() == {"mode": "off", "readback": OFF}
 
 
-async def test_a_restarts_level_is_not_said_until_the_desk_listens_at_it() -> None:
+async def test_a_restarts_listening_mode_is_not_said_until_the_desk_listens_in_it() -> None:
     modes = ListeningModes("conversation")
     said, _ = listening_tools(modes, lambda: None, Pretrained())
     # The run carried conversation mode, and its desk is yet to step it: the microphone is closed, and the tool says so.
@@ -42,12 +42,12 @@ async def test_a_restarts_level_is_not_said_until_the_desk_listens_at_it() -> No
     assert (await said.body())["mode"] == "conversation"
 
 
-async def test_a_level_not_built_is_refused() -> None:
+async def test_a_listening_mode_not_built_is_refused() -> None:
     _, choose = listening_tools(ListeningModes("off"), lambda: None, Pretrained())
     assert "error" in await choose.body(mode="clap")
 
 
-async def test_a_level_chosen_goes_to_the_desk_and_is_said_once_the_desk_is_at_it() -> None:
+async def test_a_listening_mode_chosen_goes_to_the_desk_and_is_said_once_the_desk_is_in_it() -> None:
     modes = ListeningModes("off")
     said, choose = listening_tools(modes, lambda: None, Pretrained())
     asked: list[str] = []

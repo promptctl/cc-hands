@@ -404,8 +404,8 @@ class Rig:
         await self.until(lambda: self.out.stops > stops)
 
     async def barge_in(self, words: str) -> None:
-        """The user's words, behind the cut their turn opens with, as every turn that carries words is cut, and the turn's
-        stop."""
+        """The user's words, behind the interruption their turn opens with, as every turn that carries words opens with
+        one, and the turn's stop."""
         await self.interrupt()
         await self.stop()
         await self.worker.queue_frame(UserWords(words))
@@ -1303,11 +1303,11 @@ async def test_a_sentence_on_its_way_to_the_speaker_when_the_user_spoke_over_it_
     rig.brain.end()
 
 
-async def test_a_sentence_the_brain_streams_between_the_user_starting_to_speak_and_the_cut_is_told_unheard(
+async def test_a_sentence_the_brain_streams_between_the_user_starting_to_speak_and_the_interruption_is_told_unheard(
     rig: Rig,
 ) -> None:
-    """The cut is two frames, the user started speaking and then the interruption, and what the brain streams between them
-    is taken for the speaker while the floor is held and never reaches it: it is as unheard as what streams after the cut."""
+    """An interruption is two frames, the user started speaking and then the InterruptionFrame, and what the brain streams between them
+    is taken for the speaker while the floor is held and never reaches it: it is as unheard as what streams after the barge-in."""
     await rig.say("what did you do?")
     exchange, _ = rig.request()
     rig.stream(exchange, "First, it rained. ")
@@ -1455,14 +1455,14 @@ async def test_a_readback_of_a_turn_the_user_spoke_over_is_told_the_brain_never_
 CHANGE = Labelled("amended for api: add tests too", "the amended draft for api read back")
 
 
-async def test_a_cut_in_a_readback_after_the_turn_ended_reaches_the_next_turn_by_its_label(rig: Rig) -> None:
+async def test_a_barge_in_on_a_readback_after_the_turn_ended_reaches_the_next_turn_by_its_label(rig: Rig) -> None:
     await rig.say("make it add tests too")
     exchange, _ = rig.request()
     rig.calls(exchange, ("t1", "mcp__hands__amend_draft"))
     rig.request(answering("mcp__hands__amend_draft", amended("api", "add tests too")))
     rig.brain.end()
     await rig.until(lambda: rig.out.said() == [CHANGE.text])
-    # The turn is over, and the user cuts in on the readback as it plays.
+    # The turn is over, and the user barges in on the readback as it plays.
     rig.out.playing = Bookmark((CHANGE,), 0)
     await rig.interrupt()
     await rig.say("wait, which one?")
@@ -1473,13 +1473,13 @@ async def test_a_cut_in_a_readback_after_the_turn_ended_reaches_the_next_turn_by
     rig.brain.end()
 
 
-async def test_a_cut_after_a_broken_turn_ended_is_told_after_what_that_turn_left(rig: Rig) -> None:
+async def test_a_barge_in_after_a_broken_turn_ended_is_told_after_what_that_turn_left(rig: Rig) -> None:
     await rig.say("tell me about lighthouses")
     rig.stream(rig.request()[0], "Lighthouses stand")
     await rig.until(lambda: len(rig.out.said()) == 1)
     rig.brain.fail(RuntimeError("no voice"))
     await rig.until(lambda: len(rig.errors) == 1)
-    # The turn is over, and the user cuts in on a line of hands' own that plays after it.
+    # The turn is over, and the user barges in on a line of hands' own that plays after it.
     rig.out.playing = Bookmark((hands_says("web finished its turn."),), 0)
     await rig.interrupt()
     await rig.say("what were you saying?")
@@ -1489,7 +1489,7 @@ async def test_a_cut_after_a_broken_turn_ended_is_told_after_what_that_turn_left
     rig.brain.end()
 
 
-async def test_what_a_turn_the_brain_never_took_was_typed_with_is_told_ahead_of_a_cut_made_while_it_waited(
+async def test_what_a_turn_the_brain_never_took_was_typed_with_is_told_ahead_of_an_interruption_made_while_it_waited(
     rig: Rig,
 ) -> None:
     first = '[hands] The user cut in. They did not hear: hands saying "web finished its turn.".'
@@ -1497,7 +1497,7 @@ async def test_what_a_turn_the_brain_never_took_was_typed_with_is_told_ahead_of_
     await rig.interrupt()
     await rig.say("and web?")
     assert rig.brain.asked[0] == f"{heard('and web?')}\n\n{first}"
-    # The brain has said nothing of the turn: a cut while it waits stops nothing of it.
+    # The brain has said nothing of the turn: an interruption while it waits stops nothing of it.
     rig.out.playing = Bookmark((hands_says("api finished its turn."),), 0)
     await rig.interrupt()
     await rig.stop()
@@ -1509,7 +1509,7 @@ async def test_what_a_turn_the_brain_never_took_was_typed_with_is_told_ahead_of_
     rig.brain.end()
 
 
-async def test_a_cut_in_the_brains_tail_after_the_turn_ended_reaches_the_next_turn_by_its_words(rig: Rig) -> None:
+async def test_a_barge_in_on_the_brains_tail_after_the_turn_ended_reaches_the_next_turn_by_its_words(rig: Rig) -> None:
     await rig.say("is it done?")
     exchange, _ = rig.request()
     rig.stream(exchange, "It is done. Anything else?")
@@ -1525,7 +1525,7 @@ async def test_a_cut_in_the_brains_tail_after_the_turn_ended_reaches_the_next_tu
     rig.brain.end()
 
 
-async def test_a_cut_that_stops_no_turn_while_it_goes_on_is_told_as_a_cut_never_as_the_turn_spoken_over(
+async def test_a_barge_in_that_stops_no_turn_while_it_goes_on_is_told_as_a_barge_in_never_as_the_turn_spoken_over(
     rig: Rig,
 ) -> None:
     await rig.say("check api")
@@ -1552,7 +1552,7 @@ async def test_a_cut_that_stops_no_turn_while_it_goes_on_is_told_as_a_cut_never_
     rig.brain.end()
 
 
-async def test_two_cuts_the_first_of_which_stopped_the_turn_are_told_in_the_order_made(rig: Rig) -> None:
+async def test_two_barge_ins_the_first_of_which_stopped_the_turn_are_told_in_the_order_made(rig: Rig) -> None:
     await rig.say("tell me everything")
     exchange, _ = rig.request()
     rig.stream(exchange, "First, it rained. Then it snowed. ")
@@ -1560,7 +1560,7 @@ async def test_two_cuts_the_first_of_which_stopped_the_turn_are_told_in_the_orde
     rig.out.playing = Bookmark((Own("First, it rained."), Own("Then it snowed.")), 1)
     await rig.interrupt()
     await rig.worker.queue_frame(UserWords("and the logs?"))
-    # The turn runs on, said to nobody, and the user cuts in again on a line of hands' own.
+    # The turn runs on, said to nobody, and the user barges in again on a line of hands' own.
     rig.out.playing = Bookmark((hands_says("web finished its turn."),), 0)
     await rig.interrupt()
     rig.brain.end()
@@ -1571,7 +1571,7 @@ async def test_two_cuts_the_first_of_which_stopped_the_turn_are_told_in_the_orde
     rig.brain.end()
 
 
-async def test_a_cut_in_a_turn_claude_code_opened_itself_is_told_with_the_next_turn(rig: Rig) -> None:
+async def test_a_barge_in_on_a_turn_claude_code_opened_itself_is_told_with_the_next_turn(rig: Rig) -> None:
     notified = rig.brain.opens()
     told, _ = rig.request()
     rig.stream(told, "The build finished. It took a while. ")
@@ -1587,7 +1587,7 @@ async def test_a_cut_in_a_turn_claude_code_opened_itself_is_told_with_the_next_t
 
 
 async def test_words_said_over_a_turn_claude_code_opened_itself_are_typed_while_it_runs_on(rig: Rig) -> None:
-    # Claude Code goes on with its own turn after the cut: the user's words are not held for its end, and are told what
+    # Claude Code goes on with its own turn after the barge-in: the user's words are not held for its end, and are told what
     # it has said so far.
     notified = rig.brain.opens()
     told, _ = rig.request()
@@ -2583,7 +2583,7 @@ async def test_words_said_while_a_text_block_streams_are_a_barge_in(rig: Rig) ->
     assert turn.facts["interrupted"] is True
 
 
-async def test_a_text_blocks_last_sentence_is_said_as_it_closes_and_a_cut_after_loses_none_of_it(rig: Rig) -> None:
+async def test_a_text_blocks_last_sentence_is_said_as_it_closes_and_a_barge_in_after_loses_none_of_it(rig: Rig) -> None:
     await rig.say("find out why the build broke")
     first, _ = rig.request()
     rig.stream(first, "Let me look.")
@@ -2627,7 +2627,7 @@ async def test_what_a_turn_says_while_the_user_speaks_over_its_silence_waits_for
     await rig.say("find out why the build broke")
     first, _ = rig.request()
     rig.calls(first, ("t1", "Bash"))
-    # The user cuts in on the call's silence: no barge-in, and the floor is theirs until their turn stops. The pause before
+    # The user speaks over the call's silence: no barge-in, and the floor is theirs until their turn stops. The pause before
     # an acknowledgement runs out while they speak, and the call comes back with the answer.
     await rig.interrupt()
     await rig.elapse()
@@ -2695,11 +2695,11 @@ async def test_an_answer_waiting_behind_a_block_the_turn_ends_in_is_said(rig: Ri
     rig.brain.end()
 
 
-async def test_a_question_asked_after_the_cut_is_not_answered_by_its_words(rig: Rig) -> None:
+async def test_a_question_asked_after_the_interruption_is_not_answered_by_its_words(rig: Rig) -> None:
     await rig.say("clean up the old branches")
     first, _ = rig.request()
     rig.calls(first, ("c1", "Bash"))
-    # The user cuts in while the call runs, and nothing was to be heard: no barge-in.
+    # The user speaks while the call runs, and nothing was to be heard: no barge-in.
     await rig.interrupt()
     # The brain asks while they speak: the question waits for them to stop, then plays to its end before their words arrive.
     asked = rig.brain.permit("Bash", {"command": "git branch -D old"})

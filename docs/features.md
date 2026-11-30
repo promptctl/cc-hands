@@ -9,14 +9,14 @@ two never disagree about rank.
 ## The ordering principle
 
 Transport before content. In an LLM-in-the-loop system a content defect degrades
-gracefully and a transport defect is a hard failure you feel on the first try
+gracefully and a transport defect is a hard failure the user feels on the first try
 (failure mode 11). So the foundation epic, which delivers the spike's go/no-go and
 the session, draft, and permission plumbing, comes first. **Narration** is the first
 epic after it: hearing a spoken summary of each Claude turn is the most important
 thing hands does, so the output path comes ahead of anything that types into a
 session. **Loud daemon** follows, ahead of every feature that makes the brain
 smarter. After that, the epics are ordered by how soon their absence
-sends you back to the keyboard: interrupt and questions first, then attention across
+sends the user back to the keyboard: interrupt and questions first, then attention across
 sessions, then ending sessions, dictation, the phone, and the day-long memory.
 
 Nothing in the plan is a flag. Where two behaviours are wanted, they are variants of
@@ -232,7 +232,7 @@ Need 3. How several sessions share one ear.
   that caused it and is never repeated. Done by reducer tests: the same event twice
   yields one utterance.
 - **Catch-up.** `catch_up(minutes)` reads the audit log and narrates what was said
-  and done while you were away, at summary depth. Done when "what did I miss"
+  and done while the user was away, at summary depth. Done when "what did I miss"
   after ten minutes lists every session that finished, and what sessions' hooks said
   happened, whether or not hands said it.
 - **What hands says unprompted.** One control, `attention`: finished turns, the
@@ -329,7 +329,7 @@ Need 8. Where the microphone is.
 
 ## Speaker diarization (`promptctl-diarization-lkvp`)
 
-So that in conversation hands can tell the owner from another person.
+So that in conversation hands can tell the user from another person.
 
 - **Who said each word.** NVIDIA's Nemotron 3 Diarization hears every clip as it is spoken,
   paired with the streaming recognizer in one session for the run, so each word a clip's

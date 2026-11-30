@@ -81,7 +81,7 @@ def detector_message(state: str, why: str | None = None) -> str:
         ),
     ],
 )
-def test_what_the_page_says_of_its_detector_and_its_level_is_read(said: str, read: object) -> None:
+def test_what_the_page_says_of_its_detector_and_its_listening_mode_is_read(said: str, read: object) -> None:
     assert parse_said(said, 48000) == read
 
 
@@ -114,7 +114,7 @@ def test_a_wake_with_no_score_is_still_a_wake() -> None:
         json.dumps({"kind": "hello"}),
     ],
 )
-def test_a_level_a_detector_or_a_screen_hands_cannot_read_is_not_read(said: str) -> None:
+def test_a_mode_a_detector_or_a_screen_hands_cannot_read_is_not_read(said: str) -> None:
     with pytest.raises(Rejected):
         parse_said(said, 48000)
 
@@ -283,7 +283,7 @@ async def test_the_phone_listens_where_its_page_says_and_each_change_is_an_event
 
 
 @pytest.mark.outside
-async def test_the_desks_level_and_the_phones_do_not_move_each_other() -> None:
+async def test_the_desks_listening_mode_and_the_phones_do_not_move_each_other() -> None:
     async with calling() as call:
         # The desk at its wake word, the phone at off: the gate rests at up while hands is at the phone.
         call.floor_control.move("listen", "wake word")
@@ -298,7 +298,7 @@ async def test_the_desks_level_and_the_phones_do_not_move_each_other() -> None:
 
 
 @pytest.mark.outside
-async def test_the_level_going_off_during_a_wakes_turn_sends_it_and_the_page_is_told_released() -> None:
+async def test_the_listening_mode_going_off_during_a_wakes_turn_sends_it_and_the_page_is_told_released() -> None:
     async with calling() as call, hearing(call):
         call.page.send(mode_message("wake word"))
         for said in [SILENCE, wake_message(), LOUD, LOUD]:

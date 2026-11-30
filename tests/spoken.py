@@ -52,13 +52,13 @@ class Spoken(FrameProcessor):
         self.uttering: list[str] = []
         # Each reading of the speaker asked for, settled as the next barge-in reaches it: with `playing`, where the test
         # sets one, and otherwise with all that was said, played to its end.
-        self.cutting: list[asyncio.Future[Bookmark]] = []
+        self.barge_ins_waiting: list[asyncio.Future[Bookmark]] = []
         self.playing: Bookmark | None = None
 
     def next_barge_in(self) -> asyncio.Future[Bookmark]:
-        cut = asyncio.get_running_loop().create_future()
-        self.cutting.append(cut)
-        return cut
+        waiting = asyncio.get_running_loop().create_future()
+        self.barge_ins_waiting.append(waiting)
+        return waiting
 
     @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
@@ -86,9 +86,9 @@ class Spoken(FrameProcessor):
             ):
                 if isinstance(frame, InterruptionFrame):
                     said = tuple(self.lines())
-                    cutting, self.cutting = self.cutting, []
-                    for cut in cutting:
-                        cut.set_result(Bookmark(said, len(said)) if self.playing is None else self.playing)
+                    waiting, self.barge_ins_waiting = self.barge_ins_waiting, list[asyncio.Future[Bookmark]]()
+                    for barge_in in waiting:
+                        barge_in.set_result(Bookmark(said, len(said)) if self.playing is None else self.playing)
                 self.frames.append(frame)
                 if isinstance(frame, LLMTextFrame | TTSSpeakFrame):
                     self.uttering.append(frame.text)

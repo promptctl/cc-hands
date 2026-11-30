@@ -17655,13 +17655,6 @@
       "severity": "error"
     },
     {
-      "column": 59,
-      "path": "tests/spoken.py",
-      "name": "implicit-any-empty-container",
-      "concise_description": "Cannot infer type of empty container; it will be treated as containing `Any`",
-      "severity": "error"
-    },
-    {
       "column": 28,
       "path": "tests/spoken.py",
       "name": "partially-unknown-type",

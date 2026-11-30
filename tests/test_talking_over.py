@@ -155,7 +155,7 @@ class Downstream(FrameProcessor):
 
 
 class Unheard:
-    """A transcriber that says nothing of any clip: what the cut is, not what the clip held, is heard here."""
+    """A transcriber that says nothing of any clip: what the barge-in is, not what the clip held, is heard here."""
 
     async def transcribed(self, clip: Clip, sound: Sound) -> str | None:
         return None
@@ -219,7 +219,7 @@ async def recognizing() -> tuple[streaming.StreamingRecognizer, Recorded]:
 
 
 @pytest.mark.asyncio(loop_scope="module")
-async def test_talking_over_hands_cuts_at_the_first_words_heard_and_a_cough_or_the_keys_cut_nothing(
+async def test_talking_over_hands_barges_in_at_the_first_words_heard_and_a_cough_or_the_keys_cut_nothing_off(
     recognizing: tuple[streaming.StreamingRecognizer, Recorded], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clock = Heard()

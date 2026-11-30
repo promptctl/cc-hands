@@ -311,7 +311,7 @@ def worded(words: str) -> Callable[[Clip, Sound], Hearings]:
     return lambda _clip, _sound: (hearing,)
 
 
-async def test_a_listener_slow_to_hear_clips_up_no_other_listeners_cut() -> None:
+async def test_a_listener_slow_to_hear_holds_up_no_other_listeners_barge_in() -> None:
     stuck = asyncio.Event()
 
     async def waiting() -> Heard:
@@ -587,7 +587,7 @@ async def test_hearings_still_to_run_as_the_pipeline_stops_end_cancelled() -> No
 
 
 def hands_words(_clip: Clip, _sound: Sound) -> Hearings:
-    """Hearings of a clip in which no speech is left after the echo canceller: no speaker, so no words and no cut."""
+    """Hearings of a clip in which no speech is left after the echo canceller: no speaker, so no words and no barge-in."""
 
     async def hearing() -> Heard:
         return Heard(None, None)
@@ -622,7 +622,7 @@ async def test_a_clip_with_no_speech_left_in_it_after_the_canceller_cuts_nothing
     [((), "wake word"), (("charles",), "wake word"), (("charles",), "conversation mode")],
     ids=["nothing played", "hands played, wake word", "hands played, conversation mode"],
 )
-async def test_a_voice_opened_clip_nothing_cut_while_open_cuts_on_the_transcribers_words_as_it_closes_ahead_of_them(
+async def test_a_voice_opened_clip_that_did_not_barge_in_while_open_barges_in_on_the_transcribers_words_as_it_closes_ahead_of_them(
     played: tuple[str, ...], by: Trigger
 ) -> None:
     # A wake phrase said alone, too brief for the recognizer to say its words before the clip closed.
@@ -636,7 +636,7 @@ async def test_a_voice_opened_clip_nothing_cut_while_open_cuts_on_the_transcribe
         ]
 
 
-async def test_a_clip_that_cut_while_it_was_open_is_not_cut_again_as_it_closes() -> None:
+async def test_a_clip_that_barged_in_while_it_was_open_does_not_barge_in_again_as_it_closes() -> None:
     async with rigged(Scripted(["stop there"]), (Heeding("streaming", hearings=worded("stop")),)) as rig:
         await rig.clip([frame_of(3)], by="conversation mode", voices=("charles",))
         await rig.until(lambda: ("resolved", 1) in rig.seen.seen)
@@ -669,7 +669,7 @@ async def test_a_clip_the_voice_opened_whose_transcription_does_not_return_is_gi
         await rig.until(lambda: ("resolved", 1) in rig.seen.seen and len(rig.run.errors) == 1)
         assert barge_ins(rig) == []
         [clip] = rig.events("clip")
-        assert (clip.facts["transcript"], "cut" in clip.facts, clip.duration_ms) == ("failed", False, bound * 1000)
+        assert (clip.facts["transcript"], "barge_in" in clip.facts, clip.duration_ms) == ("failed", False, bound * 1000)
         # [LAW:no-silent-failure] the owner says it, as the error the system speaks.
         [failed] = rig.run.errors
         assert failed.processor is rig.owner
@@ -710,7 +710,7 @@ async def test_a_transcription_given_up_on_is_not_run_beside_the_next(monkeypatc
         returns.set()
 
 
-async def test_a_clip_the_hand_opened_was_cut_as_it_opened_so_its_close_cuts_nothing_whoever_it_heard() -> None:
+async def test_a_clip_the_hand_opened_barged_in_as_it_opened_so_its_close_cuts_nothing_whoever_it_heard() -> None:
     transcriber = Scripted(["stop there"])
     async with rigged(transcriber, (Heeding("streaming"),)) as rig:
         await rig.clip([frame_of(3)], by="push-to-talk", voices=("charles",))

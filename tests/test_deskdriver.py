@@ -252,7 +252,7 @@ async def test_off_the_room_opens_nothing_and_push_to_talk_still_talks() -> None
     assert rig.made_by == [Made("arm", "push-to-talk"), Made("start", "push-to-talk"), Made("stop", "push-to-talk")]
 
 
-async def test_a_level_the_tool_chose_is_stepped_as_a_tap_is() -> None:
+async def test_a_mode_the_tool_chose_is_stepped_as_a_tap_is() -> None:
     rig = Rig(verdicts=[True])
     driving = rig.start()
     was = [await rig.choose("conversation")]
@@ -271,7 +271,7 @@ async def test_a_level_the_tool_chose_is_stepped_as_a_tap_is() -> None:
 
 
 @pytest.mark.parametrize(("mode", "voice"), [("conversation", "conversation mode"), ("wake word", "wake word")])
-async def test_a_restart_listens_at_the_level_it_carried_as_a_tap_to_it_would_once_its_models_are_loaded(
+async def test_a_restart_listens_in_the_mode_it_carried_as_a_tap_to_it_would_once_its_models_are_loaded(
     mode: ListeningMode, voice: Trigger
 ) -> None:
     rig = Rig(verdicts=[], mode=mode)
@@ -289,7 +289,7 @@ async def test_a_restart_listens_at_the_level_it_carried_as_a_tap_to_it_would_on
     assert (rig.owner.mode, rig.owner.last_chosen) == (mode, mode)
 
 
-async def test_a_triple_tap_while_the_models_load_toggles_the_level_chosen_not_the_off_the_desk_listens_at() -> None:
+async def test_a_triple_tap_while_the_models_load_toggles_the_mode_chosen_not_the_off_the_desk_listens_in() -> None:
     rig = Rig(verdicts=[], mode="conversation")
     driving = await rig.start_loading()
     # Right Shift's triple tap from conversation mode, the mode the restart carried: off, though the desk has heard nothing.
@@ -313,7 +313,7 @@ async def test_a_start_at_off_moves_nothing_and_says_no_change() -> None:
     assert (rig.owner.mode, rig.owner.last_chosen) == ("off", "off")
 
 
-async def test_a_level_a_page_chose_is_said_to_be_the_pages() -> None:
+async def test_a_mode_a_page_chose_is_said_to_be_the_pages() -> None:
     rig = Rig(verdicts=[])
     driving = rig.start()
     assert await rig.owner.choose("wake word", "page") == "off"
@@ -321,7 +321,7 @@ async def test_a_level_a_page_chose_is_said_to_be_the_pages() -> None:
     assert [(changed.was, changed.now, changed.by) for changed in rig.modes] == [("off", "wake word", "page")]
 
 
-async def test_a_drive_cancelled_while_a_move_is_handed_on_leaves_the_owner_at_the_level_the_desk_moved_to() -> None:
+async def test_a_drive_cancelled_while_a_move_is_handed_on_leaves_the_owner_in_the_mode_the_desk_moved_to() -> None:
     rig = Rig(verdicts=[])
     handed = asyncio.Event()
 
@@ -396,7 +396,7 @@ async def test_a_choice_whose_tool_call_was_cancelled_is_stepped_and_the_desk_go
     assert rig.made == ["listen", "deafen"]
 
 
-async def test_each_level_hears_from_where_it_started() -> None:
+async def test_each_listening_mode_hears_from_where_it_started() -> None:
     rig = Rig(verdicts=[])
     resets: list[bool] = []
 

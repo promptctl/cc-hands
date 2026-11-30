@@ -14,11 +14,11 @@ the bar is not "voice is possible" but "the keyboard is never required."
 
 ## 1. Every keyboard act has a spoken equivalent
 
-At the keyboard you prompt, interrupt, answer a question, approve a tool, accept a
-plan, pick an option, run `/compact`, and close a session. Starting a session is not
+At the keyboard the user prompts, interrupts, answers a question, approves a tool,
+accepts a plan, picks an option, runs `/compact`, and closes a session. Starting a session is not
 on the list: it happens in a terminal, where the keyboard already is.
-If any of those has no spoken form, the first time you need it you go back to the
-desk. Completeness is the need, and it is checked by enumeration: the list of acts is
+If any of those has no spoken form, the first time the user needs it they go back to
+the desk. Completeness is the need, and it is checked by enumeration: the list of acts is
 finite and each one is either reachable or it is a known gap.
 
 Carried by the `Input` union, the `Held` dialog with its three blockers, and the
@@ -39,15 +39,15 @@ by the drafts ticket and **Dictation fidelity**.
 ## 3. The right thing is said at the right time
 
 Several sessions share one ear. A permission request from one must come before a
-finished turn from another; three turns that finished while you were talking become
+finished turn from another; three turns that finished while the user was talking become
 one sentence; a request that is still pending is not announced again; nothing starts
-while push-to-talk is down; a session you have muted stays quiet; and when nothing has
+while push-to-talk is down; a session the user has muted stays quiet; and when nothing has
 changed, nothing is said. Announce transitions, never states.
 
 Carried by the routing table, the per-session overlay, the priority queue, and the
 `coalesce` pass. Delivered by **Attention**.
 
-## 4. Claude's results are understandable by ear, at the depth you choose
+## 4. Claude's results are understandable by ear, at the depth the user chooses
 
 A turn's result is what Claude did, not only what it wrote at the end: it changed the
 token refresh to retry three times, two tests in the auth suite failed, it committed
@@ -60,17 +60,17 @@ Nothing is read aloud verbatim. Markdown, code, diffs, paths, hashes, and tables
 cannot be heard as written, so everything spoken is first put in spoken form: code
 is described by what it does, a path by its file name, a table by what it shows. A
 summary comes first, and each part of it opens into more detail when asked. A
-question Claude asked is always said, however short the summary. When you cut the
-reading off to ask something, "go back to what you were talking about" picks it up
+question Claude asked is always said, however short the summary. When the user cuts
+the reading off to ask something, "go back to what you were talking about" picks it up
 where it stopped. "That part" resolves to the records it came from.
 
 Carried by the transcript tail, the step recognisers, the turn's git delta, the
 spoken-form transform, the summary tree, and the playback bookmarks. Delivered by
 **Narration**.
 
-## 5. Nothing happens without you
+## 5. Nothing happens without the user
 
-The brain sends only what you approved, approves only what you approved,
+The brain sends only what the user approved, approves only what the user approved,
 and can never edit a file. Every effect it performs is
 one line in an audit log, so "did it send something I didn't say" has a definite
 answer. The tool surface is small and fixed, and its boundary is names and records,
@@ -84,13 +84,13 @@ fixed tool list. Delivered across the foundation epic; the audit log lands in
 
 In an audio system the failure output and the "still working" output are the same:
 nothing. The daemon must be heard or seen to be alive, a hook that cannot reach it
-must fail where you can see it, an unreachable model must be spoken, and an error
-must reach you by a path that does not run through the thing that broke.
+must fail where the user can see it, an unreachable model must be spoken, and an error
+must reach the user by a path that does not run through the thing that broke.
 
 Carried by the system speech channel, the heartbeat file and the menu-bar indicator
 that reads it, the terminal the daemon runs in, and the shim's non-zero exit when
 the heartbeat says the daemon died, hung, or cannot be read. Delivered by **Loud daemon**, and it is ranked ahead of every content
-feature because transport defects are the ones you feel on the first try (failure
+feature because transport defects are the ones the user feels on the first try (failure
 mode 11).
 
 ## 7. Fast enough to feel like conversation
@@ -104,7 +104,7 @@ transcript tail, so the summary is ready when the turn stops; the prompt is cach
 Carried by the system channel and by summaries built during the turn. Delivered
 throughout, with the measurement kept in the latency observer.
 
-## 8. It works where you are
+## 8. It works where the user is
 
 At the desk with a headset. Across the room with a hotkey or a button. On the phone
 in another room, with the phone's earbuds and its own talk button. Eventually, with

@@ -55,7 +55,7 @@ ROLES = tuple(field.name for field in fields(Files))
 @dataclass(frozen=True)
 class Ensured:
     """What an ask for a word's models got: the files, and how this ask came by each of openWakeWord's among them (a trained
-    word's is its owner's, so not one of those)."""
+    word's is the user's own, so not one of those)."""
 
     files: Files
     how: Mapping[str, How]

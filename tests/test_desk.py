@@ -97,7 +97,7 @@ def test_the_desk_starts_off_and_deaf_and_push_to_talk_talks() -> None:
     assert run(held(1.0), Desk.starting("off"))[1] == KEY_TURN
 
 
-def test_a_level_chosen_while_the_models_load_is_listened_at_once_they_are_and_not_before() -> None:
+def test_a_mode_chosen_while_the_models_load_is_listened_in_once_they_are_and_not_before() -> None:
     loading, made = run(held(1.0), Desk.starting("conversation"))
     # Nothing hears the room yet: the desk's listening is off, holding the mode chosen, and only push-to-talk moves the gate.
     assert (loading.mode, loading.chosen, made) == ("off", "conversation", KEY_TURN)
@@ -111,7 +111,7 @@ def test_a_level_chosen_while_the_models_load_is_listened_at_once_they_are_and_n
         run([ModelsLoaded()], loaded)
 
 
-def test_the_last_level_chosen_while_the_models_load_is_the_one_listened_at_and_said_by_its_chooser() -> None:
+def test_the_last_mode_chosen_while_the_models_load_is_the_one_listened_in_and_said_by_its_chooser() -> None:
     # Right Shift's triple tap from the conversation mode the start chose is off, and the tool then chose the wake word.
     loading, made = run([*taps(1.0), Chosen("wake word", "tool")], Desk.starting("conversation"))
     assert (loading.mode, loading.chosen, made) == ("off", "wake word", [*TAP_SHIFT, Made("disarm", "push-to-talk")])
@@ -340,7 +340,7 @@ def test_the_voice_opens_nothing_while_push_to_talk_is_down(mode: ListeningMode)
         ("wake word", [HandsStoppedSpeaking(1.0, "desk"), SpeechStarted(2.0)], "follow-up window", "wake word"),
     ],
 )
-def test_a_level_left_with_a_voice_turn_open_sends_it_and_the_gate_stops_hearing_for_what_it_heard_for(
+def test_a_mode_left_with_a_voice_turn_open_sends_it_and_the_gate_stops_hearing_for_what_it_heard_for(
     mode: ListeningMode, opening: list[Event], opened_by: Trigger, heard_for: Trigger
 ) -> None:
     desk, made = run([*opening, Chosen("off", "tool")], at(mode))
@@ -359,7 +359,7 @@ def test_a_push_to_talk_turn_goes_on_across_a_change_of_listening_mode() -> None
     ]
 
 
-def test_a_level_chosen_again_changes_nothing() -> None:
+def test_a_mode_chosen_again_changes_nothing() -> None:
     assert run([Chosen("off", "tool")])[1] == []
 
 
@@ -387,7 +387,7 @@ def test_the_wake_words_own_pause_and_its_saying_again_end_nothing(events: list[
     assert moves(run(events, at("wake word"))[1]) == [Made("arm", "wake word"), Made("start", "wake word")]
 
 
-def test_each_level_has_its_own_cue() -> None:
+def test_each_listening_mode_has_its_own_cue() -> None:
     assert (
         len(
             {mode_cue(ModeChanged("off", now, "tap")) for now in ("wake word", "conversation")}

@@ -11,7 +11,7 @@ from hands.sessions.wide import begun, unit
 from hands.virtualclock import VirtualClock
 from hands.voice.portaudio import Listed, Lists, default_input, default_output, device_index, listing
 
-CURLY = "Brandon’s AirPods"  # macOS spells the apostrophe in a device's name curly; a typed one is straight
+CURLY = "Studio’s AirPods"  # macOS spells the apostrophe in a device's name curly; a typed one is straight
 
 
 @pytest.fixture(autouse=True)
@@ -80,7 +80,7 @@ def test_every_name_listed_is_a_name_the_opener_finds_whatever_its_characters() 
         for listed in listing(mac, channels, None):
             assert device_index(mac, listed.name, channels) is not None
     # The straight apostrophe a user types is no device: the opener would say it is missing.
-    assert device_index(mac, "Brandon's AirPods", "maxInputChannels") is None
+    assert device_index(mac, "Studio's AirPods", "maxInputChannels") is None
 
 
 def test_a_mac_with_no_default_marks_none_and_a_device_without_a_name_is_not_listed() -> None:

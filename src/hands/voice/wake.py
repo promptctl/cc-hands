@@ -14,7 +14,7 @@ of it, are in the turn.
 On the Mac's own microphone and speakers, hands' voice left over from the canceller can say the wake word as the user
 would, and a turn opened over it would cut the reply off on hands' own word and send the brain hands' voice as the
 user's. There, a wake with hands' voice in what the turn would keep opens nothing (`hands.voice.desk`): hands said it, or
-the user said it over hands, and push-to-talk still cuts in.
+the user said it over hands, and push-to-talk still barges in.
 """
 
 import asyncio
