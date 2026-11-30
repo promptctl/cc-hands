@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 
-from hands.sessions.hookconfig import HOOK_PATH
+from hands.sessions.hookconfig import HOOK_EVENT, HOOK_PATH
 
 
 @dataclass(frozen=True)
@@ -38,7 +38,7 @@ async def listen_on_loopback(posting: asyncio.Future[Posting]) -> HookListener:
     async def hook(request: web.Request) -> web.Response:
         # The event read off the path, so a body hands cannot read is still answered as its hook asks, by the brain,
         # whose record of the hook says it could not be read.
-        event, body = request.match_info["event"], await request.read()
+        event, body = request.match_info[HOOK_EVENT], await request.read()
         posted = await asyncio.shield(posting)
         # Shielded: a handler aiohttp cancels leaves the hook to be applied and answered by the brain, which is never
         # refused a hook.

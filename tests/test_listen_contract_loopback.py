@@ -32,7 +32,8 @@ class Loopback:
             ):
                 read = await answer.read()
         except aiohttp.ClientConnectorError as unreached:
-            # The refusal of a closed listener, which aiohttp wraps: raised as the refusal it is.
+            # Why the listener could not be reached, which aiohttp wraps: raised as itself, so a closed listener's
+            # refusal is a ConnectionRefusedError.
             raise unreached.os_error from unreached
         assert answer.status == 200, read
         # [LAW:parse-dont-validate] a hook is answered with a JSON object, which the brain's Claude Code reads its

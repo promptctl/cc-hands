@@ -1317,7 +1317,7 @@
       "severity": "error"
     },
     {
-      "column": 66,
+      "column": 69,
       "path": "src/hands/brain/hooklistener.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `read` is partially unknown; it contains an implicit `Any`",

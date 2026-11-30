@@ -156,13 +156,15 @@ BRAIN_HOOKS: Mapping[str, Http | Relayed] = {
 
 
 # [LAW:one-source-of-truth] the path of the brain's hook of an event on its hook listener: the route the listener
-# answers (hands.brain.hooklistener), and the path each hook posts to, filled in by `hook_url`.
-HOOK_PATH = "/{event}"
+# answers (hands.brain.hooklistener), which reads the event as HOOK_EVENT, and the path each hook posts to, filled in by
+# `hook_url`.
+HOOK_EVENT = "event"
+HOOK_PATH = f"/{{{HOOK_EVENT}}}"
 
 
 def hook_url(listener: str, event: str) -> str:
     """Where the brain's hook of `event` posts, on its hook listener at `listener`: the path of its event."""
-    return listener + HOOK_PATH.format(event=event)
+    return listener + HOOK_PATH.format_map({HOOK_EVENT: event})
 
 
 def brain_hook(event: str, listener: str) -> dict[str, object]:
