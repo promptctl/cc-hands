@@ -6,8 +6,8 @@ import {PAGE_OPEN, asked, carriesKey, wording} from "/hands.js";
 // This page's own name, made as it opened: a call it makes again after a drop is one hands knows for this page's.
 const PAGE = crypto.randomUUID();
 // hands sends its voice every 20 ms, silence and all, for as long as the call is up: a call it has sent nothing over
-// for this long is gone, as hands takes a page gone that sends nothing for its QUIET_SECS.
-const QUIET_MS = 3000;
+// for this long is gone, as hands takes a page gone that sends nothing for its IDLE_TIMEOUT_SECONDS.
+const IDLE_TIMEOUT_MS = 3000;
 // The exponential backoff between calls made again, from the first wait to the last, which repeats while hands stays out of reach.
 const FIRST_RETRY_MS = 1000, LAST_RETRY_MS = 8000;
 // hands answers an offer within a second or two: one unanswered for this long went to an address the phone can no longer
@@ -366,7 +366,7 @@ async function connect(claim) {
   const per = Math.round(audio.sampleRate / 50);
   let pending = [], count = 0, marked = null;
   // No sample leaves the phone outside a turn. Inside one, what is gathered goes as audio; outside one, only how many
-  // samples were gathered goes, as a `quiet`, which hands hears as that much silence: a message every 20 ms either way is
+  // samples were gathered goes, as a `silence`, which hands hears as that much silence: a message every 20 ms either way is
   // what hands' clock and its watch on this call run on (hands.voice.phone). The turn's edges end the message being
   // gathered, in the order the button's messages go out, so no sample of one side rides in a message of the other.
   const tag = ++tags;
@@ -388,7 +388,7 @@ async function connect(claim) {
   function send(data) { if (channel.readyState === "open") channel.send(data); }
   function tell(message) { send(JSON.stringify(message)); }
   function flush() {
-    if (count) send(made.turn.kind === "waiting" ? JSON.stringify({kind: "quiet", samples: count}) : pcm(pending));
+    if (count) send(made.turn.kind === "waiting" ? JSON.stringify({kind: "silence", samples: count}) : pcm(pending));
     pending = []; count = 0;
   }
   // Each edge of a turn goes out after the one before it has: a press made while a release still waits on its mark is sent
@@ -540,7 +540,7 @@ async function connect(claim) {
   }
 }
 
-// A call is gone once hands has sent nothing over it for QUIET_MS: a page woken from sleep finds its call still
+// A call is gone once hands has sent nothing over it for IDLE_TIMEOUT_MS: a page woken from sleep finds its call still
 // "connected", hands having hung it up while the phone could not hear it say so.
 async function watch(made) {
   let received = null, heard = performance.now();
@@ -552,7 +552,7 @@ async function watch(made) {
     try { stats = await made.pc.getStats(); } catch { return; }
     stats.forEach((report) => { if (report.type === "inbound-rtp" && report.kind === "audio") now = report.packetsReceived; });
     if (now !== received) { received = now; heard = performance.now(); }
-    else if (performance.now() - heard > QUIET_MS) dropped(made, "hands went quiet.");
+    else if (performance.now() - heard > IDLE_TIMEOUT_MS) dropped(made, "hands stopped answering.");
   }
 }
 

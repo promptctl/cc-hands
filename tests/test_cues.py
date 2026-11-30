@@ -21,8 +21,8 @@ from hands.voice.cues import (
     WAKE_WORD,
     WORKING,
     Cue,
-    QuietCue,
-    QuietCues,
+    IdleCue,
+    IdleCues,
     cues,
     sound,
 )
@@ -110,7 +110,7 @@ def test_the_window_after_hands_spoke_dips_and_rises_above_the_keys_pitches_in_a
     assert directions(ANSWER_WINDOW) not in {directions(cue) for cue in others}
 
 
-class Quiet(asyncio.Event):
+class Idle(asyncio.Event):
     """Whether nobody is speaking, which also counts each time the player comes to wait for it."""
 
     def __init__(self) -> None:
@@ -125,7 +125,7 @@ class Quiet(asyncio.Event):
 
 class Speaker:
     def __init__(self) -> None:
-        self.quiet = Quiet()
+        self.idle = Idle()
         self.played: list[Cue] = []
 
     def cue(self, cue: Cue) -> Played:
@@ -139,13 +139,13 @@ class Speaker:
 
     async def waited_for(self) -> list[Cue]:
         """What it has played, once the player has come to wait for it to be quiet."""
-        await patiently(lambda: self.quiet.awaited > 0, lambda: len(self.played))
+        await patiently(lambda: self.idle.awaited > 0, lambda: len(self.played))
         return self.played
 
 
 async def test_a_cue_for_silence_waits_out_speech_and_each_kind_plays_once() -> None:
     clock = VirtualClock()
-    owed, speaker, recorded = QuietCues(clock), Speaker(), list[Entry]()
+    owed, speaker, recorded = IdleCues(clock), Speaker(), list[Entry]()
     cueing = asyncio.create_task(owed.keep_playing(speaker, recorded.append))
     try:
         owed.owe(RECEIVED)
@@ -154,7 +154,7 @@ async def test_a_cue_for_silence_waits_out_speech_and_each_kind_plays_once() -> 
         owed.owe(WORKING)
         assert await speaker.waited_for() == []  # someone is speaking
         clock.advance(1.5)
-        speaker.quiet.set()
+        speaker.idle.set()
         assert await speaker.heard(2) == [RECEIVED.cue, WORKING.cue]
         assert recorded == [Cued("turn: received", 1, 2.0, "desk"), Cued("working", 2, 1.5, "desk")]
         owed.owe(RECEIVED)
@@ -165,9 +165,9 @@ async def test_a_cue_for_silence_waits_out_speech_and_each_kind_plays_once() -> 
 
 async def test_a_burst_of_acts_in_silence_is_one_tone_per_spacing() -> None:
     clock = VirtualClock()
-    owed, speaker, recorded = QuietCues(clock), Speaker(), list[Entry]()
-    speaker.quiet.set()
-    spaced = QuietCue(WORKING.cue, 0.05)
+    owed, speaker, recorded = IdleCues(clock), Speaker(), list[Entry]()
+    speaker.idle.set()
+    spaced = IdleCue(WORKING.cue, 0.05)
     cueing = asyncio.create_task(owed.keep_playing(speaker, recorded.append))
     try:
         owed.owe(spaced)

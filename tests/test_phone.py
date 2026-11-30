@@ -58,13 +58,13 @@ from hands.voice.phone import (
     Offer,
     Opened,
     Phone,
-    Quiet,
+    Silence,
     Unopened,
     UnopenedReason,
     answer,
     kind,
     parse_said,
-    quiet_message,
+    silence_message,
 )
 from hands.voice.phoneaddress import (
     RENEW_DAYS,
@@ -395,14 +395,14 @@ async def test_a_press_and_release_with_no_audio_between_them_are_answered_unope
     async with hearing(call):
         # The turn nothing was heard in is made by the order of the page's messages: no audio is sent between its two buttons.
         for said in [
-            quiet_message(960),
+            silence_message(960),
             "press",
             "release",
-            quiet_message(960),
+            silence_message(960),
             "press",
             LOUD,
             "release",
-            quiet_message(960),
+            silence_message(960),
         ]:
             call.page.send(said)
         await call.until(lambda: len(call.page.told) == 3)
@@ -416,11 +416,11 @@ async def test_a_press_and_release_with_no_audio_between_them_are_answered_unope
 @pytest.mark.outside
 async def test_a_clip_thrown_away_is_told_discarded_naming_it_and_never_released(call: Call) -> None:
     async with hearing(call) as given:
-        for said in [quiet_message(960), "press", LOUD]:
+        for said in [silence_message(960), "press", LOUD]:
             call.page.send(said)
         await call.until(lambda: any(gate.key == "down" and any(frame.audio) for gate, frame in captured_under(given)))
         call.key.end(call.key.gate.turn, "drop", "phone button")
-        call.page.send(quiet_message(960))
+        call.page.send(silence_message(960))
         await call.until(lambda: len(call.page.told) == 2)
     assert [json.loads(cast(str, told)) for told in call.page.told] == [
         {"kind": "opened", "press": 1, "clip": 1},
@@ -661,7 +661,7 @@ async def heard_from(script: Sequence[bytes | str]) -> list[tuple[str, int, int,
 
 @pytest.mark.outside
 async def test_a_quiet_is_heard_as_the_zero_audio_it_counts_and_a_turn_around_it_is_heard_as_ever() -> None:
-    held = await heard_from(around_a_press(quiet_message))
+    held = await heard_from(around_a_press(silence_message))
     zeros = await heard_from(around_a_press(zero_audio))
     assert held == zeros
     keys = [key for key, *_ in held]
@@ -679,36 +679,36 @@ async def test_a_quiet_is_heard_as_the_zero_audio_it_counts_and_a_turn_around_it
 async def test_a_call_that_sends_only_quiet_messages_is_not_hung_up_for_sending_nothing() -> None:
     clock = VirtualClock()
     async with calling(clock) as up:
-        due = phone_module.QUIET_SECS
+        due = phone_module.IDLE_TIMEOUT_SECONDS
         await clock.scheduled(due)
         # Each quiet comes a little before the call would be let go, four times the span in all.
         for _ in range(4):
-            clock.advance(phone_module.QUIET_SECS - 0.5)
-            up.page.send(quiet_message(1024))
-            due = clock.now() + phone_module.QUIET_SECS
+            clock.advance(phone_module.IDLE_TIMEOUT_SECONDS - 0.5)
+            up.page.send(silence_message(1024))
+            due = clock.now() + phone_module.IDLE_TIMEOUT_SECONDS
             await clock.scheduled(due)
         assert up.key.gate.place == "phone"
         assert calls(up.recorded) == []
         # And the same call, sent nothing for the span, is let go: the watch above was running.
-        clock.advance(phone_module.QUIET_SECS)
+        clock.advance(phone_module.IDLE_TIMEOUT_SECONDS)
         await up.until(lambda: up.key.gate.place == "desk")
-        assert left(calls(up.recorded)[0]).reason == "went quiet"
+        assert left(calls(up.recorded)[0]).reason == "idle timeout"
 
 
 # What one message of the page's may hold, or count in a `quiet`, at a call's rate: 100 ms.
 LARGEST_MESSAGE = [(48000, 4800), (44100, 4410), (16000, 1600)]
 UNREADABLE_QUIETS = [
-    json.dumps({"kind": "quiet", "samples": samples})
+    json.dumps({"kind": "silence", "samples": samples})
     for samples in (0, -1, 1.5, 1024.0, "1024", True, None, [1024], 4801, 144000)
 ] + [
-    '{"kind": "quiet"}',
+    '{"kind": "silence"}',
     '{"kind": "loud", "samples": 1024}',
     '{"samples": 1024}',
     "[1024]",
     "1024",
     "quiet",
     "{",
-    f'{{"kind": "quiet", "samples": {"9" * 5000}}}',
+    f'{{"kind": "silence", "samples": {"9" * 5000}}}',
     "[" * 100000,
 ]
 UNREADABLE_AUDIO = [b"", b"\x01", b"\x01\x02\x03", bytes(2 * 4801)]
@@ -723,10 +723,10 @@ def test_what_the_page_sends_that_is_not_audio_a_quiet_or_the_button_is_not_read
 @pytest.mark.parametrize(("rate", "most"), LARGEST_MESSAGE)
 def test_audio_and_a_quiet_are_read_from_one_sample_up_to_what_one_message_may_hold(rate: int, most: int) -> None:
     for samples in (1, most):
-        assert parse_said(quiet_message(samples), rate) == Quiet(samples)
+        assert parse_said(silence_message(samples), rate) == Silence(samples)
         assert parse_said(bytes(2 * samples), rate) == bytes(2 * samples)
     with pytest.raises(Rejected):
-        parse_said(quiet_message(most + 1), rate)
+        parse_said(silence_message(most + 1), rate)
     with pytest.raises(Rejected):
         parse_said(bytes(2 * (most + 1)), rate)
 
@@ -734,7 +734,7 @@ def test_audio_and_a_quiet_are_read_from_one_sample_up_to_what_one_message_may_h
 @pytest.mark.parametrize("samples", [0, -1])
 def test_a_quiet_that_counts_no_samples_is_not_made(samples: int) -> None:
     with pytest.raises(Rejected):
-        Quiet(samples)
+        Silence(samples)
 
 
 def test_audio_is_read_whole_and_the_button_as_the_moves_it_makes() -> None:
@@ -743,7 +743,7 @@ def test_audio_is_read_whole_and_the_button_as_the_moves_it_makes() -> None:
 
 
 @pytest.mark.outside
-@pytest.mark.parametrize("said", ["wave", quiet_message(4801), quiet_message(0), b"\x01\x02\x03"])
+@pytest.mark.parametrize("said", ["wave", silence_message(4801), silence_message(0), b"\x01\x02\x03"])
 async def test_what_hands_cannot_read_is_said_makes_no_silence_and_is_counted_on_the_call(
     call: Call, said: bytes | str
 ) -> None:
@@ -765,16 +765,16 @@ async def test_what_hands_cannot_read_is_said_makes_no_silence_and_is_counted_on
 async def test_a_page_that_sends_only_what_hands_cannot_read_is_hung_up_as_one_that_sends_nothing() -> None:
     clock = VirtualClock()
     async with calling(clock) as up:
-        await clock.scheduled(phone_module.QUIET_SECS)
+        await clock.scheduled(phone_module.IDLE_TIMEOUT_SECONDS)
         errors: list[str] = []
         sink = logger.add(up.bell.after(lambda message: errors.append(str(message))), level="ERROR")
         try:
-            up.page.send(quiet_message(0))
+            up.page.send(silence_message(0))
             # Said as it is counted as rejected.
             await up.until(lambda: bool(errors))
         finally:
             logger.remove(sink)
-        clock.advance(phone_module.QUIET_SECS)
+        clock.advance(phone_module.IDLE_TIMEOUT_SECONDS)
         await up.until(lambda: up.key.gate.place == "desk")
         assert left(calls(up.recorded)[0]).rejected == 1
 
@@ -783,7 +783,7 @@ async def test_a_page_that_sends_only_what_hands_cannot_read_is_hung_up_as_one_t
 async def test_the_call_says_how_many_samples_its_page_held_back() -> None:
     async with calling() as up:
         for samples in HELD_BACK:
-            up.page.send(quiet_message(samples))
+            up.page.send(silence_message(samples))
         await up.until(lambda: up.phone._call is not None and up.phone._call.held_back == sum(HELD_BACK))
         await up.phone.stop()
         assert left(calls(up.recorded)[0]).held_back == sum(HELD_BACK)
@@ -791,8 +791,8 @@ async def test_the_call_says_how_many_samples_its_page_held_back() -> None:
 
 @pytest.mark.outside
 async def test_a_quiet_hands_cannot_read_leaves_what_is_heard_as_if_it_had_not_been_sent() -> None:
-    readable = [*map(quiet_message, HELD_BACK)]
-    assert await heard_from([quiet_message(4801), *readable]) == await heard_from(readable)
+    readable = [*map(silence_message, HELD_BACK)]
+    assert await heard_from([silence_message(4801), *readable]) == await heard_from(readable)
 
 
 def an_offer(rate: object) -> dict[str, object]:
@@ -1104,11 +1104,11 @@ async def test_a_page_that_goes_quiet_is_hung_up_and_hands_is_at_the_desk_again(
     call: Call, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A browser closed outright says nothing; its microphone simply stops arriving.
-    monkeypatch.setattr(phone_module, "QUIET_SECS", 0.2)
+    monkeypatch.setattr(phone_module, "IDLE_TIMEOUT_SECONDS", 0.2)
     call.page.send(LOUD)
     await call.until(lambda: call.key.gate.place == "desk")
     [event] = calls(call.recorded)
-    assert left(event).reason == "went quiet"
+    assert left(event).reason == "idle timeout"
 
 
 async def nobody_types(text: str) -> None:

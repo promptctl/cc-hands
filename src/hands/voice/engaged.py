@@ -59,7 +59,7 @@ from hands.voice.desk import (
     step,
     turn_of,
 )
-from hands.voice.handsvoice import HandsQuiet, HandsVoice
+from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice
 from hands.voice.listening import LEVELS, Choice, Driving
 from hands.voice.mlxthread import OnMLX
 from hands.voice.shortcut import KeyEvent, Move
@@ -233,7 +233,7 @@ def _named(counted: str, value: str) -> str:
 
 # [LAW:one-source-of-truth] each move the desk makes is counted on the desk's event, by the move's name and by the trigger
 # that made it, and each change of level by the level it went to; each time hands fell quiet, as an answer window opened
-# or by why none did, so the two add up to `hands_quiet`; and each window closed, by what closed it.
+# or by why none did, so the two add up to `hands_stopped_speaking`; and each window closed, by what closed it.
 _COUNTED: tuple[str, ...] = (
     *(name for literal in get_args(Move) for name in get_args(literal)),
     *(_named("by", trigger) for trigger in get_args(Trigger)),
@@ -244,7 +244,7 @@ _COUNTED: tuple[str, ...] = (
     "ended_on_silence",
     "heard",
     "wake_words",
-    "hands_quiet",
+    "hands_stopped_speaking",
     "windows",
 )
 
@@ -381,8 +381,8 @@ async def drive(
                     # Afresh is speech under way starting too, and more.
                     if heard_anew != "afresh":
                         heard_anew = anew(was.phase, desk.phase) or heard_anew
-                    if isinstance(each, HandsQuiet):
-                        count(hands_quiet=1)
+                    if isinstance(each, HandsStoppedSpeaking):
+                        count(hands_stopped_speaking=1)
                     for act in acts:
                         match act:
                             case Judging(turn=judged):

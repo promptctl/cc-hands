@@ -26,7 +26,7 @@ from typing import Literal
 
 from hands.voice import voiceturn
 from hands.voice.clips import Trigger
-from hands.voice.handsvoice import HandsQuiet, HandsSpeaking, HandsVoice
+from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice
 from hands.voice.listening import Asker, Level, Listens
 from hands.voice.shortcut import (
     Arming as KeyArming,
@@ -427,7 +427,7 @@ def _closed(was: Phase, now: Phase, event: Event) -> tuple[AnswerWindowClosed, .
             return (AnswerWindowClosed("wake word"),)
         case AnswerWindowOver():
             return (AnswerWindowClosed("time"),)
-        case HandsSpeaking():
+        case HandsStartedSpeaking():
             return (AnswerWindowClosed("hands"),)
         case _ if isinstance(event, KeyEvent):
             return (AnswerWindowClosed("key"),)
@@ -473,7 +473,7 @@ def _told(desk: Desk, heard: VoiceEvent) -> tuple[Desk, tuple[Act, ...]]:
     match desk.models:
         case Loading():
             # At off, as a desk whose models load is, the room opens nothing, and nothing hears an answer to hands.
-            return desk, (NoAnswerWindow("loading"),) if isinstance(heard, HandsQuiet) else ()
+            return desk, (NoAnswerWindow("loading"),) if isinstance(heard, HandsStoppedSpeaking) else ()
         case Loaded(phase=was):
             phase, acts = _heard(was, heard, TurnId(desk.turns + 1))
             # [LAW:one-source-of-truth] the number spent is the one the turn the phase holds now carries, so the count
@@ -581,7 +581,7 @@ def _shut(phase: InWindow | Starting, window: AnswerWindow) -> tuple[Phase, tupl
 def _closes(window: AnswerWindow, heard: VoiceEvent) -> bool:
     """Whether `heard` closes `window`: hands speaking again, or the window's own end, which no other window's is."""
     match heard:
-        case HandsSpeaking():
+        case HandsStartedSpeaking():
             return True
         case AnswerWindowOver(until=until):
             return until == window.until
@@ -612,14 +612,14 @@ def _heard(phase: Phase, heard: VoiceEvent, next_turn: TurnId) -> tuple[Phase, t
                 Made("arm", "engaged conversation"),
                 Made("start", "engaged conversation"),
             )
-        case _, HandsQuiet(to="phone" | "deaf desk" as to):
+        case _, HandsStoppedSpeaking(to="phone" | "deaf desk" as to):
             return phase, (NoAnswerWindow(to),)
-        case Resting(level="off" | "wake word" as level), HandsQuiet(at=at):
+        case Resting(level="off" | "wake word" as level), HandsStoppedSpeaking(at=at):
             window = AnswerWindow(level, at + ANSWER_WINDOW_SECONDS)
             return InWindow(window), (AnswerWindowOpened(AnswerWindowOver(window.until)),)
-        case _, HandsQuiet() if level_of(phase) == "engaged":
+        case _, HandsStoppedSpeaking() if level_of(phase) == "engaged":
             return phase, (NoAnswerWindow("engaged"),)
-        case _, HandsQuiet():
+        case _, HandsStoppedSpeaking():
             return phase, (NoAnswerWindow("busy"),)
         case InWindow(window=window, key=key), SpeechStarting():
             return Starting(window, key), (Made("arm", "answer window"),)
@@ -630,7 +630,7 @@ def _heard(phase: Phase, heard: VoiceEvent, next_turn: TurnId) -> tuple[Phase, t
             )
         case InWindow(window=window) | Starting(
             by=AnswerWindow() as window
-        ) as over, HandsSpeaking() | AnswerWindowOver() if _closes(window, heard):
+        ) as over, HandsStartedSpeaking() | AnswerWindowOver() if _closes(window, heard):
             return _shut(over, window)
         case Starting(by="engaged", key=key), SpeechStarted(at=at):
             return Voiced("engaged", Speaking(next_turn, at), key), (Made("start", "engaged conversation"),)

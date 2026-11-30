@@ -50,7 +50,7 @@ from hands.sessions.wide import annotate
 from hands.sessions.wrapper import EVERY_RUN
 from hands.threads import off_loop
 from hands.voice import clips, mlxthread, transcription
-from hands.voice.phone import quiet_message
+from hands.voice.phone import silence_message
 from hands.voice.phoneaddress import PHONE_PORT, phone_key
 
 # Each stage of the pipeline, in the order the turns reach it: hands running; a session started from the `claude` on
@@ -89,7 +89,7 @@ FRAME_BYTES = round(RATE * FRAME_SECS) * 2
 VOICED_RMS = 100.0
 # hands has finished saying something once the call has carried nothing voiced for this long: longer than the pause
 # between two of its sentences.
-QUIET_SECS = 2.5
+IDLE_TIMEOUT_SECONDS = 2.5
 
 
 class NotReached(Exception):
@@ -213,9 +213,9 @@ class Ear:
         return b"".join(audio for came, audio in self.frames if came >= at)
 
     def finished_speaking(self, since: float, now: float) -> float | None:
-        """When hands last spoke, once it has spoken since `since` and gone quiet; None while it has not, or still speaks."""
+        """When hands last spoke, once it has spoken since `since` and stopped speaking; None while it has not, or still speaks."""
         last = self.last_voiced
-        return last if last is not None and last >= since and now - last >= QUIET_SECS else None
+        return last if last is not None and last >= since and now - last >= IDLE_TIMEOUT_SECONDS else None
 
 
 @dataclass
@@ -247,10 +247,10 @@ class Caller:
                 )
 
     async def keep_sending(self) -> None:
-        """A message every FRAME_SECS for as long as the call is up, a `quiet` where no turn is open, as the page sends one:
+        """A message every FRAME_SECS for as long as the call is up, a `silence` where no turn is open, as the page sends one:
         hands hangs up a call that goes quiet, as it does a page that is closed."""
         start, sent = self.clock.now(), 0
-        held_back = quiet_message(FRAME_BYTES // 2)
+        held_back = silence_message(FRAME_BYTES // 2)
         while True:
             said = self.pending.popleft() if self.pending else held_back
             self.channel.send(said)
@@ -578,10 +578,10 @@ async def _turns(smoked: Run, caller: Caller, session: SessionId, said: Sequence
     smoked.reached("typed", await logged("typed", since, f"send to session {session} (Typing)")())
     smoked.reached("finished", await logged("finished", since, f"Stop hook from session {session}")())
 
-    async def quiet() -> bool | None:
+    async def idle() -> bool | None:
         return (
             True
-            if caller.ear.last_voiced is None or smoked.clock.now() - caller.ear.last_voiced >= QUIET_SECS
+            if caller.ear.last_voiced is None or smoked.clock.now() - caller.ear.last_voiced >= IDLE_TIMEOUT_SECONDS
             else None
         )
 
@@ -595,7 +595,7 @@ async def _turns(smoked: Run, caller: Caller, session: SessionId, said: Sequence
         smoked.clock,
         "told",
         TURN_SECONDS,
-        quiet,
+        idle,
         lambda: "hands never stopped speaking after telling of the session's turn",
     )
 

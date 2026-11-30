@@ -4488,7 +4488,7 @@
       "severity": "error"
     },
     {
-      "column": 26,
+      "column": 25,
       "path": "src/hands/daemon/run.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `keep_playing` is partially unknown; it contains an implicit `Any`",
@@ -9430,7 +9430,7 @@
       "severity": "error"
     },
     {
-      "column": 33,
+      "column": 32,
       "path": "src/hands/voice/cues.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
@@ -9468,7 +9468,7 @@
       "column": 17,
       "path": "src/hands/voice/cues.py",
       "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[QuietCue, float] | None` and is not used; assign to `_` if this is intentional",
+      "concise_description": "Result of call expression is of type `tuple[IdleCue, float] | None` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -9479,7 +9479,7 @@
       "severity": "error"
     },
     {
-      "column": 68,
+      "column": 75,
       "path": "src/hands/voice/desk.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `Literal['engaged'] | Answer | AnswerWindow` is not assignable to parameter `window` with type `AnswerWindow` in function `_closes`",
@@ -46645,28 +46645,28 @@
       "column": 9,
       "path": "tests/test_phone.py",
       "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Literal['start', 'stop'] | DetectorAnswered | DetectorFailed | DetectorLoaded | DetectorWaiting | Ignored | Level | Pcm | Quiet | ScreenKept | ScreenUnkept | Unreadable | Wake` and is not used; assign to `_` if this is intentional",
+      "concise_description": "Result of call expression is of type `Literal['start', 'stop'] | DetectorAnswered | DetectorFailed | DetectorLoaded | DetectorWaiting | Ignored | Level | Pcm | ScreenKept | ScreenUnkept | Silence | Unreadable | Wake` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
       "column": 9,
       "path": "tests/test_phone.py",
       "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Literal['start', 'stop'] | DetectorAnswered | DetectorFailed | DetectorLoaded | DetectorWaiting | Ignored | Level | Pcm | Quiet | ScreenKept | ScreenUnkept | Unreadable | Wake` and is not used; assign to `_` if this is intentional",
+      "concise_description": "Result of call expression is of type `Literal['start', 'stop'] | DetectorAnswered | DetectorFailed | DetectorLoaded | DetectorWaiting | Ignored | Level | Pcm | ScreenKept | ScreenUnkept | Silence | Unreadable | Wake` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
       "column": 9,
       "path": "tests/test_phone.py",
       "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Literal['start', 'stop'] | DetectorAnswered | DetectorFailed | DetectorLoaded | DetectorWaiting | Ignored | Level | Pcm | Quiet | ScreenKept | ScreenUnkept | Unreadable | Wake` and is not used; assign to `_` if this is intentional",
+      "concise_description": "Result of call expression is of type `Literal['start', 'stop'] | DetectorAnswered | DetectorFailed | DetectorLoaded | DetectorWaiting | Ignored | Level | Pcm | ScreenKept | ScreenUnkept | Silence | Unreadable | Wake` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
       "column": 9,
       "path": "tests/test_phone.py",
       "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Quiet` and is not used; assign to `_` if this is intentional",
+      "concise_description": "Result of call expression is of type `Silence` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -47499,14 +47499,14 @@
       "column": 45,
       "path": "tests/test_phone_listening.py",
       "name": "implicit-reexport",
-      "concise_description": "`quiet_message` is not exported from module `test_phone`",
+      "concise_description": "`silence_message` is not exported from module `test_phone`",
       "severity": "error"
     },
     {
       "column": 9,
       "path": "tests/test_phone_listening.py",
       "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Literal['start', 'stop'] | DetectorAnswered | DetectorFailed | DetectorLoaded | DetectorWaiting | Ignored | Level | Pcm | Quiet | ScreenKept | ScreenUnkept | Unreadable | Wake` and is not used; assign to `_` if this is intentional",
+      "concise_description": "Result of call expression is of type `Literal['start', 'stop'] | DetectorAnswered | DetectorFailed | DetectorLoaded | DetectorWaiting | Ignored | Level | Pcm | ScreenKept | ScreenUnkept | Silence | Unreadable | Wake` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {

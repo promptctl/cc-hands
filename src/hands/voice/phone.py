@@ -9,7 +9,7 @@ that ends the call, so nothing is ever played to a phone that has gone. A newer 
 let go before it connected, or left after hands was at it, and why; its duration is how long it lasted.
 
 The page sends its microphone as plain 16-bit audio over the call's data channel, in order with its button, and only
-inside a turn: outside one it sends, on the same 20 ms, a `quiet` that counts the samples it held back, which hands hears as
+inside a turn: outside one it sends, on the same 20 ms, a `silence` that counts the samples it held back, which hands hears as
 that much silence. Hands plays to the page over an audio track. Over the same channel hands tells the page each milestone of the turn it is waiting on
 (`hands.voice.milestone`): the clip each of its presses opened, by the press's number, or that it opened none and why; the clip taken, or thrown away; its words heard or none found, a stage failing, the reply begun,
 and the first sound, which the page shows with how long each took; and each line of the transcript
@@ -56,14 +56,14 @@ from hands.voice.wakeword import THRESHOLD
 # The length of each frame sent to the phone: Opus's own 20 ms.
 FRAME_SECS = 0.02
 # How long the page may send nothing before its call is taken to be over. The page sends a message every 20 ms, audio or
-# a `quiet`, for as long as it is open, so a channel this quiet is a page closed, a phone put to sleep, or a network gone: measured
+# a `silence`, for as long as it is open, so a channel idle this long is a page closed, a phone put to sleep, or a network gone: measured
 # 2026-10-03, a browser closed outright leaves aiortc's connection "connected" for good.
-QUIET_SECS = 3.0
+IDLE_TIMEOUT_SECONDS = 3.0
 
 
 # Why a call ended: a newer call took its place, the page hung up, the connection failed, the page stopped sending
 # (closed outright, or the phone asleep), or hands stopped.
-PhoneGone = Literal["replaced", "hung up", "failed", "went quiet", "stopped"]
+PhoneGone = Literal["replaced", "hung up", "failed", "idle timeout", "stopped"]
 
 # What an offer asks of the phone: to take it from whatever page has it, as a press of the page's Connect asks, or to
 # resume it, as a page whose call dropped asks on its own, which no other page's call or offer gives way to.
@@ -96,7 +96,7 @@ class CallUnreached:
 class CallLeft:
     """The call was up, hands at the phone from `arrived_ms` after its offer, and it ended, its page `told` that many
     milestones of its turns and that many `lines` of the transcript. The page held back `held_back` samples of its
-    microphone as `quiet` messages, and sent `rejected` messages hands could not read."""
+    microphone as `silence` messages, and sent `rejected` messages hands could not read."""
 
     reason: PhoneGone
     arrived_ms: float
@@ -294,17 +294,17 @@ MESSAGE_MS = 100
 
 
 def largest_message(rate: int) -> int:
-    """The most samples one message of the page's may hold, or count in a `quiet`, at `rate`."""
+    """The most samples one message of the page's may hold, or count in a `silence`, at `rate`."""
     return rate * MESSAGE_MS // 1000
 
 
 # The page's microphone as the pipeline is fed it: 16-bit mono samples at the call's rate, whole, and no more than one
-# message may hold. Made only by `parse_said`, or for the silence a `Quiet` counts.
+# message may hold. Made only by `parse_said`, or for the silence a `Silence` counts.
 Pcm = NewType("Pcm", bytes)
 
 
 @dataclass(frozen=True)
-class Quiet:
+class Silence:
     """The samples of its microphone, at the call's rate, that the page held back because no turn was open: heard as that
     much silence, so the page's messages stay the pipeline's clock. At least one, and no more than one message may hold,
     which `parse_said` has checked against the call's rate."""
@@ -316,10 +316,10 @@ class Quiet:
             raise Rejected(f"the phone's page held back {self.samples} samples, which is not a count of at least 1")
 
 
-def quiet_message(samples: int) -> str:
-    """A `quiet` as the Python players of the page write it, the smoke and the tests. The page writes its own in call.js;
+def silence_message(samples: int) -> str:
+    """A `silence` as the Python players of the page write it, the smoke and the tests. The page writes its own in call.js;
     `parse_said` decides whether either is read, and the Chrome test in tests/test_pages.py holds the page's to it."""
-    return json.dumps({"kind": "quiet", "samples": samples})
+    return json.dumps({"kind": "silence", "samples": samples})
 
 
 # The page's button: pressed, which opens a turn, or released, which ends it.
@@ -403,7 +403,7 @@ class ScreenUnkept:
 # detector heard and is set to, and whether its screen stays on.
 Said = (
     Pcm
-    | Quiet
+    | Silence
     | Button
     | Wake
     | Unreadable
@@ -419,7 +419,7 @@ Said = (
 
 
 def parse_said(message: object, rate: int) -> Said:
-    """One message of the page's: 16-bit mono audio at the offer's rate `rate`, a `quiet`, the button pressed or released,
+    """One message of the page's: 16-bit mono audio at the offer's rate `rate`, a `silence`, the button pressed or released,
     a `wake`, an `ignored` hearing, a `level`, a `detector`, or the `screen`; raises Rejected for anything else, and for
     audio or a count of more than one message may hold. A `wake` whose score is not a probability is still a wake, returned
     as `Unreadable`."""
@@ -439,11 +439,11 @@ def parse_said(message: object, rate: int) -> Said:
             try:
                 said = Payload.parse(message.encode())
                 match said.text("kind"):
-                    case "quiet":
+                    case "silence":
                         samples = said.integer("samples")
                         if samples > most:
                             raise Rejected(f"it counts {samples} samples, and one message may count {most} at most")
-                        return Quiet(samples)
+                        return Silence(samples)
                     case "wake":
                         return _wake(said)
                     case "level":
@@ -483,7 +483,7 @@ def parse_said(message: object, rate: int) -> Said:
                 raise Rejected(f"the phone's page sent {message[:80]!r}, which hands cannot read: {error}") from error
         case _:
             raise Rejected(
-                f"the phone's page sent {message!r}, which is neither audio, a quiet, nor a message hands reads"
+                f"the phone's page sent {message!r}, which is neither audio, a silence, nor a message hands reads"
             )
 
 
@@ -513,7 +513,7 @@ class Call:
     remote: str
     asked: Asked
     began: Begun
-    # Set by every message the page sends that hands reads; the watch hangs up a call that goes QUIET_SECS without one.
+    # Set by every message the page sends that hands reads; the watch hangs up a call that goes IDLE_TIMEOUT_SECONDS without one.
     heard: asyncio.Event
     # Set as it arrives: its channel, its watch, and how long after its offer it came.
     channel: RTCDataChannel | None = None
@@ -681,11 +681,11 @@ class Phone:
     async def _watch(self, call: Call) -> None:
         while True:
             try:
-                async with self._clock.timeout(QUIET_SECS):
+                async with self._clock.timeout(IDLE_TIMEOUT_SECONDS):
                     await call.heard.wait()
             except TimeoutError:
                 if self._call is call:
-                    await self.hang_up("went quiet")
+                    await self.hang_up("idle timeout")
                 return
             call.heard.clear()
 
@@ -696,7 +696,7 @@ class Phone:
             match said:
                 case bytes():
                     self._heard(call, said)
-                case Quiet(samples=samples):
+                case Silence(samples=samples):
                     call.held_back += samples
                     # [LAW:dataflow-not-control-flow] silence is the audio it stands for: it takes the path audio takes.
                     self._heard(call, Pcm(bytes(2 * samples)))

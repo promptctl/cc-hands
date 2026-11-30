@@ -88,7 +88,7 @@ from hands.voice.devicechoice import (
     placed,
 )
 from hands.voice.echo import COUNTS, SAMPLE_BYTES, Echo, frame_bytes, seconds
-from hands.voice.handsvoice import HandsQuiet, HandsSpeaking, HandsVoice, Spoken
+from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice, Spoken
 from hands.voice.phone import Phone
 from hands.voice.portaudio import Channels, Lists, default_input, device_index, name_of
 from hands.voice.ptt import Framed, PushToTalk
@@ -423,10 +423,10 @@ class Speaker(LocalAudioOutputTransport):
         # Set while a stream is attached; a write waits on it through a reopen.
         self._attached = asyncio.Event()
         # Who is speaking, as the frames passing out of the pipeline say: hands as its sender starts and stops, the user
-        # as a turn opens and closes. Quiet is set while it is nobody, and a cue for silence waits on it.
+        # as a turn opens and closes. `idle` is set while it is nobody, and a cue for silence waits on it.
         self._speaking: set[Literal["hands", "user"]] = set()
-        self.quiet = asyncio.Event()
-        self.quiet.set()
+        self.idle = asyncio.Event()
+        self.idle.set()
         # Hands' speech starting and stopping, told to each listener.
         self._spoken: Fanout[HandsVoice] = Fanout()
         # [LAW:one-source-of-truth] whose each byte of hands' speech is travels with it (`hands.voice.synthesis`): cut
@@ -621,16 +621,16 @@ class Speaker(LocalAudioOutputTransport):
             case _:
                 pass
         if self._speaking:
-            self.quiet.clear()
+            self.idle.clear()
         else:
-            self.quiet.set()
+            self.idle.set()
         # [LAW:one-source-of-truth] each edge of hands' speech is told as it moves who is speaking, once, though Pipecat
         # pushes each edge both ways; the gate says where hands is, read as its speech stops: where it was heard.
         match was, self.hands_speaking:
             case False, True:
-                self._spoken.publish(HandsSpeaking())
+                self._spoken.publish(HandsStartedSpeaking())
             case True, False:
-                self._spoken.publish(HandsQuiet(self._clock.now(), self._spoken_to()))
+                self._spoken.publish(HandsStoppedSpeaking(self._clock.now(), self._spoken_to()))
             case _:
                 pass
         await super().push_frame(frame, direction)

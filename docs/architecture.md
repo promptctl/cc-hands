@@ -2428,7 +2428,7 @@ with exponential backoff on each refusal, up to a day. The page is open to anyon
 offer must carry the phone's key, a secret in the home that travels in the page
 address's fragment, which a browser never sends with the page request. `hands phone`
 prints the addresses with the key, the first as a QR code. aiortc never notices a
-browser closed outright, so a page that sends nothing for `QUIET_SECS` is hung up:
+browser closed outright, so a page that sends nothing for `IDLE_TIMEOUT_SECONDS` is hung up:
 it sends a message every 20 ms for as long as it is open. Those messages are the pipeline's clock, each one a frame, and
 what is in one depends on whether a turn is open: inside a turn, the microphone as 16-bit audio; outside one, a `quiet`,
 `{"kind": "quiet", "samples": N}`, which counts the samples the page held back and carries none of them, and which `Phone`
