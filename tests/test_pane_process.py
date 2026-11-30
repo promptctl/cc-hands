@@ -18,9 +18,9 @@ SECRET = "sk-ant-oat01-secret"
 @pytest.mark.parametrize(
     "status",
     [
-        pane.Status(pane.Ended("exited", 0), None),
-        pane.Status(pane.Ended("exited", 129), "stopped"),
-        pane.Status(pane.Ended("signalled", signal.SIGKILL), "hungup"),
+        pane.Status(pane.Ended(pane.How.EXITED, 0), None),
+        pane.Status(pane.Ended(pane.How.EXITED, 129), pane.By.STOPPED),
+        pane.Status(pane.Ended(pane.How.SIGNALLED, signal.SIGKILL), pane.By.HUNGUP),
     ],
 )
 def test_a_status_the_pane_writes_is_read_back_as_written(status: pane.Status) -> None:
@@ -29,25 +29,25 @@ def test_a_status_the_pane_writes_is_read_back_as_written(status: pane.Status) -
 
 def test_a_status_says_how_fritter_ended_and_who_hung_the_pane_up_on_one_line() -> None:
     assert (
-        pane.Status(pane.Ended("exited", 3), None).line(),
-        pane.Status(pane.Ended("signalled", 9), "stopped").line(),
+        pane.Status(pane.Ended(pane.How.EXITED, 3), None).line(),
+        pane.Status(pane.Ended(pane.How.SIGNALLED, 9), pane.By.STOPPED).line(),
     ) == ("exited 3\n", "signalled 9 stopped\n")
 
 
 def test_a_process_is_said_to_have_exited_with_its_code_or_been_ended_by_its_signal_from_its_wait_status() -> None:
     # A wait status as the kernel gives one: an exit's code in its second byte, a signal's number in its first.
     assert (pane.Ended.of(3 << 8), pane.Ended.of(0), pane.Ended.of(signal.SIGKILL)) == (
-        pane.Ended("exited", 3),
-        pane.Ended("exited", 0),
-        pane.Ended("signalled", 9),
+        pane.Ended(pane.How.EXITED, 3),
+        pane.Ended(pane.How.EXITED, 0),
+        pane.Ended(pane.How.SIGNALLED, 9),
     )
 
 
 @pytest.mark.parametrize(
     ("written", "ended"),
     [
-        ("exited 0\n", pane.Ended("exited", 0)),
-        ("signalled 15\n", pane.Ended("signalled", 15)),
+        ("exited 0\n", pane.Ended(pane.How.EXITED, 0)),
+        ("signalled 15\n", pane.Ended(pane.How.SIGNALLED, 15)),
         ("exited 0", None),
         ("exited 0 stopped\n", None),
         ("killed 9\n", None),
@@ -62,7 +62,15 @@ def test_an_ending_is_read_as_fritter_writes_one_and_any_other_is_none(written: 
 def test_the_pane_is_hung_up_by_hands_once_hands_has_said_so_and_by_anything_else_before(tmp_path: Path) -> None:
     before = pane.hung_up_by(tmp_path)
     (tmp_path / pane.STOPPING).touch()
-    assert (before, pane.hung_up_by(tmp_path)) == ("hungup", "stopped")
+    assert (before, pane.hung_up_by(tmp_path)) == (pane.By.HUNGUP, pane.By.STOPPED)
+
+
+@pytest.mark.parametrize(
+    ("written", "pid"),
+    [(pane.pid_line(4242), 4242), ("4242", None), ("-1\n", None), ("12345678901\n", None), ("\n", None)],
+)
+def test_a_pid_is_read_as_the_pane_writes_one_and_any_other_is_none(written: str, pid: int | None) -> None:
+    assert pane.pid_read(written) == pid
 
 
 def test_the_claim_on_the_workspace_is_taken_once_by_whichever_takes_it_first(tmp_path: Path) -> None:

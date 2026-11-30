@@ -24,12 +24,16 @@ pid = os.fork()
 if pid == 0:
     os.setsid()
     os._exit(0)
+watch = select.kqueue()
 try:
-    select.kqueue().control(
-        [select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT, select.KQ_NOTE_EXIT)], 1
+    # Armed apart from the wait, so a refusal raises: one asked to wait as well comes back as an event instead.
+    watch.control(
+        [select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT, select.KQ_NOTE_EXIT)], 0
     )
 except ProcessLookupError:
     pass
+else:
+    watch.control(None, 1)
 print(pid, flush=True)
 sys.stdin.read()
 """

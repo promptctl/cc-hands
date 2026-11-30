@@ -71,7 +71,7 @@ def test_fritters_pid_is_read_once_the_pane_has_written_it_and_one_that_names_no
 ) -> None:
     written = tmp_path / pane.FRITTER
     unwritten = _wrote(written)
-    _ = written.write_text(f"{FRITTER}\n")
+    _ = written.write_text(pane.pid_line(FRITTER))
     assert (unwritten, _wrote(written)) == (None, Wrote(parse_pid(FRITTER), written.stat().st_mtime))
     for unparsable in ("", "fritter\n", "0\n", "-1\n"):
         _ = written.write_text(unparsable)

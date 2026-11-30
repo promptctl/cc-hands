@@ -19,12 +19,10 @@ from fakelistener import FakeListener
 from fakeprocesses import KILL, PROC_PID, WATCH, Group, Running, processes
 from fakepseudoterminals import Exits, FakePseudoterminals, Hangs, Outlives, Runs
 
-from hands.brain import pane, pinned
+from hands.brain import lifeline, pane, pinned
 from hands.brain.configdir import Unstartable
 from hands.brain.hooklistener import HookListener, Posting
 from hands.brain.process import (
-    ARMED,
-    LIFELINE_ERR,
     PANE_PROCESS,
     BrainUp,
     Fresh,
@@ -32,6 +30,7 @@ from hands.brain.process import (
     Launch,
     NeverRan,
     Station,
+    Unfinished,
     Unkilled,
     brain_session,
     held,
@@ -45,7 +44,7 @@ from hands.clock import Clock
 from hands.core.session import PinnedClaude, Runnable, SessionId
 from hands.core.wire import ThroughProxy
 from hands.sessions.audit import Entry, Record
-from hands.sessions.child import Ending, Kill, Lost, NeverStarted, Stop, Unreaped, said
+from hands.sessions.child import KILL_GRACE_SECONDS, Ending, Kill, Lost, NeverStarted, Stop, Unreaped, said
 from hands.sessions.pseudoterminal import STOP_SECONDS, ClaudeCode
 from hands.sessions.tmux import OPEN_SECONDS, PRINTED
 from hands.sessions.wide import WideEvent
@@ -269,7 +268,7 @@ class _Terminals:
             return started
         if self._parties.armed:
             # As its script says it once its trap is set.
-            with (Path(argv[1]).parent / ARMED).open("a") as armed:
+            with (Path(argv[1]).parent / lifeline.ARMED).open("a") as armed:
                 _ = armed.write("armed\n")
         self._parties.did.append("started the lifeline")
         self._parties.started_on["the lifeline"] = started
@@ -432,20 +431,35 @@ async def test_a_pane_hands_cannot_watch_fails_the_start_in_the_kernels_words_an
     )
 
 
-async def test_a_tmux_server_that_exits_once_no_client_is_attached_fails_the_start_naming_its_option_its_pane_ended_with_no_grace(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("unattached", "refused"),
+    [
+        (
+            b"on\n",
+            r"^the user's tmux server exits once no client is attached to it \(exit-unattached on\), and the brain runs with none attached$",
+        ),
+        (b"maybe\n", r"^tmux made the brain's session with an answer hands cannot read: '.* %7 4242\\nmaybe'$"),
+    ],
+)
+async def test_a_tmux_server_that_exits_once_no_client_is_attached_or_says_it_unreadably_fails_the_start_and_stops_the_brain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unattached: bytes, refused: str
 ) -> None:
     clock = VirtualClock()
     parties = _Parties(
-        tmp_path, monkeypatch, made=exited(0, out=f"/private/tmp/tmux-501/default %7 {PANE}\non\n".encode())
+        tmp_path, monkeypatch, made=exited(0, out=f"/private/tmp/tmux-501/default %7 {PANE}\n".encode() + unattached)
     )
-    with pytest.raises(
-        Unstartable,
-        match=r"^the user's tmux server exits once no client is attached to it \(exit-unattached on\), and the brain runs with none attached$",
-    ):
-        await parties.started(clock, lambda _entry: None)
-    # A pane that never took the claim ends at the session's hangup: nothing is waited out, and nothing is killed.
-    assert (clock.now(), parties.processes.signalled, parties.left()) == (0.0, [], [])
+    recorded: list[Entry] = []
+    with pytest.raises(Unstartable, match=refused):
+        await parties.started(clock, recorded.append)
+    # Stopped as any running brain is, its pane gone at the session's hangup having never taken the claim: nothing is
+    # waited out, and nothing is killed.
+    assert (clock.now(), parties.did[-2:], parties.processes.signalled, parties.left()) == (
+        0.0,
+        ["ended the session", "stopped the lifeline"],
+        [],
+        [],
+    )
+    assert _launched(recorded).facts["ending"] == "never_ran"
 
 
 async def test_a_pane_that_outlives_its_hangup_is_killed_with_its_group_once_its_grace_runs_out(
@@ -511,7 +525,7 @@ async def test_a_lifeline_that_ends_while_the_brain_runs_is_said_as_an_error(
     starting = parties.started(clock, recorded.append)
     await clock.sleeping(0.05)
     assert taken(errors) == [
-        "the lifeline of the brain's session exited 137: hands' end, a crash among them, no longer ends the brain"
+        "the lifeline of the brain's session exited 137: hands' end, a crash among them, no longer ends the brain's session"
     ]
     _ = starting.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -546,8 +560,8 @@ async def test_a_start_cancelled_wherever_it_waits_before_its_brain_exists_leave
         assert parties.told == {pane.STOPPING, pane.CLAIMED}
 
 
-# When a process that took the pane's pid started: a minute after tmux answered with it, on the tests' clock.
-TAKEN_AT = VirtualClock().wall().timestamp() + 60
+# When a process that took the pane's pid started: a minute after the pane's own process.
+TAKEN_AT = PANE_RUNS.start + 60
 
 
 async def test_a_pane_that_exits_while_tmux_ends_its_session_never_ran_fritter_once_hands_has_taken_its_claim(
@@ -588,25 +602,13 @@ async def test_a_brain_stopped_twice_is_stopped_once_and_let_go_of_once(
     )
 
 
-async def test_a_pane_whose_pid_a_later_process_took_as_tmux_answered_has_ended_already(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    clock = VirtualClock()
-    parties = _Parties(tmp_path, monkeypatch, pane=Running(PANE, start=TAKEN_AT))
-    running = await parties.in_tmux(clock)
-    assert await running.exit == NeverRan()
-    await running.stop()
-    # The later process is none of the brain's: hands signals nothing.
-    assert parties.processes.signalled == []
-
-
-async def test_a_pane_the_kernel_will_not_tell_from_a_later_process_fails_the_start_and_ends_the_session(
+async def test_a_pane_whose_start_the_kernel_will_not_say_fails_the_start_and_ends_the_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     parties = _Parties(tmp_path, monkeypatch, pane=Running(PANE, refused={PROC_PID: errno.EPERM}))
     with pytest.raises(
         Unstartable,
-        match=rf"^whether the brain's pane's process \({PANE}\) is the one tmux made could not be read: \[Errno 1\] sysctl could not say when pid {PANE} started: Operation not permitted$",
+        match=rf"^when the brain's pane's process \({PANE}\) started could not be read: \[Errno 1\] sysctl could not say when pid {PANE} started: Operation not permitted$",
     ):
         _ = await parties.in_tmux(VirtualClock())
     assert (parties.did[-2:], parties.told) == (
@@ -666,7 +668,7 @@ async def test_a_session_an_earlier_hands_left_is_ended_and_said_as_its_lifeline
 ) -> None:
     parties = _Parties(tmp_path, monkeypatch, left=True)
     if written is not None:
-        _ = (parties.config_dir / LIFELINE_ERR).write_text(written)
+        _ = (parties.config_dir / lifeline.ERR).write_text(written)
     running = await parties.in_tmux(VirtualClock())
     assert taken(errors) == [
         f"ended tmux session {brain_session(parties.config_dir)}, a brain an earlier hands left running: {said}"
@@ -712,8 +714,29 @@ async def test_a_stop_says_the_session_tmux_did_not_end_and_the_lifeline_that_ou
     stopping = asyncio.ensure_future(running.stop())
     await clock.scheduled(STOP_SECONDS)
     clock.advance(STOP_SECONDS)
-    await stopping
-    assert running.held == {
-        "session_unended": "server exited unexpectedly",
-        "lifeline_unstopped": said(Unreaped((Kill(Stop(STOP_SECONDS)),), parties.started_on["the lifeline"].pid)),
-    }
+    assert await stopping == Unfinished(
+        unended="server exited unexpectedly",
+        unstopped=said(Unreaped((Kill(Stop(STOP_SECONDS)),), parties.started_on["the lifeline"].pid)),
+    )
+
+
+async def test_a_pane_its_kill_does_not_end_within_the_grace_a_kill_has_is_let_go_of_saying_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = VirtualClock()
+    # As a process in I/O nothing interrupts lives on past its kill until that I/O returns.
+    parties = _Parties(tmp_path, monkeypatch, pane=Running(PANE, caught=frozenset({signal.SIGHUP, signal.SIGKILL})))
+    running = await parties.in_tmux(clock)
+    stopping = asyncio.ensure_future(running.stop())
+    await clock.scheduled(STOP_SECONDS)
+    clock.advance(STOP_SECONDS)
+    await clock.scheduled(STOP_SECONDS + KILL_GRACE_SECONDS)
+    assert not stopping.done()
+    clock.advance(KILL_GRACE_SECONDS)
+    assert await stopping == Unfinished()
+    assert (parties.processes.signalled, running.exit.result(), parties.did[-1], parties.left()) == (
+        [(Group(PANE), signal.SIGKILL)],
+        Unkilled("its end was not heard within 2s of its grace's end"),
+        "stopped the lifeline",
+        ["its pane's process"],
+    )

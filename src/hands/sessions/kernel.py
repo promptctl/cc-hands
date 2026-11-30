@@ -10,7 +10,7 @@ from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from hands.darwin import exit_watched, libc, libproc
+from hands.darwin import exit_watched, heard, libc, libproc
 from hands.sessions.processes import (
     ControllingTerminal,
     Pid,
@@ -86,34 +86,19 @@ class KernelProcesses:
         import asyncio
         import select
 
-        loop = asyncio.get_running_loop()
-        exited: asyncio.Future[None] = loop.create_future()
         # [LAW:single-enforcer] the kernel's own word that the process has exited, as hands.sessions.child hears its
-        # children's: a kqueue's NOTE_EXIT, read on the loop as the kqueue turns readable, so no thread waits on it.
+        # children's: a kqueue's NOTE_EXIT, which is heard once.
         watch = select.kqueue()
         try:
             watched = exit_watched(watch, pid)
         except BaseException:
             watch.close()
             raise
-        if not watched:
-            watch.close()
-            exited.set_result(None)
-            return exited
-
-        def heard() -> None:
-            # The event read off the kqueue, which then reads as quiet until it is closed: heard once.
-            _ = watch.control(None, 1, 0)
-            # A watch cancelled after its exit was heard, and before it was let go of, is done already.
-            if not exited.done():
-                exited.set_result(None)
-
-        def unwatched(_exited: asyncio.Future[None]) -> None:
-            _ = loop.remove_reader(watch.fileno())
-            watch.close()
-
-        loop.add_reader(watch.fileno(), heard)
-        exited.add_done_callback(unwatched)
+        if watched:
+            return heard(watch, lambda: True, lambda: None)
+        watch.close()
+        exited: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        exited.set_result(None)
         return exited
 
 

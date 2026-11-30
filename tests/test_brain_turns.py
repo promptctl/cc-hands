@@ -65,6 +65,7 @@ from hands.brain.process import (
     NeverRan,
     NoStatus,
     StoppedByHands,
+    Unfinished,
     Unkilled,
     Unreadable,
     Untaken,
@@ -124,7 +125,7 @@ from hands.sessions.payload import Rejected
 from hands.sessions.reader import Reader
 from hands.sessions.terminals import Untyped
 from hands.sessions.tmux import tmux_key
-from hands.sessions.wide import Fact, WideEvent, begun, here, unit
+from hands.sessions.wide import WideEvent, begun, here, unit
 from hands.virtualclock import VirtualClock
 
 # [LAW:no-silent-failure] an error hands logs that a test does not take fails it (`errors`).
@@ -1383,8 +1384,9 @@ class _Keys:
         self.unreadable: BrainGone | None = None
         # What its fritter wrote to its stderr, None while none is made, or why it could not be read.
         self.err: str | Unread | None = ""
-        # What hands met of its hold on the terminal, as its stop and the brain's run say it.
-        self.held: dict[str, Fact] = {}
+        # How what ends it at hands' end ended while it ran, None while it has not; and what its stop could not do.
+        self.lifeline_lost: str | None = None
+        self.unfinished = Unfinished()
         # What each key does in the typist's thread once it is pressed and before it is answered: a gate holds it, a
         # raise fails it.
         self.before: dict[Keystroke, Callable[[], object]] = {}
@@ -1406,10 +1408,11 @@ class _Keys:
             self.before[key]()
         self.claude_code.key(tmux_key(key))
 
-    async def stop(self) -> None:
+    async def stop(self) -> Unfinished:
         # A brain that ended before its stop keeps the ending it had, as a real terminal's does.
         if not self.exit.done():
             self.exit.set_result(self.ends)
+        return self.unfinished
 
     async def screen(self) -> str:
         if self.unreadable is not None:
@@ -2224,28 +2227,24 @@ async def test_the_brains_run_says_how_it_ended_and_what_its_launch_wrote_to_std
     assert ran.facts == {"pid": 4241, **facts, "err": "fritter: a warning of its own"}
 
 
-async def test_the_brains_run_and_its_shutdown_say_what_hands_met_of_its_hold_on_its_terminal(tmp_path: Path) -> None:
+async def test_the_brains_run_says_the_lifeline_it_lost_and_its_shutdown_what_its_stop_could_not_do(
+    tmp_path: Path,
+) -> None:
     recorded: list[Entry] = []
     (tmp_path / "sockets").mkdir()
     brain, keys = _built(VirtualClock(), recorded.append, sockets=tmp_path / "sockets")
     # A pane whose process made no stderr, and a lifeline lost while the brain ran.
     keys.err = None
-    keys.held = {"lifeline_lost": "exited 137"}
+    keys.lifeline_lost = "exited 137"
     keys.exit.set_result(Exited(0))
     assert await brain.exited() == Exited(0)
     # And the session its stop did not end.
-    keys.held = {"lifeline_lost": "exited 137", "session_unended": "server exited unexpectedly"}
+    keys.unfinished = Unfinished(unended="server exited unexpectedly")
     await brain.stop()
     [ran], [shutdown] = events(recorded, "brain.run"), events(recorded, "brain.shutdown")
     assert (ran.facts, shutdown.facts) == (
         {"pid": 4241, "ending": "exited", "exit_code": 0, "err": None, "lifeline_lost": "exited 137"},
-        {
-            "interrupted": False,
-            "waited_on": 0,
-            "waited_after_exit": 0,
-            "lifeline_lost": "exited 137",
-            "session_unended": "server exited unexpectedly",
-        },
+        {"interrupted": False, "waited_on": 0, "waited_after_exit": 0, "session_unended": "server exited unexpectedly"},
     )
 
 

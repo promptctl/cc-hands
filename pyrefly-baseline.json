@@ -1345,6 +1345,41 @@
       "severity": "error"
     },
     {
+      "column": 32,
+      "path": "src/hands/brain/lifeline.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 37,
+      "path": "src/hands/brain/lifeline.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 37,
+      "path": "src/hands/brain/lifeline.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `start` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "src/hands/brain/lifeline.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `let_go` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "src/hands/brain/lifeline.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 13,
       "path": "src/hands/brain/mcp.py",
       "name": "unused-call-result",
@@ -1520,38 +1555,17 @@
       "severity": "error"
     },
     {
-      "column": 36,
+      "column": 84,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 23,
+      "column": 32,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 37,
-      "path": "src/hands/brain/process.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `start` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 46,
-      "path": "src/hands/brain/process.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 55,
-      "path": "src/hands/brain/process.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `started` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -1562,10 +1576,17 @@
       "severity": "error"
     },
     {
-      "column": 23,
+      "column": 44,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `let_go` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "src/hands/brain/process.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -1982,7 +2003,7 @@
       "severity": "error"
     },
     {
-      "column": 44,
+      "column": 56,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
@@ -2304,7 +2325,7 @@
       "severity": "error"
     },
     {
-      "column": 19,
+      "column": 32,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
@@ -24543,10 +24564,10 @@
       "severity": "error"
     },
     {
-      "column": 21,
+      "column": 1,
       "path": "tests/test_brain.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `fake_claude` is unused",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -24725,6 +24746,20 @@
       "severity": "error"
     },
     {
+      "column": 38,
+      "path": "tests/test_brain.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 46,
+      "path": "tests/test_brain.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 21,
       "path": "tests/test_brain.py",
       "name": "partially-unknown-type",
@@ -24732,10 +24767,24 @@
       "severity": "error"
     },
     {
-      "column": 28,
+      "column": 31,
       "path": "tests/test_brain.py",
-      "name": "protected-access",
-      "concise_description": "Protected attribute `_lifeline` cannot be accessed outside of its defining class or a subclass",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `create_subprocess_exec` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "tests/test_brain.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `communicate` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_brain.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -24802,10 +24851,10 @@
       "severity": "error"
     },
     {
-      "column": 21,
+      "column": 1,
       "path": "tests/test_brain.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `fake_claude` is unused",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -25789,6 +25838,13 @@
       "severity": "error"
     },
     {
+      "column": 1,
+      "path": "tests/test_brain_start.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 17,
       "path": "tests/test_brain_start.py",
       "name": "partially-unknown-type",
@@ -25929,20 +25985,6 @@
       "severity": "error"
     },
     {
-      "column": 29,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `in_tmux` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 27,
       "path": "tests/test_brain_start.py",
       "name": "partially-unknown-type",
@@ -26073,6 +26115,41 @@
       "path": "tests/test_brain_start.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_brain_start.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 29,
+      "path": "tests/test_brain_start.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `in_tmux` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "tests/test_brain_start.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 46,
+      "path": "tests/test_brain_start.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_brain_start.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -68461,38 +68538,10 @@
       "severity": "error"
     },
     {
-      "column": 20,
-      "path": "tests/test_tmuxevents.py",
+      "column": 1,
+      "path": "tests/test_tmux.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "tests/test_tmuxevents.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "tests/test_tmuxevents.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "tests/test_tmuxevents.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "tests/test_tmuxevents.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

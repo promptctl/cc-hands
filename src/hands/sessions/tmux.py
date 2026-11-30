@@ -11,6 +11,7 @@ import signal
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from hands.core.effects import Command, Input, Key, Text
 from hands.core.session import Keystroke
@@ -87,10 +88,32 @@ def printed(out: bytes) -> Printed | None:
         return None
 
 
-def holds_no_session(err: bytes) -> bool:
-    """Whether tmux said, on stderr, that it holds no session by the name it was given: its server holds none so named,
-    or no server listens on its socket."""
-    return _NO_SESSION.match(err) is not None or _NO_SERVER.match(err) is not None
+@dataclass(frozen=True)
+class Unended:
+    """A session tmux was asked to end, which it may still hold: why."""
+
+    reason: str
+
+
+def ending(session: str) -> tuple[str, ...]:
+    """[LAW:one-source-of-truth] the tmux command that ends the session named `session`, and no other whose name it
+    begins."""
+    return ("kill-session", "-t", f"={session}")
+
+
+async def end_session(children: Children, tmux: Path, socket: Path, session: str) -> Literal["ended", "none"] | Unended:
+    """[LAW:single-enforcer] End the session named `session` on the tmux server at `socket`: "ended" once it has, "none"
+    where the server held none so named or no server listens there, or why it may hold it still."""
+    match await ran_at(children, tmux, socket, ending(session)):
+        case TmuxExit(code=0):
+            return "ended"
+        # [LAW:parse-dont-validate] tmux says, on its stderr, that it holds no session by the name it was given.
+        case TmuxExit(err=err) if _NO_SESSION.match(err) is not None or _NO_SERVER.match(err) is not None:
+            return "none"
+        case TmuxExit(err=err):
+            return Unended(err.decode(errors="replace").strip())
+        case TmuxUnstarted(reason=reason) | Unanswered(reason=reason):
+            return Unended(reason)
 
 
 def on_path(children: Children, path: str) -> Terminals:
@@ -517,19 +540,34 @@ async def ran_at(
     arguments: Sequence[str],
     limit: float = ANSWER_SECONDS,
     given: bytes | None = None,
-    environment: Mapping[str, str] | None = None,
 ) -> TmuxExit | TmuxUnstarted | Unanswered:
     """How the tmux server at `socket` exited from `arguments`, `given` on tmux's stdin: or that tmux was not run, so did
-    nothing; or why it gave no answer within `limit`, so may have done any of it. tmux runs in `environment`, which a
-    server it starts gives every window, or the daemon's own."""
+    nothing; or why it gave no answer within `limit`, so may have done any of it. tmux runs in the daemon's environment."""
     return await _ran(
         children,
         tmux,
         ("-S", str(socket), *arguments),
         f"tmux at {socket} did not answer {arguments[0]}",
         limit,
-        environment,
+        None,
         given,
+    )
+
+
+async def made_at(
+    children: Children, tmux: Path, socket: Path, arguments: Sequence[str], environment: Mapping[str, str]
+) -> TmuxExit | TmuxUnstarted | Unanswered:
+    """How the tmux server at `socket` exited from `arguments`, which make a pane: its first command's pane printed in
+    PRINTED's format, before anything the rest print. In `environment`, which a server it starts gives every window, so
+    the server holds what the caller gave it and nothing else; within an open's time, as it may start that server, which
+    loads its user's configuration first."""
+    return await _ran(
+        children,
+        tmux,
+        ("-S", str(socket), arguments[0], "-d", "-P", "-F", PRINTED, *arguments[1:]),
+        f"tmux at {socket} did not answer {arguments[0]}",
+        OPEN_SECONDS,
+        environment,
     )
 
 
@@ -544,7 +582,7 @@ async def _ran(
 ) -> TmuxExit | TmuxUnstarted | Unanswered:
     """[LAW:single-enforcer] the one run of tmux that hands waits on: its exit, or that it did nothing, or `unanswered`
     and why. [LAW:single-enforcer] exception: the brain's lifeline runs one of its own at hands' end, which nothing is
-    left to wait on (hands.brain.process.in_tmux)."""
+    left to wait on (hands.brain.lifeline), given it by hands.brain.process.in_tmux."""
     ran = await children.run(str(tmux), *arguments, limit=limit, env=environment, given=given)
     match ran:
         case child.Ran(ending=child.Exited(code=code), out=out, err=err):
