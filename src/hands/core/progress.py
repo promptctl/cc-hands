@@ -179,7 +179,9 @@ class Doing:
 
     def line(self, cwd: PurePath) -> str:
         """The one line the page shows of it, `cwd` taken off the front of a path under it, and cut to LINE."""
-        return _cut(_first_line(self.work.one if self.of is None else _joined(self.work.act, _shown(self.of, cwd))), LINE)
+        return _cut(
+            _first_line(self.work.one if self.of is None else _joined(self.work.act, _shown(self.of, cwd))), LINE
+        )
 
 
 def intent(tool: str, input: Mapping[str, object]) -> Doing:
@@ -201,9 +203,12 @@ def said(doings: Sequence[Doing]) -> str:
     # what they were done to are eight, each its own by where it stands.
     grouped: dict[Work, dict[Hashable, str]] = {}
     for at, each in enumerate(doings):
-        grouped.setdefault(each.work, {})[at if each.of is None else each.of] = each.work.one if each.alone is None else each.alone
+        grouped.setdefault(each.work, {})[at if each.of is None else each.of] = (
+            each.work.one if each.alone is None else each.alone
+        )
     return ", then ".join(
-        next(iter(things.values())) if len(things) == 1 else work.several.format(count=spoken_count(len(things))) for work, things in grouped.items()
+        next(iter(things.values())) if len(things) == 1 else work.several.format(count=spoken_count(len(things)))
+        for work, things in grouped.items()
     )
 
 
@@ -243,7 +248,9 @@ def _fetched(_tool: str, input: Mapping[str, object]) -> Doing:
 
 def _dispatched(_tool: str, input: Mapping[str, object]) -> Doing:
     description = _text(input, "description")
-    return Doing(DELEGATING, None if description is None else Words(lowered(description), aside=_text(input, "subagent_type")))
+    return Doing(
+        DELEGATING, None if description is None else Words(lowered(description), aside=_text(input, "subagent_type"))
+    )
 
 
 def _skilled(_tool: str, input: Mapping[str, object]) -> Doing:

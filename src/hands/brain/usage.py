@@ -26,7 +26,11 @@ class Spent:
     replies: int = 0
 
     def __add__(self, other: "Spent") -> "Spent":
-        return Spent(self.input_tokens + other.input_tokens, self.output_tokens + other.output_tokens, self.replies + other.replies)
+        return Spent(
+            self.input_tokens + other.input_tokens,
+            self.output_tokens + other.output_tokens,
+            self.replies + other.replies,
+        )
 
 
 @dataclass(frozen=True)
@@ -95,7 +99,9 @@ class Usage:
                     self._latest[reply.session] = reply
             case Heard(exchange=exchange, event=MessageDelta(usage=usage)) if exchange in self._replies:
                 # [LAW:one-source-of-truth] the wire's own fold, so a reply is counted as the wire assembles it.
-                reply = self._replies[exchange] = replace(self._replies[exchange], usage=usage_after(self._replies[exchange].usage, usage))
+                reply = self._replies[exchange] = replace(
+                    self._replies[exchange], usage=usage_after(self._replies[exchange].usage, usage)
+                )
                 # Only the main turn that began last is its conversation as it stands.
                 if (latest := self._latest.get(reply.session)) is not None and latest.exchange == exchange:
                     self._latest[reply.session] = reply
@@ -109,4 +115,7 @@ class Usage:
     def reading(self) -> Tally:
         latest = self._latest.get(self._session())
         spent = sum((reply.spent for reply in self._replies.values()), self._whole)
-        return Tally(None if latest is None else InContext(latest.model, latest.spent.input_tokens + latest.spent.output_tokens), spent)
+        return Tally(
+            None if latest is None else InContext(latest.model, latest.spent.input_tokens + latest.spent.output_tokens),
+            spent,
+        )

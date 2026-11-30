@@ -3,6 +3,11 @@
 from collections.abc import Sequence
 from dataclasses import replace
 
+from fakechildren import FakeChildren
+from fakeprocesses import processes
+from faketerminals import FakeTerminals
+from fixtures.fakemachine import UNMANAGED
+
 from hands.brain import pinned
 from hands.brain.usage import Usage
 from hands.core.session import SessionId
@@ -11,22 +16,18 @@ from hands.sessions.home import Home
 from hands.sessions.registry import Sessions
 from hands.sessions.summaries import Summaries
 from hands.spotify import Catalogue, Missing
+from hands.voice.braindoor import BrainDoor, Voiced
 from hands.voice.library import Library
+from hands.voice.listening import Levels
 from hands.voice.narrator import Recounts
 from hands.voice.player import Player
-from hands.voice.listening import Levels
 from hands.voice.ptt import PushToTalk
 from hands.voice.summaries import SummaryStore
 from hands.voice.tool import Answer, Tool
 from hands.voice.tools import acts, usage_tool
 from hands.voice.voicechoice import DEFAULT
 from hands.voice.voices import Voices
-from hands.voice.braindoor import Voiced, BrainDoor
 from hands.voice.wakeword import Pretrained
-from fixtures.fakemachine import UNMANAGED
-from fakechildren import FakeChildren
-from fakeprocesses import processes
-from faketerminals import FakeTerminals
 
 
 def every_act(sessions: Sessions, home: Home) -> list[Tool[Answer]]:

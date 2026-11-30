@@ -35,11 +35,18 @@ BRAIN = HANDS | tap(HANDS, "http://127.0.0.1:50000", "/tmp/hands/trusted.pem", "
 CASES = {
     "tapped": SESSION,
     "given hands' proxy": BRAIN,
-    "tapped with nothing replaced that was set": {name: value for name, value in SESSION.items() if not name.startswith("FRITTER_OUTER_")},
+    "tapped with nothing replaced that was set": {
+        name: value for name, value in SESSION.items() if not name.startswith("FRITTER_OUTER_")
+    },
     "a proxy set again since": {**SESSION, "HTTPS_PROXY": "http://other:8080"},
     "not a session's": {"HOME": "/home/a", "HTTPS_PROXY": "http://corp:3128"},
     # The proxy unset inside a tapped session: what the tap kept of an earlier one is not given back to it.
-    "a tap's leavings": {"HOME": "/home/a", "FRITTER_TAP": TAP, "FRITTER_OUTER_HTTPS_PROXY": "http://corp:3128", "https_proxy": TAP},
+    "a tap's leavings": {
+        "HOME": "/home/a",
+        "FRITTER_TAP": TAP,
+        "FRITTER_OUTER_HTTPS_PROXY": "http://corp:3128",
+        "https_proxy": TAP,
+    },
 }
 
 
@@ -54,13 +61,16 @@ def test_a_tapped_session_s_environment_is_given_back_what_was_there_before() ->
         # Set and empty before is set and empty again, not unset.
         "NODE_EXTRA_CA_CERTS": "",
     }
-    assert tapped(SESSION) and not tapped(untapped(SESSION))
+    assert tapped(SESSION)
+    assert not tapped(untapped(SESSION))
 
 
 @pytest.mark.outside
 @pytest.mark.parametrize("environ", CASES.values(), ids=CASES.keys())
 def test_sh_gives_back_what_python_does(environ: dict[str, str]) -> None:
-    printed = subprocess.run(["/bin/sh", "-c", untap_script() + "env -0"], env=environ, capture_output=True, text=True, check=True).stdout
+    printed = subprocess.run(
+        ["/bin/sh", "-c", untap_script() + "env -0"], env=environ, capture_output=True, text=True, check=True
+    ).stdout
     after = dict(entry.split("=", 1) for entry in printed.split("\0") if entry)
     watched = {*environ, *REPLACED, *KEPT}
     assert {name: value for name, value in after.items() if name in watched} == untapped(environ)
@@ -88,13 +98,31 @@ def test_what_is_given_back_is_every_variable_a_real_fritter_replaces(fritter: P
     with tempfile.TemporaryDirectory(prefix="untap-", dir="/tmp") as short:
         machine = {"PATH": "/usr/bin:/bin", "HOME": short}
         printed = Path(short) / "env"
-        tap = [str(fritter), "--socket-dir", short, "--tap", "https://api.example.com", "--tap-ca", TRUST, "--tap-to", f"{short}/wire.sock", "--"]
+        tap = [
+            str(fritter),
+            "--socket-dir",
+            short,
+            "--tap",
+            "https://api.example.com",
+            "--tap-ca",
+            TRUST,
+            "--tap-to",
+            f"{short}/wire.sock",
+            "--",
+        ]
 
         def seen(wrapped: list[str]) -> set[str]:
             """The names sh -c sees run under `wrapped`, the shell's own among them."""
             controller, terminal = os.openpty()
             try:
-                subprocess.run([*wrapped, "sh", "-c", f"env -0 > {printed}"], env=machine, stdin=terminal, stdout=terminal, stderr=terminal, check=True)
+                subprocess.run(
+                    [*wrapped, "sh", "-c", f"env -0 > {printed}"],
+                    env=machine,
+                    stdin=terminal,
+                    stdout=terminal,
+                    stderr=terminal,
+                    check=True,
+                )
             finally:
                 os.close(terminal)
                 os.close(controller)

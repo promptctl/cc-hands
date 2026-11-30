@@ -70,8 +70,17 @@ def recall(directory: Path, words: Iterable[str], most: int) -> Recalled:
     reading = Reading()
     # What hands called is no part of what was said: its moments are the conversation page's.
     found = [moment for moment in moments(reading.entries(forwards(directory))) if moment.kind != "called"]
-    matched = [moment for moment in found if all(word in f"{moment.heading} {moment.text}".casefold() for word in wanted)]
-    return Recalled(tuple(matched[-most:] if most > 0 else ()), reading.lines, reading.unreadable, reading.since, len(found), len(matched))
+    matched = [
+        moment for moment in found if all(word in f"{moment.heading} {moment.text}".casefold() for word in wanted)
+    ]
+    return Recalled(
+        tuple(matched[-most:] if most > 0 else ()),
+        reading.lines,
+        reading.unreadable,
+        reading.since,
+        len(found),
+        len(matched),
+    )
 
 
 class Reading:
@@ -133,12 +142,21 @@ class Moments:
         """Fold one of the log's lines in."""
         match entry:
             # A session goes by the title hands gave it, the one it was found with, or the user's own /rename.
-            case (
-                {"type": "WideEvent", "event": "hook", "facts": {"session": str(session), "name": {"type": "NameGiven", "name": str(name)} | {"type": "NameWithheld", "held": str(name)}}}
-                | {"type": "WideEvent", "event": "name.judged", "facts": {"session": str(session), "before": str(name)}}
-            ):
+            case {
+                "type": "WideEvent",
+                "event": "hook",
+                "facts": {
+                    "session": str(session),
+                    "name": {"type": "NameGiven", "name": str(name)} | {"type": "NameWithheld", "held": str(name)},
+                },
+            } | {"type": "WideEvent", "event": "name.judged", "facts": {"session": str(session), "before": str(name)}}:
                 self._changed(self._names, session, name)
-            case {"type": "WideEvent", "event": "applied", "at": str(at), "facts": {"applied": object() as applied, "effects": object() as effects}}:
+            case {
+                "type": "WideEvent",
+                "event": "applied",
+                "at": str(at),
+                "facts": {"applied": object() as applied, "effects": object() as effects},
+            }:
                 match applied:
                     # Every event that carries a session's membership says where it works.
                     case {"membership": {"id": str(session), "cwd": str(cwd)}}:
@@ -150,14 +168,48 @@ class Moments:
                 for performed in cast(list[object], effects):
                     match performed:
                         # A reply to a hook no request was seen for, as a Stop's is, answers no permission.
-                        case {"outcome": "ok", "effect": {"type": "Reply", "session": str(session), "request": str(request), "reply": object() as reply}} if request in self._asked:
+                        case {
+                            "outcome": "ok",
+                            "effect": {
+                                "type": "Reply",
+                                "session": str(session),
+                                "request": str(request),
+                                "reply": object() as reply,
+                            },
+                        } if request in self._asked:
                             if (answer := _answer(reply)) is not None:
                                 verb, told = answer
-                                self._add(_Said(datetime.fromisoformat(at), "answered", f"{verb} in", session, f"{self._asked.pop(request)}{told}"))
+                                self._add(
+                                    _Said(
+                                        datetime.fromisoformat(at),
+                                        "answered",
+                                        f"{verb} in",
+                                        session,
+                                        f"{self._asked.pop(request)}{told}",
+                                    )
+                                )
                         case _:
                             pass
-            case {"type": "WideEvent", "event": "tool.run", "at": str(at), "outcome": str(outcome), "error": object() as error, "facts": {"tool": str(tool), "called": {"arguments": object() as arguments, "result": object() as result}}}:
-                self._add(_Said(datetime.fromisoformat(at), "called", f"called {tool}", None, _call(arguments, outcome, result, error)))
+            case {
+                "type": "WideEvent",
+                "event": "tool.run",
+                "at": str(at),
+                "outcome": str(outcome),
+                "error": object() as error,
+                "facts": {
+                    "tool": str(tool),
+                    "called": {"arguments": object() as arguments, "result": object() as result},
+                },
+            }:
+                self._add(
+                    _Said(
+                        datetime.fromisoformat(at),
+                        "called",
+                        f"called {tool}",
+                        None,
+                        _call(arguments, outcome, result, error),
+                    )
+                )
             case {"type": "Transcribed", "at": str(at), "text": str(text)}:
                 self._add(_Said(datetime.fromisoformat(at), "heard", "user", None, text))
             # A turn hands ended without a word said nothing.
@@ -165,7 +217,11 @@ class Moments:
                 self._add(_Said(datetime.fromisoformat(at), "said", "you", None, text))
             # Sent until a later line says otherwise, so a TypingConfirmed adds nothing: a log written before there was
             # one holds every send that way.
-            case {"type": "Typing", "at": str(at), "effect": {"session": str(session), "input": object() as typed} as effect}:
+            case {
+                "type": "Typing",
+                "at": str(at),
+                "effect": {"session": str(session), "input": object() as typed} as effect,
+            }:
                 sending = json.dumps(effect, sort_keys=True)
                 # Taken out first, so a send made again goes to the back, where the newest are.
                 self._sending.pop(sending, None)
@@ -187,7 +243,17 @@ class Moments:
 
     def moments(self) -> list[Moment]:
         """The moments kept, oldest first."""
-        return [Moment(each.at, each.kind, each.verb if each.session is None else f"{each.verb} {_spoken(each.session, self._projects, self._names)}", each.text) for each in self._said]
+        return [
+            Moment(
+                each.at,
+                each.kind,
+                each.verb
+                if each.session is None
+                else f"{each.verb} {_spoken(each.session, self._projects, self._names)}",
+                each.text,
+            )
+            for each in self._said
+        ]
 
     def _add(self, said: _Said) -> None:
         self._said.append(said)
@@ -260,7 +326,10 @@ def _answer(reply: object) -> tuple[str, str] | None:
             return "approved", ""
         # Only a question is answered with input, and what the user chose is its answers, one a question asked.
         case {"type": "AllowWith", "input": {"answers": object() as answers}}:
-            return "answered", f", chose: {'; '.join(str(answer) for answer in cast(dict[str, object], answers).values())}"
+            return (
+                "answered",
+                f", chose: {'; '.join(str(answer) for answer in cast(dict[str, object], answers).values())}",
+            )
         case {"type": "Deny", "message": str(message)}:
             return "denied", f", told: {message}"
         # A refusal hands sent as it ended the turn the request was part of: the turn ended with it.

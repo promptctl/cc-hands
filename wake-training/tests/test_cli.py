@@ -6,7 +6,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 import yaml
-
 from wake_training import cli, recipe
 from wake_training.corpus import ASSETS, Asset, Corpus, Download
 from wake_training.stage import Fact
@@ -31,7 +30,9 @@ def _trainer(monkeypatch: pytest.MonkeyPatch, outputs: list[Path], fails: bool =
     return seen
 
 
-def test_a_step_cut_short_starts_over_and_a_finished_one_keeps_what_it_made(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_step_cut_short_starts_over_and_a_finished_one_keeps_what_it_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     clips = [tmp_path / "positive_train", tmp_path / "negative_train"]
     done = tmp_path / "generate_clips.done"
 
@@ -42,23 +43,31 @@ def test_a_step_cut_short_starts_over_and_a_finished_one_keeps_what_it_made(tmp_
     cut_short()
     seen = _trainer(monkeypatch, clips, fails=True)
     with pytest.raises(subprocess.CalledProcessError):
-        cli._finished(tmp_path, "generate_clips", clips, dict)  # pyright: ignore[reportPrivateUsage]
-    assert seen == [[]] and not done.exists()
+        cli._finished(tmp_path, "generate_clips", clips, dict)
+    assert seen == [[]]
+    assert not done.exists()
 
     cut_short()
     seen = _trainer(monkeypatch, clips)
-    assert cli._finished(tmp_path, "generate_clips", clips, lambda: cli._clips(clips)) == {"positive_train": 1, "negative_train": 1}  # pyright: ignore[reportPrivateUsage]
-    assert seen == [[]] and done.exists()
+    assert cli._finished(tmp_path, "generate_clips", clips, lambda: cli._clips(clips)) == {
+        "positive_train": 1,
+        "negative_train": 1,
+    }
+    assert seen == [[]]
+    assert done.exists()
 
     seen = _trainer(monkeypatch, clips)
-    assert cli._finished(tmp_path, "generate_clips", clips, lambda: cli._clips(clips)) == {"positive_train": 1, "negative_train": 1}  # pyright: ignore[reportPrivateUsage]
+    assert cli._finished(tmp_path, "generate_clips", clips, lambda: cli._clips(clips)) == {
+        "positive_train": 1,
+        "negative_train": 1,
+    }
     assert seen == []
 
 
 def test_a_feature_file_is_counted_by_its_rows(tmp_path: Path) -> None:
     features = tmp_path / "positive_features_train.npy"
     np.save(features, np.zeros((7, 16, 96), dtype=np.float32))
-    assert cli._features([features]) == {"positive_features_train": 7}  # pyright: ignore[reportPrivateUsage]
+    assert cli._features([features]) == {"positive_features_train": 7}
 
 
 def test_the_recipe_stage_writes_the_trainer_config_and_says_its_sizes(tmp_path: Path) -> None:
@@ -66,7 +75,7 @@ def test_the_recipe_stage_writes_the_trainer_config_and_says_its_sizes(tmp_path:
     corpus = Corpus(tmp_path / "corpus")
     run = tmp_path / "words" / recipe.made(hey, corpus)
 
-    facts = cli._recipe(hey, corpus, run)  # pyright: ignore[reportPrivateUsage]
+    facts = cli._recipe(hey, corpus, run)
 
     assert facts == {"samples": recipe.SAMPLES, "validation_samples": recipe.VALIDATION_SAMPLES, "steps": recipe.STEPS}
     assert yaml.safe_load((run / "training.yaml").read_text()) == recipe.config(hey, corpus, run)
@@ -79,11 +88,14 @@ def test_the_install_stage_puts_the_model_where_it_says(tmp_path: Path) -> None:
     (run / "hey_hands.onnx").write_bytes(b"model")
     model = tmp_path / "wake" / "hey_hands.onnx"
 
-    assert cli._install(word("Hey Hands"), run, model) == {"model": str(model)}  # pyright: ignore[reportPrivateUsage]
-    assert model.read_bytes() == b"model" and [path.name for path in model.parent.iterdir()] == ["hey_hands.onnx"]
+    assert cli._install(word("Hey Hands"), run, model) == {"model": str(model)}
+    assert model.read_bytes() == b"model"
+    assert [path.name for path in model.parent.iterdir()] == ["hey_hands.onnx"]
 
 
-def test_a_relative_destination_is_printed_as_hands_can_find_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_relative_destination_is_printed_as_hands_can_find_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     monkeypatch.chdir(tmp_path)
     stages: list[str] = []
 
@@ -104,12 +116,28 @@ def test_a_relative_destination_is_printed_as_hands_can_find_it(tmp_path: Path, 
     assert cli.main(["Hey Hands", "--work", "train", "--to", "models"]) == 0
 
     fetches = ["_fetch"] * len(ASSETS)
-    assert stages == [*fetches, "_feature_models", "_recipe", "generate_clips", "augment_clips", "_trained", "_evaluate", "_install"]
+    assert stages == [
+        *fetches,
+        "_feature_models",
+        "_recipe",
+        "generate_clips",
+        "augment_clips",
+        "_trained",
+        "_evaluate",
+        "_install",
+    ]
     printed = capsys.readouterr()
     assert f'wake_word_model = "{tmp_path.resolve() / "models" / "hey_hands.onnx"}"' in printed.out
     logged = (tmp_path / "train" / "runs" / "hey_hands.jsonl").read_text().splitlines()
     assert [json.loads(line)["stage"] for line in logged] == [
-        *["corpus"] * len(ASSETS), "feature_models", "recipe", "generate_clips", "augment_clips", "train_model", "evaluate", "install"
+        *["corpus"] * len(ASSETS),
+        "feature_models",
+        "recipe",
+        "generate_clips",
+        "augment_clips",
+        "train_model",
+        "evaluate",
+        "install",
     ]
     # What each stage made is said as it ends, as it is logged.
     assert all(line in printed.err.splitlines() for line in logged)
@@ -120,5 +148,5 @@ def test_an_asset_fetched_says_what_it_is_and_how_big(tmp_path: Path) -> None:
     served.write_bytes(b"features")
     corpus = Corpus(tmp_path / "corpus")
     asset = Asset("features.bin", Download(served.as_uri()))
-    assert cli._fetch(corpus, asset) == {"asset": "features.bin", "fetched": 1, "bytes": 8}  # pyright: ignore[reportPrivateUsage]
-    assert cli._fetch(corpus, asset) == {"asset": "features.bin", "fetched": 0, "bytes": 8}  # pyright: ignore[reportPrivateUsage]
+    assert cli._fetch(corpus, asset) == {"asset": "features.bin", "fetched": 1, "bytes": 8}
+    assert cli._fetch(corpus, asset) == {"asset": "features.bin", "fetched": 0, "bytes": 8}

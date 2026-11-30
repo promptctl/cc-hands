@@ -1,54 +1,74 @@
 """list_sessions answers with live sessions, each by its project and its newest name, never Claude Code's ai-title."""
 
-import zlib
 import json
+import zlib
 from pathlib import Path
-from typing import NoReturn
+from typing import NoReturn, override
 
+from conftest import new_sessions
+from fakeprocesses import USER, Running, processes
+from faketerminals import FakePane, FakeServer, FakeTerminals
 
-from hands.virtualclock import VirtualClock
 from hands.core.events import Ended, Joined, Launched, PermissionRequested, Prompted, StatusReported, Stopped, Taken
-from hands.core.session import Membership, Permission, PromptId, RequestId, SessionId, Question
+from hands.core.session import Membership, Permission, PromptId, Question, RequestId, SessionId
 from hands.core.status import Busy, Idle, Report, Shell, Stamp, Waiting
 from hands.core.turn import AgentId
 from hands.sessions.focus import set_focus
 from hands.sessions.home import Home
 from hands.sessions.names import Names
 from hands.sessions.overlays import Overlays
-from hands.sessions.registry import Sessions
-from hands.sessions.transcript import Titles, session_name
 from hands.sessions.panes import socket_directory
 from hands.sessions.processes import ControllingTerminal
+from hands.sessions.registry import Sessions
+from hands.sessions.transcript import Titles, session_name
+from hands.virtualclock import VirtualClock
 from hands.voice.tools import list_sessions_tool, read_screen_tool
-from conftest import new_sessions
-from fakeprocesses import USER, Running, processes
-from faketerminals import FakePane, FakeServer, FakeTerminals
 
 
 def membership(tmp_path: Path, name: str) -> Membership:
     # A distinct pid per name: one process holds one session.
-    return Membership(SessionId(name), pid=zlib.crc32(name.encode()), cwd=Path("/code") / name, transcript=tmp_path / f"{name}.jsonl")
+    return Membership(
+        SessionId(name), pid=zlib.crc32(name.encode()), cwd=Path("/code") / name, transcript=tmp_path / f"{name}.jsonl"
+    )
 
 
 def named(path: Path, *names: str) -> None:
     records: list[dict[str, object]] = [
         {"type": "user", "message": {"content": 'grep "type":"custom-title" says hi'}},
-        {"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"record": {"type": "custom-title"}}}]}},
+        {
+            "type": "assistant",
+            "message": {"content": [{"type": "tool_use", "input": {"record": {"type": "custom-title"}}}]},
+        },
         # Claude Code's own title, long and never seen, is not a name.
-        {"type": "ai-title", "aiTitle": "Investigating why the pipeline drops frames under load", "sessionId": path.stem},
+        {
+            "type": "ai-title",
+            "aiTitle": "Investigating why the pipeline drops frames under load",
+            "sessionId": path.stem,
+        },
     ]
-    name_records: list[dict[str, object]] = [{"type": "custom-title", "customTitle": n, "sessionId": path.stem} for n in names]
+    name_records: list[dict[str, object]] = [
+        {"type": "custom-title", "customTitle": n, "sessionId": path.stem} for n in names
+    ]
     records += name_records
     path.write_text("".join(json.dumps(record, separators=(",", ":")) + "\n" for record in records))
 
 
 async def call(sessions: Sessions, tmp_path: Path, terminals: FakeTerminals | None = None) -> object:
     # No tmux server runs: every session is in none.
-    return await list_sessions_tool(sessions, terminals or FakeTerminals(), processes(), Overlays(Home(tmp_path / "home")), Home(tmp_path / "home"), {"TMUX_TMPDIR": str(tmp_path)}).body()
+    return await list_sessions_tool(
+        sessions,
+        terminals or FakeTerminals(),
+        processes(),
+        Overlays(Home(tmp_path / "home")),
+        Home(tmp_path / "home"),
+        {"TMUX_TMPDIR": str(tmp_path)},
+    ).body()
 
 
 async def test_live_sessions_are_named_by_their_project_then_their_newest_name(tmp_path: Path) -> None:
-    working, untitled, blocked, asking, ended = (membership(tmp_path, n) for n in ("working", "untitled", "blocked", "asking", "ended"))
+    working, untitled, blocked, asking, ended = (
+        membership(tmp_path, n) for n in ("working", "untitled", "blocked", "asking", "ended")
+    )
     named(working.transcript, "first guess", "pipeline spike")
     named(blocked.transcript, "auth refactor")
     named(ended.transcript, "old work")
@@ -75,10 +95,38 @@ async def test_live_sessions_are_named_by_their_project_then_their_newest_name(t
 
     assert await call(sessions, tmp_path) == {
         "sessions": [
-            {"id": "working", "name": "working, pipeline spike", "state": "working", "mode": "accept edits mode", "overlay": "watched", "tmux": "not in tmux"},
-            {"id": "untitled", "name": "untitled", "state": "idle", "mode": "not reported yet", "overlay": "normal", "tmux": "not in tmux"},
-            {"id": "blocked", "name": "blocked, auth refactor", "state": "waiting for permission to use Bash", "mode": "manual mode", "overlay": "normal", "tmux": "not in tmux"},
-            {"id": "asking", "name": "asking", "state": "waiting for the user to answer its question", "mode": "not reported yet", "overlay": "normal", "tmux": "not in tmux"},
+            {
+                "id": "working",
+                "name": "working, pipeline spike",
+                "state": "working",
+                "mode": "accept edits mode",
+                "overlay": "watched",
+                "tmux": "not in tmux",
+            },
+            {
+                "id": "untitled",
+                "name": "untitled",
+                "state": "idle",
+                "mode": "not reported yet",
+                "overlay": "normal",
+                "tmux": "not in tmux",
+            },
+            {
+                "id": "blocked",
+                "name": "blocked, auth refactor",
+                "state": "waiting for permission to use Bash",
+                "mode": "manual mode",
+                "overlay": "normal",
+                "tmux": "not in tmux",
+            },
+            {
+                "id": "asking",
+                "name": "asking",
+                "state": "waiting for the user to answer its question",
+                "mode": "not reported yet",
+                "overlay": "normal",
+                "tmux": "not in tmux",
+            },
         ],
         "focus": "working",
     }
@@ -88,9 +136,24 @@ async def test_a_session_that_joins_on_its_permission_request_is_listed_as_waiti
     """Its status is not read yet, and what it waits on is what its hook asked."""
     lagging = membership(tmp_path, "lagging")
     sessions = new_sessions(clock=VirtualClock())
-    for event in (Joined(lagging, "startup"), PermissionRequested(lagging.id, at=1.0, request=RequestId("r"), on=Permission("Bash", {}), mode="default")):
+    for event in (
+        Joined(lagging, "startup"),
+        PermissionRequested(lagging.id, at=1.0, request=RequestId("r"), on=Permission("Bash", {}), mode="default"),
+    ):
         await sessions.apply(event)
-    assert await call(sessions, tmp_path) == {"sessions": [{"id": "lagging", "name": "lagging", "state": "waiting for permission to use Bash", "mode": "manual mode", "overlay": "normal", "tmux": "not in tmux"}], "focus": None}
+    assert await call(sessions, tmp_path) == {
+        "sessions": [
+            {
+                "id": "lagging",
+                "name": "lagging",
+                "state": "waiting for permission to use Bash",
+                "mode": "manual mode",
+                "overlay": "normal",
+                "tmux": "not in tmux",
+            }
+        ],
+        "focus": None,
+    }
 
 
 async def test_a_session_at_its_prompt_with_a_background_shell_running_is_listed_idle(tmp_path: Path) -> None:
@@ -100,7 +163,14 @@ async def test_a_session_at_its_prompt_with_a_background_shell_running_is_listed
     sessions = new_sessions(clock=VirtualClock())
     for event in (Joined(cleared, "clear"), StatusReported(cleared.id, Report(Shell(), Stamp(1)), at=1.0)):
         await sessions.apply(event)
-    listed = {"id": "cleared", "name": "cleared", "state": "idle, with a shell command it started in the background still running", "mode": "not reported yet", "overlay": "normal", "tmux": "not in tmux"}
+    listed = {
+        "id": "cleared",
+        "name": "cleared",
+        "state": "idle, with a shell command it started in the background still running",
+        "mode": "not reported yet",
+        "overlay": "normal",
+        "tmux": "not in tmux",
+    }
     assert await call(sessions, tmp_path) == {"sessions": [listed], "focus": None}
 
 
@@ -117,10 +187,25 @@ async def test_a_session_at_its_prompt_with_a_subagent_working_in_the_background
         StatusReported(waiting.id, Report(Busy(), Stamp(1000)), at=2.1),
         Launched(waiting.id, AgentId("a1"), Stamp(1200)),
         Launched(waiting.id, AgentId("a2"), Stamp(1300)),
-        Stopped(waiting.id, "Started them.", mode=None, prompt=turn, again=False, heard=Stamp(1500), request=RequestId("stop")),
+        Stopped(
+            waiting.id,
+            "Started them.",
+            mode=None,
+            prompt=turn,
+            again=False,
+            heard=Stamp(1500),
+            request=RequestId("stop"),
+        ),
     ):
         await sessions.apply(event)
-    listed = {"id": "waiting", "name": "waiting", "state": "idle, with two subagents it started in the background still working", "mode": "not reported yet", "overlay": "normal", "tmux": "not in tmux"}
+    listed = {
+        "id": "waiting",
+        "name": "waiting",
+        "state": "idle, with two subagents it started in the background still working",
+        "mode": "not reported yet",
+        "overlay": "normal",
+        "tmux": "not in tmux",
+    }
     assert await call(sessions, tmp_path) == {"sessions": [listed], "focus": None}
 
 
@@ -145,7 +230,10 @@ def test_a_name_record_still_being_written_is_not_read(tmp_path: Path) -> None:
     transcript = tmp_path / "t.jsonl"
     named(transcript, "finished name")
     whole = transcript.read_bytes()
-    for unfinished in (b'{"type":"custom-title","customTitle":"half', '{"type":"custom-title","customTitle":"caf\u00e9'.encode()[:-1]):
+    for unfinished in (
+        b'{"type":"custom-title","customTitle":"half',
+        '{"type":"custom-title","customTitle":"caf\u00e9'.encode()[:-1],
+    ):
         transcript.write_bytes(whole + unfinished)
         assert session_name(transcript) == "finished name"
 
@@ -165,7 +253,9 @@ def test_a_transcript_read_on_gives_each_name_appended_to_it_and_a_record_once_i
     assert titles.name(transcript) == "second name"
 
 
-def test_a_transcript_written_anew_shorter_than_what_was_read_of_it_is_read_again_from_its_start(tmp_path: Path) -> None:
+def test_a_transcript_written_anew_shorter_than_what_was_read_of_it_is_read_again_from_its_start(
+    tmp_path: Path,
+) -> None:
     transcript = tmp_path / "t.jsonl"
     titles = Titles()
     named(transcript, "a long first name that was read")
@@ -179,44 +269,87 @@ async def test_a_transcript_whose_name_cannot_be_read_lists_the_session_by_its_p
     broken.transcript.write_text('{"type":"custom-title","sessionId":"broken"}\n')
     sessions = new_sessions(clock=VirtualClock())
     await sessions.apply(Joined(broken, "startup"))
-    assert await call(sessions, tmp_path) == {"sessions": [{"id": "broken", "name": "broken", "state": "not reported yet", "mode": "not reported yet", "overlay": "normal", "tmux": "not in tmux"}], "focus": None}
+    assert await call(sessions, tmp_path) == {
+        "sessions": [
+            {
+                "id": "broken",
+                "name": "broken",
+                "state": "not reported yet",
+                "mode": "not reported yet",
+                "overlay": "normal",
+                "tmux": "not in tmux",
+            }
+        ],
+        "focus": None,
+    }
 
 
 class Broken(FakeTerminals):
     """Terminals whose read of a server's panes breaks on a fault of hands' own."""
 
+    @override
     def sockets(self, directory: Path) -> NoReturn:
         raise ValueError("not enough values to unpack")
 
 
-async def test_a_pane_read_that_breaks_leaves_each_session_listed_and_saying_why_its_pane_is_missing(tmp_path: Path) -> None:
+async def test_a_pane_read_that_breaks_leaves_each_session_listed_and_saying_why_its_pane_is_missing(
+    tmp_path: Path,
+) -> None:
     sessions = new_sessions(clock=VirtualClock())
     await sessions.apply(Joined(membership(tmp_path, "plain"), "startup"))
-    listed = {"id": "plain", "name": "plain", "state": "not reported yet", "mode": "not reported yet", "overlay": "normal", "tmux": {"cannot_read": "ValueError: not enough values to unpack"}}
+    listed = {
+        "id": "plain",
+        "name": "plain",
+        "state": "not reported yet",
+        "mode": "not reported yet",
+        "overlay": "normal",
+        "tmux": {"cannot_read": "ValueError: not enough values to unpack"},
+    }
     assert await call(sessions, tmp_path, Broken()) == {"sessions": [listed], "focus": None}
 
 
 def test_the_tool_is_named_and_described_from_its_body() -> None:
-    tool = list_sessions_tool(new_sessions(clock=VirtualClock()), FakeTerminals(), processes(), Overlays(Home(Path("/nonexistent"))), Home(Path("/nonexistent")), {})
+    tool = list_sessions_tool(
+        new_sessions(clock=VirtualClock()),
+        FakeTerminals(),
+        processes(),
+        Overlays(Home(Path("/nonexistent"))),
+        Home(Path("/nonexistent")),
+        {},
+    )
     assert (tool.name, tool.required) == ("list_sessions", ())
     assert "running Claude Code sessions" in tool.description
 
 
-async def test_a_session_in_a_tmux_pane_is_listed_with_its_pane_and_its_screen_is_read_off_that_pane(tmp_path: Path) -> None:
+async def test_a_session_in_a_tmux_pane_is_listed_with_its_pane_and_its_screen_is_read_off_that_pane(
+    tmp_path: Path,
+) -> None:
     paned, plain = membership(tmp_path, "paned"), membership(tmp_path, "plain")
-    table = processes(Running(paned.pid, terminal=ControllingTerminal(10, foreground=True)), Running(plain.pid, terminal=ControllingTerminal(1, foreground=True)))
+    table = processes(
+        Running(paned.pid, terminal=ControllingTerminal(10, foreground=True)),
+        Running(plain.pid, terminal=ControllingTerminal(1, foreground=True)),
+    )
     environment = {"TMUX_TMPDIR": str(tmp_path)}
     socket = socket_directory(environment, USER) / "default"
-    terminals = FakeTerminals({socket: FakeServer([FakePane("%3", 10, "cc-hands", 2, screen="Do you want to proceed?")])})
+    terminals = FakeTerminals(
+        {socket: FakeServer([FakePane("%3", 10, "cc-hands", 2, screen="Do you want to proceed?")])}
+    )
     sessions = new_sessions(clock=VirtualClock())
     for member in (paned, plain):
         await sessions.apply(Joined(member, "startup"))
     pane = {"socket": str(socket), "pane": "%3", "session": "cc-hands", "window": 2}
     unreported = {"state": "not reported yet", "mode": "not reported yet", "overlay": "normal"}
-    assert await list_sessions_tool(sessions, terminals, table, Overlays(Home(tmp_path / "home")), Home(tmp_path / "home"), environment).body() == {
-        "sessions": [{"id": "paned", "name": "paned", **unreported, "tmux": pane}, {"id": "plain", "name": "plain", **unreported, "tmux": "not in tmux"}],
+    assert await list_sessions_tool(
+        sessions, terminals, table, Overlays(Home(tmp_path / "home")), Home(tmp_path / "home"), environment
+    ).body() == {
+        "sessions": [
+            {"id": "paned", "name": "paned", **unreported, "tmux": pane},
+            {"id": "plain", "name": "plain", **unreported, "tmux": "not in tmux"},
+        ],
         "focus": None,
     }
     read_screen = read_screen_tool(sessions, terminals, table, environment)
     assert await read_screen.body(session="paned") == {"screen": "Do you want to proceed?", "tmux": pane}
-    assert await read_screen.body(session="plain") == {"error": "plain runs in no tmux pane, and hands reads a screen only off one"}
+    assert await read_screen.body(session="plain") == {
+        "error": "plain runs in no tmux pane, and hands reads a screen only off one"
+    }

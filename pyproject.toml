@@ -45,7 +45,18 @@ hands-attention = "hands.sessions.attention:entry"
 # quickjs runs the phone pages' script (src/hands/voice/hands.js) in the test's own process, its jobs stepped by the test, so
 # the unit layer, which refuses a process start, holds for it.
 # playwright drives the installed Google Chrome through the phone's pages (tests/test_pages.py), and downloads no browser.
-dev = ["nltk>=3.10", "playwright>=1.50", "pyright>=1.1", "pytest>=8", "pytest-asyncio>=0.24", "pytest-reportlog>=1", "pytest-timeout>=2.3,<3", "quickjs>=1.19", "soundfile>=0.13"]
+dev = [
+    "nltk>=3.10",
+    "playwright>=1.50",
+    "pyrefly>=1.5.0",
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "pytest-reportlog>=1",
+    "pytest-timeout>=2.3,<3",
+    "quickjs>=1.19",
+    "ruff>=0.17.6",
+    "soundfile>=0.13",
+]
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]
@@ -61,27 +72,45 @@ packages = ["src/hands"]
 # hatch_build.py: the package carries fritter, built for macOS arm64, in a wheel and in a checkout's editable install.
 [tool.hatch.build.targets.wheel.hooks.custom]
 
-[tool.pyright]
-include = ["src", "tests", "scripts"]
-# What tests import from scripts/, as pytest's pythonpath below puts it on the path.
-extraPaths = ["scripts"]
-pythonVersion = "3.12"
-typeCheckingMode = "strict"
-reportMissingTypeStubs = false
-reportMatchNotExhaustive = "error"
+# The formatter's width is the one the comments are wrapped to (120 columns holds 87% of them), so code wraps where they do.
+# The target version is requires-python's, 3.12. wake-training's own pyproject has no [tool.ruff], so this one formats it too.
+[tool.ruff]
+line-length = 120
+# ruff formats the Python fences inside Markdown, and reflows the ones the docs align by hand: their comments lose the columns.
+extend-exclude = ["*.md"]
+
+# The lint set: the rule families strict configs commonly enable - pycodestyle, pyflakes, isort, bugbear, pyupgrade,
+# simplify, ruff's own, pytest style, comprehensions, and async. E501 is off: the formatter owns code's width, and the
+# comments and strings it does not wrap are the author's. RUF001 and RUF003 are off: the confusable characters they flag
+# are the ones the code means, such as the prompt glyph Claude Code draws, which screen matching compares by its exact code point.
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "PT", "C4", "ASYNC"]
+ignore = ["E501", "RUF001", "RUF003"]
+
+[tool.pyrefly]
+project-includes = ["src", "tests", "scripts"]
+# What tests import from scripts/, as pytest's pythonpath below puts it on the path, and what they import from one another
+# (conftest, fakechildren, ...), as pytest's rootdir puts it on the path for each test module. The fixtures run as child
+# scripts, which import their siblings from their own directory.
+search-path = ["scripts", "tests", "tests/fixtures"]
+python-version = "3.12.0"
+preset = "strict"
 
 # Scripts are measured by hand and read numpy and scipy untyped, so they are held to what their imports say (a name gone from
 # hands or from tests/ fails here) and not to strict typing of what they compute.
-[[tool.pyright.executionEnvironments]]
-root = "scripts"
-# What a script imports from tests/, as it puts it on its own path.
-extraPaths = ["scripts", "tests"]
-reportUnknownVariableType = "none"
-reportUnknownMemberType = "none"
-reportUnknownArgumentType = "none"
-reportUnknownParameterType = "none"
-reportUnknownLambdaType = "none"
-reportMissingTypeArgument = "none"
+[[tool.pyrefly.sub-config]]
+matches = "scripts"
+
+[tool.pyrefly.sub-config.errors]
+unknown-attribute-type = "ignore"
+unknown-from-error = "ignore"
+unknown-attribute-access = "ignore"
+implicit-any-type-argument = "ignore"
+unknown-variable-type = "ignore"
+implicit-any-parameter = "ignore"
+unknown-argument-type = "ignore"
+unknown-return-type = "ignore"
+implicit-any-lambda = "ignore"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -118,3 +147,4 @@ environments = ["sys_platform == 'darwin'"]
 # A new commit or tag rebuilds the checkout's own install, so `hands --version` there is the checkout's, and so does an
 # edit to fritter's source or its build, so the fritter in src/hands/bin is the checkout's.
 cache-keys = [{ file = "pyproject.toml" }, { file = "hatch_build.py" }, { file = "src/hands/packaged.py" }, { file = "fritter/go.mod" }, { file = "fritter/go.sum" }, { file = "fritter/**/*.go" }, { git = { commit = true, tags = true } }]
+

@@ -122,7 +122,9 @@ async def loaded(name: Literal["desk.loaded", "phone.loaded"], events: list[Wide
         pass
 
 
-async def test_the_desks_and_the_phones_smart_turn_loading_as_hands_starts_run_on_mlx_one_after_the_other(ports: Ports, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_desks_and_the_phones_smart_turn_loading_as_hands_starts_run_on_mlx_one_after_the_other(
+    ports: Ports, monkeypatch: pytest.MonkeyPatch
+) -> None:
     events, handed = list[WideEvent](), given(monkeypatch)
     # Silero, Pipecat's detector on the CPU, by the thread each is built on.
     detector, built = engaged.detector, list[str]()
@@ -152,7 +154,9 @@ async def test_the_desks_and_the_phones_smart_turn_loading_as_hands_starts_run_o
     assert sorted((event.event, event.outcome) for event in events) == [("desk.loaded", "ok"), ("phone.loaded", "ok")]
 
 
-async def test_a_verdict_asked_while_the_other_analyzers_is_inside_mlx_waits_for_it(ports: Ports, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_verdict_asked_while_the_other_analyzers_is_inside_mlx_waits_for_it(
+    ports: Ports, monkeypatch: pytest.MonkeyPatch
+) -> None:
     events, clock = list[WideEvent](), VirtualClock()
     # Pipecat's analyzer keeps the speech it judges, and times its verdict, by the `time` module's clocks.
     monkeypatch.setattr(base_smart_turn, "time", SimpleNamespace(monotonic=clock.now, perf_counter=clock.now))

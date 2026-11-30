@@ -38,7 +38,9 @@ def focused(home: Home) -> Focus:
     except OSError as error:
         return _unreadable(str(error))
     if _ID.fullmatch(written) is None:
-        return _unreadable(f"{home.focus} says {written.decode(errors='replace')!r}, which is no session id; focus a session again, or remove the file to focus none")
+        return _unreadable(
+            f"{home.focus} says {written.decode(errors='replace')!r}, which is no session id; focus a session again, or remove the file to focus none"
+        )
     return SessionId(written.decode())
 
 

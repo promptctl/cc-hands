@@ -21,17 +21,23 @@ from datetime import date, datetime, timedelta
 from functools import partial
 from importlib.metadata import metadata
 from pathlib import Path
-from typing import cast
+from typing import cast, override
 
+import clockwatch
 import huggingface_hub.constants
 import mlx.core as mx
 import mlx_whisper
 import nltk
+import offline
 import pytest
+import shards
+import timeouts
+from claudelogin import auth_status
+from fetches import Fetches, fetched_apart
+from fixtures import pins
+from fixtures.fakemachine import UNMANAGED
 from loguru import logger
 from packaging.specifiers import SpecifierSet
-from hands.voice.engaged import Hears
-from hands.voice.turnlife import Ears
 from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.frames.frames import ErrorFrame, Frame
 from pipecat.metrics.metrics import TurnMetricsData
@@ -40,35 +46,28 @@ from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.workers.runner import WorkerRunner
+from sentences import PUNKT_TAB
 
 from hands.brain import pinned
 from hands.brain.process import BrainStart
 from hands.clock import SYSTEM, Clock
-from hands.virtualclock import VirtualClock
-from hands.voice import dtln
 from hands.core.front import FrontUnread, InFront
 from hands.daemon import cli, watchdog
 from hands.sessions.audit import Entry, Record, SettingsEdited
-from hands.sessions.delta import BASELINING, PATIENCE, Deltas
 from hands.sessions.child import ChildrenOn, SpawnedChildren
-from hands.sessions.pseudoterminal import SpawnedPseudoterminals
+from hands.sessions.delta import BASELINING, PATIENCE, Deltas
 from hands.sessions.home import Home
+from hands.sessions.pseudoterminal import SpawnedPseudoterminals
 from hands.sessions.registry import Sessions, untyped
 from hands.sessions.registry import unread as reads_no_panes
 from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
-from hands.voice import streaming, transcription
+from hands.virtualclock import VirtualClock
+from hands.voice import dtln, streaming, transcription
+from hands.voice.engaged import Hears
 from hands.voice.mlxthread import OnMLX
 from hands.voice.ptt import Gate, GateWritten, KeyedAudio, PushToTalk
-from claudelogin import auth_status
-from sentences import PUNKT_TAB
-from fetches import Fetches, fetched_apart
-from fixtures import pins
-from fixtures.fakemachine import UNMANAGED
-import offline
-import clockwatch
-import shards
-import timeouts
+from hands.voice.turnlife import Ears
 
 
 def in_ci[R: pytest.TestReport | pytest.CollectReport](report: R) -> R:
@@ -101,9 +100,23 @@ CALLED = pytest.StashKey[pytest.TestReport]()
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    parser.addoption("--layer", choices=LAYERS, help="hold the run to the unit layer (tests/offline.py): `unit` runs the tests not marked outside, `audit` those that are, each expected to be refused")
-    parser.addoption("--shard", type=shards.Shard.parse, default=shards.WHOLE, metavar="K/N", help="run the Kth of N shards of the tests this run would run (tests/shards.py): CI's jobs each run one, and the N of them are the whole")
-    parser.addoption("--record-decodes", action="store_true", help="a test that passes on the real pair writes the recording of the run it made (tests/recordings.py)")
+    parser.addoption(
+        "--layer",
+        choices=LAYERS,
+        help="hold the run to the unit layer (tests/offline.py): `unit` runs the tests not marked outside, `audit` those that are, each expected to be refused",
+    )
+    parser.addoption(
+        "--shard",
+        type=shards.Shard.parse,
+        default=shards.WHOLE,
+        metavar="K/N",
+        help="run the Kth of N shards of the tests this run would run (tests/shards.py): CI's jobs each run one, and the N of them are the whole",
+    )
+    parser.addoption(
+        "--record-decodes",
+        action="store_true",
+        help="a test that passes on the real pair writes the recording of the run it made (tests/recordings.py)",
+    )
 
 
 def refused[R: pytest.TestReport](report: R, layer: str | None) -> R:
@@ -168,7 +181,9 @@ def quarantine(item: pytest.Item, marker: pytest.Mark, today: date) -> Quarantin
     ticket, until = (marker.args[0] if len(marker.args) == 1 else None), marker.kwargs.get("until")
     # [LAW:no-silent-failure] a spelling the rule would silently ignore, as a keyword it does not read, is refused.
     if not (isinstance(ticket, str) and ticket and isinstance(until, str) and set(marker.kwargs) == {"until"}):
-        return Refusal(f'{item.nodeid} is quarantined without its ticket and its date: quarantined("<ticket id>", until="YYYY-MM-DD")')
+        return Refusal(
+            f'{item.nodeid} is quarantined without its ticket and its date: quarantined("<ticket id>", until="YYYY-MM-DD")'
+        )
     if (day := iso_day(until)) is None:
         return Refusal(f'{item.nodeid} is quarantined until "{until}", which is not a date: until="YYYY-MM-DD"')
     held = Quarantine(ticket, day)
@@ -218,7 +233,12 @@ def layered(config: pytest.Config, items: list[pytest.Item], layer: str) -> None
     if layer == "audit":
         for item in kept:
             # First, since pytest reads the first xfail on a test: a quarantine's non-strict one would let a mark nothing refuses pass.
-            item.add_marker(pytest.mark.xfail(reason="marked outside, and nothing the hold refuses stopped it: drop the mark", strict=True), append=False)
+            item.add_marker(
+                pytest.mark.xfail(
+                    reason="marked outside, and nothing the hold refuses stopped it: drop the mark", strict=True
+                ),
+                append=False,
+            )
 
 
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
@@ -270,7 +290,9 @@ def captured_under(received: Iterable[GateWritten | KeyedAudio]) -> list[tuple[G
 
 
 @asynccontextmanager
-async def consuming(key: PushToTalk, take: Callable[[GateWritten | KeyedAudio], Awaitable[object]]) -> AsyncGenerator[None]:
+async def consuming(
+    key: PushToTalk, take: Callable[[GateWritten | KeyedAudio], Awaitable[object]]
+) -> AsyncGenerator[None]:
     """The pipeline's input from `key`, from its first write on, each gate write and each frame, handed to `take` in order
     as the keyed microphone's forwarding task hands it on, while the block runs: to a queue a test reads, or to a pipeline."""
 
@@ -314,7 +336,7 @@ def taken(errors: list[str]) -> list[str]:
 # [LAW:locality-or-seam] the one place tests build the session registry, so a change to its constructor is one edit here.
 # A test passes, by the constructor's own names, what its behavior rests on: the clock it runs on, the audit it reads,
 # its typist or sinks. The clock has no default: a test on the machine's clock names SYSTEM, where the clock boundary
-# sees it. Left unannotated on purpose: `partial[Sessions]` would stop pyright checking those names and types.
+# sees it. Left unannotated on purpose: `partial[Sessions]` would stop pyrefly checking those names and types.
 new_sessions = partial(Sessions, record=lambda _: None, typist=untyped, keyboards=reads_no_panes)
 
 
@@ -347,7 +369,8 @@ def model_facts(load: WideEvent) -> dict[str, Fact]:
     """A model load's facts of its own: every load says how big the process was as it ended and how much it grew, which
     are taken off here once they are shown to be there (hands.voice.loads)."""
     facts = dict(load.facts)
-    assert isinstance(facts.pop("footprint_mb"), float) and isinstance(facts.pop("process_grew_mb"), float), load.facts
+    assert isinstance(facts.pop("footprint_mb"), float), load.facts
+    assert isinstance(facts.pop("process_grew_mb"), float), load.facts
     return facts
 
 
@@ -362,6 +385,7 @@ LOOK_SECS = 0.01
 class BrokenClock(VirtualClock):
     """A clock whose sleep fails."""
 
+    @override
     def sleep(self, seconds: float) -> asyncio.Future[None]:
         broken: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         broken.set_exception(RuntimeError("no timer"))
@@ -372,16 +396,30 @@ class RealWall(VirtualClock):
     """Deadlines that pass only when a test moves them, on the machine's wall clock: git and gh stamp what they write
     with the real time, and a delta compares its baselines with those stamps."""
 
+    @override
     def wall(self) -> datetime:
         return SYSTEM.wall()
 
 
-def patient[D: Deltas](kind: type[D], record: Record, on: ChildrenOn, clock: VirtualClock | None = None, baselining: float = BASELINING, patience: float = PATIENCE) -> D:
+def patient[D: Deltas](
+    kind: type[D],
+    record: Record,
+    on: ChildrenOn,
+    clock: VirtualClock | None = None,
+    baselining: float = BASELINING,
+    patience: float = PATIENCE,
+) -> D:
     """A `kind` of Deltas on a clock that moves only when the test moves it: a test asserts what a baseline or a reading found,
     never whether a loaded machine's git found it in time. No deadline runs down, git's and gh's included, until a test
     spends it; a git that never ends is ended by the suite's timeout. Its git and gh are the children `on` makes, on that
     clock: SpawnedChildren's in an `outside` test, a fake's (fakechildren.Programs) in any other."""
-    return kind(record=record, inherited=os.environ, baselining=baselining, patience=patience, children=on(clock or RealWall(), record))
+    return kind(
+        record=record,
+        inherited=os.environ,
+        baselining=baselining,
+        patience=patience,
+        children=on(clock or RealWall(), record),
+    )
 
 
 async def settled(steps: int = 100) -> None:
@@ -404,7 +442,9 @@ async def patiently(done: Callable[[], bool], moved: Callable[[], object]) -> No
     while not done():
         if still == patience:
             # The clock beside the looking tells a loop held by other work from one that sat free.
-            stall = TimeoutError(f"nothing moved through {PATIENCE_SECS}s of looking, {loop.time() - since:.1f}s on the clock, at {seen!r}, while waiting on {done!r}")
+            stall = TimeoutError(
+                f"nothing moved through {PATIENCE_SECS}s of looking, {loop.time() - since:.1f}s on the clock, at {seen!r}, while waiting on {done!r}"
+            )
             # [LAW:nothing-unseen] a stall seen only on CI can be read only from its failure: where everything was.
             stall.add_note(timeouts.stalled())
             raise stall
@@ -454,7 +494,15 @@ def chained(error: BaseException | None) -> Iterator[BaseException]:
             case BaseException() as each if id(each) not in seen:
                 seen.add(id(each))
                 yield each
-                pending += [each.__cause__, each.__context__, *(cast(BaseExceptionGroup[BaseException], each).exceptions if isinstance(each, BaseExceptionGroup) else ())]
+                pending += [
+                    each.__cause__,
+                    each.__context__,
+                    *(
+                        cast(BaseExceptionGroup[BaseException], each).exceptions
+                        if isinstance(each, BaseExceptionGroup)
+                        else ()
+                    ),
+                ]
             case _:
                 pass
 
@@ -499,6 +547,7 @@ PAIRS = Pairs()
 def no_streaming_weights(monkeypatch: pytest.MonkeyPatch) -> None:
     """Building the voice hears holds with a pair that hears no word: its load would fetch 2.5 GB of weights, which no
     test is about but the ones that ask for the real models."""
+
     def unspoken(_gating: int) -> Callable[[OnMLX], Unspoken]:
         return lambda _on: Unspoken()
 
@@ -621,7 +670,9 @@ def hook_argv(event: str) -> list[str]:
 def skill_command(skill: str, *arguments: str) -> str:
     """The command a skill of the plugin runs, as Claude Code runs its `!` line: through a shell, with $ARGUMENTS the
     arguments given."""
-    [line] = [each for each in (PLUGIN / "skills" / skill / "SKILL.md").read_text().splitlines() if each.startswith("!`")]
+    [line] = [
+        each for each in (PLUGIN / "skills" / skill / "SKILL.md").read_text().splitlines() if each.startswith("!`")
+    ]
     return line.removeprefix("!`").removesuffix("`").replace("$ARGUMENTS", " ".join(arguments))
 
 
@@ -630,24 +681,42 @@ def pytest_configure(config: pytest.Config) -> None:
     machine whose system directories break it stops the suite, naming what they hold. And pytest's cache is there for
     the run to fetch into, and a fixture shared by many tests counts against none of their timeouts (tests/timeouts.py)."""
     if not config.pluginmanager.has_plugin("timeout"):
-        raise pytest.UsageError("pytest-timeout bounds every test the suite runs, and it is off: --timeout=0 lifts the bound")
+        raise pytest.UsageError(
+            "pytest-timeout bounds every test the suite runs, and it is off: --timeout=0 lifts the bound"
+        )
     if config.getoption("layer", None) == "audit":
         config.option.timeout = AUDIT_TIMEOUT
     config.pluginmanager.register(timeouts, "timeouts")
     # The cost file prices the unit layer's tests and no others', so the unit layer is what the plugin cuts, and `make check` is a cut of 1 of 1 through it: a cost file it never read would be one only CI's jobs find broken.
     if config.getoption("layer", None) == "unit":
-        config.pluginmanager.register(shards.Sharding(cast(shards.Shard, config.getoption("shard", shards.WHOLE)), shards.Costs.load(shards.COSTS)), "shards")
+        config.pluginmanager.register(
+            shards.Sharding(
+                cast(shards.Shard, config.getoption("shard", shards.WHOLE)), shards.Costs.load(shards.COSTS)
+            ),
+            "shards",
+        )
     elif config.getoption("shard", shards.WHOLE) != shards.WHOLE:
         raise pytest.UsageError("--shard cuts the unit layer, which the cost file prices: run it with --layer=unit")
     clockwatch.register(config, clockwatch.TO_MOVE, clockwatch.PERMANENT, needs_the_outside)
     if not config.pluginmanager.has_plugin("cacheprovider"):
-        raise pytest.UsageError("the run fetches what its tests need into pytest's cache, and the cache provider is off")
+        raise pytest.UsageError(
+            "the run fetches what its tests need into pytest's cache, and the cache provider is off"
+        )
     if claude := shutil.which("claude", path=SYSTEM_PATH):
-        raise pytest.UsageError(f"{claude} is on SYSTEM_PATH, which the tests give children as a PATH with no Claude Code")
+        raise pytest.UsageError(
+            f"{claude} is on SYSTEM_PATH, which the tests give children as a PATH with no Claude Code"
+        )
     if python := shutil.which("python3", path=SYSTEM_PATH):
-        version = subprocess.run([python, "-c", "import platform; print(platform.python_version())"], capture_output=True, text=True, check=True).stdout.strip()
+        version = subprocess.run(
+            [python, "-c", "import platform; print(platform.python_version())"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
         if version in SpecifierSet(metadata("hands")["Requires-Python"]):
-            raise pytest.UsageError(f"{python} is Python {version}, new enough for hands, on SYSTEM_PATH, which the tests give children as a PATH with no such Python")
+            raise pytest.UsageError(
+                f"{python} is Python {version}, new enough for hands, on SYSTEM_PATH, which the tests give children as a PATH with no such Python"
+            )
 
 
 # The names a test takes from the machine as they are: macOS's per-user temporary directory, and CI's word that the run
@@ -671,10 +740,14 @@ def without_claude(path: str, links: Path) -> str:
                 (copy / entry.name).symlink_to(entry)
         return str(copy)
 
-    return os.pathsep.join(kept(index, directory) for index, directory in enumerate(path.split(os.pathsep)) if os.path.isabs(directory))
+    return os.pathsep.join(
+        kept(index, directory) for index, directory in enumerate(path.split(os.pathsep)) if os.path.isabs(directory)
+    )
 
 
-def hermetic(machine: Mapping[str, str], path: str, hub: str, sentences: Path, home: Path, sockets: Path) -> dict[str, str]:
+def hermetic(
+    machine: Mapping[str, str], path: str, hub: str, sentences: Path, home: Path, sockets: Path
+) -> dict[str, str]:
     """The environment the run and each test run in, from the `machine`'s: the names PASSED, a `path` of its tools, the
     Hugging Face `hub` cache the run fetched the weights into and the hub offline, NLTK's data looked for first in
     `sentences`, no git config but a repository's own and one identity to commit as, as git's own test suite gives itself, one UTF-8 locale whatever the machine's, and a
@@ -713,7 +786,9 @@ class Run:
 RUN = pytest.StashKey[Run]()
 
 
-def entered(monkeypatch: pytest.MonkeyPatch, machine: dict[str, str], tools: str, sentences: Path, home: Path) -> Generator[dict[str, str]]:
+def entered(
+    monkeypatch: pytest.MonkeyPatch, machine: dict[str, str], tools: str, sentences: Path, home: Path
+) -> Generator[dict[str, str]]:
     """[LAW:single-enforcer] the hermetic environment, and nothing else but pytest's own names, as the process's own while
     the generator is held, with `home` and a tmux socket directory that hold nothing. The sockets sit under /tmp, not
     pytest's basetemp: a socket's path holds 104 bytes on macOS, and basetemp under macOS's TMPDIR leaves no room for
@@ -769,17 +844,39 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
     dtln_models = config.cache.mkdir("dtln-aec")
     monkeypatch.setattr(dtln, "CACHE", dtln_models)
     runtime = config.cache.mkdir("onnxruntime-web")
-    fetches = Fetches(nltk_data, wake_word, claude_code, config.cache.mkdir("mock-anthropic"), dtln_models, runtime, machine, unit=held(config))
+    fetches = Fetches(
+        nltk_data,
+        wake_word,
+        claude_code,
+        config.cache.mkdir("mock-anthropic"),
+        dtln_models,
+        runtime,
+        machine,
+        unit=held(config),
+    )
     # The fetches' lines go to the terminal below what this process has written to it.
     terminal.flush()
     fetched_apart(fetches)
     if not held(config):
         write(f"offline: nothing past loopback and no Claude Code policy from here ({offline.hold()})\n")
     else:
-        hold = offline.hold(offline.Unit((Path(huggingface_hub.constants.HF_HUB_CACHE), Path(huggingface_hub.constants.HF_XET_CACHE), wake_word, dtln_models)))
-        write(f"unit layer ({layer}): nothing outside the process, no fetched weight read and no Claude Code policy from here ({hold})\n")
+        hold = offline.hold(
+            offline.Unit(
+                (
+                    Path(huggingface_hub.constants.HF_HUB_CACHE),
+                    Path(huggingface_hub.constants.HF_XET_CACHE),
+                    wake_word,
+                    dtln_models,
+                )
+            )
+        )
+        write(
+            f"unit layer ({layer}): nothing outside the process, no fetched weight read and no Claude Code policy from here ({hold})\n"
+        )
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
-    config.stash[RUN] = Run(machine, tools, sentences, wake_word, pinned.PIN.claude(claude_code), fetches.mock_binary(), runtime)
+    config.stash[RUN] = Run(
+        machine, tools, sentences, wake_word, pinned.PIN.claude(claude_code), fetches.mock_binary(), runtime
+    )
 
 
 @pytest.fixture(scope="session")
@@ -789,7 +886,9 @@ def machine(pytestconfig: pytest.Config) -> dict[str, str]:
 
 
 @pytest.fixture(autouse=True)
-def environment(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory, pytestconfig: pytest.Config) -> Generator[dict[str, str]]:
+def environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory, pytestconfig: pytest.Config
+) -> Generator[dict[str, str]]:
     """Each test runs in the hermetic environment afresh, whatever a test before it left, with a HOME and a tmux socket
     directory of its own that hold nothing, as pytest's own pytester gives each of its runs, so ~/.claude, ~/.hands,
     ~/.gitconfig and ~/.config are all empty and no tmux server is found. [LAW:single-enforcer] conftest is the one owner
@@ -820,11 +919,11 @@ async def running(processors: list[FrameProcessor], observers: Sequence[BaseObse
     errors: list[ErrorFrame] = []
 
     @worker.event_handler("on_pipeline_started")
-    async def _started(_worker: PipelineWorker, _frame: Frame) -> None:  # pyright: ignore[reportUnusedFunction]
+    async def _started(_worker: PipelineWorker, _frame: Frame) -> None:
         started.set()
 
     @worker.event_handler("on_pipeline_error")
-    async def _failed(_worker: PipelineWorker, error: ErrorFrame) -> None:  # pyright: ignore[reportUnusedFunction]
+    async def _failed(_worker: PipelineWorker, error: ErrorFrame) -> None:
         errors.append(error)
 
     runner = WorkerRunner(handle_sigint=False)
@@ -844,7 +943,9 @@ def fritter() -> Path:
     return PACKAGED
 
 
-def onboard(brain: Path, settings: bytes = b'{"syncClaudeAiSkills": false, "syncClaudeAiPlugins": false}', trusted: bool = True) -> None:
+def onboard(
+    brain: Path, settings: bytes = b'{"syncClaudeAiSkills": false, "syncClaudeAiPlugins": false}', trusted: bool = True
+) -> None:
     """A brain home Claude Code has been through its onboarding on, holding `settings`; the directory it runs in trusted, as
     Claude Code trusts it, by a directory above it, unless not `trusted`."""
     # A brain whose pinned claude is already in place is onboarded the same.
@@ -1300,7 +1401,9 @@ class ScriptedEars:
         if self.thinking is not None:
             await self.thinking.wait()
         complete = self._verdicts.pop(0)
-        return complete, TurnMetricsData(processor="test", is_complete=complete, probability=0.9 if complete else 0.1, e2e_processing_time_ms=40.0)
+        return complete, TurnMetricsData(
+            processor="test", is_complete=complete, probability=0.9 if complete else 0.1, e2e_processing_time_ms=40.0
+        )
 
     def clear(self) -> None:
         self.cleared += 1

@@ -1,20 +1,35 @@
 """What sessions say to the user unasked: announcements spoken as written, moments the intermediary explains."""
 
 import json
-from itertools import pairwise
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import PurePath
 
 from pipecat.frames.frames import DataFrame, Frame, UninterruptibleFrame
 
 from hands.core.attention import Amount, Attention, Overlay, Route, progress_route
-from hands.core.effects import Allow, Answers, Approve, Asking, Decision, Deny, Heard, KeepPlanning, ModeAfterPlan, Narrate, Progress, SessionGone, Tell
-from hands.core.occurrences import route as occurrence_route, said as occurrence_said
-from hands.core.playback import hands_says
+from hands.core.effects import (
+    Allow,
+    Answers,
+    Approve,
+    Asking,
+    Decision,
+    Deny,
+    Heard,
+    KeepPlanning,
+    ModeAfterPlan,
+    Narrate,
+    Progress,
+    SessionGone,
+    Tell,
+)
+from hands.core.occurrences import route as occurrence_route
+from hands.core.occurrences import said as occurrence_said
 from hands.core.pending import Finished, Mentioned, News, Pending, Unread, Working, went_on
-from hands.core.progress import lowered, said
 from hands.core.permissions import Answered, NotWaiting, Outcome, Unfit
+from hands.core.playback import hands_says
+from hands.core.progress import lowered, said
 from hands.core.session import AskedQuestion, Blocker, Permission, Plan, PromptId, Question, SessionId
 from hands.core.summaries import bounded
 from hands.core.turn import AgentTask
@@ -158,7 +173,9 @@ def _teller(heard: Heard) -> SessionId:
             return session
 
 
-async def _mentioned(route: Route, told: Tell, utterance: Utterance, queue_frame: Callable[[Frame], Awaitable[None]]) -> None:
+async def _mentioned(
+    route: Route, told: Tell, utterance: Utterance, queue_frame: Callable[[Frame], Awaitable[None]]
+) -> None:
     match route:
         case "brief" | "full":
             await queue_frame(Unprompted(Mentioned(told.session, told.occurrence, route), (utterance,)))
@@ -167,7 +184,13 @@ async def _mentioned(route: Route, told: Tell, utterance: Utterance, queue_frame
             utterance.settle("noted")
 
 
-def _routed(route: Route, progress: Progress, utterance: Utterance, play: Callable[[Progress, Amount, Utterance], None], working: Callable[[], None]) -> None:
+def _routed(
+    route: Route,
+    progress: Progress,
+    utterance: Utterance,
+    play: Callable[[Progress, Amount, Utterance], None],
+    working: Callable[[], None],
+) -> None:
     match route:
         case "brief" | "full":
             working()
@@ -182,12 +205,22 @@ def frames(pending: Pending, names: Names) -> Saying:
     # [LAW:one-type-per-behavior] the route is the pending thing's own variant: Narrate needs a model to explain, the rest are said as written.
     match pending:
         case Narrate(moment=moment):
-            return InOwnWords(narration(moment, names), f"{names(moment.session)} is waiting on you about {_what(moment.on)}.", moment.session)
+            return InOwnWords(
+                narration(moment, names),
+                f"{names(moment.session)} is waiting on you about {_what(moment.on)}.",
+                moment.session,
+            )
         case Finished(session=session, news=news, amount=amount):
             name = names(session)
-            return InOwnWords(told(session, name, news, amount), f"{name} finished {_turns(news)}, and I could not tell it.", session)
+            return InOwnWords(
+                told(session, name, news, amount), f"{name} finished {_turns(news)}, and I could not tell it.", session
+            )
         case Unread(session=session):
-            return AsWritten(line_frame(hands_says(f"{names(session)} finished a turn, and I could not read it."), append_to_context=False))
+            return AsWritten(
+                line_frame(
+                    hands_says(f"{names(session)} finished a turn, and I could not read it."), append_to_context=False
+                )
+            )
         case SessionGone(session=session):
             return AsWritten(line_frame(hands_says(f"The session {names(session)} is gone.")))
         case Mentioned(session=session, occurrence=occurrence, amount=amount):
@@ -196,7 +229,9 @@ def frames(pending: Pending, names: Names) -> Saying:
         case Working(session=session, of=of, doings=doings):
             # Said as written: what it is doing is arithmetic over its calls, with nothing for a model to add; the session
             # listing says what it last set out to do [LAW:one-source-of-truth].
-            return AsWritten(line_frame(hands_says(f"{_doer(names(session), of)}: {said(doings)}."), append_to_context=False))
+            return AsWritten(
+                line_frame(hands_says(f"{_doer(names(session), of)}: {said(doings)}."), append_to_context=False)
+            )
 
 
 def _doer(name: str, of: frozenset[PromptId] | AgentTask) -> str:
@@ -217,7 +252,9 @@ def told(session: SessionId, name: str, news: Sequence[News], amount: Amount) ->
     """
     # [LAW:single-enforcer] one bound for the whole telling, shared among its turns, however many were folded into it.
     shown = REPLY_SHOWN // len(news)
-    accounts = _account(news[0], shown) + "".join(f"{_then(before, each)}{_account(each, shown)}" for before, each in pairwise(news))
+    accounts = _account(news[0], shown) + "".join(
+        f"{_then(before, each)}{_account(each, shown)}" for before, each in pairwise(news)
+    )
     asked = news[-1].asked
     ending = (
         f"It is waiting on the user's answer to this, so end by asking it, with what it refers to, so they can answer without looking at the screen: {asked}"
@@ -231,7 +268,11 @@ def told(session: SessionId, name: str, news: Sequence[News], amount: Amount) ->
 
 
 def _account(news: News, shown: int) -> str:
-    reply = f"The last thing it said was:\n\n{bounded(news.reply, shown)}\n\n" if news.reply is not None else "It said nothing. "
+    reply = (
+        f"The last thing it said was:\n\n{bounded(news.reply, shown)}\n\n"
+        if news.reply is not None
+        else "It said nothing. "
+    )
     facts = f"From its record, hands adds: {news.facts} " if news.facts else ""
     return f"{reply}{facts}"
 
@@ -257,7 +298,9 @@ def _asks(on: Blocker) -> str:
             return f"is waiting for permission to use {tool} with this input: {shown}."
         case Question(asked=asked):
             # Shown whole, however long: a question cut short cannot be answered.
-            return "is asking the user:\n" + "\n".join(f"{number}. {_question(question)}" for number, question in enumerate(asked, 1))
+            return "is asking the user:\n" + "\n".join(
+                f"{number}. {_question(question)}" for number, question in enumerate(asked, 1)
+            )
         case Plan(text=text):
             # Shown whole, however long: the model can only summarise what it was given.
             return f"has a plan for the user to approve:\n{text}\n"
@@ -297,8 +340,15 @@ def _use(on: Permission, saying: Callable[[str], str]) -> str:
 
 def _question(question: AskedQuestion) -> str:
     several = " More than one may be chosen." if question.several else ""
-    options = "; ".join(option.label if option.description is None else f"{option.label} ({option.description})" for option in question.options)
-    return f"{question.question} Options: {options}.{several}" if options else f"{question.question} Answered in the user's own words."
+    options = "; ".join(
+        option.label if option.description is None else f"{option.label} ({option.description})"
+        for option in question.options
+    )
+    return (
+        f"{question.question} Options: {options}.{several}"
+        if options
+        else f"{question.question} Answered in the user's own words."
+    )
 
 
 def _ask_user(on: Blocker) -> str:

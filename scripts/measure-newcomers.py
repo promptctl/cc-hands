@@ -26,11 +26,11 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from measuring import AMI_AUDIO, AMI_TEST, LEAD, RATE, fetched, meeting_turns, mono, turn
 
 from hands.voice import engaged, mlxthread, streaming
 from hands.voice.mlxthread import OnMLX
 from hands.voice.streaming import MEL_HOP, SUBSAMPLING, through
-from measuring import AMI_AUDIO, AMI_TEST, LEAD, RATE, fetched, meeting_turns, mono, turn
 
 USERS = (1, 2, 5)
 NEWCOMERS = (1, 3)
@@ -43,8 +43,8 @@ def decided(on: OnMLX, session: Any, clips: list[tuple[np.ndarray, ...]]) -> lis
 
     [LAW:one-source-of-truth] decided as the session decides it, the one decision that masks each speaker's stream:
     mlx-audio's own `speaker_activity`, at the session's threshold, on the run's own grid of encoder frames."""
-    import mlx.core as mx  # pyright: ignore[reportMissingTypeStubs]
-    from mlx_audio.stt.models.nemotron_asr.speaker_streaming import speaker_activity  # pyright: ignore[reportMissingTypeStubs]
+    import mlx.core as mx
+    from mlx_audio.stt.models.nemotron_asr.speaker_streaming import speaker_activity
 
     diarizer = session.diarization_model
     state, fed, cuts, probs = diarizer.init_streaming_state(), 0, list[list[int]](), list[np.ndarray]()
@@ -95,7 +95,11 @@ def main() -> None:
     missed: Counter[tuple[str, str, str]] = Counter()
     for name in AMI_TEST:
         audio = mono(fetched(directory, AMI_AUDIO.format(name)))
-        alone = [t for t in meeting_turns(directory, name, len(audio) / RATE, before=LEAD, after=engaged.STOP_SECS) if t.end - t.start <= LONGEST]
+        alone = [
+            t
+            for t in meeting_turns(directory, name, len(audio) / RATE, before=LEAD, after=engaged.STOP_SECS)
+            if t.end - t.start <= LONGEST
+        ]
         for user, newcomer in itertools.permutations(sorted({t.person for t in alone}), 2):
             mine, theirs = [t for t in alone if t.person == user], [t for t in alone if t.person == newcomer]
             if len(mine) <= max(USERS) or len(theirs) <= max(NEWCOMERS):
@@ -103,18 +107,31 @@ def main() -> None:
             for users, newcomers, order in itertools.product(USERS, NEWCOMERS, ("newcomer first", "user first")):
                 shared = (theirs[max(NEWCOMERS)], mine[max(USERS)])
                 first, second = shared if order == "newcomer first" else shared[::-1]
-                joined = (turn(audio, first.start, first.end, 0.0), turn(audio, second.start, second.end, engaged.STOP_SECS))
-                earlier = [(turn(audio, t.start, t.end, engaged.STOP_SECS),) for t in (*mine[:users], *theirs[:newcomers])]
-                *each, together = mlxthread.call(lambda on: decided(on, session, [*earlier, joined]))
+                joined = (
+                    turn(audio, first.start, first.end, 0.0),
+                    turn(audio, second.start, second.end, engaged.STOP_SECS),
+                )
+                earlier = [
+                    (turn(audio, t.start, t.end, engaged.STOP_SECS),) for t in (*mine[:users], *theirs[:newcomers])
+                ]
+                *each, together = mlxthread.call(
+                    lambda on, earlier=earlier, joined=joined: decided(on, session, [*earlier, joined])
+                )
                 got_new, got_user = map(speaker, together if order == "newcomer first" else together[::-1])
-                outcome = judged({speaker(e) for e, in each[:users]}, {speaker(e) for e, in each[users:]}, got_user, got_new)
+                outcome = judged(
+                    {speaker(e) for (e,) in each[:users]}, {speaker(e) for (e,) in each[users:]}, got_user, got_new
+                )
                 tally.setdefault((users, newcomers, order), Counter())[outcome] += 1
                 missed[(name, user, newcomer)] += outcome != "right"
         print(f"{name}: done", file=sys.stderr, flush=True)
     for (users, newcomers, order), outcomes in sorted(tally.items()):
-        print(f"user heard alone in {users} turns, newcomer in {newcomers}, {order}: {outcomes['right']}/{outcomes.total()} right; {dict(outcomes - Counter(right=outcomes['right']))}")
+        print(
+            f"user heard alone in {users} turns, newcomer in {newcomers}, {order}: {outcomes['right']}/{outcomes.total()} right; {dict(outcomes - Counter(right=outcomes['right']))}"
+        )
     people = {(user, newcomer) for _, user, newcomer in missed}
-    print(f"pairs: {len(missed)} of a meeting's people, {len(people)} of people; {sum(1 for n in missed.values() if n)} with a joined clip not right")
+    print(
+        f"pairs: {len(missed)} of a meeting's people, {len(people)} of people; {sum(1 for n in missed.values() if n)} with a joined clip not right"
+    )
     for (name, user, newcomer), n in missed.most_common():
         if n:
             print(f"  {name} user {user} newcomer {newcomer}: {n} of {len(USERS) * len(NEWCOMERS) * 2}")

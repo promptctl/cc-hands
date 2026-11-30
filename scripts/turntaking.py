@@ -23,7 +23,9 @@ def heard_in(sound: Stretch, start: float, end: float) -> bool:
     return start < end and sound.start < end and sound.end > start
 
 
-def turns(spoken: list[Stretch], sounds: list[Stretch], recorded: float, before: float = 0.0, after: float = 0.0) -> list[Stretch]:
+def turns(
+    spoken: list[Stretch], sounds: list[Stretch], recorded: float, before: float = 0.0, after: float = 0.0
+) -> list[Stretch]:
     """Each person's spoken stretches, merged across gaps under GAP, that are at least SHORTEST long, that nobody else
     sounds in, and that nobody sounds in the `before` ahead of or the `after` past, the recording, `recorded` seconds
     long, holding both silences: a turn that ends in `after` of silence."""
@@ -43,5 +45,9 @@ def turns(spoken: list[Stretch], sounds: list[Stretch], recorded: float, before:
         return heard_in(sound, turn.start - before, turn.end + after)
 
     # A transcript says nothing outside the recording, so a turn at either end of it is not known to be set in silence.
-    held = [turn for turn in merged if turn.end - turn.start >= SHORTEST and 0 <= turn.start - before and turn.end + after <= recorded]
+    held = [
+        turn
+        for turn in merged
+        if turn.end - turn.start >= SHORTEST and turn.start - before >= 0 and turn.end + after <= recorded
+    ]
     return [turn for turn in held if not any(heard_over(turn, sound) for sound in sounds)]

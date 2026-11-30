@@ -67,28 +67,41 @@ async def broken(session: str) -> Result:
 
 def run(recorded: list[Entry]) -> WideEvent:
     [event] = recorded
-    assert isinstance(event, WideEvent) and event.event == "tool.run"
+    assert isinstance(event, WideEvent)
+    assert event.event == "tool.run"
     return event
 
 
 async def test_an_audited_tool_keeps_its_schema() -> None:
     plain = tool(echo)
     wrapped = audited(SYSTEM, plain, lambda _: None)
-    assert (wrapped.name, wrapped.description, wrapped.input_schema) == (plain.name, plain.description, plain.input_schema)
+    assert (wrapped.name, wrapped.description, wrapped.input_schema) == (
+        plain.name,
+        plain.description,
+        plain.input_schema,
+    )
 
 
 async def test_a_call_that_returns_is_one_event_with_what_it_was_given_and_handed_back() -> None:
     recorded: list[Entry] = []
     assert await audited(SYSTEM, tool(echo), recorded.append).body(text="hi") == {"said": "hi"}
     event = run(recorded)
-    assert (event.outcome, event.error, event.facts) == ("ok", None, {"tool": "echo", "called": Called({"text": "hi"}, {"said": "hi"})})
+    assert (event.outcome, event.error, event.facts) == (
+        "ok",
+        None,
+        {"tool": "echo", "called": Called({"text": "hi"}, {"said": "hi"})},
+    )
 
 
 async def test_a_call_whose_result_refuses_it_is_one_failed_event_saying_why() -> None:
     recorded: list[Entry] = []
     result = await audited(SYSTEM, tool(refusing), recorded.append).body(session="x")
     event = run(recorded)
-    assert (event.outcome, event.error, event.facts) == ("failed", "no running session has the id 'x'", {"tool": "refusing", "called": Called({"session": "x"}, result)})
+    assert (event.outcome, event.error, event.facts) == (
+        "failed",
+        "no running session has the id 'x'",
+        {"tool": "refusing", "called": Called({"session": "x"}, result)},
+    )
 
 
 async def test_a_call_with_arguments_the_body_does_not_take_is_refused_to_the_model_and_one_failed_event() -> None:
@@ -97,10 +110,20 @@ async def test_a_call_with_arguments_the_body_does_not_take_is_refused_to_the_mo
     result = await audited(SYSTEM, body, recorded.append).body(words="hi")
     assert result == {"error": "echo was called with the wrong arguments: missing a required argument: 'text'"}
     event = run(recorded)
-    assert (event.outcome, event.error, event.facts) == ("failed", result["error"], {"tool": "echo", "called": Called({"words": "hi"}, result)})
+    assert (event.outcome, event.error, event.facts) == (
+        "failed",
+        result["error"],
+        {"tool": "echo", "called": Called({"words": "hi"}, result)},
+    )
 
 
-FITTING: dict[str, object] = {"text": "hi", "loud": False, "times": 2, "tone": "flat", "lines": [{"text": "more", "loud": True}]}
+FITTING: dict[str, object] = {
+    "text": "hi",
+    "loud": False,
+    "times": 2,
+    "tone": "flat",
+    "lines": [{"text": "more", "loud": True}],
+}
 
 
 @pytest.mark.parametrize(
@@ -115,20 +138,26 @@ FITTING: dict[str, object] = {"text": "hi", "loud": False, "times": 2, "tone": "
         ({"text": None}, "typed was called with the wrong arguments: missing a required argument: 'text'"),
         ({"tone": "dull"}, "'dull' is no tone; it is one of flat, bright"),
         ({"tone": ["flat"]}, "tone should be a string, got list"),
-        ({"lines": "more"},"lines should be a list, got str"),
+        ({"lines": "more"}, "lines should be a list, got str"),
         ({"lines": ["more"]}, "lines[0] should be an object, got str"),
         ({"lines": [{"text": "more"}]}, "lines[0] has no loud"),
         ({"lines": [{"text": "more", "loud": "yes"}]}, "lines[0].loud should be true or false, got str"),
         ({"loud": "false", "times": "3"}, "loud should be true or false, got str; times should be an integer, got str"),
     ],
 )
-async def test_an_argument_that_is_not_what_the_schema_says_is_refused_before_the_body_runs_and_one_failed_event(given: dict[str, object], refusal: str) -> None:
+async def test_an_argument_that_is_not_what_the_schema_says_is_refused_before_the_body_runs_and_one_failed_event(
+    given: dict[str, object], refusal: str
+) -> None:
     recorded: list[Entry] = []
     arguments = {**FITTING, **given}
     result = await audited(SYSTEM, tool(typed), recorded.append).body(**arguments)
     assert result == {"error": refusal}
     event = run(recorded)
-    assert (event.outcome, event.error, event.facts) == ("failed", refusal, {"tool": "typed", "called": Called(arguments, result)})
+    assert (event.outcome, event.error, event.facts) == (
+        "failed",
+        refusal,
+        {"tool": "typed", "called": Called(arguments, result)},
+    )
 
 
 async def test_arguments_that_are_what_the_schema_says_reach_the_body() -> None:
@@ -141,7 +170,10 @@ async def test_a_null_is_an_argument_left_out_and_takes_its_default_with_the_eve
     result = await audited(SYSTEM, tool(counted), recorded.append).body(text="hi", times=None)
     assert result == {"said": ["hi"]}
     event = run(recorded)
-    assert (event.outcome, event.facts) == ("ok", {"tool": "counted", "called": Called({"text": "hi", "times": None}, result)})
+    assert (event.outcome, event.facts) == (
+        "ok",
+        {"tool": "counted", "called": Called({"text": "hi", "times": None}, result)},
+    )
 
 
 async def test_a_call_that_raises_is_one_failed_event_with_what_raised_and_where_and_raises_on() -> None:
@@ -150,6 +182,10 @@ async def test_a_call_that_raises_is_one_failed_event_with_what_raised_and_where
     with pytest.raises(RuntimeError):
         await wrapped.body(session="s1")
     event = run(recorded)
-    assert (event.outcome, event.error, event.facts) == ("failed", "RuntimeError: the transcript went away", {"tool": "broken", "called": Called({"session": "s1"}, None)})
+    assert (event.outcome, event.error, event.facts) == (
+        "failed",
+        "RuntimeError: the transcript went away",
+        {"tool": "broken", "called": Called({"session": "s1"}, None)},
+    )
     # Where it was raised, a frame of the test's own, is the last frame.
     assert event.stacktrace[-1].endswith(" in broken")

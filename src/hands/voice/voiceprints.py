@@ -28,7 +28,7 @@ type Embed = Callable[[Samples], Print]
 def weights() -> str:
     """The path of the model's FILE at REVISION, in the Hugging Face cache, fetched there if it never was."""
     # The hub's download types one argument incompletely.
-    from huggingface_hub import hf_hub_download  # pyright: ignore[reportUnknownVariableType]
+    from huggingface_hub import hf_hub_download
 
     return hf_hub_download(MODEL, FILE, revision=REVISION)
 
@@ -38,13 +38,17 @@ def load() -> Embed:
 
     [LAW:no-silent-failure] a model that does not load raises naming the file."""
     # sherpa-onnx ships no types.
-    import sherpa_onnx  # pyright: ignore[reportMissingTypeStubs]
+    import sherpa_onnx
 
     try:
         path = weights()
-        extractor = cast(Any, sherpa_onnx).SpeakerEmbeddingExtractor(cast(Any, sherpa_onnx).SpeakerEmbeddingExtractorConfig(model=path, num_threads=2))
+        extractor = cast(Any, sherpa_onnx).SpeakerEmbeddingExtractor(
+            cast(Any, sherpa_onnx).SpeakerEmbeddingExtractorConfig(model=path, num_threads=2)
+        )
     except Exception as error:
-        raise RuntimeError(f"the voiceprint model {FILE} from {MODEL} at {REVISION} did not load: {type(error).__name__}: {error}") from error
+        raise RuntimeError(
+            f"the voiceprint model {FILE} from {MODEL} at {REVISION} did not load: {type(error).__name__}: {error}"
+        ) from error
 
     def embed(voice: Samples) -> Print:
         stream = extractor.create_stream()

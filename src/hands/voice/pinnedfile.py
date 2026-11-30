@@ -87,7 +87,7 @@ def fetched(directory: Path, pin: Pin, stop: threading.Event | None = None) -> K
         return Kept(path, "kept")
     how: How = "replaced" if path.exists() else "fetched"
     received = bytearray()
-    with urllib.request.urlopen(pin.url, timeout=FETCH_TIMEOUT) as response:  # noqa: S310
+    with urllib.request.urlopen(pin.url, timeout=FETCH_TIMEOUT) as response:
         # `read1`, so a server sending a few bytes at a time is heard between them, and not waited on for a whole chunk.
         while chunk := response.read1(_CHUNK):
             if stop is not None and stop.is_set():

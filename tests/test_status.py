@@ -12,20 +12,20 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-
-from conftest import unedited
+from conftest import patiently, unedited
 from fakeparties import main_on_fakes
 from fakeprocesses import FakeProcesses, Running, processes
+
 from hands.clock import SYSTEM
 from hands.daemon import indicator
-from hands.sessions import audit, heartbeat
 from hands.daemon.cli import Run, launch
 from hands.daemon.starting import Ended, QuitKey, Start, Stop, keep_beating
-from hands.voice.listening import Levels
-from hands.threads import off_loop
-from hands.virtualclock import VirtualClock
+from hands.sessions import audit, heartbeat
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
+from hands.threads import off_loop
+from hands.virtualclock import VirtualClock
+from hands.voice.listening import Levels
 
 NOW = datetime(2026, 9, 14, 12, 0, 0, tzinfo=UTC)
 BEAT = timedelta(seconds=2)
@@ -48,7 +48,7 @@ def beat(**changes: object) -> heartbeat.Status:
         "runs_from": Path("/hands/tools/hands"),
         **changes,
     }
-    return heartbeat.Status(**fields)  # pyright: ignore[reportArgumentType]
+    return heartbeat.Status(**fields)
 
 
 def test_a_heartbeat_reads_back_as_it_was_written(tmp_path: Path) -> None:
@@ -78,8 +78,10 @@ def test_a_heartbeat_from_before_hearing_was_written_reads_as_able_to_hear(tmp_p
     assert heartbeat.read(tmp_path / "status.json") == written
 
 
-@pytest.mark.parametrize("deaf, degraded", [(True, DEAF), (False, ())])
-def test_a_heartbeat_from_before_degradations_reads_its_deaf_flag_as_having_no_microphone(tmp_path: Path, deaf: bool, degraded: tuple[heartbeat.Degradation, ...]) -> None:
+@pytest.mark.parametrize(("deaf", "degraded"), [(True, DEAF), (False, ())])
+def test_a_heartbeat_from_before_degradations_reads_its_deaf_flag_as_having_no_microphone(
+    tmp_path: Path, deaf: bool, degraded: tuple[heartbeat.Degradation, ...]
+) -> None:
     old = {key: value for key, value in json.loads(heartbeat.encode(beat())).items() if key != "degraded"}
     (tmp_path / "status.json").write_text(json.dumps({**old, "deaf": deaf}))
     assert heartbeat.read(tmp_path / "status.json") == beat(degraded=degraded)
@@ -98,10 +100,20 @@ def test_degradations_read_back_in_the_order_they_were_written_each_with_its_kin
 
 
 @pytest.mark.parametrize("named", [{}, {"kind": "too-warm"}], ids=["a hands from before kinds", "a newer hands' kind"])
-def test_a_degradation_of_no_kind_this_hands_knows_is_kept_with_its_words_and_no_kind(tmp_path: Path, named: dict[str, str]) -> None:
-    (tmp_path / "status.json").write_text(json.dumps({**json.loads(heartbeat.encode(beat())), "degraded": [{**named, "brief": "is warm", "said": "is warm, as its fan stopped"}]}))
+def test_a_degradation_of_no_kind_this_hands_knows_is_kept_with_its_words_and_no_kind(
+    tmp_path: Path, named: dict[str, str]
+) -> None:
+    (tmp_path / "status.json").write_text(
+        json.dumps(
+            {
+                **json.loads(heartbeat.encode(beat())),
+                "degraded": [{**named, "brief": "is warm", "said": "is warm, as its fan stopped"}],
+            }
+        )
+    )
     read = heartbeat.read(tmp_path / "status.json")
-    assert read is not None and read.degraded == (heartbeat.Degradation(None, "is warm", "is warm, as its fan stopped"),)
+    assert read is not None
+    assert read.degraded == (heartbeat.Degradation(None, "is warm", "is warm, as its fan stopped"),)
 
 
 @pytest.mark.parametrize("degraded", [[{"brief": "", "said": "is slow"}], [{"brief": "is slow"}], ["is slow"]])
@@ -111,22 +123,43 @@ def test_a_degradation_that_does_not_say_what_is_wrong_is_refused(tmp_path: Path
         heartbeat.read(tmp_path / "status.json")
 
 
-@pytest.mark.parametrize("extra", [{"degraded": [{"brief": "is slow", "said": "is slow"}] * 2}, {"deaf": True}, {"deaf": False}], ids=["twice", "deaf", "hearing"])
-def test_a_heartbeat_that_says_a_degradation_twice_or_also_in_the_old_way_is_refused(tmp_path: Path, extra: dict[str, object]) -> None:
+@pytest.mark.parametrize(
+    "extra",
+    [{"degraded": [{"brief": "is slow", "said": "is slow"}] * 2}, {"deaf": True}, {"deaf": False}],
+    ids=["twice", "deaf", "hearing"],
+)
+def test_a_heartbeat_that_says_a_degradation_twice_or_also_in_the_old_way_is_refused(
+    tmp_path: Path, extra: dict[str, object]
+) -> None:
     (tmp_path / "status.json").write_text(json.dumps({**json.loads(heartbeat.encode(beat(degraded=DEAF))), **extra}))
     with pytest.raises(Rejected):
         heartbeat.read(tmp_path / "status.json")
 
 
 def test_every_heartbeat_of_a_run_repeats_what_the_heart_fixed(tmp_path: Path) -> None:
-    heart = heartbeat.Heart(tmp_path / "status.json", pid=4242, started_at=NOW, period=BEAT, kick_watchdog=lambda: None, clock=SYSTEM)
+    heart = heartbeat.Heart(
+        tmp_path / "status.json", pid=4242, started_at=NOW, period=BEAT, kick_watchdog=lambda: None, clock=SYSTEM
+    )
     heart.beat("starting", None, 0, listening=False, degraded=DEAF)
     first = heartbeat.read(heart.path)
     heart.beat("running", NOW, 2, listening=True, degraded=())
     second = heartbeat.read(heart.path)
-    assert first is not None and second is not None
-    assert (first.pid, first.started_at, first.heartbeat, first.pipeline, first.live_sessions) == (4242, NOW, BEAT, "starting", 0)
-    assert (second.pid, second.started_at, second.heartbeat, second.pipeline, second.last_audio_out) == (4242, NOW, BEAT, "running", NOW)
+    assert first is not None
+    assert second is not None
+    assert (first.pid, first.started_at, first.heartbeat, first.pipeline, first.live_sessions) == (
+        4242,
+        NOW,
+        BEAT,
+        "starting",
+        0,
+    )
+    assert (second.pid, second.started_at, second.heartbeat, second.pipeline, second.last_audio_out) == (
+        4242,
+        NOW,
+        BEAT,
+        "running",
+        NOW,
+    )
     # The environment the run's Python runs from, the one it starts again on: an update checks it is the one it installed into.
     assert first.runs_from == second.runs_from == Path(sys.prefix)
     assert (first.listening, second.listening) == (False, True)
@@ -135,7 +168,14 @@ def test_every_heartbeat_of_a_run_repeats_what_the_heart_fixed(tmp_path: Path) -
 
 
 async def test_a_start_still_importing_pipecat_beats_starting_until_the_run_it_loads_begins(tmp_path: Path) -> None:
-    heart = heartbeat.Heart(tmp_path / "status.json", pid=4242, started_at=NOW, period=timedelta(milliseconds=10), kick_watchdog=lambda: None, clock=SYSTEM)
+    heart = heartbeat.Heart(
+        tmp_path / "status.json",
+        pid=4242,
+        started_at=NOW,
+        period=timedelta(milliseconds=10),
+        kick_watchdog=lambda: None,
+        clock=SYSTEM,
+    )
     imported = threading.Event()
     ran: list[bool] = []
 
@@ -149,7 +189,18 @@ async def test_a_start_still_importing_pipecat_beats_starting_until_the_run_it_l
         imported.wait()
         return run
 
-    launched = asyncio.create_task(launch(load, Levels("off"), heart, lambda: (), unedited, lambda _entry: None, Start(restarted=False, clock=SYSTEM), SYSTEM))
+    launched = asyncio.create_task(
+        launch(
+            load,
+            Levels("off"),
+            heart,
+            lambda: (),
+            unedited,
+            lambda _entry: None,
+            Start(restarted=False, clock=SYSTEM),
+            SYSTEM,
+        )
+    )
     # The import finishes only once the start has said "starting" three times while it waited.
     beats: set[datetime] = set()
     while len(beats) < 3:
@@ -163,20 +214,38 @@ async def test_a_start_still_importing_pipecat_beats_starting_until_the_run_it_l
 
 
 async def test_a_stop_during_the_pipecat_import_ends_the_run_as_stopped(tmp_path: Path) -> None:
-    heart = heartbeat.Heart(tmp_path / "status.json", pid=4242, started_at=NOW, period=timedelta(milliseconds=10), kick_watchdog=lambda: None, clock=SYSTEM)
+    heart = heartbeat.Heart(
+        tmp_path / "status.json",
+        pid=4242,
+        started_at=NOW,
+        period=timedelta(milliseconds=10),
+        kick_watchdog=lambda: None,
+        clock=SYSTEM,
+    )
     never = threading.Event()
 
     def load() -> Run:
         never.wait()
         raise AssertionError("the import never finished")
 
-    launched = asyncio.create_task(launch(load, Levels("off"), heart, lambda: (), unedited, lambda _entry: None, Start(restarted=False, clock=SYSTEM), SYSTEM))
-    while heartbeat.read(heart.path) is None:
-        await asyncio.sleep(0.005)
+    launched = asyncio.create_task(
+        launch(
+            load,
+            Levels("off"),
+            heart,
+            lambda: (),
+            unedited,
+            lambda _entry: None,
+            Start(restarted=False, clock=SYSTEM),
+            SYSTEM,
+        )
+    )
+    await patiently(lambda: heartbeat.read(heart.path) is not None, lambda: heartbeat.read(heart.path))
     os.kill(os.getpid(), signal.SIGTERM)
     await launched
     status = heartbeat.read(heart.path)
-    assert status is not None and status.pipeline == "stopped"
+    assert status is not None
+    assert status.pipeline == "stopped"
     never.set()
 
 
@@ -196,10 +265,23 @@ def test_no_file_is_a_daemon_that_never_ran(tmp_path: Path) -> None:
         (heartbeat.encode(beat(pid=100_000)).encode(), "not a process id"),  # past macOS's PID_MAX, which ps refuses
         (heartbeat.encode(beat(pid=0)).encode(), "not a process id"),  # kill(0, 0) asks after our own process group
         (heartbeat.encode(beat(pid=-1)).encode(), "not a process id"),
-        (heartbeat.encode(beat()).replace('"heartbeat_ms": 2000', '"heartbeat_ms": 100000000000000000000').encode(), "not a heartbeat period"),
+        (
+            heartbeat.encode(beat()).replace('"heartbeat_ms": 2000', '"heartbeat_ms": 100000000000000000000').encode(),
+            "not a heartbeat period",
+        ),
         (heartbeat.encode(beat(heartbeat=timedelta(0))).encode(), "not a heartbeat period"),
-        (heartbeat.encode(beat(pipeline=heartbeat.Refusal("OPENAI_API_KEY is not set"))).replace('"refusal"', '"reason"').encode(), "says why"),
-        (heartbeat.encode(beat(pipeline=heartbeat.Refusal("OPENAI_API_KEY is not set"))).replace('"refused"', '"stopped"').encode(), "only of a refused pipeline"),
+        (
+            heartbeat.encode(beat(pipeline=heartbeat.Refusal("OPENAI_API_KEY is not set")))
+            .replace('"refusal"', '"reason"')
+            .encode(),
+            "says why",
+        ),
+        (
+            heartbeat.encode(beat(pipeline=heartbeat.Refusal("OPENAI_API_KEY is not set")))
+            .replace('"refused"', '"stopped"')
+            .encode(),
+            "only of a refused pipeline",
+        ),
     ],
 )
 def test_a_heartbeat_that_does_not_parse_is_refused(raw: bytes, error: str) -> None:
@@ -217,13 +299,19 @@ def test_the_verdict_follows_the_pid_and_the_heartbeat_age(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize("alive", [False, True])
-def test_a_daemon_whose_last_heartbeat_said_it_refused_to_start_is_refused_whoever_holds_its_pid_now(alive: bool, tmp_path: Path) -> None:
+def test_a_daemon_whose_last_heartbeat_said_it_refused_to_start_is_refused_whoever_holds_its_pid_now(
+    alive: bool, tmp_path: Path
+) -> None:
     refused = beat(pipeline=heartbeat.Refusal("OPENAI_API_KEY is not set"))
-    assert heartbeat.judge(tmp_path, refused, NOW, alive=alive) == heartbeat.Refused(heartbeat.Refusal("OPENAI_API_KEY is not set"), refused.written_at)
+    assert heartbeat.judge(tmp_path, refused, NOW, alive=alive) == heartbeat.Refused(
+        heartbeat.Refusal("OPENAI_API_KEY is not set"), refused.written_at
+    )
 
 
 @pytest.mark.parametrize("alive", [False, True])
-def test_a_daemon_whose_last_heartbeat_said_stopped_is_stopped_whoever_holds_its_pid_now(alive: bool, tmp_path: Path) -> None:
+def test_a_daemon_whose_last_heartbeat_said_stopped_is_stopped_whoever_holds_its_pid_now(
+    alive: bool, tmp_path: Path
+) -> None:
     # Alive is a daemon still cleaning up, or another process that got the pid; neither is a hang.
     stopped = beat(pipeline="stopped", written_at=NOW - timedelta(hours=1))
     assert heartbeat.judge(tmp_path, stopped, NOW, alive=alive) == heartbeat.Stopped(stopped)
@@ -233,16 +321,28 @@ def test_each_verdict_is_said_plainly(tmp_path: Path) -> None:
     assert heartbeat.describe(heartbeat.Up(beat()), NOW) == (
         "hands is up: pid 4242, up 5m 3s, pipeline running, last audio out 12s ago, 2 live sessions"
     )
-    assert heartbeat.describe(heartbeat.Up(beat(last_audio_out=None, live_sessions=1, started_at=NOW - timedelta(hours=2))), NOW) == (
-        "hands is up: pid 4242, up 2h 0m 0s, pipeline running, last audio out never, 1 live session"
+    assert heartbeat.describe(
+        heartbeat.Up(beat(last_audio_out=None, live_sessions=1, started_at=NOW - timedelta(hours=2))), NOW
+    ) == ("hands is up: pid 4242, up 2h 0m 0s, pipeline running, last audio out never, 1 live session")
+    assert (
+        heartbeat.describe(heartbeat.Down(beat()), NOW)
+        == "hands is down: its process, pid 4242, is gone; its last heartbeat was 1s ago"
     )
-    assert heartbeat.describe(heartbeat.Down(beat()), NOW) == "hands is down: its process, pid 4242, is gone; its last heartbeat was 1s ago"
     assert heartbeat.describe(heartbeat.Unresponsive(beat(written_at=NOW - timedelta(minutes=3))), NOW) == (
         "hands is not responding: pid 4242 is running, pipeline running, but its last heartbeat was 3m 0s ago"
     )
-    assert heartbeat.describe(heartbeat.Stopped(beat(pipeline="stopped")), NOW) == "hands is stopped: pid 4242 finished its pipeline 1s ago"
-    assert heartbeat.describe(heartbeat.Refused(heartbeat.Refusal("OPENAI_API_KEY is not set"), beat().written_at), NOW) == "hands refused to start 1s ago: OPENAI_API_KEY is not set"
-    assert heartbeat.describe(heartbeat.NeverRan(tmp_path), NOW) == f"hands has not run: there is no heartbeat at {tmp_path}"
+    assert (
+        heartbeat.describe(heartbeat.Stopped(beat(pipeline="stopped")), NOW)
+        == "hands is stopped: pid 4242 finished its pipeline 1s ago"
+    )
+    assert (
+        heartbeat.describe(heartbeat.Refused(heartbeat.Refusal("OPENAI_API_KEY is not set"), beat().written_at), NOW)
+        == "hands refused to start 1s ago: OPENAI_API_KEY is not set"
+    )
+    assert (
+        heartbeat.describe(heartbeat.NeverRan(tmp_path), NOW)
+        == f"hands has not run: there is no heartbeat at {tmp_path}"
+    )
     assert heartbeat.describe(heartbeat.Unreadable(tmp_path, "not JSON"), NOW) == (
         f"hands is unknown: its heartbeat at {tmp_path} cannot be read: not JSON"
     )
@@ -268,7 +368,12 @@ def test_looking_at_the_heartbeat_judges_it_against_the_process_table(tmp_path: 
 
 
 @pytest.mark.parametrize(
-    "raw", [b"{", heartbeat.encode(beat(pid=2**63)).encode(), heartbeat.encode(beat()).replace('"heartbeat_ms": 2000', '"heartbeat_ms": 1e400').encode()]
+    "raw",
+    [
+        b"{",
+        heartbeat.encode(beat(pid=2**63)).encode(),
+        heartbeat.encode(beat()).replace('"heartbeat_ms": 2000', '"heartbeat_ms": 1e400').encode(),
+    ],
 )
 def test_a_heartbeat_that_cannot_be_read_is_its_own_verdict_and_never_raises(raw: bytes, tmp_path: Path) -> None:
     path = tmp_path / "status.json"
@@ -279,11 +384,17 @@ def test_a_heartbeat_that_cannot_be_read_is_its_own_verdict_and_never_raises(raw
     assert isinstance(heartbeat.look(up(), path, NOW), heartbeat.Unreadable)
 
 
-def test_hands_status_exits_zero_only_when_the_daemon_is_up_and_its_event_fails_with_what_it_said(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_hands_status_exits_zero_only_when_the_daemon_is_up_and_its_event_fails_with_what_it_said(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     home = Home(tmp_path)
 
     def errors() -> list[str | None]:
-        return [line.get("error") for line in map(json.loads, audit.tail(home.audit, 100)[0]) if line.get("event") == "hands.command"]
+        return [
+            line.get("error")
+            for line in map(json.loads, audit.tail(home.audit, 100)[0])
+            if line.get("event") == "hands.command"
+        ]
 
     assert main_on_fakes(["--home", str(tmp_path), "status"], processes=up()) == 1
     said = capsys.readouterr().out
@@ -418,10 +529,14 @@ def test_the_tmux_segment_shows_a_turn_and_a_degradation_as_the_menu_bar_does_an
     assert indicator.segment(heartbeat.Up(beat(listening=True))) == "#[fg=green]✋ 🎙#[default]"
     assert indicator.segment(heartbeat.Up(beat(degraded=DEAF))) == "#[fg=yellow]⚠︎ hands can't hear#[default]"
     hashed = heartbeat.Degradation(None, "lost #[fg=green]", "lost a hash")
-    assert indicator.segment(heartbeat.Up(beat(degraded=(hashed,)))) == "#[fg=yellow]⚠︎ hands lost ##[fg=green]#[default]"
+    assert (
+        indicator.segment(heartbeat.Up(beat(degraded=(hashed,)))) == "#[fg=yellow]⚠︎ hands lost ##[fg=green]#[default]"
+    )
 
 
-def test_hands_tmux_status_prints_the_segment_and_exits_zero_whatever_the_verdict(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_hands_tmux_status_prints_the_segment_and_exits_zero_whatever_the_verdict(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     home = Home(tmp_path)
     assert main_on_fakes(["--home", str(tmp_path), "tmux-status"], processes=up()) == 0
     assert capsys.readouterr().out == "#[fg=colour244]✋ off#[default]\n"
@@ -435,7 +550,8 @@ def test_an_open_turn_shows_in_the_menu_bar_and_is_never_a_notice() -> None:
     talking = indicator.show(idle, heartbeat.Up(beat(listening=True)), NOW)
     back = indicator.show(talking, heartbeat.Up(beat()), NOW)
     assert (idle.title, talking.title, back.title) == ("✋", "✋ 🎙", "✋")
-    assert talking.light == "up" and talking.notices == back.notices == ()
+    assert talking.light == "up"
+    assert talking.notices == back.notices == ()
     # A stuck daemon's last word was a turn open, and stuck is what shows.
     assert indicator.show(talking, heartbeat.Unresponsive(beat(listening=True)), NOW).title == "⚠︎ hands stuck"
 
@@ -453,55 +569,100 @@ def test_a_turn_open_beside_a_degradation_shows_both() -> None:
 def test_every_degradation_present_is_said_in_the_menu_bar_and_in_words() -> None:
     both = indicator.show(None, heartbeat.Up(beat(degraded=(heartbeat.NO_MICROPHONE, SLOW))), NOW)
     assert (both.light, both.title) == ("up", "⚠︎ hands can't hear, is slow")
-    assert both.text.startswith("hands is up but cannot hear, as there is no microphone, and is slow, as something made it so: pid 4242")
+    assert both.text.startswith(
+        "hands is up but cannot hear, as there is no microphone, and is slow, as something made it so: pid 4242"
+    )
 
 
 def test_a_degradation_joining_another_is_announced_and_one_leaving_is_not() -> None:
     deaf, both = heartbeat.Up(beat(degraded=DEAF)), heartbeat.Up(beat(degraded=(heartbeat.NO_MICROPHONE, SLOW)))
     at = [NOW + timedelta(seconds=seconds) for seconds in (0, 100, 200, 300)]
-    assert shown_over(list(zip([deaf, both, deaf, both], at))) == [(), (heartbeat.describe(both, at[1]),), (), (heartbeat.describe(both, at[3]),)]
+    assert shown_over(list(zip([deaf, both, deaf, both], at, strict=True))) == [
+        (),
+        (heartbeat.describe(both, at[1]),),
+        (),
+        (heartbeat.describe(both, at[3]),),
+    ]
 
 
 def test_a_degradation_held_back_by_the_quiet_window_is_dropped_if_it_clears_before_the_window_closes() -> None:
-    up, deaf, both = heartbeat.Up(beat()), heartbeat.Up(beat(degraded=DEAF)), heartbeat.Up(beat(degraded=(heartbeat.NO_MICROPHONE, SLOW)))
+    up, deaf, both = (
+        heartbeat.Up(beat()),
+        heartbeat.Up(beat(degraded=DEAF)),
+        heartbeat.Up(beat(degraded=(heartbeat.NO_MICROPHONE, SLOW))),
+    )
     at = [NOW + timedelta(seconds=seconds) for seconds in (0, 1, 30, 40, 70)]
     # Losing the microphone was told; the slowness it held back is gone by the time it could be told, so nothing is.
-    assert shown_over(list(zip([up, deaf, both, deaf, deaf], at))) == [(), (heartbeat.describe(deaf, at[1]),), (), (), ()]
+    assert shown_over(list(zip([up, deaf, both, deaf, deaf], at, strict=True))) == [
+        (),
+        (heartbeat.describe(deaf, at[1]),),
+        (),
+        (),
+        (),
+    ]
 
 
 def test_three_degradations_are_said_as_a_list() -> None:
     third = heartbeat.Degradation(None, "is odd", "is odd")
     text = indicator.show(None, heartbeat.Up(beat(degraded=(heartbeat.NO_MICROPHONE, SLOW, third))), NOW).text
-    assert text.startswith("hands is up but cannot hear, as there is no microphone, is slow, as something made it so, and is odd: pid")
+    assert text.startswith(
+        "hands is up but cannot hear, as there is no microphone, is slow, as something made it so, and is odd: pid"
+    )
 
 
 def test_losing_the_microphone_is_announced_and_so_is_a_deaf_daemon_going_down() -> None:
     up, deaf, down = heartbeat.Up(beat()), heartbeat.Up(beat(degraded=DEAF)), heartbeat.Down(beat())
     at = [NOW + timedelta(seconds=seconds) for seconds in (0, 100, 110, 200, 300, 400)]
-    looks = list(zip([up, deaf, deaf, up, deaf, down], at))
-    assert shown_over(looks) == [(), (heartbeat.describe(deaf, at[1]),), (), (), (heartbeat.describe(deaf, at[4]),), (heartbeat.describe(down, at[5]),)]
+    looks = list(zip([up, deaf, deaf, up, deaf, down], at, strict=True))
+    assert shown_over(looks) == [
+        (),
+        (heartbeat.describe(deaf, at[1]),),
+        (),
+        (),
+        (heartbeat.describe(deaf, at[4]),),
+        (heartbeat.describe(down, at[5]),),
+    ]
 
 
 def test_a_start_refused_after_it_beat_starting_is_announced_with_its_reason() -> None:
     # Started from a launcher whose terminal nobody watches, the notice is where the reason reaches the user.
-    starting, refused = heartbeat.Up(beat(pipeline="starting")), heartbeat.Refused(heartbeat.Refusal("OPENAI_API_KEY is not set"), beat().written_at)
+    starting, refused = (
+        heartbeat.Up(beat(pipeline="starting")),
+        heartbeat.Refused(heartbeat.Refusal("OPENAI_API_KEY is not set"), beat().written_at),
+    )
     at = [NOW, NOW + timedelta(seconds=5)]
-    assert shown_over(list(zip([starting, refused], at))) == [(), (heartbeat.describe(refused, at[1]),)]
+    assert shown_over(list(zip([starting, refused], at, strict=True))) == [(), (heartbeat.describe(refused, at[1]),)]
 
 
 def test_a_stuck_daemon_that_recovers_unable_to_hear_says_so() -> None:
     up, stuck, deaf = heartbeat.Up(beat()), heartbeat.Unresponsive(beat()), heartbeat.Up(beat(degraded=DEAF))
     at = [NOW + timedelta(seconds=seconds) for seconds in (0, 100, 200)]
-    assert shown_over(list(zip([up, stuck, deaf], at))) == [(), (heartbeat.describe(stuck, at[1]),), (heartbeat.describe(deaf, at[2]),)]
+    assert shown_over(list(zip([up, stuck, deaf], at, strict=True))) == [
+        (),
+        (heartbeat.describe(stuck, at[1]),),
+        (heartbeat.describe(deaf, at[2]),),
+    ]
 
 
-def test_a_deaf_daemon_is_read_from_the_heartbeat_by_hands_status(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_deaf_daemon_is_read_from_the_heartbeat_by_hands_status(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     home = Home(tmp_path)
     # A daemon running since before its heartbeat began.
     daemon = 4000
-    heartbeat.write(home.status, beat(pid=daemon, started_at=datetime.now(UTC), written_at=datetime.now(UTC), degraded=(heartbeat.NO_MICROPHONE, SLOW)))
+    heartbeat.write(
+        home.status,
+        beat(
+            pid=daemon,
+            started_at=datetime.now(UTC),
+            written_at=datetime.now(UTC),
+            degraded=(heartbeat.NO_MICROPHONE, SLOW),
+        ),
+    )
     assert main_on_fakes(["--home", str(tmp_path), "status"], processes=processes(Running(daemon))) == 0
-    assert capsys.readouterr().out.startswith(f"hands is up but cannot hear, as there is no microphone, and is slow, as something made it so: pid {daemon}")
+    assert capsys.readouterr().out.startswith(
+        f"hands is up but cannot hear, as there is no microphone, and is slow, as something made it so: pid {daemon}"
+    )
 
 
 def shown_over(looks: Sequence[tuple[heartbeat.Verdict, datetime]]) -> list[tuple[str, ...]]:
@@ -513,11 +674,20 @@ def shown_over(looks: Sequence[tuple[heartbeat.Verdict, datetime]]) -> list[tupl
     return posted
 
 
-def test_a_notification_is_posted_when_the_verdict_turns_to_a_light_other_than_up_it_did_not_show_and_only_then(tmp_path: Path) -> None:
+def test_a_notification_is_posted_when_the_verdict_turns_to_a_light_other_than_up_it_did_not_show_and_only_then(
+    tmp_path: Path,
+) -> None:
     down, up, unreadable = heartbeat.Down(beat()), heartbeat.Up(beat()), heartbeat.Unreadable(tmp_path, "x")
     looks: list[heartbeat.Verdict] = [down, up, up, down, down, unreadable]
     at = [NOW + timedelta(seconds=100 * look) for look in range(len(looks))]
-    assert shown_over(list(zip(looks, at))) == [(), (), (), (heartbeat.describe(down, at[3]),), (), (heartbeat.describe(unreadable, at[5]),)]
+    assert shown_over(list(zip(looks, at, strict=True))) == [
+        (),
+        (),
+        (),
+        (heartbeat.describe(down, at[3]),),
+        (),
+        (heartbeat.describe(unreadable, at[5]),),
+    ]
 
 
 def test_a_hung_run_its_watchdog_ends_is_announced_down_after_stuck() -> None:
@@ -528,32 +698,36 @@ def test_a_hung_run_its_watchdog_ends_is_announced_down_after_stuck() -> None:
         before = indicator.show(before, verdict, NOW + timedelta(seconds=seconds))
     assert indicator.last_words(before) == (heartbeat.describe(down, NOW + timedelta(seconds=60)),)
     # Ended once the window has closed, the death is posted as it is seen.
-    assert shown_over([(up, NOW), (stuck, NOW + timedelta(seconds=6)), (down, NOW + timedelta(seconds=70))])[2] == (heartbeat.describe(down, NOW + timedelta(seconds=70)),)
+    assert shown_over([(up, NOW), (stuck, NOW + timedelta(seconds=6)), (down, NOW + timedelta(seconds=70))])[2] == (
+        heartbeat.describe(down, NOW + timedelta(seconds=70)),
+    )
 
 
 def test_a_daemon_that_keeps_stalling_is_announced_once_a_quiet_window(tmp_path: Path) -> None:
     stuck, up = heartbeat.Unresponsive(beat()), heartbeat.Up(beat())
     # A loop that stalls for a few seconds, recovers, and stalls again every ten.
     looks = [(verdict, NOW + timedelta(seconds=10 * cycle)) for cycle in range(8) for verdict in (up, stuck)]
-    posted = [at for (_, at), notices in zip(looks, shown_over(looks)) if notices]
+    posted = [at for (_, at), notices in zip(looks, shown_over(looks), strict=True) if notices]
     assert posted == [NOW, NOW + timedelta(seconds=60)]
 
 
 def test_a_death_inside_the_quiet_window_is_announced_when_the_window_closes_if_hands_is_still_down() -> None:
     down, up = heartbeat.Down(beat()), heartbeat.Up(beat())
     at = [NOW + timedelta(seconds=seconds) for seconds in (0, 1, 10, 40, 50, 61, 70)]
-    looks = list(zip([up, down, up, down, down, down, down], at))
+    looks = list(zip([up, down, up, down, down, down, down], at, strict=True))
     assert [bool(notices) for notices in shown_over(looks)] == [False, True, False, False, False, True, False]
 
 
 def test_a_death_owed_inside_the_quiet_window_is_dropped_if_hands_comes_back_before_it_closes() -> None:
     down, up = heartbeat.Down(beat()), heartbeat.Up(beat())
     at = [NOW + timedelta(seconds=seconds) for seconds in (0, 1, 10, 40, 55, 70)]
-    looks = list(zip([up, down, up, down, up, up], at))
+    looks = list(zip([up, down, up, down, up, up], at, strict=True))
     assert not any(shown_over(looks)[2:])
 
 
-def test_the_indicator_finishes_once_the_run_that_started_it_is_gone_and_the_heartbeat_no_longer_says_it_is_up(tmp_path: Path) -> None:
+def test_the_indicator_finishes_once_the_run_that_started_it_is_gone_and_the_heartbeat_no_longer_says_it_is_up(
+    tmp_path: Path,
+) -> None:
     run = beat()
     looks: list[heartbeat.Verdict] = [
         heartbeat.Up(run),
@@ -568,7 +742,15 @@ def test_the_indicator_finishes_once_the_run_that_started_it_is_gone_and_the_hea
     assert not any(indicator.finished(verdict, orphaned=False, run=run.pid) for verdict in looks)
     # Orphaned while its run reads up is a run that has exited and not yet been reaped: one more look. Up under another
     # pid is the next run, which has an indicator of its own.
-    assert [indicator.finished(verdict, orphaned=True, run=run.pid) for verdict in looks] == [False, True, True, True, True, True, True]
+    assert [indicator.finished(verdict, orphaned=True, run=run.pid) for verdict in looks] == [
+        False,
+        True,
+        True,
+        True,
+        True,
+        True,
+        True,
+    ]
 
 
 def test_a_departure_the_quiet_window_held_back_goes_out_as_the_indicator_finishes(tmp_path: Path) -> None:
@@ -577,7 +759,8 @@ def test_a_departure_the_quiet_window_held_back_goes_out_as_the_indicator_finish
     for verdict, seconds in [(up, 0), (stuck, 1), (up, 5), (down, 20)]:
         before = indicator.show(before, verdict, NOW + timedelta(seconds=seconds))
     # Killed twenty seconds after a stall was announced: the quiet window holds the death back, and the way out says it.
-    assert before.notices == () and before.owed
+    assert before.notices == ()
+    assert before.owed
     assert indicator.last_words(before) == (heartbeat.describe(down, NOW + timedelta(seconds=20)),)
     # A departure already posted is not posted twice, and a light that is up has nothing to say.
     assert indicator.last_words(indicator.show(None, down, NOW)) == ()

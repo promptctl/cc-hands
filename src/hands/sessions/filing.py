@@ -29,7 +29,8 @@ TITLE_CHARS = 120
 # [LAW:parse-dont-validate] the line exactly as _last_seen writes it, a Sighting's stamp to the millisecond with its
 # offset, so a line a person wrote otherwise is no line of the pass's, and every one read is a time with a zone.
 _LAST_SEEN = re.compile(
-    r"^Last seen: (?P<at>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2}) \((?P<label>audit-[0-9a-f]{12})\)$", re.MULTILINE
+    r"^Last seen: (?P<at>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2}) \((?P<label>audit-[0-9a-f]{12})\)$",
+    re.MULTILINE,
 )
 
 
@@ -118,7 +119,11 @@ def _ticketed(said: str) -> str:
 def where(directory: Path, home: Path) -> str:
     """The audit log's segments as a ticket's shell command names them: under ~ when they are in the user's `home`,
     whose path is theirs, and quoted so a space in it is no second word."""
-    under = f"~/{shlex.quote(str(directory.relative_to(home)))}" if directory.is_relative_to(home) else shlex.quote(str(directory))
+    under = (
+        f"~/{shlex.quote(str(directory.relative_to(home)))}"
+        if directory.is_relative_to(home)
+        else shlex.quote(str(directory))
+    )
     return f"{under}/{SEGMENT_GLOB}"
 
 

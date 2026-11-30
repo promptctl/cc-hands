@@ -22,11 +22,13 @@ from hands.core.turn import (
     Turn,
 )
 
-ROOMY = Budget(opening=10_000, said=10_000, input=10_000, result=10_000, steps=100, files=100, commits=100, changes=10_000)
+ROOMY = Budget(
+    opening=10_000, said=10_000, input=10_000, result=10_000, steps=100, files=100, commits=100, changes=10_000
+)
 
 
-def told(*steps: object, delta: Delta = Delta()) -> Narration:
-    return narration(Turn(Asked(None, "fix the test"), tuple(steps)), delta, ())  # pyright: ignore[reportArgumentType]
+def told(*steps: object, delta: Delta | None = None) -> Narration:
+    return narration(Turn(Asked(None, "fix the test"), tuple(steps)), Delta() if delta is None else delta, ())
 
 
 def topics(narrated: Narration) -> list[str]:
@@ -94,11 +96,15 @@ def test_every_question_the_turn_waits_on_is_in_its_one_question_segment() -> No
 
 def test_a_question_is_said_in_claudes_words_put_in_spoken_form() -> None:
     """A turn waiting on an answer it never asks for is the failure the question segment exists to prevent."""
-    asked = Questioned(None, (Question("Roll `src/auth.py` back to a1b2c3d?", ("Roll back (Recommended)", "Press on"), None),))
+    asked = Questioned(
+        None, (Question("Roll `src/auth.py` back to a1b2c3d?", ("Roll back (Recommended)", "Press on"), None),)
+    )
     said = told(Edited(None, "/a/b.py", False, "@@"), asked).asked()
     heard = spoken(said)
-    assert heard.text == said and heard.leaks == ()
-    assert said.startswith("It is asking: Roll ") and said.endswith(" Either Roll back or Press on.")
+    assert heard.text == said
+    assert heard.leaks == ()
+    assert said.startswith("It is asking: Roll ")
+    assert said.endswith(" Either Roll back or Press on.")
     assert not any(written in said for written in ("src/", "a1b2c3d", "Recommended", "`"))
 
 
@@ -115,7 +121,9 @@ def test_an_offer_with_no_question_mark_is_said_in_claudes_words() -> None:
 
 
 def test_a_turn_waiting_on_two_things_says_each() -> None:
-    dialog = Questioned(None, (Question("Merge now?", ("Merge", "Wait"), None), Question("Re-run the review?", (), None)))
+    dialog = Questioned(
+        None, (Question("Merge now?", ("Merge", "Wait"), None), Question("Re-run the review?", (), None))
+    )
     said = told(Ran(None, "pytest", None, False, "ok", ()), dialog).asked()
     assert said == "It is asking: Merge now? Either Merge or Wait. It is asking: Re-run the review?"
 
@@ -134,8 +142,13 @@ def test_a_choice_split_over_two_sentences_is_said_as_the_one_thing_it_is() -> N
 
 def test_a_dialog_escaped_is_still_waiting_and_one_claude_went_on_past_is_not() -> None:
     dialog = Questioned(None, (Question("Merge now?", ("Merge", "Wait"), None),))
-    assert [question.text for question in told(dialog, Interruption(None)).questions] == ["It is asking: Merge now? Either Merge or Wait."]
-    assert told(dialog, Said(None, "Going with a merge, then."), Said(None, "Merged, and the suites pass.")).questions == ()
+    assert [question.text for question in told(dialog, Interruption(None)).questions] == [
+        "It is asking: Merge now? Either Merge or Wait."
+    ]
+    assert (
+        told(dialog, Said(None, "Going with a merge, then."), Said(None, "Merged, and the suites pass.")).questions
+        == ()
+    )
 
 
 def test_a_notification_that_arrives_after_a_dialog_or_an_interruption_moves_nothing() -> None:
@@ -143,19 +156,23 @@ def test_a_notification_that_arrives_after_a_dialog_or_an_interruption_moves_not
     interruption that ended the turn: neither is any less where the turn ended."""
     dialog = Questioned(None, (Question("Merge now?", ("Merge", "Wait"), None),))
     report = Reported(None, "<task-notification/>", None)
-    assert [question.text for question in told(dialog, report, Interruption(None)).questions] == ["It is asking: Merge now? Either Merge or Wait."]
+    assert [question.text for question in told(dialog, report, Interruption(None)).questions] == [
+        "It is asking: Merge now? Either Merge or Wait."
+    ]
     assert told(Said(None, "On it."), Interruption(Ref("u9")), report).facts() == "You interrupted it."
     assert told(Said(None, "Want me to run the tests?"), report).asked() == "It said: Want me to run the tests?"
 
 
 def test_a_turn_that_asked_nothing_has_nothing_to_say_of_a_question() -> None:
     narrated = told(Said(None, "Fixed it. All twelve tests pass."))
-    assert narrated.asked() == "" and narrated.questions == ()
+    assert narrated.asked() == ""
+    assert narrated.questions == ()
 
 
 def test_a_question_the_turn_went_on_working_past_is_not_waiting() -> None:
     narrated = told(Said(None, "Want me to run the tests?"), Ran(None, "pytest", None, False, "ok", ()))
-    assert narrated.questions == () and narrated.asked() == ""
+    assert narrated.questions == ()
+    assert narrated.asked() == ""
 
 
 def test_a_question_cut_off_by_an_interruption_is_not_waiting() -> None:
@@ -209,7 +226,9 @@ def test_a_pull_request_no_step_recorded_is_said_without_its_number() -> None:
 
 
 def test_a_push_and_a_pull_request_both_sources_saw_are_said_once() -> None:
-    recorded = Ran(None, "git push && gh pr create", None, False, "", (Pushed("fix"), PullRequested(7, "https://x/7", "created")))
+    recorded = Ran(
+        None, "git push && gh pr create", None, False, "", (Pushed("fix"), PullRequested(7, "https://x/7", "created"))
+    )
     delta = Delta(changes=(Pushed("fix"), PullRequested(7, "https://x/7", "created")))
     [repository] = told(recorded, delta=delta).repository
     assert repository.text == "It pushed fix and created a pull request."
@@ -223,7 +242,8 @@ def test_a_pull_request_is_named_without_its_number() -> None:
 
 def test_a_repository_that_did_not_move_is_said_nothing_about_because_a_listener_is_told_what_happened() -> None:
     narrated = told(Said(None, "Thought about it."))
-    assert narrated.repository == () and narrated.facts() == ""
+    assert narrated.repository == ()
+    assert narrated.facts() == ""
 
 
 def test_a_delta_that_holds_only_a_patch_still_says_the_repository_moved() -> None:
@@ -233,7 +253,8 @@ def test_a_delta_that_holds_only_a_patch_still_says_the_repository_moved() -> No
 
 def test_a_turn_with_no_steps_at_all_has_nothing_to_say_and_no_section() -> None:
     narrated = told()
-    assert narrated.facts() == narrated.asked() == "" and narrated.sections == ()
+    assert narrated.facts() == narrated.asked() == ""
+    assert narrated.sections == ()
 
 
 def test_opening_a_section_renders_exactly_its_own_steps_by_the_rules_the_whole_turn_got() -> None:
@@ -280,10 +301,13 @@ def test_a_branch_is_said_in_words_because_the_speaker_reads_a_slash_aloud() -> 
 
 def test_nothing_the_repository_clause_says_is_rewritten_by_the_filter_in_front_of_the_speaker() -> None:
     """[LAW:one-source-of-truth] `core.spoken` is what code-shaped means here, so it is what judges this."""
-    pushed = Ran(None, "git push", None, False, "", (Pushed("feature/narration-tree"), Branched("release/1.2", "moved to")))
+    pushed = Ran(
+        None, "git push", None, False, "", (Pushed("feature/narration-tree"), Branched("release/1.2", "moved to"))
+    )
     [repository] = told(pushed, delta=Delta(commits=(Commit("f0f9776", "tidy"),))).repository
     heard = spoken(repository.text)
-    assert heard.text == repository.text and heard.leaks == ()
+    assert heard.text == repository.text
+    assert heard.leaks == ()
 
 
 def test_a_turn_the_user_interrupted_says_so_first_from_the_types_and_never_as_a_section() -> None:

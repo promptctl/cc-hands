@@ -25,7 +25,9 @@ def turn(audio: Samples, start: float, end: float, after: float) -> Samples:
     # [LAW:no-silent-failure] a slice past either end of the audio would be a shorter or empty clip, quietly; a sample
     # past the end is rounding.
     if first < 0 or last > len(audio) + 1:
-        raise ValueError(f"a clip from {LEAD} s before its first word to {after} s past its last runs outside the audio's {len(audio) / RATE:.3f} s")
+        raise ValueError(
+            f"a clip from {LEAD} s before its first word to {after} s past its last runs outside the audio's {len(audio) / RATE:.3f} s"
+        )
     return audio[first:last]
 
 
@@ -63,7 +65,9 @@ class Timed:
 
     def feed(self, samples: Samples) -> Any:
         decoded = self.session.feed(samples)
-        self.tokens += [(streaming.speaker(delta.speaker), token.start, token.text) for delta in decoded for token in delta.tokens]
+        self.tokens += [
+            (streaming.speaker(delta.speaker), token.start, token.text) for delta in decoded for token in delta.tokens
+        ]
         return decoded
 
     def __getattr__(self, name: str) -> Any:

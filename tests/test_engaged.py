@@ -9,19 +9,18 @@ import pytest
 from conftest import ScriptedEars, hearing_with
 
 from hands.clock import Clock
-from hands.virtualclock import VirtualClock
-from hands.voice import engaged
-from hands.sessions.wide import WideEvent
 from hands.fanout import Fanout
+from hands.sessions.wide import WideEvent
+from hands.virtualclock import VirtualClock
+from hands.voice import engaged, voiceturn
+from hands.voice.clips import Trigger
 from hands.voice.desk import ANSWER_WINDOW_SECONDS, AnswerWindowOpened, AnswerWindowOver, Leveled, Made, Served, Woken
+from hands.voice.engaged import Hears, drive
 from hands.voice.handsvoice import HandsQuiet, HandsSpeaking, HandsVoice
 from hands.voice.listening import Level, Levels
-from hands.voice.clips import Trigger
-from hands.voice.engaged import Hears, drive
 from hands.voice.mlxthread import OnMLX
-from hands.voice.turnlife import Ears
-from hands.voice import voiceturn
 from hands.voice.shortcut import KeyEvent, LongPressed, Move, Pressed, Released
+from hands.voice.turnlife import Ears
 
 # Right Shift's triple tap: what engages, and what disengages.
 TAP: tuple[KeyEvent, ...] = tuple(e for i in range(3) for e in (Pressed(1.0 + i / 10), Released()))
@@ -35,6 +34,8 @@ class Rig:
     def __init__(self, verdicts: Sequence[bool], level: Level = "off") -> None:
         self.ears = ScriptedEars(verdicts)
         self.keys: list[Callable[[KeyEvent], None]] = []
+        # Set once the talk key is tapped, so a test waits on the tap rather than on time passing.
+        self.key_tapped = asyncio.Event()
         self.audio: asyncio.Queue[bytes] = asyncio.Queue()
         self.made: list[Move] = []
         self.made_by: list[Made] = []
@@ -63,6 +64,7 @@ class Rig:
     @asynccontextmanager
     async def tapped(self, into: Callable[[KeyEvent], None]) -> AsyncGenerator[None]:
         self.keys.append(into)
+        self.key_tapped.set()
         yield
 
     @asynccontextmanager
@@ -105,18 +107,39 @@ class Rig:
         yield self.ears, unwoken
 
     def start(self, ears: Ears | None = None) -> asyncio.Task[None]:
-        return asyncio.create_task(drive(self.clock, self.tapped, self.overheard, hearing_with(ears or self.ears, unwoken), self.spoken, self.owner, self.served, self.events.append))
+        return asyncio.create_task(
+            drive(
+                self.clock,
+                self.tapped,
+                self.overheard,
+                hearing_with(ears or self.ears, unwoken),
+                self.spoken,
+                self.owner,
+                self.served,
+                self.events.append,
+            )
+        )
 
     async def start_loading(self) -> asyncio.Task[None]:
         """The driver, its models loading until the test sets `loaded`, once it has stepped the start's level."""
-        driving = asyncio.create_task(drive(self.clock, self.tapped, self.overheard, self.held, self.spoken, self.owner, self.served, self.events.append))
+        driving = asyncio.create_task(
+            drive(
+                self.clock,
+                self.tapped,
+                self.overheard,
+                self.held,
+                self.spoken,
+                self.owner,
+                self.served,
+                self.events.append,
+            )
+        )
         # The start's level is stepped before the driver first waits, and so before the models begin to load.
         await self.loading.wait()
         return driving
 
     async def tap(self) -> None:
-        while not self.keys:
-            await asyncio.sleep(0)
+        await self.key_tapped.wait()
         for event in TAP:
             self.keys[0](event)
 
@@ -165,28 +188,54 @@ async def test_three_turns_with_no_key_between_them_then_a_disengage() -> None:
         await asyncio.sleep(0)
     await stopped(driving)
     assert rig.made == [*TAPPED, "disarm", "listen", *["arm", "start", "stop"] * 3, *TAPPED, "disarm", "deafen"]
-    assert [(leveled.was, leveled.now, leveled.by) for leveled in rig.levels] == [("off", "engaged", "tap"), ("engaged", "off", "tap")]
+    assert [(leveled.was, leveled.now, leveled.by) for leveled in rig.levels] == [
+        ("off", "engaged", "tap"),
+        ("engaged", "off", "tap"),
+    ]
     # One event for each stint at a level, emitted as the level changes: the stint engaged counts its turns.
     stints = [event for event in rig.events if event.event == "desk"]
-    assert [(event.facts["level"], event.outcome) for event in stints] == [("off", "ok"), ("engaged", "ok"), ("off", "cancelled")]
+    assert [(event.facts["level"], event.outcome) for event in stints] == [
+        ("off", "ok"),
+        ("engaged", "ok"),
+        ("off", "cancelled"),
+    ]
     desk = stints[1]
     counts = dict(desk.counts)
-    assert {name: counts[name] for name in ("start", "stop", "held_open", "ended_on_silence", "by_engaged_conversation", "to_engaged", "to_off")} == {
-        "start": 3, "stop": 3, "held_open": 2, "ended_on_silence": 1, "by_engaged_conversation": 10, "to_engaged": 0, "to_off": 1,
+    assert {
+        name: counts[name]
+        for name in (
+            "start",
+            "stop",
+            "held_open",
+            "ended_on_silence",
+            "by_engaged_conversation",
+            "to_engaged",
+            "to_off",
+        )
+    } == {
+        "start": 3,
+        "stop": 3,
+        "held_open": 2,
+        "ended_on_silence": 1,
+        "by_engaged_conversation": 10,
+        "to_engaged": 0,
+        "to_off": 1,
     }
     judged = [event for event in rig.events if event.event == "desk.judged"]
     assert [event.facts["complete"] for event in judged] == [False, True, True, False]
     assert all(event.parent_id == desk.span_id for event in judged)
     leveled = [event.facts for event in rig.events if event.event == "desk.leveled"]
-    assert [(facts["was"], facts["now"], facts["by"]) for facts in leveled] == [("off", "engaged", "tap"), ("engaged", "off", "tap")]
+    assert [(facts["was"], facts["now"], facts["by"]) for facts in leveled] == [
+        ("off", "engaged", "tap"),
+        ("engaged", "off", "tap"),
+    ]
 
 
 async def test_off_the_room_opens_nothing_and_the_held_key_still_talks() -> None:
     rig = Rig(verdicts=[])
     driving = rig.start()
     await rig.hear(b"s", b"S", b"q", b"x")
-    while not rig.keys:
-        await asyncio.sleep(0)
+    await rig.key_tapped.wait()
     for event in (Pressed(1.0), LongPressed(1.0), Released()):
         rig.keys[0](event)
     await rig.settle(3)
@@ -206,11 +255,16 @@ async def test_a_level_the_tool_chose_is_stepped_as_a_tap_is() -> None:
     assert rig.made == ["listen", "arm", "start", "stop", "deafen"]
     # The level each choice found, as the driver stepped it; one chosen again changes nothing.
     assert was == ["off", "engaged", "engaged"]
-    assert [(leveled.was, leveled.now, leveled.by) for leveled in rig.levels] == [("off", "engaged", "tool"), ("engaged", "off", "tool")]
+    assert [(leveled.was, leveled.now, leveled.by) for leveled in rig.levels] == [
+        ("off", "engaged", "tool"),
+        ("engaged", "off", "tool"),
+    ]
 
 
 @pytest.mark.parametrize(("level", "voice"), [("engaged", "engaged conversation"), ("wake word", "wake word")])
-async def test_a_restart_listens_at_the_level_it_carried_as_a_tap_to_it_would_once_its_models_are_loaded(level: Level, voice: Trigger) -> None:
+async def test_a_restart_listens_at_the_level_it_carried_as_a_tap_to_it_would_once_its_models_are_loaded(
+    level: Level, voice: Trigger
+) -> None:
     rig = Rig(verdicts=[], level=level)
     driving = await rig.start_loading()
     # While the models load nothing hears the room: the desk listens at off, holding the level the restart carried, which
@@ -267,7 +321,18 @@ async def test_a_drive_cancelled_while_a_move_is_handed_on_leaves_the_owner_at_t
         handed.set()
         await asyncio.Event().wait()
 
-    driving = asyncio.create_task(drive(rig.clock, rig.tapped, rig.overheard, hearing_with(rig.ears, unwoken), rig.spoken, rig.owner, held, rig.events.append))
+    driving = asyncio.create_task(
+        drive(
+            rig.clock,
+            rig.tapped,
+            rig.overheard,
+            hearing_with(rig.ears, unwoken),
+            rig.spoken,
+            rig.owner,
+            held,
+            rig.events.append,
+        )
+    )
     # The tool's choice, whose one move is the listen ahead of the change of level.
     assert await rig.choose("engaged") == "off"
     await handed.wait()
@@ -280,8 +345,7 @@ async def test_a_drive_cancelled_while_a_move_is_handed_on_leaves_the_owner_at_t
 async def test_the_key_talks_while_the_models_load_and_a_level_chosen_then_is_listened_at_once_they_are() -> None:
     rig = Rig(verdicts=[])
     driving = await rig.start_loading()
-    while not rig.keys:
-        await asyncio.sleep(0)
+    await rig.key_tapped.wait()
     for event in (Pressed(1.0), LongPressed(1.0), Released()):
         rig.keys[0](event)
     await rig.settle(3)
@@ -305,7 +369,9 @@ async def test_a_model_that_cannot_be_loaded_fails_the_drive() -> None:
         yield rig.ears, unwoken
 
     with pytest.raises(ExceptionGroup) as failed:
-        await drive(rig.clock, rig.tapped, rig.overheard, unloadable, rig.spoken, rig.owner, rig.served, rig.events.append)
+        await drive(
+            rig.clock, rig.tapped, rig.overheard, unloadable, rig.spoken, rig.owner, rig.served, rig.events.append
+        )
     assert failed.group_contains(OSError, match="no network")
 
 
@@ -329,7 +395,18 @@ async def test_each_level_hears_from_where_it_started() -> None:
         begun.append(afresh)
         return None
 
-    driving = asyncio.create_task(drive(rig.clock, rig.tapped, rig.overheard, hearing_with(rig.ears, woken), rig.spoken, rig.owner, rig.served, rig.events.append))
+    driving = asyncio.create_task(
+        drive(
+            rig.clock,
+            rig.tapped,
+            rig.overheard,
+            hearing_with(rig.ears, woken),
+            rig.spoken,
+            rig.owner,
+            rig.served,
+            rig.events.append,
+        )
+    )
     # Off, nothing hears the room; the wake word's model hears from its level's first buffer, afresh each time it starts.
     await rig.hear(b"q")
     for level in ("wake word", "off", "wake word"):
@@ -384,7 +461,18 @@ async def test_a_wake_nothing_is_asked_after_is_dropped_when_the_ask_runs_out(mo
         said, spoke[0] = not spoke[0], True
         return Woken(rig.clock.now(), over_hands=False, built_in=False) if said else None
 
-    driving = asyncio.create_task(drive(rig.clock, rig.tapped, rig.overheard, hearing_with(rig.ears, woken), rig.spoken, rig.owner, rig.served, rig.events.append))
+    driving = asyncio.create_task(
+        drive(
+            rig.clock,
+            rig.tapped,
+            rig.overheard,
+            hearing_with(rig.ears, woken),
+            rig.spoken,
+            rig.owner,
+            rig.served,
+            rig.events.append,
+        )
+    )
     await rig.choose("wake word")
     await rig.hear(b"q")
     # The wake word's deadlines are set as it opens the turn, from the instant it was heard.
@@ -392,7 +480,12 @@ async def test_a_wake_nothing_is_asked_after_is_dropped_when_the_ask_runs_out(mo
     rig.clock.advance_to(voiceturn.NO_INPUT_SECONDS)
     await rig.settle(4)
     await stopped(driving)
-    assert rig.made_by == [Made("listen", "wake word"), Made("arm", "wake word"), Made("start", "wake word"), Made("drop", "wake word")]
+    assert rig.made_by == [
+        Made("listen", "wake word"),
+        Made("arm", "wake word"),
+        Made("start", "wake word"),
+        Made("drop", "wake word"),
+    ]
     # Smart Turn starts the next turn with none of this one's audio in it.
     assert rig.ears.cleared == 1
 
@@ -407,7 +500,12 @@ async def test_an_engaged_turn_open_to_the_limit_is_sent_as_it_stands(monkeypatc
     rig.clock.advance_to(3.0)
     await rig.settle(4)
     await stopped(driving)
-    assert rig.made_by == [Made("listen", "engaged conversation"), Made("arm", "engaged conversation"), Made("start", "engaged conversation"), Made("timeout", "engaged conversation")]
+    assert rig.made_by == [
+        Made("listen", "engaged conversation"),
+        Made("arm", "engaged conversation"),
+        Made("start", "engaged conversation"),
+        Made("timeout", "engaged conversation"),
+    ]
     assert rig.ears.cleared == 1
 
 
@@ -415,7 +513,9 @@ WINDOWED = [Made(move, "answer window") for move in ("listen", "arm", "start", "
 QUIET = HandsQuiet(0.0, "desk")
 
 
-async def test_off_the_room_is_heard_only_in_the_window_after_hands_spoke_from_its_start_and_speech_there_is_a_turn() -> None:
+async def test_off_the_room_is_heard_only_in_the_window_after_hands_spoke_from_its_start_and_speech_there_is_a_turn() -> (
+    None
+):
     rig = Rig(verdicts=[True])
     driving = rig.start()
     # Off, what may be speech opens nothing, and is no part of what the window hears.
@@ -426,11 +526,14 @@ async def test_off_the_room_is_heard_only_in_the_window_after_hands_spoke_from_i
     await rig.hear(b"s", b"S", b"q")
     await rig.settle(len(WINDOWED))
     await stopped(driving)
-    assert rig.windows == [AnswerWindowOpened(AnswerWindowOver(ANSWER_WINDOW_SECONDS))] and rig.made_by == WINDOWED
+    assert rig.windows == [AnswerWindowOpened(AnswerWindowOver(ANSWER_WINDOW_SECONDS))]
+    assert rig.made_by == WINDOWED
     # Heard from the window's start, with nothing of the room before it.
     assert rig.ears.afreshed == 1
     (desk,) = (event for event in rig.events if event.event == "desk")
-    assert {name: desk.counts[name] for name in ("hands_quiet", "windows", "closed_answered", "by_answer_window", "heard")} == {"hands_quiet": 1, "windows": 1, "closed_answered": 1, "by_answer_window": 5, "heard": 3}
+    assert {
+        name: desk.counts[name] for name in ("hands_quiet", "windows", "closed_answered", "by_answer_window", "heard")
+    } == {"hands_quiet": 1, "windows": 1, "closed_answered": 1, "by_answer_window": 5, "heard": 3}
 
 
 async def test_under_the_wake_word_an_answer_begun_over_hands_last_words_opens_the_turn_as_the_window_opens() -> None:
@@ -444,7 +547,10 @@ async def test_under_the_wake_word_an_answer_begun_over_hands_last_words_opens_t
     await rig.hear(b"S", b"q")
     await rig.settle(4)
     await stopped(driving)
-    assert rig.made_by == [Made("listen", "wake word"), *(Made(move, "answer window") for move in ("arm", "start", "stop"))]
+    assert rig.made_by == [
+        Made("listen", "wake word"),
+        *(Made(move, "answer window") for move in ("arm", "start", "stop")),
+    ]
 
 
 async def test_a_window_nothing_was_said_in_closes_when_it_is_due_and_is_counted_as_run_out() -> None:
@@ -457,11 +563,17 @@ async def test_a_window_nothing_was_said_in_closes_when_it_is_due_and_is_counted
     await stopped(driving)
     assert rig.made_by == [Made("listen", "answer window"), Made("deafen", "answer window")]
     (desk,) = (event for event in rig.events if event.event == "desk")
-    assert {name: desk.counts[name] for name in ("windows", "closed_time", "closed_hands", "closed_answered")} == {"windows": 1, "closed_time": 1, "closed_hands": 0, "closed_answered": 0}
+    assert {name: desk.counts[name] for name in ("windows", "closed_time", "closed_hands", "closed_answered")} == {
+        "windows": 1,
+        "closed_time": 1,
+        "closed_hands": 0,
+        "closed_answered": 0,
+    }
 
 
-
-async def test_off_a_window_closed_and_opened_again_between_two_buffers_is_heard_afresh_and_each_quiet_is_accounted_for() -> None:
+async def test_off_a_window_closed_and_opened_again_between_two_buffers_is_heard_afresh_and_each_quiet_is_accounted_for() -> (
+    None
+):
     rig = Rig(verdicts=[])
     driving = rig.start()
     await rig.say(QUIET)
@@ -480,7 +592,13 @@ async def test_off_a_window_closed_and_opened_again_between_two_buffers_is_heard
     # Heard afresh from where the desk began to hear the room again.
     assert rig.ears.afreshed == 2
     (desk,) = (event for event in rig.events if event.event == "desk")
-    assert {name: desk.counts[name] for name in ("hands_quiet", "windows", "no_window_phone", "closed_hands")} == {"hands_quiet": 3, "windows": 2, "no_window_phone": 1, "closed_hands": 1}
+    assert {name: desk.counts[name] for name in ("hands_quiet", "windows", "no_window_phone", "closed_hands")} == {
+        "hands_quiet": 3,
+        "windows": 2,
+        "no_window_phone": 1,
+        "closed_hands": 1,
+    }
+
 
 def unfetchable() -> Callable[[OnMLX], object]:
     raise OSError("no Smart Turn in the hub's cache, and no network")
@@ -495,8 +613,12 @@ class Unloadable:
         raise OSError("no Smart Turn weights the port can read")
 
 
-@pytest.mark.parametrize("patched", [{"fetched": unfetchable}, {"fetched": fetched_already, "SmartTurn": Unloadable}], ids=["fetch", "load"])
-async def test_ears_that_cannot_be_loaded_fail_as_the_unit_they_were_loaded_for_whoever_hears_with_them(patched: Mapping[str, object], monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "patched", [{"fetched": unfetchable}, {"fetched": fetched_already, "SmartTurn": Unloadable}], ids=["fetch", "load"]
+)
+async def test_ears_that_cannot_be_loaded_fail_as_the_unit_they_were_loaded_for_whoever_hears_with_them(
+    patched: Mapping[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The phone's ears are loaded as the daemon starts and before its page is answered, so a load that fails is the start's failure,
     named `phone.loaded`; the desk's is `desk.loaded`: their port fetched off the MLX thread or loaded on it."""
     for attribute, value in patched.items():

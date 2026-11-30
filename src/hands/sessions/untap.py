@@ -63,12 +63,15 @@ def untapped(environ: Mapping[str, str]) -> dict[str, str]:
     kept = {name: value for name, value in environ.items() if name not in KEPT}
     if not tapped(environ):
         return kept
-    return {name: value for name, value in kept.items() if name not in REPLACED} | {name: environ[_outer(name)] for name in REPLACED if _outer(name) in environ}
+    return {name: value for name, value in kept.items() if name not in REPLACED} | {
+        name: environ[_outer(name)] for name in REPLACED if _outer(name) in environ
+    }
 
 
 def untap_script() -> str:
     """untapped, as sh run in the environment to give back."""
     given = "".join(
-        f'  if [ -n "${{{_outer(name)}+x}}" ]; then export {name}="${_outer(name)}"; else unset {name}; fi\n' for name in REPLACED
+        f'  if [ -n "${{{_outer(name)}+x}}" ]; then export {name}="${_outer(name)}"; else unset {name}; fi\n'
+        for name in REPLACED
     )
     return f'if [ -n "${{FRITTER_TAP-}}" ] && [ "${{HTTPS_PROXY-}}" = "$FRITTER_TAP" ]; then\n{given}fi\nunset {shlex.join(KEPT)}\n'

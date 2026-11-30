@@ -15,7 +15,27 @@ import zstandard
 from loguru import logger
 
 from hands.clock import Clock
-from hands.core.wire import Body, Elsewhere, Garbled, Kind, Observed, Seconds, UsageLimitReached, Sent, Unknown, Unkept, WireEvent, assemble, classify, frames, is_stream, named_class, parse, session_of, unstreamed
+from hands.core.wire import (
+    Body,
+    Elsewhere,
+    Garbled,
+    Kind,
+    Observed,
+    Seconds,
+    Sent,
+    Unkept,
+    Unknown,
+    UsageLimitReached,
+    WireEvent,
+    assemble,
+    classify,
+    frames,
+    is_stream,
+    named_class,
+    parse,
+    session_of,
+    unstreamed,
+)
 
 
 def sent_of(clock: Clock, headers: Mapping[str, str], path: str, body: bytes) -> Sent:
@@ -110,7 +130,10 @@ def reply_reader(kind: Kind, headers: Mapping[str, str], hear: Callable[[WireEve
         case Elsewhere():
             return _Unread()
         case _:
-            return _Decoded(named.get("content-encoding", "identity"), _Events(hear) if is_stream(named.get("content-type", "")) else _Whole(hear))
+            return _Decoded(
+                named.get("content-encoding", "identity"),
+                _Events(hear) if is_stream(named.get("content-type", "")) else _Whole(hear),
+            )
 
 
 class _Unread:

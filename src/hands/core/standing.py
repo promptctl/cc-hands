@@ -14,7 +14,19 @@ from dataclasses import dataclass
 from typing import Literal
 
 from hands.core.progress import Doing, said
-from hands.core.session import Blocker, Held, Idle, Opened, Permission, Plan, Question, Running, Session, Unreported, delegating
+from hands.core.session import (
+    Blocker,
+    Held,
+    Idle,
+    Opened,
+    Permission,
+    Plan,
+    Question,
+    Running,
+    Session,
+    Unreported,
+    delegating,
+)
 from hands.core.spoken import counted
 from hands.core.status import Busy, Going, Reason, Shell, Unknown, UnknownReason, Waiting
 

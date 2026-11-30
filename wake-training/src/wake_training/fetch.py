@@ -40,7 +40,12 @@ def fetch(corpus: Corpus, asset: Asset) -> bool:
         case Folder(dataset=dataset, revision=revision, folder=folder):
             _fresh(partial)
             files = _listing(dataset, revision, folder)
-            _curl([(f"https://huggingface.co/datasets/{dataset}/resolve/{revision}/{path}", partial / Path(path).name) for path in files])
+            _curl(
+                [
+                    (f"https://huggingface.co/datasets/{dataset}/resolve/{revision}/{path}", partial / Path(path).name)
+                    for path in files
+                ]
+            )
         case Clips(dataset=dataset, revision=revision, shards=shards):
             _fresh(partial)
             for shard in shards:
@@ -60,7 +65,21 @@ def _fresh(directory: Path) -> None:
 def _curl(files: list[tuple[str, Path]]) -> None:
     """Download each url to its path, all at once; a download cut short earlier continues where it stopped."""
     pairs = [arg for url, path in files for arg in ("--output", str(path), url)]
-    subprocess.run(["curl", "--fail", "--location", "--silent", "--show-error", "--create-dirs", "--continue-at", "-", "--parallel", *pairs], check=True)
+    subprocess.run(
+        [
+            "curl",
+            "--fail",
+            "--location",
+            "--silent",
+            "--show-error",
+            "--create-dirs",
+            "--continue-at",
+            "-",
+            "--parallel",
+            *pairs,
+        ],
+        check=True,
+    )
 
 
 def _listing(dataset: str, revision: str, folder: str) -> list[str]:
@@ -78,9 +97,11 @@ def _listing(dataset: str, revision: str, folder: str) -> list[str]:
 
 def _decode(parquet: Path, into: Path) -> None:
     """Each clip in the parquet's `audio` column, as a 16 kHz mono 16-bit WAV named for its video."""
-    table = pq.read_table(parquet, columns=["video_id", "audio"])  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  (untyped in pyarrow)
-    rows = cast(list[dict[str, object]], table.to_pylist())  # pyright: ignore[reportUnknownMemberType]  (untyped in pyarrow)
+    table = pq.read_table(parquet, columns=["video_id", "audio"])  # (untyped in pyarrow)
+    rows = cast(list[dict[str, object]], table.to_pylist())  # (untyped in pyarrow)
     for row in rows:
         encoded = cast(dict[str, bytes], row["audio"])
-        samples, rate = cast(tuple[NDArray[np.float64], int], sf.read(io.BytesIO(encoded["bytes"]), always_2d=True))  # pyright: ignore[reportUnknownMemberType]  (untyped in soundfile)
+        samples, rate = cast(
+            tuple[NDArray[np.float64], int], sf.read(io.BytesIO(encoded["bytes"]), always_2d=True)
+        )  # (untyped in soundfile)
         audio.write(into / f"{row['video_id']}.wav", samples.mean(axis=1), rate)

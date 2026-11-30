@@ -15,8 +15,8 @@ check-unit:
 
 # test.yml's `types` job.
 check-types:
-	uv run pyright
-	cd wake-training && uv run --locked pyright
+	uv run pyrefly check
+	cd wake-training && uv run --locked pyrefly check
 
 # outside.yml's `pair` job: the real streaming pair's cases, `outside` tests that load the speech models, run in full every time.
 check-pair:

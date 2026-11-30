@@ -105,7 +105,9 @@ class SerialThread:
         thread, which is not an event loop's: a thread that cannot await waits here."""
         if self.here():
             # [LAW:no-silent-failure] work this thread runs waiting on work queued behind it would wait forever.
-            raise RuntimeError(f"work on {self._name} called for more work on {self._name}, which would wait for it forever")
+            raise RuntimeError(
+                f"work on {self._name} called for more work on {self._name}, which would wait for it forever"
+            )
         return self.submit(work).result()
 
 

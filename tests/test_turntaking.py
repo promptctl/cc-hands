@@ -30,14 +30,20 @@ def test_the_speakers_own_laugh_past_their_last_word_drops_the_turn_only_where_s
     assert not kept(laugh, after=0.5)
 
 
-def test_the_speakers_own_sound_before_their_first_word_drops_the_turn_only_where_silence_is_asked_for_before_it() -> None:
+def test_the_speakers_own_sound_before_their_first_word_drops_the_turn_only_where_silence_is_asked_for_before_it() -> (
+    None
+):
     breath = Stretch(9.6, 10.3, "A")
     assert kept(breath)
     assert not kept(breath, before=0.5)
 
 
 def test_one_persons_words_join_into_a_turn_across_a_gap_shorter_than_GAP_and_split_at_a_longer_one() -> None:
-    first, near, far = Stretch(10.0, 11.0, "A", ("one",)), Stretch(11.0 + GAP / 2, 12.0, "A", ("two",)), Stretch(13.0, 14.0, "A")
+    first, near, far = (
+        Stretch(10.0, 11.0, "A", ("one",)),
+        Stretch(11.0 + GAP / 2, 12.0, "A", ("two",)),
+        Stretch(13.0, 14.0, "A"),
+    )
     assert turns([first, near, far], [], 60.0) == [Stretch(10.0, 12.0, "A", ("one", "two")), far]
 
 

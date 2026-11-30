@@ -47,7 +47,8 @@ def test_a_test_runs_in_the_hermetic_environment(environment: dict[str, str]) ->
 
 def test_a_test_module_is_imported_in_the_hermetic_environment() -> None:
     home = Path(IMPORTED.get("HOME", ""))
-    assert home.parent == Path("/tmp") and home.name.startswith("wake-training-home-")
+    assert home.parent == Path("/tmp")
+    assert home.name.startswith("wake-training-home-")
     assert "ANTHROPIC_API_KEY" not in IMPORTED
 
 
@@ -56,7 +57,15 @@ def test_a_developer_s_credential_never_reaches_a_module_s_import(environment: d
     with the suite may add names of its own, with values a developer may also hold, so a planted name, not the
     machine's every name, is what says nothing of theirs got through."""
     ran = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"{__file__}::{test_a_test_module_is_imported_in_the_hermetic_environment.__name__}"],
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            f"{__file__}::{test_a_test_module_is_imported_in_the_hermetic_environment.__name__}",
+        ],
         env=environment | {"ANTHROPIC_API_KEY": "sk-ant-developer"},
         cwd=Path(__file__).parent.parent,
         capture_output=True,

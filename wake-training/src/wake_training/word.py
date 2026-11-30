@@ -23,7 +23,9 @@ class Word:
 
     def __post_init__(self) -> None:
         if not _SAID.fullmatch(self.phrase):
-            raise Rejected(f"{self.phrase!r} is not a phrase to train: words of letters, one space between them, such as 'Hey Hands'")
+            raise Rejected(
+                f"{self.phrase!r} is not a phrase to train: words of letters, one space between them, such as 'Hey Hands'"
+            )
 
     @property
     def spoken(self) -> str:

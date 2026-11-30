@@ -33,4 +33,3 @@ class Trained:
 
 # [LAW:one-type-per-behavior] a word whose model hands fetches, or one whose model the user keeps.
 type Word = Pretrained | Trained
-

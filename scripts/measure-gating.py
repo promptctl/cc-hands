@@ -23,10 +23,10 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 import numpy as np
-
-from hands.voice import engaged, mlxthread, streaming
 from measuring import AMI_AUDIO, AMI_TEST, RATE, SHAPES, Live, fetched, mono, turn
 from turntaking import Stretch, turns
+
+from hands.voice import engaged, mlxthread, streaming
 
 AMI_WORDS = "https://groups.inf.ed.ac.uk/ami/AMICorpusAnnotations/ami_public_manual_1.6.2.zip"
 PEOPLE = "ABCD"
@@ -41,7 +41,12 @@ def transcribed(archive: zipfile.ZipFile, meeting: str) -> tuple[list[Stretch], 
     words, sounds = list[Stretch](), list[Stretch]()
     for person in PEOPLE:
         for element in ElementTree.fromstring(archive.read(f"words/{meeting}.{person}.words.xml")):
-            if element.tag not in SOUNDS or element.get("starttime") is None or element.get("endtime") is None or element.get("punc") == "true":
+            if (
+                element.tag not in SOUNDS
+                or element.get("starttime") is None
+                or element.get("endtime") is None
+                or element.get("punc") == "true"
+            ):
                 continue
             stretch = Stretch(float(element.attrib["starttime"]), float(element.attrib["endtime"]), person)
             sounds.append(stretch)
@@ -104,7 +109,15 @@ def main() -> None:
     for name in AMI_TEST:
         audio = mono(fetched(directory, AMI_AUDIO.format(name)))
         alone = turns(*transcribed(archive, name), len(audio) / RATE, before=BEFORE, after=engaged.STOP_SECS)
-        meetings.append([(said.words, {shape: turn(audio, said.start, said.end, after).copy() for shape, after in SHAPES.items()}) for said in alone])
+        meetings.append(
+            [
+                (
+                    said.words,
+                    {shape: turn(audio, said.start, said.end, after).copy() for shape, after in SHAPES.items()},
+                )
+                for said in alone
+            ]
+        )
     for gating in gatings:
         measured(gating, meetings)
 

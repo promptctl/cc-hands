@@ -12,7 +12,10 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, cast
 
+from conftest import new_sessions
 from fakeprocesses import KILL, PROC_PID, FakeProcesses, Running, processes
+from test_startsession import home_in
+
 from hands.core.events import Event, Joined, PermissionRequested, Prompted, StatusReported
 from hands.core.session import Membership, Permission, PromptId, RequestId, SessionId
 from hands.core.status import Busy, Idle, Report, Shell, Stamp, Status, Waiting
@@ -25,11 +28,11 @@ from hands.sessions.registry import Sessions
 from hands.virtualclock import VirtualClock
 from hands.voice.tool import Result
 from hands.voice.tools import close_session_tool
-from test_startsession import home_in
-from conftest import new_sessions
 
 
-async def run[T](table: FakeProcesses, home: Home, sessions: Sessions, clock: VirtualClock, body: Callable[[], Awaitable[T]]) -> T:
+async def run[T](
+    table: FakeProcesses, home: Home, sessions: Sessions, clock: VirtualClock, body: Callable[[], Awaitable[T]]
+) -> T:
     """`body` run while the liveness sweep keeps `sessions`, as the daemon's does: swept once each time the close looks at
     the registry, and the clock moved on to its next look only once the close waits on it
     [LAW:no-ambient-temporal-coupling]."""
@@ -49,7 +52,9 @@ async def run[T](table: FakeProcesses, home: Home, sessions: Sessions, clock: Vi
     return await swept()
 
 
-def close(table: FakeProcesses, home: Home, sessions: Sessions, clock: VirtualClock, ids: list[str], asked: str) -> Callable[[], Awaitable[Result]]:
+def close(
+    table: FakeProcesses, home: Home, sessions: Sessions, clock: VirtualClock, ids: list[str], asked: str
+) -> Callable[[], Awaitable[Result]]:
     """The tool called as the model calls it."""
     close_session = close_session_tool(table, home, AuditLog(home.audit, clock=clock.wall).record, sessions)
     return lambda: close_session.body(sessions=ids, asked=asked)
@@ -61,7 +66,11 @@ def each(result: Result) -> list[Any]:
 
 
 def closes(home: Home) -> list[dict[str, Any]]:
-    return [line for line in map(json.loads, segment(home.audit, 0).read_text().splitlines()) if line.get("event") == "session.close"]
+    return [
+        line
+        for line in map(json.loads, segment(home.audit, 0).read_text().splitlines())
+        if line.get("event") == "session.close"
+    ]
 
 
 def claudes(*pids: int) -> FakeProcesses:
@@ -69,7 +78,9 @@ def claudes(*pids: int) -> FakeProcesses:
     return processes(*(Running(pid) for pid in pids))
 
 
-async def joined(home: Home, sessions: Sessions, tmp_path: Path, pid: int, name: str, *events: Callable[[SessionId], Event]) -> SessionId:
+async def joined(
+    home: Home, sessions: Sessions, tmp_path: Path, pid: int, name: str, *events: Callable[[SessionId], Event]
+) -> SessionId:
     """A session in its own folder whose claude is `pid`, as its first hook writes it, then `events` of it applied."""
     folder = tmp_path / name
     folder.mkdir()
@@ -100,13 +111,39 @@ async def test_only_the_sessions_that_are_done_are_closed_of_those_asked_about_a
         "waiting": await joined(home, sessions, tmp_path, waiting, "waiting", status(Waiting("permission prompt"))),
         "shelled": await joined(home, sessions, tmp_path, shelled, "shelled", status(Shell())),
         # At a dialog whose request is heard before the status that says it waits.
-        "held": await joined(home, sessions, tmp_path, held, "held", status(Idle()), lambda session: PermissionRequested(session, at=2.0, request=RequestId("r"), on=Permission("Bash", {}), mode="default")),
+        "held": await joined(
+            home,
+            sessions,
+            tmp_path,
+            held,
+            "held",
+            status(Idle()),
+            lambda session: PermissionRequested(
+                session, at=2.0, request=RequestId("r"), on=Permission("Bash", {}), mode="default"
+            ),
+        ),
         # A prompt its hook opened a turn for, before the status that says it is busy is read.
-        "prompted": await joined(home, sessions, tmp_path, prompted, "prompted", status(Idle()), lambda session: Prompted(session, at=2.0, mode=None, prompt=PromptId("p1"), text="")),
+        "prompted": await joined(
+            home,
+            sessions,
+            tmp_path,
+            prompted,
+            "prompted",
+            status(Idle()),
+            lambda session: Prompted(session, at=2.0, mode=None, prompt=PromptId("p1"), text=""),
+        ),
     }
     await joined(home, sessions, tmp_path, unasked, "unasked", status(Idle()))
 
-    results = dict(zip(ids, each(await run(table, home, sessions, clock, close(table, home, sessions, clock, list(ids.values()), "done"))), strict=True))
+    results = dict(
+        zip(
+            ids,
+            each(
+                await run(table, home, sessions, clock, close(table, home, sessions, clock, list(ids.values()), "done"))
+            ),
+            strict=True,
+        )
+    )
 
     assert results["idle"] == {"closed": "idle"}
     assert {name: result["state"] for name, result in results.items() if name != "idle"} == {
@@ -135,9 +172,12 @@ async def test_a_named_session_is_closed_whatever_it_is_doing(tmp_path: Path) ->
     table = claudes(busy, other)
     id = await joined(home, sessions, tmp_path, busy, "billing", status(Busy()))
     await joined(home, sessions, tmp_path, other, "docs", status(Idle()))
-    assert each(await run(table, home, sessions, clock, close(table, home, sessions, clock, [id], "named"))) == [{"closed": "billing"}]
+    assert each(await run(table, home, sessions, clock, close(table, home, sessions, clock, [id], "named"))) == [
+        {"closed": "billing"}
+    ]
     assert table.signalled == [(busy, signal.SIGTERM)]
-    assert sessions.live_ids() == ["docs"] and other in table.running
+    assert sessions.live_ids() == ["docs"]
+    assert other in table.running
     assert closes(home)[0]["facts"] == {"session": "billing", "asked": "named", "done": False, "signalled": True}
 
 
@@ -148,11 +188,16 @@ async def test_a_session_that_is_not_running_and_one_that_will_not_end_are_said(
     # A claude that does not end on SIGTERM, as one wedged would not.
     stuck = 4001
     table = processes(Running(stuck, caught=frozenset({signal.SIGTERM})))
-    assert each(await run(table, home, sessions, clock, close(table, home, sessions, clock, ["nobody"], "named"))) == [{"error": "no session nobody is running"}]
+    assert each(await run(table, home, sessions, clock, close(table, home, sessions, clock, ["nobody"], "named"))) == [
+        {"error": "no session nobody is running"}
+    ]
     id = await joined(home, sessions, tmp_path, stuck, "stuck", status(Idle()))
-    assert each(await run(table, home, sessions, clock, close(table, home, sessions, clock, [id], "named"))) == [{"error": "session stuck was told to end and is still running 10 seconds later"}]
+    assert each(await run(table, home, sessions, clock, close(table, home, sessions, clock, [id], "named"))) == [
+        {"error": "session stuck was told to end and is still running 10 seconds later"}
+    ]
     assert table.signalled == [(stuck, signal.SIGTERM)]
-    assert stuck in table.running and sessions.live_ids() == ["stuck"]
+    assert stuck in table.running
+    assert sessions.live_ids() == ["stuck"]
     assert [event["outcome"] for event in closes(home)] == ["failed", "failed"]
 
 
@@ -175,7 +220,9 @@ async def test_a_session_whose_claude_no_longer_holds_it_leaves_with_nothing_sig
     # Its file gone, as its end hook removes it first.
     gone = await joined(home, sessions, tmp_path, unfiled, "gone", status(Idle()))
     home.membership(gone).unlink()
-    assert each(await run(table, home, sessions, clock, close(table, home, sessions, clock, [moved, taken, gone], "named"))) == [{"closed": "moved"}, {"closed": "taken"}, {"closed": "gone"}]
+    assert each(
+        await run(table, home, sessions, clock, close(table, home, sessions, clock, [moved, taken, gone], "named"))
+    ) == [{"closed": "moved"}, {"closed": "taken"}, {"closed": "gone"}]
     # No process was sent anything: the claude that moved on runs on in the session it holds.
     assert table.signalled == []
     assert sessions.live_ids() == ["after"]
@@ -192,10 +239,13 @@ async def test_a_session_whose_claude_the_kernel_will_not_signal_is_said_and_lef
     assert each(await run(table, home, sessions, clock, close(table, home, sessions, clock, [id], "named"))) == [
         {"error": f"session held's claude, pid {pid}, could not be signalled to end: [Errno 1] Operation not permitted"}
     ]
-    assert pid in table.running and sessions.live_ids() == ["held"]
+    assert pid in table.running
+    assert sessions.live_ids() == ["held"]
 
 
-async def test_a_session_whose_claude_the_kernel_will_not_say_the_start_of_is_said_and_left_running(tmp_path: Path) -> None:
+async def test_a_session_whose_claude_the_kernel_will_not_say_the_start_of_is_said_and_left_running(
+    tmp_path: Path,
+) -> None:
     home = home_in(tmp_path)
     clock = VirtualClock()
     sessions = new_sessions(clock=clock)
@@ -204,6 +254,9 @@ async def test_a_session_whose_claude_the_kernel_will_not_say_the_start_of_is_sa
     # Not swept: the sweep asks the kernel the same, and is refused alike.
     table = processes(Running(pid, refused={PROC_PID: errno.EPERM}))
     assert each(await close(table, home, sessions, clock, [id], "named")()) == [
-        {"error": f"session held's claude, pid {pid}, could not be looked for: [Errno 1] sysctl could not say when pid {pid} started: Operation not permitted"}
+        {
+            "error": f"session held's claude, pid {pid}, could not be looked for: [Errno 1] sysctl could not say when pid {pid} started: Operation not permitted"
+        }
     ]
-    assert table.signalled == [] and sessions.live_ids() == ["held"]
+    assert table.signalled == []
+    assert sessions.live_ids() == ["held"]

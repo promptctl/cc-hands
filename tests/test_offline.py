@@ -9,9 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 import offline
+import pytest
 from offline import MANAGED_PREFERENCES, POLICY_FOLDER, POLICY_PLIST, UNROUTED, policy_found, sandboxable
 
 
@@ -77,7 +76,9 @@ def test_a_place_that_refuses_the_look_is_found(tmp_path: Path, monkeypatch: pyt
 
 
 @pytest.mark.parametrize("account", ["", "an account"])
-def test_a_folder_of_managed_preferences_that_refuses_the_look_is_found(account: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_folder_of_managed_preferences_that_refuses_the_look_is_found(
+    account: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(offline, "POLICY_FOLDER", tmp_path / "ClaudeCode")
     monkeypatch.setattr(offline, "MANAGED_PREFERENCES", tmp_path / "Managed Preferences")
     refused = tmp_path / "Managed Preferences" / account
@@ -107,18 +108,27 @@ def test_a_macos_whose_sandbox_refuses_loopback_at_random_stops_the_run_saying_s
 
 @pytest.mark.outside
 def test_a_run_started_inside_the_held_run_is_held_and_says_how() -> None:
-    held = subprocess.run([sys.executable, "-c", "import offline; print(offline.hold())"], cwd=Path(offline.__file__).parent, capture_output=True, text=True, timeout=30)
+    held = subprocess.run(
+        [sys.executable, "-c", "import offline; print(offline.hold())"],
+        cwd=Path(offline.__file__).parent,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
     assert held.returncode == 0, held.stderr
     assert held.stdout.startswith(str(offline.OFFLINE)), held.stdout
 
 
 def test_a_path_is_quoted_as_a_profile_string_holds_it() -> None:
-    assert offline._quoted(Path('/a "b"/c\\d')) == '/a \\"b\\"/c\\\\d'  # pyright: ignore[reportPrivateUsage]
+    assert offline._quoted(Path('/a "b"/c\\d')) == '/a \\"b\\"/c\\\\d'
 
 
 @pytest.mark.outside
 def test_a_unit_hold_taken_inside_the_offline_held_run_stops_it_saying_what_is_open() -> None:
     code = "import offline, pathlib; offline.hold(offline.Unit((pathlib.Path('.'),)))"
-    held = subprocess.run([sys.executable, "-c", code], cwd=Path(offline.__file__).parent, capture_output=True, text=True, timeout=30)
+    held = subprocess.run(
+        [sys.executable, "-c", code], cwd=Path(offline.__file__).parent, capture_output=True, text=True, timeout=30
+    )
     assert held.returncode != 0
-    assert "loopback open: True" in held.stderr and "a process start refused: False" in held.stderr, held.stderr
+    assert "loopback open: True" in held.stderr, held.stderr
+    assert "a process start refused: False" in held.stderr, held.stderr

@@ -153,12 +153,18 @@ def run_room(speaker: Callable[[Echo], Speaker], microphone: int, microphone_lat
     heard_from = microphone_late + microphone + PERIOD + MICROPHONE_LATENCY
     # At one tick a write comes first, so the speaker's callback there takes it, and the microphone's callback last.
     steps = sorted(
-        [(reading.first + CHUNK * n, 0, Write(chunk, reading.synthesis)) for reading in readings for n, chunk in enumerate(CHUNKS)]
+        [
+            (reading.first + CHUNK * n, 0, Write(chunk, reading.synthesis))
+            for reading in readings
+            for n, chunk in enumerate(CHUNKS)
+        ]
         + [(tick, 1, Callback.SPEAKER) for tick in range(0, end, PERIOD)]
         + [(tick, 2, Callback.MICROPHONE) for tick in range(heard_from, end, PERIOD)],
         key=lambda step: step[:2],
     )
-    played = np.zeros(_samples(end + SPEAKER_LATENCY + PERIOD, PLAYED_RATE), np.int16)  # what the speaker's converter plays
+    played = np.zeros(
+        _samples(end + SPEAKER_LATENCY + PERIOD, PLAYED_RATE), np.int16
+    )  # what the speaker's converter plays
     # Where each reading's first frame of reference was matched: the tick the microphone's frame matched with it was
     # captured at.
     matched: dict[Synthesis, int] = {}
@@ -192,7 +198,8 @@ def test_every_reading_meets_its_echo_where_the_last_did_wherever_its_first_writ
     as it was written instead (`Written`), the reference moved against its echo by where the first write fell between the
     two devices' callbacks, and openings came through."""
     delays = run_room(Playing, microphone)
-    assert len(set(delays)) == 1 and 0 < delays[0] <= REACH, delays
+    assert len(set(delays)) == 1, delays
+    assert 0 < delays[0] <= REACH, delays
 
 
 @pytest.mark.parametrize("microphone", MICROPHONES)
@@ -204,7 +211,9 @@ def test_a_microphone_started_after_the_speaker_meets_each_echo_where_one_starte
 
 
 @pytest.mark.parametrize("microphone", BETWEEN)
-def test_a_reference_given_as_it_was_written_moves_against_its_echo_by_where_the_first_write_fell(microphone: int) -> None:
+def test_a_reference_given_as_it_was_written_moves_against_its_echo_by_where_the_first_write_fell(
+    microphone: int,
+) -> None:
     """What the first test asserts is false of the speaker before it, so it sees what it guards. A write is taken at the
     speaker's next callback and matched at the microphone's, so where it falls between the two moves its reference
     against its echo by a period; with the callbacks on one tick there is no between, and nothing to see."""

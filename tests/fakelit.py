@@ -7,32 +7,75 @@ import json
 import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 
 import yaml
+from fakechildren import NOT_THERE, Answers, Asked, FakeChildren, exited
+from fakechildren import Answer as Ended
+from litcontract import Refusal, answered
 
 from hands.clock import Clock
 from hands.sessions.backlog import Backlog, Described, Lit, read_backlog, read_described
 from hands.sessions.child import Ran
 from hands.virtualclock import VirtualClock
-from fakechildren import NOT_THERE, Answer as Ended, Answers, Asked, FakeChildren, exited
-from litcontract import Refusal, answered
 
 
-def issue(id: str, title: str, status: str | None = "open", kind: str = "task", topic: str = "page", description: str | None = None, **extra: str) -> dict[str, object]:
+def issue(
+    id: str,
+    title: str,
+    status: str | None = "open",
+    kind: str = "task",
+    topic: str = "page",
+    description: str | None = None,
+    **extra: str,
+) -> dict[str, object]:
     """An issue as lit's export holds it; an epic's status is None, since lit exports none for one."""
-    made: dict[str, object] = {"id": id, "title": title, "description": f"The words of {title}." if description is None else description, "issue_type": kind, "topic": topic, **extra}
-    return made if status is None else {**made, "status": status, **({"closed_at": "2026-10-19T10:00:00Z"} if status == "closed" and "closed_at" not in extra else {})}
+    made: dict[str, object] = {
+        "id": id,
+        "title": title,
+        "description": f"The words of {title}." if description is None else description,
+        "issue_type": kind,
+        "topic": topic,
+        **extra,
+    }
+    return (
+        made
+        if status is None
+        else {
+            **made,
+            "status": status,
+            **({"closed_at": "2026-10-19T10:00:00Z"} if status == "closed" and "closed_at" not in extra else {}),
+        }
+    )
 
 
 def inside(parent: str, child: str) -> dict[str, object]:
     return {"src_id": child, "dst_id": parent, "type": "parent-child", "created_at": "", "created_by": ""}
 
 
-def export(issues: Sequence[Mapping[str, object]], relations: Sequence[Mapping[str, object]], comments: Sequence[Mapping[str, object]] = (), labels: Sequence[Mapping[str, object]] = (), version: int = 5) -> bytes:
+def export(
+    issues: Sequence[Mapping[str, object]],
+    relations: Sequence[Mapping[str, object]],
+    comments: Sequence[Mapping[str, object]] = (),
+    labels: Sequence[Mapping[str, object]] = (),
+    version: int = 5,
+) -> bytes:
     """`lit export`'s JSON of `issues`, each ranked in the order given."""
     ranked = [{**each, "rank": f"{at:04d}"} for at, each in enumerate(issues)]
-    return json.dumps({"version": version, "workspace_id": "w", "issues": ranked, "relations": list(relations), "comments": list(comments), "labels": list(labels), "events": [], "purges": [], "plan_reviews": []}).encode()
+    return json.dumps(
+        {
+            "version": version,
+            "workspace_id": "w",
+            "issues": ranked,
+            "relations": list(relations),
+            "comments": list(comments),
+            "labels": list(labels),
+            "events": [],
+            "purges": [],
+            "plan_reviews": [],
+        }
+    ).encode()
 
 
 # A workspace as lit holds it: its issues, in rank order, and its relations.
@@ -56,7 +99,16 @@ class Outcome:
 
 
 # The flags of `lit ls` the fake answers, each with whether it takes a value.
-_LS_FLAGS = {"--sort": True, "--columns": True, "--ids": True, "--parent": True, "--status": True, "--format": True, "--include-archived": False, "--include-deleted": False}
+_LS_FLAGS = {
+    "--sort": True,
+    "--columns": True,
+    "--ids": True,
+    "--parent": True,
+    "--status": True,
+    "--format": True,
+    "--include-archived": False,
+    "--include-deleted": False,
+}
 
 
 @dataclass
@@ -77,10 +129,22 @@ class FakeLit:
     gone: bool = False
 
     @classmethod
-    def of(cls, held: Held, outcomes: Mapping[str, Outcome] | None = None, reads: "Ended | Refusal | None" = None, comments: Sequence[Mapping[str, object]] = ()) -> "FakeLit":
+    def of(
+        cls,
+        held: Held,
+        outcomes: Mapping[str, Outcome] | None = None,
+        reads: "Ended | Refusal | None" = None,
+        comments: Sequence[Mapping[str, object]] = (),
+    ) -> "FakeLit":
         """lit holding a copy of `held`, so what it writes changes nothing the test holds."""
         issues, relations = held
-        return cls([dict(each) for each in issues], [dict(each) for each in relations], dict(outcomes or {}), reads, [dict(each) for each in comments])
+        return cls(
+            [dict(each) for each in issues],
+            [dict(each) for each in relations],
+            dict(outcomes or {}),
+            reads,
+            [dict(each) for each in comments],
+        )
 
     def order(self) -> list[str]:
         return [str(each["id"]) for each in self.issues]
@@ -108,7 +172,15 @@ class FakeLit:
 
     def note(self, ticket: str, body: str, by: str) -> str:
         id = f"cmt-{len(self.comments)}"
-        self.comments.append({"id": id, "issue_id": ticket, "body": body, "created_at": f"2026-11-21T10:00:{len(self.comments):02d}Z", "created_by": by})
+        self.comments.append(
+            {
+                "id": id,
+                "issue_id": ticket,
+                "body": body,
+                "created_at": f"2026-11-21T10:00:{len(self.comments):02d}Z",
+                "created_by": by,
+            }
+        )
         return id
 
     def children(self, clock: Clock) -> FakeChildren:
@@ -127,11 +199,16 @@ class FakeLit:
         self.gone |= outcome.gone
         if self.gone:
             return NOT_THERE
-        assert env is not None and cwd is not None, "hands runs lit in a directory and an environment it names, its trace among it"
+        assert env is not None, "hands runs lit in a directory and an environment it names, its trace among it"
+        assert cwd is not None, "hands runs lit in a directory and an environment it names, its trace among it"
         if command in ("ls", "export"):
             if self.reads is not None:
                 return answered(self.reads, env, cwd, f"lit {command}")
-            out = self.listed(rest) if command == "ls" else export(self.issues, self.relations, self.comments, self.labels)
+            out = (
+                self.listed(rest)
+                if command == "ls"
+                else export(self.issues, self.relations, self.comments, self.labels)
+            )
             self.written_out.append(out)
             return exited(0, out)
         if outcome.asked is not None and outcome.answer is not None:
@@ -167,7 +244,11 @@ class FakeLit:
 
     def leaves(self, epic: str) -> Sequence[str]:
         found: list[str] = []
-        for child in (each for each in self.issues if self.parent(str(each["id"])) == epic and not {"archived_at", "deleted_at"} & each.keys()):
+        for child in (
+            each
+            for each in self.issues
+            if self.parent(str(each["id"])) == epic and not {"archived_at", "deleted_at"} & each.keys()
+        ):
             found.extend(self.leaves(str(child["id"])) if child["issue_type"] == "epic" else [str(child["status"])])
         return found
 
@@ -180,12 +261,15 @@ class FakeLit:
             assert flag in _LS_FLAGS, f"the fake lit lists by no {flag}"
             flags[flag] = rest[at + 1] if _LS_FLAGS[flag] else ""
             at += 2 if _LS_FLAGS[flag] else 1
-        assert flags.get("--sort", "rank:asc") == "rank:asc", f"the fake lit lists in rank order alone, not {flags['--sort']}"
+        assert flags.get("--sort", "rank:asc") == "rank:asc", (
+            f"the fake lit lists in rank order alone, not {flags['--sort']}"
+        )
         statuses = flags.get("--status", "open,in_progress").split(",")
         ids = None if "--ids" not in flags else flags["--ids"].split(",")
         parents = None if "--parent" not in flags else flags["--parent"].split(",")
         chosen = [
-            each for each in self.walked()
+            each
+            for each in self.walked()
             if ("archived_at" not in each or "--include-archived" in flags)
             and ("deleted_at" not in each or "--include-deleted" in flags)
             and self.status(each) in statuses
@@ -193,8 +277,21 @@ class FakeLit:
             and (parents is None or self.parent(str(each["id"])) in parents)
         ]
         if flags.get("--format") == "yaml":
-            documents = [{"id": each["id"], "title": each["title"], "description": each["description"], "type": each["issue_type"], **({} if (parent := self.parent(str(each["id"]))) is None else {"parent": parent})} for each in chosen]
-            return yaml.safe_dump_all(documents, explicit_start=True, sort_keys=False, allow_unicode=True).encode() if documents else b""
+            documents = [
+                {
+                    "id": each["id"],
+                    "title": each["title"],
+                    "description": each["description"],
+                    "type": each["issue_type"],
+                    **({} if (parent := self.parent(str(each["id"]))) is None else {"parent": parent}),
+                }
+                for each in chosen
+            ]
+            return (
+                yaml.safe_dump_all(documents, explicit_start=True, sort_keys=False, allow_unicode=True).encode()
+                if documents
+                else b""
+            )
         columns = flags["--columns"].split(",")
         cells: dict[str, Callable[[Mapping[str, object]], str]] = {
             "id": lambda each: str(each["id"]),
@@ -208,7 +305,7 @@ class FakeLit:
 
     def written(self, command: str, rest: list[str]) -> "Ended | Refusal":
         """Make the write lit is asked for, and answer as lit answers it."""
-        flags = {flag: value for flag, value in zip(rest, rest[1:]) if flag.startswith("--")}
+        flags = {flag: value for flag, value in pairwise(rest) if flag.startswith("--")}
         match command, rest:
             case "rank", [ticket, side, target]:
                 moving = next(each for each in self.issues if each["id"] == ticket)
@@ -221,13 +318,26 @@ class FakeLit:
                 # At the bottom of its frame, or with --top at the top of it.
                 frame = [at for at, each in enumerate(self.issues) if self.parent(str(each["id"])) == parent]
                 at = frame[0] if "--top" in rest and frame else len(self.issues)
-                self.issues.insert(at, issue(id, flags["--title"], status=None if kind == "epic" else "open", kind=kind, topic=flags["--topic"], description=flags.get("--description", "")))
+                self.issues.insert(
+                    at,
+                    issue(
+                        id,
+                        flags["--title"],
+                        status=None if kind == "epic" else "open",
+                        kind=kind,
+                        topic=flags["--topic"],
+                        description=flags.get("--description", ""),
+                    ),
+                )
                 self.relations += [] if parent is None else [inside(parent, id)]
                 return said(f"{id} [open/{kind}/{flags['--topic']}/normal] {flags['--title']}")
             case "parent", ["set", *_]:
                 child, epic = flags["--child"], flags["--parent"]
                 if self.parent(child) == epic:
-                    return Refusal("state_already_holds", f"relation src={child} dst={epic} type=parent-child already exists, so there is nothing to add")
+                    return Refusal(
+                        "state_already_holds",
+                        f"relation src={child} dst={epic} type=parent-child already exists, so there is nothing to add",
+                    )
                 self.relations = [each for each in self.relations if each["src_id"] != child] + [inside(epic, child)]
                 return said(f"{child} child of {epic}")
             case "comment", ["add", ticket, *_]:
@@ -256,8 +366,20 @@ def with_history(held: Held, comments: Sequence[Mapping[str, object]] = ()) -> F
     was said on each."""
     issues, relations = held
     closed = [issue(f"old{n}", f"Old {n}", "closed", description="What it fixed. " * 100) for n in range(300)]
-    history = [{"id": f"old-c{n}", "issue_id": f"old{n}", "body": "Landed. " * 100, "created_at": "2026-09-29T10:00:00Z", "created_by": "claude"} for n in range(300)]
-    old = ([*issues, issue("old", "Last year", None, "epic"), *closed], [*relations, *(inside("old", f"old{n}") for n in range(300))])
+    history = [
+        {
+            "id": f"old-c{n}",
+            "issue_id": f"old{n}",
+            "body": "Landed. " * 100,
+            "created_at": "2026-09-29T10:00:00Z",
+            "created_by": "claude",
+        }
+        for n in range(300)
+    ]
+    old = (
+        [*issues, issue("old", "Last year", None, "epic"), *closed],
+        [*relations, *(inside("old", f"old{n}") for n in range(300))],
+    )
     return FakeLit.of(old, comments=[*comments, *history])
 
 

@@ -8,7 +8,6 @@ import socket
 import subprocess
 
 import pytest
-
 from conftest import REFUSED, RUN, held, layered, refused
 
 
@@ -20,7 +19,9 @@ def test_a_process_start_is_refused_in_a_layer_run_and_made_in_any_other(pytestc
         assert subprocess.run(["/usr/bin/true"], check=False).returncode == 0
 
 
-def test_a_socket_bound_on_loopback_is_refused_in_a_layer_run_and_bound_in_any_other(pytestconfig: pytest.Config) -> None:
+def test_a_socket_bound_on_loopback_is_refused_in_a_layer_run_and_bound_in_any_other(
+    pytestconfig: pytest.Config,
+) -> None:
     if held(pytestconfig):
         with pytest.raises(PermissionError):
             socket.create_server(("127.0.0.1", 0))
@@ -51,13 +52,17 @@ REACHES = {
 
 
 @pytest.mark.parametrize("reach", REACHES)
-def test_a_test_that_reaches_outside_fails_in_a_layer_run_and_passes_in_any_other(reach: str, pytester: pytest.Pytester, pytestconfig: pytest.Config) -> None:
+def test_a_test_that_reaches_outside_fails_in_a_layer_run_and_passes_in_any_other(
+    reach: str, pytester: pytest.Pytester, pytestconfig: pytest.Config
+) -> None:
     pytester.makepyfile(test_inner_reach=REACHES[reach].format(weights=str(pytestconfig.stash[RUN].wake_word)))
     outcome = pytester.runpytest_inprocess("-p", "no:asyncio", "-p", "no:cacheprovider").parseoutcomes()
     assert outcome.get("failed" if held(pytestconfig) else "passed") == 1, outcome
 
 
-def test_a_fixture_that_reaches_outside_fails_every_test_that_uses_it_whichever_is_first(pytester: pytest.Pytester, pytestconfig: pytest.Config) -> None:
+def test_a_fixture_that_reaches_outside_fails_every_test_that_uses_it_whichever_is_first(
+    pytester: pytest.Pytester, pytestconfig: pytest.Config
+) -> None:
     pytester.makepyfile(
         test_inner_shared="import subprocess\nimport pytest\n\n@pytest.fixture(scope='module')\ndef party():\n    subprocess.run(['/usr/bin/true'], check=False)\n\ndef test_first(party):\n    pass\n\ndef test_second(party):\n    pass\n\ndef test_third():\n    pass\n"
     )
@@ -69,7 +74,9 @@ def test_a_fixture_that_reaches_outside_fails_every_test_that_uses_it_whichever_
 
 
 def test_a_layer_run_takes_the_tests_no_mark_sends_outside_or_the_ones_that_it_does(pytester: pytest.Pytester) -> None:
-    items = pytester.getitems("import pytest\n\ndef test_in():\n    pass\n\n@pytest.mark.outside\ndef test_out():\n    pass\n")
+    items = pytester.getitems(
+        "import pytest\n\ndef test_in():\n    pass\n\n@pytest.mark.outside\ndef test_out():\n    pass\n"
+    )
     unit, audit = list(items), list(items)
     layered(items[0].config, unit, "unit")
     layered(items[0].config, audit, "audit")
@@ -91,6 +98,8 @@ def failed_with(text: str) -> pytest.TestReport:
 
 
 def test_a_failure_the_unit_layer_refused_says_what_the_layer_is_and_no_other_failure_does() -> None:
-    assert refused(failed_with("PermissionError: [Errno 1] Operation not permitted: 'tmux'"), "unit").sections == [("the unit layer", REFUSED)]
+    assert refused(failed_with("PermissionError: [Errno 1] Operation not permitted: 'tmux'"), "unit").sections == [
+        ("the unit layer", REFUSED)
+    ]
     assert refused(failed_with("AssertionError: 1 == 2"), "unit").sections == []
     assert refused(failed_with("PermissionError: [Errno 1] Operation not permitted: 'tmux'"), None).sections == []

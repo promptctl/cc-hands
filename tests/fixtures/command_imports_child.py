@@ -24,8 +24,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from hands.brain import configdir, pinned, process
-    from hands.sessions.child import Children
     from hands.core.wire import ApiRoute
+    from hands.sessions.child import Children
     from hands.voice import phoneaddress
 
 
@@ -39,7 +39,15 @@ def lan_addresses() -> list[str]:
     return ["192.0.2.1"]
 
 
-def logged_in(children: Children, config_dir: Path, pin: pinned.Pin, machine: configdir.Machine, route: ApiRoute, inherited: Mapping[str, str], method: process.Method) -> process.Login:
+def logged_in(
+    children: Children,
+    config_dir: Path,
+    pin: pinned.Pin,
+    machine: configdir.Machine,
+    route: ApiRoute,
+    inherited: Mapping[str, str],
+    method: process.Method,
+) -> process.Login:
     from hands.brain.process import Login
     from hands.voice.backends import Account
 
@@ -64,7 +72,15 @@ def main() -> None:
     # command that waits would.
     code = main_on_the_machine(["--home", home, command], Interrupting(VirtualClock()))
     with open(out, "w") as file:
-        json.dump({"code": code, "loaded": sorted({module.split(".")[0] for module in sys.modules} & {"pipecat", "torch", "cryptography"})}, file)
+        json.dump(
+            {
+                "code": code,
+                "loaded": sorted(
+                    {module.split(".")[0] for module in sys.modules} & {"pipecat", "torch", "cryptography"}
+                ),
+            },
+            file,
+        )
 
 
 main()

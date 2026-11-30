@@ -3,12 +3,12 @@ played, the gaps inside it, and how fast the TTS made it."""
 
 import pytest
 from pipecat.frames.frames import Frame, TTSAudioRawFrame
+from test_microphone import Device, Room, unfailing
 
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.microphone import Playout
-from hands.voice.synthesis import Chunking, Cutter, Ended, Made, SpeakingIn, Synthesis, Syntheses, Taken
-from test_microphone import Device, Room, unfailing
+from hands.voice.synthesis import Chunking, Cutter, Ended, Made, SpeakingIn, Syntheses, Synthesis, Taken
 
 CHUNKING = Chunking(size=8, rate=16_000)
 
@@ -41,7 +41,9 @@ def _said(frame: Frame) -> object:
             raise AssertionError(f"the cutter passed {frame}")
 
 
-def test_the_cutter_passes_whole_chunks_of_one_synthesis_each_and_ends_each_behind_its_tail_padded_with_silence() -> None:
+def test_the_cutter_passes_whole_chunks_of_one_synthesis_each_and_ends_each_behind_its_tail_padded_with_silence() -> (
+    None
+):
     cutter, alba, mary = Cutter(), _synthesis("alba"), _synthesis("mary")
     made = Made(alba, 0.01, 0.1, None)
     passed = [
@@ -68,7 +70,8 @@ def test_a_chunk_the_cutter_passes_keeps_the_context_and_destination_of_the_audi
     frame = _audio(8, context="turn 3")
     frame.transport_destination = "desk"
     [chunk] = cutter.heard(frame, CHUNKING)
-    assert isinstance(chunk, TTSAudioRawFrame) and (chunk.context_id, chunk.transport_destination) == ("turn 3", "desk")
+    assert isinstance(chunk, TTSAudioRawFrame)
+    assert (chunk.context_id, chunk.transport_destination) == ("turn 3", "desk")
 
 
 def test_a_barge_in_drops_what_the_cutter_holds_and_ends_the_open_synthesis_once_whatever_of_it_straggles_in() -> None:
@@ -87,7 +90,11 @@ def test_a_synthesis_still_open_as_the_next_opens_was_cut_short() -> None:
     cutter, alba, mary = Cutter(), _synthesis("alba"), _synthesis("mary")
     cutter.speaking_in(SpeakingIn(alba), CHUNKING)
     cutter.heard(_audio(3), CHUNKING)
-    assert _shape(cutter.speaking_in(SpeakingIn(mary), CHUNKING)) == [b"\x01" * 3 + bytes(5), ("ended", alba, "cut"), ("speaking in", mary)]
+    assert _shape(cutter.speaking_in(SpeakingIn(mary), CHUNKING)) == [
+        b"\x01" * 3 + bytes(5),
+        ("ended", alba, "cut"),
+        ("speaking in", mary),
+    ]
 
 
 def test_tts_audio_at_another_rate_than_the_speaker_s_is_refused() -> None:
@@ -110,21 +117,51 @@ def test_what_goes_missing_between_two_bytes_of_one_synthesis_is_a_gap_and_betwe
     syntheses.opened(mary)
     syntheses.took(Taken(((alba, 0.04),), (), missing=0.5, late=2))  # the device ran dry before alba began: no gap
     syntheses.took(Taken(((alba, 0.04),), (), missing=0.02, late=1))  # ran dry inside alba: a gap
-    syntheses.took(Taken(((mary, 0.04),), (Ended(alba, Made(alba, 0.5, 2.0, None)),), missing=0.3, late=0))  # between the two
+    syntheses.took(
+        Taken(((mary, 0.04),), (Ended(alba, Made(alba, 0.5, 2.0, None)),), missing=0.3, late=0)
+    )  # between the two
     syntheses.took(Taken(((mary, 0.04),), (Ended(mary, "cut"),), missing=0, late=0))
     assert speech(events) == [
-        {"voice": "alba", "played_s": 0.08, "phone_s": 0.0, "gaps": 1, "gap_s": 0.02, "late": 1, "how": "made", "made_s": 2.0, "rtf": 0.25},
-        {"voice": "mary", "played_s": 0.08, "phone_s": 0.0, "gaps": 0, "gap_s": 0.0, "late": 0, "how": "cut", "made_s": None, "rtf": None},
+        {
+            "voice": "alba",
+            "played_s": 0.08,
+            "phone_s": 0.0,
+            "gaps": 1,
+            "gap_s": 0.02,
+            "late": 1,
+            "how": "made",
+            "made_s": 2.0,
+            "rtf": 0.25,
+        },
+        {
+            "voice": "mary",
+            "played_s": 0.08,
+            "phone_s": 0.0,
+            "gaps": 0,
+            "gap_s": 0.0,
+            "late": 0,
+            "how": "cut",
+            "made_s": None,
+            "rtf": None,
+        },
     ]
 
 
-def test_a_synthesis_the_tts_said_it_failed_is_a_failed_event_and_one_that_made_no_sound_has_no_real_time_factor() -> None:
+def test_a_synthesis_the_tts_said_it_failed_is_a_failed_event_and_one_that_made_no_sound_has_no_real_time_factor() -> (
+    None
+):
     events: list[WideEvent] = []
     syntheses, alba = Syntheses(events.append), _synthesis()
     syntheses.opened(alba)
     syntheses.took(Taken((), (Ended(alba, Made(alba, 0.3, 0.0, "Unknown error occurred: no voice state")),), 0, 0))
     [event] = events
-    assert (event.outcome, event.error, event.facts["how"], event.facts["made_s"], event.facts["rtf"]) == ("failed", "Unknown error occurred: no voice state", "made", 0.0, None)
+    assert (event.outcome, event.error, event.facts["how"], event.facts["made_s"], event.facts["rtf"]) == (
+        "failed",
+        "Unknown error occurred: no voice state",
+        "made",
+        0.0,
+        None,
+    )
 
 
 def test_a_cue_inside_a_synthesis_does_not_hide_the_gap_after_it() -> None:
@@ -176,7 +213,10 @@ def test_a_synthesis_whose_end_never_came_out_is_still_one_event_as_the_speaker_
     syntheses.took(Taken(((mary, 0.04),), (), 0, 0))
     syntheses.close()
     syntheses.close()
-    assert [(spoken["voice"], spoken["how"], spoken["played_s"]) for spoken in speech(events)] == [("alba", "cut", 0.04), ("mary", "cut", 0.04)]
+    assert [(spoken["voice"], spoken["how"], spoken["played_s"]) for spoken in speech(events)] == [
+        ("alba", "cut", 0.04),
+        ("mary", "cut", 0.04),
+    ]
 
 
 def test_the_playout_says_whose_each_byte_taken_is_and_lets_a_synthesis_s_end_out_behind_its_last_byte() -> None:
@@ -193,7 +233,10 @@ def test_the_playout_says_whose_each_byte_taken_is_and_lets_a_synthesis_s_end_ou
     device.take()  # 640 bytes: all of alba's, her end, and 240 of mary's
     device.take()  # the rest of mary's, then silence
     device.take()  # silence, and nothing to say
-    assert reports == [Taken(((alba, 0.0125), (mary, 0.0075)), (ended,), missing=0.02, late=0), Taken(((mary, 0.005),), (), missing=0.0, late=0)]
+    assert reports == [
+        Taken(((alba, 0.0125), (mary, 0.0075)), (ended,), missing=0.02, late=0),
+        Taken(((mary, 0.005),), (), missing=0.0, late=0),
+    ]
 
 
 def test_a_playout_closed_with_ends_still_waiting_lets_each_out() -> None:

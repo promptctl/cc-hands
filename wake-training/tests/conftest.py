@@ -20,7 +20,8 @@ def _loaded(path: Path) -> ModuleType:
     """The module at `path`, loaded by its path: the repository's tests/ is not on this suite's import path, and its
     conftest would shadow this one if it were."""
     spec = importlib.util.spec_from_file_location(path.stem, path)
-    assert spec is not None and spec.loader is not None, f"{path} is no module Python can load"
+    assert spec is not None, f"{path} is no module Python can load"
+    assert spec.loader is not None, f"{path} is no module Python can load"
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -94,7 +95,9 @@ def machine(pytestconfig: pytest.Config) -> dict[str, str]:
 
 
 @pytest.fixture(autouse=True)
-def environment(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory, machine: dict[str, str]) -> dict[str, str]:
+def environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory, machine: dict[str, str]
+) -> dict[str, str]:
     """Each test runs in the hermetic environment afresh, whatever a test before it left, with a HOME of its own that
     holds nothing, as the run's own does, so a default under ~ lands there and a curl finds no ~/.curlrc."""
     names = hermetic(machine, tmp_path_factory.mktemp("home"))

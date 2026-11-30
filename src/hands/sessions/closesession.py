@@ -12,9 +12,9 @@ from dataclasses import dataclass
 from typing import Literal
 
 from hands.clock import Clock
-from hands.core.standing import AtRest, standing_of
 from hands.core.events import Attached, Died, MovedOn
 from hands.core.session import Session, SessionId
+from hands.core.standing import AtRest, standing_of
 from hands.sessions import audit, liveness, wide
 from hands.sessions.home import Home
 from hands.sessions.processes import Processes
@@ -56,7 +56,15 @@ def done(session: Session) -> bool:
     return isinstance(standing_of(session), AtRest)
 
 
-async def close(processes: Processes, home: Home, clock: Clock, record: audit.Record, live: Callable[[SessionId], Session | None], session: SessionId, asked: Asked) -> Outcome:
+async def close(
+    processes: Processes,
+    home: Home,
+    clock: Clock,
+    record: audit.Record,
+    live: Callable[[SessionId], Session | None],
+    session: SessionId,
+    asked: Asked,
+) -> Outcome:
     """End `session` as `asked`, and wait until `live` no longer has it; or leave it running, where it was asked about as
     done and is not."""
     # [LAW:nothing-unseen] a close is one unit of work: which session, why, and whether it was left running or signalled.
@@ -81,7 +89,9 @@ def _signalled(processes: Processes, home: Home, session: Session) -> bool:
     try:
         seen = liveness.observed(processes, home, session.membership)
     except OSError as error:
-        raise NotClosed(f"session {session.membership.id}'s claude, pid {pid}, could not be looked for: {error}") from error
+        raise NotClosed(
+            f"session {session.membership.id}'s claude, pid {pid}, could not be looked for: {error}"
+        ) from error
     match seen:
         case Attached():
             pass
@@ -93,7 +103,9 @@ def _signalled(processes: Processes, home: Home, session: Session) -> bool:
         # False where it ended since it was judged running.
         return processes.signal(pid, signal.SIGTERM)
     except OSError as error:
-        raise NotClosed(f"session {session.membership.id}'s claude, pid {pid}, could not be signalled to end: {error}") from error
+        raise NotClosed(
+            f"session {session.membership.id}'s claude, pid {pid}, could not be signalled to end: {error}"
+        ) from error
 
 
 async def _ended(clock: Clock, live: Callable[[SessionId], Session | None], session: SessionId) -> None:

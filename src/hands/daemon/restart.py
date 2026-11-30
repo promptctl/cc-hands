@@ -56,7 +56,13 @@ class NotBack:
 Outcome = Restarted | NotRunning | NotBack
 
 
-def restart(processes: Processes, home: Home, now: Callable[[], datetime], wait: Callable[[], None], within: timedelta = BACK_WITHIN) -> Outcome:
+def restart(
+    processes: Processes,
+    home: Home,
+    now: Callable[[], datetime],
+    wait: Callable[[], None],
+    within: timedelta = BACK_WITHIN,
+) -> Outcome:
     """Ask the daemon to restart and wait for the run it starts again to be running."""
     asked = now()
     match heartbeat.look(processes, home.status, asked):
@@ -76,7 +82,13 @@ def restart(processes: Processes, home: Home, now: Callable[[], datetime], wait:
             case heartbeat.Up(status=status) if status.started_at > before.started_at and status.pipeline == "running":
                 return Restarted(status, at - asked)
             # Gone, or stopped, or unreadable: nothing more is coming, so it is said now rather than at the deadline.
-            case heartbeat.Down() | heartbeat.Stopped() | heartbeat.Refused() | heartbeat.Unreadable() | heartbeat.NeverRan() as verdict:
+            case (
+                heartbeat.Down()
+                | heartbeat.Stopped()
+                | heartbeat.Refused()
+                | heartbeat.Unreadable()
+                | heartbeat.NeverRan() as verdict
+            ):
                 return NotBack(verdict, at - asked)
             # The old run stopping, the new one starting, or a moment unheard between the two.
             case verdict if at - asked >= within:
@@ -120,7 +132,11 @@ def detach(clock: Clock) -> Callable[[int], bool]:
             answer = answers.read()
         if len(answer) != 1:
             # [LAW:no-silent-failure] the command ended, a crash or a kill, before it said how its restart went.
-            print("hands: the command ended before it said how hands' restart went; `hands status` says whether hands is running", file=sys.stderr, flush=True)
+            print(
+                "hands: the command ended before it said how hands' restart went; `hands status` says whether hands is running",
+                file=sys.stderr,
+                flush=True,
+            )
         # The process the caller started ends here, with nothing of Python's exit: the unit of work open in it is the
         # detached command's to end, and its event its to write.
         os._exit(answer[0] if len(answer) == 1 else 1)

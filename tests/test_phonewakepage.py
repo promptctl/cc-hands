@@ -17,7 +17,16 @@ from conftest import events, running
 from playwright.async_api import Page, Route, expect
 from speech import spoken
 from test_clipowner import Heeding, Scripted
-from test_pages import IN_PASSING, PHRASE, Hands, Opened, browser, chrome, hands, not_pinned, wake_models  # pyright: ignore[reportUnusedImport]  (fixtures, found by their names)
+from test_pages import (
+    IN_PASSING,
+    PHRASE,
+    Hands,
+    Opened,
+    browser,
+    hands,
+    not_pinned,
+    wake_models,
+)
 
 from hands.clock import SYSTEM
 from hands.voice.clipowner import ClipOwner
@@ -107,7 +116,9 @@ async def sent(page: Page) -> list[dict[str, Any]]:
 
 async def until_sent(page: Page, kind: str, count: int = 1) -> None:
     """Until the page has sent `count` messages of `kind` on its call, from the page's first."""
-    await page.wait_for_function("([kind, count]) => sent.filter(each => each.kind === kind).length >= count", arg=[kind, count])
+    await page.wait_for_function(
+        "([kind, count]) => sent.filter(each => each.kind === kind).length >= count", arg=[kind, count]
+    )
 
 
 async def until(condition: Callable[[], bool]) -> None:
@@ -160,7 +171,11 @@ async def hearing(hands: Hands) -> AsyncGenerator[Heeding]:
 
 def opened(heeding: Heeding) -> list[tuple[Clip, Sound]]:
     """The clips the clip owner opened, each with the sound before it, in the order it opened them."""
-    return [given for kind, given in heeding.given if kind == "opened" and isinstance(given, tuple) and isinstance(given[0], Clip) and isinstance(given[1], Sound)]
+    return [
+        given
+        for kind, given in heeding.given
+        if kind == "opened" and isinstance(given, tuple) and isinstance(given[0], Clip) and isinstance(given[1], Sound)
+    ]
 
 
 async def connected(browser: Opened, hands: Hands, *init: str) -> Page:
@@ -190,7 +205,9 @@ def wake_at(messages: list[dict[str, Any]], number: int = 0) -> int:
     return [index for index, each in enumerate(messages) if each.get("kind") == "wake"][number]
 
 
-async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_said_and_then_a_turn_opens_with_the_second_before_it(browser: Opened, hands: Hands) -> None:
+async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_said_and_then_a_turn_opens_with_the_second_before_it(
+    browser: Opened, hands: Hands
+) -> None:
     async with hearing(hands) as heard:
         page = await listening(browser, hands)
         rate = await page.evaluate("rate")
@@ -206,7 +223,8 @@ async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_
         wake = wake_at(said)
         pre_roll = [each for each in said[:wake] if "audio" in each]
         # The pre-roll goes as audio, just ahead of the wake: the quiet comes before it, and nothing else.
-        assert said[wake - len(pre_roll) : wake] == pre_roll and all("audio" not in each for each in said[: wake - len(pre_roll)])
+        assert said[wake - len(pre_roll) : wake] == pre_roll
+        assert all("audio" not in each for each in said[: wake - len(pre_roll)])
         assert 0 < sum(each["audio"] for each in pre_roll) <= PRE_ROLL_SECONDS * rate + 128
         assert any(each["peak"] > 0 for each in pre_roll)
         assert said[wake]["score"] >= 0.5
@@ -215,14 +233,17 @@ async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_
         assert hands.gate.gate.opened == PHONE_WAKE
         await until(lambda: bool(opened(heard)))
         [(clip, before)] = opened(heard)
-        assert clip == Clip(1, PHONE_WAKE) and any(before.heard)
+        assert clip == Clip(1, PHONE_WAKE)
+        assert any(before.heard)
         await expect(page.locator("#state")).to_have_text("Listening…")
         assert all(each.get("kind") != "quiet" for each in (await sent(page))[wake + 1 :])
         # hands says the turn is over: the page sends only a count again, and the next saying is a turn of its own.
         hands_ends_the_turn(hands, "stop")
         await expect(page.locator("#state")).not_to_have_text("Listening…")
         mark = len(await sent(page))
-        await page.wait_for_function("mark => sent.slice(mark).filter(each => each.kind === 'quiet').length >= 5", arg=mark)
+        await page.wait_for_function(
+            "mark => sent.slice(mark).filter(each => each.kind === 'quiet').length >= 5", arg=mark
+        )
         assert [each for each in (await sent(page))[mark:] if "audio" in each] == []
         await speak(page, spoken(PHRASE))
         await until_sent(page, "wake", 2)
@@ -230,7 +251,9 @@ async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_
         assert [clip for clip, _ in opened(heard)] == [Clip(1, PHONE_WAKE), Clip(2, PHONE_WAKE)]
 
 
-async def test_a_browser_that_never_opened_the_page_has_the_wake_word_on_and_the_line_says_so_once_the_detector_is_ready(browser: Opened, hands: Hands) -> None:
+async def test_a_browser_that_never_opened_the_page_has_the_wake_word_on_and_the_line_says_so_once_the_detector_is_ready(
+    browser: Opened, hands: Hands
+) -> None:
     held = asyncio.Event()
     await browser.context.route("**/wake/settings", partial(held_open, held))
     page = await connected(browser, hands)
@@ -241,11 +264,14 @@ async def test_a_browser_that_never_opened_the_page_has_the_wake_word_on_and_the
     held.set()
     await expect(page.locator("#state")).to_have_text(LISTENING)
     [loaded] = events(hands.recorded, "phone.detector")
-    assert loaded.facts["state"] == "loaded" and "Chrome" in str(loaded.facts["browser"])
+    assert loaded.facts["state"] == "loaded"
+    assert "Chrome" in str(loaded.facts["browser"])
     await until(lambda: hands.gate.gate.phone_level == "wake word")
 
 
-async def test_turned_off_the_choice_survives_a_reload_and_a_page_off_before_connect_asks_hands_for_none_of_the_detector(browser: Opened, hands: Hands) -> None:
+async def test_turned_off_the_choice_survives_a_reload_and_a_page_off_before_connect_asks_hands_for_none_of_the_detector(
+    browser: Opened, hands: Hands
+) -> None:
     page = await browser.open(hands.address("/"))
     switch = page.get_by_role("button", name="Phone wake word")
     await switch.click()
@@ -258,7 +284,8 @@ async def test_turned_off_the_choice_survives_a_reload_and_a_page_off_before_con
     # The button works, which hands hears only once the call is up and the page would have asked for the detector by now.
     await holds_and_opens(page, hands)
     assert [path for path in hands.requests[asked_before:] if path.startswith(("/detector", "/wake", "/ort"))] == []
-    assert events(hands.recorded, "phone.detector") == [] and hands.gate.gate.phone_level == "off"
+    assert events(hands.recorded, "phone.detector") == []
+    assert hands.gate.gate.phone_level == "off"
 
 
 async def holds_and_opens(page: Page, hands: Hands) -> None:
@@ -269,7 +296,9 @@ async def holds_and_opens(page: Page, hands: Hands) -> None:
     await until(lambda: not hands.gate.gate.turn_open)
 
 
-async def test_turning_the_wake_word_off_and_on_in_a_call_stops_and_starts_the_detector_and_tells_hands_each(browser: Opened, hands: Hands) -> None:
+async def test_turning_the_wake_word_off_and_on_in_a_call_stops_and_starts_the_detector_and_tells_hands_each(
+    browser: Opened, hands: Hands
+) -> None:
     page = await listening(browser, hands)
     await until(lambda: hands.gate.gate.phone_level == "wake word")
     await page.get_by_role("button", name="Phone wake word").click()
@@ -284,7 +313,9 @@ async def test_turning_the_wake_word_off_and_on_in_a_call_stops_and_starts_the_d
     assert detector_states(hands) == ["loaded", "loaded"]
 
 
-async def test_a_word_said_after_a_button_turn_sends_the_kept_second_without_what_was_heard_before_the_button_went_down(browser: Opened, hands: Hands) -> None:
+async def test_a_word_said_after_a_button_turn_sends_the_kept_second_without_what_was_heard_before_the_button_went_down(
+    browser: Opened, hands: Hands
+) -> None:
     speech_peak = int(np.abs(np.frombuffer(spoken(PHRASE), np.int16)).max())
     assert speech_peak < 0.9 * 32767, "the tone below is no marker if speech is as loud"
     page = await listening(browser, hands)
@@ -297,11 +328,14 @@ async def test_a_word_said_after_a_button_turn_sends_the_kept_second_without_wha
     said = await sent(page)
     sent_after_release = after(said, {"button": "release"})
     pre_roll = [each for each in sent_after_release[: wake_at(sent_after_release)] if "audio" in each]
-    assert pre_roll and max(each["peak"] for each in pre_roll) <= speech_peak * 1.1
+    assert pre_roll
+    assert max(each["peak"] for each in pre_roll) <= speech_peak * 1.1
     assert sum(each["audio"] for each in pre_roll) <= PRE_ROLL_SECONDS * rate + 128
 
 
-async def test_a_word_said_inside_a_button_turn_opens_nothing_and_is_a_hearing_in_hands_record_with_its_score(browser: Opened, hands: Hands) -> None:
+async def test_a_word_said_inside_a_button_turn_opens_nothing_and_is_a_hearing_in_hands_record_with_its_score(
+    browser: Opened, hands: Hands
+) -> None:
     page = await listening(browser, hands)
     await button_down(page)
     await until(lambda: hands.gate.gate.turn_open)
@@ -312,7 +346,8 @@ async def test_a_word_said_inside_a_button_turn_opens_nothing_and_is_a_hearing_i
     assert events(hands.recorded, "phone.wake") == []
     await until(lambda: bool(events(hands.recorded, "phone.ignored")))
     [ignored] = events(hands.recorded, "phone.ignored")
-    assert isinstance(ignored.facts["score"], float) and ignored.facts["score"] >= 0.5
+    assert isinstance(ignored.facts["score"], float)
+    assert ignored.facts["score"] >= 0.5
 
 
 async def test_turned_off_during_a_wakes_turn_the_turn_is_sent(browser: Opened, hands: Hands) -> None:
@@ -335,14 +370,17 @@ async def test_holding_the_button_opens_a_turn_while_the_detector_loads(browser:
     held.set()
 
 
-async def test_holding_the_button_during_a_wakes_turn_sends_it_and_opens_the_buttons_own(browser: Opened, hands: Hands) -> None:
+async def test_holding_the_button_during_a_wakes_turn_sends_it_and_opens_the_buttons_own(
+    browser: Opened, hands: Hands
+) -> None:
     async with hearing(hands):
         page = await listening(browser, hands)
         await speak(page, spoken(PHRASE))
         await until(lambda: hands.gate.gate.turn_open and hands.gate.gate.opened == PHONE_WAKE)
         await button_down(page)
         await until(lambda: hands.gate.gate.opened == "phone button")
-        assert hands.gate.gate.ended == ("sent",) and hands.gate.gate.turn_open
+        assert hands.gate.gate.ended == ("sent",)
+        assert hands.gate.gate.turn_open
         await page.mouse.up()
         await until(lambda: not hands.gate.gate.turn_open)
 
@@ -350,17 +388,27 @@ async def test_holding_the_button_during_a_wakes_turn_sends_it_and_opens_the_but
 # Bytes that are not the ones pinned would be the same asked for again (a fetch that fails on its way is waited on:
 # tests/test_pages.py).
 @pytest.mark.parametrize("wake_models", [not_pinned], indirect=True)
-async def test_a_detector_that_cannot_load_is_said_with_why_and_told_to_hands_and_the_button_works(browser: Opened, hands: Hands) -> None:
+async def test_a_detector_that_cannot_load_is_said_with_why_and_told_to_hands_and_the_button_works(
+    browser: Opened, hands: Hands
+) -> None:
     page = await connected(browser, hands)
-    await expect(page.locator("#wake-note")).to_have_text(re.compile(r"^The wake word is not listening: hands cannot get openWakeWord v0\.5\.1's melspectrogram\.onnx: melspectrogram\.onnx at openWakeWord v0\.5\.1 is aaa, not the \w+ pinned\.$"))
+    await expect(page.locator("#wake-note")).to_have_text(
+        re.compile(
+            r"^The wake word is not listening: hands cannot get openWakeWord v0\.5\.1's melspectrogram\.onnx: melspectrogram\.onnx at openWakeWord v0\.5\.1 is aaa, not the \w+ pinned\.$"
+        )
+    )
     await expect(page.locator("#state")).to_have_text(LOADING)
     [failed] = events(hands.recorded, "phone.detector")
-    assert failed.outcome == "failed" and failed.facts["state"] == "failed" and "melspectrogram.onnx" in str(failed.error)
+    assert failed.outcome == "failed"
+    assert failed.facts["state"] == "failed"
+    assert "melspectrogram.onnx" in str(failed.error)
     assert hands.gate.gate.phone_level == "off"
     await holds_and_opens(page, hands)
 
 
-async def test_a_hands_that_does_not_answer_for_the_detector_is_waited_on_and_the_wake_word_listens_once_it_does(browser: Opened, hands: Hands) -> None:
+async def test_a_hands_that_does_not_answer_for_the_detector_is_waited_on_and_the_wake_word_listens_once_it_does(
+    browser: Opened, hands: Hands
+) -> None:
     refused = list[str]()
 
     async def lose_the_first(route: Route) -> None:
@@ -374,8 +422,10 @@ async def test_a_hands_that_does_not_answer_for_the_detector_is_waited_on_and_th
     await browser.context.route("**/wake/settings", lose_the_first)
     await browser.context.route("**/wake/models/melspectrogram", partial(held_open, models_come_in))
     page = await connected(browser, hands)
-    # Lost, as a request past the page's bound is too, and waited on the same (`patiently`, tests/test_handsjs.py).
-    await expect(page.locator("#wake-note")).to_have_text(re.compile(r"The wake word is waiting on hands: hands is out of reach: \S"))
+    # Lost, as a request past the page's bound is too, and waited on the same.
+    await expect(page.locator("#wake-note")).to_have_text(
+        re.compile(r"The wake word is waiting on hands: hands is out of reach: \S")
+    )
     # hands answered: the models still coming in is no wait on hands, and the page does not go on saying it is.
     await expect(page.locator("#wake-note")).to_have_text("")
     await expect(page.locator("#state")).to_have_text(LOADING)
@@ -387,7 +437,9 @@ async def test_a_hands_that_does_not_answer_for_the_detector_is_waited_on_and_th
     assert detector_states(hands) == ["waiting", "answered", "loaded"]
 
 
-async def test_a_wake_hands_answers_unopened_at_the_desk_says_so_and_leaves_the_page_waiting_for_the_word(browser: Opened, hands: Hands) -> None:
+async def test_a_wake_hands_answers_unopened_at_the_desk_says_so_and_leaves_the_page_waiting_for_the_word(
+    browser: Opened, hands: Hands
+) -> None:
     page = await listening(browser, hands)
     await until(lambda: hands.gate.gate.phone_level == "wake word")
     # A hand at the desk takes hands there; the call and the phone's listening stay as they were.
@@ -397,25 +449,34 @@ async def test_a_wake_hands_answers_unopened_at_the_desk_says_so_and_leaves_the_
     await speak(page, spoken(PHRASE))
     await expect(page.locator("#state")).to_have_text("hands is at the desk. Hold the button to bring it here.")
     [refused] = events(hands.recorded, "phone.wake")
-    assert refused.facts["opened"] is False and refused.outcome == "ok"
+    assert refused.facts["opened"] is False
+    assert refused.outcome == "ok"
     # The button brings hands here, as the line says; and the page, waiting for the word, hears it: the next saying is a turn.
     await holds_and_opens(page, hands)
     await speak(page, spoken(PHRASE))
     await until(lambda: hands.gate.gate.turn_open and hands.gate.gate.opened == PHONE_WAKE)
 
 
-async def test_a_wake_hands_refuses_for_a_phone_not_listening_says_hands_opened_no_turn_and_is_the_pages_mistake_in_hands_record(browser: Opened, hands: Hands) -> None:
+async def test_a_wake_hands_refuses_for_a_phone_not_listening_says_hands_opened_no_turn_and_is_the_pages_mistake_in_hands_record(
+    browser: Opened, hands: Hands
+) -> None:
     page = await listening(browser, hands)
     await until(lambda: hands.gate.gate.phone_level == "wake word")
     # hands has the phone deaf to the wake word, as a page whose detector hears a word it was not to would find it.
     hands.gate.move("deafen", PHONE_WAKE)
     await speak(page, spoken(PHRASE))
-    await expect(page.locator("#state")).to_have_text("hands opened no turn for that: the phone is not listening for the wake word.")
+    await expect(page.locator("#state")).to_have_text(
+        "hands opened no turn for that: the phone is not listening for the wake word."
+    )
     [refused] = events(hands.recorded, "phone.wake")
-    assert refused.facts["opened"] is False and refused.outcome == "failed" and "not listening for the wake word" in str(refused.error)
+    assert refused.facts["opened"] is False
+    assert refused.outcome == "failed"
+    assert "not listening for the wake word" in str(refused.error)
 
 
-async def test_a_wakes_turn_hands_threw_away_says_nothing_was_heard_after_the_phrase_and_leaves_the_page_waiting(browser: Opened, hands: Hands) -> None:
+async def test_a_wakes_turn_hands_threw_away_says_nothing_was_heard_after_the_phrase_and_leaves_the_page_waiting(
+    browser: Opened, hands: Hands
+) -> None:
     async with hearing(hands):
         page = await listening(browser, hands)
         await speak(page, spoken(PHRASE))
@@ -427,7 +488,9 @@ async def test_a_wakes_turn_hands_threw_away_says_nothing_was_heard_after_the_ph
         assert hands.gate.gate.ended == ("dropped",)
 
 
-async def test_a_call_that_drops_and_is_made_again_by_the_page_listens_for_the_wake_word_again_without_a_tap(browser: Opened, hands: Hands) -> None:
+async def test_a_call_that_drops_and_is_made_again_by_the_page_listens_for_the_wake_word_again_without_a_tap(
+    browser: Opened, hands: Hands
+) -> None:
     page = await listening(browser, hands)
     await until(lambda: hands.gate.gate.phone_level == "wake word")
     await hands.phone.hang_up("hung up")
@@ -437,7 +500,9 @@ async def test_a_call_that_drops_and_is_made_again_by_the_page_listens_for_the_w
     assert detector_states(hands) == ["loaded", "loaded"]
 
 
-async def test_a_call_that_ends_while_the_detectors_script_comes_in_starts_no_detector(browser: Opened, hands: Hands) -> None:
+async def test_a_call_that_ends_while_the_detectors_script_comes_in_starts_no_detector(
+    browser: Opened, hands: Hands
+) -> None:
     held = asyncio.Event()
     arrived = asyncio.Event()
 
@@ -459,13 +524,19 @@ async def test_a_call_that_ends_while_the_detectors_script_comes_in_starts_no_de
 
 
 async def test_a_browser_that_will_not_keep_the_choice_says_so_beside_the_button(browser: Opened, hands: Hands) -> None:
-    await browser.context.add_init_script('if (window.isSecureContext) Object.defineProperty(window, "localStorage", { get() { throw new Error("storage is off"); } })')
+    await browser.context.add_init_script(
+        'if (window.isSecureContext) Object.defineProperty(window, "localStorage", { get() { throw new Error("storage is off"); } })'
+    )
     page = await browser.open(hands.address("/"))
-    await expect(page.locator("#wake-note")).to_have_text("This browser will not keep the wake word's choice: storage is off.")
+    await expect(page.locator("#wake-note")).to_have_text(
+        "This browser will not keep the wake word's choice: storage is off."
+    )
     await expect(page.get_by_role("button", name="Phone wake word")).to_have_attribute("aria-pressed", "true")
 
 
-async def test_the_page_holds_a_screen_wake_lock_while_the_wake_word_is_on_and_the_call_is_up_and_none_otherwise(browser: Opened, hands: Hands) -> None:
+async def test_the_page_holds_a_screen_wake_lock_while_the_wake_word_is_on_and_the_call_is_up_and_none_otherwise(
+    browser: Opened, hands: Hands
+) -> None:
     for script in (SPEECH, WAKE_LOCK):
         await browser.context.add_init_script(script)
     page = await browser.open(hands.address("/"))
@@ -493,16 +564,26 @@ async def test_a_screen_lock_the_browser_takes_back_is_said_and_told_to_hands(br
     await page.wait_for_function("locks === 1")
     await until(lambda: len(events(hands.recorded, "phone.screen")) == 1)
     await page.evaluate("takeBack()")
-    await expect(page.locator("#wake-note")).to_have_text("The screen may go to sleep, which stops the wake word: the browser let go of it.")
+    await expect(page.locator("#wake-note")).to_have_text(
+        "The screen may go to sleep, which stops the wake word: the browser let go of it."
+    )
     await until(lambda: len(events(hands.recorded, "phone.screen")) == 2)
     kept, unkept = events(hands.recorded, "phone.screen")
     assert (kept.facts["state"], unkept.facts["state"], unkept.error) == ("kept", "unkept", "the browser let go of it")
 
 
-async def test_a_browser_with_no_screen_wake_lock_says_the_screen_may_sleep_and_tells_hands(browser: Opened, hands: Hands) -> None:
-    await browser.context.add_init_script('if (window.isSecureContext) Object.defineProperty(navigator, "wakeLock", { value: undefined })')
+async def test_a_browser_with_no_screen_wake_lock_says_the_screen_may_sleep_and_tells_hands(
+    browser: Opened, hands: Hands
+) -> None:
+    await browser.context.add_init_script(
+        'if (window.isSecureContext) Object.defineProperty(navigator, "wakeLock", { value: undefined })'
+    )
     page = await connected(browser, hands)
-    await expect(page.locator("#wake-note")).to_have_text("The screen may go to sleep, which stops the wake word: this browser has no screen wake lock.")
+    await expect(page.locator("#wake-note")).to_have_text(
+        "The screen may go to sleep, which stops the wake word: this browser has no screen wake lock."
+    )
     await until(lambda: bool(events(hands.recorded, "phone.screen")))
     [unkept] = events(hands.recorded, "phone.screen")
-    assert unkept.outcome == "failed" and unkept.facts["state"] == "unkept" and unkept.error == "this browser has no screen wake lock"
+    assert unkept.outcome == "failed"
+    assert unkept.facts["state"] == "unkept"
+    assert unkept.error == "this browser has no screen wake lock"

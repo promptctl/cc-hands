@@ -9,7 +9,18 @@ from pathlib import Path
 
 from loguru import logger
 
-from hands.core.turn import Asked, Commanded, Edited, Happening, Interruption, Ran, Ref, Said, Shelled, SubagentDispatched
+from hands.core.turn import (
+    Asked,
+    Commanded,
+    Edited,
+    Happening,
+    Interruption,
+    Ran,
+    Ref,
+    Said,
+    Shelled,
+    SubagentDispatched,
+)
 from hands.sessions.backfill import read_transcript
 
 FIXTURE = Path(__file__).parent / "fixtures" / "session.jsonl"
@@ -34,7 +45,19 @@ def test_a_session_nobody_has_heard_of_yet_is_read_whole_and_everything_names_it
     """What was asked is in it, in its place: the steps alone say how a session spent an hour, never what for."""
     happenings = read()
     assert [type(happening).__name__ for happening in happenings] == [
-        "Asked", "Said", "Ran", "Ran", "Said", "Asked", "Said", "Ran", "Ran", "Edited", "Ran", "SubagentDispatched", "Said"
+        "Asked",
+        "Said",
+        "Ran",
+        "Ran",
+        "Said",
+        "Asked",
+        "Said",
+        "Ran",
+        "Ran",
+        "Edited",
+        "Ran",
+        "SubagentDispatched",
+        "Said",
     ]
     asked = [happening for happening in happenings if isinstance(happening, Asked)]
     assert asked[0].text.startswith("You know, im wondering if we should be using Pipecat")
@@ -58,7 +81,8 @@ def test_a_call_answered_after_the_cut_is_still_one_step_that_knows_its_result()
     """Read from the mark on, that result would have had no call to belong to, and would have been dropped."""
     happenings = read()
     answered = [step for step in happenings if isinstance(step, Ran) and step.output != "(no result)"]
-    assert answered and all(step.output for step in answered)
+    assert answered
+    assert all(step.output for step in answered)
     edited = next(step for step in happenings if isinstance(step, Edited))
     assert edited.change
 
@@ -72,14 +96,16 @@ def test_a_call_shown_with_no_result_yet_is_never_the_mark_a_reading_goes_on_fro
     working = read_transcript(written(tmp_path / "working.jsonl", PROMPT, CALL))
     assert [type(happening).__name__ for happening in working.happenings] == ["Asked", "Ran"]
     running = working.happenings[1]
-    assert isinstance(running, Ran) and running.output == "(no result)"
+    assert isinstance(running, Ran)
+    assert running.output == "(no result)"
     # What was asked is finished business. The call the session is still inside is not.
     assert working.settled == 1
 
     done = read_transcript(written(tmp_path / "done.jsonl", PROMPT, CALL, RESULT, DONE))
     assert [type(happening).__name__ for happening in done.happenings] == ["Asked", "Ran", "Said"]
     answered = done.happenings[1]
-    assert isinstance(answered, Ran) and answered.output == "3 tests did not pass"
+    assert isinstance(answered, Ran)
+    assert answered.output == "3 tests did not pass"
     assert done.settled == 3
 
 
@@ -105,8 +131,12 @@ def test_a_call_id_that_comes_round_again_does_not_take_the_first_call_with_it(t
         '{"uuid":"u4","type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"all good"}]}}',
     )
     first, second = read_transcript(transcript).happenings[1:]
-    assert isinstance(first, Ran) and first.command == "pytest -x" and first.output == "(no result)"
-    assert isinstance(second, Ran) and second.command == "pytest -q" and second.output == "all good"
+    assert isinstance(first, Ran)
+    assert first.command == "pytest -x"
+    assert first.output == "(no result)"
+    assert isinstance(second, Ran)
+    assert second.command == "pytest -q"
+    assert second.output == "all good"
 
 
 def test_a_call_still_out_while_another_answers_holds_the_mark_where_it_is(tmp_path: Path) -> None:
@@ -174,9 +204,13 @@ def test_compact_typed_as_words_ahead_of_its_compaction_is_one_command_with_what
     """As Claude Code writes it, live: the words `/compact`, the compaction, then its command record and what it printed, under
     a prompt id of their own and naming nothing of the words."""
     said: list[str] = []
-    sink = logger.add(lambda message: said.append(message.record["message"]), level="DEBUG", filter="hands.sessions.turning")
+    sink = logger.add(
+        lambda message: said.append(message.record["message"]), level="DEBUG", filter="hands.sessions.turning"
+    )
     try:
-        happenings = read_transcript(written(tmp_path / "t.jsonl", PROMPT, DONE, COMPACT_TYPED, COMPACT_SUMMARY, COMPACT_RECORD, COMPACTED)).happenings
+        happenings = read_transcript(
+            written(tmp_path / "t.jsonl", PROMPT, DONE, COMPACT_TYPED, COMPACT_SUMMARY, COMPACT_RECORD, COMPACTED)
+        ).happenings
     finally:
         logger.remove(sink)
     assert happenings[2:] == [Commanded(Ref("u7"), "/compact", "", "Compacted")]
@@ -187,7 +221,9 @@ def test_compact_typed_as_words_ahead_of_its_compaction_is_one_command_with_what
 def test_a_compact_typed_and_never_run_is_a_command_of_its_own_beside_the_next_one(tmp_path: Path) -> None:
     """The first was stopped before it compacted anything: the record that follows is the second's, and joins only it."""
     again = '{"uuid":"u9","type":"user","promptId":"p4","message":{"role":"user","content":"/compact"}}'
-    happenings = read_transcript(written(tmp_path / "t.jsonl", PROMPT, DONE, COMPACT_TYPED, again, COMPACT_SUMMARY, COMPACT_RECORD, COMPACTED)).happenings
+    happenings = read_transcript(
+        written(tmp_path / "t.jsonl", PROMPT, DONE, COMPACT_TYPED, again, COMPACT_SUMMARY, COMPACT_RECORD, COMPACTED)
+    ).happenings
     assert happenings[2:] == [Commanded(Ref("u5"), "/compact", ""), Commanded(Ref("u7"), "/compact", "", "Compacted")]
 
 
@@ -196,4 +232,7 @@ def test_a_prompt_claude_was_sent_is_asked_though_it_opens_with_a_slash_and_a_na
     help = '{"uuid":"u5","type":"user","promptId":"p2","promptSource":"typed","message":{"role":"user","content":" /help reply with only the word pong"}}'
     path = '{"uuid":"u6","type":"user","promptId":"p3","promptSource":"queued","message":{"role":"user","content":"/tmp is full, clean it up"}}'
     happenings = read_transcript(written(tmp_path / "t.jsonl", PROMPT, DONE, help, DONE, path)).happenings
-    assert [happenings[2], happenings[4]] == [Asked(Ref("u5"), " /help reply with only the word pong"), Asked(Ref("u6"), "/tmp is full, clean it up")]
+    assert [happenings[2], happenings[4]] == [
+        Asked(Ref("u5"), " /help reply with only the word pong"),
+        Asked(Ref("u6"), "/tmp is full, clean it up"),
+    ]

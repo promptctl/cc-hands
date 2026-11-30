@@ -5,6 +5,7 @@ pinned Claude Code runs against (pinnedbrain.py)."""
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import override
 
 from pipecat.frames.frames import (
     DataFrame,
@@ -37,7 +38,7 @@ class Spoken(FrameProcessor):
     """What leaves the stage for TTS, played at once, as the speaker and the markers behind it would play it, unless held."""
 
     def __init__(self) -> None:
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        super().__init__()  # (untyped in Pipecat)
         # How many frames have reached it: what a test's wait sees move while the stage has work it is getting through.
         self.received = 0
         self.frames: list[Frame] = []
@@ -59,6 +60,7 @@ class Spoken(FrameProcessor):
         self.cutting.append(cut)
         return cut
 
+    @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         self.received += 1
@@ -75,7 +77,13 @@ class Spoken(FrameProcessor):
             case UserStoppedSpeakingFrame():
                 self.stops += 1
                 await self.push_frame(frame, direction)
-            case LLMFullResponseStartFrame() | LLMFullResponseEndFrame() | LLMTextFrame() | TTSSpeakFrame() | InterruptionFrame():
+            case (
+                LLMFullResponseStartFrame()
+                | LLMFullResponseEndFrame()
+                | LLMTextFrame()
+                | TTSSpeakFrame()
+                | InterruptionFrame()
+            ):
                 if isinstance(frame, InterruptionFrame):
                     said = tuple(self.lines())
                     cutting, self.cutting = self.cutting, []
@@ -97,7 +105,11 @@ class Spoken(FrameProcessor):
 
     def lines(self) -> list[Line]:
         """What was said, each line whose it is: a line of hands' by its frame, and any other text as the brain's."""
-        return [frame.line if isinstance(frame, LineFrame) else Own(frame.text) for frame in self.frames if isinstance(frame, LLMTextFrame | TTSSpeakFrame)]
+        return [
+            frame.line if isinstance(frame, LineFrame) else Own(frame.text)
+            for frame in self.frames
+            if isinstance(frame, LLMTextFrame | TTSSpeakFrame)
+        ]
 
     def shape(self) -> list[str]:
         return [type(frame).__name__ for frame in self.frames]

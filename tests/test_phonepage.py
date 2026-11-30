@@ -6,13 +6,12 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from conftest import spawned_on
+
 from hands.clock import SYSTEM
 from hands.sessions.home import Home
 from hands.voice import phoneaddress
 from hands.voice.phoneaddress import Tailnet, Untailed, not_after, own_certificate, tailnet, tailnet_name
-
 
 pytestmark = pytest.mark.outside
 
@@ -43,19 +42,27 @@ def issuing(cert: Path, key: Path) -> str:
     return f'cp {cert} "$3" && cp {key} "$5"'
 
 
-async def test_the_tailnet_is_the_name_tailscale_says_and_the_certificate_it_issues(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_tailnet_is_the_name_tailscale_says_and_the_certificate_it_issues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     cert, key = own_certificate(SYSTEM, Home(tmp_path / "issued"))
     monkeypatch.setenv("PATH", tailscale(tmp_path, issuing(cert, key)))
     assert await tailnet_name(spawned_on(SYSTEM)) == "hands.example.ts.net"
     match await tailnet(spawned_on(SYSTEM), Home(tmp_path)):
         case Tailnet(name=name, not_after=ends):
-            assert name == "hands.example.ts.net" and ends == not_after(cert.read_bytes())
+            assert name == "hands.example.ts.net"
+            assert ends == not_after(cert.read_bytes())
         case untailed:
             raise AssertionError(f"untailed: {untailed}")
 
 
-async def test_a_certificate_and_key_out_of_step_are_untailed_rather_than_served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (cert, _), (_, key) = own_certificate(SYSTEM, Home(tmp_path / "one")), own_certificate(SYSTEM, Home(tmp_path / "other"))
+async def test_a_certificate_and_key_out_of_step_are_untailed_rather_than_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (cert, _), (_, key) = (
+        own_certificate(SYSTEM, Home(tmp_path / "one")),
+        own_certificate(SYSTEM, Home(tmp_path / "other")),
+    )
     monkeypatch.setenv("PATH", tailscale(tmp_path, issuing(cert, key)))
     match await tailnet(spawned_on(SYSTEM), Home(tmp_path)):
         case Untailed(reason=reason):
@@ -64,33 +71,52 @@ async def test_a_certificate_and_key_out_of_step_are_untailed_rather_than_served
             raise AssertionError(f"served {served}")
 
 
-async def test_a_tailscale_not_connected_says_its_state_whatever_names_it_still_lists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PATH", command(tmp_path, "#!/bin/sh\necho '{\"BackendState\": \"NeedsLogin\", \"CertDomains\": [\"hands.example.ts.net\"]}'\n"))
-    assert await tailnet_name(spawned_on(SYSTEM)) == Untailed("Tailscale is not connected to the tailnet: its state is NeedsLogin")
+async def test_a_tailscale_not_connected_says_its_state_whatever_names_it_still_lists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(
+        "PATH",
+        command(
+            tmp_path, '#!/bin/sh\necho \'{"BackendState": "NeedsLogin", "CertDomains": ["hands.example.ts.net"]}\'\n'
+        ),
+    )
+    assert await tailnet_name(spawned_on(SYSTEM)) == Untailed(
+        "Tailscale is not connected to the tailnet: its state is NeedsLogin"
+    )
 
 
-async def test_a_certificate_tailscale_refuses_is_untailed_in_its_words(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_certificate_tailscale_refuses_is_untailed_in_its_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("PATH", tailscale(tmp_path, "echo 'not logged in' >&2; exit 3"))
     assert await tailnet(spawned_on(SYSTEM), Home(tmp_path)) == Untailed("tailscale cert exited 3: not logged in")
 
 
-async def test_a_tailscale_not_on_the_path_is_untailed_saying_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_tailscale_not_on_the_path_is_untailed_saying_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("PATH", str(tmp_path))
     assert await tailnet(spawned_on(SYSTEM), Home(tmp_path)) == Untailed("the tailscale command is not on the PATH")
 
 
-async def test_a_tailscale_that_never_answers_is_untailed_and_killed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_tailscale_that_never_answers_is_untailed_and_killed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     pid = tmp_path / "pid"
     monkeypatch.setenv("PATH", command(tmp_path, f"#!/bin/sh\necho $$ > {pid}\nexec sleep 30\n"))
     # Long enough that the command has said its pid before it is killed, however loaded the machine.
     monkeypatch.setattr(phoneaddress, "TAILSCALE_TIMEOUT_SECONDS", 1.0)
-    assert await tailnet_name(spawned_on(SYSTEM)) == Untailed("tailscale status was killed with SIGKILL, because it ran past 1.0s")
+    assert await tailnet_name(spawned_on(SYSTEM)) == Untailed(
+        "tailscale status was killed with SIGKILL, because it ran past 1.0s"
+    )
     # Gone, not merely dead: a killed child nobody reaped would still take the signal.
     with pytest.raises(ProcessLookupError):
         os.kill(int(pid.read_text()), 0)
 
 
-async def test_a_tailscale_that_cannot_be_started_is_untailed_in_the_systems_words(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_tailscale_that_cannot_be_started_is_untailed_in_the_systems_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # No interpreter line: found on the PATH, and refused by the system when run.
     monkeypatch.setenv("PATH", command(tmp_path, "not a program\n"))
     match await tailnet_name(spawned_on(SYSTEM)):
@@ -140,7 +166,13 @@ def test_a_loop_ended_while_tailscale_is_asked_kills_and_reaps_it_and_closes(tmp
     Python 3.12's asyncio subprocesses did: cancelled while starting, they waited for an exit nothing would deliver."""
     environment = {**os.environ, "PATH": tailscale(tmp_path, "exec sleep 30")}
     try:
-        ran = subprocess.run((sys.executable, "-c", SHUT_DOWN, str(tmp_path)), capture_output=True, text=True, timeout=60, env=environment)
+        ran = subprocess.run(
+            (sys.executable, "-c", SHUT_DOWN, str(tmp_path)),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=environment,
+        )
     except subprocess.TimeoutExpired:
         raise AssertionError("a loop ended while tailscale was asked never finished closing") from None
     assert ran.returncode == 0, ran.stderr[-2000:]

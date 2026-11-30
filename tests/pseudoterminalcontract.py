@@ -56,7 +56,9 @@ class World(Protocol):
 
 
 async def started(world: World, program: str, environment: Mapping[str, str] | None = None) -> ClaudeCode:
-    match await world.pseudoterminals.start([program], world.folder, world.environment if environment is None else environment):
+    match await world.pseudoterminals.start(
+        [program], world.folder, world.environment if environment is None else environment
+    ):
         case NeverStarted(error=error):
             pytest.fail(f"{program} never started: {error}")
         case session:
@@ -95,7 +97,9 @@ class PseudoterminalsContract:
         assert program in session.shown()
 
     async def test_a_terminal_in_a_directory_that_is_not_there_never_starts(self, world: World) -> None:
-        match await world.pseudoterminals.start([world.program("draws", "", 0)], world.folder / "gone", world.environment):
+        match await world.pseudoterminals.start(
+            [world.program("draws", "", 0)], world.folder / "gone", world.environment
+        ):
             case NeverStarted(error=FileNotFoundError()):
                 pass
             case other:

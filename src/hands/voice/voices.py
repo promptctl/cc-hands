@@ -9,10 +9,17 @@ to have failed. A file edited by hand changes only the first, until the next sta
 
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
-from typing import Any, Protocol, cast
+from typing import Any, Protocol, cast, override
 
 from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError, RepositoryNotFoundError
-from pipecat.frames.frames import AggregatedTextFrame, ErrorFrame, Frame, TTSAudioRawFrame, TTSSpeakFrame, TTSUpdateSettingsFrame
+from pipecat.frames.frames import (
+    AggregatedTextFrame,
+    ErrorFrame,
+    Frame,
+    TTSAudioRawFrame,
+    TTSSpeakFrame,
+    TTSUpdateSettingsFrame,
+)
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.pocket_tts.tts import PocketTTSService, PocketTTSSettings, language_to_pocket_tts_language
 from pipecat.transcriptions.language import Language
@@ -28,7 +35,7 @@ from hands.sessions.payload import Rejected
 from hands.sessions.wide import begun
 from hands.voice.echo import seconds
 from hands.voice.library import Found, Library, address
-from hands.voice.player import LineFrame, LineText, Lines, Unsaid, line_frame
+from hands.voice.player import LineFrame, Lines, LineText, Unsaid, line_frame
 from hands.voice.spoken import SpokenForm
 from hands.voice.synthesis import Made, SpeakingIn, Synthesis
 from hands.voice.voicechoice import VOICES, Chosen, LibraryVoice, SampleLine, Saved, keep, spoken
@@ -57,11 +64,15 @@ def cloning_available() -> None:
     config names them, fetched the way pocket_tts fetches them (cached, so this is offline-safe)."""
     weights = load_config(CONFIGS_DIR / f"{DEFAULT_LANGUAGE}.yaml").weights_path
     if weights is None:
-        raise Rejected(f"pocket_tts's config for {DEFAULT_LANGUAGE} names no cloning model, so hands cannot speak in a voice from Kyutai's library")
+        raise Rejected(
+            f"pocket_tts's config for {DEFAULT_LANGUAGE} names no cloning model, so hands cannot speak in a voice from Kyutai's library"
+        )
     try:
         download_if_necessary(weights)
     except OSError as error:
-        raise Rejected(f"hands cannot fetch the cloning model {weights}, so it cannot speak in a voice from Kyutai's library: {error}") from error
+        raise Rejected(
+            f"hands cannot fetch the cloning model {weights}, so it cannot speak in a voice from Kyutai's library: {error}"
+        ) from error
 
 
 def fetched(voice: Chosen) -> None:
@@ -77,9 +88,13 @@ def fetched(voice: Chosen) -> None:
                 raise
             except RepositoryNotFoundError as error:
                 # The hub answers a refused token with the same error as a missing repository, so both are named.
-                raise Rejected(f"hands cannot open Kyutai's voice library: it is not found, or the Hugging Face token was refused, for {path!r}") from error
+                raise Rejected(
+                    f"hands cannot open Kyutai's voice library: it is not found, or the Hugging Face token was refused, for {path!r}"
+                ) from error
             except EntryNotFoundError as error:
-                raise Rejected(f"Kyutai's voice library has no voice called {path!r}; hands also speaks in {', '.join(VOICES)}") from error
+                raise Rejected(
+                    f"Kyutai's voice library has no voice called {path!r}; hands also speaks in {', '.join(VOICES)}"
+                ) from error
         case _:
             download_if_necessary(get_predefined_voice(language=language_to_pocket_tts_language(LANGUAGE), name=voice))
 
@@ -99,7 +114,9 @@ async def say(push: Push, voice: Chosen, text: str) -> None:
 def sample(voice: Chosen) -> str:
     """What a voice says when the user hears it and has given it no line: its name, and a line of hands' own that reports
     nothing, so said again after a barge-in it cannot pass for a session's news."""
-    return f"This is {spoken(voice)}. This is how I would tell you a session has finished its turn and is waiting for you."
+    return (
+        f"This is {spoken(voice)}. This is how I would tell you a session has finished its turn and is waiting for you."
+    )
 
 
 def said(voice: Chosen, written: str) -> str:
@@ -127,7 +144,9 @@ class Voices:
     drops only the speech, so a hearing cut short still ends back in the chosen voice.
     """
 
-    def __init__(self, home: Home, lines: Lines, fetch: Fetch, library: Library, speaking: Chosen, samples: SampleLines) -> None:
+    def __init__(
+        self, home: Home, lines: Lines, fetch: Fetch, library: Library, speaking: Chosen, samples: SampleLines
+    ) -> None:
         self._home = home
         self._lines = lines
         self._fetch = fetch
@@ -206,6 +225,7 @@ class SaidInTTS(PocketTTSService):
     # the model's text is.
     _making: Line | None = None
 
+    @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         match frame:
             case LineFrame(line=line):
@@ -221,23 +241,25 @@ class SaidInTTS(PocketTTSService):
             case _:
                 await super().process_frame(frame, direction)
 
+    @override
     async def _push_tts_frames(self, src_frame: AggregatedTextFrame, *args: Any, **kwargs: Any) -> None:
         # [LAW:types-are-the-program] Pipecat makes a LineFrame's sentence afresh, of its text alone, and pushes on the very
         # frame it hands this, marked `will_be_spoken` once past its gates: so the line rides that frame, and whether the
         # speaker dropped it is Pipecat's own answer, never a guess at its gates.
         match self._making:
             case None:
-                await super()._push_tts_frames(src_frame, *args, **kwargs)  # pyright: ignore[reportPrivateUsage]
+                await super()._push_tts_frames(src_frame, *args, **kwargs)
             case line:
                 said = LineText(src_frame.text, src_frame.aggregated_by, raw_text=src_frame.raw_text, line=line)
-                await super()._push_tts_frames(said, *args, **kwargs)  # pyright: ignore[reportPrivateUsage]
+                await super()._push_tts_frames(said, *args, **kwargs)
                 if not said.will_be_spoken:
                     await self.push_frame(Unsaid(line))
 
     def __init__(self, clock: Clock, **settings: Any) -> None:
-        super().__init__(**settings)  # pyright: ignore[reportUnknownMemberType]  (Pipecat leaves its kwargs untyped)
+        super().__init__(**settings)  # (Pipecat leaves its kwargs untyped)
         self._clock = clock
 
+    @override
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
         # [LAW:no-ambient-temporal-coupling] yielded, never pushed, so each keeps its place among the audio in Pipecat's
         # audio context; a barge-in may drop either, and the speaker ends what it opened (`hands.voice.synthesis`).
@@ -245,7 +267,7 @@ class SaidInTTS(PocketTTSService):
         yield SpeakingIn(synthesis)
         made, failure = 0.0, None
         # Pipecat's tracing decorator leaves the method untyped.
-        said = cast(Callable[[str, str], AsyncGenerator[Frame | None, None]], super().run_tts)  # pyright: ignore[reportUnknownMemberType]
+        said = cast(Callable[[str, str], AsyncGenerator[Frame | None, None]], super().run_tts)
         async for frame in said(text, context_id):
             match frame:
                 case TTSAudioRawFrame(audio=audio, sample_rate=rate, num_channels=channels):
@@ -268,4 +290,6 @@ def hands_tts(clock: Clock, voice: Chosen) -> SaidInTTS:
     TTS service's filters to the text of a TTSSpeakFrame and to each aggregated sentence of the model's own reply alike, so
     this is the one place all of them meet before they are heard. It also decides the reply the audit log records, which is
     built from what a filter returned: what the user heard, never what was sent to the speaker. See voice/spoken.py."""
-    return SaidInTTS(clock, settings=SaidInTTS.Settings(voice=source(voice), language=LANGUAGE), text_filters=[SpokenForm()])
+    return SaidInTTS(
+        clock, settings=SaidInTTS.Settings(voice=source(voice), language=LANGUAGE), text_filters=[SpokenForm()]
+    )

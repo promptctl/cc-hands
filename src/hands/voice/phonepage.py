@@ -25,21 +25,21 @@ from aiohttp import web
 
 from hands.clock import Clock
 from hands.core.bearer import bears
+from hands.sessions.audit import Record
 from hands.sessions.backlog import Lit
 from hands.sessions.child import Children
-from hands.sessions.audit import Record
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import annotate, begun, continuing, fail, unit
 from hands.voice.backlogpage import backlog_routes
+from hands.voice.brainpage import Watched, brain_routes
 from hands.voice.conversationpage import Conversation, conversation_routes
 from hands.voice.gallerypage import Gallery, gallery_routes
-from hands.voice.pinnedfile import Release
 from hands.voice.pagescript import script_route
 from hands.voice.phone import PAGE_RATES, Asked, CallDeclined, CallRefused, Offer, Phone, call_ended
-from hands.voice.brainpage import Watched, brain_routes
 from hands.voice.phoneaddress import PHONE_HOST, PHONE_PORT, Tailnet, Untailed, own_certificate, server_context
 from hands.voice.phonewake import wake_routes
+from hands.voice.pinnedfile import Release
 from hands.voice.summaries import SummaryStore
 from hands.voice.wakemodels import WakeModels
 
@@ -72,7 +72,13 @@ ROW: tuple[InApp | InTab, ...] = (
 )
 APP_PATHS = tuple(entry.path for entry in ROW if isinstance(entry, InApp))
 # The scripts hands serves for the app: the one every phone page asks hands through, the router, the call, the hero's shape, and the views.
-APP_SCRIPTS = ("hands.js", "app.js", "call.js", "hero.js", *(f"views/{entry.view}.js" for entry in ROW if isinstance(entry, InApp)))
+APP_SCRIPTS = (
+    "hands.js",
+    "app.js",
+    "call.js",
+    "hero.js",
+    *(f"views/{entry.view}.js" for entry in ROW if isinstance(entry, InApp)),
+)
 
 _ROW_MARKER = "<!--row-->"
 
@@ -87,10 +93,14 @@ ASK_AGAIN_SECONDS = 60.0
 def parse_offer(body: object) -> Offer:
     """A page's offer as hands takes it; raises Rejected naming what is wrong with it."""
     match body:
-        case {"sdp": str(sdp), "type": "offer", "rate": int(rate), "page": str(page), "claim": str(claim)} if rate in PAGE_RATES and page and claim in ("take", "resume"):
+        case {"sdp": str(sdp), "type": "offer", "rate": int(rate), "page": str(page), "claim": str(claim)} if (
+            rate in PAGE_RATES and page and claim in ("take", "resume")
+        ):
             return Offer(sdp, "offer", rate, Asked(page, claim))
         case _:
-            raise Rejected(f"an offer is {{sdp, type: offer, rate: a whole number from {PAGE_RATES.start} to {PAGE_RATES.stop - 1}, page, claim: take or resume}}")
+            raise Rejected(
+                f"an offer is {{sdp, type: offer, rate: a whole number from {PAGE_RATES.start} to {PAGE_RATES.stop - 1}, page, claim: take or resume}}"
+            )
 
 
 def app_page() -> str:
@@ -100,7 +110,8 @@ def app_page() -> str:
     if not marker:
         raise LookupError(f"app.html has no {_ROW_MARKER} to draw the row of views at")
     links = "".join(
-        f'<a href="{entry.path}" data-view="{entry.view}">{html.escape(entry.label)}</a>' if isinstance(entry, InApp)
+        f'<a href="{entry.path}" data-view="{entry.view}">{html.escape(entry.label)}</a>'
+        if isinstance(entry, InApp)
         else f'<a href="{entry.path}" target="_blank" rel="noopener">{html.escape(entry.label)}</a>'
         for entry in ROW
     )
@@ -119,7 +130,9 @@ def phone_routes(clock: Clock, phone: Phone, key: str, record: Record) -> list[w
         began = begun(clock)
         if not bears(request.headers.get("Authorization", ""), key):
             call_ended(record, began, remote, None, CallRefused("offered without the phone's key"))
-            return web.Response(status=401, text="this page's address is missing the phone's key; open it from `hands phone`")
+            return web.Response(
+                status=401, text="this page's address is missing the phone's key; open it from `hands phone`"
+            )
         try:
             offer = parse_offer(await request.json())
         except (Rejected, json.JSONDecodeError) as error:
@@ -135,10 +148,28 @@ def phone_routes(clock: Clock, phone: Phone, key: str, record: Record) -> list[w
             case answer:
                 return web.json_response({"sdp": answer.sdp, "type": answer.type})
 
-    return [*(web.get(path, shown) for path in APP_PATHS), *(script_route(name) for name in APP_SCRIPTS), web.post("/offer", offered)]
+    return [
+        *(web.get(path, shown) for path in APP_PATHS),
+        *(script_route(name) for name in APP_SCRIPTS),
+        web.post("/offer", offered),
+    ]
 
 
-def phone_pages(clock: Clock, children: Children, phone: Phone, brain: Watched, typed: Callable[[str], Awaitable[None]], store: SummaryStore, audit: Path, key: str, record: Record, environment: Mapping[str, str], gallery: Gallery, models: WakeModels, runtime: Release) -> web.Application:
+def phone_pages(
+    clock: Clock,
+    children: Children,
+    phone: Phone,
+    brain: Watched,
+    typed: Callable[[str], Awaitable[None]],
+    store: SummaryStore,
+    audit: Path,
+    key: str,
+    record: Record,
+    environment: Mapping[str, str],
+    gallery: Gallery,
+    models: WakeModels,
+    runtime: Release,
+) -> web.Application:
     """Every page the phone opens, under the phone's `key`. The phone's page reads and stops `brain`. The conversation
     page reads the audit log at `audit` and hands `typed` what is typed into it; the backlog page reads its summaries
     from `store` and runs its writes through `children` in `environment`, the one hands was started in; the gallery page sets hands'
@@ -158,7 +189,9 @@ def phone_pages(clock: Clock, children: Children, phone: Phone, brain: Watched, 
     return app
 
 
-async def serve_phone(clock: Clock, pages: web.Application, home: Home, asked: Callable[[], Awaitable[Tailnet | Untailed]], record: Record) -> Never:
+async def serve_phone(
+    clock: Clock, pages: web.Application, home: Home, asked: Callable[[], Awaitable[Tailnet | Untailed]], record: Record
+) -> Never:
     """Serve `pages` on every address this machine has, until cancelled; under the tailnet's name, with the certificate
     Tailscale gives `asked`, asked for again when `_Served` says.
 
@@ -204,7 +237,7 @@ class _Served:
         self._tailnet: Tailnet | None = None
         # The wait after the next refusal with nothing served: exponential backoff, doubling up to a day.
         self._backoff = ASK_AGAIN_SECONDS
-        self.context.sni_callback = self._chosen  # pyright: ignore[reportAttributeAccessIssue]  (typeshed types the callback for SSLSocket alone)
+        self.context.sni_callback = self._chosen  # (typeshed types the callback for SSLSocket alone)
 
     def answered(self, answer: Tailnet | Untailed) -> float:
         """Serve what Tailscale answered: a chain it issued replaces the one served, and a refusal keeps it. The seconds

@@ -66,8 +66,14 @@ class TerminalContract:
     """The claims, one method each. A holder subclasses it and gives a `terminal` fixture, so every claim added here is held
     to both parties without either holder naming it."""
 
-    @pytest.mark.parametrize(("before", "shows"), [([], QUESTION), ([_tab, _amend], "use a copy instead")], ids=["Yes focused", "Yes amended, its field holding words"])
-    async def test_the_submit_chord_typed_into_a_held_permission_dialog_answers_nothing(self, terminal: Terminal, before: list[_Step], shows: str) -> None:
+    @pytest.mark.parametrize(
+        ("before", "shows"),
+        [([], QUESTION), ([_tab, _amend], "use a copy instead")],
+        ids=["Yes focused", "Yes amended, its field holding words"],
+    )
+    async def test_the_submit_chord_typed_into_a_held_permission_dialog_answers_nothing(
+        self, terminal: Terminal, before: list[_Step], shows: str
+    ) -> None:
         """The chord, bound to the prompt's submit, typed while a permission dialog is on the screen: the dialog stays up and
         the command does not run, whether Yes or Yes's own text field has the focus. A Down typed after it moves the focus,
         so once the screen shows it moved, Claude Code has read everything typed before it."""

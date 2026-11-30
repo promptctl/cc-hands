@@ -3,7 +3,9 @@
 from hands.fanout import Fanout
 
 
-async def test_each_listener_hears_what_is_published_while_it_listens_in_order_and_a_new_subscription_only_what_follows() -> None:
+async def test_each_listener_hears_what_is_published_while_it_listens_in_order_and_a_new_subscription_only_what_follows() -> (
+    None
+):
     fanout: Fanout[int] = Fanout()
     # Nobody listens: it reaches nobody.
     fanout.publish(0)

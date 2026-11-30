@@ -37,7 +37,7 @@ class Fetching:
         await self.release.wait()
         if self.failure is not None:
             raise self.failure
-        directory.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
         (directory / pin.name).write_bytes(self._contents.get(pin.name, f"the contents of {pin.name}".encode()))
         return Kept(directory / pin.name, "fetched")
 

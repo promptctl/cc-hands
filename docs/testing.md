@@ -101,7 +101,7 @@ holds a fetch, or fails one, does it with Playwright's `route`, not a fake in th
 
 ## The commands
 
-- `make check`: the unit layer (`make check-unit`) and the type checks, `pyright` and wake-training's (`make check-types`). Run it on every turn.
+- `make check`: the unit layer (`make check-unit`) and the type checks, `pyrefly` and wake-training's (`make check-types`). Run it on every turn.
 - `make check-pair`: the real pair's cases, the `outside` tests in tests/test_streaming.py, with no hold. They load the speech
   models.
 - `make check-rest`: every other `outside` test with no hold, then fritter's Go tests and wake-training's suite.

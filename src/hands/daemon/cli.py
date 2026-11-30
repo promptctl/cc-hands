@@ -21,30 +21,46 @@ from loguru import logger
 from hands.brain import configdir, pinned
 from hands.brain.hooklistener import Listen, listen_on_loopback
 from hands.clock import SYSTEM, Clock
-from hands.daemon import exits, indicator, preflight, readiness, update, watchdog
-from hands.daemon.indicatorprocess import Indicators, SpawnedIndicators
-from hands.daemon.config import OwnModel, Settings, edited, load
-from hands.daemon.restart import LOOK_SECONDS, NotBack, NotRunning, Outcome, Restarted, detach, restart, said
-from hands.daemon.starting import LAST_BEAT, STOP_SIGNALS, CannotStart, Ended, Ending, Failed, Failing, Handover, SettingsEdited, Signalled, Start, Stop, execv, invocation, refuse, start, starts_at
-from hands.tasks import cancel_and_wait
 from hands.core.tmux import Keyboard
+from hands.daemon import exits, indicator, preflight, readiness, update, watchdog
+from hands.daemon.config import OwnModel, Settings, edited, load
+from hands.daemon.indicatorprocess import Indicators, SpawnedIndicators
+from hands.daemon.restart import LOOK_SECONDS, NotBack, NotRunning, Outcome, Restarted, detach, restart, said
+from hands.daemon.starting import (
+    LAST_BEAT,
+    STOP_SIGNALS,
+    CannotStart,
+    Ended,
+    Ending,
+    Failed,
+    Failing,
+    Handover,
+    SettingsEdited,
+    Signalled,
+    Start,
+    Stop,
+    execv,
+    invocation,
+    refuse,
+    start,
+    starts_at,
+)
+from hands.sessions import audit, backlog, filing, grouping, heartbeat, panes, recall, tmux, wide, wrapper
 from hands.sessions.child import Children, ChildrenOn, SpawnedChildren
-from hands.sessions import audit, backlog, filing, grouping, heartbeat, panes, recall, wide, wrapper
 from hands.sessions.home import Home, default_home
 from hands.sessions.kernel import KERNEL
 from hands.sessions.otlp import Exports, exporting
 from hands.sessions.payload import Rejected
-from hands.sessions.pseudoterminal import PseudoterminalsOn, SpawnedPseudoterminals
 from hands.sessions.processes import Pid, Processes, parse_pid
+from hands.sessions.pseudoterminal import PseudoterminalsOn, SpawnedPseudoterminals
 from hands.sessions.terminals import Terminals
-from hands.sessions import tmux
+from hands.tasks import cancel_and_wait
 from hands.threads import off_loop
 from hands.visible import VISIBLE
 from hands.voice import summarising
 from hands.voice.listening import LEVELS, Driving, Level, Levels, Listened, Listening, parse_level
 from hands.voice.offeredmodels import OfferedModel, parse_model
 from hands.voice.portaudio import Listed, Lists, default_input, default_output, listing
-
 
 if TYPE_CHECKING:
     from loguru import Message, Record
@@ -87,8 +103,15 @@ def to_terminal(stream: TextIO) -> tuple[int, int]:
 
     # Routed by filter, not format: a sink's filter is the one thing loguru asks before it formats a record, its
     # exception included, and the one thing it asks of a raw record too.
-    lines = logger.add(stream, filter=lambda record: on_terminal(record) and not record["exception"], format=terminal_line)
-    traces = logger.add(traced, filter=lambda record: on_terminal(record) and bool(record["exception"]), format=terminal_line, colorize=False)
+    lines = logger.add(
+        stream, filter=lambda record: on_terminal(record) and not record["exception"], format=terminal_line
+    )
+    traces = logger.add(
+        traced,
+        filter=lambda record: on_terminal(record) and bool(record["exception"]),
+        format=terminal_line,
+        colorize=False,
+    )
     return lines, traces
 
 
@@ -153,7 +176,11 @@ def list_devices(portaudio: Callable[[], Lists]) -> exits.Exit:
         py_audio = portaudio()
     except (ImportError, OSError) as error:
         # ImportError: PyAudio's library is not there; OSError: PortAudio is there and would not start.
-        return refused("hands", 1, f"PyAudio cannot load PortAudio ({error}), so hands cannot list the audio devices: `brew install portaudio`, with Homebrew from https://brew.sh")
+        return refused(
+            "hands",
+            1,
+            f"PyAudio cannot load PortAudio ({error}), so hands cannot list the audio devices: `brew install portaudio`, with Homebrew from https://brew.sh",
+        )
     try:
         heard = listing(py_audio, "maxInputChannels", default_input(py_audio))
         played = listing(py_audio, "maxOutputChannels", default_output(py_audio))
@@ -193,7 +220,9 @@ def show_phone(children: Children, home: Home) -> exits.Exit:
         return refused("hands", 1, "this machine has no address a phone can reach.")
     segno.make(urls[0]).terminal(compact=True)
     print("\n".join(urls))
-    print("The page is served while `hands run` is up. Anyone with one of these addresses can talk to hands: keep them to yourself.")
+    print(
+        "The page is served while `hands run` is up. Anyone with one of these addresses can talk to hands: keep them to yourself."
+    )
     return 0
 
 
@@ -224,7 +253,14 @@ class Parties:
 def parties_on(machine: configdir.Machine) -> Parties:
     """[LAW:one-source-of-truth] the real parties, on this Mac's processes, with the brain under `machine`'s policy: what
     `entry` binds."""
-    return Parties(processes=KERNEL, indicators=SpawnedIndicators(), machine=machine, children_on=SpawnedChildren, pseudoterminals_on=spawned_pseudoterminals, listen=listen_on_loopback)
+    return Parties(
+        processes=KERNEL,
+        indicators=SpawnedIndicators(),
+        machine=machine,
+        children_on=SpawnedChildren,
+        pseudoterminals_on=spawned_pseudoterminals,
+        listen=listen_on_loopback,
+    )
 
 
 def entry() -> int:
@@ -240,43 +276,135 @@ def brain_start(parties: Parties) -> "BrainStart":
     # Imported here, so that `hands status` answers without loading Pipecat.
     from hands.brain import process
 
-    return partial(process.start, children_on=parties.children_on, pseudoterminals_on=parties.pseudoterminals_on, processes=parties.processes, listen=parties.listen)
+    return partial(
+        process.start,
+        children_on=parties.children_on,
+        pseudoterminals_on=parties.pseudoterminals_on,
+        processes=parties.processes,
+        listen=parties.listen,
+    )
 
 
 # [LAW:effects-at-boundaries] the one clock every command reads time, ids, and randomness from, the pin of the Claude
 # Code its brain runs, where `hands install-brain` fetches that pin's builds from, and the parties every command reaches
 # the world through, each bound here for every command.
-def main(argv: Sequence[str] | None = None, clock: Clock = SYSTEM, pin: pinned.Pin = pinned.PIN, release: pinned.Source = pinned.RELEASE, *, parties: Parties) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    clock: Clock = SYSTEM,
+    pin: pinned.Pin = pinned.PIN,
+    release: pinned.Source = pinned.RELEASE,
+    *,
+    parties: Parties,
+) -> int:
     parser = argparse.ArgumentParser(prog="hands")
-    parser.add_argument("--version", action="version", version=f"hands {version('hands')}", help="print the version of hands installed, which is its release's tag, and exit")
-    parser.add_argument("--home", type=Path, help="where the socket, sessions, and heartbeat live (default: HANDS_HOME, or ~/.hands)")
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"hands {version('hands')}",
+        help="print the version of hands installed, which is its release's tag, and exit",
+    )
+    parser.add_argument(
+        "--home", type=Path, help="where the socket, sessions, and heartbeat live (default: HANDS_HOME, or ~/.hands)"
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     running = commands.add_parser("run", help="run the daemon in this terminal, with its menu-bar indicator beside it")
-    running.add_argument("--restarted", type=indicator_pid, metavar="INDICATOR_PID", help="this run is a restart, which only hands passes: it is no crash, and the menu-bar indicator INDICATOR_PID the run before showed is ended for one this run starts")
-    running.add_argument("--level", type=listening_level, metavar="{" + ",".join(LEVELS) + "}", help="the level the desk listens at as a restart starts, which only hands passes, beside --restarted: the one the run before's desk was at; a start that is no restart listens at off")
-    running.add_argument("--model", help="the model to run on in place of the one config.toml names, kept across every restart of this run; a model chosen by voice is refused while it holds")
+    running.add_argument(
+        "--restarted",
+        type=indicator_pid,
+        metavar="INDICATOR_PID",
+        help="this run is a restart, which only hands passes: it is no crash, and the menu-bar indicator INDICATOR_PID the run before showed is ended for one this run starts",
+    )
+    running.add_argument(
+        "--level",
+        type=listening_level,
+        metavar="{" + ",".join(LEVELS) + "}",
+        help="the level the desk listens at as a restart starts, which only hands passes, beside --restarted: the one the run before's desk was at; a start that is no restart listens at off",
+    )
+    running.add_argument(
+        "--model",
+        help="the model to run on in place of the one config.toml names, kept across every restart of this run; a model chosen by voice is refused while it holds",
+    )
     commands.add_parser("status", help="say whether the daemon is up, from its heartbeat; exits 0 only when it is")
-    checking = commands.add_parser("check", help="list each step of the README's install, ✓ done, ✗ missing with the command that fixes it, or ? when it could not be looked at: Claude Code, PortAudio, `hands` on PATH, the claude shim on PATH, the plugin, the brain's login, this terminal's Input Monitoring grant, hands running, and the running sessions; exits 0 only when every step is done, 1 when one is missing, 2 when one could not be looked at")
-    checking.add_argument("-v", "--verbose", action="store_true", help="say each step in full beneath its line, every running session among them")
-    showing = commands.add_parser("indicator", help="show the daemon's verdict in the menu bar, posting a notification when it turns to a light other than up that it was not showing, until whatever started it exits (`hands run` starts one)")
-    showing.add_argument("--parent", type=int, help="the pid of the process that started it, whose exit ends it (default: its parent now)")
-    commands.add_parser("tmux-status", help="print the menu bar's title for a tmux status line, coloured by the daemon's verdict; always exits 0, since tmux shows what is printed whatever the exit")
-    logging_in = commands.add_parser("login", help="set the brain up on a home with none, or log it in again or onto another account, at this terminal; exits 0 only when it holds the login asked for after")
-    logging_in.add_argument("--console", action="store_const", const="console", default="claudeai", dest="method", help="log the brain in with an Anthropic Console key, billed to the API, rather than a Claude plan; on a home's first run, pick it on Claude Code's own login screen")
-    commands.add_parser("install-fritter", help="copy the fritter hands' package carries and write, beside it in <home>/bin, the claude that runs every interactive session under it; exits 0 only when that claude is the one on PATH, 3 when it is installed but PATH finds another claude first, 1 when it installed nothing that works")
-    commands.add_parser("install-brain", help="fetch the Claude Code release the brain is pinned to into the brain's directory, checked against the checksum hands carries for it, unless it is there already; exits 0 only when it is there")
-    commands.add_parser("smoke", help="take three spoken turns through the hands that is running, as a call from the phone's page, with a session started by the `claude` on PATH, and say of each part of the pipeline whether it did its share: heard, answered, spoken, typed into the session, the session's answer told back aloud; exits 0 only when every part did")
-    commands.add_parser("restart", help="start the running daemon again, in the same process, on the code, prompt, and brain setup on disk now, and wait until its pipeline is running; exits 0 only when it is (the plugin's /hands:restart runs this)")
-    commands.add_parser("update", help="bring the code this hands runs from up to date, its fritter, and the brain's Claude Code, then restart the running daemon onto it as `hands restart` does and say the commit it runs: from the uv tool environment, install the current master of github.com/promptctl/cc-hands; from a checkout's own .venv, pull the checkout (fast-forward only) and sync it; exits 0 only when hands runs what it updated again; a step that fails stops it, and hands is not restarted, while install-fritter finding another claude first on the caller's PATH is said and gone past (the brain's hands:update skill runs this)")
-    commands.add_parser("devices", help="print each audio device config.toml's input_device and output_device can name, those hands can hear on and those it can play on, by the name hands matches, with the system's default marked; exits 0 when it listed them, 1 when PortAudio cannot be loaded")
-    commands.add_parser("phone", help="print the addresses a phone opens hands' talk page at, the tailnet's first as a QR code, each carrying the phone's key")
-    filing_tickets = commands.add_parser("file-tickets", help="file a ticket, at the top of EPIC in the lit backlog of the directory it runs in, for each warning and error in the audit log no open ticket there has, grouped by cause, and comment on the ticket that has one seen again; files nothing twice, however often it runs; exits 0 only when every ticket and comment was filed")
+    checking = commands.add_parser(
+        "check",
+        help="list each step of the README's install, ✓ done, ✗ missing with the command that fixes it, or ? when it could not be looked at: Claude Code, PortAudio, `hands` on PATH, the claude shim on PATH, the plugin, the brain's login, this terminal's Input Monitoring grant, hands running, and the running sessions; exits 0 only when every step is done, 1 when one is missing, 2 when one could not be looked at",
+    )
+    checking.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="say each step in full beneath its line, every running session among them",
+    )
+    showing = commands.add_parser(
+        "indicator",
+        help="show the daemon's verdict in the menu bar, posting a notification when it turns to a light other than up that it was not showing, until whatever started it exits (`hands run` starts one)",
+    )
+    showing.add_argument(
+        "--parent",
+        type=int,
+        help="the pid of the process that started it, whose exit ends it (default: its parent now)",
+    )
+    commands.add_parser(
+        "tmux-status",
+        help="print the menu bar's title for a tmux status line, coloured by the daemon's verdict; always exits 0, since tmux shows what is printed whatever the exit",
+    )
+    logging_in = commands.add_parser(
+        "login",
+        help="set the brain up on a home with none, or log it in again or onto another account, at this terminal; exits 0 only when it holds the login asked for after",
+    )
+    logging_in.add_argument(
+        "--console",
+        action="store_const",
+        const="console",
+        default="claudeai",
+        dest="method",
+        help="log the brain in with an Anthropic Console key, billed to the API, rather than a Claude plan; on a home's first run, pick it on Claude Code's own login screen",
+    )
+    commands.add_parser(
+        "install-fritter",
+        help="copy the fritter hands' package carries and write, beside it in <home>/bin, the claude that runs every interactive session under it; exits 0 only when that claude is the one on PATH, 3 when it is installed but PATH finds another claude first, 1 when it installed nothing that works",
+    )
+    commands.add_parser(
+        "install-brain",
+        help="fetch the Claude Code release the brain is pinned to into the brain's directory, checked against the checksum hands carries for it, unless it is there already; exits 0 only when it is there",
+    )
+    commands.add_parser(
+        "smoke",
+        help="take three spoken turns through the hands that is running, as a call from the phone's page, with a session started by the `claude` on PATH, and say of each part of the pipeline whether it did its share: heard, answered, spoken, typed into the session, the session's answer told back aloud; exits 0 only when every part did",
+    )
+    commands.add_parser(
+        "restart",
+        help="start the running daemon again, in the same process, on the code, prompt, and brain setup on disk now, and wait until its pipeline is running; exits 0 only when it is (the plugin's /hands:restart runs this)",
+    )
+    commands.add_parser(
+        "update",
+        help="bring the code this hands runs from up to date, its fritter, and the brain's Claude Code, then restart the running daemon onto it as `hands restart` does and say the commit it runs: from the uv tool environment, install the current master of github.com/promptctl/cc-hands; from a checkout's own .venv, pull the checkout (fast-forward only) and sync it; exits 0 only when hands runs what it updated again; a step that fails stops it, and hands is not restarted, while install-fritter finding another claude first on the caller's PATH is said and gone past (the brain's hands:update skill runs this)",
+    )
+    commands.add_parser(
+        "devices",
+        help="print each audio device config.toml's input_device and output_device can name, those hands can hear on and those it can play on, by the name hands matches, with the system's default marked; exits 0 when it listed them, 1 when PortAudio cannot be loaded",
+    )
+    commands.add_parser(
+        "phone",
+        help="print the addresses a phone opens hands' talk page at, the tailnet's first as a QR code, each carrying the phone's key",
+    )
+    filing_tickets = commands.add_parser(
+        "file-tickets",
+        help="file a ticket, at the top of EPIC in the lit backlog of the directory it runs in, for each warning and error in the audit log no open ticket there has, grouped by cause, and comment on the ticket that has one seen again; files nothing twice, however often it runs; exits 0 only when every ticket and comment was filed",
+    )
     filing_tickets.add_argument("epic", help="the epic the tickets are filed under")
-    log = commands.add_parser("log", help="print the newest audit log lines, then each new one as it is written, until Ctrl-C")
+    log = commands.add_parser(
+        "log", help="print the newest audit log lines, then each new one as it is written, until Ctrl-C"
+    )
     log.add_argument("-n", "--lines", type=int, default=20, help="how many of the newest lines to print first")
-    recalling = commands.add_parser("recall", help="print what was said, sent to a session, and answered for one, oldest first, from the audit log: the newest moments that hold every word given, or the newest of all with none")
+    recalling = commands.add_parser(
+        "recall",
+        help="print what was said, sent to a session, and answered for one, oldest first, from the audit log: the newest moments that hold every word given, or the newest of all with none",
+    )
     recalling.add_argument("words", nargs="*", help="words every moment printed holds, in any case")
-    recalling.add_argument("-n", "--most", type=int, default=20, help="how many of the newest matching moments to print")
+    recalling.add_argument(
+        "-n", "--most", type=int, default=20, help="how many of the newest matching moments to print"
+    )
     arguments = parser.parse_args(argv)
     try:
         # HANDS_HOME is read only when --home is not given, so a bad one never stands in the way of an explicit home.
@@ -299,7 +427,9 @@ def main(argv: Sequence[str] | None = None, clock: Clock = SYSTEM, pin: pinned.P
                     os.environ["HF_TOKEN"] = token
                 # [LAW:one-source-of-truth] the live environment, not a copy of it: a restart is execv in this process, so
                 # what the start and every weigh of an edit judge is what the restart runs in.
-                return run_daemon(clock, parties, home, pin, os.environ, audit_log, handover, arguments.model, arguments.level)
+                return run_daemon(
+                    clock, parties, home, pin, os.environ, audit_log, handover, arguments.model, arguments.level
+                )
             case "tmux-status":
                 return show_segment(clock, parties.processes, home)
             case _:
@@ -350,7 +480,17 @@ def model_flag(text: str) -> OfferedModel:
         raise Rejected(f"--model: {error}") from error
 
 
-def run_daemon(clock: Clock, parties: Parties, home: Home, pin: pinned.Pin, environment: Mapping[str, str], audit_log: audit.AuditLog, handover: Handover | None, model: str | None, level_flag: Level | None) -> int:
+def run_daemon(
+    clock: Clock,
+    parties: Parties,
+    home: Home,
+    pin: pinned.Pin,
+    environment: Mapping[str, str],
+    audit_log: audit.AuditLog,
+    handover: Handover | None,
+    model: str | None,
+    level_flag: Level | None,
+) -> int:
     """`hands run`: the daemon, whose units of work are its start and every one it runs, never one command's.
 
     [LAW:nothing-unseen] it is a command not inside a hands.command event: held open over the run, that event would
@@ -373,43 +513,59 @@ def run_daemon(clock: Clock, parties: Parties, home: Home, pin: pinned.Pin, envi
     # beat starting under this pid, which it keeps. Before the settings are read there is no collector: the start ends
     # on the log alone. [LAW:nothing-unseen] so does a start anything else ends before the run's launch could end it.
     held: heartbeat.Heart | None = None
-    with run_start.ending(audit_log.record):
-        with watchdog.watching(home.hang, watchdog.HUNG) as watched:
-            heart = heartbeat.Heart(home.status, os.getpid(), clock.wall(), heartbeat.HEARTBEAT, watched.kick, clock)
-            try:
-                held = None if handover is None else heart
-                # Read once the home is this run's, before its first heartbeat replaces it. A restart's run before it was
-                # told to stop, which is no crash, however long the start took that its last heartbeat may read as gone quiet.
-                after_crash = handover is None and crashed_before(clock, parties.processes, home)
-                run_start.heard(after_crash=after_crash)
-                settings = door(home, pin, parties.machine, environment, model, run_start)
-            except CannotStart as cannot:
-                run_start.ended(audit_log.record, cannot)
-                refuse(cannot, held)
+    with run_start.ending(audit_log.record), watchdog.watching(home.hang, watchdog.HUNG) as watched:
+        heart = heartbeat.Heart(home.status, os.getpid(), clock.wall(), heartbeat.HEARTBEAT, watched.kick, clock)
+        try:
+            held = None if handover is None else heart
+            # Read once the home is this run's, before its first heartbeat replaces it. A restart's run before it was
+            # told to stop, which is no crash, however long the start took that its last heartbeat may read as gone quiet.
+            after_crash = handover is None and crashed_before(clock, parties.processes, home)
+            run_start.heard(after_crash=after_crash)
+            settings = door(home, pin, parties.machine, environment, model, run_start)
+        except CannotStart as cannot:
+            run_start.ended(audit_log.record, cannot)
+            refuse(cannot, held)
+            return 1
+        try:
+            ran: Literal["quit"] | Handover | CannotStart = run_here(
+                clock, parties, home, pin, environment, handover, after_crash, settings, heart, audit_log, run_start
+            )
+        except* CannotStart as cannot:
+            # The run's launch ended the start, failed with this reason, on the edge the settings chose. A start is
+            # refused once, and said so even where another error raised with it is raised on past this block.
+            match cannot.exceptions:
+                case (CannotStart() as reason,):
+                    refuse(reason, heart)
+                    ran = reason
+                case _:
+                    raise
+        match ran:
+            case CannotStart():
                 return 1
-            try:
-                ran: Literal["quit"] | Handover | CannotStart = run_here(clock, parties, home, pin, environment, handover, after_crash, settings, heart, audit_log, run_start)
-            except* CannotStart as cannot:
-                # The run's launch ended the start, failed with this reason, on the edge the settings chose. A start is
-                # refused once, and said so even where another error raised with it is raised on past this block.
-                match cannot.exceptions:
-                    case (CannotStart() as reason,):
-                        refuse(reason, heart)
-                        ran = reason
-                    case _:
-                        raise
-            match ran:
-                case CannotStart():
-                    return 1
-                case "quit":
-                    return 0
-                case Handover() as next_run:
-                    # [LAW:one-source-of-truth] the run after a restart is this one again, on what this one hands over and
-                    # the --model its settings hold.
-                    execv(invocation(home, "run", *next_run.arguments(), *(() if settings.model is None else (f"--model={settings.model}",))))
+            case "quit":
+                return 0
+            case Handover() as next_run:
+                # [LAW:one-source-of-truth] the run after a restart is this one again, on what this one hands over and
+                # the --model its settings hold.
+                execv(
+                    invocation(
+                        home,
+                        "run",
+                        *next_run.arguments(),
+                        *(() if settings.model is None else (f"--model={settings.model}",)),
+                    )
+                )
 
 
-def commanded(clock: Clock, parties: Parties, home: Home, pin: pinned.Pin, release: pinned.Source, record: audit.Record, arguments: argparse.Namespace) -> int:
+def commanded(
+    clock: Clock,
+    parties: Parties,
+    home: Home,
+    pin: pinned.Pin,
+    release: pinned.Source,
+    record: audit.Record,
+    arguments: argparse.Namespace,
+) -> int:
     """Run the command `arguments` name as one unit of work, and its exit code.
 
     [LAW:nothing-unseen] the one layer every command but `run` and `tmux-status` passes through, so each invocation is one hands.command
@@ -449,7 +605,15 @@ def as_fact(value: object) -> wide.Fact:
             raise TypeError(f"an argument parsed as a {type(other).__name__}, which no hands.command event carries")
 
 
-def dispatch(clock: Clock, parties: Parties, home: Home, pin: pinned.Pin, release: pinned.Source, arguments: argparse.Namespace, record: audit.Record) -> exits.Exit:
+def dispatch(
+    clock: Clock,
+    parties: Parties,
+    home: Home,
+    pin: pinned.Pin,
+    release: pinned.Source,
+    arguments: argparse.Namespace,
+    record: audit.Record,
+) -> exits.Exit:
     """Run the command `arguments` name, other than `run`, recording through `record`; its exit code."""
     # What runs the command's children: on its clock, each child's event recorded with its own.
     children = parties.children_on(clock, record)
@@ -498,7 +662,14 @@ def dispatch(clock: Clock, parties: Parties, home: Home, pin: pinned.Pin, releas
             raise AssertionError(f"argparse admitted an unknown command {other!r}")
 
 
-def door(home: Home, pin: pinned.Pin, machine: configdir.Machine, environment: Mapping[str, str], model: str | None, run_start: Start) -> Settings:
+def door(
+    home: Home,
+    pin: pinned.Pin,
+    machine: configdir.Machine,
+    environment: Mapping[str, str],
+    model: str | None,
+    run_start: Start,
+) -> Settings:
     """What a run that holds its home checks before its first heartbeat, each in a moment: the talk key's grant and the
     settings it starts on. CannotStart where either is missing. What the home's files and the environment refuse is the start's
     preflight's to say, a step of its own once the run has its heartbeat (hands.daemon.preflight), and said here beside settings
@@ -590,18 +761,34 @@ def holder(descriptor: int) -> int | None:
     """The pid of the process whose lock on `descriptor`'s file refused this one's, or None where none holds it now."""
     # macOS's struct flock: l_start, l_len, l_pid, l_type, l_whence; a length of 0 asks about the whole file.
     shape = "qqihh"
-    _, _, pid, kind, _ = struct.unpack(shape, fcntl.fcntl(descriptor, fcntl.F_GETLK, struct.pack(shape, 0, 0, 0, fcntl.F_WRLCK, os.SEEK_SET)))
+    _, _, pid, kind, _ = struct.unpack(
+        shape, fcntl.fcntl(descriptor, fcntl.F_GETLK, struct.pack(shape, 0, 0, 0, fcntl.F_WRLCK, os.SEEK_SET))
+    )
     return None if kind == fcntl.F_UNLCK else pid
 
 
-def run_here(clock: Clock, parties: Parties, home: Home, pin: pinned.Pin, environment: Mapping[str, str], handover: Handover | None, after_crash: bool, settings: Settings, heart: heartbeat.Heart, audit_log: audit.AuditLog, run_start: Start) -> Literal["quit"] | Handover:
+def run_here(
+    clock: Clock,
+    parties: Parties,
+    home: Home,
+    pin: pinned.Pin,
+    environment: Mapping[str, str],
+    handover: Handover | None,
+    after_crash: bool,
+    settings: Settings,
+    heart: heartbeat.Heart,
+    audit_log: audit.AuditLog,
+    run_start: Start,
+) -> Literal["quit"] | Handover:
     """hands run in this process, on what the run before handed over if it was one, until it is told to stop: a quit, or
     a restart and what it hands the next run.
     Raises CannotStart where it cannot start, once its heartbeat says starting."""
     # [LAW:no-ambient-temporal-coupling] the first heartbeat goes out before Pipecat is imported and its models load,
     # seconds of silence in which the file would otherwise still name the process that died.
     heart.beat("starting", None, 0, listening=False, degraded=())
-    run_start.heard(previous_indicator=None if handover is None else parties.indicators.retire(handover.indicator, clock))
+    run_start.heard(
+        previous_indicator=None if handover is None else parties.indicators.retire(handover.indicator, clock)
+    )
     # [LAW:dataflow-not-control-flow] every run shows itself through an indicator it started, on the code it runs: one
     # kept across a restart would judge this run's heartbeat by the code the run before had.
     shown = parties.indicators.show(home)
@@ -615,7 +802,32 @@ def run_here(clock: Clock, parties: Parties, home: Home, pin: pinned.Pin, enviro
     levels = Levels(starts_at(handover))
     with exporting(settings.config.collector, exports.record, clock) as exported:
         record = told_on_terminal(exported)
-        ending = asyncio.run(launch(lambda: loaded(clock, parties, home, pin, environment, settings, heart, record, exports.degraded, after_crash, run_start, levels, levels), levels, heart, exports.degraded, lambda: edited(home, pin, parties.machine, environment, record, settings, clock), record, run_start, clock))
+        ending = asyncio.run(
+            launch(
+                lambda: loaded(
+                    clock,
+                    parties,
+                    home,
+                    pin,
+                    environment,
+                    settings,
+                    heart,
+                    record,
+                    exports.degraded,
+                    after_crash,
+                    run_start,
+                    levels,
+                    levels,
+                ),
+                levels,
+                heart,
+                exports.degraded,
+                lambda: edited(home, pin, parties.machine, environment, record, settings, clock),
+                record,
+                run_start,
+                clock,
+            )
+        )
     match ending:
         case "quit":
             return "quit"
@@ -628,7 +840,14 @@ type Run = Callable[[Stop], Coroutine[object, object, Ended]]
 
 
 async def launch(
-    load: Callable[[], Run], levels: Listened, heart: heartbeat.Heart, degraded: Callable[[], tuple[heartbeat.Degradation, ...]], edited: Callable[[], Coroutine[object, object, audit.SettingsEdited]], record: audit.Record, run_start: Start, clock: Clock
+    load: Callable[[], Run],
+    levels: Listened,
+    heart: heartbeat.Heart,
+    degraded: Callable[[], tuple[heartbeat.Degradation, ...]],
+    edited: Callable[[], Coroutine[object, object, audit.SettingsEdited]],
+    record: audit.Record,
+    run_start: Start,
+    clock: Clock,
 ) -> Ending:
     """The run `load` makes, with that load, which imports Pipecat, as the first step of its start; then how it was told
     to end, or, where it failed, every failing cause's error raised together as one group. `levels` is the level the
@@ -668,7 +887,9 @@ async def launch(
             try:
                 try:
                     # No session has joined before the hooks are served, which is after the import.
-                    run = await start(lambda: off_loop(load, "the Pipecat import"), heart, lambda: 0, degraded, stop, clock)
+                    run = await start(
+                        lambda: off_loop(load, "the Pipecat import"), heart, lambda: 0, degraded, stop, clock
+                    )
                     last = Ended(None, 0) if run is None else await run(stop)
                 finally:
                     # [LAW:no-ambient-temporal-coupling] the watch ends, and what it heard is told, before the end is read
@@ -683,20 +904,44 @@ async def launch(
                         # [LAW:no-ambient-temporal-coupling] it goes out while the handlers are in, so a restart is never
                         # asked once they are out: the heartbeat no longer says running, and one asked before it reads
                         # that is told after the first cause, which already decided.
-                        heart.beat(LAST_BEAT[ending], last.last_audio_out, last.live_sessions, listening=False, degraded=())
+                        heart.beat(
+                            LAST_BEAT[ending], last.last_audio_out, last.live_sessions, listening=False, degraded=()
+                        )
             except BaseException as error:
                 stop.tell(Failing("escaped", error))
             # [LAW:nothing-unseen] the level the desk listened at, the one last chosen, which a restart starts at, and the
             # choices asked for that it never took, however the run ended.
-            listened: dict[str, wide.Fact] = {"listening_level": levels.level, "level_chosen": levels.last_chosen, "choices_untaken": levels.unanswered}
+            listened: dict[str, wide.Fact] = {
+                "listening_level": levels.level,
+                "level_chosen": levels.last_chosen,
+                "choices_untaken": levels.unanswered,
+            }
             match stop.end:
                 case Failed() as failed:
                     raised = failed.raised()
-                    wide.ended("hands.run", record, began, raised, stopped_by=stop.named, ending="failed", pid=os.getpid(), **listened)
+                    wide.ended(
+                        "hands.run",
+                        record,
+                        began,
+                        raised,
+                        stopped_by=stop.named,
+                        ending="failed",
+                        pid=os.getpid(),
+                        **listened,
+                    )
                     # Raised inside the start's end, so a start the run never readied ends failed with it.
                     raise raised
                 case ending:
-                    wide.ended("hands.run", record, began, None, stopped_by=stop.named, ending=ending, pid=os.getpid(), **listened)
+                    wide.ended(
+                        "hands.run",
+                        record,
+                        began,
+                        None,
+                        stopped_by=stop.named,
+                        ending=ending,
+                        pid=os.getpid(),
+                        **listened,
+                    )
                     return ending
     finally:
         # From here a signal has its default effect again: nothing is left to stop gracefully.
@@ -704,7 +949,21 @@ async def launch(
             loop.remove_signal_handler(signal_number)
 
 
-def loaded(clock: Clock, parties: Parties, home: Home, pin: pinned.Pin, environment: Mapping[str, str], settings: Settings, heart: heartbeat.Heart, record: audit.Record, degraded: Callable[[], tuple[heartbeat.Degradation, ...]], after_crash: bool, run_start: Start, listening: Listening, driving: Driving) -> Run:
+def loaded(
+    clock: Clock,
+    parties: Parties,
+    home: Home,
+    pin: pinned.Pin,
+    environment: Mapping[str, str],
+    settings: Settings,
+    heart: heartbeat.Heart,
+    record: audit.Record,
+    degraded: Callable[[], tuple[heartbeat.Degradation, ...]],
+    after_crash: bool,
+    run_start: Start,
+    listening: Listening,
+    driving: Driving,
+) -> Run:
     """hands' run, once the seconds it takes to import Pipecat have passed."""
     # Imported here, so that `hands status` answers without loading Pipecat.
     from hands.daemon.run import Configured, configured_from, run
@@ -736,9 +995,35 @@ def loaded(clock: Clock, parties: Parties, home: Home, pin: pinned.Pin, environm
                 # Refused on its home's files, its login, a Claude Code it could not ask, or its kept voice's fetch: the reason
                 # names each, so the line claims none.
                 reached = readiness.unstartable(str(error))
-        survey(readiness.check(children, processes, home, path, True, reached, running, partial(keyboards, terminals, processes)))
+        survey(
+            readiness.check(
+                children, processes, home, path, True, reached, running, partial(keyboards, terminals, processes)
+            )
+        )
 
-    return lambda stop: run(partial(configured_from, children, home, settings), surveyed, processes, children, terminals, FritterSockets(), LaunchServices(children), start_brain, home, heart, record, degraded, stop, after_crash, environment, pin, machine, run_start, OwnModel(home, pin, machine, environment, settings), listening, driving)
+    return lambda stop: run(
+        partial(configured_from, children, home, settings),
+        surveyed,
+        processes,
+        children,
+        terminals,
+        FritterSockets(),
+        LaunchServices(children),
+        start_brain,
+        home,
+        heart,
+        record,
+        degraded,
+        stop,
+        after_crash,
+        environment,
+        pin,
+        machine,
+        run_start,
+        OwnModel(home, pin, machine, environment, settings),
+        listening,
+        driving,
+    )
 
 
 def report(clock: Clock, processes: Processes, home: Home) -> exits.Exit:
@@ -751,7 +1036,13 @@ def report(clock: Clock, processes: Processes, home: Home) -> exits.Exit:
     match verdict:
         case heartbeat.Up():
             out, ended = sys.stdout, 0
-        case heartbeat.NeverRan() | heartbeat.Unresponsive() | heartbeat.Down() | heartbeat.Stopped() | heartbeat.Refused():
+        case (
+            heartbeat.NeverRan()
+            | heartbeat.Unresponsive()
+            | heartbeat.Down()
+            | heartbeat.Stopped()
+            | heartbeat.Refused()
+        ):
             out, ended = sys.stdout, exits.Failed(1, described)
         case heartbeat.Unreadable():
             out, ended = sys.stderr, exits.Failed(2, described)
@@ -771,13 +1062,30 @@ def show_segment(clock: Clock, processes: Processes, home: Home) -> int:
     return 0
 
 
-def check(children: Children, processes: Processes, home: Home, pin: pinned.Pin, machine: configdir.Machine, granted: bool, verbose: bool) -> exits.Exit:
+def check(
+    children: Children,
+    processes: Processes,
+    home: Home,
+    pin: pinned.Pin,
+    machine: configdir.Machine,
+    granted: bool,
+    verbose: bool,
+) -> exits.Exit:
     now = children.clock.wall()
     # [LAW:one-source-of-truth] one look at the heartbeat, for whether hands runs and what its brain said of its login.
     running = heartbeat.look(processes, home.status, now)
     reached = readiness.configured(children, home, pin, machine, os.environ, running)
     path = os.environ.get("PATH", "")
-    findings = readiness.check(children, processes, home, path, granted, reached, readiness.daemon(running, now), partial(keyboards, tmux.on_path(children, path), processes))
+    findings = readiness.check(
+        children,
+        processes,
+        home,
+        path,
+        granted,
+        reached,
+        readiness.daemon(running, now),
+        partial(keyboards, tmux.on_path(children, path), processes),
+    )
     wide.annotate(findings=tuple(findings))
     print(checklist(findings, verbose))
     missing = [finding for finding in findings if isinstance(finding, readiness.Missing)]
@@ -795,7 +1103,7 @@ def check(children: Children, processes: Processes, home: Home, pin: pinned.Pin,
 
 def undone(findings: Sequence[readiness.Finding]) -> str:
     """The steps that decided a check's exit, each with the first line of what hands says of it: a missing one's, its fix."""
-    return "; ".join(f"{finding.step}: {finding.said.partition("\n")[0]}" for finding in findings)
+    return "; ".join(f"{finding.step}: {finding.said.partition('\n')[0]}" for finding in findings)
 
 
 def keyboards(terminals: Terminals, processes: Processes, pids: Sequence[int]) -> list[Keyboard]:
@@ -816,7 +1124,12 @@ def checklist(findings: Sequence[readiness.Finding], verbose: bool) -> str:
     lines = [f"{display(finding)[0]} {finding.step:<{width}}{remedy(finding)}".rstrip() for finding in findings]
     full = [[f"    {line}" for line in finding.detail.splitlines()] if verbose else [] for finding in findings]
     undone = not verbose and any(not isinstance(finding, readiness.Ready) for finding in findings)
-    return "\n".join([*(line for head, body in zip(lines, full, strict=True) for line in (head, *body)), *([VERBOSE_HINT] if undone else [])])
+    return "\n".join(
+        [
+            *(line for head, body in zip(lines, full, strict=True) for line in (head, *body)),
+            *([VERBOSE_HINT] if undone else []),
+        ]
+    )
 
 
 VERBOSE_HINT = "`hands check -v` says each step in full"
@@ -877,7 +1190,9 @@ def updated(children: Children, processes: Processes, home: Home) -> exits.Exit:
         case heartbeat.Up(status=status) | heartbeat.Unresponsive(status=status):
             runs_from = status.runs_from
         # A heartbeat this hands cannot read may be a later hands' own, which the update is what lets it read.
-        case heartbeat.NeverRan() | heartbeat.Down() | heartbeat.Stopped() | heartbeat.Refused() | heartbeat.Unreadable():
+        case (
+            heartbeat.NeverRan() | heartbeat.Down() | heartbeat.Stopped() | heartbeat.Refused() | heartbeat.Unreadable()
+        ):
             runs_from = None
     wide.annotate(runs_from=None if runs_from is None else str(runs_from))
     with tempfile.TemporaryDirectory(prefix="hands-update-") as work:
@@ -889,19 +1204,28 @@ def updated(children: Children, processes: Processes, home: Home) -> exits.Exit:
             return refused("hands update", 1, f"{step} failed, so hands was not restarted and runs as it did: {why}")
         case update.Unfinished(target=target, sha=sha, step=step, said=why, ran=ran):
             wide.annotate(steps=ran, sha=sha, failed=step)
-            return refused("hands update", 1, f"{step} failed, so hands was not restarted, but {named(target)} at {sha} is installed: what starts from hands' environment now, its hooks and its next start, is {named(target)}'s, short of what {step} installs, beside a running hands that is not; `hands update` again finishes it: {why}")
+            return refused(
+                "hands update",
+                1,
+                f"{step} failed, so hands was not restarted, but {named(target)} at {sha} is installed: what starts from hands' environment now, its hooks and its next start, is {named(target)}'s, short of what {step} installs, beside a running hands that is not; `hands update` again finishes it: {why}",
+            )
         case update.Installed(target=target, sha=sha, ran=ran, advised=advised):
             wide.annotate(steps=ran, sha=sha, went_past=advised)
             for each in advised:
                 print(f"hands update: {each.step}: {each.said}", file=sys.stderr)
-    print(f"installed hands, its fritter, and the brain's Claude Code from {named(target)} at {sha}; restarting hands onto it", flush=True)
+    print(
+        f"installed hands, its fritter, and the brain's Claude Code from {named(target)} at {sha}; restarting hands onto it",
+        flush=True,
+    )
     answer = detach(clock)
     outcome = restarted(clock, processes, home)
     line = said(outcome, clock.wall())
     out, ended = answered(outcome, line)
     match outcome:
         # [LAW:one-source-of-truth] the run's own word on where it runs from, so the commit is said only of a run on it.
-        case Restarted(status=heartbeat.Status(runs_from=Path() as runs_from)) if runs_from.resolve() == prefix.resolve():
+        case Restarted(status=heartbeat.Status(runs_from=Path() as runs_from)) if (
+            runs_from.resolve() == prefix.resolve()
+        ):
             line = f"{line} It runs {named(target)} at {sha}."
         case Restarted(status=heartbeat.Status(runs_from=runs_from)):
             # A hands started from elsewhere, a checkout's `uv run hands run`, restarts on what it ran, not on what was updated.
@@ -950,7 +1274,9 @@ def audit_log_of(clock: Clock, home: Home) -> audit.AuditLog:
     return audit.AuditLog(home.audit, clock=clock.wall)
 
 
-def login(children: Children, home: Home, pin: pinned.Pin, machine: configdir.Machine, method: "Method", record: audit.Record) -> exits.Exit:
+def login(
+    children: Children, home: Home, pin: pinned.Pin, machine: configdir.Machine, method: "Method", record: audit.Record
+) -> exits.Exit:
     # Imported here, so that no other command loads the brain's process and its aiohttp.
     from hands.brain.configdir import Unstartable
     from hands.brain.process import LoginFailed, NotLoggedIn, starting_settings
@@ -1012,7 +1338,9 @@ def install_fritter(clock: Clock, home: Home, record: audit.Record) -> exits.Exi
                 return exits.Failed(wrapper.Installing.UNFOUND, said)
 
 
-def install_brain(clock: Clock, home: Home, pin: pinned.Pin, release: pinned.Source, record: audit.Record) -> exits.Exit:
+def install_brain(
+    clock: Clock, home: Home, pin: pinned.Pin, release: pinned.Source, record: audit.Record
+) -> exits.Exit:
     # [LAW:nothing-unseen] an install is a unit of work: the release it pins, the build of it this Mac runs, where it put
     # it, whether it fetched it, and, where it did, why the copy there was not the pin.
     with wide.unit("brain.install", record, wide.begun(clock)):
@@ -1027,7 +1355,9 @@ def install_brain(clock: Clock, home: Home, pin: pinned.Pin, release: pinned.Sou
             wide.fail("interrupted")
             return refused("hands install-brain", 1, "interrupted")
         wide.annotate(claude=installed.path, fetched=installed.fetched, unpinned=installed.unpinned)
-        print(f"{'fetched' if installed.fetched else 'already there'}: Claude Code {pin.version}, the brain's, at {installed.path}")
+        print(
+            f"{'fetched' if installed.fetched else 'already there'}: Claude Code {pin.version}, the brain's, at {installed.path}"
+        )
         return 0
 
 
@@ -1075,10 +1405,18 @@ def file_tickets(children: Children, home: Home, project: Path, epic: str, recor
         found = grouping.read(audit.forwards(home.audit))
         wide.annotate(oldest=found.oldest, newest=found.newest)
         wide.count(
-            lines=found.lines, unreadable=found.unreadable, unparsed=found.unparsed, retold=found.retold,
-            sightings=sum(len(group.sightings) for group in found.groups), groups=len(found.groups),
+            lines=found.lines,
+            unreadable=found.unreadable,
+            unparsed=found.unparsed,
+            retold=found.retold,
+            sightings=sum(len(group.sightings) for group in found.groups),
+            groups=len(found.groups),
         )
-        ended = asyncio.run(_filed(backlog.Lit(children, os.environ), project, epic, found.groups, filing.where(home.audit, Path.home())))
+        ended = asyncio.run(
+            _filed(
+                backlog.Lit(children, os.environ), project, epic, found.groups, filing.where(home.audit, Path.home())
+            )
+        )
         if isinstance(ended, exits.Failed):
             wide.fail(ended.why)
     return ended
@@ -1106,7 +1444,16 @@ async def _filed(lit: backlog.Lit, project: Path, epic: str, groups: Sequence[gr
         try:
             match each:
                 case filing.New(group=group):
-                    filed = await backlog.file_ticket(lit, project, epic, under.topic, filing.title(group), filing.description(group, logs), group.label, backlog.Inherited())
+                    filed = await backlog.file_ticket(
+                        lit,
+                        project,
+                        epic,
+                        under.topic,
+                        filing.title(group),
+                        filing.description(group, logs),
+                        group.label,
+                        backlog.Inherited(),
+                    )
                     wide.count(filed=1)
                     print(f"filed {filed}: {filing.title(group)}".translate(VISIBLE))
                 case filing.Again(ticket=ticket, group=group):
@@ -1116,7 +1463,9 @@ async def _filed(lit: backlog.Lit, project: Path, epic: str, groups: Sequence[gr
                     print(f"commented on {ticket}: {filing.title(group)}".translate(VISIBLE))
         except backlog.LitFailed as failed:
             return refused("hands file-tickets", 1, str(failed))
-    print(f"{len(groups)} groups of warnings and errors: {len(planned)} filed or commented, {unchanged} with nothing new")
+    print(
+        f"{len(groups)} groups of warnings and errors: {len(planned)} filed or commented, {unchanged} with nothing new"
+    )
     return 0
 
 
@@ -1124,16 +1473,32 @@ def recall_moments(clock: Clock, home: Home, record: audit.Record, words: Sequen
     """Print the moments `hands recall` found, one a line, each at the time it happened here."""
     # [LAW:nothing-unseen] a recall is a unit of work: what it was asked, how much of the log it read, and what it found,
     # zeros included.
-    with wide.unit("memory.recall", record, wide.begun(clock), ("lines", "unreadable", "moments", "matched", "printed")):
+    with wide.unit(
+        "memory.recall", record, wide.begun(clock), ("lines", "unreadable", "moments", "matched", "printed")
+    ):
         wide.annotate(words=tuple(words), most=most)
         found = recall.recall(home.audit, words, most)
         wide.annotate(since=found.since)
-        wide.count(lines=found.lines, unreadable=found.unreadable, moments=found.found, matched=found.matched, printed=len(found.moments))
+        wide.count(
+            lines=found.lines,
+            unreadable=found.unreadable,
+            moments=found.found,
+            matched=found.matched,
+            printed=len(found.moments),
+        )
         # Retention keeps the log by size, so how far back it reaches is said, and an empty answer is bounded by it.
-        print("The log is empty." if found.since is None else f"The log reaches back to {found.since.astimezone():%a %d %b %H:%M}.")
+        print(
+            "The log is empty."
+            if found.since is None
+            else f"The log reaches back to {found.since.astimezone():%a %d %b %H:%M}."
+        )
         for moment in found.moments:
             # One line a moment, so a reader can grep it again; the time is this Mac's, as the user says it.
-            print(f"{moment.at.astimezone():%a %d %b %H:%M} {moment.heading}: {' '.join(moment.text.split())}".translate(VISIBLE))
+            print(
+                f"{moment.at.astimezone():%a %d %b %H:%M} {moment.heading}: {' '.join(moment.text.split())}".translate(
+                    VISIBLE
+                )
+            )
     return 0
 
 

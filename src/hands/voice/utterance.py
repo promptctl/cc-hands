@@ -18,7 +18,7 @@ before its `Uttered` cut it off; an `Uttered` with no `Uttering` before it was c
 import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, override
 
 from pipecat.frames.frames import DataFrame, Frame, InterruptionFrame, OutputAudioRawFrame, UninterruptibleFrame
 from pipecat.observers.base_observer import BaseObserver, FramePushed
@@ -127,12 +127,13 @@ class Audible(BaseObserver):
     barge-in before its `Uttered`, which settles it."""
 
     def __init__(self, clock: Clock, output: FrameProcessor) -> None:
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        super().__init__()  # (untyped in Pipecat)
         self._output = output
         self._now = clock.now
         # What is on air, in the order it went: each utterance led on and not yet closed, and whether a barge-in cut it.
         self._on: dict[Utterance, bool] = {}
 
+    @override
     async def on_push_frame(self, data: FramePushed) -> None:
         if data.source is not self._output:
             return
@@ -151,7 +152,6 @@ class Audible(BaseObserver):
                     utterance.settle(_fate(self._on.pop(utterance, None), utterance.first_audio is not None))
             case _:
                 pass
-
 
 
 def _fate(barged_in: bool | None, heard: bool) -> Fate:

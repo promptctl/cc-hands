@@ -17,7 +17,20 @@ from dataclasses import dataclass, replace
 from loguru import logger
 from pipecat.frames.frames import Frame
 
-from hands.core.attention import DEFAULT as DEFAULT_OVERLAY, Amount, Attention, Delivery, EndedRoute, Overlay, Spoken, Withheld, delivery, ended_route
+from hands.core.attention import (
+    DEFAULT as DEFAULT_OVERLAY,
+)
+from hands.core.attention import (
+    Amount,
+    Attention,
+    Delivery,
+    EndedRoute,
+    Overlay,
+    Spoken,
+    Withheld,
+    delivery,
+    ended_route,
+)
 from hands.core.delta import Delta
 from hands.core.effects import SessionGone, Summarise
 from hands.core.narration import Segment, narration
@@ -119,7 +132,9 @@ async def narrate(
         match story:
             case Summarise(session=session, turn=turn, closing=closing):
                 delivered = delivery(await set_to(aloud), await _overlay(overlays, session))
-                told = await recount(tails, session, turn, closing, utterance, await read.taken(session), delivered, recounts)
+                told = await recount(
+                    tails, session, turn, closing, utterance, await read.taken(session), delivered, recounts
+                )
             case SessionGone(session=session):
                 recounts.gone(session)
                 attention = await set_to(aloud)
@@ -169,7 +184,14 @@ async def recount(
     # The last words wherever they fall: a turn interrupted mid-work, or one ending on a dialog, said what it had done
     # before the step that ended it.
     replied = [step.text for step in told.turn.steps if isinstance(step, Said)][-1:]
-    news = News(turn, replied[0] if replied else None, tree.facts(), tree.asked(), tree.parts, frozenset(task.id for task in reporting(told.turn)))
+    news = News(
+        turn,
+        replied[0] if replied else None,
+        tree.facts(),
+        tree.asked(),
+        tree.parts,
+        frozenset(task.id for task in reporting(told.turn)),
+    )
     # [LAW:nothing-unseen] what the model is handed to say of the turn: the last thing the session said and what hands adds
     # from its record. `topics` is every part of the narration built and not played, which makes this the one place a
     # developer who cannot see the screen finds what "more on that" has to open, and `questions` what the session waits
@@ -204,7 +226,9 @@ async def _subagents(session: SessionId, told: Telling) -> tuple[tuple[Subagent,
         try:
             read.append(await asyncio.to_thread(read_subagent, told.transcript, task))
         except _FAILURES as error:
-            logger.error(f"cannot read the work of subagent {task.id} of session {session}, so its turn is told without it: {type(error).__name__}: {error}")
+            logger.error(
+                f"cannot read the work of subagent {task.id} of session {session}, so its turn is told without it: {type(error).__name__}: {error}"
+            )
             unread.append(task.id)
     return tuple(read), tuple(unread)
 
@@ -236,7 +260,9 @@ async def set_to(aloud: Callable[[], Attention]) -> Attention:
     try:
         return await asyncio.to_thread(aloud)
     except (Rejected, OSError) as error:
-        logger.error(f"cannot read what hands is set to say unprompted, so this is handled as the defaults handle it, {Attention()}: {error}")
+        logger.error(
+            f"cannot read what hands is set to say unprompted, so this is handled as the defaults handle it, {Attention()}: {error}"
+        )
         return Attention()
 
 
@@ -248,11 +274,15 @@ async def _overlay(overlays: Overlays, session: SessionId) -> Overlay:
     try:
         return await asyncio.to_thread(overlays.of, session)
     except (Rejected, OSError) as error:
-        logger.error(f"cannot read the overlay of session {session}, so this turn is handled as a {DEFAULT_OVERLAY} session's: {error}")
+        logger.error(
+            f"cannot read the overlay of session {session}, so this turn is handled as a {DEFAULT_OVERLAY} session's: {error}"
+        )
         return DEFAULT_OVERLAY
 
 
-async def attending(home: Home, overlays: Overlays, aloud: Callable[[], Attention], session: SessionId) -> tuple[Attention, bool, Overlay]:
+async def attending(
+    home: Home, overlays: Overlays, aloud: Callable[[], Attention], session: SessionId
+) -> tuple[Attention, bool, Overlay]:
     """What hands is set to say unprompted, whether the session is the focus, and its overlay, each read as its progress
     is relayed: a setting or an overlay that cannot be read is the default, and a focus that cannot be read is no focus,
     each logged as the error it is."""

@@ -45,7 +45,10 @@ def device_index(py_audio: Lists, name: str, channels: Channels) -> int | None:
 
 def listing(py_audio: Lists, channels: Channels, default: str | None) -> tuple[Listed, ...]:
     """Each name `named` finds, once, marked the default where it is `default`: a name opens the first device that bears it, so a second of the same name is not one config.toml can name."""
-    return tuple(Listed(listed, listed == default) for listed in dict.fromkeys(listed for _index, listed in named(py_audio, channels)))
+    return tuple(
+        Listed(listed, listed == default)
+        for listed in dict.fromkeys(listed for _index, listed in named(py_audio, channels))
+    )
 
 
 # PyAudio's words when PortAudio lists no default, raised with no errno to tell it by.

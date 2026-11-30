@@ -9,25 +9,24 @@ from typing import Any
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from conftest import events
 
 from hands.core.place import Modality
 from hands.core.playback import Labelled
 from hands.sessions.audit import Entry
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import WideEvent
-from hands.voice.modelswitch import Switches
-from hands.voice.offeredmodels import OFFERED_MODELS, OfferedModel
-from hands.voice.listening import Asker, Level
 from hands.virtualclock import VirtualClock
-from hands.voice.longpoll import POLL_SECONDS, WAIT_SECONDS
 from hands.voice.gallerypage import Gallery, gallery_routes
 from hands.voice.library import Found
-from hands.voice.voicechoice import Chosen, LibraryVoice, Saved
+from hands.voice.listening import Asker, Level
+from hands.voice.longpoll import POLL_SECONDS, WAIT_SECONDS
+from hands.voice.modelswitch import Switches
+from hands.voice.offeredmodels import OFFERED_MODELS, OfferedModel
 from hands.voice.trigger import described
+from hands.voice.voicechoice import VOICES, Chosen, LibraryVoice, Saved, Voice
 from hands.voice.voices import said
-from hands.voice.voicechoice import VOICES, Voice
 from hands.voice.wakeword import Pretrained
-from conftest import events
 
 KEY = "the-phones-key"
 KEYED = {"Authorization": f"Bearer {KEY}"}
@@ -37,7 +36,7 @@ KEYED = {"Authorization": f"Bearer {KEY}"}
 class Voicing:
     """The voices as the test sets them: the one spoken, the lines written for them, and what each call was asked."""
 
-    spoken: Chosen = Voice("charles")
+    spoken: Chosen = field(default_factory=lambda: Voice("charles"))
     written: dict[Chosen, str] = field(default_factory=dict[Chosen, str])
     heard_asked: list[tuple[Chosen, ...]] = field(default_factory=list[tuple[Chosen, ...]])
     previewed: list[tuple[Chosen, str]] = field(default_factory=list[tuple[Chosen, str]])
@@ -188,7 +187,8 @@ async def page() -> AsyncGenerator[Page]:
 async def test_the_page_is_served_and_its_reads_and_choices_need_the_phones_key(page: Page) -> None:
     shown = await page.client.get("/gallery")
     body = await shown.text()
-    assert shown.status == 200 and "hands' voices and options" in body
+    assert shown.status == 200
+    assert "hands' voices and options" in body
     # The level control is the desk's own: the phone page has its wake word button beside Connect.
     assert "Listening at the desk" in body
     assert shown.headers["Cache-Control"] == "no-store"
@@ -208,13 +208,23 @@ async def test_the_read_lists_every_voice_the_speaking_one_and_the_options(page:
     body = await response.json()
     assert (isinstance(body["seen"], str), body["waits"]) == (True, WAIT_SECONDS)
     assert body["shown"] == {
-        "voices": list(VOICES), "speaking_in": "charles",
-        "levels": ["off", "wake word", "engaged"], "level": "engaged",
-        "modalities": ["screen", "audio-only"], "modality": "screen",
-        "models": list(OFFERED_MODELS), "running_on": OFFERED_MODELS[0],
+        "voices": list(VOICES),
+        "speaking_in": "charles",
+        "levels": ["off", "wake word", "engaged"],
+        "level": "engaged",
+        "modalities": ["screen", "audio-only"],
+        "modality": "screen",
+        "models": list(OFFERED_MODELS),
+        "running_on": OFFERED_MODELS[0],
     }
     [read] = page.events("gallery.read")
-    assert (read.outcome, read.facts["speaking_in"], read.facts["level"], read.facts["modality"], read.facts["running_on"]) == ("ok", "charles", "engaged", "screen", OFFERED_MODELS[0])
+    assert (
+        read.outcome,
+        read.facts["speaking_in"],
+        read.facts["level"],
+        read.facts["modality"],
+        read.facts["running_on"],
+    ) == ("ok", "charles", "engaged", "screen", OFFERED_MODELS[0])
 
 
 async def _seen(page: Page) -> str:
@@ -297,7 +307,9 @@ async def test_a_voices_line_is_read_as_the_file_holds_it_now_or_hands_own_where
 
 @pytest.mark.outside
 async def test_a_line_previewed_is_heard_in_its_voice_and_its_event_says_its_length_not_its_words(page: Page) -> None:
-    response = await page.client.post("/gallery/preview", headers=KEYED, json={"voice": "Mary", "line": "Not saved yet."})
+    response = await page.client.post(
+        "/gallery/preview", headers=KEYED, json={"voice": "Mary", "line": "Not saved yet."}
+    )
     assert await response.json() == {"heard": "mary", "speaking_in": "charles"}
     blank = await page.client.post("/gallery/preview", headers=KEYED, json={"voice": "mary", "line": ""})
     assert blank.status == 200
@@ -310,13 +322,18 @@ async def test_a_line_previewed_is_heard_in_its_voice_and_its_event_says_its_len
 
 @pytest.mark.outside
 async def test_a_line_saved_is_kept_for_its_voice_and_a_blank_one_is_hands_own_again(page: Page) -> None:
-    response = await page.client.post("/gallery/line", headers=KEYED, json={"voice": "bill_boerst", "line": "Bill here."})
+    response = await page.client.post(
+        "/gallery/line", headers=KEYED, json={"voice": "bill_boerst", "line": "Bill here."}
+    )
     assert await response.json() == {"voice": "bill_boerst", "line": "Bill here.", "default": False}
     response = await page.client.post("/gallery/line", headers=KEYED, json={"voice": "bill_boerst", "line": " "})
     assert await response.json() == {"voice": "bill_boerst", "line": said(Voice("bill_boerst"), ""), "default": True}
     refused = await page.client.post("/gallery/line", headers=KEYED, json={"voice": "bill_boerst"})
-    assert refused.status == 400 and "{line: ...}" in await refused.text()
-    assert [(event.outcome, event.facts.get("default"), event.facts.get("key")) for event in page.events("gallery.line")] == [("ok", False, "bill_boerst"), ("ok", True, "bill_boerst"), ("failed", None, None)]
+    assert refused.status == 400
+    assert "{line: ...}" in await refused.text()
+    assert [
+        (event.outcome, event.facts.get("default"), event.facts.get("key")) for event in page.events("gallery.line")
+    ] == [("ok", False, "bill_boerst"), ("ok", True, "bill_boerst"), ("failed", None, None)]
 
 
 @pytest.mark.outside
@@ -360,7 +377,8 @@ async def test_a_level_hands_does_not_listen_at_is_refused(page: Page) -> None:
 async def test_a_modality_is_switched_and_one_outside_the_two_is_refused(page: Page) -> None:
     response = await page.client.post("/gallery/modality", headers=KEYED, json={"modality": "audio-only"})
     assert await response.json() == {"modality": "audio-only"}
-    assert page.desk.switched == ["audio-only"] and page.desk.modality == "audio-only"
+    assert page.desk.switched == ["audio-only"]
+    assert page.desk.modality == "audio-only"
     refused = await page.client.post("/gallery/modality", headers=KEYED, json={"modality": "braille"})
     assert refused.status == 400
     assert page.desk.switched == ["audio-only"]
@@ -386,8 +404,15 @@ async def test_a_model_switch_heard_but_refused_as_it_is_kept_is_said_aloud_and_
     # Answered before the keep: the page is told the switch, and the user hears that it did not happen.
     assert response.status == 200
     [switch] = await page.ended("gallery.model")
-    assert page.speaker.said == ["Switching to claude-opus-5-5. I'll be back in a few seconds.", "The switch to claude-opus-5-5 did not happen: config.toml was saved as the choice was kept"]
-    assert (switch.outcome, switch.error, switch.facts["switching"]) == ("failed", "the model's switch failed once answered: Rejected: config.toml was saved as the choice was kept", True)
+    assert page.speaker.said == [
+        "Switching to claude-opus-5-5. I'll be back in a few seconds.",
+        "The switch to claude-opus-5-5 did not happen: config.toml was saved as the choice was kept",
+    ]
+    assert (switch.outcome, switch.error, switch.facts["switching"]) == (
+        "failed",
+        "the model's switch failed once answered: Rejected: config.toml was saved as the choice was kept",
+        True,
+    )
     assert page.own.kept == []
 
 
@@ -439,15 +464,38 @@ async def test_the_library_search_returns_matches_and_records_the_listing(page: 
     response = await page.client.get("/gallery/library?q=vctk&limit=5", headers=KEYED)
     assert await response.json() == {"voices": ["vctk/p225"], "listed_at": 3.0, "from_cache": True}
     [search] = page.events("gallery.library")
-    assert (search.outcome, search.facts["query"], search.facts["matches"], search.facts["from_cache"]) == ("ok", "vctk", 1, True)
+    assert (search.outcome, search.facts["query"], search.facts["matches"], search.facts["from_cache"]) == (
+        "ok",
+        "vctk",
+        1,
+        True,
+    )
 
 
 def test_the_routes_are_the_gallery_and_its_seven_choices_and_two_reads() -> None:
     # The page's routes are named in one place, so the page's requests and these routes cannot drift apart.
     clock = VirtualClock()
-    gallery = Gallery(voices=Voicing(), levels=Listening(), desk=Desk(), own=Own(), switches=Switches(Speaker(clock)), wake=Pretrained())
-    routes: list[Any] = [route for route in gallery_routes(clock, gallery, KEY, lambda _entry: None)]
-    assert sorted(f"{route.method} {route.path}" for route in routes) == sorted([
-        "GET /gallery", "GET /gallery/state", "GET /gallery/line", "GET /gallery/library", "POST /gallery/hear", "POST /gallery/use",
-        "POST /gallery/preview", "POST /gallery/line", "POST /gallery/level", "POST /gallery/modality", "POST /gallery/model",
-    ])
+    gallery = Gallery(
+        voices=Voicing(),
+        levels=Listening(),
+        desk=Desk(),
+        own=Own(),
+        switches=Switches(Speaker(clock)),
+        wake=Pretrained(),
+    )
+    routes: list[Any] = list(gallery_routes(clock, gallery, KEY, lambda _entry: None))
+    assert sorted(f"{route.method} {route.path}" for route in routes) == sorted(
+        [
+            "GET /gallery",
+            "GET /gallery/state",
+            "GET /gallery/line",
+            "GET /gallery/library",
+            "POST /gallery/hear",
+            "POST /gallery/use",
+            "POST /gallery/preview",
+            "POST /gallery/line",
+            "POST /gallery/level",
+            "POST /gallery/modality",
+            "POST /gallery/model",
+        ]
+    )

@@ -7,17 +7,32 @@ import subprocess
 import sys
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
+from typing import override
 
 import pytest
-
+from conftest import patiently
 from fakeindicators import FIRST
 from fakeparties import main_on_fakes
+
 from hands.clock import SYSTEM, Clock
 from hands.daemon import cli
 from hands.sessions import audit
 from hands.sessions.home import Home
 from hands.voice import keys, talkkey
-from hands.voice.shortcut import CommandPressed, CommandReleased, Idle, KeyEvent, LongPressed, Move, OtherInput, Pressed, Released, Shortcut, TimedOut, step
+from hands.voice.shortcut import (
+    CommandPressed,
+    CommandReleased,
+    Idle,
+    KeyEvent,
+    LongPressed,
+    Move,
+    OtherInput,
+    Pressed,
+    Released,
+    Shortcut,
+    TimedOut,
+    step,
+)
 
 
 def moves(events: Sequence[KeyEvent]) -> list[Move]:
@@ -43,22 +58,37 @@ def moves(events: Sequence[KeyEvent]) -> list[Move]:
         ([Pressed(1.0), LongPressed(1.0), OtherInput(), TimedOut(1.0), Released()], ["arm", "start", "timeout"]),
         # A LongPressed left over from an earlier press does not open the press after it; its own LongPressed does.
         ([Pressed(1.0), Released(), Pressed(1.1), LongPressed(1.0), Released()], ["arm", "disarm", "arm", "disarm"]),
-        ([Pressed(1.0), Released(), Pressed(1.1), LongPressed(1.0), LongPressed(1.1), Released()], ["arm", "disarm", "arm", "start", "stop"]),
+        (
+            [Pressed(1.0), Released(), Pressed(1.1), LongPressed(1.0), LongPressed(1.1), Released()],
+            ["arm", "disarm", "arm", "start", "stop"],
+        ),
         # Right Command pressed while Right Shift is held makes it Shift, as any modifier does; its release is nothing.
         ([CommandPressed(1.0), CommandReleased()], []),
         # Typing with Right Shift up is nothing to the turn.
         ([OtherInput(), OtherInput()], []),
         # A press that finds the key already down proves a release went by unseen: an open turn is sent, as that
         # release would have sent it, and the press starts afresh, from Typing too.
-        ([Pressed(1.0), LongPressed(1.0), Pressed(2.0), LongPressed(2.0), Released()], ["arm", "start", "stop", "arm", "start", "stop"]),
-        ([Pressed(1.0), OtherInput(), Pressed(2.0), LongPressed(2.0), Released()], ["arm", "disarm", "arm", "start", "stop"]),
+        (
+            [Pressed(1.0), LongPressed(1.0), Pressed(2.0), LongPressed(2.0), Released()],
+            ["arm", "start", "stop", "arm", "start", "stop"],
+        ),
+        (
+            [Pressed(1.0), OtherInput(), Pressed(2.0), LongPressed(2.0), Released()],
+            ["arm", "disarm", "arm", "start", "stop"],
+        ),
         # A turn open past the limit is sent as it stands, and the release after it, whenever it comes, sends nothing more.
         ([Pressed(1.0), LongPressed(1.0), TimedOut(1.0), Released()], ["arm", "start", "timeout"]),
         # The limit counts only for the press it was scheduled for, and a turn already sent has nothing left to send.
-        ([Pressed(1.0), Released(), Pressed(2.0), LongPressed(2.0), TimedOut(1.0), Released()], ["arm", "disarm", "arm", "start", "stop"]),
+        (
+            [Pressed(1.0), Released(), Pressed(2.0), LongPressed(2.0), TimedOut(1.0), Released()],
+            ["arm", "disarm", "arm", "start", "stop"],
+        ),
         ([Pressed(1.0), LongPressed(1.0), Released(), TimedOut(1.0)], ["arm", "start", "stop"]),
         # After a turn typed through, the key works again from the next press.
-        ([Pressed(1.0), LongPressed(1.0), OtherInput(), Released(), Pressed(2.0), LongPressed(2.0), Released()], ["arm", "start", "stop", "arm", "start", "stop"]),
+        (
+            [Pressed(1.0), LongPressed(1.0), OtherInput(), Released(), Pressed(2.0), LongPressed(2.0), Released()],
+            ["arm", "start", "stop", "arm", "start", "stop"],
+        ),
     ],
 )
 def test_the_shortcut_moves_the_turn(events: list[KeyEvent], made: list[Move]) -> None:
@@ -89,18 +119,37 @@ COMMAND = 0x100000  # kCGEventFlagMaskCommand, set by either Command
         (talkkey.FLAGS_CHANGED, talkkey.RIGHT_COMMAND, COMMAND | talkkey.RIGHT_COMMAND_DOWN, CommandPressed(5.0)),
         (talkkey.FLAGS_CHANGED, talkkey.RIGHT_COMMAND, 0, CommandReleased()),
         # Right Command in a chord, with Left Command or Shift already down, is a shortcut's, not a tap.
-        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_COMMAND, COMMAND | talkkey.RIGHT_COMMAND_DOWN | talkkey.LEFT_COMMAND_DOWN, OtherInput()),
-        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_COMMAND, COMMAND | talkkey.RIGHT_COMMAND_DOWN | LEFT_SHIFT_ONLY, OtherInput()),
-        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_COMMAND, COMMAND | talkkey.RIGHT_COMMAND_DOWN | SHIFT | talkkey.RIGHT_SHIFT_DOWN, OtherInput()),
+        (
+            talkkey.FLAGS_CHANGED,
+            talkkey.RIGHT_COMMAND,
+            COMMAND | talkkey.RIGHT_COMMAND_DOWN | talkkey.LEFT_COMMAND_DOWN,
+            OtherInput(),
+        ),
+        (
+            talkkey.FLAGS_CHANGED,
+            talkkey.RIGHT_COMMAND,
+            COMMAND | talkkey.RIGHT_COMMAND_DOWN | LEFT_SHIFT_ONLY,
+            OtherInput(),
+        ),
+        (
+            talkkey.FLAGS_CHANGED,
+            talkkey.RIGHT_COMMAND,
+            COMMAND | talkkey.RIGHT_COMMAND_DOWN | SHIFT | talkkey.RIGHT_SHIFT_DOWN,
+            OtherInput(),
+        ),
         # A key typed with Right Command held, as Cmd+C, is typing.
         (KEY_DOWN, 8, COMMAND | talkkey.RIGHT_COMMAND_DOWN, OtherInput()),
     ],
 )
-def test_each_tapped_event_is_what_it_means_to_the_shortcut(kind: int, keycode: int, flags: int, event: KeyEvent) -> None:
+def test_each_tapped_event_is_what_it_means_to_the_shortcut(
+    kind: int, keycode: int, flags: int, event: KeyEvent
+) -> None:
     assert talkkey.event_of(kind, keycode, flags, 5.0) == event
 
 
-async def held(on_move: Callable[[Move], Awaitable[None]], tap: Callable[[Clock, Callable[[KeyEvent], None]], Callable[[], None]]) -> None:
+async def held(
+    on_move: Callable[[Move], Awaitable[None]], tap: Callable[[Clock, Callable[[KeyEvent], None]], Callable[[], None]]
+) -> None:
     """The shortcut stepped over what the talk key's tap hands on, each press's LongPressed and TimedOut among it, as the desk steps it."""
     heard: asyncio.Queue[KeyEvent] = asyncio.Queue()
     shortcut: Shortcut = Idle()
@@ -129,13 +178,11 @@ async def test_the_talk_key_opens_a_turn_once_held_and_sends_it_on_release(monke
             started.set()
 
     driving = asyncio.create_task(held(on_move, tap))
-    while not taps:
-        await asyncio.sleep(0)
+    await patiently(lambda: bool(taps), lambda: len(taps))
     taps[0](Pressed(asyncio.get_running_loop().time()))  # dated as the tap dates it, on the loop's clock
     await asyncio.wait_for(started.wait(), 1.0)
     taps[0](Released())
-    while len(made) < 3:
-        await asyncio.sleep(0.01)
+    await patiently(lambda: len(made) >= 3, lambda: len(made))
     driving.cancel()
     with pytest.raises(asyncio.CancelledError):
         await driving
@@ -158,19 +205,19 @@ async def test_a_turn_held_past_the_limit_is_sent_without_a_release(monkeypatch:
         made.append(move)
 
     driving = asyncio.create_task(held(on_move, tap))
-    while not taps:
-        await asyncio.sleep(0)
+    await patiently(lambda: bool(taps), lambda: len(taps))
     taps[0](Pressed(asyncio.get_running_loop().time()))  # and never released: a key stuck down
     async with asyncio.timeout(1.0):
-        while len(made) < 3:
-            await asyncio.sleep(0.01)
+        await patiently(lambda: len(made) >= 3, lambda: len(made))
     driving.cancel()
     with pytest.raises(asyncio.CancelledError):
         await driving
     assert made == ["arm", "start", "timeout"]
 
 
-def test_a_run_without_the_input_monitoring_grant_is_refused_at_the_door(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_run_without_the_input_monitoring_grant_is_refused_at_the_door(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     asked: list[None] = []
     monkeypatch.setattr(talkkey, "granted", lambda: False)
     monkeypatch.setattr(talkkey, "ask", lambda: asked.append(None))
@@ -183,7 +230,8 @@ def test_a_run_without_the_input_monitoring_grant_is_refused_at_the_door(tmp_pat
     # The run took the home first, which its hands.hold says by naming no holder, and its start was refused after.
     [took, refused] = [json.loads(line) for line in audit.tail(Home(tmp_path).audit, 10)[0]]
     assert (took["event"], took["outcome"], took["facts"]["holder"]) == ("hands.hold", "ok", None)
-    assert (refused["event"], refused["outcome"]) == ("hands.start", "failed") and "has no Input Monitoring grant" in refused["error"]
+    assert (refused["event"], refused["outcome"]) == ("hands.start", "failed")
+    assert "has no Input Monitoring grant" in refused["error"]
     # A start that failed says how big hands was as it ended, as a ready one does.
     assert refused["facts"]["footprint_mb"] > 0
 
@@ -200,16 +248,23 @@ def holds(home: Path, said: str) -> str:
 
 def holding(home: Path, then: str) -> subprocess.Popen[str]:
     """A process that holds `home` as a running daemon does, then runs the Python `then`; returned once it holds it."""
-    holder = subprocess.Popen([sys.executable, "-c", holds(home, "held") + then], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    assert holder.stdout is not None and holder.stdout.readline() == "held\n"
+    holder = subprocess.Popen(
+        [sys.executable, "-c", holds(home, "held") + then], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    assert holder.stdout is not None
+    assert holder.stdout.readline() == "held\n"
     return holder
 
 
 # To a run of its own, hands running is no fault, so the lock's answer is info and is never filed. To a restart's run,
 # the process that held the home, it lost the lock, and hands ends with it: an error, filed.
 @pytest.mark.outside
-@pytest.mark.parametrize(("run", "level", "outcome"), [(["run"], "info", "ok"), (["run", "--restarted", str(FIRST)], "error", "failed")])
-def test_a_second_run_on_a_home_a_daemon_holds_is_refused_and_leaves_its_heartbeat_and_sockets(run: list[str], level: str, outcome: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize(
+    ("run", "level", "outcome"), [(["run"], "info", "ok"), (["run", "--restarted", str(FIRST)], "error", "failed")]
+)
+def test_a_second_run_on_a_home_a_daemon_holds_is_refused_and_leaves_its_heartbeat_and_sockets(
+    run: list[str], level: str, outcome: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     import shutil
     import socket
     import tempfile
@@ -223,7 +278,9 @@ def test_a_second_run_on_a_home_a_daemon_holds_is_refused_and_leaves_its_heartbe
     holder = holding(root, "import sys; sys.stdin.read()")
     listening = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        heartbeat.Heart(home.status, holder.pid, datetime.now(UTC), timedelta(seconds=2), kick_watchdog=lambda: None, clock=SYSTEM).beat("running", None, 1, listening=True, degraded=())
+        heartbeat.Heart(
+            home.status, holder.pid, datetime.now(UTC), timedelta(seconds=2), kick_watchdog=lambda: None, clock=SYSTEM
+        ).beat("running", None, 1, listening=True, degraded=())
         live = home.status.read_bytes()
         listening.bind(str(home.socket))
         listening.listen()
@@ -241,7 +298,11 @@ def test_a_second_run_on_a_home_a_daemon_holds_is_refused_and_leaves_its_heartbe
         # The lock's answer, and no start.
         [answered] = [json.loads(line) for line in audit.tail(home.audit, 10)[0]]
         assert (answered["event"], answered["level"], answered["outcome"]) == ("hands.hold", level, outcome)
-        assert answered["facts"] == {"pid": os.getpid(), "restarted": "--restarted" in run, "holder": {"type": "Running", "pid": holder.pid}}
+        assert answered["facts"] == {
+            "pid": os.getpid(),
+            "restarted": "--restarted" in run,
+            "holder": {"type": "Running", "pid": holder.pid},
+        }
         assert answered["counts"] == {"retries": 0}
     finally:
         listening.close()
@@ -251,7 +312,9 @@ def test_a_second_run_on_a_home_a_daemon_holds_is_refused_and_leaves_its_heartbe
 
 
 @pytest.mark.outside
-def test_a_holder_that_lets_go_between_the_two_asks_is_asked_again_and_counted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_holder_that_lets_go_between_the_two_asks_is_asked_again_and_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from hands.sessions import wide
 
     holder = holding(tmp_path, "import sys; sys.stdin.read()")
@@ -280,12 +343,17 @@ def test_a_restart_execd_in_the_running_daemons_process_keeps_its_home(tmp_path:
     lock = Home(tmp_path).lock
     counted = f"import os\ntarget = os.stat({str(lock)!r})\nopen_on = 0\nfor name in os.listdir('/dev/fd'):\n    try:\n        found = os.fstat(int(name))\n    except OSError:\n        continue\n    open_on += (found.st_dev, found.st_ino) == (target.st_dev, target.st_ino)\nprint(open_on, flush=True)\n"
     restarted = holds(tmp_path, "again") + counted + "import sys; sys.stdin.read()"
-    holder = holding(tmp_path, f"import sys\nfrom hands.daemon.starting import execv\nexecv([sys.executable, '-c', {restarted!r}])")
+    holder = holding(
+        tmp_path, f"import sys\nfrom hands.daemon.starting import execv\nexecv([sys.executable, '-c', {restarted!r}])"
+    )
     try:
-        assert holder.stdout is not None and holder.stdout.readline() == "again\n"
+        assert holder.stdout is not None
+        assert holder.stdout.readline() == "again\n"
         assert holder.stdout.readline() == "1\n"
         # And still holds it against every other process.
-        other = subprocess.run([sys.executable, "-c", asking(tmp_path, "print(answer)")], capture_output=True, text=True, check=True)
+        other = subprocess.run(
+            [sys.executable, "-c", asking(tmp_path, "print(answer)")], capture_output=True, text=True, check=True
+        )
         assert other.stdout == f"Running(pid={holder.pid})\n"
     finally:
         holder.kill()
@@ -313,7 +381,11 @@ def test_a_unit_of_work_that_failed_is_said_on_the_terminal_and_is_one_line_in_t
         with wide.unit("brain.turn", record, wide.begun(SYSTEM)):
             wide.child("tool.call", wide.within(SYSTEM, wide.here()), datetime.now(UTC), 1.0, "failed")
         # Raised through two units, it is said by what catches it, never by each unit it passed.
-        with pytest.raises(OSError), wide.unit("hook", record, wide.begun(SYSTEM)), wide.unit("applied", record, wide.begun(SYSTEM)):
+        with (
+            pytest.raises(OSError, match="the session is gone"),
+            wide.unit("hook", record, wide.begun(SYSTEM)),
+            wide.unit("applied", record, wide.begun(SYSTEM)),
+        ):
             raise OSError("the session is gone")
     finally:
         for sink in (*shown, failures):
@@ -321,11 +393,19 @@ def test_a_unit_of_work_that_failed_is_said_on_the_terminal_and_is_one_line_in_t
     # The failed ones are said by name and error, controls made visible. The one that ended ok is not said, and
     # neither are the ones that raised.
     said = terminal.getvalue().splitlines()
-    assert [line.split(" - ", 1)[1] for line in said] == ["naming.pass failed: the naming model timed out\\u001b[2J", "tool.call failed"]
+    assert [line.split(" - ", 1)[1] for line in said] == [
+        "naming.pass failed: the naming model timed out\\u001b[2J",
+        "tool.call failed",
+    ]
     assert all("| ERROR    |" in line for line in said)
     # Every event is written, and no Logged line beside the ones it says.
     assert [(entry.event, entry.outcome) for entry in recorded if isinstance(entry, wide.WideEvent)] == [
-        ("naming.pass", "failed"), ("summary.pass", "ok"), ("tool.call", "failed"), ("brain.turn", "ok"), ("applied", "failed"), ("hook", "failed"),
+        ("naming.pass", "failed"),
+        ("summary.pass", "ok"),
+        ("tool.call", "failed"),
+        ("brain.turn", "ok"),
+        ("applied", "failed"),
+        ("hook", "failed"),
     ]
     assert len(recorded) == 6
 
@@ -338,7 +418,12 @@ def test_a_pass_over_a_tracked_backlog_is_told_on_the_terminal_from_its_event_an
     from hands.sessions import wide
 
     def backlog_pass(record: audit.Record, tracked: bool, failing: bool = False) -> None:
-        with wide.unit("summary.backlog", record, wide.begun(SYSTEM), ("rounds", "items", "items_said", "items_known", "items_unsaid")):
+        with wide.unit(
+            "summary.backlog",
+            record,
+            wide.begun(SYSTEM),
+            ("rounds", "items", "items_said", "items_known", "items_unsaid"),
+        ):
             wide.annotate(project="/code/p", tracked=tracked)
             if tracked:
                 wide.annotate(overview="said")
@@ -349,20 +434,22 @@ def test_a_pass_over_a_tracked_backlog_is_told_on_the_terminal_from_its_event_an
     record = cli.told_on_terminal(lambda _entry: None)
     terminal = io.StringIO()
     shown = cli.to_terminal(terminal)
+
+    def cut_short(error: BaseException) -> None:
+        with wide.unit("summary.backlog", record, wide.begun(SYSTEM), ("rounds",)):
+            wide.annotate(project="/code/p", tracked=True)
+            raise error
+
     try:
         backlog_pass(record, tracked=True)
         backlog_pass(record, tracked=False)
         backlog_pass(record, tracked=True, failing=True)
         # One that raised before it finished counting is no line, and its error is the one that reaches its caller.
         with pytest.raises(OSError, match="database or disk is full"):
-            with wide.unit("summary.backlog", record, wide.begun(SYSTEM), ("rounds",)):
-                wide.annotate(project="/code/p", tracked=True)
-                raise OSError("database or disk is full")
+            cut_short(OSError("database or disk is full"))
         # One cut short as the daemon stops did not finish what its counts would tell.
         with pytest.raises(asyncio.CancelledError):
-            with wide.unit("summary.backlog", record, wide.begun(SYSTEM), ("rounds",)):
-                wide.annotate(project="/code/p", tracked=True)
-                raise asyncio.CancelledError
+            cut_short(asyncio.CancelledError())
     finally:
         for sink in shown:
             logger.remove(sink)
@@ -384,6 +471,7 @@ def test_an_exception_reaches_the_terminal_with_its_controls_as_escapes_and_its_
             super().__init__()
             self.writes: list[str] = []
 
+        @override
         def write(self, text: str) -> int:
             self.writes.append(text)
             return super().write(text)
@@ -405,10 +493,12 @@ def test_an_exception_reaches_the_terminal_with_its_controls_as_escapes_and_its_
     assert not {"\x1b", "\x07", "\x08"} & set(written)
     assert "ValueError: gone\\u001b[2K\\u0007\\u0008" in written
     # The backtrace marks the frame that caught it, and the diagnosis names a variable's value under the line using it.
-    assert "> File " in written and "'gone\\x1b[2K\\x07\\x08'" in written
+    assert "> File " in written
+    assert "'gone\\x1b[2K\\x07\\x08'" in written
     # Each record is one write, by one sink: the trace whole, then the line after it, then the raw one once.
     [trace, line, raw] = terminal.writes
-    assert " - the turn could not be read\n" in trace and "ValueError" in trace
+    assert " - the turn could not be read\n" in trace
+    assert "ValueError" in trace
     assert line.endswith(" - next\n")
     assert raw == "raw\n"
 

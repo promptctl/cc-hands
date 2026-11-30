@@ -8,7 +8,9 @@ from hands.sessions.wide import fail
 from hands.voice.tool import After, Effect
 
 
-async def answered_then(request: web.Request, response: web.StreamResponse, after: After, what: str) -> web.StreamResponse:
+async def answered_then(
+    request: web.Request, response: web.StreamResponse, after: After, what: str
+) -> web.StreamResponse:
     """`response`, the answer to `after`, written whole, then its effect run, as part of the unit of work open here: never
     before, since the effect would cut the answer off. Where the answer cannot be written the effect is run or dropped as
     `after.unanswered` says, and what stopped the answer raises here, for the unit to record.

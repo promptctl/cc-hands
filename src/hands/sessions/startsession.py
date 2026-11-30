@@ -27,8 +27,17 @@ from hands.sessions.untap import untap_script, untapped
 # into the parent's transcript, and its own is never made, so hands has nothing to read; and one started outside hands'
 # shim under fritter's would join hands as that session's.
 SESSION_GIVEN = (
-    "FRITTER_SOCKET", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_SESSION_ID",
-    "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
+    "FRITTER_SOCKET",
+    "CLAUDECODE",
+    "CLAUDE_PID",
+    "CLAUDE_EFFORT",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
     "CLAUDE_CODE_TMUX_TRUECOLOR",
 )
 
@@ -87,7 +96,17 @@ def descends(pid: int, root: int, table: Mapping[int, Process]) -> bool:
     return any(process.pid == root for process in ancestors(pid, table))
 
 
-async def start(home: Home, clock: Clock, terminals: Terminals, processes: Processes, record: audit.Record, folder: Path, model: str | None, environment: Mapping[str, str], members: Callable[[], Iterable[Membership]]) -> Started:
+async def start(
+    home: Home,
+    clock: Clock,
+    terminals: Terminals,
+    processes: Processes,
+    record: audit.Record,
+    folder: Path,
+    model: str | None,
+    environment: Mapping[str, str],
+    members: Callable[[], Iterable[Membership]],
+) -> Started:
     """Start hands' `claude` in `folder` on `model`, or on its own default with none, and wait until it is among the
     `members` of hands."""
     # [LAW:nothing-unseen] a start is one unit of work: where, on what, in which tmux session and pane, which session
@@ -102,7 +121,15 @@ async def start(home: Home, clock: Clock, terminals: Terminals, processes: Proce
         # session holds that session's in. Through sh, never the user's shell, whose startup files would set a PATH of
         # their own. hands' own `claude`, its shim, whatever comes first on the window's PATH: the session runs under
         # fritter, so hands can type into it.
-        claude = ["/bin/sh", "-c", as_from_a_terminal_script(home.bin / "claude"), "claude", "--settings", SETTINGS, *(() if model is None else (f"--model={model}",))]
+        claude = [
+            "/bin/sh",
+            "-c",
+            as_from_a_terminal_script(home.bin / "claude"),
+            "claude",
+            "--settings",
+            SETTINGS,
+            *(() if model is None else (f"--model={model}",)),
+        ]
         # In the server a `tmux` typed at that terminal reaches, as tmux picks it. The terminal's environment: a tmux
         # server this starts takes it as every window's, so it holds nothing of hands'. The home the session reports to
         # is given its window alone.
@@ -111,18 +138,31 @@ async def start(home: Home, clock: Clock, terminals: Terminals, processes: Proce
                 raise NotStarted(f"hands starts a session in a tmux window, and none was opened: {reason}")
             case Unanswered(reason=reason):
                 # [LAW:no-silent-failure] a tmux that gave no answer may have opened the window all the same.
-                raise NotStarted(f"hands starts a session in a tmux window, and tmux did not say whether it opened one, so `claude` may be starting in tmux session {name} now: {reason}")
+                raise NotStarted(
+                    f"hands starts a session in a tmux window, and tmux did not say whether it opened one, so `claude` may be starting in tmux session {name} now: {reason}"
+                )
             case Opened() as window:
                 return await _started(home, clock, terminals, processes, members, where, name, window)
 
 
-async def _started(home: Home, clock: Clock, terminals: Terminals, processes: Processes, members: Callable[[], Iterable[Membership]], where: Path, name: str, window: Opened) -> Started:
+async def _started(
+    home: Home,
+    clock: Clock,
+    terminals: Terminals,
+    processes: Processes,
+    members: Callable[[], Iterable[Membership]],
+    where: Path,
+    name: str,
+    window: Opened,
+) -> Started:
     """The session `claude` in `window` joins hands as, once it has."""
     wide.annotate(tmux_session=name, made_tmux_session=window.made, pane=window.pane, tmux_socket=window.socket)
     member = await _joined(clock, terminals, processes, members, where, window)
     wide.annotate(session=member.id, under_fritter=member.fritter is not None)
     if member.fritter is None:
-        raise NotStarted(f"session {member.id} joined hands in tmux pane {window.pane}, but not under fritter, so hands cannot type into it: {home.bin / 'claude'} did not wrap it")
+        raise NotStarted(
+            f"session {member.id} joined hands in tmux pane {window.pane}, but not under fritter, so hands cannot type into it: {home.bin / 'claude'} did not wrap it"
+        )
     return Started(member.id, name, window.pane)
 
 
@@ -138,7 +178,9 @@ def _folder(folder: Path) -> Path:
     if not resolved.is_dir():
         raise NotStarted(f"{folder} is not a folder")
     if not resolved.name:
-        raise NotStarted(f"{folder} has no name to give the tmux session a session there is started in: give a folder inside it")
+        raise NotStarted(
+            f"{folder} has no name to give the tmux session a session there is started in: give a folder inside it"
+        )
     return resolved
 
 
@@ -148,24 +190,37 @@ def tmux_name(folder: Path) -> str:
     return folder.name.replace(".", "_").replace(":", "_")
 
 
-async def _joined(clock: Clock, terminals: Terminals, processes: Processes, members: Callable[[], Iterable[Membership]], folder: Path, window: Opened) -> Membership:
+async def _joined(
+    clock: Clock,
+    terminals: Terminals,
+    processes: Processes,
+    members: Callable[[], Iterable[Membership]],
+    folder: Path,
+    window: Opened,
+) -> Membership:
     socket, pane = window.socket, window.pane
     deadline = clock.now() + JOIN_SECONDS
     while (member := joined(members(), window.pid, await _table(processes))) is None:
         # Asked of the server that opened the pane, the one its id names a pane of.
         match await terminals.state(socket, pane):
             case Unanswered(reason=reason):
-                raise NotStarted(f"whether `claude` in {folder} still runs in tmux pane {pane} could not be read: {reason}")
+                raise NotStarted(
+                    f"whether `claude` in {folder} still runs in tmux pane {pane} could not be read: {reason}"
+                )
             case "closed":
                 raise NotStarted(f"`claude` in {folder} ended before it joined hands, and its window closed with it")
             case "dead":
                 # Its last lines, where what it said as it ended is: tmux's notice that it is dead takes the screen.
-                raise NotStarted(f"`claude` in {folder} ended before it joined hands; the last of what tmux pane {pane} drew:\n{_read(await terminals.tail(socket, pane, TOLD_LINES))}")
+                raise NotStarted(
+                    f"`claude` in {folder} ended before it joined hands; the last of what tmux pane {pane} drew:\n{_read(await terminals.tail(socket, pane, TOLD_LINES))}"
+                )
             case "running":
                 pass
         if clock.now() > deadline:
             # [LAW:one-source-of-truth] the one capture read_screen reads a session's screen by.
-            raise NotStarted(f"`claude` in {folder} has not joined hands in {JOIN_SECONDS:.0f} seconds, and is still running in tmux pane {pane}, which shows:\n{_read(await terminals.shown(socket, pane))}")
+            raise NotStarted(
+                f"`claude` in {folder} has not joined hands in {JOIN_SECONDS:.0f} seconds, and is still running in tmux pane {pane}, which shows:\n{_read(await terminals.shown(socket, pane))}"
+            )
         await clock.sleep(LOOK_SECONDS)
     return member
 

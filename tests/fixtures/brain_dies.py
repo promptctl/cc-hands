@@ -13,7 +13,8 @@ import pickle
 import sys
 
 from fakemachine import UNMANAGED
-from hands.brain.process import Launch, _child_of  # pyright: ignore[reportPrivateUsage]
+
+from hands.brain.process import Launch, _child_of
 from hands.brain.session import BrainSession
 from hands.clock import SYSTEM
 from hands.daemon import cli

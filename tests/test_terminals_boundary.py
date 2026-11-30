@@ -5,8 +5,9 @@ test of one, runs on whatever terminals and screen it is given."""
 
 from pathlib import Path
 
-import hands
 from test_processes_boundary import importers
+
+import hands
 
 PACKAGE = Path(hands.__file__).parent
 # The root that builds the run, and `hands status`'s check of which pane a session's keys reach.

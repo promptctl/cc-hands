@@ -21,13 +21,25 @@ tools act on it.
 import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from typing import override
 
 from pipecat.frames.frames import AggregatedTextFrame, DataFrame, Frame, InterruptionFrame, TTSSpeakFrame, TTSTextFrame
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from hands.core import playback
-from hands.core.playback import Bookmark, Labelled, LastOne, Line, NothingBargedIn, NothingSaid, Played, Playback, Replay, hands_says
+from hands.core.playback import (
+    Bookmark,
+    Labelled,
+    LastOne,
+    Line,
+    NothingBargedIn,
+    NothingSaid,
+    Playback,
+    Played,
+    Replay,
+    hands_says,
+)
 from hands.sessions.audit import BargeIn, Record
 
 Act = Callable[[Playback], tuple[Playback, Played]]
@@ -122,7 +134,12 @@ class Player:
                         cut.set_result(Bookmark((*was.reading, *was.coming), was.played))
                 self._playback = playback.barge_in(was)
                 # [LAW:nothing-unseen] every barge-in is a line, one that cut nothing off included.
-                self._record(BargeIn(None if was.over else (*was.reading, *was.coming)[was.played].text, len(self._playback.bookmarks)))
+                self._record(
+                    BargeIn(
+                        None if was.over else (*was.reading, *was.coming)[was.played].text,
+                        len(self._playback.bookmarks),
+                    )
+                )
             case _:
                 pass
 
@@ -201,6 +218,7 @@ class Marker(DataFrame):
 class Markers(FrameProcessor):
     """Stood right behind the output transport: calls each marker's `played` as it arrives, and passes the rest on."""
 
+    @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         match frame:
@@ -215,13 +233,15 @@ class Lines(FrameProcessor):
     it or by hands, is queued with the player before any of it is pushed on."""
 
     def __init__(self, player: Player) -> None:
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        super().__init__()  # (untyped in Pipecat)
         self._player = player
 
+    @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         await self.push_frame(frame, direction)
 
+    @override
     async def push_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
         # Both ways in meet here: a frame passing through, and one hands pushes.
         await self.push_frames((frame,), direction)
@@ -240,11 +260,12 @@ class _Watch(BaseObserver):
     passing another processor, and tells it nothing."""
 
     def __init__(self, player: Player, speaker: FrameProcessor, output: FrameProcessor) -> None:
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        super().__init__()  # (untyped in Pipecat)
         self._player = player
         self._speaker = speaker
         self._output = output
 
+    @override
     async def on_push_frame(self, data: FramePushed) -> None:
         if data.source is self._speaker:
             self._player.handed(data.frame)

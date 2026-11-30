@@ -215,9 +215,16 @@ def seen_again(processes: Processes, pid: int, seen_at: float) -> Seen:
 def terminal_processes(processes: Processes) -> TerminalProcesses:
     """Every process of this user's that has a controlling terminal: interactive programs, never daemons or apps."""
     own = processes.user
-    read = [_at_terminal(processes, process, process.terminal.device) for process in processes.table().values() if process.uid == own and process.terminal is not None]
+    read = [
+        _at_terminal(processes, process, process.terminal.device)
+        for process in processes.table().values()
+        if process.uid == own and process.terminal is not None
+    ]
     # [LAW:no-silent-failure] one process the kernel will not describe is named, and hides none of the others.
-    return TerminalProcesses([each for each in read if isinstance(each, TerminalProcess)], [each for each in read if isinstance(each, Undescribed)])
+    return TerminalProcesses(
+        [each for each in read if isinstance(each, TerminalProcess)],
+        [each for each in read if isinstance(each, Undescribed)],
+    )
 
 
 def _at_terminal(processes: Processes, process: Process, tty: int) -> TerminalProcess | Undescribed | None:

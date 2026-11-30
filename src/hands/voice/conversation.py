@@ -8,6 +8,7 @@ starts and ends, what was said of a reply before a barge-in cut it off, and the 
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import override
 
 from loguru import logger
 from pipecat.frames.frames import (
@@ -51,12 +52,15 @@ class Unkept(LLMContext):
     messages add.
     """
 
+    @override
     def add_message(self, message: LLMContextMessage) -> None:
         pass
 
+    @override
     def add_messages(self, messages: list[LLMContextMessage]) -> None:
         pass
 
+    @override
     def set_messages(self, messages: list[LLMContextMessage]) -> None:
         pass
 
@@ -69,6 +73,7 @@ class UserTurns(LLMUserAggregator):
     no speculative inference, so every turn's words are asked.
     """
 
+    @override
     async def _push_aggregation(self, *, run_llm: bool = True) -> str:
         if not run_llm:
             # [LAW:no-silent-failure] only a turn confirming a speculative inference is not to be asked (1.10.0), and hands
@@ -79,7 +84,10 @@ class UserTurns(LLMUserAggregator):
         words = self.aggregation_string()
         await self.reset()
         await self.push_frame(UserWords(words))
-        await self._call_event_handler("on_user_turn_message_added", UserTurnMessageAddedMessage(content=words, timestamp=self._user_turn_start_timestamp))  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        await self._call_event_handler(  # (untyped in Pipecat)
+            "on_user_turn_message_added",
+            UserTurnMessageAddedMessage(content=words, timestamp=self._user_turn_start_timestamp),
+        )
         return words
 
 
@@ -101,6 +109,7 @@ class AssistantTurns(LLMAssistantAggregator):
     # How much of what is said and unwritten was said before the reply under way started: the lines it answers behind.
     _ahead = 0
 
+    @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         match frame:
             case LLMAssistantPushAggregationFrame() if self._replying:
@@ -148,14 +157,14 @@ def record_turns(user_turns: LLMUserAggregator, assistant_turns: LLMAssistantAgg
 
     # Handed on, not merely stopped: the user text is final here, and it is what the brain is asked.
     @user_turns.event_handler("on_user_turn_message_added")
-    async def heard(_aggregator: LLMUserAggregator, message: UserTurnMessageAddedMessage) -> None:  # pyright: ignore[reportUnusedFunction]
+    async def heard(_aggregator: LLMUserAggregator, message: UserTurnMessageAddedMessage) -> None:
         record(Transcribed(message.content))
         # The words themselves, in the terminal as well as the audit log: the latency line says only that a
         # transcript came, and whoever is talking wants to see what was heard: the plain words, on one line.
         logger.info(f"heard: {' '.join(message.content.split())}")
 
     @assistant_turns.event_handler("on_assistant_turn_stopped")
-    async def replied(_aggregator: LLMAssistantAggregator, message: AssistantTurnStoppedMessage) -> None:  # pyright: ignore[reportUnusedFunction]
+    async def replied(_aggregator: LLMAssistantAggregator, message: AssistantTurnStoppedMessage) -> None:
         match message:
             case AssistantTurnStoppedMessage(content="", interrupted=False):
                 # A turn that only called a tool said nothing; its tool's event is the record of it.
@@ -168,5 +177,5 @@ def cue_receipt(user_turns: LLMUserAggregator, received: Callable[[], None]) -> 
     """Tell `received` of each user turn as its words go to the brain: a turn that heard nothing sends none."""
 
     @user_turns.event_handler("on_user_turn_message_added")
-    async def written(_aggregator: LLMUserAggregator, _message: UserTurnMessageAddedMessage) -> None:  # pyright: ignore[reportUnusedFunction]
+    async def written(_aggregator: LLMUserAggregator, _message: UserTurnMessageAddedMessage) -> None:
         received()

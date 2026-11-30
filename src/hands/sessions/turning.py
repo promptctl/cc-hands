@@ -13,7 +13,18 @@ from loguru import logger
 from hands.core.steps import Call, Result, recognise
 from hands.core.turn import Commanded, Interruption, Opening, Said, Step, printed, recorded
 from hands.sessions.payload import Payload
-from hands.sessions.transcript import Ended, Printed, Typed, blocks, edge_of, holds_a_tool, ref_of, reported_of, result_text, structured_result
+from hands.sessions.transcript import (
+    Ended,
+    Printed,
+    Typed,
+    blocks,
+    edge_of,
+    holds_a_tool,
+    ref_of,
+    reported_of,
+    result_text,
+    structured_result,
+)
 
 
 @dataclass
@@ -56,9 +67,13 @@ class Turning:
         parts = blocks(record)
         self.mid_tool = holds_a_tool(record)
         match edge:
-            case Commanded() if self.typed and self.opening is not None and (known := recorded(self.opening, edge)) is not None:
+            case Commanded() if (
+                self.typed and self.opening is not None and (known := recorded(self.opening, edge)) is not None
+            ):
                 # The record of the command whose words opened the turn: one command, not two turns.
-                logger.debug(f"{known.name}'s record {known.ref} is the command its words {self.opening.ref} opened a turn for, not a turn of its own")
+                logger.debug(
+                    f"{known.name}'s record {known.ref} is the command its words {self.opening.ref} opened a turn for, not a turn of its own"
+                )
                 self.opening, self.typed = known, False
                 return None
             case Typed(command=command):
@@ -70,7 +85,9 @@ class Turning:
                 joined = None if self.opening is None else printed(self.opening, of, output)
                 if joined is None:
                     # [LAW:nothing-unseen] output that joins nothing is left out of every telling, and said here.
-                    logger.warning(f"what a command printed names record {of}, which opened no turn being read, so it is told with none: {output[:80]!r}")
+                    logger.warning(
+                        f"what a command printed names record {of}, which opened no turn being read, so it is told with none: {output[:80]!r}"
+                    )
                 else:
                     self.opening = joined
                 if isinstance(joined, Commanded):
@@ -95,10 +112,14 @@ class Turning:
         ref = ref_of(record)
         # `toolUseResult` describes one call, so a record carrying results for several says which of them it
         # belongs to for none: each is then recognised from its own text, rather than from another call's record.
-        structured = structured_result(record) if sum(block.get("type") == "tool_result" for block in parts) == 1 else None
+        structured = (
+            structured_result(record) if sum(block.get("type") == "tool_result" for block in parts) == 1 else None
+        )
         for block in parts:
             match block:
-                case {"type": "text", "text": str() as text} if record.fields.get("type") == "assistant" and text.strip():
+                case {"type": "text", "text": str() as text} if (
+                    record.fields.get("type") == "assistant" and text.strip()
+                ):
                     self.slots.append(Said(ref, text))
                 case {"type": "tool_use", "id": str() as id, "name": str() as name, "input": dict()}:
                     held = self.places.get(id)
@@ -142,7 +163,9 @@ class Turning:
         count = through - self.forgotten
         if not 0 <= count <= len(self.slots):
             # [LAW:no-silent-failure] a mark behind what was let go of, or past what was read, is a telling of another turn.
-            raise ValueError(f"cannot let go of the steps through {through}: {self.forgotten} were let go of and {len(self.slots)} are held")
+            raise ValueError(
+                f"cannot let go of the steps through {through}: {self.forgotten} were let go of and {len(self.slots)} are held"
+            )
         waiting = sum(isinstance(slot, str) for slot in self.slots[:count])
         self.slots = self.slots[count:]
         self.places = {id: place - count for id, place in self.places.items() if place >= count}

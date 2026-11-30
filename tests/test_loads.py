@@ -5,8 +5,8 @@ from collections.abc import Callable, Iterator
 
 import pytest
 
-from hands.virtualclock import VirtualClock
 from hands.sessions.wide import WideEvent
+from hands.virtualclock import VirtualClock
 from hands.voice import loads
 
 MEGABYTE = 2**20
@@ -30,12 +30,17 @@ def test_a_load_says_the_size_it_ended_at_and_how_much_the_process_grew_across_i
     events: list[WideEvent] = []
     with loads.loading(VirtualClock(), "model.loaded", events.append, readings(100 * MEGABYTE, 1124 * MEGABYTE)):
         pass
-    assert [(event.event, event.outcome, event.facts) for event in events] == [("model.loaded", "ok", {"footprint_mb": 1124.0, "process_grew_mb": 1024.0})]
+    assert [(event.event, event.outcome, event.facts) for event in events] == [
+        ("model.loaded", "ok", {"footprint_mb": 1124.0, "process_grew_mb": 1024.0})
+    ]
 
 
 def test_a_load_that_fails_says_its_memory_all_the_same() -> None:
     events: list[WideEvent] = []
-    with pytest.raises(FileNotFoundError), loads.loading(VirtualClock(), "model.loaded", events.append, readings(100 * MEGABYTE, 150 * MEGABYTE)):
+    with (
+        pytest.raises(FileNotFoundError),
+        loads.loading(VirtualClock(), "model.loaded", events.append, readings(100 * MEGABYTE, 150 * MEGABYTE)),
+    ):
         raise FileNotFoundError("no weights")
     assert [(event.outcome, event.error, event.facts) for event in events] == [
         ("failed", "FileNotFoundError: no weights", {"footprint_mb": 150.0, "process_grew_mb": 50.0})
@@ -53,7 +58,9 @@ REFUSED = "proc_pid_rusage: Operation not permitted"
         ((OSError(REFUSED), OSError(REFUSED)), {"footprint_error": REFUSED, "footprint_before_error": REFUSED}),
     ],
 )
-def test_a_reading_that_fails_is_on_the_event_beside_what_was_read_and_the_load_goes_on(sizes: tuple[int | OSError, int | OSError], facts: dict[str, float | str]) -> None:
+def test_a_reading_that_fails_is_on_the_event_beside_what_was_read_and_the_load_goes_on(
+    sizes: tuple[int | OSError, int | OSError], facts: dict[str, float | str]
+) -> None:
     events: list[WideEvent] = []
     ran: list[str] = []
     with loads.loading(VirtualClock(), "model.loaded", events.append, readings(*sizes)):

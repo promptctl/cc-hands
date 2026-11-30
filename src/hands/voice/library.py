@@ -30,6 +30,7 @@ def address(path: str) -> str:
     """Where a library voice's audio prompt is fetched from, by its path there without ".wav"."""
     return f"{LIBRARY_URL_PREFIX}{path}.wav"
 
+
 # How long a listing is kept before the library is listed again: a voice added to the library since is found once it is.
 LISTING_SECONDS = 60 * 60.0
 
@@ -143,7 +144,9 @@ def hub_token(children: Children, environment: Mapping[str, str]) -> str | None:
 def _keychain_token(children: Children) -> str | Absent | Unreadable:
     # `security` prints the password on stdout alone; neither stream is logged, and the event of its run carries only
     # how many bytes each held.
-    asked = children.run_blocking("security", "find-generic-password", "-s", KEYCHAIN_ITEM, "-w", limit=KEYCHAIN_SECONDS)
+    asked = children.run_blocking(
+        "security", "find-generic-password", "-s", KEYCHAIN_ITEM, "-w", limit=KEYCHAIN_SECONDS
+    )
     match asked:
         case child.Ran(ending=child.Exited(code=0), out=out):
             try:

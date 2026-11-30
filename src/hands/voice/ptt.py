@@ -298,7 +298,13 @@ class Gate:
         """A frame of audio captured at the active input, muted as this gate mutes it: `audio` as the pipeline receives
         it, `captured` as the microphone captured it, and what the speaker `played` over it, which the key never
         mutes."""
-        return KeyedAudio(audio=self.audible(audio), captured=self.audible(captured), played=played, sample_rate=sample_rate, num_channels=num_channels)
+        return KeyedAudio(
+            audio=self.audible(audio),
+            captured=self.audible(captured),
+            played=played,
+            sample_rate=sample_rate,
+            num_channels=num_channels,
+        )
 
 
 @dataclass(kw_only=True)
@@ -329,7 +335,9 @@ class PushToTalk:
     # whichever thread it runs. `lock` makes each critical section atomic: a write, from the gate it steps from to the
     # `GateWritten` it enqueues, and a read, with the frame it enqueues. A test passes its own lock to observe when a
     # write waits on a read.
-    def __init__(self, clock: Clock, record: Record, lock: Callable[[], AbstractContextManager[object]] = threading.Lock) -> None:
+    def __init__(
+        self, clock: Clock, record: Record, lock: Callable[[], AbstractContextManager[object]] = threading.Lock
+    ) -> None:
         self._clock = clock
         self._gate = Gate()
         self._modality: Modality = modality_at(self._gate.place)
@@ -341,7 +349,9 @@ class PushToTalk:
         self._lock = lock()
         self._frames: ThreadsafeQueue[GateWritten | KeyedAudio] = ThreadsafeQueue()
 
-    def captured(self, place: Place, audio: bytes, captured: bytes, played: Played, sample_rate: int, num_channels: int) -> Framed | None:
+    def captured(
+        self, place: Place, audio: bytes, captured: bytes, played: Played, sample_rate: int, num_channels: int
+    ) -> Framed | None:
         """Report that `place`'s microphone captured a buffer. Where hands is at `place`, the buffer is framed under the
         current gate and enqueued behind every gate write before it, and the frame comes back with that gate; elsewhere,
         None. Callable from either thread.
@@ -416,14 +426,31 @@ class PushToTalk:
         # [LAW:nothing-unseen] the one writer of the gate writes each change of the phone's level as one `phone.leveled`
         # event, whichever made it: the page's word, or the call that came or went.
         if gate.phone_level != before.phone_level:
-            ended("phone.leveled", self._record, begun(self._clock), None, was=before.phone_level, now=gate.phone_level, by=by)
+            ended(
+                "phone.leveled",
+                self._record,
+                begun(self._clock),
+                None,
+                was=before.phone_level,
+                now=gate.phone_level,
+                by=by,
+            )
         # [LAW:nothing-unseen] the one writer of the gate writes each move of the place as one `place.moved` event,
         # whichever trigger made it: from where to where, what made it, and whether a clip open at the place it left was
         # sent.
         if gate.place != before.place:
             # [LAW:one-source-of-truth] the way the user talks sets the modality, so a move sets it in the same write.
             self._modality = modality_at(gate.place)
-            ended("place.moved", self._record, begun(self._clock), None, before=before.place, after=gate.place, by=by, sent="sent" in gate.ended[len(before.ended) :])
+            ended(
+                "place.moved",
+                self._record,
+                begun(self._clock),
+                None,
+                before=before.place,
+                after=gate.place,
+                by=by,
+                sent="sent" in gate.ended[len(before.ended) :],
+            )
         return moves
 
     def _tell(self, told: GateOpened | GateEnded) -> None:
@@ -442,4 +469,3 @@ class PushToTalk:
     def opened(self) -> Trigger:
         """The trigger that opened the last turn, as it opened it: a trigger switched since does not rewrite it."""
         return self._gate.opened
-

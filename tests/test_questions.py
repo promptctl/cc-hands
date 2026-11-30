@@ -68,10 +68,16 @@ def asked(text: str) -> list[str]:
         # Put to the listener, so a sentence after it in the same paragraph does not answer it.
         ("Where do you want the directory? I'll scaffold the daemon there.", ["Where do you want the directory?"]),
         ("Which do you prefer?\n\n- The transport.\n- The keyboard.", ["Which do you prefer?"]),
-        ("Should it update the logout code, or roll the rename back?", ["Should it update the logout code, or roll the rename back?"]),
+        (
+            "Should it update the logout code, or roll the rename back?",
+            ["Should it update the logout code, or roll the rename back?"],
+        ),
         # Offers with no question mark, which a trailing-mark rule never hears.
         ("I'd remove the dev build. Say the word and I'll do it.", ["Say the word and I'll do it."]),
-        ("Ready to scaffold when you are — just tell me where.", ["Ready to scaffold when you are — just tell me where."]),
+        (
+            "Ready to scaffold when you are — just tell me where.",
+            ["Ready to scaffold when you are — just tell me where."],
+        ),
         ("Left both branches alone. Let me know if you want them deleted.", ["Let me know if you want them deleted."]),
         ("Your call — which do you want?", ["Your call — which do you want?"]),
         # A question put to the listener outright, which went on to three more paragraphs.
@@ -84,7 +90,10 @@ def asked(text: str) -> list[str]:
         ("**Want me to merge it?**", ["**Want me to merge it?**"]),
         ("Two gaps are left (should I file them?)", ["Two gaps are left (should I file them?)"]),
         # An "e.g." ends no sentence, so the question is asked whole.
-        ("It could move to the root (e.g. `templates/`) — want me to move it?", ["It could move to the root (e.g. `templates/`) — want me to move it?"]),
+        (
+            "It could move to the root (e.g. `templates/`) — want me to move it?",
+            ["It could move to the root (e.g. `templates/`) — want me to move it?"],
+        ),
     ],
 )
 def test_a_question_or_an_offer_the_text_ends_on_is_asked(text: str, questions: list[str]) -> None:
@@ -122,11 +131,16 @@ def test_a_text_that_asks_the_listener_nothing_is_not_read_as_asking(text: str) 
 
 
 def test_a_sentence_wrapped_over_two_lines_is_one_sentence() -> None:
-    assert reading("The rename is in, but three session tests\nstill fail.") == [(False, "The rename is in, but three session tests still fail.")]
+    assert reading("The rename is in, but three session tests\nstill fail.") == [
+        (False, "The rename is in, but three session tests still fail.")
+    ]
 
 
 def test_a_question_mark_muted_for_being_quoted_is_given_back_to_the_sentence_that_holds_it() -> None:
-    assert reading('It asks "why?" at the end. Want me to change that?') == [(False, 'It asks "why?" at the end.'), (True, "Want me to change that?")]
+    assert reading('It asks "why?" at the end. Want me to change that?') == [
+        (False, 'It asks "why?" at the end.'),
+        (True, "Want me to change that?"),
+    ]
 
 
 @pytest.mark.parametrize("case", cases(), ids=lambda case: case.name)
@@ -137,11 +151,14 @@ def test_every_real_turn_is_read_for_its_questions_with_no_miss_and_no_false_ala
     assert (missed, alarmed) == ([], [])
 
 
-def test_the_real_turns_hold_turns_that_ask_and_turns_that_do_not_including_the_shapes_a_question_mark_misreads() -> None:
+def test_the_real_turns_hold_turns_that_ask_and_turns_that_do_not_including_the_shapes_a_question_mark_misreads() -> (
+    None
+):
     """At least three of each, and among them the cases a trailing question mark gets wrong both ways."""
     named = {case.name: case for case in cases()}
     asking = [case for case in named.values() if case.asks]
-    assert len(asking) >= 3 and len(named) - len(asking) >= 3
+    assert len(asking) >= 3
+    assert len(named) - len(asking) >= 3
     # An offer with no question mark anywhere in its closing text.
     assert "?" not in _closing(named["offered-without-a-question-mark"])
     # A question mark that is not a question the listener is asked.

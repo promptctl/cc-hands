@@ -4,16 +4,15 @@ from pathlib import Path
 from typing import get_args
 
 import pytest
+from conftest import new_sessions
 
-from hands.virtualclock import VirtualClock
 from hands.core.effects import Allow
 from hands.core.events import Joined, PermissionRequested, Prompted, Stopped
-from hands.core.session import Membership, Mode, PromptId, Permission, PermissionMode, RequestId, SessionId, UnknownMode
+from hands.core.session import Membership, Mode, Permission, PermissionMode, PromptId, RequestId, SessionId, UnknownMode
+from hands.core.status import Stamp
+from hands.virtualclock import VirtualClock
 from hands.voice.readback import spoken_mode
 from hands.voice.tools import describe_listing
-
-from hands.core.status import Stamp
-from conftest import new_sessions
 
 # When hands heard a Stop, on the clock Claude Code stamps a status with.
 STOP_HEARD = Stamp(1500)
@@ -48,7 +47,9 @@ async def test_a_mode_changed_at_the_keyboard_is_listed_at_the_sessions_next_hoo
     await sessions.apply(Joined(ONE, "startup"))
     assert describe_listing(sessions.live()[0])["mode"] == "not reported yet"
     await sessions.apply(Prompted(SID, at=1.0, mode="default", prompt=PromptId("p1"), text=""))
-    await sessions.apply(Stopped(SID, "ok", mode="default", prompt=PromptId("p1"), again=False, heard=STOP_HEARD, request=STOP_REQUEST))
+    await sessions.apply(
+        Stopped(SID, "ok", mode="default", prompt=PromptId("p1"), again=False, heard=STOP_HEARD, request=STOP_REQUEST)
+    )
     assert describe_listing(sessions.live()[0])["mode"] == "manual mode"
     # Shift-tab at the prompt fires no hook; the next prompt reports where it landed.
     await sessions.apply(Prompted(SID, at=2.0, mode="acceptEdits", prompt=PromptId("p1"), text=""))

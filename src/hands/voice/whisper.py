@@ -21,8 +21,7 @@ from hands.clock import Clock
 from hands.sessions.audit import ClipHeard, Record, Unsaid
 from hands.sessions.wide import annotate
 from hands.threads import SerialThread
-from hands.voice import loads, mlxthread
-from hands.voice import transcription
+from hands.voice import loads, mlxthread, transcription
 from hands.voice.clips import RATE, SECOND, Clip, Sound, decoded
 
 # Whisper's own compression_ratio_threshold: above it, the decoder was repeating itself, as it does over noise primed
@@ -116,7 +115,12 @@ class Whisper:
         kept: list[transcription.Segment] = []
         dropped: list[Unsaid] = []
         for segment, voiced in scored:
-            if _words(segment.text) and voiced >= _VOICED and segment.compression_ratio <= _REPEATING and segment.avg_logprob >= _GUESSED:
+            if (
+                _words(segment.text)
+                and voiced >= _VOICED
+                and segment.compression_ratio <= _REPEATING
+                and segment.avg_logprob >= _GUESSED
+            ):
                 kept.append(segment)
             else:
                 dropped.append(Unsaid(segment.text, segment.compression_ratio, segment.avg_logprob, voiced))
@@ -138,7 +142,10 @@ class Whisper:
         # again, not the looped stretch: a loop's own times are not to be trusted (one ran 0.0 to 30.0 s, promptctl-voice-i15t.65f.qem).
         looping = [segment for segment in segments if segment.compression_ratio > _REPEATING]
         heard = transcribe(None) if looping else segments
-        return [(segment, self._voiced(samples[round(segment.start * RATE) : round(segment.end * RATE)])) for segment in [*looping, *heard]]
+        return [
+            (segment, self._voiced(samples[round(segment.start * RATE) : round(segment.end * RATE)]))
+            for segment in [*looping, *heard]
+        ]
 
     def _without_long_quiet(self, samples: np.ndarray) -> np.ndarray:
         """`samples` with every stretch Silero is under `_VOICED` sure of in each of its 32 ms frames cut to `_QUIET` frames,
@@ -153,7 +160,10 @@ class Whisper:
                 kept.append(samples[first * _FRAME : end * _FRAME])
             else:
                 # A quiet stretch too long: its first and last frames, half of `_QUIET` from either end.
-                kept += [samples[first * _FRAME : (first + _QUIET // 2) * _FRAME], samples[(end - (_QUIET - _QUIET // 2)) * _FRAME : end * _FRAME]]
+                kept += [
+                    samples[first * _FRAME : (first + _QUIET // 2) * _FRAME],
+                    samples[(end - (_QUIET - _QUIET // 2)) * _FRAME : end * _FRAME],
+                ]
             first = end
         # The few samples after the last whole frame.
         return np.concatenate([*kept, samples[len(voiced) * _FRAME :]])

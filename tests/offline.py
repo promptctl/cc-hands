@@ -36,7 +36,9 @@ def sandboxable(release: str) -> None:
     """[LAW:no-silent-failure] a macOS `release` whose sandbox cannot hold a run offline stops it before any test,
     saying why, never a run whose loopback connections fail at random."""
     if int(release.split(".")[0]) < SANDBOXED_MACOS:
-        raise pytest.UsageError(f"the run holds itself offline with macOS's sandbox, which refuses loopback at random before macOS {SANDBOXED_MACOS}: this is macOS {release}")
+        raise pytest.UsageError(
+            f"the run holds itself offline with macOS's sandbox, which refuses loopback at random before macOS {SANDBOXED_MACOS}: this is macOS {release}"
+        )
 
 
 @dataclass(frozen=True)
@@ -64,7 +66,13 @@ def hold(unit: Unit | None = None) -> str:
     a sandbox already, sandbox-exec's or Claude Code's sandboxed Bash among them, and which part of the promise failed."""
     # A folder the sandbox refuses answers as absent to a look afterwards, and one that is not there holds no weight to refuse.
     roots = () if unit is None else tuple(root.resolve() for root in unit.weights if root.exists())
-    profile = OFFLINE.read_text() if unit is None else OFFLINE.read_text() + UNIT.read_text() + "".join(f'(deny file-read* (subpath "{_quoted(root)}"))\n' for root in roots)
+    profile = (
+        OFFLINE.read_text()
+        if unit is None
+        else OFFLINE.read_text()
+        + UNIT.read_text()
+        + "".join(f'(deny file-read* (subpath "{_quoted(root)}"))\n' for root in roots)
+    )
     held = f"{OFFLINE}" if unit is None else f"{OFFLINE} and {UNIT}"
     sandbox = ctypes.CDLL("/usr/lib/libsandbox.1.dylib")
     sandbox.sandbox_init.argtypes = [ctypes.c_char_p, ctypes.c_uint64, ctypes.POINTER(ctypes.c_char_p)]
@@ -78,11 +86,19 @@ def hold(unit: Unit | None = None) -> str:
     kept = refused and not found and (looped if unit is None else not looped and forked and unread and not scanned)
     if not kept:
         in_one = bool(sandbox.sandbox_check(os.getpid(), None, 0))
-        more = "" if unit is None else f"; a process start refused: {forked}; weights unread: {unread}; process reads and signals not held as the unit layer holds them: {scanned}"
+        more = (
+            ""
+            if unit is None
+            else f"; a process start refused: {forked}; weights unread: {unread}; process reads and signals not held as the unit layer holds them: {scanned}"
+        )
         raise pytest.UsageError(
             f"the run cannot hold itself to {held}: {error.value!r}; in a sandbox already: {in_one}; past loopback refused: {refused}; loopback open: {looped}; Claude Code policy found: {found}{more}"
         )
-    return held if error.value is None else f"{held}, by the sandbox the run started in: sandbox_init said {error.value.decode()!r}"
+    return (
+        held
+        if error.value is None
+        else f"{held}, by the sandbox the run started in: sandbox_init said {error.value.decode()!r}"
+    )
 
 
 def _quoted(path: Path) -> str:
@@ -117,7 +133,9 @@ def _outside() -> int:
     libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
     record = ctypes.create_string_buffer(_BSDINFO_SIZE)
     if libproc.proc_pidinfo(leader, _PROC_PIDTBSDINFO, 0, record, _BSDINFO_SIZE) != _BSDINFO_SIZE:
-        raise OSError(ctypes.get_errno(), f"the parent of pid {leader}, which leads the run's process group, could not be read")
+        raise OSError(
+            ctypes.get_errno(), f"the parent of pid {leader}, which leads the run's process group, could not be read"
+        )
     return int.from_bytes(record.raw[_BSDINFO_PPID_AT : _BSDINFO_PPID_AT + 4], "little")
 
 
@@ -134,10 +152,15 @@ def _scanned(outside: int) -> list[str]:
         return _ANSWERED if answered else errno.errorcode.get(ctypes.get_errno(), f"errno {ctypes.get_errno()}")
 
     def sysctl(*mib: int) -> str:
-        return got(libc.sysctl((ctypes.c_int * len(mib))(*mib), len(mib), None, ctypes.byref(ctypes.c_size_t(0)), None, 0) == 0)
+        return got(
+            libc.sysctl((ctypes.c_int * len(mib))(*mib), len(mib), None, ctypes.byref(ctypes.c_size_t(0)), None, 0) == 0
+        )
 
     def pidinfo(pid: int) -> str:
-        return got(libproc.proc_pidinfo(pid, _PROC_PIDTBSDINFO, 0, ctypes.create_string_buffer(_BSDINFO_SIZE), _BSDINFO_SIZE) > 0)
+        return got(
+            libproc.proc_pidinfo(pid, _PROC_PIDTBSDINFO, 0, ctypes.create_string_buffer(_BSDINFO_SIZE), _BSDINFO_SIZE)
+            > 0
+        )
 
     def kill(pid: int) -> str:
         # Signal 0, which is checked as any signal is and delivers none.
@@ -181,7 +204,11 @@ def policy_found() -> list[str]:
     found and a missing MANAGED_PREFERENCES is not. These are os.walk and open because they answer alike on every Python
     the project allows, where 3.13's glob and 3.14's exists() hide a refused read."""
     unlisted: list[OSError] = []
-    listed = [Path(folder, POLICY_PLIST) for folder, _, files in os.walk(MANAGED_PREFERENCES, onerror=unlisted.append) if POLICY_PLIST in files]
+    listed = [
+        Path(folder, POLICY_PLIST)
+        for folder, _, files in os.walk(MANAGED_PREFERENCES, onerror=unlisted.append)
+        if POLICY_PLIST in files
+    ]
     places = [POLICY_FOLDER, *listed, *(Path(failed.filename) for failed in unlisted)]
     return sorted(str(path) for path in places if not _absent(path))
 

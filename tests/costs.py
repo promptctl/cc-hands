@@ -57,24 +57,36 @@ def report(log: str) -> str:
     for record in records:
         if record["$report_type"] == "TestReport":
             phases[record["nodeid"]][record["when"]] = record["duration"]
-    costs = sorted((Cost(test, **finished) for test, finished in phases.items()), key=lambda cost: cost.total, reverse=True)
+    costs = sorted(
+        (Cost(test, **finished) for test, finished in phases.items()), key=lambda cost: cost.total, reverse=True
+    )
     modules: dict[str, list[Cost]] = defaultdict(list)
     for cost in costs:
         modules[cost.module].append(cost)
     status = next((record["exitstatus"] for record in records if record["$report_type"] == "SessionFinish"), None)
     ended = "the log stops before the run ended" if status is None else f"the run ended with exit status {status}"
-    lines = [f"{len(costs)} tests, {seconds(costs):.3f} s: {ended}", "", f"{'seconds':>9} {'share':>5} {'tests':>5}  module"]
+    lines = [
+        f"{len(costs)} tests, {seconds(costs):.3f} s: {ended}",
+        "",
+        f"{'seconds':>9} {'share':>5} {'tests':>5}  module",
+    ]
     for module, tests in sorted(modules.items(), key=lambda item: seconds(item[1]), reverse=True):
         lines.append(f"{seconds(tests):9.3f} {seconds(tests) / seconds(costs):5.0%} {len(tests):5}  {module}")
     lines += ["", f"{'total':>9} {'setup':>9} {'call':>9} {'teardown':>9}  test"]
-    lines += [f"{cost.total:9.3f} {cost.setup:9.3f} {cost.call:9.3f} {cost.teardown:9.3f}  {cost.test}" for cost in costs]
+    lines += [
+        f"{cost.total:9.3f} {cost.setup:9.3f} {cost.call:9.3f} {cost.teardown:9.3f}  {cost.test}" for cost in costs
+    ]
     return "\n".join(lines) + "\n"
 
 
 def rows(text: str) -> list[Cost]:
     """The tests a text holds the report's rows of, which is what a job's log is: the other lines, and the rows a log
     that stopped short never printed, are not read."""
-    return [Cost(found[5], float(found[2]), float(found[3]), float(found[4])) for line in text.splitlines() if (found := ROW.search(line))]
+    return [
+        Cost(found[5], float(found[2]), float(found[3]), float(found[4]))
+        for line in text.splitlines()
+        if (found := ROW.search(line))
+    ]
 
 
 if __name__ == "__main__":

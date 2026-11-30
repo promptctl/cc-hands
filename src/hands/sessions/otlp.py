@@ -30,7 +30,20 @@ from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
 from hands.clock import Clock
-from hands.core.wire import Answered, Body, Ending, Exchanged, Garbled, Reached, Synthetic, Uncopied, Unfinished, Unkept, Unreached, Written
+from hands.core.wire import (
+    Answered,
+    Body,
+    Ending,
+    Exchanged,
+    Garbled,
+    Reached,
+    Synthetic,
+    Uncopied,
+    Unfinished,
+    Unkept,
+    Unreached,
+    Written,
+)
 from hands.sessions.audit import Entry, Exported, Level, Record, Signal, jsonable, level
 from hands.sessions.heartbeat import Degradation
 from hands.sessions.wide import Fact, Outcome, WideEvent
@@ -113,7 +126,11 @@ def degradation(collector: str, signal: Signal, streak: Failing | None) -> Degra
     # The words hold nothing a batch would change, neither a count nor an error: the same failure is not news again each
     # time it repeats, however the collector words it. Each error is in its Exported line.
     since = streak.since.astimezone().strftime("%Y-%m-%d %H:%M:%S")
-    return Degradation("export", f"can't export {signal}", f"the collector at {collector} has not taken all of its {signal} since {since}")
+    return Degradation(
+        "export",
+        f"can't export {signal}",
+        f"the collector at {collector} has not taken all of its {signal} since {since}",
+    )
 
 
 class Exports:
@@ -135,12 +152,19 @@ class Exports:
         key = (entry.collector, entry.signal)
         with self._folding:
             streak = failing(self._streaks.get(key), entry, self._clock.wall())
-            self._streaks = {**{held: kept for held, kept in self._streaks.items() if held != key}, **({} if streak is None else {key: streak})}
+            self._streaks = {
+                **{held: kept for held, kept in self._streaks.items() if held != key},
+                **({} if streak is None else {key: streak}),
+            }
 
     def degraded(self) -> tuple[Degradation, ...]:
         """Each signal the collector is failing to take, as a degradation."""
         streaks = self._streaks
-        return tuple(said for (collector, signal), streak in streaks.items() if (said := degradation(collector, signal, streak)) is not None)
+        return tuple(
+            said
+            for (collector, signal), streak in streaks.items()
+            if (said := degradation(collector, signal, streak)) is not None
+        )
 
 
 def traced(entry: Entry) -> WideEvent | None:
@@ -156,8 +180,25 @@ def traced(entry: Entry) -> WideEvent | None:
             failed = level(entry) == "error"
             ended, error, facts = _reply_end(sent_at, reply)
             return WideEvent(
-                "proxy.exchange", span.trace_id, span.span_id, span.parent_id, datetime.fromtimestamp(sent_at, UTC), round((ended - sent_at) * 1000, 3),
-                "failed" if failed else "ok", error if failed else None, (), {}, {"exchange": entry.exchange, "session": entry.session, "kind": entry.kind, "named": entry.named, "path": entry.path, "final": entry.final, **facts},
+                "proxy.exchange",
+                span.trace_id,
+                span.span_id,
+                span.parent_id,
+                datetime.fromtimestamp(sent_at, UTC),
+                round((ended - sent_at) * 1000, 3),
+                "failed" if failed else "ok",
+                error if failed else None,
+                (),
+                {},
+                {
+                    "exchange": entry.exchange,
+                    "session": entry.session,
+                    "kind": entry.kind,
+                    "named": entry.named,
+                    "path": entry.path,
+                    "final": entry.final,
+                    **facts,
+                },
             )
         case _:
             return None
@@ -166,12 +207,21 @@ def traced(entry: Entry) -> WideEvent | None:
 def _reply_end(sent_at: float, reply: Ending) -> tuple[float, str | None, Mapping[str, Fact]]:
     """When a request's reply ended, what it failed of where it did, and what it says of the reply."""
     match reply:
-        case Unreached(error=error, failed_at=at) | Uncopied(reason=error, lost_at=at) | Unfinished(reason=error, stopped_at=at):
+        case (
+            Unreached(error=error, failed_at=at)
+            | Uncopied(reason=error, lost_at=at)
+            | Unfinished(reason=error, stopped_at=at)
+        ):
             return at, error, {}
         case Synthetic(written=written, answered_at=at):
             return at, None, _said(written)
         case Reached(status=status, first_byte_at=first, last_byte_at=last, reply_bytes=size, body=body):
-            facts = {"status": status, "first_byte_ms": round((first - sent_at) * 1000, 3), "reply_bytes": size, **_said(body)}
+            facts = {
+                "status": status,
+                "first_byte_ms": round((first - sent_at) * 1000, 3),
+                "reply_bytes": size,
+                **_said(body),
+            }
             return last, body.reason if isinstance(body, Garbled) else f"the API answered {status}", facts
 
 
@@ -273,7 +323,9 @@ class Exporter:
                 # The end marked again, so the thread ends once its send does rather than waiting on the queue forever.
                 lane.queue.put(_CLOSED)
                 stuck = f"{STOPPED}: a send was still waiting on the collector"
-                self._record(Exported(self._collector, lane.encoding.signal, (*lane.sending, *unsent), 0.0, stuck, None))
+                self._record(
+                    Exported(self._collector, lane.encoding.signal, (*lane.sending, *unsent), 0.0, stuck, None)
+                )
 
     def _run(self, lane: _Lane) -> None:
         closed = False
@@ -307,14 +359,28 @@ class Exporter:
             left = min(self._timeout, self._deadline - began)
         lane.sending = tuple(event.span_id for event in batch)
         refused, warning = self._sent(lane.encoding, batch, left) if left > 0 else (STOPPED, None)
-        self._record(Exported(self._collector, lane.encoding.signal, lane.sending, (self._clock.now() - began) * 1000, refused, warning))
+        self._record(
+            Exported(
+                self._collector,
+                lane.encoding.signal,
+                lane.sending,
+                (self._clock.now() - began) * 1000,
+                refused,
+                warning,
+            )
+        )
 
     def _sent(self, encoding: "Encoding", batch: Sequence[WideEvent], timeout: float) -> tuple[str | None, str | None]:
         """Why the collector did not take `batch` as `encoding`'s signal, None where it took every event; and what it
         warned of where it took them all."""
         try:
             body = json.dumps(encoding.request(batch), ensure_ascii=False, allow_nan=False).encode()
-            request = Request(f"{self._collector}/v1/{encoding.signal}", data=body, headers={"Content-Type": "application/json"}, method="POST")
+            request = Request(
+                f"{self._collector}/v1/{encoding.signal}",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
             return answered(encoding, self._post(request, timeout), len(batch))
         except Exception as error:
             # Unreachable, an HTTP error status, or an event that would not encode: the batch is lost to the collector
@@ -392,7 +458,9 @@ def logs(events: Sequence[WideEvent]) -> dict[str, object]:
         "resourceLogs": [
             {
                 "resource": {"attributes": _attributes({"service.name": SERVICE})},
-                "scopeLogs": [{"scope": {"name": "hands.sessions.wide"}, "logRecords": [_log_record(event) for event in events]}],
+                "scopeLogs": [
+                    {"scope": {"name": "hands.sessions.wide"}, "logRecords": [_log_record(event) for event in events]}
+                ],
             }
         ]
     }
@@ -410,7 +478,10 @@ class Encoding:
 
 
 # [LAW:one-source-of-truth] every signal a batch is sent as, and all that differs between them.
-ENCODINGS = (Encoding("traces", spans, "rejectedSpans", "spans"), Encoding("logs", logs, "rejectedLogRecords", "log records"))
+ENCODINGS = (
+    Encoding("traces", spans, "rejectedSpans", "spans"),
+    Encoding("logs", logs, "rejectedLogRecords", "log records"),
+)
 TRACES, LOGS = ENCODINGS
 
 
@@ -427,8 +498,15 @@ def _ended(event: WideEvent) -> int:
 def _fields(event: WideEvent) -> dict[str, object]:
     # [LAW:one-source-of-truth] the event's own fields under the names its audit line gives them, so one query reads
     # either, bar the stacktrace, which OTLP names exception.stacktrace; counts and facts are flattened under their names, as OTLP attributes are spelled.
-    failed: dict[str, object] = {} if event.error is None else {"error": event.error, "exception.stacktrace": "\n".join(event.stacktrace)}
-    return {"outcome": event.outcome, **failed, **{f"counts.{name}": n for name, n in event.counts.items()}, **{f"facts.{name}": fact for name, fact in event.facts.items()}}
+    failed: dict[str, object] = (
+        {} if event.error is None else {"error": event.error, "exception.stacktrace": "\n".join(event.stacktrace)}
+    )
+    return {
+        "outcome": event.outcome,
+        **failed,
+        **{f"counts.{name}": n for name, n in event.counts.items()},
+        **{f"facts.{name}": fact for name, fact in event.facts.items()},
+    }
 
 
 def _span(event: WideEvent) -> dict[str, object]:

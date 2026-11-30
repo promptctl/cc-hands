@@ -29,11 +29,14 @@ from hands.voice.clips import RATE, SLOT, Clip, Fate, Heard, Hearings, Reference
 # real use to replay: past this, whole runs go, oldest first.
 CLIPS_BYTES = 2 * 1024**3
 
+
 def track(played: tuple[Reference | None, ...]) -> bytes:
     """What the speaker played, one 10 ms slot for each reference, in a recording's format: each run of references of
     one format joined, mixed down to mono and resampled once, and silence where it played no TTS."""
     out = list[bytes]()
-    for form, run in groupby(played, lambda reference: None if reference is None else (reference.rate, reference.channels)):
+    for form, run in groupby(
+        played, lambda reference: None if reference is None else (reference.rate, reference.channels)
+    ):
         references = list(run)
         wanted = len(references) * SLOT
         match form:
@@ -75,7 +78,17 @@ def recording(directory: Path, name: str, sound: Sound, facts: dict[str, object]
     described = directory / f"{name}.json"
     unreached = sum(reference is not None and not reference.reached for reference in sound.played or ()) * SLOT / RATE
     described.write_text(
-        json.dumps({**facts, "seconds": round(sound.seconds, 3), "played": sound.played is not None, "voices": voices(sound), "said": said(sound), "unreached": unreached}) + "\n"
+        json.dumps(
+            {
+                **facts,
+                "seconds": round(sound.seconds, 3),
+                "played": sound.played is not None,
+                "voices": voices(sound),
+                "said": said(sound),
+                "unreached": unreached,
+            }
+        )
+        + "\n"
     )
     return size + described.stat().st_size
 
@@ -84,7 +97,13 @@ def said(sound: Sound) -> list[dict[str, object]]:
     """Each sentence hands said over `sound`, in the order it began to play: its voice, its text, from when to when it
     played, in seconds from the sound's start, and how many seconds of it had played before."""
     return [
-        dict(voice=play.synthesis.voice, text=play.synthesis.text, start=round(play.start * SLOT / RATE, 3), into=round(play.into, 3), stop=round(play.stop * SLOT / RATE, 3))
+        {
+            "voice": play.synthesis.voice,
+            "text": play.synthesis.text,
+            "start": round(play.start * SLOT / RATE, 3),
+            "into": round(play.into, 3),
+            "stop": round(play.stop * SLOT / RATE, 3),
+        }
         for play in plays(sound)
     ]
 
@@ -117,7 +136,11 @@ def pruned(runs: dict[Path, int], current: int, cap: int) -> dict[Path, int]:
         shutil.rmtree(run)
         del left[run]
         deleted.append(run)
-    annotate(runs=tuple(run.name for run in deleted), freed=sum(runs[run] for run in deleted), kept=current + sum(left.values()))
+    annotate(
+        runs=tuple(run.name for run in deleted),
+        freed=sum(runs[run] for run in deleted),
+        kept=current + sum(left.values()),
+    )
     return left
 
 
@@ -154,7 +177,7 @@ class Recorder:
         async def keep() -> Heard:
             # [LAW:nothing-unseen] how long the clip was, whether what hands played over it went with it, and in which voices.
             annotate(seconds=round(sound.seconds, 3), played=sound.played is not None, voices=voices(sound))
-            facts: dict[str, object] = dict(clip=clip.number, opener=clip.opener, fate=fate)
+            facts: dict[str, object] = {"clip": clip.number, "opener": clip.opener, "fate": fate}
             directory = await asyncio.to_thread(self._written, str(clip.number), sound, facts)
             annotate(kept=directory / f"{clip.number}.heard.wav")
             return Heard(None, None)

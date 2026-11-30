@@ -79,7 +79,9 @@ class Store(Protocol):
 class Keeper:
     """The changes hands makes to the brain's history on the way out, and the side questions that make them possible."""
 
-    def __init__(self, clock: Clock, ask: Callable[[str], Awaitable[str]], store: Store, every: int, record: Record) -> None:
+    def __init__(
+        self, clock: Clock, ask: Callable[[str], Awaitable[str]], store: Store, every: int, record: Record
+    ) -> None:
         self._clock = clock
         # What answers a side question.
         self._ask = ask
@@ -123,7 +125,9 @@ class Keeper:
             # the brain moved to.
             case Exchanged(kind=MainTurn(), reply=Synthetic()):
                 self._turn_ended()
-            case Exchanged(kind=MainTurn(), reply=Reached(body=Written(message=message))) if message.stop_reason != "tool_use":
+            case Exchanged(kind=MainTurn(), reply=Reached(body=Written(message=message))) if (
+                message.stop_reason != "tool_use"
+            ):
                 self._turn_ended()
             case _:
                 pass
@@ -161,7 +165,11 @@ class Keeper:
                 count(stubbed=len(stubbed), whole=len(whole))
 
     def _stubs(self, body: object) -> tuple[Change, ...]:
-        return tuple(Stub(answer.call, said) for answer in tool_answers(body) if (said := self._decided.get(answer.call)) is not None)
+        return tuple(
+            Stub(answer.call, said)
+            for answer in tool_answers(body)
+            if (said := self._decided.get(answer.call)) is not None
+        )
 
 
 class Hearing(Protocol):

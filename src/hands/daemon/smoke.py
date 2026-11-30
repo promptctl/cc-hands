@@ -15,6 +15,7 @@ backend said it and whether in its own words or a tool's readback: it is what th
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -37,15 +38,14 @@ from hands.clock import Clock
 from hands.core.bearer import bearer
 from hands.core.session import Membership, SessionId
 from hands.daemon.exits import Exit, Failed
-from hands.sessions.startsession import as_from_a_terminal, joined
-from hands.sessions.processes import Processes
-from hands.sessions import audit, heartbeat
-from hands.sessions import child
+from hands.sessions import audit, child, heartbeat
 from hands.sessions.child import Children, NeverStarted
 from hands.sessions.home import HOME_VARIABLE, Home
 from hands.sessions.liveness import live
 from hands.sessions.payload import Rejected
+from hands.sessions.processes import Processes
 from hands.sessions.pseudoterminal import ClaudeCode, Pseudoterminals
+from hands.sessions.startsession import as_from_a_terminal, joined
 from hands.sessions.wide import annotate
 from hands.sessions.wrapper import EVERY_RUN
 from hands.threads import off_loop
@@ -113,7 +113,7 @@ def parsed(lines: Sequence[str]) -> list[Line]:
         except json.JSONDecodeError:
             continue
         if isinstance(value, dict):
-            kept.append(value)  # pyright: ignore[reportUnknownArgumentType]  (a JSON object's keys are strings)
+            kept.append(value)  # (a JSON object's keys are strings)
     return kept
 
 
@@ -128,23 +128,59 @@ def proof(stage: Logged, lines: Sequence[Line], session: SessionId) -> str | Non
         match stage, line:
             case "heard", {"type": "ClipHeard", "said": str(said)}:
                 return f"heard {said!r}"
-            case "heard", {"type": "ClipHeard", "said": None, "dropped": list(dropped)}:  # pyright: ignore[reportUnknownVariableType]  (counted, never read)
-                raise NotReached("heard", f"Whisper took no words from the clip; it dropped {len(dropped)} segment(s)")  # pyright: ignore[reportUnknownArgumentType]
-            case "typed", {"type": "TypingConfirmed", "effect": {"session": str(typed), "input": {"prompt": str(prompt)}}} if typed == session:
+            case "heard", {"type": "ClipHeard", "said": None, "dropped": list(dropped)}:  # (counted, never read)
+                raise NotReached("heard", f"Whisper took no words from the clip; it dropped {len(dropped)} segment(s)")
+            case "typed", {
+                "type": "TypingConfirmed",
+                "effect": {"session": str(typed), "input": {"prompt": str(prompt)}},
+            } if typed == session:
                 return f"typed {prompt!r} into session {session}"
-            case "typed", {"type": "TypingFailed", "effect": {"session": str(typed)}, "reason": str(reason)} if typed == session:
+            case "typed", {"type": "TypingFailed", "effect": {"session": str(typed)}, "reason": str(reason)} if (
+                typed == session
+            ):
                 raise NotReached("typed", f"hands could not type into session {session}: {reason}")
-            case "typed", {"type": "TypingUnconfirmed", "effect": {"session": str(typed)}, "reason": str(reason)} if typed == session:
-                raise NotReached("typed", f"hands was never told whether what it typed into session {session} arrived: {reason}")
-            case "finished", {"type": "WideEvent", "event": "hook", "facts": {"hook": "Stop", "session": str(stopped)}} if stopped == session:
+            case "typed", {"type": "TypingUnconfirmed", "effect": {"session": str(typed)}, "reason": str(reason)} if (
+                typed == session
+            ):
+                raise NotReached(
+                    "typed", f"hands was never told whether what it typed into session {session} arrived: {reason}"
+                )
+            case "finished", {
+                "type": "WideEvent",
+                "event": "hook",
+                "facts": {"hook": "Stop", "session": str(stopped)},
+            } if stopped == session:
                 return f"session {session} finished its turn"
-            case "finished", {"type": "WideEvent", "event": "hook", "facts": {"hook": "PermissionRequest", "session": str(asking)}} if asking == session:
-                raise NotReached("finished", f"session {session} asked permission to use a tool, which nothing in the test answers; allow it in the user's Claude Code settings")
-            case "told", {"type": "WideEvent", "event": "utterance", "outcome": "failed", "error": str(error), "facts": {"session": str(told), "heard": {"type": "Summarise"}}} if told == session:
+            case "finished", {
+                "type": "WideEvent",
+                "event": "hook",
+                "facts": {"hook": "PermissionRequest", "session": str(asking)},
+            } if asking == session:
+                raise NotReached(
+                    "finished",
+                    f"session {session} asked permission to use a tool, which nothing in the test answers; allow it in the user's Claude Code settings",
+                )
+            case "told", {
+                "type": "WideEvent",
+                "event": "utterance",
+                "outcome": "failed",
+                "error": str(error),
+                "facts": {"session": str(told), "heard": {"type": "Summarise"}},
+            } if told == session:
                 raise NotReached("told", f"hands could not tell session {session}'s turn: {error}")
-            case "told", {"type": "WideEvent", "event": "utterance", "facts": {"session": str(told), "heard": {"type": "Summarise"}, "fate": "barged_in"}} if told == session:
-                raise NotReached("told", f"hands' telling of session {session}'s turn was cut off before the question was asked")
-            case "told", {"type": "WideEvent", "event": "utterance", "facts": {"session": str(told), "heard": {"type": "Summarise"}, "fate": str(fate)}} if told == session:
+            case "told", {
+                "type": "WideEvent",
+                "event": "utterance",
+                "facts": {"session": str(told), "heard": {"type": "Summarise"}, "fate": "barged_in"},
+            } if told == session:
+                raise NotReached(
+                    "told", f"hands' telling of session {session}'s turn was cut off before the question was asked"
+                )
+            case "told", {
+                "type": "WideEvent",
+                "event": "utterance",
+                "facts": {"session": str(told), "heard": {"type": "Summarise"}, "fate": str(fate)},
+            } if told == session:
                 return f"hands' telling of session {session}'s turn: {fate}"
             case _:
                 pass
@@ -203,7 +239,12 @@ class Caller:
         for task in self.tasks:
             if task.done():
                 stopped = None if task.cancelled() else task.exception()
-                raise NotReached(stage, f"{task.get_name()} stopped: {stopped!r}" if stopped else f"{task.get_name()} stopped: the call dropped")
+                raise NotReached(
+                    stage,
+                    f"{task.get_name()} stopped: {stopped!r}"
+                    if stopped
+                    else f"{task.get_name()} stopped: the call dropped",
+                )
 
     async def keep_sending(self) -> None:
         """A message every FRAME_SECS for as long as the call is up, a `quiet` where no turn is open, as the page sends one:
@@ -228,7 +269,9 @@ class Caller:
         """Hold the button, say `audio`, and let go once it has all gone; when it was let go of, by the call's clock.
         Raises NotReached at `stage` where the call stops before it has."""
         self.drained.clear()
-        self.pending.extend(["press", *(audio[at : at + FRAME_BYTES] for at in range(0, len(audio), FRAME_BYTES)), "release"])
+        self.pending.extend(
+            ["press", *(audio[at : at + FRAME_BYTES] for at in range(0, len(audio), FRAME_BYTES)), "release"]
+        )
         drained = asyncio.create_task(self.drained.wait())
         try:
             await asyncio.wait([drained, *self.tasks], return_when=asyncio.FIRST_COMPLETED)
@@ -241,7 +284,7 @@ class Caller:
         resampler = AudioResampler(format="s16", layout="mono", rate=RATE)
         while True:
             try:
-                frame = await track.recv()  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]  (typed for every kind of track at once)
+                frame = await track.recv()  # (typed for every kind of track at once)
             except MediaStreamError:
                 return
             if not isinstance(frame, AudioFrame):
@@ -286,7 +329,9 @@ class Run:
         print(f"ok {stage}: {shown}", flush=True)
 
 
-async def until[T](clock: Clock, stage: Stage, seconds: float, found: Callable[[], Awaitable[T | None]], why: Callable[[], str]) -> T:
+async def until[T](
+    clock: Clock, stage: Stage, seconds: float, found: Callable[[], Awaitable[T | None]], why: Callable[[], str]
+) -> T:
     """What `found` finds, once it finds it within `seconds`; raises NotReached with `why` when it does not."""
     deadline = clock.now() + seconds
     while (seen := await found()) is None:
@@ -296,7 +341,13 @@ async def until[T](clock: Clock, stage: Stage, seconds: float, found: Callable[[
     return seen
 
 
-async def smoke(children: Children, pseudoterminals: Pseudoterminals, processes: Processes, home: Home, environment: Mapping[str, str]) -> Exit:
+async def smoke(
+    children: Children,
+    pseudoterminals: Pseudoterminals,
+    processes: Processes,
+    home: Home,
+    environment: Mapping[str, str],
+) -> Exit:
     """Run the test, printing each stage as it is reached; 0 once every stage is, and the first that is not, failed."""
     # Picked by the clock's randomness, so a run on a seeded clock picks the same word every time.
     word = WORDS[int(children.clock.token(4), 16) % len(WORDS)]
@@ -342,19 +393,25 @@ async def _stages(smoked: Run, folder: Path, environment: Mapping[str, str]) -> 
     # [LAW:single-enforcer] running as the daemon's sweep judges it.
     running, _ = live(smoked.processes, home)
     if others := [other for other in running if other.cwd.name.casefold() == folder.name.casefold()]:
-        named = "; ".join(f"session {other.id} (pid {other.pid}) in {other.cwd}, which hands calls {other.cwd.name!r}" for other in others)
+        named = "; ".join(
+            f"session {other.id} (pid {other.pid}) in {other.cwd}, which hands calls {other.cwd.name!r}"
+            for other in others
+        )
         pids = " ".join(str(other.pid) for other in others)
-        raise NotReached("joined", f"already open: {named}; the brain could take one for the session the test starts, which hands calls {folder.name!r}: close each, or end them with `kill {pids}`, then run `hands smoke` again")
+        raise NotReached(
+            "joined",
+            f"already open: {named}; the brain could take one for the session the test starts, which hands calls {folder.name!r}: close each, or end them with `kill {pids}`, then run `hands smoke` again",
+        )
     # The folder holds the one file, named for this run's word, and nothing else.
-    try:
+    # The first run on this home: there is no folder to empty.
+    with contextlib.suppress(FileNotFoundError):
         shutil.rmtree(folder)
-    except FileNotFoundError:
-        # The first run on this home: there is no folder to empty.
-        pass
-    folder.mkdir(parents=True)
+    await asyncio.to_thread(folder.mkdir, parents=True)
     (folder / f"{smoked.word}.txt").write_text("")
     # The claude on PATH, the shim or not, is started as hands starts every claude: its auto-updater off.
-    match await smoked.pseudoterminals.start([claude], folder, {**as_from_a_terminal(environment), **EVERY_RUN, HOME_VARIABLE: str(home.root)}):
+    match await smoked.pseudoterminals.start(
+        [claude], folder, {**as_from_a_terminal(environment), **EVERY_RUN, HOME_VARIABLE: str(home.root)}
+    ):
         case NeverStarted(error=error):
             raise NotReached("joined", f"{claude} could not be started: {error}")
         case session:
@@ -391,16 +448,27 @@ async def _joined(smoked: Run, folder: Path, claude: str, session: ClaudeCode) -
             return member
         # [LAW:no-silent-failure] a session that ended unjoined never joins: said at once, with how it ended.
         if session.exit.done():
-            raise NotReached("joined", f"`{claude}` started in {folder} {child.said(session.exit.result())} before it joined hands; it showed:\n{session.shown()}")
+            raise NotReached(
+                "joined",
+                f"`{claude}` started in {folder} {child.said(session.exit.result())} before it joined hands; it showed:\n{session.shown()}",
+            )
         return None
 
     member = await until(
-        smoked.clock, "joined", JOIN_SECONDS, found,
-        lambda: f"`{claude}` started in {folder} never joined hands: no hook of its wrote a membership to {home.memberships}; it showed:\n{session.shown()}",
+        smoked.clock,
+        "joined",
+        JOIN_SECONDS,
+        found,
+        lambda: (
+            f"`{claude}` started in {folder} never joined hands: no hook of its wrote a membership to {home.memberships}; it showed:\n{session.shown()}"
+        ),
     )
     annotate(session=member.id)
     if member.fritter is None:
-        raise NotReached("joined", f"session {member.id} joined hands, but not under fritter, so hands cannot type into it: `{claude}` is not hands' shim; put {home.bin} first on PATH")
+        raise NotReached(
+            "joined",
+            f"session {member.id} joined hands, but not under fritter, so hands cannot type into it: `{claude}` is not hands' shim; put {home.bin} first on PATH",
+        )
     smoked.reached("joined", f"session {member.id}, under fritter, from `{claude}`")
     return member
 
@@ -412,19 +480,28 @@ async def _called(home: Home, caller: Caller) -> None:
     caller.peer.addTransceiver("audio", direction="recvonly")
 
     @caller.peer.on("track")
-    def heard(track: MediaStreamTrack) -> None:  # pyright: ignore[reportUnusedFunction]
+    def heard(track: MediaStreamTrack) -> None:
         caller.tasks.append(asyncio.create_task(caller.keep_hearing(track), name="the smoke test's ear"))
 
     await caller.peer.setLocalDescription(await caller.peer.createOffer())
     try:
         # hands' own certificate, which names 127.0.0.1, is the one authority this call trusts.
         trusted = ssl.create_default_context(cafile=home.phone / "own.crt")
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=CALL_SECONDS)) as client, client.post(
-            f"https://127.0.0.1:{PHONE_PORT}/offer",
-            json={"sdp": caller.peer.localDescription.sdp, "type": "offer", "rate": RATE, "page": "the smoke test", "claim": "take"},
-            headers={"Authorization": bearer(phone_key(caller.clock, home))},
-            ssl=trusted,
-        ) as answered:
+        async with (
+            aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=CALL_SECONDS)) as client,
+            client.post(
+                f"https://127.0.0.1:{PHONE_PORT}/offer",
+                json={
+                    "sdp": caller.peer.localDescription.sdp,
+                    "type": "offer",
+                    "rate": RATE,
+                    "page": "the smoke test",
+                    "claim": "take",
+                },
+                headers={"Authorization": bearer(phone_key(caller.clock, home))},
+                ssl=trusted,
+            ) as answered,
+        ):
             if answered.status != 200:
                 raise NotReached("called", f"hands refused the call ({answered.status}): {await answered.text()}")
             answer: object = await answered.json()
@@ -439,7 +516,10 @@ async def _called(home: Home, caller: Caller) -> None:
         async with caller.clock.timeout(CALL_SECONDS):
             await opened.wait()
     except TimeoutError:
-        raise NotReached("called", f"the call's channel did not open within {CALL_SECONDS:.0f}s; the connection is {caller.peer.connectionState}") from None
+        raise NotReached(
+            "called",
+            f"the call's channel did not open within {CALL_SECONDS:.0f}s; the connection is {caller.peer.connectionState}",
+        ) from None
     caller.tasks.append(asyncio.create_task(caller.keep_sending(), name="the smoke test's voice"))
 
 
@@ -452,7 +532,13 @@ async def _turns(smoked: Run, caller: Caller, session: SessionId, said: Sequence
             smoked.read()
             return proof(stage, smoked.lines[since:], session)
 
-        return lambda: until(smoked.clock, stage, FINISH_SECONDS if stage == "finished" else TURN_SECONDS, found, lambda: f"no {what} in the audit log in the time allowed")
+        return lambda: until(
+            smoked.clock,
+            stage,
+            FINISH_SECONDS if stage == "finished" else TURN_SECONDS,
+            found,
+            lambda: f"no {what} in the audit log in the time allowed",
+        )
 
     async def told_back(stage: Stage, released: float, holds: str) -> str:
         """What hands said back after `released`, transcribed, once it holds the word `holds`."""
@@ -468,7 +554,17 @@ async def _turns(smoked: Run, caller: Caller, session: SessionId, said: Sequence
             heard[:] = [await _transcribed(weights, caller.ear.since(released))]
             return f"hands said {heard[0]!r}" if holds in heard[0].casefold() else None
 
-        return await until(smoked.clock, stage, TURN_SECONDS, found, lambda: f"what hands said back never named {holds!r}: it said {heard[0]!r}" if heard else "hands said nothing back on the call")
+        return await until(
+            smoked.clock,
+            stage,
+            TURN_SECONDS,
+            found,
+            lambda: (
+                f"what hands said back never named {holds!r}: it said {heard[0]!r}"
+                if heard
+                else "hands said nothing back on the call"
+            ),
+        )
 
     # The request: heard, and hands answering aloud about the session.
     since = smoked.mark()
@@ -483,7 +579,11 @@ async def _turns(smoked: Run, caller: Caller, session: SessionId, said: Sequence
     smoked.reached("finished", await logged("finished", since, f"Stop hook from session {session}")())
 
     async def quiet() -> bool | None:
-        return True if caller.ear.last_voiced is None or smoked.clock.now() - caller.ear.last_voiced >= QUIET_SECS else None
+        return (
+            True
+            if caller.ear.last_voiced is None or smoked.clock.now() - caller.ear.last_voiced >= QUIET_SECS
+            else None
+        )
 
     # [LAW:no-ambient-temporal-coupling] hands may tell the user of the session's finished turn unasked; the question waits
     # for that telling's fate to be settled, held or played to its end, then for the call to go quiet, so the question
@@ -491,7 +591,13 @@ async def _turns(smoked: Run, caller: Caller, session: SessionId, said: Sequence
     telling = await logged("told", since, f"settled telling of session {session}'s turn (utterance)")()
     annotate(telling=telling)
     print(f"   {telling}", flush=True)
-    await until(smoked.clock, "told", TURN_SECONDS, quiet, lambda: "hands never stopped speaking after telling of the session's turn")
+    await until(
+        smoked.clock,
+        "told",
+        TURN_SECONDS,
+        quiet,
+        lambda: "hands never stopped speaking after telling of the session's turn",
+    )
 
     # The question: what the session said, told back aloud.
     released = await caller.say("told", questioning)

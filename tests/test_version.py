@@ -3,7 +3,6 @@
 from importlib.metadata import version
 
 import pytest
-
 from fakeparties import main_on_fakes
 
 

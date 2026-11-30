@@ -4,22 +4,22 @@ import asyncio
 import contextlib
 import gzip
 import json
-from datetime import UTC, datetime
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, override
 
 import aiohttp
 import brotli
 import pytest
 import zstandard
 from aiohttp import web
+from conftest import patiently
 from loguru import logger
 
 from hands.brain.usage import InContext, Spent, Tally, Usage
 from hands.clock import SYSTEM, Clock
-from hands.virtualclock import VirtualClock
 from hands.core.session import SessionId
 from hands.core.trace import Span
 from hands.core.wire import (
@@ -34,36 +34,41 @@ from hands.core.wire import (
     Message,
     Observed,
     Reached,
+    Received,
     Route,
     Send,
     Sent,
     Synthesize,
     Synthetic,
     Tail,
-    Received,
-    Written,
     Text,
     TextDelta,
     Unfinished,
     Unkept,
     Unreached,
     UsageLimitReached,
+    Written,
     assemble,
     frames,
     parse,
 )
 from hands.daemon.run import wire_to
-from hands.sessions.audit import Entry
 from hands.sessions import proxy
+from hands.sessions.audit import Entry
 from hands.sessions.proxy import Proxy, serve_proxy
 from hands.sessions.replies import sent_of, spent
 from hands.sessions.wide import root
+from hands.virtualclock import VirtualClock
 
 REQUEST = (
     b'{"model": "claude-opus-5-5", "tools": [{"name": "Read"}], "stream": true, "messages": '
     b'[{"role": "user", "content": [{"type": "text", "text": "hi", "cache_control": {"type": "ephemeral"}}]}]}'
 )
-HEADERS = {"Authorization": "Bearer the-clients-own", "X-Claude-Code-Session-Id": "s1", "Content-Type": "application/json"}
+HEADERS = {
+    "Authorization": "Bearer the-clients-own",
+    "X-Claude-Code-Session-Id": "s1",
+    "Content-Type": "application/json",
+}
 
 
 def sse(event: str, data: str) -> bytes:
@@ -73,8 +78,13 @@ def sse(event: str, data: str) -> bytes:
 STREAM = [
     sse("message_start", '{"type":"message_start","message":{"id":"msg_1","model":"m","usage":{"input_tokens":2}}}'),
     sse("content_block_start", '{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}'),
-    sse("content_block_delta", '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello "}}'),
-    sse("content_block_delta", '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"from the wire"}}'),
+    sse(
+        "content_block_delta", '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello "}}'
+    ),
+    sse(
+        "content_block_delta",
+        '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"from the wire"}}',
+    ),
     sse("content_block_stop", '{"type":"content_block_stop","index":0}'),
     sse("message_delta", '{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}'),
     sse("message_stop", '{"type":"message_stop"}'),
@@ -113,6 +123,7 @@ class Ticking(VirtualClock):
     def __init__(self) -> None:
         super().__init__(epoch=datetime.fromtimestamp(0, UTC))
 
+    @override
     def wall(self) -> datetime:
         read = super().wall()
         self.advance(1.0)
@@ -186,10 +197,14 @@ def admitted(proxy: Proxy, headers: dict[str, str] = HEADERS) -> dict[str, str]:
     return {**headers, "Proxy-Authorization": proxy.through.authorization}
 
 
-async def post(proxy: Proxy, body: bytes = REQUEST, path: str = "/v1/messages?beta=true", headers: dict[str, str] = HEADERS) -> tuple[int, dict[str, str], bytes]:
-    async with aiohttp.ClientSession(auto_decompress=False) as client:
-        async with client.post(proxy.through.origin + path, data=body, headers=admitted(proxy, headers)) as response:
-            return response.status, dict(response.headers), await response.read()
+async def post(
+    proxy: Proxy, body: bytes = REQUEST, path: str = "/v1/messages?beta=true", headers: dict[str, str] = HEADERS
+) -> tuple[int, dict[str, str], bytes]:
+    async with (
+        aiohttp.ClientSession(auto_decompress=False) as client,
+        client.post(proxy.through.origin + path, data=body, headers=admitted(proxy, headers)) as response,
+    ):
+        return response.status, dict(response.headers), await response.read()
 
 
 def only_exchange(wire: Wire) -> Exchanged:
@@ -199,47 +214,66 @@ def only_exchange(wire: Wire) -> Exchanged:
 
 
 @pytest.mark.outside
-async def test_a_stream_passes_byte_for_byte_and_is_one_classified_timed_exchange(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_a_stream_passes_byte_for_byte_and_is_one_classified_timed_exchange(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     upstream, wire = await serve(streamed)
     status, headers, body = await post(wire.proxy)
 
     assert (status, body, headers["request-id"]) == (200, b"".join(STREAM), "req_1")
     [(path, asked_headers, asked_body)] = upstream.asked
     # The request goes on as it came: its path, its body, and the client's own credentials for its own request.
-    assert (path, asked_body, asked_headers["Authorization"]) == ("/v1/messages?beta=true", REQUEST, "Bearer the-clients-own")
+    assert (path, asked_body, asked_headers["Authorization"]) == (
+        "/v1/messages?beta=true",
+        REQUEST,
+        "Bearer the-clients-own",
+    )
     exchange = only_exchange(wire)
     assert (exchange.session, exchange.kind, exchange.method, exchange.path, exchange.request_bytes) == (
-        SessionId("s1"), MainTurn(None), "POST", "/v1/messages?beta=true", len(REQUEST)
+        SessionId("s1"),
+        MainTurn(None),
+        "POST",
+        "/v1/messages?beta=true",
+        len(REQUEST),
     )
     assert isinstance(exchange.reply, Reached)
-    assert exchange.reply.status == 200 and exchange.reply.reply_bytes == len(body)
+    assert exchange.reply.status == 200
+    assert exchange.reply.reply_bytes == len(body)
     assert exchange.requested_at < exchange.sent_at < exchange.reply.first_byte_at < exchange.reply.last_byte_at
     assert isinstance(exchange.reply.body, Written)
     assert exchange.reply.body.message.content == (Text("hello from the wire"),)
 
 
 @pytest.mark.outside
-async def test_an_exchange_records_the_class_claude_code_named_it_beside_the_kind_read(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_an_exchange_records_the_class_claude_code_named_it_beside_the_kind_read(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     # A loop-shaped body Claude Code names auxiliary: what it was named, and what hands read it as, are both on the record.
     _, wire = await serve(streamed)
     await post(wire.proxy, headers={**HEADERS, "x-claude-code-request-class": "auxiliary"})
     exchange = only_exchange(wire)
-    assert isinstance(wire.seen[0], Sent) and wire.seen[0].named == "auxiliary"
+    assert isinstance(wire.seen[0], Sent)
+    assert wire.seen[0].named == "auxiliary"
     assert (exchange.named, exchange.kind) == ("auxiliary", Auxiliary("claude-opus-5-5"))
 
 
 @pytest.mark.outside
-async def test_the_request_is_heard_before_the_reply_and_text_as_it_arrives(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_the_request_is_heard_before_the_reply_and_text_as_it_arrives(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     _, wire = await serve(streamed)
     await post(wire.proxy)
-    assert isinstance(wire.seen[0], Sent) and wire.seen[0].kind == MainTurn(None)
+    assert isinstance(wire.seen[0], Sent)
+    assert wire.seen[0].kind == MainTurn(None)
     texts = [seen.event.text for seen in wire.seen if isinstance(seen, Heard) and isinstance(seen.event, TextDelta)]
     assert texts == ["hello ", "from the wire"]
     assert isinstance(wire.seen[-1], Exchanged)
 
 
 @pytest.mark.outside
-async def test_a_message_sent_whole_is_heard_as_the_message_it_is(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_a_message_sent_whole_is_heard_as_the_message_it_is(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     # Claude Code asks again without streaming once a stream fails, and is answered one whole message.
     usage = {"input_tokens": 7, "cache_read_input_tokens": 90, "output_tokens": 3}
     message = {
@@ -259,7 +293,8 @@ async def test_a_message_sent_whole_is_heard_as_the_message_it_is(serve: Callabl
     _, wire = await serve(whole)
     assert (await post(wire.proxy))[::2] == (200, answer)
     reply = only_exchange(wire).reply
-    assert isinstance(reply, Reached) and reply.body == Written(Message("msg_2", "m", (Text("said whole"),), "end_turn", usage), False)
+    assert isinstance(reply, Reached)
+    assert reply.body == Written(Message("msg_2", "m", (Text("said whole"),), "end_turn", usage), False)
     texts = [seen.event.text for seen in wire.seen if isinstance(seen, Heard) and isinstance(seen.event, TextDelta)]
     assert texts == ["said whole"]
     assert isinstance(wire.seen[-1], Exchanged)
@@ -272,9 +307,19 @@ async def test_a_message_sent_whole_is_heard_as_the_message_it_is(serve: Callabl
 
 
 @pytest.mark.outside
-async def test_a_message_sent_whole_is_heard_before_the_client_has_a_byte_of_it(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_a_message_sent_whole_is_heard_before_the_client_has_a_byte_of_it(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     # Claude Code runs a whole reply's tool call once it has parsed it, and hands' tools read what the wire heard.
-    answer = json.dumps({"type": "message", "id": "msg_3", "model": "m", "content": [{"type": "text", "text": "in two parts"}], "stop_reason": "end_turn"}).encode()
+    answer = json.dumps(
+        {
+            "type": "message",
+            "id": "msg_3",
+            "model": "m",
+            "content": [{"type": "text", "text": "in two parts"}],
+            "stop_reason": "end_turn",
+        }
+    ).encode()
 
     async def halves(request: web.Request) -> web.StreamResponse:
         response = web.StreamResponse(headers={"Content-Type": "application/json"})
@@ -287,16 +332,22 @@ async def test_a_message_sent_whole_is_heard_before_the_client_has_a_byte_of_it(
         return response
 
     _, wire = await serve(halves)
-    async with aiohttp.ClientSession() as client:
-        async with client.post(wire.proxy.through.origin + "/v1/messages?beta=true", data=REQUEST, headers=admitted(wire.proxy)) as response:
-            first = await response.content.readany()
-            texts = [seen.event.text for seen in wire.seen if isinstance(seen, Heard) and isinstance(seen.event, TextDelta)]
-            assert texts == ["in two parts"]
-            assert first + await response.read() == answer
+    async with (
+        aiohttp.ClientSession() as client,
+        client.post(
+            wire.proxy.through.origin + "/v1/messages?beta=true", data=REQUEST, headers=admitted(wire.proxy)
+        ) as response,
+    ):
+        first = await response.content.readany()
+        texts = [seen.event.text for seen in wire.seen if isinstance(seen, Heard) and isinstance(seen.event, TextDelta)]
+        assert texts == ["in two parts"]
+        assert first + await response.read() == answer
 
 
 @pytest.mark.outside
-async def test_a_compressed_answer_reaches_the_client_compressed_and_is_read_decompressed(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_a_compressed_answer_reaches_the_client_compressed_and_is_read_decompressed(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     packed = gzip.compress(b'{"input_tokens": 5583}')
 
     async def counted(_request: web.Request) -> web.Response:
@@ -307,7 +358,8 @@ async def test_a_compressed_answer_reaches_the_client_compressed_and_is_read_dec
     assert (status, body, headers["Content-Encoding"]) == (200, packed, "gzip")
     exchange = only_exchange(wire)
     assert exchange.kind == CountTokens()
-    assert isinstance(exchange.reply, Reached) and exchange.reply.body == Answered({"input_tokens": 5583})
+    assert isinstance(exchange.reply, Reached)
+    assert exchange.reply.body == Answered({"input_tokens": 5583})
 
 
 def zstd_frames(data: bytes) -> bytes:
@@ -328,12 +380,15 @@ async def test_every_encoding_claude_code_asks_for_is_read(
     _, wire = await serve(compressed)
     assert (await post(wire.proxy))[::2] == (200, packed)
     reply = only_exchange(wire).reply
-    assert isinstance(reply, Reached) and isinstance(reply.body, Written)
+    assert isinstance(reply, Reached)
+    assert isinstance(reply.body, Written)
     assert reply.body.message.content == (Text("hello from the wire"),)
 
 
 @pytest.mark.outside
-async def test_a_reply_hands_cannot_read_still_reaches_the_client_whole(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_a_reply_hands_cannot_read_still_reaches_the_client_whole(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     # A frame that is not UTF-8 breaks hands' reading of the stream, and nothing of the client's.
     sent = [*STREAM[:2], b"event: content_block_delta\ndata: \xff\xfe\n\n", *STREAM[2:]]
 
@@ -348,21 +403,31 @@ async def test_a_reply_hands_cannot_read_still_reaches_the_client_whole(serve: C
     _, wire = await serve(unreadable)
     assert (await post(wire.proxy))[::2] == (200, b"".join(sent))
     reply = only_exchange(wire).reply
-    assert isinstance(reply, Reached) and isinstance(reply.body, Garbled) and reply.body.reason.startswith("hands could not read it: UnicodeDecodeError")
+    assert isinstance(reply, Reached)
+    assert isinstance(reply.body, Garbled)
+    assert reply.body.reason.startswith("hands could not read it: UnicodeDecodeError")
 
 
 @pytest.mark.outside
-async def test_no_header_the_client_left_out_is_added_on_the_way_up(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_no_header_the_client_left_out_is_added_on_the_way_up(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     upstream, wire = await serve(streamed)
-    async with aiohttp.ClientSession(skip_auto_headers=("Accept-Encoding", "User-Agent", "Content-Type")) as client:
-        async with client.post(wire.proxy.through.origin + "/v1/messages", data=REQUEST, headers=admitted(wire.proxy, {})) as response:
-            await response.read()
+    async with (
+        aiohttp.ClientSession(skip_auto_headers=("Accept-Encoding", "User-Agent", "Content-Type")) as client,
+        client.post(
+            wire.proxy.through.origin + "/v1/messages", data=REQUEST, headers=admitted(wire.proxy, {})
+        ) as response,
+    ):
+        await response.read()
     [(_, asked_headers, _)] = upstream.asked
     assert {"Accept-Encoding", "User-Agent", "Content-Type"}.isdisjoint(asked_headers)
 
 
 @pytest.mark.outside
-async def test_an_error_status_passes_through_with_its_body_read(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_an_error_status_passes_through_with_its_body_read(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     error = b'{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'
 
     async def overloaded(_request: web.Request) -> web.Response:
@@ -371,7 +436,11 @@ async def test_an_error_status_passes_through_with_its_body_read(serve: Callable
     _, wire = await serve(overloaded)
     assert (await post(wire.proxy))[::2] == (529, error)
     reply = only_exchange(wire).reply
-    assert isinstance(reply, Reached) and (reply.status, reply.body) == (529, Answered({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}))
+    assert isinstance(reply, Reached)
+    assert (reply.status, reply.body) == (
+        529,
+        Answered({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}),
+    )
 
 
 @pytest.mark.outside
@@ -386,7 +455,8 @@ async def test_a_reply_from_elsewhere_than_the_model_s_endpoint_reaches_the_clie
     _, wire = await serve(answered)
     assert (await post(wire.proxy, path="/api/hello"))[::2] == (200, hello)
     reply = only_exchange(wire).reply
-    assert isinstance(reply, Reached) and (reply.reply_bytes, reply.body) == (len(hello), Unkept(None))
+    assert isinstance(reply, Reached)
+    assert (reply.reply_bytes, reply.body) == (len(hello), Unkept(None))
 
 
 @pytest.mark.outside
@@ -398,14 +468,24 @@ async def test_an_api_that_cannot_be_reached_is_a_502_and_an_unreached_exchange(
     await web.TCPSite(probe, "127.0.0.1", 0).start()
     dead = f"http://127.0.0.1:{probe.addresses[0][1]}"
     await probe.cleanup()
-    proxy = await serve_proxy(dead, seen.append, forward, VirtualClock(epoch=datetime.fromtimestamp(7.0, UTC)), {}, tmp_path / "trusted.pem", lambda _: None)
+    proxy = await serve_proxy(
+        dead,
+        seen.append,
+        forward,
+        VirtualClock(epoch=datetime.fromtimestamp(7.0, UTC)),
+        {},
+        tmp_path / "trusted.pem",
+        lambda _: None,
+    )
     try:
         status, _, body = await post(proxy)
     finally:
         await proxy.close()
-    assert status == 502 and dead.encode() in body
+    assert status == 502
+    assert dead.encode() in body
     [exchange] = [observed for observed in seen if isinstance(observed, Exchanged)]
-    assert isinstance(exchange.reply, Unreached) and exchange.reply.failed_at == 7.0
+    assert isinstance(exchange.reply, Unreached)
+    assert exchange.reply.failed_at == 7.0
 
 
 OVERLOADED = b'{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'
@@ -437,11 +517,18 @@ FAILED = b'{"type":"error","error":{"type":"api_error","message":"Internal serve
     ],
 )
 async def test_a_refusal_routed_final_is_the_proxys_own_502_the_client_does_not_ask_again_after(
-    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]], refusal: Literal["retried", "final"], status: int, retry: str | None, said: bytes, final: bool
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+    refusal: Literal["retried", "final"],
+    status: int,
+    retry: str | None,
+    said: bytes,
+    final: bool,
 ) -> None:
     async def answered(_request: web.Request) -> web.Response:
         told = {} if retry is None else {"X-Should-Retry": retry}
-        return web.Response(status=status, body=said, headers={"Content-Type": "application/json", "request-id": "req_9", **told})
+        return web.Response(
+            status=status, body=said, headers={"Content-Type": "application/json", "request-id": "req_9", **told}
+        )
 
     _, wire = await serve(answered)
     wire.route = lambda _sent: Send(refusal=refusal, span=root(SYSTEM))
@@ -449,12 +536,23 @@ async def test_a_refusal_routed_final_is_the_proxys_own_502_the_client_does_not_
     told = {name.lower(): value for name, value in headers.items()}.get("x-should-retry")
     if final:
         # Nothing of the API's answer that Claude Code would ask again after reaches it; what it was, and its id, do.
-        assert (got, told, b"overloaded_error" in body, f"{status}".encode() in body, b"req_9" in body) == (502, "false", False, True, True)
+        assert (got, told, b"overloaded_error" in body, f"{status}".encode() in body, b"req_9" in body) == (
+            502,
+            "false",
+            False,
+            True,
+            True,
+        )
     else:
         assert (got, told, body) == (status, retry, said)
     # The record is the API's answer, whatever the client was told.
     exchange = only_exchange(wire)
-    assert isinstance(exchange.reply, Reached) and (exchange.reply.status, exchange.reply.reply_bytes, exchange.final) == (status, len(said), final)
+    assert isinstance(exchange.reply, Reached)
+    assert (
+        exchange.reply.status,
+        exchange.reply.reply_bytes,
+        exchange.final,
+    ) == (status, len(said), final)
 
 
 SPENT = b'{"type":"error","error":{"type":"rate_limit_error","message":"rate limited"}}'
@@ -471,7 +569,10 @@ SPENT = b'{"type":"error","error":{"type":"rate_limit_error","message":"rate lim
     ],
 )
 async def test_a_spent_usage_limit_routed_final_reaches_the_client_as_nothing_it_waits_out(
-    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]], refusal: Literal["retried", "final"], retry: str | None, final: bool
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+    refusal: Literal["retried", "final"],
+    retry: str | None,
+    final: bool,
 ) -> None:
     limited = {"anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": "1790791200"}
 
@@ -485,7 +586,12 @@ async def test_a_spent_usage_limit_routed_final_reaches_the_client_as_nothing_it
     named = {name.lower(): value for name, value in headers.items()}
     if final:
         # No limit for Claude Code to arm its continue on: neither the status, nor the headers, nor the error it reads.
-        assert (got, named.get("x-should-retry"), b"rate_limit_error" in body, limited.keys() & named.keys()) == (502, "false", False, set())
+        assert (got, named.get("x-should-retry"), b"rate_limit_error" in body, limited.keys() & named.keys()) == (
+            502,
+            "false",
+            False,
+            set(),
+        )
     else:
         assert (got, named.get("anthropic-ratelimit-unified-status"), body) == (429, "rejected", SPENT)
     # Heard as the limit it is, whatever the client was told.
@@ -495,25 +601,38 @@ async def test_a_spent_usage_limit_routed_final_reaches_the_client_as_nothing_it
 
 @pytest.mark.outside
 @pytest.mark.parametrize(("refusal", "final"), [("final", True), ("retried", False)])
-async def test_an_api_that_cannot_be_reached_is_final_when_routed_so(refusal: Literal["retried", "final"], final: bool, tmp_path: Path) -> None:
+async def test_an_api_that_cannot_be_reached_is_final_when_routed_so(
+    refusal: Literal["retried", "final"], final: bool, tmp_path: Path
+) -> None:
     seen: list[Observed] = []
     probe = web.AppRunner(web.Application())
     await probe.setup()
     await web.TCPSite(probe, "127.0.0.1", 0).start()
     dead = f"http://127.0.0.1:{probe.addresses[0][1]}"
     await probe.cleanup()
-    proxy = await serve_proxy(dead, seen.append, lambda _sent: Send(refusal=refusal, span=root(SYSTEM)), VirtualClock(epoch=datetime.fromtimestamp(7.0, UTC)), {}, tmp_path / "trusted.pem", lambda _: None)
+    proxy = await serve_proxy(
+        dead,
+        seen.append,
+        lambda _sent: Send(refusal=refusal, span=root(SYSTEM)),
+        VirtualClock(epoch=datetime.fromtimestamp(7.0, UTC)),
+        {},
+        tmp_path / "trusted.pem",
+        lambda _: None,
+    )
     try:
         status, headers, _ = await post(proxy)
     finally:
         await proxy.close()
     assert (status, headers.get("x-should-retry")) == (502, "false" if final else None)
     [exchange] = [observed for observed in seen if isinstance(observed, Exchanged)]
-    assert isinstance(exchange.reply, Unreached) and exchange.final is final
+    assert isinstance(exchange.reply, Unreached)
+    assert exchange.final is final
 
 
 @pytest.mark.outside
-async def test_a_client_that_hangs_up_mid_stream_ends_the_upstream_reply_and_is_recorded(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_a_client_that_hangs_up_mid_stream_ends_the_upstream_reply_and_is_recorded(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     upstream_ended = asyncio.Event()
 
     async def endless(request: web.Request) -> web.StreamResponse:
@@ -524,22 +643,28 @@ async def test_a_client_that_hangs_up_mid_stream_ends_the_upstream_reply_and_is_
             while True:
                 await response.write(sse("ping", '{"type":"ping"}'))
                 await asyncio.sleep(0.01)
-        except (ConnectionError, aiohttp.ClientConnectionResetError):
+        except ConnectionError:
             upstream_ended.set()
         return response
 
     _, wire = await serve(endless)
-    async with aiohttp.ClientSession() as client:
-        async with client.post(wire.proxy.through.origin + "/v1/messages", data=REQUEST, headers=admitted(wire.proxy)) as response:
-            await response.content.readany()
+    async with (
+        aiohttp.ClientSession() as client,
+        client.post(wire.proxy.through.origin + "/v1/messages", data=REQUEST, headers=admitted(wire.proxy)) as response,
+    ):
+        await response.content.readany()
     # The hang-up is the only way the rest stops coming, so both ends are waited on rather than timed.
     await asyncio.wait_for(asyncio.gather(wire.exchanged.wait(), upstream_ended.wait()), timeout=10)
     reply = only_exchange(wire).reply
-    assert isinstance(reply, Reached) and isinstance(reply.body, Garbled) and reply.body == Garbled("the proxy stopped reading the reply: its client hung up or hands stopped")
+    assert isinstance(reply, Reached)
+    assert isinstance(reply.body, Garbled)
+    assert reply.body == Garbled("the proxy stopped reading the reply: its client hung up or hands stopped")
 
 
 @pytest.mark.outside
-async def test_a_client_that_hangs_up_before_the_api_answers_ends_its_exchange_unfinished(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_a_client_that_hangs_up_before_the_api_answers_ends_its_exchange_unfinished(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     asked = asyncio.Event()
     released = asyncio.Event()
 
@@ -557,9 +682,12 @@ async def test_a_client_that_hangs_up_before_the_api_answers_ends_its_exchange_u
     finally:
         released.set()
     reply = only_exchange(wire).reply
-    assert isinstance(reply, Unfinished) and reply.reason == "cancelled before the API answered: its client hung up or hands stopped"
+    assert isinstance(reply, Unfinished)
+    assert reply.reason == "cancelled before the API answered: its client hung up or hands stopped"
     # Every Sent has its Exchanged, so nothing that holds an exchange from one to the other keeps it.
-    assert [seen.exchange for seen in wire.seen if isinstance(seen, Sent)] == [seen.exchange for seen in wire.seen if isinstance(seen, Exchanged)]
+    assert [seen.exchange for seen in wire.seen if isinstance(seen, Sent)] == [
+        seen.exchange for seen in wire.seen if isinstance(seen, Exchanged)
+    ]
 
 
 @pytest.mark.outside
@@ -576,11 +704,14 @@ async def test_a_request_upstream_that_raises_ends_its_exchange_naming_the_error
     # The handler raised, so aiohttp answered its own 500: the error was not swallowed.
     assert (status, upstream.asked) == (500, [])
     reply = only_exchange(wire).reply
-    assert isinstance(reply, Unfinished) and reply.reason == "RuntimeError: the client broke"
+    assert isinstance(reply, Unfinished)
+    assert reply.reason == "RuntimeError: the client broke"
 
 
 @pytest.mark.outside
-async def test_a_route_change_that_cannot_be_made_ends_its_exchange_naming_the_error(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]], monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_route_change_that_cannot_be_made_ends_its_exchange_naming_the_error(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
     upstream, wire = await serve(streamed)
     wire.route = lambda _sent: Send((Tail("a note"),), span=root(SYSTEM))
 
@@ -591,11 +722,14 @@ async def test_a_route_change_that_cannot_be_made_ends_its_exchange_naming_the_e
     status, _, _ = await post(wire.proxy)
     assert (status, upstream.asked) == (500, [])
     reply = only_exchange(wire).reply
-    assert isinstance(reply, Unfinished) and reply.reason == "KeyError: 'messages'"
+    assert isinstance(reply, Unfinished)
+    assert reply.reason == "KeyError: 'messages'"
 
 
 @pytest.mark.outside
-async def test_closing_the_proxy_mid_stream_stops_at_once_and_records_the_reply(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_closing_the_proxy_mid_stream_stops_at_once_and_records_the_reply(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     async def endless(request: web.Request) -> web.StreamResponse:
         response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await response.prepare(request)
@@ -608,17 +742,22 @@ async def test_closing_the_proxy_mid_stream_stops_at_once_and_records_the_reply(
         return response
 
     _, wire = await serve(endless)
-    async with aiohttp.ClientSession() as client:
-        async with client.post(wire.proxy.through.origin + "/v1/messages", data=REQUEST, headers=admitted(wire.proxy)) as response:
-            await response.content.readany()
-            # A stop does not wait on a reply that may stream for minutes.
-            await asyncio.wait_for(wire.proxy.close(), timeout=5)
+    async with (
+        aiohttp.ClientSession() as client,
+        client.post(wire.proxy.through.origin + "/v1/messages", data=REQUEST, headers=admitted(wire.proxy)) as response,
+    ):
+        await response.content.readany()
+        # A stop does not wait on a reply that may stream for minutes.
+        await asyncio.wait_for(wire.proxy.close(), timeout=5)
     reply = only_exchange(wire).reply
-    assert isinstance(reply, Reached) and reply.body == Garbled("the proxy stopped reading the reply: its client hung up or hands stopped")
+    assert isinstance(reply, Reached)
+    assert reply.body == Garbled("the proxy stopped reading the reply: its client hung up or hands stopped")
 
 
 @pytest.mark.outside
-async def test_a_chunk_is_heard_before_the_client_can_have_it(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_a_chunk_is_heard_before_the_client_can_have_it(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     # Whatever the client does once it has the bytes, its result line on stdout included, comes after hands heard them.
     rest = asyncio.Event()
 
@@ -634,15 +773,17 @@ async def test_a_chunk_is_heard_before_the_client_can_have_it(serve: Callable[[H
         return response
 
     _, wire = await serve(paused)
-    async with aiohttp.ClientSession() as client:
-        async with client.post(wire.proxy.through.origin + "/v1/messages", data=REQUEST, headers=admitted(wire.proxy)) as response:
-            got = b""
-            while not got.endswith(STREAM[2]):
-                got += await response.content.readany()
-            heard = [seen.event for seen in wire.seen if isinstance(seen, Heard)]
-            assert TextDelta(0, "hello ") in heard
-            rest.set()
-            await response.read()
+    async with (
+        aiohttp.ClientSession() as client,
+        client.post(wire.proxy.through.origin + "/v1/messages", data=REQUEST, headers=admitted(wire.proxy)) as response,
+    ):
+        got = b""
+        while not got.endswith(STREAM[2]):
+            got += await response.content.readany()
+        heard = [seen.event for seen in wire.seen if isinstance(seen, Heard)]
+        assert TextDelta(0, "hello ") in heard
+        rest.set()
+        await response.read()
 
 
 RESETS = datetime(2026, 9, 30, 18, 0, tzinfo=UTC).timestamp()
@@ -652,18 +793,36 @@ RESETS = datetime(2026, 9, 30, 18, 0, tzinfo=UTC).timestamp()
     ("status", "headers", "limit"),
     [
         # As the API refuses a subscription whose limit is spent, and as Claude Code reads it (hands-wire-6ic.gfq).
-        (429, {"anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": "1790791200"}, UsageLimitReached(RESETS)),
+        (
+            429,
+            {"anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": "1790791200"},
+            UsageLimitReached(RESETS),
+        ),
         (429, {"Anthropic-Ratelimit-Unified-Status": "rejected"}, UsageLimitReached(None)),
         # A reset no clock can show, not in seconds or not a number: the limit is still said, without when it lifts.
-        (429, {"anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": "soon"}, UsageLimitReached(None)),
-        (429, {"anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": "1790791200000000"}, UsageLimitReached(None)),
+        (
+            429,
+            {"anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": "soon"},
+            UsageLimitReached(None),
+        ),
+        (
+            429,
+            {"anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": "1790791200000000"},
+            UsageLimitReached(None),
+        ),
         # A throttle, not a spent limit, and an answer the limiter let through.
         (429, {"anthropic-ratelimit-unified-status": "allowed"}, None),
         (429, {}, None),
-        (200, {"anthropic-ratelimit-unified-status": "allowed", "anthropic-ratelimit-unified-reset": "1790791200"}, None),
+        (
+            200,
+            {"anthropic-ratelimit-unified-status": "allowed", "anthropic-ratelimit-unified-reset": "1790791200"},
+            None,
+        ),
     ],
 )
-def test_a_spent_usage_limit_is_read_from_the_answers_head(status: int, headers: dict[str, str], limit: UsageLimitReached | None) -> None:
+def test_a_spent_usage_limit_is_read_from_the_answers_head(
+    status: int, headers: dict[str, str], limit: UsageLimitReached | None
+) -> None:
     assert spent(status, headers) == limit
 
 
@@ -678,7 +837,11 @@ async def test_a_spent_usage_limit_is_heard_from_the_answers_head_before_the_cli
     async def refused(request: web.Request) -> web.StreamResponse:
         response = web.StreamResponse(
             status=429,
-            headers={"Content-Type": "application/json", "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-reset": "1790791200"},
+            headers={
+                "Content-Type": "application/json",
+                "anthropic-ratelimit-unified-status": "rejected",
+                "anthropic-ratelimit-unified-reset": "1790791200",
+            },
         )
         await response.prepare(request)
         await rest.wait()
@@ -688,8 +851,7 @@ async def test_a_spent_usage_limit_is_heard_from_the_answers_head_before_the_cli
 
     _, wire = await serve(refused)
     asked = asyncio.create_task(post(wire.proxy))
-    while not any(isinstance(seen, Answering) for seen in wire.seen):
-        await asyncio.sleep(0.01)
+    await patiently(lambda: any(isinstance(seen, Answering) for seen in wire.seen), moved=lambda: len(wire.seen))
     [answering] = [seen for seen in wire.seen if isinstance(seen, Answering)]
     assert (answering.status, answering.limit, asked.done()) == (429, UsageLimitReached(RESETS), False)
     rest.set()
@@ -699,21 +861,30 @@ async def test_a_spent_usage_limit_is_heard_from_the_answers_head_before_the_cli
 
 
 @pytest.mark.outside
-async def test_a_held_request_never_reaches_the_api_and_is_answered_with_the_routes_words(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_a_held_request_never_reaches_the_api_and_is_answered_with_the_routes_words(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     upstream, wire = await serve(streamed)
     wire.route = lambda _sent: Synthesize("(stayed silent)", root(SYSTEM))
     status, headers, body = await post(wire.proxy)
     assert upstream.asked == []
-    assert status == 200 and headers["Content-Type"].startswith("text/event-stream")
+    assert status == 200
+    assert headers["Content-Type"].startswith("text/event-stream")
     # A whole message with the one text block, ended, as the API would have streamed it.
     whole, rest = frames(body)
     assert rest == b""
     reply = assemble([parse(frame) for frame in whole], streamed=True)
     assert isinstance(reply, Written)
-    assert (reply.message.model, reply.message.content, reply.message.stop_reason) == ("claude-opus-5-5", (Text("(stayed silent)"),), "end_turn")
+    assert (reply.message.model, reply.message.content, reply.message.stop_reason) == (
+        "claude-opus-5-5",
+        (Text("(stayed silent)"),),
+        "end_turn",
+    )
     # Recorded with the message the bytes the client got carry.
     exchange = only_exchange(wire)
-    assert exchange.kind == MainTurn(None) and isinstance(exchange.reply, Synthetic) and exchange.reply.written == reply
+    assert exchange.kind == MainTurn(None)
+    assert isinstance(exchange.reply, Synthetic)
+    assert exchange.reply.written == reply
     assert [type(seen) for seen in wire.seen] == [Sent, Received, Exchanged]
     # Received as the client sent it: the bytes it posted and its own credentials.
     received = wire.seen[1]
@@ -723,7 +894,9 @@ async def test_a_held_request_never_reaches_the_api_and_is_answered_with_the_rou
 
 
 @pytest.mark.outside
-async def test_an_appended_request_reaches_the_api_with_the_tail_after_its_newest_block_and_says_so(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_an_appended_request_reaches_the_api_with_the_tail_after_its_newest_block_and_says_so(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     upstream, wire = await serve(streamed)
     wire.route = lambda _sent: Send((Tail("[hands] how they stand"),), span=root(SYSTEM))
     status, _, body = await post(wire.proxy)
@@ -731,7 +904,10 @@ async def test_an_appended_request_reaches_the_api_with_the_tail_after_its_newes
     [(_, _, asked_body)] = upstream.asked
     came = json.loads(REQUEST)
     [newest] = came["messages"]
-    assert json.loads(asked_body) == {**came, "messages": [{**newest, "content": [*newest["content"], {"type": "text", "text": "[hands] how they stand"}]}]}
+    assert json.loads(asked_body) == {
+        **came,
+        "messages": [{**newest, "content": [*newest["content"], {"type": "text", "text": "[hands] how they stand"}]}],
+    }
     exchange = only_exchange(wire)
     # The line says what was added and how big the request was as the client sent it.
     assert (exchange.changes, exchange.request_bytes) == ((Tail("[hands] how they stand"),), len(REQUEST))
@@ -742,7 +918,9 @@ UNIT = Span("4bf92f3577b34da6a3ce929d0e0e4736", "1111111111111111", "00f067aa0ba
 
 @pytest.mark.outside
 @pytest.mark.parametrize("route", [Send(span=UNIT), Synthesize("(stayed silent)", UNIT)], ids=["sent", "synthetic"])
-async def test_a_request_is_recorded_with_the_span_its_route_chose_sent_or_synthesized(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]], route: Route) -> None:
+async def test_a_request_is_recorded_with_the_span_its_route_chose_sent_or_synthesized(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]], route: Route
+) -> None:
     _, wire = await serve(streamed)
     wire.route = lambda _sent: route
     await post(wire.proxy)
@@ -750,7 +928,9 @@ async def test_a_request_is_recorded_with_the_span_its_route_chose_sent_or_synth
 
 
 @pytest.mark.outside
-async def test_a_request_the_tail_cannot_be_appended_to_goes_on_as_it_came(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_a_request_the_tail_cannot_be_appended_to_goes_on_as_it_came(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     upstream, wire = await serve(streamed)
     wire.route = lambda _sent: Send((Tail("tail"),), span=root(SYSTEM))
     errors: list[str] = []
@@ -765,7 +945,9 @@ async def test_a_request_the_tail_cannot_be_appended_to_goes_on_as_it_came(serve
 
 
 @pytest.mark.outside
-async def test_a_request_holding_a_string_cut_mid_emoji_still_goes_on_with_the_tail(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_a_request_holding_a_string_cut_mid_emoji_still_goes_on_with_the_tail(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     upstream, wire = await serve(streamed)
     wire.route = lambda _sent: Send((Tail("tail"),), span=root(SYSTEM))
     # JSON.stringify writes half a surrogate pair as its escape; parsed, it is a lone surrogate UTF-8 cannot encode.
@@ -773,21 +955,36 @@ async def test_a_request_holding_a_string_cut_mid_emoji_still_goes_on_with_the_t
     status, _, _ = await post(wire.proxy, body=cut)
     [(_, _, asked_body)] = upstream.asked
     [newest] = json.loads(asked_body)["messages"]
-    assert (status, newest["content"][0]["text"], newest["content"][-1], only_exchange(wire).changes) == (200, "hi \ud83d", {"type": "text", "text": "tail"}, (Tail("tail"),))
+    assert (status, newest["content"][0]["text"], newest["content"][-1], only_exchange(wire).changes) == (
+        200,
+        "hi \ud83d",
+        {"type": "text", "text": "tail"},
+        (Tail("tail"),),
+    )
 
 
 @pytest.mark.outside
-async def test_a_held_request_that_did_not_ask_for_a_stream_is_answered_whole(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_a_held_request_that_did_not_ask_for_a_stream_is_answered_whole(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     upstream, wire = await serve(streamed)
     wire.route = lambda _sent: Synthesize("(interrupted)", root(SYSTEM))
     status, headers, body = await post(wire.proxy, REQUEST.replace(b'"stream": true', b'"stream": false'))
-    assert upstream.asked == [] and status == 200 and headers["Content-Type"].startswith("application/json")
+    assert upstream.asked == []
+    assert status == 200
+    assert headers["Content-Type"].startswith("application/json")
     answer = json.loads(body)
-    assert (answer["content"], answer["stop_reason"], answer["model"]) == ([{"type": "text", "text": "(interrupted)"}], "end_turn", "claude-opus-5-5")
+    assert (answer["content"], answer["stop_reason"], answer["model"]) == (
+        [{"type": "text", "text": "(interrupted)"}],
+        "end_turn",
+        "claude-opus-5-5",
+    )
 
 
 @pytest.mark.outside
-async def test_a_route_that_raises_is_logged_and_the_request_goes_on_as_it_came(serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]]) -> None:
+async def test_a_route_that_raises_is_logged_and_the_request_goes_on_as_it_came(
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+) -> None:
     upstream, wire = await serve(streamed)
 
     def broken(_sent: Sent) -> Route:
@@ -800,17 +997,33 @@ async def test_a_route_that_raises_is_logged_and_the_request_goes_on_as_it_came(
         status, _, body = await post(wire.proxy)
     finally:
         logger.remove(sink)
-    assert (status, body) == (200, b"".join(STREAM)) and len(upstream.asked) == 1
+    assert (status, body) == (200, b"".join(STREAM))
+    assert len(upstream.asked) == 1
     assert [error.startswith("the proxy's route failed") for error in errors] == [True]
     # Routed by nobody, it is made for no unit of work: the root of a trace of its own, at the sizes OTLP carries.
     span = only_exchange(wire).span
-    assert span.parent_id is None and (len(span.trace_id), len(span.span_id)) == (32, 16)
+    assert span.parent_id is None
+    assert (len(span.trace_id), len(span.span_id)) == (32, 16)
 
 
 def test_the_daemon_keeps_one_audit_line_per_exchange_and_nothing_per_event() -> None:
     lines: list[Entry] = []
     observe = wire_to(lines.append)
-    exchange = Exchanged("e1", None, MainTurn(None), None, "POST", "/v1/messages", 1, (), 1.0, 2.0, Unreached("refused", 3.0), False, root(SYSTEM))
+    exchange = Exchanged(
+        "e1",
+        None,
+        MainTurn(None),
+        None,
+        "POST",
+        "/v1/messages",
+        1,
+        (),
+        1.0,
+        2.0,
+        Unreached("refused", 3.0),
+        False,
+        root(SYSTEM),
+    )
     observe(Sent("e1", None, MainTurn(None), None, None))
     observe(Heard("e1", TextDelta(0, "hi")))
     observe(exchange)
@@ -825,7 +1038,9 @@ def test_a_request_hands_cannot_read_is_warned_about_with_all_it_said() -> None:
         sent_of(SYSTEM, {"x-claude-code-request-class": "dreaming"}, "/v1/messages", body)
     finally:
         logger.remove(sink)
-    assert len(logged) == 1 and "'dreaming', a class hands does not know" in logged[0] and logged[0].endswith(body.decode())
+    assert len(logged) == 1
+    assert "'dreaming', a class hands does not know" in logged[0]
+    assert logged[0].endswith(body.decode())
 
 
 MALFORMED = b'{"type":"error","error":{"type":"invalid_request_error","message":"messages.0: role \'system\' must precede an \'assistant\' message or end the array"}}'
@@ -837,9 +1052,19 @@ TOO_LONG = b'{"type":"error","error":{"type":"invalid_request_error","message":"
     ("route", "status", "said", "told"),
     [
         # hands changed it and the API named one of its messages: hands' bug, by index and role.
-        (Send((Tail("tail"),), span=root(SYSTEM)), 400, MALFORMED, "hands' bug: hands changed (1 changes) exchange req-1 and the API refused it 400 (request-id req_9): messages.0 is role 'user';"),
+        (
+            Send((Tail("tail"),), span=root(SYSTEM)),
+            400,
+            MALFORMED,
+            "hands' bug: hands changed (1 changes) exchange req-1 and the API refused it 400 (request-id req_9): messages.0 is role 'user';",
+        ),
         # hands wrote all of it: hands' bug, whether or not the 400 names a message.
-        (Send(built=True, span=root(SYSTEM)), 400, TOO_LONG, "hands' bug: hands built exchange req-1 and the API refused it 400 (request-id req_9): "),
+        (
+            Send(built=True, span=root(SYSTEM)),
+            400,
+            TOO_LONG,
+            "hands' bug: hands built exchange req-1 and the API refused it 400 (request-id req_9): ",
+        ),
         # A 4xx that is not a 400 (a spent limit, expired auth) says nothing of the request's shape.
         (Send(built=True, span=root(SYSTEM)), 429, TOO_LONG, None),
         # The client's own request, untouched: Claude Code's to own.
@@ -850,10 +1075,16 @@ TOO_LONG = b'{"type":"error","error":{"type":"invalid_request_error","message":"
     ids=["changed", "built", "built-429", "untouched", "5xx"],
 )
 async def test_a_400_on_a_request_hands_built_or_changed_is_logged_as_hands_bug(
-    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]], route: Send, status: int, said: bytes, told: str | None
+    serve: Callable[[Handler], Awaitable[tuple[Upstream, Wire]]],
+    route: Send,
+    status: int,
+    said: bytes,
+    told: str | None,
 ) -> None:
     async def refused(_request: web.Request) -> web.Response:
-        return web.Response(status=status, body=said, headers={"Content-Type": "application/json", "request-id": "req_9"})
+        return web.Response(
+            status=status, body=said, headers={"Content-Type": "application/json", "request-id": "req_9"}
+        )
 
     _, wire = await serve(refused)
     wire.route = lambda _sent: route
@@ -864,6 +1095,8 @@ async def test_a_400_on_a_request_hands_built_or_changed_is_logged_as_hands_bug(
     finally:
         logger.remove(sink)
     exchange = only_exchange(wire).exchange
-    assert [error.replace(exchange, "req-1", 1)[: len(told or "")] for error in errors] == ([] if told is None else [told])
+    assert [error.replace(exchange, "req-1", 1)[: len(told or "")] for error in errors] == (
+        [] if told is None else [told]
+    )
     # A refusal that names no message is not given one.
     assert all(("is role" in error) == ("is role" in (told or "")) for error in errors)

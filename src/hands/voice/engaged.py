@@ -20,10 +20,10 @@ import asyncio
 import concurrent.futures
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
-from typing import Any, Literal, cast, get_args
+from typing import Any, Literal, cast, get_args, override
 
 import numpy as np
 from pipecat.audio.turn.base_turn_analyzer import EndOfTurnState
@@ -37,15 +37,34 @@ from hands.sessions import wide
 from hands.sessions.wide import WideEvent, annotate, count, unit
 from hands.threads import off_loop
 from hands.voice import loads, mlxthread, voiceturn
-from hands.voice.mlxthread import OnMLX
 from hands.voice.clips import Trigger
-from hands.voice.desk import AnswerWindowClosed, AnswerWindowOpened, Anew, Chosen, Closer, Desk, Event, Keyed, Leveled, Made, ModelsLoaded, NoAnswerWindow, Served, Unopened, Woken, anew, hears, step, turn_of
+from hands.voice.desk import (
+    Anew,
+    AnswerWindowClosed,
+    AnswerWindowOpened,
+    Chosen,
+    Closer,
+    Desk,
+    Event,
+    Keyed,
+    Leveled,
+    Made,
+    ModelsLoaded,
+    NoAnswerWindow,
+    Served,
+    Unopened,
+    Woken,
+    anew,
+    hears,
+    step,
+    turn_of,
+)
 from hands.voice.handsvoice import HandsQuiet, HandsVoice
 from hands.voice.listening import LEVELS, Choice, Driving
+from hands.voice.mlxthread import OnMLX
 from hands.voice.shortcut import KeyEvent, Move
 from hands.voice.turnlife import Ears, Life
 from hands.voice.voiceturn import Judging, TurnEnded
-
 
 # The silence that ends speech: a pause between words is shorter, so it is inside the speech. At Pipecat's 0.2 s, tuned
 # for Smart Turn, Smart Turn judged every such pause, and a phrase said before one read to it as complete, so each
@@ -71,15 +90,17 @@ def fetched() -> Callable[[OnMLX], Any]:
     from the directory fetched, on the MLX thread, which a download never holds up. [LAW:types-are-the-program] a load
     given a directory reads it alone, so the load never asks the hub."""
     # mlx-audio ships no types.
-    from mlx_audio.utils import get_model_name_parts, get_model_path  # pyright: ignore[reportMissingTypeStubs, reportUnknownVariableType]
-    from mlx_audio.vad import load  # pyright: ignore[reportMissingTypeStubs, reportUnknownVariableType]
+    from mlx_audio.utils import get_model_name_parts, get_model_path
+    from mlx_audio.vad import load
 
     # [LAW:one-source-of-truth] fetched as mlx-audio's load fetches it.
     port = _unported(lambda: get_model_path(SMART_TURN, revision=SMART_TURN_REVISION))
     # [LAW:no-silent-failure] strict: a weight the port's loader no longer maps fails the load, where it would be left at
     # random and every verdict after it noise. [LAW:one-source-of-truth] the port's class is told by its repository's
     # name, as a load by that name tells it.
-    return lambda on: _unported(lambda: cast(Any, load(port, strict=True, model_name_parts=get_model_name_parts(SMART_TURN))))
+    return lambda on: _unported(
+        lambda: cast(Any, load(port, strict=True, model_name_parts=get_model_name_parts(SMART_TURN)))
+    )
 
 
 def _unported[T](got: Callable[[], T]) -> T:
@@ -110,7 +131,8 @@ class SmartTurn(BaseSmartTurn):
         self.warmup_secs = clock.now() - started
 
     @property
-    def _model_executor(self) -> concurrent.futures.Executor:  # pyright: ignore[reportIncompatibleMethodOverride]
+    @override
+    def _model_executor(self) -> concurrent.futures.Executor:
         # [LAW:locality-or-seam] exception: Pipecat judges each segment on the executor this property gives, a thread of
         # the analyzer's own as it builds it, and types it as that ThreadPoolExecutor though it only submits to it. It is
         # the MLX thread here, where the port runs, so no thread of Pipecat's waits on MLX, and the time Pipecat puts on a
@@ -177,7 +199,9 @@ class Models:
 
 
 @asynccontextmanager
-async def loaded(clock: Clock, sample_rate: int, emit: Callable[[WideEvent], None], name: Literal["desk.loaded", "phone.loaded"]) -> AsyncGenerator[Models]:
+async def loaded(
+    clock: Clock, sample_rate: int, emit: Callable[[WideEvent], None], name: Literal["desk.loaded", "phone.loaded"]
+) -> AsyncGenerator[Models]:
     """Both models, loaded off the loop as their own unit of work, `name`, Smart Turn judging at a turn's latency from the
     first verdict, for as long as what hears with them does: the desk (`desk.loaded`) or the phone (`phone.loaded`)."""
     async with AsyncExitStack() as held:
@@ -216,7 +240,12 @@ _COUNTED: tuple[str, ...] = (
     *(_named("to", level) for level in LEVELS),
     *(_named("no_window", why) for why in get_args(Unopened)),
     *(_named("closed", closer) for closer in get_args(Closer)),
-    "held_open", "ended_on_silence", "heard", "wake_words", "hands_quiet", "windows",
+    "held_open",
+    "ended_on_silence",
+    "heard",
+    "wake_words",
+    "hands_quiet",
+    "windows",
 )
 
 # The wake word a buffer of the desk's microphone ends with, if it does (`hands.voice.wake`), heard afresh from it when
@@ -322,7 +351,9 @@ async def drive(
                                 begun, heard_anew = heard_anew == "afresh", None
                                 # Smart Turn hears speech only with no key down, so the room it hears otherwise is
                                 # trimmed as silence is.
-                                detected = await life.hear(audio, not isinstance(desk.phase, Keyed), turn_of(desk.phase))
+                                detected = await life.hear(
+                                    audio, not isinstance(desk.phase, Keyed), turn_of(desk.phase)
+                                )
                                 # The wake word's model is run only where it can open a turn.
                                 wake = await woken(audio, begun) if desk.level == "wake word" else None
                                 heard.extend(detected.told(() if wake is None else (wake,)))
@@ -341,7 +372,11 @@ async def drive(
                     was_turn, turn = turn_of(was.phase), turn_of(desk.phase)
                     if was_turn != turn:
                         _models(life).moved(was_turn, turn)
-                        if voiceturn.closed(was_turn, turn) is not None and isinstance(each, TurnEnded) and each.by == "silence":
+                        if (
+                            voiceturn.closed(was_turn, turn) is not None
+                            and isinstance(each, TurnEnded)
+                            and each.by == "silence"
+                        ):
                             count(ended_on_silence=1)
                     # Afresh is speech under way starting too, and more.
                     if heard_anew != "afresh":

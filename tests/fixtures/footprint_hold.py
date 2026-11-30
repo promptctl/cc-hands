@@ -24,7 +24,7 @@ def mlx_array(size: int) -> object:
     # Split keys are raw Threefry bits. mx.random.randint is neither: it scales a float32 uniform, whose low bits are
     # zeros, through a float32 buffer the size of its output.
     held = mx.random.split(mx.random.key(0), size // 8).view(mx.uint8)
-    mx.eval(held)  # pyright: ignore[reportUnknownMemberType]
+    mx.eval(held)
     return held
 
 

@@ -17,7 +17,8 @@ from pipecat.processors.filters.identity_filter import IdentityFilter
 from hands.virtualclock import VirtualClock
 from hands.voice.clips import Clip
 from hands.voice.latency import LatencyObserver
-from hands.voice.milestone import ClipDiscarded as Discarded, ClipOpened, ClipReleased, Told, TurnUnopened
+from hands.voice.milestone import ClipDiscarded as Discarded
+from hands.voice.milestone import ClipOpened, ClipReleased, Told, TurnUnopened
 from hands.voice.turnstop import ClipDiscarded, ClipSent, KeyOpened, TurnOpened, TurnResolved, TurnUnheard, Words
 
 # The clip owner, and the boundary after it: a frame is pushed first by the processor that made it, and every push of
@@ -36,7 +37,9 @@ async def observed(*frames: Frame) -> tuple[list[str], list[Told]]:
         for frame in frames:
             source = BETWEEN if frame.id in pushed else CLIPS
             pushed.add(frame.id)
-            await observer.on_push_frame(FramePushed(source=source, destination=None, frame=frame, direction=None, timestamp=0))  # pyright: ignore[reportArgumentType]
+            await observer.on_push_frame(
+                FramePushed(source=source, destination=None, frame=frame, direction=None, timestamp=0)
+            )
     finally:
         logger.remove(sink)
     return lines, milestones
@@ -79,7 +82,21 @@ async def test_an_answered_turn_is_told_milestone_by_milestone_each_once_however
     token = LLMTextFrame("Hi")
     speaking = BotStartedSpeakingFrame()
     ended = UserStoppedSpeakingFrame()
-    milestones = await told(opening, opening, release, release, transcript, transcript, resolved(1), ended, ended, token, token, speaking, speaking)
+    milestones = await told(
+        opening,
+        opening,
+        release,
+        release,
+        transcript,
+        transcript,
+        resolved(1),
+        ended,
+        ended,
+        token,
+        token,
+        speaking,
+        speaking,
+    )
     assert milestones == [*by_the_key(1), "transcript", "first LLM token", "first audio"]
 
 
@@ -92,7 +109,10 @@ async def test_a_release_still_crossing_boundaries_as_the_next_clip_opens_is_one
 
 async def test_a_release_names_the_clip_it_sent() -> None:
     phone = Clip(1, "phone button")
-    assert await told(KeyOpened(clip=phone, turn=4), ClipSent(clip=phone)) == [ClipOpened(phone, 4), ClipReleased(phone)]
+    assert await told(KeyOpened(clip=phone, turn=4), ClipSent(clip=phone)) == [
+        ClipOpened(phone, 4),
+        ClipReleased(phone),
+    ]
 
 
 async def test_words_typed_open_no_turn_of_the_key_and_are_told_only_as_released() -> None:
@@ -106,7 +126,10 @@ def discarded(number: int) -> ClipDiscarded:
 
 async def test_a_clip_thrown_away_is_told_once_as_discarded_naming_it_and_never_as_released() -> None:
     thrown = discarded(1)
-    assert await told(opened(1), thrown, thrown, resolved(1), UserStoppedSpeakingFrame()) == [ClipOpened(clip(1), 0), Discarded(clip(1))]
+    assert await told(opened(1), thrown, thrown, resolved(1), UserStoppedSpeakingFrame()) == [
+        ClipOpened(clip(1), 0),
+        Discarded(clip(1)),
+    ]
 
 
 async def test_a_turn_the_clip_owner_never_heard_open_is_told_once_as_unopened_and_opens_no_window() -> None:
@@ -130,10 +153,29 @@ async def test_a_wordless_turn_that_took_nothing_over_leaves_the_reply_on_its_wa
 ) -> None:
     """A turn the voice opened that heard no words cut nothing off, so the reply still coming answers the turn before;
     one that took over cut that reply off, so what hands says next answers nothing."""
-    asked: list[Frame] = [opened(1), UserStartedSpeakingFrame(), sent(1), Words(text="hello", user_id="u", timestamp="t"), resolved(1), UserStoppedSpeakingFrame()]
-    noise: list[Frame] = [opened(2), *([UserStartedSpeakingFrame()] if took_over else []), sent(2), resolved(2), UserStoppedSpeakingFrame()]
+    asked: list[Frame] = [
+        opened(1),
+        UserStartedSpeakingFrame(),
+        sent(1),
+        Words(text="hello", user_id="u", timestamp="t"),
+        resolved(1),
+        UserStoppedSpeakingFrame(),
+    ]
+    noise: list[Frame] = [
+        opened(2),
+        *([UserStartedSpeakingFrame()] if took_over else []),
+        sent(2),
+        resolved(2),
+        UserStoppedSpeakingFrame(),
+    ]
     lines, milestones = await observed(*asked, *noise, LLMTextFrame("Hi"), BotStartedSpeakingFrame())
-    assert milestones == [*by_the_key(1), "transcript", *by_the_key(2), "no words", *(["first LLM token", "first audio"] if answered else [])]
+    assert milestones == [
+        *by_the_key(1),
+        "transcript",
+        *by_the_key(2),
+        "no words",
+        *(["first LLM token", "first audio"] if answered else []),
+    ]
     assert (lines[-1] == "latency: first audio, answering no user turn") is not answered
 
 
@@ -141,7 +183,15 @@ async def test_the_last_turns_cut_still_crossing_boundaries_takes_nothing_over_f
     """Every frame is pushed once per boundary it crosses, so the last turn's cut is still being pushed after its stop
     began the next turn: it is the last turn's, numbered ahead of that stop."""
     cut = UserStartedSpeakingFrame()
-    asked: list[Frame] = [opened(1), cut, sent(1), Words(text="hello", user_id="u", timestamp="t"), resolved(1), UserStoppedSpeakingFrame(), cut]
+    asked: list[Frame] = [
+        opened(1),
+        cut,
+        sent(1),
+        Words(text="hello", user_id="u", timestamp="t"),
+        resolved(1),
+        UserStoppedSpeakingFrame(),
+        cut,
+    ]
     noise: list[Frame] = [opened(2), sent(2), resolved(2), UserStoppedSpeakingFrame()]
     milestones = await told(*asked, *noise, LLMTextFrame("Hi"), BotStartedSpeakingFrame())
     assert milestones == [*by_the_key(1), "transcript", *by_the_key(2), "no words", "first LLM token", "first audio"]
@@ -150,9 +200,18 @@ async def test_the_last_turns_cut_still_crossing_boundaries_takes_nothing_over_f
 async def test_a_reply_that_finished_while_a_wordless_turn_was_open_is_not_given_back_its_window() -> None:
     """Its audio played out while the user's turn held another window, so it closed as any answered window does: what
     hands says next answers nothing."""
-    asked: list[Frame] = [opened(1), UserStartedSpeakingFrame(), sent(1), Words(text="hello", user_id="u", timestamp="t"), resolved(1), UserStoppedSpeakingFrame()]
+    asked: list[Frame] = [
+        opened(1),
+        UserStartedSpeakingFrame(),
+        sent(1),
+        Words(text="hello", user_id="u", timestamp="t"),
+        resolved(1),
+        UserStoppedSpeakingFrame(),
+    ]
     noise: list[Frame] = [opened(2), sent(2), BotStoppedSpeakingFrame(), resolved(2), UserStoppedSpeakingFrame()]
-    lines, milestones = await observed(*asked, LLMTextFrame("Hi"), BotStartedSpeakingFrame(), *noise, BotStartedSpeakingFrame())
+    lines, milestones = await observed(
+        *asked, LLMTextFrame("Hi"), BotStartedSpeakingFrame(), *noise, BotStartedSpeakingFrame()
+    )
     assert milestones == [*by_the_key(1), "transcript", "first LLM token", "first audio", *by_the_key(2), "no words"]
     assert lines[-1] == "latency: first audio, answering no user turn"
 
@@ -188,8 +247,16 @@ async def test_a_clip_with_no_words_in_a_turn_that_has_some_is_still_answered_an
         LLMTextFrame("Hi"),
         BotStartedSpeakingFrame(),
     )
-    assert milestones == [*by_the_key(1), ClipOpened(clip(2), 1), "transcript", ClipReleased(clip(2)), "first LLM token", "first audio"]
-    assert lines[-1].startswith("latency: first audio") and "after key release" in lines[-1]
+    assert milestones == [
+        *by_the_key(1),
+        ClipOpened(clip(2), 1),
+        "transcript",
+        ClipReleased(clip(2)),
+        "first LLM token",
+        "first audio",
+    ]
+    assert lines[-1].startswith("latency: first audio")
+    assert "after key release" in lines[-1]
 
 
 async def test_a_clip_thrown_away_after_a_turn_was_sent_says_nothing_of_the_reply_still_awaited() -> None:
@@ -215,7 +282,9 @@ async def test_a_stage_failing_while_a_release_waits_is_told_as_failed_and_never
     """Whisper pushes its error and then says it is done with the clip, so the turn ends with no words in it: the page
     and the log would both say the user said nothing. What hands says next is the failure, and no answer."""
     error = ErrorFrame("Whisper could not transcribe clip 1")
-    lines, milestones = await observed(opened(1), sent(1), error, error, resolved(1), UserStoppedSpeakingFrame(), BotStartedSpeakingFrame())
+    lines, milestones = await observed(
+        opened(1), sent(1), error, error, resolved(1), UserStoppedSpeakingFrame(), BotStartedSpeakingFrame()
+    )
     assert milestones == [*by_the_key(1), "failed"]
     assert lines[-1] == "latency: first audio, answering no user turn"
 
@@ -268,7 +337,9 @@ async def test_one_utterance_nobody_asked_for_is_one_line_however_often_it_is_an
 
 
 async def test_the_next_utterance_is_its_own_line_once_the_speaker_has_stopped() -> None:
-    lines = await logged(BotStartedSpeakingFrame(), BotStartedSpeakingFrame(), BotStoppedSpeakingFrame(), BotStartedSpeakingFrame())
+    lines = await logged(
+        BotStartedSpeakingFrame(), BotStartedSpeakingFrame(), BotStoppedSpeakingFrame(), BotStartedSpeakingFrame()
+    )
     assert lines == ["latency: first audio, answering no user turn"] * 2
 
 
@@ -326,7 +397,8 @@ async def test_a_barge_in_keeps_the_turn_it_opened_while_the_speaker_is_stopping
         sent(2),
         Words(text="second", user_id="u", timestamp="t"),
     )
-    assert lines[-1].startswith("latency: transcript") and "after key release" in lines[-1]
+    assert lines[-1].startswith("latency: transcript")
+    assert "after key release" in lines[-1]
 
 
 async def test_a_barge_in_over_a_still_pushing_utterance_keeps_its_own_measurement() -> None:

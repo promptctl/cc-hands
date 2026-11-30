@@ -27,7 +27,6 @@ from pathlib import Path
 from typing import Self
 
 import pytest
-
 from agreement import digest
 from costs import module, rows
 
@@ -79,8 +78,13 @@ class Costs:
         try:
             data = json.loads(path.read_text())
             seconds = [data["fallback"], *data["tests"].values(), *data["setups"].values()]
-            if not all(isinstance(each, (int, float)) and not isinstance(each, bool) and math.isfinite(each) and each >= 0 for each in seconds):
-                raise ValueError("fallback, and each test's and each module's setup, are seconds: numbers from 0, and nothing else")
+            if not all(
+                isinstance(each, (int, float)) and not isinstance(each, bool) and math.isfinite(each) and each >= 0
+                for each in seconds
+            ):
+                raise ValueError(
+                    "fallback, and each test's and each module's setup, are seconds: numbers from 0, and nothing else"
+                )
             return cls(**data)
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise ValueError(f"{path}: {type(error).__name__}: {error}") from error
@@ -102,7 +106,10 @@ def partition(tests: Sequence[str], costs: Costs, total: int) -> list[Packed]:
     by_module: dict[str, list[str]] = defaultdict(list)
     for test in sorted(set(tests)):
         by_module[module(test)].append(test)
-    share = (sum(costs.of(test) for held in by_module.values() for test in held) + sum(costs.setup(name) for name in by_module)) / total
+    share = (
+        sum(costs.of(test) for held in by_module.values() for test in held)
+        + sum(costs.setup(name) for name in by_module)
+    ) / total
     units: list[tuple[float, list[str]]] = []
     for name, held in by_module.items():
         whole = costs.setup(name) + sum(costs.of(test) for test in held)
@@ -118,7 +125,7 @@ def partition(tests: Sequence[str], costs: Costs, total: int) -> list[Packed]:
                 loads[shard] += costs.setup(module(test))
             loads[shard] += costs.of(test)
             kept[shard].add(test)
-    return [Packed(frozenset(held), seconds) for held, seconds in zip(kept, loads)]
+    return [Packed(frozenset(held), seconds) for held, seconds in zip(kept, loads, strict=True)]
 
 
 @dataclass
@@ -145,7 +152,9 @@ class Sharding:
         kept = [item for item in items if item.nodeid in packed.tests]
         # [LAW:no-silent-failure] a shard with no test is a job that passes having run nothing.
         if items and not kept:
-            raise pytest.UsageError(f"shard {self.shard} holds none of the {len(items)} tests collected: it is a shard of more jobs than there are tests")
+            raise pytest.UsageError(
+                f"shard {self.shard} holds none of the {len(items)} tests collected: it is a shard of more jobs than there are tests"
+            )
         config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in packed.tests])
         items[:] = kept
 
@@ -171,10 +180,16 @@ class Sharding:
         if self.packed is None:
             terminalreporter.line(self.uncut)
             return
-        terminalreporter.line(f"setup, call and teardown: {sum(self.setups.values()) + sum(self.spent.values()):.1f} s, packed at {self.packed.seconds:.1f} s")
-        for test in sorted(test for test, seconds in self.spent.items() if seconds >= UNPRICED and test not in self.costs.tests):
+        terminalreporter.line(
+            f"setup, call and teardown: {sum(self.setups.values()) + sum(self.spent.values()):.1f} s, packed at {self.packed.seconds:.1f} s"
+        )
+        for test in sorted(
+            test for test, seconds in self.spent.items() if seconds >= UNPRICED and test not in self.costs.tests
+        ):
             terminalreporter.line(f"cost {self.spent[test]:.1f} s and not in tests/shard-costs.json: {test}")
-        for name in sorted(name for name, seconds in self.setups.items() if seconds >= UNPRICED and name not in self.costs.setups):
+        for name in sorted(
+            name for name, seconds in self.setups.items() if seconds >= UNPRICED and name not in self.costs.setups
+        ):
             terminalreporter.line(f"setup cost {self.setups[name]:.1f} s and not in tests/shard-costs.json: {name}")
 
 

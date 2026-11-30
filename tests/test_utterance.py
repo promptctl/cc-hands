@@ -5,31 +5,30 @@ import asyncio
 import threading
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import Literal, cast, override
 
 import numpy as np
 import pytest
+from conftest import patiently, running
 from pipecat.frames.frames import Frame, InterruptionFrame, OutputAudioRawFrame, TTSAudioRawFrame, TTSSpeakFrame
 from pipecat.observers.base_observer import FramePushed
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.transports.local.audio import LocalAudioTransportParams
+from test_microphone import FreshPortAudio, Room, _phone
+from test_synthesis import speech
 
-from hands.virtualclock import VirtualClock
 from hands.clock import SYSTEM
 from hands.core.effects import SessionGone
 from hands.core.session import SessionId
 from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
-from hands.voice.synthesis import Made, SpeakingIn, Synthesis
-from test_synthesis import speech
-from hands.voice.utterance import Audible, Resumed, Utterance, Utterances, Uttered, Uttering, uttering
-
-from conftest import running
-from hands.voice.handsvoice import HandsQuiet, HandsSpeaking, HandsVoice
+from hands.virtualclock import VirtualClock
 from hands.voice.devicechoice import DefaultDevices, Hardware
+from hands.voice.handsvoice import HandsQuiet, HandsSpeaking, HandsVoice
 from hands.voice.microphone import KeyedAudioTransport, Pull
 from hands.voice.ptt import PushToTalk
-from pipecat.transports.local.audio import LocalAudioTransportParams
-from test_microphone import FreshPortAudio, Room, _phone  # pyright: ignore[reportPrivateUsage]
+from hands.voice.synthesis import Made, SpeakingIn, Synthesis
+from hands.voice.utterance import Audible, Resumed, Utterance, Utterances, Uttered, Uttering, uttering
 
 API = SessionId("api")
 GONE = SessionGone(API)
@@ -41,7 +40,11 @@ AUDIO = OutputAudioRawFrame(audio=b"\x00\x00" * 160, sample_rate=16_000, num_cha
 def synthesized(frames: int) -> list[Frame]:
     """One synthesis of hands' TTS as it reaches the speaker: `frames` frames of 100 ms of sound, led on and made."""
     synthesis = Synthesis("alba", "Hands here.", begun(SYSTEM))
-    return [SpeakingIn(synthesis), *(TTSAudioRawFrame(b"\x01\x00" * 1600, 16_000, 1) for _ in range(frames)), Made(synthesis, 0.01, frames * 0.1, None)]
+    return [
+        SpeakingIn(synthesis),
+        *(TTSAudioRawFrame(b"\x01\x00" * 1600, 16_000, 1) for _ in range(frames)),
+        Made(synthesis, 0.01, frames * 0.1, None),
+    ]
 
 
 @dataclass
@@ -56,13 +59,17 @@ class Rig:
     async def played(self, frames: Sequence[Frame]) -> None:
         """Each frame pushed by the output transport, in order, as it plays it."""
         for frame in frames:
-            await self.audible.on_push_frame(FramePushed(self.output, FrameProcessor(), frame, FrameDirection.DOWNSTREAM, 0))
+            await self.audible.on_push_frame(
+                FramePushed(self.output, FrameProcessor(), frame, FrameDirection.DOWNSTREAM, 0)
+            )
 
     async def event(self) -> WideEvent:
+        def utterances() -> list[WideEvent]:
+            return [entry for entry in self.recorded if isinstance(entry, WideEvent) and entry.event == "utterance"]
+
         async with asyncio.timeout(5):
-            while not (events := [entry for entry in self.recorded if isinstance(entry, WideEvent) and entry.event == "utterance"]):
-                await asyncio.sleep(0.01)
-        [event] = events
+            await patiently(lambda: bool(utterances()), lambda: len(self.recorded))
+        [event] = utterances()
         return event
 
 
@@ -92,7 +99,13 @@ async def test_an_announcement_spoken_is_one_event_with_its_first_audio_timed_fr
     rig.clock.advance(1.0)
     await rig.played([AUDIO, close])
     event = await rig.event()
-    assert (event.outcome, event.facts["fate"], event.facts["first_audio_ms"], event.facts["session"], event.facts["heard"]) == ("ok", "played", 250.0, API, GONE)
+    assert (
+        event.outcome,
+        event.facts["fate"],
+        event.facts["first_audio_ms"],
+        event.facts["session"],
+        event.facts["heard"],
+    ) == ("ok", "played", 250.0, API, GONE)
     assert [type(frame) for frame in (lead, line, close)] == [Uttering, TTSSpeakFrame, Uttered]
 
 
@@ -103,14 +116,30 @@ async def test_an_announcement_spoken_is_one_event_with_its_first_audio_timed_fr
         pytest.param(("lead", "audio", "barge-in", "close"), "barged_in", id="a barge-in over it"),
         pytest.param(("lead", "barge-in", "close"), "barged_in", id="a barge-in before its first audio"),
         pytest.param(("close",), "barged_in", id="a barge-in that dropped it before it reached the speaker"),
-        pytest.param(("lead", "audio", "barge-in", "resume", "audio", "close"), "played", id="a barge-in the turn saying it went on through"),
-        pytest.param(("barge-in", "resume", "audio", "close"), "played", id="a barge-in the turn went on through, that dropped its lead"),
+        pytest.param(
+            ("lead", "audio", "barge-in", "resume", "audio", "close"),
+            "played",
+            id="a barge-in the turn saying it went on through",
+        ),
+        pytest.param(
+            ("barge-in", "resume", "audio", "close"),
+            "played",
+            id="a barge-in the turn went on through, that dropped its lead",
+        ),
     ],
 )
-async def test_what_of_an_utterance_was_heard_is_read_off_the_output_transport(rig: Rig, steps: Sequence[Step], fate: str) -> None:
+async def test_what_of_an_utterance_was_heard_is_read_off_the_output_transport(
+    rig: Rig, steps: Sequence[Step], fate: str
+) -> None:
     utterance = rig.utterances.heard(API, GONE)
     lead, _, close = said(utterance)
-    pushed: dict[Step, Frame] = {"lead": lead, "audio": AUDIO, "barge-in": InterruptionFrame(), "resume": Resumed((utterance,)), "close": close}
+    pushed: dict[Step, Frame] = {
+        "lead": lead,
+        "audio": AUDIO,
+        "barge-in": InterruptionFrame(),
+        "resume": Resumed((utterance,)),
+        "close": close,
+    }
     await rig.played([pushed[step] for step in steps])
     assert (await rig.event()).facts["fate"] == fate
 
@@ -120,7 +149,8 @@ async def test_audio_that_played_after_a_barge_in_cut_an_utterance_is_not_its_fi
     lead, _, close = said(utterance)
     await rig.played([lead, InterruptionFrame(), AUDIO, close])
     event = await rig.event()
-    assert event.facts["fate"] == "barged_in" and "first_audio_ms" not in event.facts
+    assert event.facts["fate"] == "barged_in"
+    assert "first_audio_ms" not in event.facts
 
 
 async def test_audio_that_played_before_an_utterance_was_led_on_is_not_its_first(rig: Rig) -> None:
@@ -128,7 +158,8 @@ async def test_audio_that_played_before_an_utterance_was_led_on_is_not_its_first
     lead, _, close = said(utterance)
     await rig.played([AUDIO, Uttered(()), lead, close])
     event = await rig.event()
-    assert event.facts["fate"] == "silent" and "first_audio_ms" not in event.facts
+    assert event.facts["fate"] == "silent"
+    assert "first_audio_ms" not in event.facts
 
 
 async def test_an_utterance_open_as_hands_stops_ends_cancelled() -> None:
@@ -140,7 +171,12 @@ async def test_an_utterance_open_as_hands_stops_ends_cancelled() -> None:
     keeping.cancel()
     await asyncio.gather(keeping, return_exceptions=True)
     [event] = recorded
-    assert isinstance(event, WideEvent) and (event.event, event.outcome, event.facts["session"]) == ("utterance", "cancelled", API)
+    assert isinstance(event, WideEvent)
+    assert (event.event, event.outcome, event.facts["session"]) == (
+        "utterance",
+        "cancelled",
+        API,
+    )
 
 
 async def test_an_utterance_failed_on_its_way_says_why_and_its_fate_all_the_same(rig: Rig) -> None:
@@ -148,7 +184,11 @@ async def test_an_utterance_failed_on_its_way_says_why_and_its_fate_all_the_same
     utterance.fail("the text could not be summarised: SummaryFailed: nothing came back")
     utterance.settle("noted")
     event = await rig.event()
-    assert (event.outcome, event.error, event.facts["fate"]) == ("failed", "the text could not be summarised: SummaryFailed: nothing came back", "noted")
+    assert (event.outcome, event.error, event.facts["fate"]) == (
+        "failed",
+        "the text could not be summarised: SummaryFailed: nothing came back",
+        "noted",
+    )
 
 
 async def test_an_utterance_settled_twice_is_refused(rig: Rig) -> None:
@@ -192,7 +232,8 @@ class Speakers(FreshPortAudio):
         super().__init__([])
         self.speaker = Playing()
 
-    def open(self, **settings: object) -> Playing:  # pyright: ignore[reportIncompatibleMethodOverride]
+    @override
+    def open(self, **settings: object) -> Playing:
         self.speaker.pull = cast(Pull, settings["stream_callback"])
         return self.speaker
 
@@ -202,7 +243,17 @@ async def test_the_output_transport_passes_what_reads_an_utterance_in_order_with
     written: the fate read off its pushes is what the speaker played, with hands' own transport on a fake device."""
     speakers = Speakers()
     params = LocalAudioTransportParams(audio_out_enabled=True, audio_out_sample_rate=16_000)
-    speaker = KeyedAudioTransport(SYSTEM, params, PushToTalk(SYSTEM, lambda _: None), _phone(), lambda _: None, portaudio=lambda: speakers, hardware=lambda: Hardware(DefaultDevices(input=1, output=1)), echo=Room(), next_echo=Room).output()
+    speaker = KeyedAudioTransport(
+        SYSTEM,
+        params,
+        PushToTalk(SYSTEM, lambda _: None),
+        _phone(),
+        lambda _: None,
+        portaudio=lambda: speakers,
+        hardware=lambda: Hardware(DefaultDevices(input=1, output=1)),
+        echo=Room(),
+        next_echo=Room,
+    ).output()
     recorded: list[Entry] = []
     utterances = Utterances(SYSTEM, recorded.append)
     keeping = asyncio.create_task(utterances.keep())
@@ -211,20 +262,33 @@ async def test_the_output_transport_passes_what_reads_an_utterance_in_order_with
         async with running([speaker], observers=[Audible(SYSTEM, speaker)]) as run:
             await run.worker.queue_frames([Uttering((utterance,)), *synthesized(1), Uttered((utterance,))])
             async with asyncio.timeout(5):
-                while not recorded:
-                    await asyncio.sleep(0.01)
+                await patiently(lambda: bool(recorded), lambda: len(recorded))
     finally:
         keeping.cancel()
         await asyncio.gather(keeping, return_exceptions=True)
     [event] = recorded
-    assert isinstance(event, WideEvent) and event.facts["fate"] == "played" and isinstance(event.facts["first_audio_ms"], float)
+    assert isinstance(event, WideEvent)
+    assert event.facts["fate"] == "played"
+    assert isinstance(event.facts["first_audio_ms"], float)
     assert speakers.speaker.sounded  # the line reached the device
 
 
-async def test_the_speaker_says_hands_started_speaking_and_once_its_audio_has_played_out_that_it_fell_quiet_at_the_desk() -> None:
+async def test_the_speaker_says_hands_started_speaking_and_once_its_audio_has_played_out_that_it_fell_quiet_at_the_desk() -> (
+    None
+):
     speakers = Speakers()
     params = LocalAudioTransportParams(audio_out_enabled=True, audio_out_sample_rate=16_000)
-    speaker = KeyedAudioTransport(SYSTEM, params, PushToTalk(SYSTEM, lambda _: None), _phone(), lambda _: None, portaudio=lambda: speakers, hardware=lambda: Hardware(DefaultDevices(input=1, output=1)), echo=Room(), next_echo=Room).output()
+    speaker = KeyedAudioTransport(
+        SYSTEM,
+        params,
+        PushToTalk(SYSTEM, lambda _: None),
+        _phone(),
+        lambda _: None,
+        portaudio=lambda: speakers,
+        hardware=lambda: Hardware(DefaultDevices(input=1, output=1)),
+        echo=Room(),
+        next_echo=Room,
+    ).output()
     told: list[HandsVoice] = []
     async with speaker.spoken() as edges, running([speaker]) as run:
         await run.worker.queue_frames(synthesized(1))
@@ -235,13 +299,27 @@ async def test_the_speaker_says_hands_started_speaking_and_once_its_audio_has_pl
                     break
     assert [type(edge) for edge in told] == [HandsSpeaking, HandsQuiet]
     # No microphone was set up beside the speaker, so none is said to be missing.
-    assert isinstance(told[-1], HandsQuiet) and told[-1].to == "desk" and speakers.speaker.sounded
+    assert isinstance(told[-1], HandsQuiet)
+    assert told[-1].to == "desk"
+    assert speakers.speaker.sounded
 
 
-async def test_a_barge_in_while_the_output_transport_still_holds_an_utterance_s_audio_cuts_it_and_its_close_still_arrives() -> None:
+async def test_a_barge_in_while_the_output_transport_still_holds_an_utterance_s_audio_cuts_it_and_its_close_still_arrives() -> (
+    None
+):
     speakers = Speakers()
     params = LocalAudioTransportParams(audio_out_enabled=True, audio_out_sample_rate=16_000)
-    speaker = KeyedAudioTransport(SYSTEM, params, PushToTalk(SYSTEM, lambda _: None), _phone(), lambda _: None, portaudio=lambda: speakers, hardware=lambda: Hardware(DefaultDevices(input=1, output=1)), echo=Room(), next_echo=Room).output()
+    speaker = KeyedAudioTransport(
+        SYSTEM,
+        params,
+        PushToTalk(SYSTEM, lambda _: None),
+        _phone(),
+        lambda _: None,
+        portaudio=lambda: speakers,
+        hardware=lambda: Hardware(DefaultDevices(input=1, output=1)),
+        echo=Room(),
+        next_echo=Room,
+    ).output()
     recorded: list[Entry] = []
     utterances = Utterances(SYSTEM, recorded.append)
     keeping = asyncio.create_task(utterances.keep())
@@ -256,14 +334,14 @@ async def test_a_barge_in_while_the_output_transport_still_holds_an_utterance_s_
             await asyncio.sleep(0.1)
             speakers.speaker.holding = False
             async with asyncio.timeout(5):
-                while not recorded:
-                    await asyncio.sleep(0.01)
+                await patiently(lambda: bool(recorded), lambda: len(recorded))
     finally:
         speakers.speaker.holding = False
         keeping.cancel()
         await asyncio.gather(keeping, return_exceptions=True)
     [event] = recorded
-    assert isinstance(event, WideEvent) and event.facts["fate"] == "barged_in"
+    assert isinstance(event, WideEvent)
+    assert event.facts["fate"] == "barged_in"
     assert speakers.speaker.sounded < 20 * 1600
 
 
@@ -271,7 +349,17 @@ async def test_what_a_turn_says_after_a_barge_in_it_went_on_through_is_still_its
     """Led on again right behind the barge-in, through the output transport's flush of what it held."""
     speakers = Speakers()
     params = LocalAudioTransportParams(audio_out_enabled=True, audio_out_sample_rate=16_000)
-    speaker = KeyedAudioTransport(SYSTEM, params, PushToTalk(SYSTEM, lambda _: None), _phone(), lambda _: None, portaudio=lambda: speakers, hardware=lambda: Hardware(DefaultDevices(input=1, output=1)), echo=Room(), next_echo=Room).output()
+    speaker = KeyedAudioTransport(
+        SYSTEM,
+        params,
+        PushToTalk(SYSTEM, lambda _: None),
+        _phone(),
+        lambda _: None,
+        portaudio=lambda: speakers,
+        hardware=lambda: Hardware(DefaultDevices(input=1, output=1)),
+        echo=Room(),
+        next_echo=Room,
+    ).output()
     recorded: list[Entry] = []
     utterances = Utterances(SYSTEM, recorded.append)
     keeping = asyncio.create_task(utterances.keep())
@@ -286,20 +374,28 @@ async def test_what_a_turn_says_after_a_barge_in_it_went_on_through_is_still_its
             speakers.speaker.holding = False
             await run.worker.queue_frames([*synthesized(1), Uttered((utterance,))])
             async with asyncio.timeout(5):
-                while not recorded:
-                    await asyncio.sleep(0.01)
+                await patiently(lambda: bool(recorded), lambda: len(recorded))
     finally:
         speakers.speaker.holding = False
         keeping.cancel()
         await asyncio.gather(keeping, return_exceptions=True)
     [event] = recorded
-    assert isinstance(event, WideEvent) and event.facts["fate"] == "played"
+    assert isinstance(event, WideEvent)
+    assert event.facts["fate"] == "played"
 
 
 def _speaker(speakers: Speakers, recorded: list[Entry]) -> KeyedAudioTransport:
     params = LocalAudioTransportParams(audio_out_enabled=True, audio_out_sample_rate=16_000)
     return KeyedAudioTransport(
-        SYSTEM, params, PushToTalk(SYSTEM, lambda _: None), _phone(), recorded.append, portaudio=lambda: speakers, hardware=lambda: Hardware(DefaultDevices(input=1, output=1)), echo=Room(), next_echo=Room
+        SYSTEM,
+        params,
+        PushToTalk(SYSTEM, lambda _: None),
+        _phone(),
+        recorded.append,
+        portaudio=lambda: speakers,
+        hardware=lambda: Hardware(DefaultDevices(input=1, output=1)),
+        echo=Room(),
+        next_echo=Room,
     )
 
 
@@ -308,17 +404,22 @@ def _synthesis(voice: str) -> Synthesis:
 
 
 def _synthesized(synthesis: Synthesis, frames: int, length: int) -> list[Frame]:
-    return [SpeakingIn(synthesis), *(TTSAudioRawFrame(b"\x01\x00" * (length // 2), 16_000, 1) for _ in range(frames)), Made(synthesis, 0.01, frames * length / 32_000, None)]
+    return [
+        SpeakingIn(synthesis),
+        *(TTSAudioRawFrame(b"\x01\x00" * (length // 2), 16_000, 1) for _ in range(frames)),
+        Made(synthesis, 0.01, frames * length / 32_000, None),
+    ]
 
 
 async def _events(recorded: list[Entry], count: int) -> list[dict[str, object]]:
     async with asyncio.timeout(5):
-        while len(recorded) < count:
-            await asyncio.sleep(0.01)
+        await patiently(lambda: len(recorded) >= count, lambda: len(recorded))
     return speech(cast(list[WideEvent], recorded))
 
 
-async def test_through_pipecat_s_own_sender_each_synthesis_plays_whole_chunks_and_is_one_event_once_its_last_byte_is_taken() -> None:
+async def test_through_pipecat_s_own_sender_each_synthesis_plays_whole_chunks_and_is_one_event_once_its_last_byte_is_taken() -> (
+    None
+):
     speakers, recorded = Speakers(), list[Entry]()
     alba, mary = _synthesis("alba"), _synthesis("mary")
     async with running([_speaker(speakers, recorded).output()]) as run:
@@ -331,7 +432,9 @@ async def test_through_pipecat_s_own_sender_each_synthesis_plays_whole_chunks_an
     ]
 
 
-async def test_a_barge_in_with_hands_close_queued_behind_its_speech_ends_the_synthesis_once_with_what_of_it_played() -> None:
+async def test_a_barge_in_with_hands_close_queued_behind_its_speech_ends_the_synthesis_once_with_what_of_it_played() -> (
+    None
+):
     """Pipecat's sender keeps its audio task, and the write in progress, running through this barge-in: the close of what
     hands said is uninterruptible. The TTS had made all of alba's sentence, so the cut is in what of it played."""
     speakers, recorded = Speakers(), list[Entry]()
@@ -349,5 +452,11 @@ async def test_a_barge_in_with_hands_close_queued_behind_its_speech_ends_the_syn
     finally:
         speakers.speaker.holding = False
     [cut, whole] = speeches
-    assert (cut["voice"], cut["how"], cut["made_s"], whole["voice"], whole["played_s"]) == ("alba", "made", 2.0, "mary", pytest.approx(0.12))
+    assert (cut["voice"], cut["how"], cut["made_s"], whole["voice"], whole["played_s"]) == (
+        "alba",
+        "made",
+        2.0,
+        "mary",
+        pytest.approx(0.12),
+    )
     assert 0 < cast(float, cut["played_s"]) < 2.0

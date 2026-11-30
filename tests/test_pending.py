@@ -1,7 +1,6 @@
 """Pending speech: the order what hands has to tell is told in, and what folds or drops as the floor lets it go."""
 
 from collections.abc import Mapping, Sequence
-
 from pathlib import Path
 
 import pytest
@@ -32,7 +31,11 @@ def asks(session: SessionId, request: str, on: Permission = BASH) -> Narrate:
 def held(session: SessionId, request: str, on: Permission = BASH) -> Mapping[SessionId, Session]:
     """The session live, its dialog waiting on an answer to `request`."""
     member = Membership(session, pid=4242, cwd=Path("/code/a"), transcript=Path("/code/a/t.jsonl"))
-    return {session: Session(member, Running(Busy(), Stamp(1000), None), mode=None, dialogs=(Held(on, RequestId(request), 0.0),))}
+    return {
+        session: Session(
+            member, Running(Busy(), Stamp(1000), None), mode=None, dialogs=(Held(on, RequestId(request), 0.0),)
+        )
+    }
 
 
 GONE = SessionGone(SessionId("old"))
@@ -105,6 +108,9 @@ def test_what_is_told_names_where_each_thing_it_tells_stood_and_what_was_dropped
 
 
 def test_a_folded_telling_keeps_every_turn_s_parts() -> None:
-    first, second = News(None, "one", "", "", (Segment(THE_TESTS, "one test run"),), frozenset()), News(None, "two", "It committed.", "Push it?", (), frozenset())
+    first, second = (
+        News(None, "one", "", "", (Segment(THE_TESTS, "one test run"),), frozenset()),
+        News(None, "two", "It committed.", "Push it?", (), frozenset()),
+    )
     [folded] = coalesce((Finished(API, (first,), "full"), Finished(API, (second,), "brief")), {})
     assert folded.pending == Finished(API, (first, second), "brief")

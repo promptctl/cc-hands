@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Literal
 
 from hands.core.attention import Amount, Attention, Level, Overlay, Route, occurrence_route
-from hands.core.progress import doing, said as done
+from hands.core.progress import doing
+from hands.core.progress import said as done
 from hands.core.summaries import bounded
 
 # How much of a detail a full telling says as written: past it, the line is cut and says so.
@@ -159,7 +160,10 @@ def _details(occurrence: Occurrence) -> tuple[str, ...]:
         case AutoDenied(tool=tool, reason=reason, input=input):
             # The call as progress says it, in words a listener can follow: its input is code, and never read aloud.
             call = doing(tool, input)
-            return (f"Why: {bounded(reason.strip('[]'), DETAIL_SHOWN)}.", *_maybe(None if call is None else done((call,)), "It tried to {}."))
+            return (
+                f"Why: {bounded(reason.strip('[]'), DETAIL_SHOWN)}.",
+                *_maybe(None if call is None else done((call,)), "It tried to {}."),
+            )
         case SubagentStarted() | Cleared():
             return ()
         case SubagentStopped(closing=closing):

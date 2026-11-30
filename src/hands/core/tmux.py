@@ -69,8 +69,13 @@ Server = Listed | Unanswered
 def pane_of(terminals: Iterable[int], servers: Iterable[Server]) -> InPane:
     """The pane running the session whose line of ancestor terminals is `terminals`, its own first, among `servers`."""
     servers = list(servers)
-    panes = {terminal: pane for server in servers if isinstance(server, Listed) for terminal, pane in server.panes.items()}
-    match (next((panes[terminal] for terminal in terminals if terminal in panes), None), [server.reason for server in servers if isinstance(server, Unanswered)]):
+    panes = {
+        terminal: pane for server in servers if isinstance(server, Listed) for terminal, pane in server.panes.items()
+    }
+    match (
+        next((panes[terminal] for terminal in terminals if terminal in panes), None),
+        [server.reason for server in servers if isinstance(server, Unanswered)],
+    ):
         case (Pane() as pane, _):
             return pane
         case (None, []):

@@ -212,7 +212,9 @@ def failed_any_way(_done: child.Outcome) -> bool:
     return True
 
 
-def install(home: Home, prefix: Path, runs_from: Path | None, caller: Mapping[str, str], work: Path, run: Run) -> Installed | Failed | Unfinished:
+def install(
+    home: Home, prefix: Path, runs_from: Path | None, caller: Mapping[str, str], work: Path, run: Run
+) -> Installed | Failed | Unfinished:
     """Bring the code hands runs from, at `prefix`, up to date, as `parse_target` judges it, cloning master into `work`
     for the uv tool environment; or the step that failed. `runs_from` is the environment the running hands runs from,
     and its restart starts it again on, by its own word: None with none running, or one from before its heartbeat said. `caller` is the caller's
@@ -224,7 +226,9 @@ def install(home: Home, prefix: Path, runs_from: Path | None, caller: Mapping[st
     installed: tuple[Target, str] | None = None
 
     def ending(name: Step, said: str) -> _Stopped:
-        return _Stopped(Failed(name, said, tuple(ran)) if installed is None else Unfinished(*installed, name, said, tuple(ran)))
+        return _Stopped(
+            Failed(name, said, tuple(ran)) if installed is None else Unfinished(*installed, name, said, tuple(ran))
+        )
 
     def ran_step(name: Step, argv: Sequence[str], cwd: Path, env: Mapping[str, str]) -> child.Outcome:
         """What the step's command did, recorded as it ran."""
@@ -268,17 +272,68 @@ def install(home: Home, prefix: Path, runs_from: Path | None, caller: Mapping[st
         tool = Path(step(Step.WHERE, ("uv", "tool", "dir"), work).out.text().strip()) / TOOL
         target = parse_target(prefix, tool)
         if isinstance(target, Unsupported):
-            raise ending(Step.WHERE, f"this hands runs from {prefix}, which is neither {tool}, the uv tool environment the update installs master into, nor the .venv of a checkout of hands, so a restart would not run what it updated: run `hands update` with the hands `uv tool install` put on PATH, or from a checkout's own .venv")
+            raise ending(
+                Step.WHERE,
+                f"this hands runs from {prefix}, which is neither {tool}, the uv tool environment the update installs master into, nor the .venv of a checkout of hands, so a restart would not run what it updated: run `hands update` with the hands `uv tool install` put on PATH, or from a checkout's own .venv",
+            )
         if runs_from is not None and runs_from.resolve() != prefix.resolve():
-            raise ending(Step.WHERE, f"the running hands runs from {runs_from}, not from {prefix}, the environment the update brings current, so the update would leave it running what it runs now: run hands from {prefix}")
+            raise ending(
+                Step.WHERE,
+                f"the running hands runs from {runs_from}, not from {prefix}, the environment the update brings current, so the update would leave it running what it runs now: run hands from {prefix}",
+            )
         match target:
             case Tool():
-                step(Step.FETCH, ("git", "clone", "--quiet", "--filter=blob:none", "--single-branch", "--branch", BRANCH, REPOSITORY, str(clone)), work)
+                step(
+                    Step.FETCH,
+                    (
+                        "git",
+                        "clone",
+                        "--quiet",
+                        "--filter=blob:none",
+                        "--single-branch",
+                        "--branch",
+                        BRANCH,
+                        REPOSITORY,
+                        str(clone),
+                    ),
+                    work,
+                )
                 sha = commit(clone, BRANCH)
-                step(Step.CONSTRAINTS, ("uv", "export", "--quiet", "--frozen", "--no-dev", "--no-emit-project", "--no-hashes", "--format", "requirements.txt", "-o", str(constraints)), clone)
+                step(
+                    Step.CONSTRAINTS,
+                    (
+                        "uv",
+                        "export",
+                        "--quiet",
+                        "--frozen",
+                        "--no-dev",
+                        "--no-emit-project",
+                        "--no-hashes",
+                        "--format",
+                        "requirements.txt",
+                        "-o",
+                        str(constraints),
+                    ),
+                    clone,
+                )
                 # The interpreter itself, not its version: uv keeps an environment in place only on the one it was made from
                 # (measured, uv 0.12.15: `--python 3.12` found another 3.12 and made the environment anew).
-                step(Step.INSTALL, ("uv", "tool", "install", "--reinstall-package", TOOL, "--python", made_from(), "--constraints", str(constraints), f"{TOOL} @ git+{REPOSITORY}@{sha}"), work)
+                step(
+                    Step.INSTALL,
+                    (
+                        "uv",
+                        "tool",
+                        "install",
+                        "--reinstall-package",
+                        TOOL,
+                        "--python",
+                        made_from(),
+                        "--constraints",
+                        str(constraints),
+                        f"{TOOL} @ git+{REPOSITORY}@{sha}",
+                    ),
+                    work,
+                )
                 installed = (target, sha)
             case Checkout(root=root):
                 step(Step.PULL, ("git", "pull", "--quiet", "--ff-only"), root)
@@ -301,9 +356,15 @@ def install(home: Home, prefix: Path, runs_from: Path | None, caller: Mapping[st
                 held = False
             case listing:
                 try:
-                    held = bool(readiness.installed_everywhere(judged(Step.PLUGIN_LIST, readiness.PLUGIN_LIST, listing).out.text()))
+                    held = bool(
+                        readiness.installed_everywhere(
+                            judged(Step.PLUGIN_LIST, readiness.PLUGIN_LIST, listing).out.text()
+                        )
+                    )
                 except Rejected as error:
-                    raise ending(Step.PLUGIN_LIST, f"`claude plugin list --json` printed what hands cannot read: {error}") from None
+                    raise ending(
+                        Step.PLUGIN_LIST, f"`claude plugin list --json` printed what hands cannot read: {error}"
+                    ) from None
         if held:
             step(Step.MARKETPLACE, ("claude", "plugin", "marketplace", "update", MARKETPLACE), work, env=under)
             step(Step.PLUGIN, ("claude", "plugin", "update", PLUGIN_ID, "--scope", "user"), work, env=under)
@@ -315,7 +376,7 @@ def install(home: Home, prefix: Path, runs_from: Path | None, caller: Mapping[st
 
 def made_from() -> str:
     """The interpreter this hands' environment was made from: Python's own name for it, which typeshed does not declare."""
-    return cast(str, getattr(sys, "_base_executable"))
+    return cast(str, vars(sys)["_base_executable"])
 
 
 def run(children: Children, argv: Sequence[str], cwd: Path, env: Mapping[str, str], limit: float) -> child.Outcome:

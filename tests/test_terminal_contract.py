@@ -3,7 +3,6 @@
 from collections.abc import Sequence
 
 import pytest
-
 from claudescreen import ClaudeScreen
 from terminalcontract import CHORD, TerminalContract
 
@@ -27,7 +26,8 @@ class Fake:
         self.screen.key(name)
 
     async def shows(self, text: str) -> str:
-        assert text in (shown := self.screen.shown()), f"the screen showed:\n{shown}"
+        shown = self.screen.shown()
+        assert text in shown, f"the screen showed:\n{shown}"
         return shown
 
     async def took(self, words: Sequence[str]) -> None:

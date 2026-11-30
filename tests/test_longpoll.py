@@ -24,7 +24,12 @@ class Shown:
         return version_of(self.text), self.text
 
 
-async def read(clock: VirtualClock, look: Callable[[], Awaitable[tuple[str, str]]], seen: str | None, gone: Callable[[], bool] = lambda: False) -> tuple[Read[str, str] | BaseException, WideEvent]:
+async def read(
+    clock: VirtualClock,
+    look: Callable[[], Awaitable[tuple[str, str]]],
+    seen: str | None,
+    gone: Callable[[], bool] = lambda: False,
+) -> tuple[Read[str, str] | BaseException, WideEvent]:
     """What the read answers, or what it raised, and the event of the unit it ran in."""
     recorded: list[WideEvent] = []
     answered: Read[str, str] | BaseException
@@ -40,14 +45,18 @@ async def read(clock: VirtualClock, look: Callable[[], Awaitable[tuple[str, str]
 async def test_a_page_that_has_seen_nothing_is_answered_at_once() -> None:
     clock, shown = VirtualClock(), Shown("charles")
     answered, event = await read(clock, shown.look, None)
-    assert answered == Read(seen=version_of("charles"), waits=WAIT_SECONDS, now=clock.wall().timestamp(), shown="charles")
+    assert answered == Read(
+        seen=version_of("charles"), waits=WAIT_SECONDS, now=clock.wall().timestamp(), shown="charles"
+    )
     assert (event.facts["looks"], event.facts["waited_ms"], event.facts["changed"]) == (1, 0.0, True)
 
 
 async def test_a_page_that_has_seen_something_else_is_answered_at_once() -> None:
     clock, shown = VirtualClock(), Shown("charles")
     answered, event = await read(clock, shown.look, version_of("a run before"))
-    assert answered == Read(seen=version_of("charles"), waits=WAIT_SECONDS, now=clock.wall().timestamp(), shown="charles")
+    assert answered == Read(
+        seen=version_of("charles"), waits=WAIT_SECONDS, now=clock.wall().timestamp(), shown="charles"
+    )
     assert (event.facts["looks"], event.facts["changed"]) == (1, True)
 
 
@@ -59,7 +68,9 @@ async def test_a_page_that_has_seen_what_is_shown_is_answered_once_it_changes() 
     shown.text = "bill_boerst"
     clock.advance(POLL_SECONDS)
     answered, event = await reading
-    assert answered == Read(seen=version_of("bill_boerst"), waits=WAIT_SECONDS, now=clock.wall().timestamp(), shown="bill_boerst")
+    assert answered == Read(
+        seen=version_of("bill_boerst"), waits=WAIT_SECONDS, now=clock.wall().timestamp(), shown="bill_boerst"
+    )
     assert (event.facts["looks"], event.facts["waited_ms"], event.facts["changed"]) == (2, POLL_SECONDS * 1000, True)
 
 
@@ -69,7 +80,9 @@ async def test_a_page_that_has_seen_what_is_shown_is_answered_with_it_unchanged_
     await clock.sleeping(POLL_SECONDS)
     clock.advance(WAIT_SECONDS)
     answered, event = await reading
-    assert answered == Read(seen=version_of("charles"), waits=WAIT_SECONDS, now=clock.wall().timestamp(), shown="charles")
+    assert answered == Read(
+        seen=version_of("charles"), waits=WAIT_SECONDS, now=clock.wall().timestamp(), shown="charles"
+    )
     assert (event.facts["waited_ms"], event.facts["changed"]) == (WAIT_SECONDS * 1000, False)
 
 
@@ -80,7 +93,12 @@ async def test_a_page_that_leaves_while_its_read_waits_ends_the_wait_at_the_next
     left[0] = True
     clock.advance(POLL_SECONDS)
     _, event = await reading
-    assert (event.facts["looks"], event.facts["waited_ms"], event.facts["changed"], event.facts["page_left"]) == (2, POLL_SECONDS * 1000, False, True)
+    assert (event.facts["looks"], event.facts["waited_ms"], event.facts["changed"], event.facts["page_left"]) == (
+        2,
+        POLL_SECONDS * 1000,
+        False,
+        True,
+    )
 
 
 async def test_a_look_that_fails_partway_through_the_wait_says_how_far_the_wait_had_come() -> None:
@@ -95,7 +113,9 @@ async def test_a_look_that_fails_partway_through_the_wait_says_how_far_the_wait_
     assert "changed" not in event.facts
 
 
-@pytest.mark.parametrize("shown", [{"level": "engaged", "voices": ["charles"]}, {"voices": ["charles"], "level": "engaged"}])
+@pytest.mark.parametrize(
+    "shown", [{"level": "engaged", "voices": ["charles"]}, {"voices": ["charles"], "level": "engaged"}]
+)
 def test_a_version_is_of_what_is_shown_whatever_order_it_was_built_in(shown: dict[str, object]) -> None:
     assert version_of(shown) == version_of({"level": "engaged", "voices": ["charles"]})
     assert version_of(shown) != version_of({"level": "off", "voices": ["charles"]})

@@ -17,14 +17,14 @@ from pathlib import Path
 
 from mlx_whisper.tokenizer import get_encoding
 
-from hands.sessions.audit import Primed, Record
+from hands.core.session import Session
 from hands.sessions import child
+from hands.sessions.audit import Primed, Record
 from hands.sessions.child import Children
-from hands.tasks import settled
 from hands.sessions.focus import Unreadable, focused
 from hands.sessions.home import Home
 from hands.sessions.registry import Listing, Sessions
-from hands.core.session import Session
+from hands.tasks import settled
 from hands.voice.readback import identifier
 
 # The most words Whisper is primed with. The same ten sentences, their ten identifiers placed among the names of the
@@ -47,7 +47,9 @@ READING = 1.0
 class Lexicon:
     """Reads Whisper's vocabulary as each clip is transcribed, and records what it read."""
 
-    def __init__(self, sessions: Sessions, children: Children, home: Home, environment: Mapping[str, str], record: Record) -> None:
+    def __init__(
+        self, sessions: Sessions, children: Children, home: Home, environment: Mapping[str, str], record: Record
+    ) -> None:
         self._sessions = sessions
         # What runs git, on the clock the reading is timed on.
         self._children = children
@@ -75,7 +77,13 @@ class Lexicon:
                 return self._sessions.live_session(session)
 
 
-async def vocabulary(children: Children, listings: Sequence[Listing[Session]], focus: Session | Unreadable | None, environment: Mapping[str, str], began: float) -> Primed:
+async def vocabulary(
+    children: Children,
+    listings: Sequence[Listing[Session]],
+    focus: Session | Unreadable | None,
+    environment: Mapping[str, str],
+    began: float,
+) -> Primed:
     """The repository words of the focused session, then every running session's project and name, oldest first, the
     oldest dropped until the rest fit the prompt tokens Whisper keeps. `began` is when reading the vocabulary started,
     `listings` among it, on `clock`."""
@@ -113,14 +121,28 @@ _WHISPER_BPE = get_encoding("multilingual")
 _SPECIAL = re.compile("|".join(map(re.escape, _WHISPER_BPE.special_tokens_set)))
 
 
-async def _repository(children: Children, cwd: Path, environment: Mapping[str, str], deadline: float) -> tuple[tuple[str, ...], str | None]:
+async def _repository(
+    children: Children, cwd: Path, environment: Mapping[str, str], deadline: float
+) -> tuple[tuple[str, ...], str | None]:
     """The names of the files most recently changed in the repository `cwd` is in, oldest first, then its branch; or
     none, and why, where git could not say. A directory in no repository has none, and that is no failure."""
     try:
         # Every git waited out, each ended by the deadline at the latest, so none outlives the reading.
         logged, changed, branch = await settled(
             # A branch with no commits yet has no history to read, where git log would refuse its unborn HEAD.
-            _git(children, cwd, environment, deadline, "log", "--ignore-missing", "HEAD", "--name-only", "--format=", "-z", f"-n{COMMITS}"),
+            _git(
+                children,
+                cwd,
+                environment,
+                deadline,
+                "log",
+                "--ignore-missing",
+                "HEAD",
+                "--name-only",
+                "--format=",
+                "-z",
+                f"-n{COMMITS}",
+            ),
             _git(children, cwd, environment, deadline, "status", "--porcelain=v1", "-z"),
             _git(children, cwd, environment, deadline, "branch", "--show-current"),
         )
@@ -161,9 +183,13 @@ class NotARepository(GitFailed):
 async def _git(children: Children, cwd: Path, environment: Mapping[str, str], deadline: float, *args: str) -> str:
     left = deadline - children.clock.now()
     if left <= 0:
-        raise GitFailed(f"reading the sessions' names spent the vocabulary's {READING:.1f}s before git {args[0]} in {cwd} could run")
+        raise GitFailed(
+            f"reading the sessions' names spent the vocabulary's {READING:.1f}s before git {args[0]} in {cwd} could run"
+        )
     # git says why it failed in the C locale's words, which are the ones read below.
-    ran = await children.run("git", "--no-optional-locks", "-C", str(cwd), *args, limit=left, env={**environment, "LC_ALL": "C"})
+    ran = await children.run(
+        "git", "--no-optional-locks", "-C", str(cwd), *args, limit=left, env={**environment, "LC_ALL": "C"}
+    )
     match ran:
         case child.Ran(ending=child.Exited(code=0), out=out):
             return out.text()
@@ -171,7 +197,9 @@ async def _git(children: Children, cwd: Path, environment: Mapping[str, str], de
         case child.Ran(ending=child.Exited(code=128), err=err) if "not a git repository" in err.text():
             raise NotARepository(err.text().strip())
         case child.Ran(ending=child.Killed(kill=child.Kill(why=child.Limit()))):
-            raise GitFailed(f"git {args[0]} in {cwd} was still running when reading the vocabulary had spent its {READING:.1f}s")
+            raise GitFailed(
+                f"git {args[0]} in {cwd} was still running when reading the vocabulary had spent its {READING:.1f}s"
+            )
         case child.Ran() | child.NeverStarted() | child.Unreaped() | child.Lost():
             raise GitFailed(f"git {args[0]} in {cwd} {child.said(ran)}")
 
@@ -179,4 +207,3 @@ async def _git(children: Children, cwd: Path, environment: Mapping[str, str], de
 def _unique(words: Sequence[str]) -> tuple[str, ...]:
     """Each word once, where it was last: the newest mention of a file is the one that says how recent it is."""
     return tuple(reversed(dict.fromkeys(reversed(words))))
-

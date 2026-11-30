@@ -7,7 +7,6 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import soundfile as sf
-
 from wake_training import fetch
 from wake_training.corpus import Asset, Corpus, Download, Source
 
@@ -37,7 +36,9 @@ def test_a_source_is_unpacked_without_its_top_directory_with_its_added_files(tmp
     asset = Asset("piper", Source(tarball.as_uri(), (("models/voices.pt", model.as_uri()),)))
 
     assert fetch.fetch(corpus, asset) is True
-    assert sorted(str(path.relative_to(corpus.at(asset))) for path in corpus.at(asset).rglob("*") if path.is_file()) == [
+    assert sorted(
+        str(path.relative_to(corpus.at(asset))) for path in corpus.at(asset).rglob("*") if path.is_file()
+    ) == [
         "models/voices.pt",
         "piper_sample_generator/__main__.py",
     ]
@@ -45,11 +46,13 @@ def test_a_source_is_unpacked_without_its_top_directory_with_its_added_files(tmp
 
 def test_a_shard_of_clips_is_decoded_to_16_khz_mono_wavs_named_for_their_videos(tmp_path: Path) -> None:
     stereo = io.BytesIO()
-    sf.write(stereo, np.full((44_100, 2), 0.25), 44_100, format="FLAC")  # pyright: ignore[reportUnknownMemberType]
+    sf.write(stereo, np.full((44_100, 2), 0.25), 44_100, format="FLAC")
     shard = tmp_path / "shard.parquet"
-    pq.write_table(pa.table({"video_id": ["abc"], "audio": [{"bytes": stereo.getvalue()}]}), shard)  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]  (untyped in pyarrow)
+    pq.write_table(
+        pa.table({"video_id": ["abc"], "audio": [{"bytes": stereo.getvalue()}]}), shard
+    )  # (untyped in pyarrow)
 
-    fetch._decode(shard, tmp_path)  # pyright: ignore[reportPrivateUsage]
+    fetch._decode(shard, tmp_path)
 
     with wave.open(str(tmp_path / "abc.wav")) as clip:
         assert (clip.getnchannels(), clip.getframerate(), clip.getnframes()) == (1, 16_000, 16_000)

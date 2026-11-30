@@ -9,8 +9,15 @@ its words across the time it takes, at the speaking rate measured here off the s
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import override
 
-from pipecat.frames.frames import AggregatedTextFrame, InterruptionFrame, OutputAudioRawFrame, TranscriptionFrame, TTSTextFrame
+from pipecat.frames.frames import (
+    AggregatedTextFrame,
+    InterruptionFrame,
+    OutputAudioRawFrame,
+    TranscriptionFrame,
+    TTSTextFrame,
+)
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.processors.frame_processor import FrameProcessor
 
@@ -51,7 +58,7 @@ class TranscriptObserver(BaseObserver):
     """
 
     def __init__(self, stt: FrameProcessor, output: FrameProcessor, told: Callable[[Line], None]) -> None:
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        super().__init__()  # (untyped in Pipecat)
         self._stt = stt
         self._output = output
         self._told = told
@@ -61,6 +68,7 @@ class TranscriptObserver(BaseObserver):
         self._next: str | None = None
         self._playing: tuple[str, float] | None = None
 
+    @override
     async def on_push_frame(self, data: FramePushed) -> None:
         match data.frame:
             case TranscriptionFrame(text=text) if data.source is self._stt:

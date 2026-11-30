@@ -12,64 +12,71 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from conftest import PLUGIN_PATH, new_sessions, patiently, skill_command
 from loguru import logger
 from pipecat.frames.frames import Frame
-
-from conftest import PLUGIN_PATH, new_sessions, skill_command
+from served import voiced
+from test_narrator import heard, rendered
 
 from hands.clock import SYSTEM
 from hands.core.attention import Attention, Delivery, Level, Overlay, Spoken, Switch, Withheld
 from hands.core.delta import Delta
 from hands.core.events import Joined, Prompted, StatusReported, Stopped
+from hands.core.pending import News, Pending
 from hands.core.session import Membership, PromptId, RequestId, SessionId
 from hands.core.status import Idle, Report, Stamp
+from hands.sessions.attention import Settings, attention, set_attention
 from hands.sessions.audit import Entry, Logged, Refocused, logged_to
-from hands.sessions.wide import WideEvent
 from hands.sessions.focus import focused, set_focus
 from hands.sessions.home import Home
 from hands.sessions.overlays import Overlays
 from hands.sessions.payload import Rejected
-from hands.sessions.attention import Settings, attention, set_attention
 from hands.sessions.tail import Tails
-from hands.voice.refocus import Refocus
-from hands.voice.narrator import Recount, Recounts, delivery, narrate, recount
-from hands.core.pending import News, Pending
+from hands.sessions.wide import WideEvent
 from hands.voice import speech
-from hands.voice.speech import Narrated, Unprompted
-from hands.voice.utterance import Utterances
-from hands.voice.tools import attention_tool, tell_turn_tool, set_overlay_tool
 from hands.voice.braindoor import brain_door
-from hands.voice.tool import result_of
 from hands.voice.modelswitch import Switches
+from hands.voice.narrator import Recount, Recounts, delivery, narrate, recount
 from hands.voice.player import Player
-from served import voiced
-
-from test_narrator import heard, rendered
+from hands.voice.refocus import Refocus
+from hands.voice.speech import Narrated, Unprompted
+from hands.voice.tool import result_of
+from hands.voice.tools import attention_tool, set_overlay_tool, tell_turn_tool
+from hands.voice.utterance import Utterances
 
 ONE = SessionId("one")
 REPLY = "Pushed the fix. Want me to open a pull request?"
 
 
 def membership(tmp_path: Path, name: str) -> Membership:
-    return Membership(SessionId(name), pid=zlib.crc32(name.encode()), cwd=Path("/code") / name, transcript=tmp_path / f"{name}.jsonl")
+    return Membership(
+        SessionId(name), pid=zlib.crc32(name.encode()), cwd=Path("/code") / name, transcript=tmp_path / f"{name}.jsonl"
+    )
 
 
 def finished_turn(member: Membership) -> None:
     """A transcript holding one finished turn, which ended on a question."""
     asked = {"type": "user", "uuid": "p1-u", "promptId": "p1", "message": {"role": "user", "content": "fix it"}}
     said = {"type": "assistant", "uuid": "u2", "message": {"content": [{"type": "text", "text": REPLY}]}}
-    member.transcript.write_text(f"{json.dumps(asked, separators=(",", ":"))}\n{json.dumps(said, separators=(",", ":"))}\n")
+    member.transcript.write_text(
+        f"{json.dumps(asked, separators=(',', ':'))}\n{json.dumps(said, separators=(',', ':'))}\n"
+    )
 
 
 def noted(entries: list[Entry]) -> list[tuple[object, object]]:
     """Each turn held until asked for, as its utterance's event says: whose, and what kept it from being said."""
-    return [(entry.facts["session"], entry.facts["delivered"]) for entry in entries if isinstance(entry, WideEvent) and entry.event == "utterance" and entry.facts["fate"] == "noted"]
+    return [
+        (entry.facts["session"], entry.facts["delivered"])
+        for entry in entries
+        if isinstance(entry, WideEvent) and entry.event == "utterance" and entry.facts["fate"] == "noted"
+    ]
 
 
 def handed(told: Frame | Pending | None) -> str:
     """What the floor hands the brain of what the narrator told, as it lets it go: a turn of its own."""
     pending = told.pending if isinstance(told, Unprompted) else told
-    assert pending is not None and not isinstance(pending, Frame)
+    assert pending is not None
+    assert not isinstance(pending, Frame)
     [frame] = rendered(pending, names=lambda id: id)
     assert isinstance(frame, Narrated)
     return frame.text
@@ -104,11 +111,23 @@ async def test_every_way_a_turn_is_told_tells_the_one_summary(tmp_path: Path) ->
     sessions = new_sessions(clock=SYSTEM)
     await sessions.apply(Joined(member, "startup"))
     told: dict[Delivery, str] = {}
-    for delivered in (Spoken("full", "finished"), Spoken("full", "watched"), Withheld("off"), Withheld("muted"), Withheld("quiet")):
+    for delivered in (
+        Spoken("full", "finished"),
+        Spoken("full", "watched"),
+        Withheld("off"),
+        Withheld("muted"),
+        Withheld("quiet"),
+    ):
         recounts = Recounts()
         frame = await recount(Tails(sessions), member.id, PromptId("p1"), None, heard(), Delta(), delivered, recounts)
         asked = await tell_turn_tool(sessions, recounts).body(session=member.id)
-        assert asked == {"turn": "\n\n".join(speech.told(member.id, "one", (telling,), "full") for telling in cast(Recount, recounts.of(member.id)).tellings), "now": "not reported yet"}
+        assert asked == {
+            "turn": "\n\n".join(
+                speech.told(member.id, "one", (telling,), "full")
+                for telling in cast(Recount, recounts.of(member.id)).tellings
+            ),
+            "now": "not reported yet",
+        }
         told[delivered] = handed(frame) if frame is not None else str(asked["turn"])
         assert (frame is None) == isinstance(delivered, Withheld)
     assert len(set(told.values())) == 1
@@ -116,12 +135,16 @@ async def test_every_way_a_turn_is_told_tells_the_one_summary(tmp_path: Path) ->
     assert summary.endswith(f"so they can answer without looking at the screen: It said: {REPLY.split('. ')[1]}")
 
 
-async def test_a_turn_is_asked_for_only_of_a_running_session_and_one_with_nothing_to_tell_says_so(tmp_path: Path) -> None:
+async def test_a_turn_is_asked_for_only_of_a_running_session_and_one_with_nothing_to_tell_says_so(
+    tmp_path: Path,
+) -> None:
     member = membership(tmp_path, "one")
     sessions = new_sessions(clock=SYSTEM)
     recounts = Recounts()
     asked = tell_turn_tool(sessions, recounts)
-    assert await asked.body(session=member.id) == {"error": "no running session has the id 'one'; take one from list_sessions"}
+    assert await asked.body(session=member.id) == {
+        "error": "no running session has the id 'one'; take one from list_sessions"
+    }
     await sessions.apply(Joined(member, "startup"))
     recounts.put(member.id, PromptId("p1"), None)
     assert await asked.body(session=member.id) == {
@@ -130,10 +153,15 @@ async def test_a_turn_is_asked_for_only_of_a_running_session_and_one_with_nothin
     }
     recounts.put(member.id, PromptId("p1"), News(None, "Told.", "", "", (), frozenset()))
     recounts.unread(member.id, PromptId("p1"))
-    assert (await asked.body(session=member.id))["turn"] == f"{speech.told(member.id, 'one', (News(None, 'Told.', '', '', (), frozenset()),), 'full')}\n\n[hands] hands could not read the rest of the turn the Claude Code session one finished. Tell the user so."
+    assert (
+        (await asked.body(session=member.id))["turn"]
+        == f"{speech.told(member.id, 'one', (News(None, 'Told.', '', '', (), frozenset()),), 'full')}\n\n[hands] hands could not read the rest of the turn the Claude Code session one finished. Tell the user so."
+    )
 
 
-async def test_the_narrator_tells_a_watched_session_s_turn_and_holds_an_unwatched_one_s_until_asked(tmp_path: Path) -> None:
+async def test_the_narrator_tells_a_watched_session_s_turn_and_holds_an_unwatched_one_s_until_asked(
+    tmp_path: Path,
+) -> None:
     watched, other = membership(tmp_path, "watched"), membership(tmp_path, "other")
     home = Home(tmp_path / "home")
     entries: list[Entry] = []
@@ -142,29 +170,51 @@ async def test_the_narrator_tells_a_watched_session_s_turn_and_holds_an_unwatche
         finished_turn(each)
         await sessions.apply(Joined(each, "startup"))
         await sessions.apply(StatusReported(each.id, Report(Idle(), Stamp(1)), at=1.0))
-    assert await set_overlay_tool(sessions, Overlays(home)).body(session=watched.id, overlay="watched") == {"readback": "I'll tell you each turn watched finishes."}
+    assert await set_overlay_tool(sessions, Overlays(home)).body(session=watched.id, overlay="watched") == {
+        "readback": "I'll tell you each turn watched finishes."
+    }
     queued: asyncio.Queue[Frame] = asyncio.Queue()
     recounts = Recounts()
     utterances = Utterances(SYSTEM, entries.append)
     keeping = asyncio.create_task(utterances.keep())
-    narrating = asyncio.create_task(narrate(sessions, utterances, Tails(sessions), queued.put, Attention, Overlays(home), recounts))
+    narrating = asyncio.create_task(
+        narrate(sessions, utterances, Tails(sessions), queued.put, Attention, Overlays(home), recounts)
+    )
     try:
         for each in (other, watched):
             await sessions.apply(Prompted(each.id, at=2.0, mode=None, prompt=PromptId("p1"), text=""))
-            await sessions.apply(Stopped(each.id, REPLY, mode=None, prompt=PromptId("p1"), again=False, heard=Stamp(1500), request=RequestId(f"stop-{each.id}")))
+            await sessions.apply(
+                Stopped(
+                    each.id,
+                    REPLY,
+                    mode=None,
+                    prompt=PromptId("p1"),
+                    again=False,
+                    heard=Stamp(1500),
+                    request=RequestId(f"stop-{each.id}"),
+                )
+            )
         frame = await asyncio.wait_for(queued.get(), 5.0)
         told = handed(frame)
     finally:
         narrating.cancel()
         keeping.cancel()
     assert queued.empty()
-    assert [speech.told(watched.id, "watched", (telling,), "full") for telling in cast(Recount, recounts.of(watched.id)).tellings] == [told] and "session watched (id watched) finished a turn" in told
+    assert [
+        speech.told(watched.id, "watched", (telling,), "full")
+        for telling in cast(Recount, recounts.of(watched.id)).tellings
+    ] == [told]
+    assert "session watched (id watched) finished a turn" in told
     assert [telling.reply for telling in cast(Recount, recounts.of(other.id)).tellings] == [REPLY]
     assert noted(entries) == [(other.id, Withheld("off"))]
-    assert [utterance.facts["delivered"] for utterance in cast(Unprompted, frame).utterances] == [Spoken("full", "watched")]
+    assert [utterance.facts["delivered"] for utterance in cast(Unprompted, frame).utterances] == [
+        Spoken("full", "watched")
+    ]
 
 
-async def test_a_session_whose_overlay_cannot_be_read_is_told_as_a_normal_one_and_the_reason_is_logged(tmp_path: Path) -> None:
+async def test_a_session_whose_overlay_cannot_be_read_is_told_as_a_normal_one_and_the_reason_is_logged(
+    tmp_path: Path,
+) -> None:
     member = membership(tmp_path, "unreadable")
     finished_turn(member)
     home = Home(tmp_path / "home")
@@ -176,22 +226,42 @@ async def test_a_session_whose_overlay_cannot_be_read_is_told_as_a_normal_one_an
     sink = logged_to(entries.append, lambda _: True)
     utterances = Utterances(SYSTEM, entries.append)
     keeping = asyncio.create_task(utterances.keep())
-    narrating = asyncio.create_task(narrate(sessions, utterances, Tails(sessions), asyncio.Queue[Frame]().put, Attention, Overlays(home), Recounts()))
+    narrating = asyncio.create_task(
+        narrate(
+            sessions, utterances, Tails(sessions), asyncio.Queue[Frame]().put, Attention, Overlays(home), Recounts()
+        )
+    )
     try:
         await sessions.apply(Prompted(member.id, at=2.0, mode=None, prompt=PromptId("p1"), text=""))
-        await sessions.apply(Stopped(member.id, REPLY, mode=None, prompt=PromptId("p1"), again=False, heard=Stamp(1500), request=RequestId("stop")))
+        await sessions.apply(
+            Stopped(
+                member.id,
+                REPLY,
+                mode=None,
+                prompt=PromptId("p1"),
+                again=False,
+                heard=Stamp(1500),
+                request=RequestId("stop"),
+            )
+        )
         async with asyncio.timeout(5):
-            while not noted(entries):
-                await asyncio.sleep(0.01)
+            await patiently(lambda: bool(noted(entries)), lambda: len(entries))
     finally:
         narrating.cancel()
         keeping.cancel()
         logger.remove(sink)
     assert noted(entries) == [(member.id, Withheld("off"))]
-    assert any(isinstance(entry, Logged) and "cannot read the overlay of session unreadable" in entry.message and "loud" in entry.message for entry in entries)
+    assert any(
+        isinstance(entry, Logged)
+        and "cannot read the overlay of session unreadable" in entry.message
+        and "loud" in entry.message
+        for entry in entries
+    )
 
 
-async def test_a_turn_asked_for_moves_the_focus_to_its_session_as_a_turn_told_as_it_finishes_does(tmp_path: Path) -> None:
+async def test_a_turn_asked_for_moves_the_focus_to_its_session_as_a_turn_told_as_it_finishes_does(
+    tmp_path: Path,
+) -> None:
     member = membership(tmp_path, "one")
     home = Home(tmp_path)
     set_focus(home, SessionId("other"))
@@ -200,7 +270,17 @@ async def test_a_turn_asked_for_moves_the_focus_to_its_session_as_a_turn_told_as
     recounts = Recounts()
     recounts.put(member.id, PromptId("p1"), News(None, "Told.", "", "", (), frozenset()))
     recorded: list[Entry] = []
-    told = voiced(brain_door(sessions, home, Player(lambda _: None), Refocus(sessions, home, recorded.append), lambda: None, Switches(Player(lambda _: None))), [tell_turn_tool(sessions, recounts)])["tell_turn"].tool
+    told = voiced(
+        brain_door(
+            sessions,
+            home,
+            Player(lambda _: None),
+            Refocus(sessions, home, recorded.append),
+            lambda: None,
+            Switches(Player(lambda _: None)),
+        ),
+        [tell_turn_tool(sessions, recounts)],
+    )["tell_turn"].tool
     await told.body(session=member.id)
     assert focused(home) == member.id
     # [LAW:nothing-unseen] recorded as a move made as a turn is told is, so its line and level are the one kind.
@@ -226,7 +306,17 @@ async def test_a_refused_telling_in_a_voice_turn_moves_no_focus(tmp_path: Path) 
     set_focus(home, SessionId("other"))
     sessions = new_sessions(clock=SYSTEM)
     recorded: list[Entry] = []
-    told = voiced(brain_door(sessions, home, Player(lambda _: None), Refocus(sessions, home, recorded.append), lambda: None, Switches(Player(lambda _: None))), [tell_turn_tool(sessions, Recounts())])["tell_turn"].tool
+    told = voiced(
+        brain_door(
+            sessions,
+            home,
+            Player(lambda _: None),
+            Refocus(sessions, home, recorded.append),
+            lambda: None,
+            Switches(Player(lambda _: None)),
+        ),
+        [tell_turn_tool(sessions, Recounts())],
+    )["tell_turn"].tool
     assert "error" in result_of(await told.body(session="gone"))
     assert (focused(home), recorded) == (SessionId("other"), [])
 
@@ -236,7 +326,8 @@ async def test_a_turn_asked_for_before_any_has_finished_is_said_to_be_missing(tm
     sessions = new_sessions(clock=SYSTEM)
     await sessions.apply(Joined(member, "startup"))
     result = await tell_turn_tool(sessions, Recounts()).body(session=member.id)
-    assert "error" in result and "has finished since hands started" in str(result["error"])
+    assert "error" in result
+    assert "has finished since hands started" in str(result["error"])
 
 
 async def test_what_is_said_unprompted_is_set_by_voice_in_one_call_and_holds_across_a_restart(tmp_path: Path) -> None:
@@ -279,7 +370,9 @@ async def test_a_change_missing_its_level_is_refused_to_the_model_with_nothing_s
     assert not home.attention.exists()
 
 
-async def test_a_kind_turned_on_is_all_of_it_and_a_level_a_kind_does_not_have_is_refused_with_nothing_set(tmp_path: Path) -> None:
+async def test_a_kind_turned_on_is_all_of_it_and_a_level_a_kind_does_not_have_is_refused_with_nothing_set(
+    tmp_path: Path,
+) -> None:
     setting = attention_tool(home := Home(tmp_path)).body
     await setting(changes=[{"kind": "progress", "level": "on"}])
     assert attention(home).progress == "full"
@@ -289,9 +382,15 @@ async def test_a_kind_turned_on_is_all_of_it_and_a_level_a_kind_does_not_have_is
 
 
 def test_the_model_is_offered_only_the_kinds_and_levels_there_are(tmp_path: Path) -> None:
-    items = cast(dict[str, dict[str, object]], cast(dict[str, object], attention_tool(Home(tmp_path)).properties["changes"]["items"])["properties"])
+    items = cast(
+        dict[str, dict[str, object]],
+        cast(dict[str, object], attention_tool(Home(tmp_path)).properties["changes"]["items"])["properties"],
+    )
     # Every setting there is, and no other: the kinds offered are Attention's own.
-    assert (items["kind"]["enum"], items["level"]["enum"]) == ([field.name for field in fields(Attention)], ["off", "brief", "full", "on"])
+    assert (items["kind"]["enum"], items["level"]["enum"]) == (
+        [field.name for field in fields(Attention)],
+        ["off", "brief", "full", "on"],
+    )
 
 
 async def test_the_file_holds_only_what_the_user_set_so_a_kind_never_set_follows_its_default(tmp_path: Path) -> None:
@@ -302,7 +401,9 @@ async def test_the_file_holds_only_what_the_user_set_so_a_kind_never_set_follows
     assert json.loads(home.attention.read_text()) == {"finished": "brief", "quiet": "on"}
 
 
-def test_a_file_holding_anything_but_settings_is_refused_and_a_kind_never_written_is_at_its_default(tmp_path: Path) -> None:
+def test_a_file_holding_anything_but_settings_is_refused_and_a_kind_never_written_is_at_its_default(
+    tmp_path: Path,
+) -> None:
     home = Home(tmp_path)
     home.attention.write_text('{"finished": "brief"}')
     assert attention(home) == Attention(finished="brief")
@@ -320,11 +421,15 @@ def test_a_file_holding_anything_but_settings_is_refused_and_a_kind_never_writte
         ("muted", "dropped is muted: I'll hold its turns until you ask. It still speaks when it needs your answer."),
     ],
 )
-async def test_setting_a_session_s_overlay_says_what_is_told_of_it_and_holds(tmp_path: Path, overlay: Overlay, readback: str) -> None:
+async def test_setting_a_session_s_overlay_says_what_is_told_of_it_and_holds(
+    tmp_path: Path, overlay: Overlay, readback: str
+) -> None:
     member = membership(tmp_path, "dropped")
     sessions = new_sessions(clock=SYSTEM)
     await sessions.apply(Joined(member, "startup"))
-    result = await set_overlay_tool(sessions, Overlays(Home(tmp_path / "home"))).body(session=member.id, overlay=overlay)
+    result = await set_overlay_tool(sessions, Overlays(Home(tmp_path / "home"))).body(
+        session=member.id, overlay=overlay
+    )
     assert result == {"readback": readback}
     assert Overlays(Home(tmp_path / "home")).of(member.id) == overlay
 
@@ -337,10 +442,15 @@ async def test_setting_a_session_s_overlay_says_what_is_told_of_it_and_holds(tmp
             {"finished": "full", "quiet": "on"},
             "For now I'm keeping quiet and holding dropped's turns. After that, I'll tell you each turn dropped finishes, as I tell every session's.",
         ),
-        ({"quiet": "on"}, "For now I'm keeping quiet and holding dropped's turns. After that, I'll hold dropped's turns until you ask for one."),
+        (
+            {"quiet": "on"},
+            "For now I'm keeping quiet and holding dropped's turns. After that, I'll hold dropped's turns until you ask for one.",
+        ),
     ],
 )
-async def test_a_normal_session_s_readback_says_how_its_turns_are_told_as_set(tmp_path: Path, set_to: Settings, readback: str) -> None:
+async def test_a_normal_session_s_readback_says_how_its_turns_are_told_as_set(
+    tmp_path: Path, set_to: Settings, readback: str
+) -> None:
     """The readback is the delivery: unwatching a session with finished turns told does not stop its turns, and says so."""
     member = membership(tmp_path, "dropped")
     home = Home(tmp_path / "home")
@@ -351,7 +461,9 @@ async def test_a_normal_session_s_readback_says_how_its_turns_are_told_as_set(tm
     assert result == {"readback": readback}
 
 
-async def test_an_overlay_set_with_the_switch_unreadable_is_set_and_read_back_as_the_narrator_will_deliver_it(tmp_path: Path) -> None:
+async def test_an_overlay_set_with_the_switch_unreadable_is_set_and_read_back_as_the_narrator_will_deliver_it(
+    tmp_path: Path,
+) -> None:
     member = membership(tmp_path, "dropped")
     home = Home(tmp_path / "home")
     home.attention.parent.mkdir(parents=True, exist_ok=True)
@@ -365,14 +477,20 @@ async def test_an_overlay_set_with_the_switch_unreadable_is_set_and_read_back_as
 
 def test_set_overlay_offers_the_model_only_the_overlays_there_are(tmp_path: Path) -> None:
     sessions = new_sessions(clock=SYSTEM)
-    assert set_overlay_tool(sessions, Overlays(Home(tmp_path))).properties["overlay"]["enum"] == ["normal", "watched", "muted"]
+    assert set_overlay_tool(sessions, Overlays(Home(tmp_path))).properties["overlay"]["enum"] == [
+        "normal",
+        "watched",
+        "muted",
+    ]
 
 
 async def test_an_overlay_the_model_names_that_is_none_is_refused_and_nothing_is_set(tmp_path: Path) -> None:
     member = membership(tmp_path, "one")
     sessions = new_sessions(clock=SYSTEM)
     await sessions.apply(Joined(member, "startup"))
-    result = await set_overlay_tool(sessions, Overlays(Home(tmp_path / "home"))).body(session=member.id, overlay="quiet")
+    result = await set_overlay_tool(sessions, Overlays(Home(tmp_path / "home"))).body(
+        session=member.id, overlay="quiet"
+    )
     assert result == {"error": "'quiet' is no overlay; it is one of normal, watched, muted"}
     assert not (tmp_path / "home" / "overlays").exists()
 
@@ -392,21 +510,45 @@ async def test_a_muted_session_s_turn_is_held_with_finished_turns_told_and_told_
     recounts = Recounts()
     utterances = Utterances(SYSTEM, entries.append)
     keeping = asyncio.create_task(utterances.keep())
-    narrating = asyncio.create_task(narrate(sessions, utterances, Tails(sessions), queued.put, lambda: Attention(finished="full"), Overlays(home), recounts))
+    narrating = asyncio.create_task(
+        narrate(
+            sessions,
+            utterances,
+            Tails(sessions),
+            queued.put,
+            lambda: Attention(finished="full"),
+            Overlays(home),
+            recounts,
+        )
+    )
     try:
         for each in (muted, other):
             await sessions.apply(Prompted(each.id, at=2.0, mode=None, prompt=PromptId("p1"), text=""))
-            await sessions.apply(Stopped(each.id, REPLY, mode=None, prompt=PromptId("p1"), again=False, heard=Stamp(1500), request=RequestId(f"stop-{each.id}")))
+            await sessions.apply(
+                Stopped(
+                    each.id,
+                    REPLY,
+                    mode=None,
+                    prompt=PromptId("p1"),
+                    again=False,
+                    heard=Stamp(1500),
+                    request=RequestId(f"stop-{each.id}"),
+                )
+            )
         frame = await asyncio.wait_for(queued.get(), 5.0)
         told = handed(frame)
     finally:
         narrating.cancel()
         keeping.cancel()
-    assert queued.empty() and "session other (id other) finished a turn" in told
+    assert queued.empty()
+    assert "session other (id other) finished a turn" in told
     assert noted(entries) == [(muted.id, Withheld("muted"))]
-    assert [utterance.facts["delivered"] for utterance in cast(Unprompted, frame).utterances] == [Spoken("full", "finished")]
+    assert [utterance.facts["delivered"] for utterance in cast(Unprompted, frame).utterances] == [
+        Spoken("full", "finished")
+    ]
     asked = await tell_turn_tool(sessions, recounts).body(session=muted.id)
-    assert "session muted (id muted) finished a turn" in str(asked["turn"]) and REPLY.split(". ")[0] in str(asked["turn"])
+    assert "session muted (id muted) finished a turn" in str(asked["turn"])
+    assert REPLY.split(". ")[0] in str(asked["turn"])
 
 
 def test_an_overlay_holds_across_a_restart_and_a_session_never_set_is_normal(tmp_path: Path) -> None:
@@ -435,16 +577,20 @@ async def test_a_session_that_is_not_running_cannot_have_its_overlay_set(tmp_pat
 def skill(home: Home, cwd: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
     """`/hands:attention` as the skill runs it: the plugin's own command line, in the session's directory."""
     environment = os.environ | {"HANDS_HOME": str(home.root), "PATH": PLUGIN_PATH}
-    return subprocess.run(skill_command("attention", *arguments), shell=True, env=environment, cwd=cwd, capture_output=True, text=True)
+    return subprocess.run(
+        skill_command("attention", *arguments), shell=True, env=environment, cwd=cwd, capture_output=True, text=True
+    )
 
 
 @pytest.mark.outside
 def test_the_skill_sets_what_is_said_unprompted_and_says_what_is_set(tmp_path: Path) -> None:
     home = Home(tmp_path / "home")
     asked = skill(home, tmp_path)
-    assert (asked.returncode, asked.stderr) == (0, "") and asked.stdout.startswith("Finished turns wait until you ask")
+    assert (asked.returncode, asked.stderr) == (0, "")
+    assert asked.stdout.startswith("Finished turns wait until you ask")
     quiet = skill(home, tmp_path, "Quiet", "On", "progress", "brief")
-    assert (quiet.returncode, quiet.stderr) == (0, "") and "I'm keeping quiet for now" in quiet.stdout
+    assert (quiet.returncode, quiet.stderr) == (0, "")
+    assert "I'm keeping quiet for now" in quiet.stdout
     assert attention(home) == Attention(progress="brief", quiet="on")
 
 
@@ -453,10 +599,15 @@ def test_the_skill_sets_what_is_said_unprompted_and_says_what_is_set(tmp_path: P
     ("arguments", "refused"),
     [
         (("quiet",), "hands attention: expected a kind and its level, in pairs, got 'quiet'\n"),
-        (("volume", "up"), "hands attention: 'volume' is no kind of thing hands says unprompted; it is one of finished, progress, ended, quiet, permission_denied, subagent_start, subagent_stop, task_completed, config_change, pre_compact, clear\n"),
+        (
+            ("volume", "up"),
+            "hands attention: 'volume' is no kind of thing hands says unprompted; it is one of finished, progress, ended, quiet, permission_denied, subagent_start, subagent_stop, task_completed, config_change, pre_compact, clear\n",
+        ),
     ],
 )
-def test_the_skill_refuses_what_is_no_setting_and_leaves_what_is_set_alone(tmp_path: Path, arguments: tuple[str, ...], refused: str) -> None:
+def test_the_skill_refuses_what_is_no_setting_and_leaves_what_is_set_alone(
+    tmp_path: Path, arguments: tuple[str, ...], refused: str
+) -> None:
     home = Home(tmp_path / "home")
     set_attention(home, {"finished": "full"})
     result = skill(home, tmp_path, *arguments)

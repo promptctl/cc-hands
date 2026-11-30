@@ -19,8 +19,11 @@ from hands.voice import streaming
 # Last on the path, so nothing in tests/ stands in for a module of the same name installed.
 sys.path.append(str(Path(__file__).resolve().parent.parent / "tests"))
 # Re-exported: the scripts take the feed and the turn rule from here, as the docstring says.
-from listening import LEAD as LEAD, SHAPES as SHAPES, Live as Live, turn as turn  # noqa: E402
-from turntaking import Stretch, turns  # noqa: E402
+from listening import LEAD as LEAD
+from listening import SHAPES as SHAPES
+from listening import Live as Live
+from listening import turn as turn
+from turntaking import Stretch, turns
 
 RATE = streaming.RATE
 AMI_AUDIO = "https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/{0}/audio/{0}.Mix-Headset.wav"
@@ -52,10 +55,15 @@ def referenced(directory: Path, name: str, marked: Marked) -> list[Stretch]:
     """Who sounds when in AMI meeting `name`, as pyannote's references mark it, fetched into `directory` once."""
     (directory / marked).mkdir(exist_ok=True)
     path = fetched(directory / marked, AMI_REFERENCES.format(marked, name))
-    return [Stretch(float(f[3]), float(f[3]) + float(f[4]), f[7]) for f in (line.split() for line in path.read_text().splitlines())]
+    return [
+        Stretch(float(f[3]), float(f[3]) + float(f[4]), f[7])
+        for f in (line.split() for line in path.read_text().splitlines())
+    ]
 
 
-def meeting_turns(directory: Path, name: str, recorded: float, before: float = 0.0, after: float = 0.0) -> list[Stretch]:
+def meeting_turns(
+    directory: Path, name: str, recorded: float, before: float = 0.0, after: float = 0.0
+) -> list[Stretch]:
     """`turns` of AMI meeting `name`, `recorded` seconds long: what each person says is their words, and what is heard is
     every word, laugh, cough and other sound, per pyannote's references."""
     spoken, sounds = referenced(directory, name, "only_words"), referenced(directory, name, "word_and_vocalsounds")

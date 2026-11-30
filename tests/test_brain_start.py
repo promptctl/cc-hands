@@ -8,14 +8,14 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
-import pytest
-
 import fakechildren
+import pytest
 from conftest import settled
 from fakechildren import Answer, Answers, Programs, exited
 from fakelistener import FakeListener
 from fakeprocesses import processes
 from fakepseudoterminals import FakePseudoterminals, Shows
+
 from hands.brain import pinned
 from hands.brain.configdir import Unstartable
 from hands.brain.hooklistener import HookListener, Posting
@@ -25,9 +25,9 @@ from hands.clock import Clock
 from hands.core.session import PinnedClaude, Runnable, SessionId
 from hands.core.wire import ThroughProxy
 from hands.sessions.audit import Entry, Record
-from hands.sessions.wide import WideEvent
 from hands.sessions.child import NeverStarted
 from hands.sessions.pseudoterminal import ClaudeCode
+from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice.backends import Account
 
@@ -48,7 +48,9 @@ class _Parties:
     shell in it; and a listener. The
     party at `held_at` holds the start for ever once it reaches it, and says so in `reached`."""
 
-    def __init__(self, tmp: Path, monkeypatch: pytest.MonkeyPatch, client: int | None, held_at: Step | None = None) -> None:
+    def __init__(
+        self, tmp: Path, monkeypatch: pytest.MonkeyPatch, client: int | None, held_at: Step | None = None
+    ) -> None:
         self.config_dir = tmp / "brain"
         self.config_dir.mkdir()
         hold(self.config_dir, HELD)
@@ -70,9 +72,33 @@ class _Parties:
         self.clients: list[ClaudeCode] = []
 
     def started(self, clock: Clock, record: Record) -> "asyncio.Future[BrainUp]":
-        station = Station(self.config_dir, workdir(self.config_dir), "claude-sonnet-5-5", ThroughProxy("127.0.0.1:1", "the-runs-credential", self.config_dir / "trusted.pem"), {"PATH": str(self.tmux.parent), "TMUX_TMPDIR": str(self.socket.parent.parent)})
-        launch = Launch(station, Account("claude.ai", "brain@example.com"), "You are hands.", '{"mcpServers": {}}', Fresh(SESSION, None), Runnable(PinnedClaude(self.config_dir / "claude", pinned.PIN.version), None))
-        return asyncio.ensure_future(start(launch, BrainSession(SESSION), clock, record, children_on=self._children_on, pseudoterminals_on=self._pseudoterminals_on, processes=self.processes, listen=self._listen))
+        station = Station(
+            self.config_dir,
+            workdir(self.config_dir),
+            "claude-sonnet-5-5",
+            ThroughProxy("127.0.0.1:1", "the-runs-credential", self.config_dir / "trusted.pem"),
+            {"PATH": str(self.tmux.parent), "TMUX_TMPDIR": str(self.socket.parent.parent)},
+        )
+        launch = Launch(
+            station,
+            Account("claude.ai", "brain@example.com"),
+            "You are hands.",
+            '{"mcpServers": {}}',
+            Fresh(SESSION, None),
+            Runnable(PinnedClaude(self.config_dir / "claude", pinned.PIN.version), None),
+        )
+        return asyncio.ensure_future(
+            start(
+                launch,
+                BrainSession(SESSION),
+                clock,
+                record,
+                children_on=self._children_on,
+                pseudoterminals_on=self._pseudoterminals_on,
+                processes=self.processes,
+                listen=self._listen,
+            )
+        )
 
     def ran(self) -> list[tuple[str, ...]]:
         """What tmux was run with, through the children the start made, oldest first."""
@@ -133,7 +159,9 @@ class _Client:
         return started
 
 
-async def test_a_start_whose_pane_ends_before_its_brain_comes_up_is_refused_with_what_it_showed_lets_go_of_all_it_took_and_forgets_its_conversation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_start_whose_pane_ends_before_its_brain_comes_up_is_refused_with_what_it_showed_lets_go_of_all_it_took_and_forgets_its_conversation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     clock = VirtualClock()
     parties = _Parties(tmp_path, monkeypatch, 1)
     recorded: list[Entry] = []
@@ -142,17 +170,31 @@ async def test_a_start_whose_pane_ends_before_its_brain_comes_up_is_refused_with
     await clock.sleeping(0.05)
     await settled()
     clock.advance_to(0.05)
-    with pytest.raises(Unstartable, match=f"the brain's tmux session was ended under it while fritter had not started the brain and opened its socket; it showed:\n{SHOWN}"):
+    with pytest.raises(
+        Unstartable,
+        match=f"the brain's tmux session was ended under it while fritter had not started the brain and opened its socket; it showed:\n{SHOWN}",
+    ):
         await starting
     # Both its parties made on the one clock and record it was started on.
     assert parties.made_on == [(clock, recorded.append), (clock, recorded.append)]
-    assert (parties.ran(), parties.left(), held(parties.config_dir).exists()) == ([parties.ended(), parties.ended()], [], False)
+    assert (parties.ran(), parties.left(), held(parties.config_dir).exists()) == (
+        [parties.ended(), parties.ended()],
+        [],
+        False,
+    )
     [launched] = [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "brain.launch"]
-    assert (launched.outcome, launched.facts["tmux_session"], launched.facts["pane"], launched.facts["let_go"]) == ("failed", brain_session(parties.config_dir), "ended", HELD)
+    assert (launched.outcome, launched.facts["tmux_session"], launched.facts["pane"], launched.facts["let_go"]) == (
+        "failed",
+        brain_session(parties.config_dir),
+        "ended",
+        HELD,
+    )
 
 
 @pytest.mark.parametrize("step", ["listening", "ending a session left", "starting the client", "waiting for the brain"])
-async def test_a_start_cancelled_wherever_it_waits_before_its_brain_exists_leaves_nothing_it_took_and_keeps_its_conversation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: Step) -> None:
+async def test_a_start_cancelled_wherever_it_waits_before_its_brain_exists_leaves_nothing_it_took_and_keeps_its_conversation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: Step
+) -> None:
     clock = VirtualClock()
     parties = _Parties(tmp_path, monkeypatch, None, held_at=step)
     starting = parties.started(clock, lambda _entry: None)

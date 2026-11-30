@@ -7,12 +7,53 @@ import pytest
 
 from hands.voice.clips import Trigger
 from hands.voice.cues import level_cue
-from hands.voice.desk import ANSWER_WINDOW_SECONDS, Act, Answer, AnswerWindow, AnswerWindowClosed, AnswerWindowOpened, AnswerWindowOver, Anew, Chosen, Closer, Desk, Event, InWindow, Keyed, Leveled, Loaded, Made, ModelsLoaded, NoAnswerWindow, Phase, Resting, Starting, Unopened, Voiced, Woke, Woken, anew, step
+from hands.voice.desk import (
+    ANSWER_WINDOW_SECONDS,
+    Act,
+    Anew,
+    Answer,
+    AnswerWindow,
+    AnswerWindowClosed,
+    AnswerWindowOpened,
+    AnswerWindowOver,
+    Chosen,
+    Closer,
+    Desk,
+    Event,
+    InWindow,
+    Keyed,
+    Leveled,
+    Loaded,
+    Made,
+    ModelsLoaded,
+    NoAnswerWindow,
+    Phase,
+    Resting,
+    Starting,
+    Unopened,
+    Voiced,
+    Woke,
+    Woken,
+    anew,
+    step,
+)
 from hands.voice.handsvoice import HandsQuiet, HandsSpeaking
 from hands.voice.listening import Level
 from hands.voice.shortcut import CommandPressed, CommandReleased, LongPressed, OtherInput, Pressed, Released, Typing
-from hands.voice.voiceturn import NO_INPUT_SECONDS, Judging, MaxSpeechTimeout, NoInputTimeout, Speaking, SpeechStarted, SpeechStarting, SpeechStopped, TurnEnded, TurnId, Waiting, deadlines
-
+from hands.voice.voiceturn import (
+    NO_INPUT_SECONDS,
+    Judging,
+    MaxSpeechTimeout,
+    NoInputTimeout,
+    Speaking,
+    SpeechStarted,
+    SpeechStarting,
+    SpeechStopped,
+    TurnEnded,
+    TurnId,
+    Waiting,
+    deadlines,
+)
 
 T1, T2 = TurnId(1), TurnId(2)
 # The desk once the models it hears with are loaded, as every test but the load's starts.
@@ -36,7 +77,11 @@ def held(t: float) -> list[Event]:
 
 
 def taps(t: float, command: bool = False) -> list[Event]:
-    return [e for i in range(3) for e in ([CommandPressed(t + i / 10), CommandReleased()] if command else [Pressed(t + i / 10), Released()])]
+    return [
+        e
+        for i in range(3)
+        for e in ([CommandPressed(t + i / 10), CommandReleased()] if command else [Pressed(t + i / 10), Released()])
+    ]
 
 
 KEY_TURN = [Made("arm", "shortcut"), Made("start", "shortcut"), Made("stop", "shortcut")]
@@ -57,7 +102,10 @@ def test_a_level_chosen_while_the_models_load_is_listened_at_once_they_are_and_n
     # Nothing hears the room yet: the desk listens at off, holding the level chosen, and only the key moves the gate.
     assert (loading.level, loading.chosen, made) == ("off", "engaged", KEY_TURN)
     loaded, made = run([ModelsLoaded()], loading)
-    assert (loaded.level, made) == ("engaged", [Made("listen", "engaged conversation"), Leveled("off", "engaged", "start")])
+    assert (loaded.level, made) == (
+        "engaged",
+        [Made("listen", "engaged conversation"), Leveled("off", "engaged", "start")],
+    )
     # The models load once a run: told so again, the desk was stepped wrongly, and says so.
     with pytest.raises(RuntimeError, match="already were"):
         run([ModelsLoaded()], loaded)
@@ -75,26 +123,60 @@ def test_the_last_level_chosen_while_the_models_load_is_the_one_listened_at_and_
 @pytest.mark.parametrize("level", ["off", "wake word", "engaged"])
 def test_the_held_key_opens_a_turn_at_every_level(level: Level) -> None:
     desk, made = run(held(1.0), at(level))
-    assert made == KEY_TURN and desk.level == level
+    assert made == KEY_TURN
+    assert desk.level == level
 
 
 @pytest.mark.parametrize(
     ("start", "events", "level", "made"),
     [
         # Right Command's triple tap toggles the wake word, from off and back.
-        ("off", taps(1.0, command=True), "wake word", [Made("listen", "wake word"), Leveled("off", "wake word", "tap")]),
-        ("wake word", taps(1.0, command=True), "off", [Leveled("wake word", "off", "tap"), Made("deafen", "wake word")]),
+        (
+            "off",
+            taps(1.0, command=True),
+            "wake word",
+            [Made("listen", "wake word"), Leveled("off", "wake word", "tap")],
+        ),
+        (
+            "wake word",
+            taps(1.0, command=True),
+            "off",
+            [Leveled("wake word", "off", "tap"), Made("deafen", "wake word")],
+        ),
         # Right Shift's toggles engaged as its third press is let go, known then not to mean talk.
-        ("off", taps(1.0), "engaged", [*TAP_SHIFT, Made("listen", "engaged conversation"), Made("disarm", "shortcut"), Leveled("off", "engaged", "tap")]),
+        (
+            "off",
+            taps(1.0),
+            "engaged",
+            [
+                *TAP_SHIFT,
+                Made("listen", "engaged conversation"),
+                Made("disarm", "shortcut"),
+                Leveled("off", "engaged", "tap"),
+            ],
+        ),
         # Either switches straight from the other, with the desk listening throughout.
         ("engaged", taps(1.0, command=True), "wake word", [Leveled("engaged", "wake word", "tap")]),
         # Two taps are nothing, and a key between starts the count again.
-        ("off", [CommandPressed(1.0), CommandReleased(), OtherInput(), CommandPressed(1.1), CommandReleased(), CommandPressed(1.2)], "off", []),
+        (
+            "off",
+            [
+                CommandPressed(1.0),
+                CommandReleased(),
+                OtherInput(),
+                CommandPressed(1.1),
+                CommandReleased(),
+                CommandPressed(1.2),
+            ],
+            "off",
+            [],
+        ),
     ],
 )
 def test_a_triple_tap_sets_the_level(start: Level, events: list[Event], level: Level, made: list[Act]) -> None:
     desk, acts = run(events, at(start))
-    assert desk.level == level and acts == made
+    assert desk.level == level
+    assert acts == made
 
 
 def test_a_press_held_to_a_turn_is_no_tap() -> None:
@@ -104,12 +186,27 @@ def test_a_press_held_to_a_turn_is_no_tap() -> None:
 
 def test_a_third_press_held_to_talk_is_a_turn_and_no_tap() -> None:
     desk, made = run([Pressed(1.0), Released(), Pressed(1.1), Released(), *held(1.2)])
-    assert desk.level == "off" and made == [*TAP_SHIFT[:4], *KEY_TURN]
+    assert desk.level == "off"
+    assert made == [*TAP_SHIFT[:4], *KEY_TURN]
 
 
 def test_under_the_wake_word_the_word_opens_a_turn_and_end_of_turn_closes_it() -> None:
-    desk, made = run([Woken(1.0, over_hands=False, built_in=False), SpeechStopped(), SpeechStarted(1.5), SpeechStopped(), TurnEnded("verdict", T1)], at("wake word"))
-    assert made == [Made("arm", "wake word"), Made("start", "wake word"), Judging(Speaking(T1, 1.0)), Made("stop", "wake word")]
+    desk, made = run(
+        [
+            Woken(1.0, over_hands=False, built_in=False),
+            SpeechStopped(),
+            SpeechStarted(1.5),
+            SpeechStopped(),
+            TurnEnded("verdict", T1),
+        ],
+        at("wake word"),
+    )
+    assert made == [
+        Made("arm", "wake word"),
+        Made("start", "wake word"),
+        Judging(Speaking(T1, 1.0)),
+        Made("stop", "wake word"),
+    ]
     assert desk.level == "wake word"
 
 
@@ -119,13 +216,18 @@ def test_the_wake_word_opens_nothing_but_under_its_own_level(level: Level) -> No
 
 
 def test_the_wake_word_over_hands_on_the_macs_own_pair_opens_nothing_and_said_after_it_opens_a_turn() -> None:
-    desk, made = run([Woken(1.0, over_hands=True, built_in=True), Woken(2.0, over_hands=False, built_in=True)], at("wake word"))
+    desk, made = run(
+        [Woken(1.0, over_hands=True, built_in=True), Woken(2.0, over_hands=False, built_in=True)], at("wake word")
+    )
     assert made == [Made("arm", "wake word"), Made("start", "wake word")]
     assert desk.turns == 1
 
 
 def test_the_wake_word_over_hands_on_any_other_pair_opens_a_turn() -> None:
-    assert run([Woken(1.0, over_hands=True, built_in=False)], at("wake word"))[1] == [Made("arm", "wake word"), Made("start", "wake word")]
+    assert run([Woken(1.0, over_hands=True, built_in=False)], at("wake word"))[1] == [
+        Made("arm", "wake word"),
+        Made("start", "wake word"),
+    ]
 
 
 @pytest.mark.parametrize("level", ["off", "wake word"])
@@ -134,37 +236,89 @@ def test_speech_alone_opens_nothing_but_engaged(level: Level) -> None:
 
 
 def test_engaged_speech_opens_a_turn_and_a_noise_disarms() -> None:
-    _, made = run([SpeechStarting(), SpeechStopped(), SpeechStarted(2.0), SpeechStopped(), TurnEnded("silence", T1)], at("engaged"))
-    assert made == [Made("arm", "engaged conversation"), Made("disarm", "engaged conversation"), Made("arm", "engaged conversation"), Made("start", "engaged conversation"), Judging(Speaking(T1, 2.0)), Made("stop", "engaged conversation")]
+    _, made = run(
+        [SpeechStarting(), SpeechStopped(), SpeechStarted(2.0), SpeechStopped(), TurnEnded("silence", T1)],
+        at("engaged"),
+    )
+    assert made == [
+        Made("arm", "engaged conversation"),
+        Made("disarm", "engaged conversation"),
+        Made("arm", "engaged conversation"),
+        Made("start", "engaged conversation"),
+        Judging(Speaking(T1, 2.0)),
+        Made("stop", "engaged conversation"),
+    ]
 
 
-@pytest.mark.parametrize(("level", "opening"), [("wake word", [Woken(1.0, over_hands=False, built_in=False)]), ("engaged", [SpeechStarted(1.0)]), ("engaged", [SpeechStarting()])])
-def test_a_shortcut_over_what_the_voice_has_open_talks_and_leaves_the_gate_to_send_or_take_what_the_voice_had(level: Level, opening: list[Event]) -> None:
+@pytest.mark.parametrize(
+    ("level", "opening"),
+    [
+        ("wake word", [Woken(1.0, over_hands=False, built_in=False)]),
+        ("engaged", [SpeechStarted(1.0)]),
+        ("engaged", [SpeechStarting()]),
+    ],
+)
+def test_a_shortcut_over_what_the_voice_has_open_talks_and_leaves_the_gate_to_send_or_take_what_the_voice_had(
+    level: Level, opening: list[Event]
+) -> None:
     # [LAW:single-enforcer] the desk ends nothing of the voice's here: the gate sends its turn, or takes its arming, as the shortcut arms.
     _, made = run([*opening, Pressed(2.0), LongPressed(2.0), Released()], at(level))
     assert moves(made)[-3:] == [Made("arm", "shortcut"), Made("start", "shortcut"), Made("stop", "shortcut")]
 
 
-@pytest.mark.parametrize(("level", "opening"), [("wake word", [Woken(1.0, over_hands=False, built_in=False)]), ("engaged", [SpeechStarted(1.0)])])
+@pytest.mark.parametrize(
+    ("level", "opening"),
+    [("wake word", [Woken(1.0, over_hands=False, built_in=False)]), ("engaged", [SpeechStarted(1.0)])],
+)
 def test_shift_typed_over_a_voice_turn_leaves_it_open(level: Level, opening: list[Event]) -> None:
     trigger = "wake word" if level == "wake word" else "engaged conversation"
-    desk, made = run([*opening, SpeechStarted(1.5), Pressed(2.0), OtherInput(), Released(), SpeechStopped(), TurnEnded("verdict", T1)], at(level))
-    assert moves(made)[-1] == Made("stop", trigger) and Made("arm", "shortcut") not in made and desk.level == level
+    desk, made = run(
+        [
+            *opening,
+            SpeechStarted(1.5),
+            Pressed(2.0),
+            OtherInput(),
+            Released(),
+            SpeechStopped(),
+            TurnEnded("verdict", T1),
+        ],
+        at(level),
+    )
+    assert moves(made)[-1] == Made("stop", trigger)
+    assert Made("arm", "shortcut") not in made
+    assert desk.level == level
 
 
 def test_a_shortcut_begun_under_a_voice_turn_that_ends_opens_its_own() -> None:
-    _, made = run([SpeechStarted(1.0), Pressed(2.0), SpeechStopped(), TurnEnded("verdict", T1), LongPressed(2.0), Released()], at("engaged"))
+    _, made = run(
+        [SpeechStarted(1.0), Pressed(2.0), SpeechStopped(), TurnEnded("verdict", T1), LongPressed(2.0), Released()],
+        at("engaged"),
+    )
     assert moves(made)[-4:] == [Made("stop", "engaged conversation"), *KEY_TURN]
 
 
 def test_shift_typing_under_a_voice_turn_that_ends_opens_nothing() -> None:
-    _, made = run([SpeechStarted(1.0), Pressed(2.0), OtherInput(), SpeechStopped(), TurnEnded("verdict", T1), Released()], at("engaged"))
+    _, made = run(
+        [SpeechStarted(1.0), Pressed(2.0), OtherInput(), SpeechStopped(), TurnEnded("verdict", T1), Released()],
+        at("engaged"),
+    )
     assert moves(made)[-1] == Made("stop", "engaged conversation")
 
 
 @pytest.mark.parametrize("level", ["wake word", "engaged"])
 def test_the_voice_opens_nothing_while_the_key_is_down(level: Level) -> None:
-    _, made = run([Pressed(1.0), LongPressed(1.0), Woken(1.2, over_hands=False, built_in=False), SpeechStarted(1.2), SpeechStopped(), TurnEnded("verdict", T1), Released()], at(level))
+    _, made = run(
+        [
+            Pressed(1.0),
+            LongPressed(1.0),
+            Woken(1.2, over_hands=False, built_in=False),
+            SpeechStarted(1.2),
+            SpeechStopped(),
+            TurnEnded("verdict", T1),
+            Released(),
+        ],
+        at(level),
+    )
     assert made == KEY_TURN
 
 
@@ -177,7 +331,9 @@ def test_the_voice_opens_nothing_while_the_key_is_down(level: Level) -> None:
         ("wake word", [HandsQuiet(1.0, "desk"), SpeechStarted(2.0)], "answer window", "wake word"),
     ],
 )
-def test_a_level_left_with_a_voice_turn_open_sends_it_and_the_gate_stops_hearing_for_what_it_heard_for(level: Level, opening: list[Event], opened_by: Trigger, heard_for: Trigger) -> None:
+def test_a_level_left_with_a_voice_turn_open_sends_it_and_the_gate_stops_hearing_for_what_it_heard_for(
+    level: Level, opening: list[Event], opened_by: Trigger, heard_for: Trigger
+) -> None:
     desk, made = run([*opening, Chosen("off", "tool")], at(level))
     assert made[-3:] == [Made("stop", opened_by), Leveled(level, "off", "tool"), Made("deafen", heard_for)]
     assert desk.level == "off"
@@ -185,7 +341,13 @@ def test_a_level_left_with_a_voice_turn_open_sends_it_and_the_gate_stops_hearing
 
 def test_a_key_turn_goes_on_across_a_change_of_level() -> None:
     _, made = run([Pressed(1.0), LongPressed(1.0), Chosen("engaged", "tool"), Released()])
-    assert made == [Made("arm", "shortcut"), Made("start", "shortcut"), Made("listen", "engaged conversation"), Leveled("off", "engaged", "tool"), Made("stop", "shortcut")]
+    assert made == [
+        Made("arm", "shortcut"),
+        Made("start", "shortcut"),
+        Made("listen", "engaged conversation"),
+        Leveled("off", "engaged", "tool"),
+        Made("stop", "shortcut"),
+    ]
 
 
 def test_a_level_chosen_again_changes_nothing() -> None:
@@ -193,7 +355,9 @@ def test_a_level_chosen_again_changes_nothing() -> None:
 
 
 def test_a_voice_turn_open_past_the_limit_is_sent_and_a_stale_limit_is_nothing() -> None:
-    _, made = run([Woken(1.0, over_hands=False, built_in=False), MaxSpeechTimeout(T2), MaxSpeechTimeout(T1)], at("wake word"))
+    _, made = run(
+        [Woken(1.0, over_hands=False, built_in=False), MaxSpeechTimeout(T2), MaxSpeechTimeout(T1)], at("wake word")
+    )
     assert moves(made) == [Made("arm", "wake word"), Made("start", "wake word"), Made("timeout", "wake word")]
 
 
@@ -203,7 +367,11 @@ def test_a_voice_turn_open_past_the_limit_is_sent_and_a_stale_limit_is_nothing()
         # Before what is asked has started, a stop or silence ends nothing: it is the end of the wake word.
         [Woken(1.0, over_hands=False, built_in=False), SpeechStopped(), TurnEnded("silence", T1)],
         # The wake word said again inside a turn is part of the turn.
-        [Woken(1.0, over_hands=False, built_in=False), SpeechStarted(1.5), Woken(2.0, over_hands=False, built_in=False)],
+        [
+            Woken(1.0, over_hands=False, built_in=False),
+            SpeechStarted(1.5),
+            Woken(2.0, over_hands=False, built_in=False),
+        ],
     ],
 )
 def test_the_wake_words_own_pause_and_its_saying_again_end_nothing(events: list[Event]) -> None:
@@ -211,30 +379,57 @@ def test_the_wake_words_own_pause_and_its_saying_again_end_nothing(events: list[
 
 
 def test_each_level_has_its_own_cue() -> None:
-    assert len({level_cue(Leveled("off", now, "tap")) for now in ("wake word", "engaged")} | {level_cue(Leveled("engaged", "off", "tap"))}) == 3
+    assert (
+        len(
+            {level_cue(Leveled("off", now, "tap")) for now in ("wake word", "engaged")}
+            | {level_cue(Leveled("engaged", "off", "tap"))}
+        )
+        == 3
+    )
 
 
 def test_a_wake_with_nothing_asked_after_it_is_thrown_away_and_a_stale_one_is_nothing() -> None:
     assert (NO_INPUT_SECONDS + 1.0, NoInputTimeout(T1)) in deadlines(Waiting(T1, 1.0))
-    desk, made = run([Woken(1.0, over_hands=False, built_in=False), NoInputTimeout(T2), NoInputTimeout(T1)], at("wake word"))
-    assert moves(made) == [Made("arm", "wake word"), Made("start", "wake word"), Made("drop", "wake word")] and desk.level == "wake word"
-    _, asked = run([Woken(1.0, over_hands=False, built_in=False), SpeechStarted(1.5), NoInputTimeout(T1)], at("wake word"))
+    desk, made = run(
+        [Woken(1.0, over_hands=False, built_in=False), NoInputTimeout(T2), NoInputTimeout(T1)], at("wake word")
+    )
+    assert moves(made) == [Made("arm", "wake word"), Made("start", "wake word"), Made("drop", "wake word")]
+    assert desk.level == "wake word"
+    _, asked = run(
+        [Woken(1.0, over_hands=False, built_in=False), SpeechStarted(1.5), NoInputTimeout(T1)], at("wake word")
+    )
     assert Made("drop", "wake word") not in asked
 
 
 def test_each_turn_the_voice_opens_is_named_apart_from_the_last_though_it_opens_at_the_same_instant() -> None:
     # The first turn ends and the second opens at the very instant the first did: a verdict for the first, late, is none
     # of the second's, and the second ends by its own.
-    _, made = run([SpeechStarted(1.0), TurnEnded("verdict", T1), SpeechStarted(1.0), TurnEnded("verdict", T1), SpeechStopped(), TurnEnded("verdict", T2)], at("engaged"))
+    _, made = run(
+        [
+            SpeechStarted(1.0),
+            TurnEnded("verdict", T1),
+            SpeechStarted(1.0),
+            TurnEnded("verdict", T1),
+            SpeechStopped(),
+            TurnEnded("verdict", T2),
+        ],
+        at("engaged"),
+    )
     assert moves(made) == [
-        Made("arm", "engaged conversation"), Made("start", "engaged conversation"), Made("stop", "engaged conversation"),
-        Made("arm", "engaged conversation"), Made("start", "engaged conversation"), Made("stop", "engaged conversation"),
+        Made("arm", "engaged conversation"),
+        Made("start", "engaged conversation"),
+        Made("stop", "engaged conversation"),
+        Made("arm", "engaged conversation"),
+        Made("start", "engaged conversation"),
+        Made("stop", "engaged conversation"),
     ]
     assert made.count(Judging(Speaking(T2, 1.0))) == 1
 
 
 # The answer window, its moves all its own.
-LISTEN, DEAFEN, ARM, DISARM, START, STOP = (Made(move, "answer window") for move in ("listen", "deafen", "arm", "disarm", "start", "stop"))
+LISTEN, DEAFEN, ARM, DISARM, START, STOP = (
+    Made(move, "answer window") for move in ("listen", "deafen", "arm", "disarm", "start", "stop")
+)
 QUIET = HandsQuiet(1.0, "desk")
 UNTIL = 1.0 + ANSWER_WINDOW_SECONDS
 OPENED = AnswerWindowOpened(AnswerWindowOver(UNTIL))
@@ -249,10 +444,13 @@ def closed(by: Closer) -> AnswerWindowClosed:
 
 
 @pytest.mark.parametrize(("level", "listen"), [("off", [LISTEN]), ("wake word", [])])
-def test_hands_falling_quiet_at_the_desk_opens_the_window_cued_its_end_asked_for_the_gate_told_it_listens_where_it_did_not(level: Unasked, listen: list[Act]) -> None:
+def test_hands_falling_quiet_at_the_desk_opens_the_window_cued_its_end_asked_for_the_gate_told_it_listens_where_it_did_not(
+    level: Unasked, listen: list[Act]
+) -> None:
     desk, made = run([QUIET], at(level))
     assert made == [*listen, OPENED]
-    assert desk.phase == InWindow(AnswerWindow(level, UNTIL)) and desk.level == level
+    assert desk.phase == InWindow(AnswerWindow(level, UNTIL))
+    assert desk.level == level
 
 
 @pytest.mark.parametrize(
@@ -267,48 +465,73 @@ def test_hands_falling_quiet_at_the_desk_opens_the_window_cued_its_end_asked_for
         (Desk.starting("off"), QUIET, "loading"),  # Nothing hears the room until the models are loaded.
     ],
 )
-def test_hands_falling_quiet_where_no_window_can_open_opens_none_and_says_why(desk: Desk, quiet: HandsQuiet, why: Unopened) -> None:
+def test_hands_falling_quiet_where_no_window_can_open_opens_none_and_says_why(
+    desk: Desk, quiet: HandsQuiet, why: Unopened
+) -> None:
     assert run([quiet], desk) == (desk, [NoAnswerWindow(why)])
 
 
 @pytest.mark.parametrize(("level", "listen", "deafen"), [("off", [LISTEN], [DEAFEN]), ("wake word", [], [])])
-def test_speech_in_the_window_answers_it_with_a_turn_its_end_closes_and_the_desk_goes_back_to_its_level(level: Unasked, listen: list[Act], deafen: list[Act]) -> None:
-    desk, made = run([QUIET, SpeechStarting(), SpeechStarted(2.0), SpeechStopped(), TurnEnded("verdict", T1)], at(level))
+def test_speech_in_the_window_answers_it_with_a_turn_its_end_closes_and_the_desk_goes_back_to_its_level(
+    level: Unasked, listen: list[Act], deafen: list[Act]
+) -> None:
+    desk, made = run(
+        [QUIET, SpeechStarting(), SpeechStarted(2.0), SpeechStopped(), TurnEnded("verdict", T1)], at(level)
+    )
     assert made == [*listen, OPENED, ARM, START, closed("answered"), Judging(Speaking(T1, 2.0)), STOP, *deafen]
-    assert desk.phase == Resting(level) and desk.turns == 1
+    assert desk.phase == Resting(level)
+    assert desk.turns == 1
 
 
 def test_a_start_that_came_to_nothing_disarms_and_the_window_goes_on_until_its_own_time() -> None:
     desk, made = run([QUIET, SpeechStarting(), SpeechStopped()], at("off"))
-    assert made == [LISTEN, OPENED, ARM, DISARM] and desk.phase == InWindow(AnswerWindow("off", UNTIL))
+    assert made == [LISTEN, OPENED, ARM, DISARM]
+    assert desk.phase == InWindow(AnswerWindow("off", UNTIL))
     # The end of a window opened before it closes nothing.
     assert run([AnswerWindowOver(UNTIL - 1.0)], desk) == (desk, [])
     desk, made = run([AnswerWindowOver(UNTIL)], desk)
-    assert made == [DEAFEN, closed("time")] and desk.phase == Resting("off") and desk.turns == 0
+    assert made == [DEAFEN, closed("time")]
+    assert desk.phase == Resting("off")
+    assert desk.turns == 0
 
 
 @pytest.mark.parametrize(("close", "by"), [(AnswerWindowOver(UNTIL), "time"), (HandsSpeaking(), "hands")])
-def test_speech_that_started_in_the_window_goes_on_once_it_closes_to_the_turn_it_opens_or_to_nothing(close: AnswerWindowOver | HandsSpeaking, by: Closer) -> None:
+def test_speech_that_started_in_the_window_goes_on_once_it_closes_to_the_turn_it_opens_or_to_nothing(
+    close: AnswerWindowOver | HandsSpeaking, by: Closer
+) -> None:
     desk, made = run([QUIET, SpeechStarting(), close, SpeechStarted(2.0)], at("off"))
-    assert made == [LISTEN, OPENED, ARM, closed(by), START] and desk.phase == Voiced(Answer("off"), Speaking(T1, 2.0))
+    assert made == [LISTEN, OPENED, ARM, closed(by), START]
+    assert desk.phase == Voiced(Answer("off"), Speaking(T1, 2.0))
     desk, made = run([QUIET, SpeechStarting(), close, SpeechStopped()], at("off"))
-    assert made == [LISTEN, OPENED, ARM, closed(by), DISARM, DEAFEN] and desk.phase == Resting("off")
+    assert made == [LISTEN, OPENED, ARM, closed(by), DISARM, DEAFEN]
+    assert desk.phase == Resting("off")
 
 
 @pytest.mark.parametrize(("level", "listen", "deafen"), [("off", [LISTEN], [DEAFEN]), ("wake word", [], [])])
-def test_hands_speaking_again_closes_the_window_and_the_next_quiet_opens_another(level: Unasked, listen: list[Act], deafen: list[Act]) -> None:
+def test_hands_speaking_again_closes_the_window_and_the_next_quiet_opens_another(
+    level: Unasked, listen: list[Act], deafen: list[Act]
+) -> None:
     desk, made = run([QUIET, HandsSpeaking()], at(level))
-    assert made == [*listen, OPENED, *deafen, closed("hands")] and desk.phase == Resting(level)
+    assert made == [*listen, OPENED, *deafen, closed("hands")]
+    assert desk.phase == Resting(level)
     assert run([HandsQuiet(3.0, "desk")], desk)[0].phase == InWindow(AnswerWindow(level, 3.0 + ANSWER_WINDOW_SECONDS))
 
 
 def test_the_wake_word_said_in_the_window_opens_its_own_turn_unless_hands_may_have_said_it() -> None:
     desk, made = run([QUIET, WOKEN], at("wake word"))
-    assert made == [OPENED, *WAKE, closed("wake word")] and desk.phase == Woke(Waiting(T1, 2.0))
+    assert made == [OPENED, *WAKE, closed("wake word")]
+    assert desk.phase == Woke(Waiting(T1, 2.0))
     # Said as what started in the window, its start is the wake's.
-    assert run([QUIET, SpeechStarting(), WOKEN], at("wake word"))[1] == [OPENED, ARM, DISARM, *WAKE, closed("wake word")]
+    assert run([QUIET, SpeechStarting(), WOKEN], at("wake word"))[1] == [
+        OPENED,
+        ARM,
+        DISARM,
+        *WAKE,
+        closed("wake word"),
+    ]
     desk, made = run([QUIET, Woken(2.0, over_hands=True, built_in=True)], at("wake word"))
-    assert made == [OPENED] and desk.phase == InWindow(AnswerWindow("wake word", UNTIL))
+    assert made == [OPENED]
+    assert desk.phase == InWindow(AnswerWindow("wake word", UNTIL))
 
 
 def test_the_key_held_in_the_window_takes_the_desk_and_the_gate_stops_hearing_it_off() -> None:
@@ -319,7 +542,17 @@ def test_the_key_held_in_the_window_takes_the_desk_and_the_gate_stops_hearing_it
 
 def test_a_turn_the_window_opened_and_the_key_took_over_leaves_the_gate_deaf_off_once_it_is_sent() -> None:
     desk, made = run([QUIET, SpeechStarted(2.0), *held(3.0)], at("off"))
-    assert made == [LISTEN, OPENED, ARM, START, closed("answered"), Made("arm", "shortcut"), Made("start", "shortcut"), DEAFEN, Made("stop", "shortcut")]
+    assert made == [
+        LISTEN,
+        OPENED,
+        ARM,
+        START,
+        closed("answered"),
+        Made("arm", "shortcut"),
+        Made("start", "shortcut"),
+        DEAFEN,
+        Made("stop", "shortcut"),
+    ]
     assert desk.phase == Resting("off")
 
 
@@ -334,7 +567,8 @@ def test_a_turn_the_window_opened_and_the_key_took_over_leaves_the_gate_deaf_off
 )
 def test_a_change_of_level_closes_the_window(level: Unasked, now: Level, made: list[Act]) -> None:
     desk, acts = run([QUIET, Chosen(now, "tool")], at(level))
-    assert acts[-len(made) :] == made and desk.phase == Resting(now)
+    assert acts[-len(made) :] == made
+    assert desk.phase == Resting(now)
 
 
 WINDOW = AnswerWindow("wake word", UNTIL)
@@ -358,5 +592,7 @@ WINDOW = AnswerWindow("wake word", UNTIL)
         (Keyed("off", Typing()), Resting("off"), None),
     ],
 )
-def test_the_room_is_heard_anew_where_what_the_desk_hears_it_for_changed(was: Phase, now: Phase, how: Anew | None) -> None:
+def test_the_room_is_heard_anew_where_what_the_desk_hears_it_for_changed(
+    was: Phase, now: Phase, how: Anew | None
+) -> None:
     assert anew(was, now) == how

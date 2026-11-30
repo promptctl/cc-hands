@@ -1,15 +1,16 @@
 """Waiting on a clock a test moves: what is awaited is never cancelled, and the time is up only when the clock says so."""
 
 import asyncio
+import contextlib
 import queue
 import uuid
 from collections.abc import Callable, Collection, Coroutine
 from typing import Any
 
 import pytest
-
 from conftest import BrokenClock, VirtualClock
 from fixtures.clocks import Interrupting
+
 from hands.clock import SYSTEM, Clock, dashed, wait_all, wait_first
 
 type Wait = Callable[[Clock, Collection[asyncio.Future[Any]], float], Coroutine[Any, Any, None]]
@@ -46,7 +47,9 @@ async def test_a_wait_whose_time_is_up_leaves_what_it_waited_on_running(wait: Wa
 
 
 @EITHER_WAIT
-async def test_a_wait_cancelled_is_cancelled_and_leaves_neither_its_timer_nor_what_it_waited_on_ended(wait: Wait) -> None:
+async def test_a_wait_cancelled_is_cancelled_and_leaves_neither_its_timer_nor_what_it_waited_on_ended(
+    wait: Wait,
+) -> None:
     clock = VirtualClock()
     reading = asyncio.get_running_loop().create_future()
     waiting = asyncio.create_task(wait(clock, (reading,), 5.0))
@@ -65,7 +68,8 @@ async def test_a_wait_for_the_first_ends_once_any_one_is_done_and_leaves_the_res
     await clock.sleeping(5.0)
     second.set_result("two")
     await waiting
-    assert not first.done() and clock.waking == ()
+    assert not first.done()
+    assert clock.waking == ()
     first.set_result("one, for whoever comes for it")
 
 
@@ -76,7 +80,7 @@ async def test_a_clock_that_fails_is_a_failure_and_not_the_time_running_out(wait
 
 
 async def test_a_wait_on_nothing_is_a_mistake_and_not_everything_done() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Set of Tasks/Futures is empty"):
         await wait_all(VirtualClock(), (), 5.0)
 
 
@@ -94,12 +98,15 @@ async def test_a_system_sleep_cancelled_as_its_timer_fires_is_over_with_nothing_
     # The timer is due this step, and the cancellation reaches its callbacks only in the next.
     loop.call_soon(sleep.cancel)
     await asyncio.sleep(0.01)
-    assert sleep.cancelled() and raised == []
+    assert sleep.cancelled()
+    assert raised == []
     loop.set_exception_handler(None)
 
 
 @pytest.mark.parametrize("make", [lambda: SYSTEM, VirtualClock], ids=["system", "virtual"])
-async def test_a_block_entered_once_its_deadline_has_come_never_runs_and_is_timed_out(make: Callable[[], Clock]) -> None:
+async def test_a_block_entered_once_its_deadline_has_come_never_runs_and_is_timed_out(
+    make: Callable[[], Clock],
+) -> None:
     ran: list[str] = []
     bound = make().timeout(0.0)
     with pytest.raises(TimeoutError):
@@ -121,10 +128,8 @@ async def test_a_virtual_timeout_that_expired_takes_its_cancel_back_however_the_
     clock = VirtualClock()
     async with clock.timeout(1.0):
         clock.advance(1.0)
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await asyncio.sleep(0)
-        except asyncio.CancelledError:
-            pass
     assert asyncio.current_task().cancelling() == 0  # type: ignore[union-attr]
 
 
@@ -135,22 +140,30 @@ async def test_a_virtual_timeout_inside_a_task_already_cancelling_expires_as_asy
     task = asyncio.current_task()
     assert task is not None
     task.cancel()
-    with pytest.raises(TimeoutError):
+
+    async def expire() -> None:
         async with clock.timeout(1.0):
             clock.advance(1.0)
             await asyncio.sleep(0)
+
+    with pytest.raises(TimeoutError):
+        await expire()
     assert task.uncancel() == 0
 
 
 async def test_a_virtual_timeout_that_came_due_refuses_a_new_deadline_as_asyncio_s_own_does() -> None:
     clock = VirtualClock()
-    with pytest.raises(RuntimeError, match="came due"):
+
+    async def reschedule_once_due() -> None:
         async with clock.timeout(1.0) as limit:
             clock.advance(1.0)
             try:
                 await asyncio.sleep(0)
             except asyncio.CancelledError:
                 limit.reschedule(5.0)
+
+    with pytest.raises(RuntimeError, match="came due"):
+        await reschedule_once_due()
 
 
 def test_a_blocking_sleep_on_a_virtual_clock_moves_its_time() -> None:
@@ -217,7 +230,8 @@ async def test_a_deadline_is_waited_on_as_many_times_as_it_is_scheduled_and_neve
     scheduled = asyncio.create_task(clock.scheduled(3.0, count=2))
     clock.call_at(3.0, lambda: None)
     await asyncio.sleep(0)
-    assert not scheduled.done() and not sleeping.done()
+    assert not scheduled.done()
+    assert not sleeping.done()
     clock.call_at(3.0, lambda: None)
     await scheduled
     assert not sleeping.done()
@@ -226,7 +240,9 @@ async def test_a_deadline_is_waited_on_as_many_times_as_it_is_scheduled_and_neve
     assert clock.begun == (3.0,)
 
 
-async def test_a_clock_is_down_to_a_count_once_the_sleeps_that_began_together_have_ended_to_it_however_they_ended() -> None:
+async def test_a_clock_is_down_to_a_count_once_the_sleeps_that_began_together_have_ended_to_it_however_they_ended() -> (
+    None
+):
     clock = VirtualClock()
     down = asyncio.create_task(clock.down_to(3.0, count=1, of=3))
     # Two waiting is below the three it waits to see begin: it is not yet the others having ended.
@@ -272,7 +288,9 @@ WAITS: dict[str, Callable[[Clock], object]] = {
 
 
 @pytest.mark.parametrize("first", WAITS)
-async def test_an_interrupting_clock_s_first_wait_of_any_kind_is_a_ctrl_c_and_a_wait_after_it_is_the_handed_clock_s(first: str) -> None:
+async def test_an_interrupting_clock_s_first_wait_of_any_kind_is_a_ctrl_c_and_a_wait_after_it_is_the_handed_clock_s(
+    first: str,
+) -> None:
     virtual = VirtualClock()
     clock = Interrupting(virtual)
     with pytest.raises(KeyboardInterrupt):

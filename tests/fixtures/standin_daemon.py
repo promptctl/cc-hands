@@ -14,25 +14,28 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pins
+from fakemachine import UNMANAGED
+
 from hands.clock import SYSTEM
 from hands.daemon.cli import launch
 from hands.daemon.config import edited, load
 from hands.daemon.starting import Ended, Start, Stop, execv, keep_beating
-from hands.voice.listening import Levels
 from hands.sessions import heartbeat
 from hands.sessions.audit import AuditLog
 from hands.sessions.home import Home
 from hands.sessions.kernel import KERNEL
 from hands.sessions.liveness import sweep
 from hands.sessions.registry import Sessions, unread, untyped
-from fakemachine import UNMANAGED
-import pins
+from hands.voice.listening import Levels
 
 
 def main() -> None:
     home = Home(Path(sys.argv[1]))
     run_start = Start(restarted="--restarted" in sys.argv[2:], clock=SYSTEM)
-    heart = heartbeat.Heart(home.status, os.getpid(), datetime.now(UTC), heartbeat.HEARTBEAT, kick_watchdog=lambda: None, clock=SYSTEM)
+    heart = heartbeat.Heart(
+        home.status, os.getpid(), datetime.now(UTC), heartbeat.HEARTBEAT, kick_watchdog=lambda: None, clock=SYSTEM
+    )
     heart.beat("starting", None, 0, listening=False, degraded=())
     audit = AuditLog(home.audit, clock=lambda: datetime.now(UTC))
     settings = load(home)
@@ -41,14 +44,31 @@ def main() -> None:
         sessions = Sessions(clock=SYSTEM, record=audit.record, typist=untyped, keyboards=unread)
         # As hands' run does before its models load: the sessions already running are listed from the home.
         await sweep(KERNEL, home, sessions, frozenset())
-        beating = asyncio.create_task(keep_beating(lambda: heart.beat("running", None, sessions.live_count(), listening=False, degraded=()), heart.period.total_seconds(), SYSTEM))
+        beating = asyncio.create_task(
+            keep_beating(
+                lambda: heart.beat("running", None, sessions.live_count(), listening=False, degraded=()),
+                heart.period.total_seconds(),
+                SYSTEM,
+            )
+        )
         # As hands' run is once its pipeline has started.
         run_start.ended(audit.record, None)
         await stop.wait()
         beating.cancel()
         return Ended(None, sessions.live_count())
 
-    match asyncio.run(launch(lambda: run, Levels("off"), heart, lambda: (), lambda: edited(home, pins.LAID_OUT, UNMANAGED, {}, audit.record, settings, SYSTEM, period=0.05), audit.record, run_start, SYSTEM)):
+    match asyncio.run(
+        launch(
+            lambda: run,
+            Levels("off"),
+            heart,
+            lambda: (),
+            lambda: edited(home, pins.LAID_OUT, UNMANAGED, {}, audit.record, settings, SYSTEM, period=0.05),
+            audit.record,
+            run_start,
+            SYSTEM,
+        )
+    ):
         case "quit":
             return
         case "restart":

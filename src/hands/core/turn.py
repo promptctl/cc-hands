@@ -153,7 +153,9 @@ class Interruption:
 
 # [LAW:types-are-the-program] tool calls are content, not noise: a turn's results are mostly in what it used, and
 # one variant per kind of result is what lets the summariser be shown a test run's counts instead of its scrollback.
-Step = Said | Edited | Ran | Tested | Looked | Planned | SubagentDispatched | Reported | Questioned | Other | Interruption
+Step = (
+    Said | Edited | Ran | Tested | Looked | Planned | SubagentDispatched | Reported | Questioned | Other | Interruption
+)
 
 
 @dataclass(frozen=True)
@@ -215,7 +217,11 @@ def printed(opening: Opening, of: Ref | None, output: str) -> Opening | None:
             return None
         case Commanded() | Shelled():
             # Empty output printed nothing.
-            return opening if not output else replace(opening, output=output if opening.output is None else f"{opening.output}\n{output}")
+            return (
+                opening
+                if not output
+                else replace(opening, output=output if opening.output is None else f"{opening.output}\n{output}")
+            )
         case Asked() | Notified():
             return None
 
@@ -249,7 +255,7 @@ def turns(happenings: Sequence[Happening]) -> list[range]:
     nothing that happened is left without a turn to be read under.
     """
     starts = [index for index, happening in enumerate(happenings) if index == 0 or isinstance(happening, Opening)]
-    return [range(start, end) for start, end in zip(starts, [*starts[1:], len(happenings)])]
+    return [range(start, end) for start, end in zip(starts, [*starts[1:], len(happenings)], strict=False)]
 
 
 @dataclass(frozen=True)
@@ -427,7 +433,9 @@ def describe(happening: Happening, budget: Budget) -> str:
 def _question(question: Question, budget: Budget) -> str:
     asked = f"Claude asked the user: {_cut(question.question, budget.input)}"
     offered = "" if not question.options else "\nOptions: " + ", ".join(question.options)
-    return f"{asked}{offered}" + ("\nUnanswered." if question.answer is None else f"\nThe user chose: {question.answer}")
+    return f"{asked}{offered}" + (
+        "\nUnanswered." if question.answer is None else f"\nThe user chose: {question.answer}"
+    )
 
 
 def _git(change: GitChange) -> str:

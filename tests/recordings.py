@@ -49,16 +49,37 @@ class Recording:
 
     def text(self) -> str:
         """One line a feed or a close, so a change to a recording is a change to a line."""
-        feeds = [[feed.end, [[said.speaker, said.text] for said in feed.decoded.words], [[active.speaker, active.frame] for active in feed.decoded.active]] for feed in self.feeds]
-        closes = [[close.end, close.audio, sorted(close.closed.speakers), [[said.speaker, said.text] for said in close.closed.words]] for close in self.closes]
+        feeds = [
+            [
+                feed.end,
+                [[said.speaker, said.text] for said in feed.decoded.words],
+                [[active.speaker, active.frame] for active in feed.decoded.active],
+            ]
+            for feed in self.feeds
+        ]
+        closes = [
+            [
+                close.end,
+                close.audio,
+                sorted(close.closed.speakers),
+                [[said.speaker, said.text] for said in close.closed.words],
+            ]
+            for close in self.closes
+        ]
         feeds_text, closes_text = ",\n".join(map(json.dumps, feeds)), ",\n".join(map(json.dumps, closes))
         return f'{{"total": {self.total},\n"feeds": [\n{feeds_text}\n],\n"closes": [\n{closes_text}\n]}}\n'
 
     @staticmethod
     def parsed(text: str) -> "Recording":
         raw = json.loads(text)
-        feeds = tuple(Feed(end, Decoded(tuple(Said(*said) for said in words), tuple(Active(*active) for active in active))) for end, words, active in raw["feeds"])
-        closes = tuple(Close(end, audio, Closed(frozenset(speakers), tuple(Said(*said) for said in words))) for end, audio, speakers, words in raw["closes"])
+        feeds = tuple(
+            Feed(end, Decoded(tuple(Said(*said) for said in words), tuple(Active(*active) for active in active)))
+            for end, words, active in raw["feeds"]
+        )
+        closes = tuple(
+            Close(end, audio, Closed(frozenset(speakers), tuple(Said(*said) for said in words)))
+            for end, audio, speakers, words in raw["closes"]
+        )
         return Recording(feeds, closes, raw["total"])
 
 
@@ -116,7 +137,9 @@ class Replay:
         self._audio = Audio()
 
     def _stale(self, why: str) -> AssertionError:
-        return AssertionError(f"the recording {self._name!r} is not of this run: {why}; run `pytest --record-decodes -k real` to make it again")
+        return AssertionError(
+            f"the recording {self._name!r} is not of this run: {why}; run `pytest --record-decodes -k real` to make it again"
+        )
 
     def decoded(self, on: OnMLX, samples: Samples) -> Decoded:
         self._total += len(samples)
@@ -124,7 +147,9 @@ class Replay:
         if self._total > self._recording.total:
             raise self._stale(f"the run is fed {self._total} samples, the recording ends at {self._recording.total}")
         if self._feeds and self._feeds[0].end < self._total:
-            raise self._stale(f"a feed ended at {self._total} samples, with the decode recorded at {self._feeds[0].end} before it")
+            raise self._stale(
+                f"a feed ended at {self._total} samples, with the decode recorded at {self._feeds[0].end} before it"
+            )
         if self._feeds and self._feeds[0].end == self._total:
             return self._feeds.popleft().decoded
         return Decoded((), ())

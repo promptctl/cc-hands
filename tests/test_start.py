@@ -28,8 +28,16 @@ def test_a_start_that_comes_up_is_one_event_with_which_run_it_is_and_what_it_lea
     facts = dict(event.facts)
     # How big hands was as its start ended, beside what it learned.
     assert isinstance(facts.pop("footprint_mb"), float)
-    assert facts == {"pid": os.getpid(), "restarted": True, "after_crash": False, "proxy": "http://127.0.0.1:5000", "tap": Path("/home/wire.sock"), "voice": "charles"}
-    assert event.duration_ms >= 0 and len(recorded) == 1
+    assert facts == {
+        "pid": os.getpid(),
+        "restarted": True,
+        "after_crash": False,
+        "proxy": "http://127.0.0.1:5000",
+        "tap": Path("/home/wire.sock"),
+        "voice": "charles",
+    }
+    assert event.duration_ms >= 0
+    assert len(recorded) == 1
 
 
 def test_a_refused_start_is_failed_with_its_reason_and_says_how_far_it_got() -> None:
@@ -40,7 +48,8 @@ def test_a_refused_start_is_failed_with_its_reason_and_says_how_far_it_got() -> 
         raise CannotStart("no key")
     [event] = events(recorded)
     assert (event.outcome, event.error) == ("failed", "CannotStart: no key")
-    assert event.facts["proxy"] == "http://127.0.0.1:5000" and "voice" not in event.facts
+    assert event.facts["proxy"] == "http://127.0.0.1:5000"
+    assert "voice" not in event.facts
 
 
 def test_a_failed_start_traces_only_the_frames_its_error_came_up_through() -> None:
@@ -65,9 +74,14 @@ def test_a_start_told_to_stop_before_it_was_ready_is_cancelled() -> None:
 def test_a_run_that_ends_after_its_start_was_ready_leaves_the_start_as_it_was() -> None:
     run_start = Start(restarted=False, clock=SYSTEM)
     recorded: list[Entry] = []
-    with pytest.raises(RuntimeError, match="the pipeline ended"), run_start.ending(recorded.append):
-        run_start.ended(recorded.append, None)
-        raise RuntimeError("the pipeline ended without being told to stop")
+
+    def pipeline_ends() -> None:
+        with run_start.ending(recorded.append):
+            run_start.ended(recorded.append, None)
+            raise RuntimeError("the pipeline ended without being told to stop")
+
+    with pytest.raises(RuntimeError, match="the pipeline ended"):
+        pipeline_ends()
     assert [event.outcome for event in events(recorded)] == ["ok"]
 
 

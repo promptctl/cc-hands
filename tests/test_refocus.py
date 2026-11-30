@@ -3,15 +3,16 @@
 import zlib
 from pathlib import Path
 
-from hands.virtualclock import VirtualClock
+from conftest import new_sessions
+
 from hands.core.events import Joined
 from hands.core.session import Membership, SessionId
 from hands.sessions.audit import Entry, Refocused, level
 from hands.sessions.focus import focused, set_focus
 from hands.sessions.home import Home
 from hands.sessions.registry import Sessions
+from hands.virtualclock import VirtualClock
 from hands.voice.refocus import Refocus
-from conftest import new_sessions
 
 ONE, OTHER = SessionId("one"), SessionId("other")
 
@@ -19,7 +20,14 @@ ONE, OTHER = SessionId("one"), SessionId("other")
 async def running_sessions(*names: SessionId) -> Sessions:
     sessions = new_sessions(clock=VirtualClock())
     for name in names:
-        await sessions.apply(Joined(Membership(name, pid=zlib.crc32(name.encode()), cwd=Path("/code") / name, transcript=Path("/unread") / name), "startup"))
+        await sessions.apply(
+            Joined(
+                Membership(
+                    name, pid=zlib.crc32(name.encode()), cwd=Path("/code") / name, transcript=Path("/unread") / name
+                ),
+                "startup",
+            )
+        )
     return sessions
 
 
@@ -45,7 +53,8 @@ async def test_a_session_that_ended_as_its_last_turn_was_told_leaves_the_focus_w
     assert focused(home) == OTHER
     [refocused] = [entry for entry in recorded if isinstance(entry, Refocused)]
     # A session ending is no fault of hands'.
-    assert refocused == Refocused(ONE, "ended", None) and level(refocused) == "info"
+    assert refocused == Refocused(ONE, "ended", None)
+    assert level(refocused) == "info"
 
 
 async def test_a_focus_that_cannot_be_written_is_an_error_line(tmp_path: Path) -> None:
@@ -53,4 +62,6 @@ async def test_a_focus_that_cannot_be_written_is_an_error_line(tmp_path: Path) -
     (tmp_path / "home").write_text("")
     recorded = await told(await running_sessions(ONE), Home(tmp_path / "home"), ONE)
     [refocused] = [entry for entry in recorded if isinstance(entry, Refocused)]
-    assert refocused.outcome == "failed" and refocused.failed is not None and level(refocused) == "error"
+    assert refocused.outcome == "failed"
+    assert refocused.failed is not None
+    assert level(refocused) == "error"

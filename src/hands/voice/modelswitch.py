@@ -72,7 +72,9 @@ async def chosen(own: OwnModel, model: OfferedModel) -> Switch:
     """The switch to `model`, weighed. Raises Rejected where the switch is refused, and OSError where the file the model
     is kept in cannot be read."""
     choice = await off_loop(functools.partial(own.weigh, model), "weighing a model chosen for hands")
-    switch = Switch(choice.to, own.running(), functools.partial(off_loop, choice.keep, "keeping a model chosen for hands"))
+    switch = Switch(
+        choice.to, own.running(), functools.partial(off_loop, choice.keep, "keeping a model chosen for hands")
+    )
     return switch
 
 
@@ -106,7 +108,9 @@ class Switches:
         try:
             # Kept only once heard: the keep restarts hands, which would cut the line off.
             if not await self._player.heard(hands_says(line)):
-                raise BargedIn(f"The user spoke over hands saying it would switch to {switch.to}, so it did not switch.")
+                raise BargedIn(
+                    f"The user spoke over hands saying it would switch to {switch.to}, so it did not switch."
+                )
         except BaseException:
             self._underway = None
             raise

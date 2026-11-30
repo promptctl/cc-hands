@@ -8,27 +8,85 @@ from typing import Literal, get_args
 
 from loguru import logger
 
+from hands.clock import Clock, stamp
 from hands.core import drafts, keyboard
 from hands.core.drafts import DraftOutcome, DraftRequest
-from hands.core.effects import AfterEnd, Audit, AuditRecord, Compare, Decision, Effect, Heard, HookReply, Input, MaybeTyped, Narrate, NotTyped, Progress, Reply, Repository, SessionGone, Snapshot, Story, Submitted, Summarise, Tell, Type, Typed, Holding, HoldingBehind, NoneBehind, Overtaken, QueuedBehind, Resumed, Unbaselined, Unclosed, Unfiled, Unmatched, Unregistered, Unsettled, Withdraw
-from hands.core.events import Abandoned, Dequeued, Event, PermissionRequested, Removed, Stopped, Tick, ToolFinished, Unqueuing
+from hands.core.effects import (
+    AfterEnd,
+    Audit,
+    AuditRecord,
+    Compare,
+    Decision,
+    Effect,
+    Heard,
+    Holding,
+    HoldingBehind,
+    HookReply,
+    Input,
+    MaybeTyped,
+    Narrate,
+    NoneBehind,
+    NotTyped,
+    Overtaken,
+    Progress,
+    QueuedBehind,
+    Reply,
+    Repository,
+    Resumed,
+    SessionGone,
+    Snapshot,
+    Story,
+    Submitted,
+    Summarise,
+    Tell,
+    Type,
+    Typed,
+    Unbaselined,
+    Unclosed,
+    Unfiled,
+    Unmatched,
+    Unregistered,
+    Unsettled,
+    Withdraw,
+)
+from hands.core.events import (
+    Abandoned,
+    Dequeued,
+    Event,
+    PermissionRequested,
+    Removed,
+    Stopped,
+    Tick,
+    ToolFinished,
+    Unqueuing,
+)
 from hands.core.keyboard import KeyboardOutcome, KeyboardRequest
 from hands.core.permissions import Answer, Outcome, answer
 from hands.core.reducer import reduce
-from hands.core.session import Gone, Instant, Known, Membership, PromptId, Registry, RequestId, Session, SessionId, followed, status_stamp
+from hands.core.session import (
+    Gone,
+    Instant,
+    Known,
+    Membership,
+    PromptId,
+    Registry,
+    RequestId,
+    Session,
+    SessionId,
+    followed,
+    status_stamp,
+)
 from hands.core.status import Stamp
 from hands.core.tmux import Keyboard, NotInTmux, PaneUnread
-from hands.sessions.audit import Record, Typing, TypingConfirmed, TypingFailed, TypingUnconfirmed
 from hands.sessions import wide
-from hands.sessions.wide import Begun, annotate, begun, continuing, count, here, since, unit
-from hands.clock import Clock, stamp
-from hands.sessions.hookconfig import STOP_HOLD_SECONDS
+from hands.sessions.audit import Record, Typing, TypingConfirmed, TypingFailed, TypingUnconfirmed
 from hands.sessions.delta import Changes, NoChanges
+from hands.sessions.hookconfig import STOP_HOLD_SECONDS
 from hands.sessions.names import Names
 from hands.sessions.payload import Rejected
-from hands.sessions.transcript import Titles
 from hands.sessions.terminals import Unconfirmed, Untyped
-
+from hands.sessions.transcript import Titles
+from hands.sessions.wide import Begun, annotate, begun, continuing, count, here, since, unit
 
 # How a Stop's hook ended: decided inside the hold, let go at it with Claude Code going on undecided, or released
 # undecided by shutdown, with nothing left to go on to.
@@ -180,7 +238,9 @@ class Sessions:
             return scheduled
         return asyncio.ensure_future(self._applied(event, performed, scheduled, applying))
 
-    async def _applied(self, applied: Event | Answer, performed: list[Performed], performing: Awaitable[None], applying: Begun) -> None:
+    async def _applied(
+        self, applied: Event | Answer, performed: list[Performed], performing: Awaitable[None], applying: Begun
+    ) -> None:
         # [LAW:nothing-unseen] one event for each event or answer the registry applies, open until every effect it
         # called for is performed: what was applied, each effect with its outcome and time, and the effects counted by
         # kind. [LAW:one-source-of-truth] it is the one record of them; no line beside it repeats an effect.
@@ -203,17 +263,23 @@ class Sessions:
         for index, each in enumerate(performed):
             grouped.setdefault(_ordered_by(each.effect), []).append(index)
         # Each chain started now, as it is decided, never once the applying first runs.
-        return asyncio.ensure_future(_all([self._chained(session, performed, group) for session, group in grouped.items()]))
+        return asyncio.ensure_future(
+            _all([self._chained(session, performed, group) for session, group in grouped.items()])
+        )
 
     def _chained(self, session: SessionId | None, performed: list[Performed], indices: list[int]) -> asyncio.Task[None]:
         after = None if session is None else self._performing.get(session)
         performing = asyncio.create_task(self._perform_after(after, performed, indices))
         if session is not None:
             self._performing[session] = performing
-            performing.add_done_callback(lambda done: self._performing.pop(session) if self._performing.get(session) is done else None)
+            performing.add_done_callback(
+                lambda done: self._performing.pop(session) if self._performing.get(session) is done else None
+            )
         return performing
 
-    async def _perform_after(self, after: asyncio.Task[None] | None, performed: list[Performed], indices: list[int]) -> None:
+    async def _perform_after(
+        self, after: asyncio.Task[None] | None, performed: list[Performed], indices: list[int]
+    ) -> None:
         if after is not None:
             # Only its order matters here: how it went is its own caller's to hear.
             await asyncio.wait({after})
@@ -321,7 +387,9 @@ class Sessions:
                 performed = [Performed(reply, "ok", since(self._clock, applying.began), None)]
                 finished: asyncio.Future[None] = asyncio.get_running_loop().create_future()
                 finished.set_result(None)
-                self._hearing.add(recording := asyncio.ensure_future(self._applied(answered, performed, finished, applying)))
+                self._hearing.add(
+                    recording := asyncio.ensure_future(self._applied(answered, performed, finished, applying))
+                )
                 recording.add_done_callback(self._performed)
         return outcome
 
@@ -374,7 +442,9 @@ class Sessions:
         except BaseException as error:
             # Stopped while typing, by a cancel or a fault: what reached the session is unknown, and its Typing line is
             # ended so before the stop goes on.
-            self._record(TypingUnconfirmed(effect, f"the typing was stopped before its writer said whether it typed: {error!r}"))
+            self._record(
+                TypingUnconfirmed(effect, f"the typing was stopped before its writer said whether it typed: {error!r}")
+            )
             raise
         self._record(TypingConfirmed(effect))
         return Typed(effect.session, effect.input)
@@ -448,7 +518,9 @@ class Sessions:
         except (Rejected, OSError) as error:
             # [LAW:no-silent-failure] a transcript hands cannot read names no session; the session is still
             # listed, spoken, and answered under its project, and the log says why it has no name.
-            logger.error(f"cannot read the name of session {session.membership.id} from {session.membership.transcript}: {error}")
+            logger.error(
+                f"cannot read the name of session {session.membership.id} from {session.membership.transcript}: {error}"
+            )
             return Listing(session, None)
         return Listing(session, self._names.current(session.membership.id, held))
 
@@ -466,7 +538,9 @@ class Sessions:
                 performed[index] = Performed(effect, "cancelled", since(self._clock, began), None)
                 raise
             except Exception as error:
-                performed[index] = Performed(effect, "failed", since(self._clock, began), f"{type(error).__name__}: {error}")
+                performed[index] = Performed(
+                    effect, "failed", since(self._clock, began), f"{type(error).__name__}: {error}"
+                )
                 raise
             performed[index] = Performed(effect, "ok", since(self._clock, began), None)
 
@@ -491,7 +565,9 @@ class Sessions:
                 try:
                     await self._repository(effect)
                 except Exception as error:
-                    logger.error(f"what the repository of session {effect.session} says could not be read: {type(error).__name__}: {error}")
+                    logger.error(
+                        f"what the repository of session {effect.session} says could not be read: {type(error).__name__}: {error}"
+                    )
 
     async def _repository(self, effect: Repository) -> None:
         match effect:
@@ -540,7 +616,14 @@ async def _all(performing: list[asyncio.Task[None]]) -> None:
 def _ordered_by(effect: Effect) -> SessionId | None:
     """The session whose order the effect keeps; None for one that waits on nothing: a line, or what is heard."""
     match effect:
-        case Reply(session=session) | Summarise(session=session) | SessionGone(session=session) | Snapshot(session=session) | Compare(session=session) | Submitted(session=session):
+        case (
+            Reply(session=session)
+            | Summarise(session=session)
+            | SessionGone(session=session)
+            | Snapshot(session=session)
+            | Compare(session=session)
+            | Submitted(session=session)
+        ):
             return session
         case Audit() | Narrate() | Progress() | Tell():
             return None
@@ -564,24 +647,54 @@ def _audited(record: AuditRecord) -> tuple[str, str]:
         case AfterEnd(event=event):
             return "WARNING", f"{type(event).__name__} for session {event.session}, which had already ended"
         case Unmatched(session=session, prompt=prompt):
-            return "INFO", f"Stop of turn {prompt} in session {session} ended nothing: its turn was told, or no record read through it names its id"
+            return (
+                "INFO",
+                f"Stop of turn {prompt} in session {session} ended nothing: its turn was told, or no record read through it names its id",
+            )
         case Unclosed(session=session, prompt=prompt):
-            return "INFO", f"reply closing turn {prompt} in session {session} on the wire ended nothing: its turn was told, or its session is in no turn by that id"
+            return (
+                "INFO",
+                f"reply closing turn {prompt} in session {session} on the wire ended nothing: its turn was told, or its session is in no turn by that id",
+            )
         case Holding(session=session, prompt=prompt):
             return "DEBUG", f"Stop of turn {prompt} in session {session} is held until a record names its id"
         case HoldingBehind(session=session, prompt=prompt, waiting=waiting):
-            return "DEBUG", f"Stop of turn {prompt} in session {session} told it, and is held until the transcript is read through its firing: {waiting} message(s) waited behind the turn"
+            return (
+                "DEBUG",
+                f"Stop of turn {prompt} in session {session} told it, and is held until the transcript is read through its firing: {waiting} message(s) waited behind the turn",
+            )
         case Unsettled(session=session, prompt=prompt):
-            return "INFO", f"Stop of turn {prompt} in session {session} ended nothing: its session ended or started again before a record named its id"
+            return (
+                "INFO",
+                f"Stop of turn {prompt} in session {session} ended nothing: its session ended or started again before a record named its id",
+            )
         case Overtaken(session=session, agents=agents):
-            return "DEBUG", f"subagents {sorted(agents)} of session {session} were launched in the background before Claude Code last set it idle, so they are not out"
+            return (
+                "DEBUG",
+                f"subagents {sorted(agents)} of session {session} were launched in the background before Claude Code last set it idle, so they are not out",
+            )
         case Unfiled(session=session, taken=taken):
-            return "DEBUG", f"Claude Code took a message out of its queue in session {session} that none filed under its turn is: {_taken(taken)}"
+            return (
+                "DEBUG",
+                f"Claude Code took a message out of its queue in session {session} that none filed under its turn is: {_taken(taken)}",
+            )
         case Resumed(session=session, prompt=prompt):
-            return "INFO", f"turn {prompt} in session {session} is open again: Claude Code set the session going after its idle with no Stop of it heard, so its own end, or a record written since that idle, says which turn runs"
+            return (
+                "INFO",
+                f"turn {prompt} in session {session} is open again: Claude Code set the session going after its idle with no Stop of it heard, so its own end, or a record written since that idle, says which turn runs",
+            )
         case QueuedBehind(session=session, prompt=prompt, waiting=waiting):
-            return "INFO", f"Stop of turn {prompt} in session {session} left {waiting} message(s) waiting in Claude Code's queue: the turn they run as is baselined"
+            return (
+                "INFO",
+                f"Stop of turn {prompt} in session {session} left {waiting} message(s) waiting in Claude Code's queue: the turn they run as is baselined",
+            )
         case NoneBehind(session=session, prompt=prompt):
-            return "INFO", f"Stop of turn {prompt} in session {session}, held for the words waiting behind it, is let go unbaselined: Claude Code's queue records took them all out before it fired"
+            return (
+                "INFO",
+                f"Stop of turn {prompt} in session {session}, held for the words waiting behind it, is let go unbaselined: Claude Code's queue records took them all out before it fired",
+            )
         case Unbaselined(session=session, waiting=waiting):
-            return "INFO", f"{waiting} message(s) waited behind the last turn of session {session} and no baseline is taken for them: a prompt opened a turn first, or the session ended or started again before its Stop was decided"
+            return (
+                "INFO",
+                f"{waiting} message(s) waited behind the last turn of session {session} and no baseline is taken for them: a prompt opened a turn first, or the session ended or started again before its Stop was decided",
+            )

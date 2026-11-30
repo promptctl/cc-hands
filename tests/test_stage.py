@@ -6,15 +6,16 @@ set up on purpose, not waited for.
 """
 
 import asyncio
+import itertools
 import json
-from pathlib import Path
 from collections.abc import AsyncGenerator, Callable, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal
 
 import pytest
-from datetime import UTC, datetime
-from pipecat.utils.errors import ErrorCategory
+from conftest import patiently, running, settled
 from pipecat.frames.frames import (
     ErrorFrame,
     InterruptionFrame,
@@ -27,26 +28,49 @@ from pipecat.frames.frames import (
 )
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.utils.errors import ErrorCategory
+from spoken import Received, Spoken
+from test_narrator import heard as unasked
 
-from conftest import patiently, running, settled
-from hands.brain.process import BARGED_IN, BROKEN, NOBODY, STOPPED, UNANSWERED, Asked, BrainAnswered, BrainEnded, BrainStopped, Untaken, model
-from hands.virtualclock import VirtualClock
-from hands.core.brainwork import AlreadyEnded, Idle, NotWorking, Running, Stopping, Working
-from hands.core.effects import Allow, Deny
-from hands.core import place
-from hands.core.place import Modality
-from hands.core.playback import Bookmark, Labelled, Own, hands_says
-from hands.core.events import Ending, Joined, PermissionRequested
-from hands.core.session import DenyAndInterrupt, Membership, Permission, RequestId
-from hands.sessions.registry import Sessions
 from hands.brain import stage
 from hands.brain.mcp import CallSpans
-from hands.brain.process import TYPED, ClaudeTurn
+from hands.brain.process import (
+    BARGED_IN,
+    BROKEN,
+    NOBODY,
+    STOPPED,
+    TYPED,
+    UNANSWERED,
+    Asked,
+    BrainAnswered,
+    BrainEnded,
+    BrainStopped,
+    ClaudeTurn,
+    Untaken,
+    model,
+)
+from hands.brain.stage import (
+    ACKNOWLEDGE_SECONDS,
+    ACTED_UNTOLD,
+    ANSWERS,
+    FAILED_AFTER,
+    OWED,
+    SILENT,
+    BrainStage,
+    Broken,
+    HandsAsked,
+    UserAsked,
+)
+from hands.core import place
 from hands.core.attention import Attention
-from hands.core.session import PromptId
-from hands.brain.stage import ACKNOWLEDGE_SECONDS, ACTED_UNTOLD, ANSWERS, FAILED_AFTER, OWED, SILENT, BrainStage, HandsAsked, UserAsked, Broken
+from hands.core.brainwork import AlreadyEnded, Idle, NotWorking, Running, Stopping, Working
+from hands.core.effects import Allow, Deny
+from hands.core.events import Ending, Joined, PermissionRequested
 from hands.core.front import FrontUnread, InFront, NoSessionInFront, SessionInFront, told
-from hands.core.session import SessionId
+from hands.core.place import Modality
+from hands.core.playback import Bookmark, Labelled, Own, hands_says
+from hands.core.session import DenyAndInterrupt, Membership, Permission, PromptId, RequestId, SessionId
+from hands.core.stopfailure import LoginExpired, StopFailed
 from hands.core.trace import Span
 from hands.core.wire import (
     Answering,
@@ -73,21 +97,27 @@ from hands.core.wire import (
     UsageLimitReached,
     unstreamed,
 )
-from hands.core.stopfailure import LoginExpired, StopFailed
-from hands.sessions.model_facts import ModelActedUntold, ModelFact, ModelFailed, ModelFault, ModelReplyEmpty, ModelUnanswered, ModelUnreachable
 from hands.sessions.audit import Entry
+from hands.sessions.model_facts import (
+    ModelActedUntold,
+    ModelFact,
+    ModelFailed,
+    ModelFault,
+    ModelReplyEmpty,
+    ModelUnanswered,
+    ModelUnreachable,
+)
+from hands.sessions.registry import Sessions
 from hands.sessions.wide import WideEvent, root
+from hands.virtualclock import VirtualClock
+from hands.voice.braindoor import Voiced, stay_silent_tool
+from hands.voice.clips import Clip
 from hands.voice.conversation import UserWords
 from hands.voice.player import line_frame
-from hands.voice.trigger import Trigger
-from hands.voice.clips import Clip
-from hands.voice.turnstop import ClipDiscarded
 from hands.voice.speech import Aloud, Narrated
-
-from spoken import Received, Spoken
-from test_narrator import heard as unasked
 from hands.voice.tool import Result, read_back, tool
-from hands.voice.braindoor import Voiced, stay_silent_tool
+from hands.voice.trigger import Trigger
+from hands.voice.turnstop import ClipDiscarded
 
 BRAIN = SessionId("brain-session")
 ANSWERED = BrainAnswered("p1", None)
@@ -159,7 +189,12 @@ class FakeBrain:
         self.tellers.append(asks)
         turn = asyncio.get_running_loop().create_future()
         self.turns.append(turn)
-        self.running = self.answers = ClaudeTurn(frozenset({PromptId(f"p{len(self.asked)}")}), TYPED, asyncio.get_running_loop().create_future(), awaited=True)
+        self.running = self.answers = ClaudeTurn(
+            frozenset({PromptId(f"p{len(self.asked)}")}),
+            TYPED,
+            asyncio.get_running_loop().create_future(),
+            awaited=True,
+        )
         return await asyncio.shield(turn)
 
     def current(self) -> ClaudeTurn | None:
@@ -170,7 +205,9 @@ class FakeBrain:
 
     def opens(self, opener: str = "notified") -> ClaudeTurn:
         """A turn Claude Code opened itself, which it runs now: ended by the test, through its `ended`."""
-        self.running = ClaudeTurn(frozenset({PromptId(f"n{id(self)}")}), opener, asyncio.get_running_loop().create_future())
+        self.running = ClaudeTurn(
+            frozenset({PromptId(f"n{id(self)}")}), opener, asyncio.get_running_loop().create_future()
+        )
         return self.running
 
     # The brain's session, as the brain's own model holds it: what a permission is held in, and settled through.
@@ -187,7 +224,11 @@ class FakeBrain:
     def holding(self, tool: str, input: dict[str, object]) -> Asked:
         """A permission held in the brain's model, as the brain holds one at its hook, not yet put to any turn."""
         if self.sessions.live_session(self.session) is None:
-            self.sessions.hear(Joined(Membership(self.session, pid=1, cwd=Path("/brain"), transcript=Path("/brain/t.jsonl")), "startup"))
+            self.sessions.hear(
+                Joined(
+                    Membership(self.session, pid=1, cwd=Path("/brain"), transcript=Path("/brain/t.jsonl")), "startup"
+                )
+            )
         self.held += 1
         permission = Permission(tool, input)
         asked = PermissionRequested(self.session, at=0.0, request=RequestId(f"r{self.held}"), on=permission, mode=None)
@@ -197,7 +238,9 @@ class FakeBrain:
         """Asked to stop a turn of Claude Code's, as the real brain is: whether there was one. The test ends it, as Escape would."""
         self.interrupts += 1
         self.stopped.append(running)
-        return (running is self.answers and bool(self.turns) and not self.turns[-1].done()) or (running is not None and running.opener != TYPED and not running.ended.done())
+        return (running is self.answers and bool(self.turns) and not self.turns[-1].done()) or (
+            running is not None and running.opener != TYPED and not running.ended.done()
+        )
 
     def end(self, answered: BrainEnded = ANSWERED) -> None:
         self.turns[-1].set_result(answered)
@@ -212,6 +255,9 @@ class FakeBrain:
         if self.running is not None and self.running is self.answers:
             self.running = None
         self.answers = None
+
+
+MAIN_TURN = MainTurn(None)
 
 
 @dataclass
@@ -279,12 +325,20 @@ class Rig:
         await self.worker.queue_frame(UserWords(words))
         await self.until(lambda: len(self.brain.asked) > asked)
 
-    def request(self, body: dict[str, object] | None = None, kind: Kind = MainTurn(None), session: SessionId | None = BRAIN) -> tuple[str, Route]:
+    def request(
+        self, body: dict[str, object] | None = None, kind: Kind = MAIN_TURN, session: SessionId | None = BRAIN
+    ) -> tuple[str, Route]:
         """A request leaving on the wire, asking for a stream as the brain's do unless its body says not: the stage hears it
         and decides where it goes."""
         self.exchanges += 1
         exchange = f"x{self.exchanges}"
-        sent = Sent(exchange, session, kind, None, {"stream": True, **(body or {"messages": [{"role": "user", "content": "hi"}]})})
+        sent = Sent(
+            exchange,
+            session,
+            kind,
+            None,
+            {"stream": True, **(body or {"messages": [{"role": "user", "content": "hi"}]})},
+        )
         self.stage.hear(sent)
         route = self.stage.route(sent)
         # The span apart: where the request goes is what each test asserts, and what trace it is in is a few tests' own.
@@ -309,14 +363,18 @@ class Rig:
         self.voicing.pop(exchange, None)
         for call, name in calls:
             index = self.block(exchange)
-            self.stage.hear(Heard(exchange, BlockStarted(index, {"type": "tool_use", "id": call, "name": name, "input": {}})))
+            self.stage.hear(
+                Heard(exchange, BlockStarted(index, {"type": "tool_use", "id": call, "name": name, "input": {}}))
+            )
             self.stage.hear(Heard(exchange, BlockStopped(index)))
 
     def call(self, exchange: str, call: str, name: str, *pieces: str) -> None:
         """The reply making one whole call block, its input streamed in `pieces`, as the wire carries a call's input."""
         self.voicing.pop(exchange, None)
         index = self.block(exchange)
-        self.stage.hear(Heard(exchange, BlockStarted(index, {"type": "tool_use", "id": call, "name": name, "input": {}})))
+        self.stage.hear(
+            Heard(exchange, BlockStarted(index, {"type": "tool_use", "id": call, "name": name, "input": {}}))
+        )
         for piece in pieces:
             self.stage.hear(Heard(exchange, JsonDelta(index, piece)))
         self.stage.hear(Heard(exchange, BlockStopped(index)))
@@ -387,12 +445,41 @@ async def rig() -> AsyncGenerator[Rig, None]:
 
     out = Spoken()
     settings = [Attention()]
-    stage = BrainStage(brain, TOOLS, lambda: standing[-1], refocus, front, lambda: modalities[-1], lambda: triggers[-1], recorded.append, call_spans, out.next_barge_in, lambda: settings[-1], clock)
+    stage = BrainStage(
+        brain,
+        TOOLS,
+        lambda: standing[-1],
+        refocus,
+        front,
+        lambda: modalities[-1],
+        lambda: triggers[-1],
+        recorded.append,
+        call_spans,
+        out.next_barge_in,
+        lambda: settings[-1],
+        clock,
+    )
     async with running([stage, out]) as run:
         # As the daemon runs it: a watch beside the pipeline.
         asking = asyncio.create_task(stage.ask_each())
         try:
-            yield Rig(run.worker, stage, brain, out, recorded, run.errors, standing, clock, refocused, fronts, asking, modalities, triggers, call_spans, settings)
+            yield Rig(
+                run.worker,
+                stage,
+                brain,
+                out,
+                recorded,
+                run.errors,
+                standing,
+                clock,
+                refocused,
+                fronts,
+                asking,
+                modalities,
+                triggers,
+                call_spans,
+                settings,
+            )
         finally:
             asking.cancel()
 
@@ -415,7 +502,16 @@ def answering(name: str, result: object, call_id: str = "t1") -> dict[str, objec
         "messages": [
             {"role": "user", "content": "hi"},
             {"role": "assistant", "content": [{"type": "tool_use", "id": call_id, "name": name, "input": {}}]},
-            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call_id, "content": [{"type": "text", "text": json.dumps(result)}]}]},
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": call_id,
+                        "content": [{"type": "text", "text": json.dumps(result)}],
+                    }
+                ],
+            },
             # As Claude Code sends it: a message of its own after the results.
             {"role": "system", "content": [{"type": "text", "text": "<system-reminder>tokens left</system-reminder>"}]},
         ]
@@ -424,7 +520,14 @@ def answering(name: str, result: object, call_id: str = "t1") -> dict[str, objec
 
 async def test_a_finished_turn_hands_narrates_reaches_the_brain_as_a_typed_turn_of_its_own(rig: Rig) -> None:
     """What hands says aloud of a session's turn is the brain's own turn, so it can answer about what the user heard."""
-    await rig.worker.queue_frame(Narrated("[hands] The Claude Code session api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), ()))
+    await rig.worker.queue_frame(
+        Narrated(
+            "[hands] The Claude Code session api finished a turn.",
+            "api finished a turn, and I could not tell it.",
+            SessionId("api"),
+            (),
+        )
+    )
     await rig.until(lambda: rig.brain.asked == ["[hands] The Claude Code session api finished a turn."])
     exchange, _ = rig.request()
     rig.stream(exchange, "api opened pull request 68.")
@@ -434,11 +537,20 @@ async def test_a_finished_turn_hands_narrates_reaches_the_brain_as_a_typed_turn_
     assert ((exchange,), "api opened pull request 68.", (), False, HandsAsked(), 0.0, None) in spoke(rig.recorded)
 
 
-async def test_the_brain_s_turn_telling_a_finished_turn_is_part_of_its_utterance_and_sent_between_its_markers(rig: Rig) -> None:
+async def test_the_brain_s_turn_telling_a_finished_turn_is_part_of_its_utterance_and_sent_between_its_markers(
+    rig: Rig,
+) -> None:
     """The utterance is open from when hands heard the turn to when it was heard: the brain's turn telling it is a part
     of it, in its trace, and what it says is led and closed by the frames the output transport reads its fate off."""
     utterance = unasked()
-    await rig.worker.queue_frame(Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), (utterance,)))
+    await rig.worker.queue_frame(
+        Narrated(
+            "[hands] api finished a turn.",
+            "api finished a turn, and I could not tell it.",
+            SessionId("api"),
+            (utterance,),
+        )
+    )
     await rig.until(lambda: rig.brain.asked == ["[hands] api finished a turn."])
     exchange, _ = rig.request()
     rig.stream(exchange, "api opened pull request 68.")
@@ -451,7 +563,14 @@ async def test_the_brain_s_turn_telling_a_finished_turn_is_part_of_its_utterance
 
 async def test_a_barge_in_the_telling_goes_on_through_leads_the_rest_of_it_on_again(rig: Rig) -> None:
     """None of the turn's requests had left, so the barge-in stops nothing: what the turn says is still the telling's."""
-    await rig.worker.queue_frame(Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), (unasked(),)))
+    await rig.worker.queue_frame(
+        Narrated(
+            "[hands] api finished a turn.",
+            "api finished a turn, and I could not tell it.",
+            SessionId("api"),
+            (unasked(),),
+        )
+    )
     await rig.until(lambda: rig.brain.asked == ["[hands] api finished a turn."])
     await rig.interrupt()
     await rig.stop()
@@ -463,7 +582,14 @@ async def test_a_barge_in_the_telling_goes_on_through_leads_the_rest_of_it_on_ag
 
 
 async def test_a_barge_in_that_stops_the_telling_leads_nothing_more_on(rig: Rig) -> None:
-    await rig.worker.queue_frame(Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), (unasked(),)))
+    await rig.worker.queue_frame(
+        Narrated(
+            "[hands] api finished a turn.",
+            "api finished a turn, and I could not tell it.",
+            SessionId("api"),
+            (unasked(),),
+        )
+    )
     await rig.until(lambda: rig.brain.asked == ["[hands] api finished a turn."])
     exchange, _ = rig.request()
     rig.stream(exchange, "api opened ")
@@ -477,12 +603,20 @@ async def test_a_barge_in_that_stops_the_telling_leads_nothing_more_on(rig: Rig)
 
 async def test_a_telling_the_brain_fails_fails_its_utterance_with_why(rig: Rig) -> None:
     utterance = unasked()
-    await rig.worker.queue_frame(Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), (utterance,)))
+    await rig.worker.queue_frame(
+        Narrated(
+            "[hands] api finished a turn.",
+            "api finished a turn, and I could not tell it.",
+            SessionId("api"),
+            (utterance,),
+        )
+    )
     await rig.until(lambda: len(rig.brain.asked) == 1)
     rig.brain.end(BrainAnswered("p1", StopFailed("unknown", "API Error: 500 overloaded")))
     await rig.until(lambda: rig.out.uttering[-1:] == ["Uttered"])
     [turn] = turns(rig.recorded)
-    assert turn.error is not None and utterance.failure == turn.error
+    assert turn.error is not None
+    assert utterance.failure == turn.error
 
 
 async def test_a_line_said_as_written_in_hands_lane_is_sent_between_its_markers(rig: Rig) -> None:
@@ -492,10 +626,14 @@ async def test_a_line_said_as_written_in_hands_lane_is_sent_between_its_markers(
     assert rig.out.shape() == ["LineFrame"]
 
 
-async def test_a_narration_moves_the_focus_as_the_brain_takes_it_ahead_of_what_the_user_says_meanwhile(rig: Rig) -> None:
+async def test_a_narration_moves_the_focus_as_the_brain_takes_it_ahead_of_what_the_user_says_meanwhile(
+    rig: Rig,
+) -> None:
     """The user's next words are taken as said to the session told of: so the focus moves before the brain is asked to
     tell it, and words the user speaks while it is said are asked after it."""
-    await rig.worker.queue_frame(Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), ()))
+    await rig.worker.queue_frame(
+        Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), ())
+    )
     await rig.until(lambda: rig.brain.asked == ["[hands] api finished a turn."])
     exchange, _ = rig.request()
     rig.stream(exchange, "api opened pull request 68.")
@@ -508,7 +646,9 @@ async def test_a_narration_moves_the_focus_as_the_brain_takes_it_ahead_of_what_t
 
 async def test_the_users_turn_goes_ahead_of_a_narration_waiting_for_the_brain(rig: Rig) -> None:
     await rig.say("what is running?")
-    await rig.worker.queue_frame(Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), ()))
+    await rig.worker.queue_frame(
+        Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), ())
+    )
     await rig.worker.queue_frame(UserWords("and the backlog?"))
     # Frames pass the stage in order, so once this is out, both before it are waiting in the stage.
     await rig.worker.queue_frame(TTSSpeakFrame("marker"))
@@ -525,7 +665,9 @@ async def test_the_users_turn_goes_ahead_of_a_narration_waiting_for_the_brain(ri
 
 async def test_a_narration_records_how_long_it_waited_behind_the_users_turn(rig: Rig) -> None:
     await rig.say("what is running?")
-    await rig.worker.queue_frame(Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), ()))
+    await rig.worker.queue_frame(
+        Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), ())
+    )
     await rig.worker.queue_frame(TTSSpeakFrame("marker"))
     await rig.until(lambda: "marker" in rig.out.said())
     rig.at(2.5)
@@ -541,7 +683,9 @@ async def test_a_narration_records_how_long_it_waited_behind_the_users_turn(rig:
 async def test_what_hands_says_as_written_is_heard_after_the_narration_ahead_of_it(rig: Rig) -> None:
     """A session's end is said after its last turn, though that turn waits for the brain and the end needs no model."""
     await rig.say("what is running?")
-    await rig.worker.queue_frame(Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), ()))
+    await rig.worker.queue_frame(
+        Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), ())
+    )
     await rig.worker.queue_frame(Aloud(line_frame(hands_says("The session api is gone.")), ()))
     await rig.worker.queue_frame(TTSSpeakFrame("marker"))
     await rig.until(lambda: "marker" in rig.out.said())
@@ -595,7 +739,9 @@ async def test_a_turn_goes_to_the_brain_and_its_words_come_off_the_wire(rig: Rig
     assert ((exchange,), "Two sessions are running.", (), False, ASKED, 0.0, None) in spoke(rig.recorded)
 
 
-async def test_a_users_turn_carries_what_was_in_front_as_it_was_submitted_and_its_event_says_what_was_read(rig: Rig) -> None:
+async def test_a_users_turn_carries_what_was_in_front_as_it_was_submitted_and_its_event_says_what_was_read(
+    rig: Rig,
+) -> None:
     front = SessionInFront("iTerm2", SessionId("s1"), "hands, docs")
     rig.fronts.append(front)
     await rig.say("what am I looking at?")
@@ -604,14 +750,24 @@ async def test_a_users_turn_carries_what_was_in_front_as_it_was_submitted_and_it
     rig.stream(exchange, "The docs session.")
     rig.brain.end()
     await rig.turned()
-    assert ((exchange,), "The docs session.", (), False, UserAsked("screen", "shortcut", front, 0.0), 0.0, None) in spoke(rig.recorded)
+    assert (
+        (exchange,),
+        "The docs session.",
+        (),
+        False,
+        UserAsked("screen", "shortcut", front, 0.0),
+        0.0,
+        None,
+    ) in spoke(rig.recorded)
     # Read again for the next turn, not kept: the screen has changed since.
     rig.fronts.append(NoSessionInFront("Safari"))
     await rig.say("and now?")
     assert rig.brain.asked[-1] == heard(f"and now?\n\n{told(NoSessionInFront('Safari'))}")
 
 
-async def test_words_that_wait_behind_a_turn_carry_what_was_in_front_as_they_arrived_and_the_wait_leaves_out_the_read(rig: Rig) -> None:
+async def test_words_that_wait_behind_a_turn_carry_what_was_in_front_as_they_arrived_and_the_wait_leaves_out_the_read(
+    rig: Rig,
+) -> None:
     await rig.say("what is running?")
     spoken_at = SessionInFront("iTerm2", SessionId("s1"), "hands, docs")
     rig.fronts.append(spoken_at)
@@ -628,7 +784,15 @@ async def test_words_that_wait_behind_a_turn_carry_what_was_in_front_as_they_arr
     rig.stream(exchange, "Writing docs.")
     rig.brain.end()
     await rig.turned(2)
-    assert ((exchange,), "Writing docs.", (), False, UserAsked("screen", "shortcut", spoken_at, 0.0), 2500.0, None) in spoke(rig.recorded)
+    assert (
+        (exchange,),
+        "Writing docs.",
+        (),
+        False,
+        UserAsked("screen", "shortcut", spoken_at, 0.0),
+        2500.0,
+        None,
+    ) in spoke(rig.recorded)
 
 
 async def test_a_users_turn_carries_whether_they_could_see_a_screen_as_their_words_arrived(rig: Rig) -> None:
@@ -648,10 +812,14 @@ async def test_a_users_turn_carries_whether_they_could_see_a_screen_as_their_wor
     rig.stream(exchange, "Nothing.")
     rig.brain.end()
     await rig.turned(3)
-    assert ((exchange,), "Nothing.", (), False, UserAsked("audio-only", "shortcut", UNREAD, 0.0), 0.0, None) in spoke(rig.recorded)
+    assert ((exchange,), "Nothing.", (), False, UserAsked("audio-only", "shortcut", UNREAD, 0.0), 0.0, None) in spoke(
+        rig.recorded
+    )
 
 
-async def test_a_users_turn_carries_the_trigger_that_opened_it_though_another_opens_before_its_words_arrive(rig: Rig) -> None:
+async def test_a_users_turn_carries_the_trigger_that_opened_it_though_another_opens_before_its_words_arrive(
+    rig: Rig,
+) -> None:
     await rig.release()
     # The phone's button pressed while the desk's words are still transcribed.
     rig.triggers.append("phone button")
@@ -665,7 +833,9 @@ async def test_a_users_turn_carries_the_trigger_that_opened_it_though_another_op
 
 async def test_a_turn_hands_narrates_is_not_read_against_the_screen(rig: Rig) -> None:
     rig.fronts.append(SessionInFront("iTerm2", SessionId("s1"), "hands, docs"))
-    await rig.worker.queue_frame(Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), ()))
+    await rig.worker.queue_frame(
+        Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), ())
+    )
     await rig.until(lambda: len(rig.brain.asked) == 1)
     assert rig.brain.asked == ["[hands] api finished a turn."]
 
@@ -697,22 +867,42 @@ async def test_a_turn_is_one_event_saying_how_long_the_user_waited_and_where_the
     await rig.turned()
     [turn] = turns(rig.recorded)
     events = [entry for entry in rig.recorded if isinstance(entry, WideEvent)]
-    assert (turn.outcome, turn.counts) == ("ok", {"round_trips": 2, "tools": 1, "refused": 0, "barge_ins": 0, "silence_refused": 0})
+    assert (turn.outcome, turn.counts) == (
+        "ok",
+        {"round_trips": 2, "tools": 1, "refused": 0, "barge_ins": 0, "silence_refused": 0},
+    )
     # Two seconds from letting go to the first word: 0.4 transcribing, none waiting behind another turn, and the rest
     # the model's and its tool's, as the parts show.
-    assert {fact: turn.facts[fact] for fact in ("asker", "waited_ms", "transcribed_ms", "queued_ms")} == {"asker": ASKED, "waited_ms": 2000.0, "transcribed_ms": 400.0, "queued_ms": 0.0}
+    assert {fact: turn.facts[fact] for fact in ("asker", "waited_ms", "transcribed_ms", "queued_ms")} == {
+        "asker": ASKED,
+        "waited_ms": 2000.0,
+        "transcribed_ms": 400.0,
+        "queued_ms": 0.0,
+    }
     # Not spoken over: nothing went unheard.
     assert turn.facts["interrupted"] is False
     [call] = [event for event in events if event is not turn]
-    assert (call.event, call.duration_ms, call.outcome, call.facts) == ("tool.call", 300.0, "ok", {"call": "t1", "tool": "mcp__hands__read_session"})
+    assert (call.event, call.duration_ms, call.outcome, call.facts) == (
+        "tool.call",
+        300.0,
+        "ok",
+        {"call": "t1", "tool": "mcp__hands__read_session"},
+    )
     # The call's run is the child of the very span the call is emitted as, and the turn's end forgets it.
-    assert running is not None and (call.trace_id, call.span_id, call.parent_id) == (running.trace_id, running.span_id, running.parent_id)
+    assert running is not None
+    assert (call.trace_id, call.span_id, call.parent_id) == (
+        running.trace_id,
+        running.span_id,
+        running.parent_id,
+    )
     assert rig.call_spans.span("t1") is None
     # Each round trip is the proxy's record of its request, which carries a span of its own inside the turn's.
     assert [(span.trace_id, span.parent_id) for span in rig.spans] == [(turn.trace_id, turn.span_id)] * 2
     assert len({span.span_id for span in rig.spans}) == 2
     # One trace: each part is the turn's child.
-    assert {(event.trace_id, event.parent_id) for event in events if event is not turn} == {(turn.trace_id, turn.span_id)}
+    assert {(event.trace_id, event.parent_id) for event in events if event is not turn} == {
+        (turn.trace_id, turn.span_id)
+    }
 
 
 async def test_a_turn_spoken_over_before_its_answer_and_its_call_came_back_counts_them_cancelled(rig: Rig) -> None:
@@ -728,7 +918,8 @@ async def test_a_turn_spoken_over_before_its_answer_and_its_call_came_back_count
     await rig.turned()
     [turn] = turns(rig.recorded)
     [call] = [entry for entry in rig.recorded if isinstance(entry, WideEvent) and entry.event == "tool.call"]
-    assert call.outcome == "cancelled" and turn.facts["interrupted"] is True
+    assert call.outcome == "cancelled"
+    assert turn.facts["interrupted"] is True
     # A turn nobody asked aloud has no transcription to time.
     assert turn.facts["transcribed_ms"] is None
 
@@ -741,7 +932,11 @@ async def test_a_turn_stopped_mid_way_still_says_what_it_did(rig: Rig) -> None:
     rig.asking.cancel()
     await rig.turned()
     [turn] = turns(rig.recorded)
-    assert (turn.outcome, turn.counts, turn.facts["exchanges"]) == ("cancelled", {"round_trips": 1, "tools": 1, "refused": 0, "barge_ins": 0, "silence_refused": 0}, (exchange,))
+    assert (turn.outcome, turn.counts, turn.facts["exchanges"]) == (
+        "cancelled",
+        {"round_trips": 1, "tools": 1, "refused": 0, "barge_ins": 0, "silence_refused": 0},
+        (exchange,),
+    )
     [call] = [entry for entry in rig.recorded if isinstance(entry, WideEvent) and entry.event == "tool.call"]
     assert (call.outcome, call.parent_id) == ("cancelled", turn.span_id)
 
@@ -756,7 +951,7 @@ async def test_words_that_waited_behind_a_turn_together_are_timed_from_the_last_
         await rig.worker.queue_frame(UserWords(words))
         # Frames pass the stage in order, so once this is out, the words before it are waiting in the stage.
         await rig.worker.queue_frame(TTSSpeakFrame(words))
-        await rig.until(lambda: words in rig.out.said())
+        await rig.until(lambda words=words: words in rig.out.said())
     rig.at(1003.0)
     rig.brain.end()
     await rig.until(lambda: len(rig.brain.asked) == 2)
@@ -792,9 +987,15 @@ async def test_a_turn_the_brain_failed_is_a_failed_event_saying_why(rig: Rig) ->
     rig.brain.end(BrainAnswered("p1", StopFailed("server_error", "API Error: 529 Overloaded")))
     await rig.turned()
     [turn] = turns(rig.recorded)
-    assert (turn.outcome, turn.error) == ("failed", "the brain's turn ended in error: server_error: API Error: 529 Overloaded")
+    assert (turn.outcome, turn.error) == (
+        "failed",
+        "the brain's turn ended in error: server_error: API Error: 529 Overloaded",
+    )
     # Nothing was said, so there is no wait to a first word: absent, not zero.
-    assert (turn.facts["waited_ms"], turn.counts) == (None, {"round_trips": 0, "tools": 0, "refused": 0, "barge_ins": 0, "silence_refused": 0})
+    assert (turn.facts["waited_ms"], turn.counts) == (
+        None,
+        {"round_trips": 0, "tools": 0, "refused": 0, "barge_ins": 0, "silence_refused": 0},
+    )
 
 
 async def test_each_request_of_a_turn_carries_how_the_sessions_stand_as_it_leaves(rig: Rig) -> None:
@@ -804,7 +1005,10 @@ async def test_each_request_of_a_turn_carries_how_the_sessions_stand_as_it_leave
     rig.standing.append("[hands] The Claude Code sessions running now: auth, working.")
     _, second = rig.request(answering("mcp__hands__stage_draft", {"readback": "staged"}))
     # Composed as each request leaves, never kept from the one before.
-    assert (first, second) == (Send((Tail(TAIL),), refusal="final", span=APART), Send((Tail("[hands] The Claude Code sessions running now: auth, working."),), refusal="final", span=APART))
+    assert (first, second) == (
+        Send((Tail(TAIL),), refusal="final", span=APART),
+        Send((Tail("[hands] The Claude Code sessions running now: auth, working."),), refusal="final", span=APART),
+    )
     rig.brain.end()
 
 
@@ -815,7 +1019,8 @@ async def test_only_the_brains_own_main_turns_are_spoken(rig: Rig) -> None:
     assert [route for _, route in others] == [Send(refusal="final", span=APART), Send(refusal="final", span=APART)]
     # The brain's are its turn's, in one trace under one parent.
     fork, unknown = rig.spans
-    assert (fork.trace_id, fork.parent_id) == (unknown.trace_id, unknown.parent_id) and fork.parent_id is not None
+    assert (fork.trace_id, fork.parent_id) == (unknown.trace_id, unknown.parent_id)
+    assert fork.parent_id is not None
     for exchange, _ in others:
         rig.stream(exchange, "not for the user")
     exchange, _ = rig.request()
@@ -861,7 +1066,8 @@ async def test_stay_silent_holds_the_next_request_so_nothing_follows_it(rig: Rig
     assert route == Synthesize(SILENT, APART)
     # Held, it is still the turn's round trip, in the turn's trace beside the one before it.
     sent, held = rig.spans
-    assert (held.trace_id, held.parent_id) == (sent.trace_id, sent.parent_id) and held.span_id != sent.span_id
+    assert (held.trace_id, held.parent_id) == (sent.trace_id, sent.parent_id)
+    assert held.span_id != sent.span_id
     rig.brain.end()
     await rig.until(lambda: "LLMFullResponseEndFrame" in rig.out.shape())
     assert rig.out.said() == []
@@ -871,7 +1077,11 @@ async def test_stay_silent_holds_the_next_request_so_nothing_follows_it(rig: Rig
     # The held reply closed the call in the brain's history, so the silence does not carry into the next turn.
     await rig.say("are you there?")
     closed = answering("mcp__hands__stay_silent", {"silent": True})
-    closed["messages"] = [*closed["messages"], {"role": "assistant", "content": [{"type": "text", "text": SILENT}]}, {"role": "user", "content": "are you there?"}]  # pyright: ignore[reportGeneralTypeIssues, reportUnknownVariableType]
+    closed["messages"] = [
+        *closed["messages"],
+        {"role": "assistant", "content": [{"type": "text", "text": SILENT}]},
+        {"role": "user", "content": "are you there?"},
+    ]
     exchange, route = rig.request(closed)
     assert route == Send((Tail(TAIL),), refusal="final", span=APART)
     rig.stream(exchange, "I am.")
@@ -925,10 +1135,26 @@ async def test_a_stay_silent_after_an_act_beside_a_readback_hands_says_is_held(r
     await rig.say("check api and fix the draft")
     exchange, _ = rig.request()
     rig.calls(exchange, ("t1", "mcp__hands__read_session"), ("t2", "mcp__hands__amend_draft"))
-    both = {"role": "user", "content": [
-        {"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": json.dumps({"steps": []})}]},
-        {"type": "tool_result", "tool_use_id": "t2", "content": [{"type": "text", "text": json.dumps(read_back("Amended it.", "the amended draft for api read back"))}]},
-    ]}
+    both = {
+        "role": "user",
+        "content": [
+            {
+                "type": "tool_result",
+                "tool_use_id": "t1",
+                "content": [{"type": "text", "text": json.dumps({"steps": []})}],
+            },
+            {
+                "type": "tool_result",
+                "tool_use_id": "t2",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(read_back("Amended it.", "the amended draft for api read back")),
+                    }
+                ],
+            },
+        ],
+    }
     exchange, route = rig.request({"messages": [{"role": "user", "content": "hi"}, both]})
     assert isinstance(route, Send)
     rig.calls(exchange, ("t3", "mcp__hands__stay_silent"))
@@ -954,7 +1180,8 @@ async def test_a_second_stay_silent_after_the_refusal_is_held_and_the_turn_is_sa
     assert route == Synthesize(SILENT, APART)
     rig.brain.end()
     await rig.until(lambda: len(rig.errors) == 1)
-    assert isinstance(error := rig.errors[0].exception, ModelFault) and error.fact == ModelActedUntold()
+    assert isinstance(error := rig.errors[0].exception, ModelFault)
+    assert error.fact == ModelActedUntold()
     [turn] = turns(rig.recorded)
     assert (turn.facts["failed"], turn.counts["silence_refused"]) == (ModelActedUntold(), 1)
     await rig.say("what happened?")
@@ -988,7 +1215,9 @@ async def test_a_turn_that_acted_and_closes_on_a_reply_hands_says_is_held(rig: R
 
 async def test_a_turn_hands_asked_may_close_on_stay_silent_after_it_read(rig: Rig) -> None:
     """What hands hands the brain to tell says whether to speak of it: the user did not ask, so nothing is owed them."""
-    await rig.worker.queue_frame(Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), ()))
+    await rig.worker.queue_frame(
+        Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), ())
+    )
     await rig.until(lambda: len(rig.brain.asked) == 1)
     exchange, _ = rig.request()
     rig.calls(exchange, ("t1", "mcp__hands__read_session"))
@@ -1068,7 +1297,9 @@ async def test_a_sentence_on_its_way_to_the_speaker_when_the_user_spoke_over_it_
     rig.brain.end()
 
 
-async def test_a_sentence_the_brain_streams_between_the_user_starting_to_speak_and_the_cut_is_told_unheard(rig: Rig) -> None:
+async def test_a_sentence_the_brain_streams_between_the_user_starting_to_speak_and_the_cut_is_told_unheard(
+    rig: Rig,
+) -> None:
     """The cut is two frames, the user started speaking and then the interruption, and what the brain streams between them
     is taken for the speaker while the floor is held and never reaches it: it is as unheard as what streams after the cut."""
     await rig.say("what did you do?")
@@ -1092,7 +1323,9 @@ async def test_a_sentence_the_brain_streams_between_the_user_starting_to_speak_a
     rig.brain.end()
 
 
-async def test_a_sentence_taken_while_hands_reads_whether_it_is_quiet_is_told_unheard_when_the_user_cuts_in(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_sentence_taken_while_hands_reads_whether_it_is_quiet_is_told_unheard_when_the_user_cuts_in(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A turn nobody waited on reads the quiet setting as its first sentence is taken, and the user cuts in during the read:
     the sentence is on neither the queue nor the speaker, and the brain is still told it went unheard."""
     reading = asyncio.Event()
@@ -1120,7 +1353,9 @@ async def test_a_sentence_taken_while_hands_reads_whether_it_is_quiet_is_told_un
     assert rig.brain.asked[0] == f"{heard('and then?')}\n\n{over}"
 
 
-async def test_a_turn_spoken_over_that_then_fails_tells_the_next_what_the_user_heard_and_that_it_failed(rig: Rig) -> None:
+async def test_a_turn_spoken_over_that_then_fails_tells_the_next_what_the_user_heard_and_that_it_failed(
+    rig: Rig,
+) -> None:
     await rig.say("tell me everything")
     exchange, _ = rig.request()
     rig.stream(exchange, "First, it rained. Then it snowed. ")
@@ -1136,7 +1371,9 @@ async def test_a_turn_spoken_over_that_then_fails_tells_the_next_what_the_user_h
     rig.brain.end()
 
 
-async def test_a_reply_that_breaks_after_the_user_spoke_over_the_turn_is_told_the_brain_as_heard_by_nobody(rig: Rig) -> None:
+async def test_a_reply_that_breaks_after_the_user_spoke_over_the_turn_is_told_the_brain_as_heard_by_nobody(
+    rig: Rig,
+) -> None:
     await rig.say("tell me everything")
     exchange, _ = rig.request()
     rig.stream(exchange, "First, it rained. ")
@@ -1151,7 +1388,10 @@ async def test_a_reply_that_breaks_after_the_user_spoke_over_the_turn_is_told_th
     assert turns(rig.recorded)[0].facts["broken"] == (Broken(retry, ""),)
     # Only the barge-in note: no account of the broken reply as heard, which nobody heard.
     [words, over] = rig.brain.asked[1].rsplit("\n\n", 1)
-    assert words == heard("and the logs?") and over.startswith('[hands] The user spoke over you, and nothing more was said aloud. They last heard "First, it rained.".')
+    assert words == heard("and the logs?")
+    assert over.startswith(
+        '[hands] The user spoke over you, and nothing more was said aloud. They last heard "First, it rained.".'
+    )
     rig.brain.end()
 
 
@@ -1195,7 +1435,10 @@ async def test_a_readback_of_a_turn_the_user_spoke_over_is_told_the_brain_never_
     rig.brain.end()
     # The draft changed, and the brain, told the user never heard how, judges whether to say it.
     await rig.until(lambda: len(rig.brain.asked) == 2)
-    assert rig.brain.asked[1] == f'{heard("wait, no")}\n\n[hands] The user spoke over you, and nothing more was said aloud. They did not hear: the amended draft for api read back.'
+    assert (
+        rig.brain.asked[1]
+        == f"{heard('wait, no')}\n\n[hands] The user spoke over you, and nothing more was said aloud. They did not hear: the amended draft for api read back."
+    )
     # Its text is in no turn typed: the brain is told which line the user missed, never what it said.
     assert not any("amended for api: add tests too" in typed for typed in rig.brain.asked)
     assert "amended for api: add tests too" not in rig.out.said()
@@ -1217,7 +1460,10 @@ async def test_a_cut_in_a_readback_after_the_turn_ended_reaches_the_next_turn_by
     rig.out.playing = Bookmark((CHANGE,), 0)
     await rig.interrupt()
     await rig.say("wait, which one?")
-    assert rig.brain.asked[1] == f"{heard('wait, which one?')}\n\n[hands] The user cut in. They did not hear: the amended draft for api read back."
+    assert (
+        rig.brain.asked[1]
+        == f"{heard('wait, which one?')}\n\n[hands] The user cut in. They did not hear: the amended draft for api read back."
+    )
     rig.brain.end()
 
 
@@ -1237,7 +1483,9 @@ async def test_a_cut_after_a_broken_turn_ended_is_told_after_what_that_turn_left
     rig.brain.end()
 
 
-async def test_what_a_turn_the_brain_never_took_was_typed_with_is_told_ahead_of_a_cut_made_while_it_waited(rig: Rig) -> None:
+async def test_what_a_turn_the_brain_never_took_was_typed_with_is_told_ahead_of_a_cut_made_while_it_waited(
+    rig: Rig,
+) -> None:
     first = '[hands] The user cut in. They did not hear: hands saying "web finished its turn.".'
     rig.out.playing = Bookmark((hands_says("web finished its turn."),), 0)
     await rig.interrupt()
@@ -1264,11 +1512,16 @@ async def test_a_cut_in_the_brains_tail_after_the_turn_ended_reaches_the_next_tu
     rig.out.playing = Bookmark((Own("It is done."), Own(" Anything else?")), 1)
     await rig.interrupt()
     await rig.say("no")
-    assert rig.brain.asked[1] == f'{heard("no")}\n\n[hands] The user cut in. They last heard "It is done.". They did not hear: "Anything else?".'
+    assert (
+        rig.brain.asked[1]
+        == f'{heard("no")}\n\n[hands] The user cut in. They last heard "It is done.". They did not hear: "Anything else?".'
+    )
     rig.brain.end()
 
 
-async def test_a_cut_that_stops_no_turn_while_it_goes_on_is_told_as_a_cut_never_as_the_turn_spoken_over(rig: Rig) -> None:
+async def test_a_cut_that_stops_no_turn_while_it_goes_on_is_told_as_a_cut_never_as_the_turn_spoken_over(
+    rig: Rig,
+) -> None:
     await rig.say("check api")
     exchange, _ = rig.request()
     rig.stream(exchange, "Checking api.")
@@ -1284,7 +1537,10 @@ async def test_a_cut_that_stops_no_turn_while_it_goes_on_is_told_as_a_cut_never_
     rig.stream(after, "It passed.")
     rig.brain.end()
     await rig.until(lambda: len(rig.brain.asked) == 2)
-    assert rig.brain.asked[1] == f'{heard("and web?")}\n\n[hands] The user cut in. They did not hear: hands saying "web finished its turn.".'
+    assert (
+        rig.brain.asked[1]
+        == f'{heard("and web?")}\n\n[hands] The user cut in. They did not hear: hands saying "web finished its turn.".'
+    )
     assert "nothing more was said aloud" not in rig.brain.asked[1]
     assert rig.out.said()[-1].strip() == "It passed."
     rig.brain.end()
@@ -1368,12 +1624,31 @@ async def test_a_reply_with_one_draft_said_and_one_refused_is_the_models_to_answ
     await rig.say("make both add tests too")
     exchange, _ = rig.request()
     rig.calls(exchange, ("t1", "mcp__hands__amend_draft"), ("t2", "mcp__hands__amend_draft"))
-    results: tuple[tuple[str, Result], ...] = (("t1", amended("api", "add tests too")), ("t2", {"error": "There is no session web."}))
+    results: tuple[tuple[str, Result], ...] = (
+        ("t1", amended("api", "add tests too")),
+        ("t2", {"error": "There is no session web."}),
+    )
     body: dict[str, object] = {
         "messages": [
             {"role": "user", "content": "hi"},
-            {"role": "assistant", "content": [{"type": "tool_use", "id": call, "name": "mcp__hands__amend_draft", "input": {}} for call, _ in results]},
-            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "content": [{"type": "text", "text": json.dumps(result)}]} for call, result in results]},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": call, "name": "mcp__hands__amend_draft", "input": {}}
+                    for call, _ in results
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": call,
+                        "content": [{"type": "text", "text": json.dumps(result)}],
+                    }
+                    for call, result in results
+                ],
+            },
         ]
     }
     _, route = rig.request(body)
@@ -1389,7 +1664,9 @@ async def test_frames_behind_a_turn_pass_while_the_brain_is_still_on_it(rig: Rig
     rig.brain.end()
 
 
-async def test_what_the_user_said_while_a_turn_ran_is_asked_once_it_ends_through_any_number_of_presses(rig: Rig) -> None:
+async def test_what_the_user_said_while_a_turn_ran_is_asked_once_it_ends_through_any_number_of_presses(
+    rig: Rig,
+) -> None:
     await rig.say("first")
     await rig.barge_in("second")
     await rig.interrupt()
@@ -1403,7 +1680,8 @@ async def test_a_message_list_reaching_the_stage_is_an_error_not_a_turn(rig: Rig
     """A turn Pipecat ended other than through UserTurns carries its words in a list hands keeps none of: they were lost."""
     await rig.worker.queue_frame(LLMContextFrame(LLMContext([{"role": "user", "content": "lost"}])))
     await rig.until(lambda: len(rig.errors) == 1)
-    assert isinstance(rig.errors[0].exception, TypeError) and rig.errors[0].processor is rig.stage
+    assert isinstance(rig.errors[0].exception, TypeError)
+    assert rig.errors[0].processor is rig.stage
     assert rig.brain.asked == []
 
 
@@ -1414,12 +1692,15 @@ async def test_a_users_turn_that_ends_with_no_request_of_its_own_is_said_to_fail
     rig.brain.end()
     await rig.until(lambda: len(rig.errors) == 1)
     # No answer was heard for the turn, so it is not said to have been answered with nothing.
-    assert isinstance(error := rig.errors[0].exception, ModelFault) and error.fact == ModelUnanswered()
+    assert isinstance(error := rig.errors[0].exception, ModelFault)
+    assert error.fact == ModelUnanswered()
     [turn] = turns(rig.recorded)
     assert turn.facts["failed"] == ModelUnanswered()
 
 
-async def test_a_users_turn_spoken_over_before_it_heard_anything_and_with_no_request_is_not_said_to_fail(rig: Rig) -> None:
+async def test_a_users_turn_spoken_over_before_it_heard_anything_and_with_no_request_is_not_said_to_fail(
+    rig: Rig,
+) -> None:
     await rig.say("first")
     # The user spoke over the turn while it had nothing to say: their words are answered by the turn that follows it.
     await rig.barge_in("second")
@@ -1438,7 +1719,8 @@ async def test_a_turn_whose_replies_carried_nothing_is_said_as_the_models_empty_
     rig.stream(exchange, " ")
     rig.brain.end()
     await rig.until(lambda: len(rig.errors) == 1)
-    assert isinstance(error := rig.errors[0].exception, ModelFault) and error.fact == ModelReplyEmpty()
+    assert isinstance(error := rig.errors[0].exception, ModelFault)
+    assert error.fact == ModelReplyEmpty()
     assert rig.errors[0].processor is rig.stage
     # What hands had for the brain to tell is said as written, as for any turn the brain failed.
     await rig.until(lambda: unsaid in rig.out.said())
@@ -1460,7 +1742,8 @@ async def test_a_turn_that_acted_and_then_answered_nothing_is_said_as_acted_unto
     rig.request(answering("mcp__hands__read_session", {"steps": []}))
     rig.brain.end()
     await rig.until(lambda: len(rig.errors) == 1)
-    assert isinstance(error := rig.errors[0].exception, ModelFault) and error.fact == ModelActedUntold()
+    assert isinstance(error := rig.errors[0].exception, ModelFault)
+    assert error.fact == ModelActedUntold()
     [turn] = turns(rig.recorded)
     assert (turn.facts["failed"], turn.counts["silence_refused"]) == (ModelActedUntold(), 0)
     # Its history ends in silence: the next turn is told the user heard the failure in its place.
@@ -1491,7 +1774,21 @@ RESETS = datetime(2026, 9, 30, 18, 0, tzinfo=UTC).timestamp()
 
 def unreached(exchange: str, clock: VirtualClock) -> Exchanged:
     """The proxy's record of a request it could not get to the API, told before it answers the brain 502."""
-    return Exchanged(exchange, BRAIN, MainTurn(None), None, "POST", "/v1/messages", 2, (), 0.0, 0.0, Unreached("ClientConnectorError: no route", 0.0), True, root(clock))
+    return Exchanged(
+        exchange,
+        BRAIN,
+        MainTurn(None),
+        None,
+        "POST",
+        "/v1/messages",
+        2,
+        (),
+        0.0,
+        0.0,
+        Unreached("ClientConnectorError: no route", 0.0),
+        True,
+        root(clock),
+    )
 
 
 @pytest.mark.parametrize(
@@ -1500,22 +1797,41 @@ def unreached(exchange: str, clock: VirtualClock) -> Exchanged:
         # As Claude Code meets each (measured, hands-wire-6ic.gfq): a spent limit is asked once, an API the proxy
         # cannot reach eleven times, and what failed the turn is its latest answer.
         ([429], StopFailed("rate_limit", "You've hit your session limit · resets 12:00pm"), UsageLimitReached(RESETS)),
-        ([None, None, None], StopFailed("server_error", "API Error: 502 hands' proxy could not reach https://api.anthropic.com"), ModelUnreachable()),
+        (
+            [None, None, None],
+            StopFailed("server_error", "API Error: 502 hands' proxy could not reach https://api.anthropic.com"),
+            ModelUnreachable(),
+        ),
         ([529], StopFailed("server_error", "API Error: 529 Overloaded"), ModelFailed(ErrorCategory.SERVER)),
         # A 200 names no cause: the reply it began broke, and Claude Code says so.
         ([None, 529, 200], LOST := StopFailed("server_error", "API Error: Connection lost mid-response."), LOST),
         # A request whose answer never came, its handler cancelled before the head: an earlier answer is not its reason.
         ([None, "unanswered"], TIMED_OUT := StopFailed("server_error", "API Error: Request timed out."), TIMED_OUT),
         # Failed in Claude Code before any request, as the audit log saw an expired login on 2026-10-24: only the StopFailure says why.
-        ([], EXPIRED := LoginExpired(StopFailed("invalid_request", "Login expired · Run /login to sign in again, or re-authenticate your Anthropic profile")), EXPIRED),
+        (
+            [],
+            EXPIRED := LoginExpired(
+                StopFailed(
+                    "invalid_request",
+                    "Login expired · Run /login to sign in again, or re-authenticate your Anthropic profile",
+                )
+            ),
+            EXPIRED,
+        ),
         # Refused with a 401, and the refresh after it refused too: the expired login is why, over the 401 the wire named.
-        ([401], REFUSED := LoginExpired(StopFailed("authentication_failed", "Login expired · Please run /login")), REFUSED),
+        (
+            [401],
+            REFUSED := LoginExpired(StopFailed("authentication_failed", "Login expired · Please run /login")),
+            REFUSED,
+        ),
         # Any other cause the wire named is the turn's, whatever Claude Code ended it saying.
         ([429], REFUSED, UsageLimitReached(RESETS)),
         ([529], REFUSED, ModelFailed(ErrorCategory.SERVER)),
     ],
 )
-async def test_a_failed_turn_is_said_as_the_wire_says_it_failed(rig: Rig, answers: list[int | None | Literal["unanswered"]], failure: StopFailed | LoginExpired, fact: ModelFact) -> None:
+async def test_a_failed_turn_is_said_as_the_wire_says_it_failed(
+    rig: Rig, answers: list[int | Literal["unanswered"] | None], failure: StopFailed | LoginExpired, fact: ModelFact
+) -> None:
     await rig.say("hello")
     for status in answers:
         exchange, _ = rig.request()
@@ -1530,7 +1846,8 @@ async def test_a_failed_turn_is_said_as_the_wire_says_it_failed(rig: Rig, answer
                 pass
     rig.brain.end(BrainAnswered("p1", failure))
     await rig.until(lambda: len(rig.errors) == 1)
-    assert isinstance(error := rig.errors[0].exception, ModelFault) and error.fact == fact
+    assert isinstance(error := rig.errors[0].exception, ModelFault)
+    assert error.fact == fact
     # [LAW:nothing-unseen] which failure the turn was said as is on its line in the audit log.
     [turn] = turns(rig.recorded)
     assert turn.facts["failed"] == fact
@@ -1542,7 +1859,8 @@ async def test_a_stop_failure_that_shows_no_text_is_told_by_its_kind_of_error(ri
     rig.brain.end(BrainAnswered("p1", unsaid := StopFailed("authentication_failed", None)))
     await rig.until(lambda: len(rig.errors) == 1)
     assert rig.errors[0].error == "the brain's turn ended in error: authentication_failed"
-    assert isinstance(error := rig.errors[0].exception, ModelFault) and error.fact == unsaid
+    assert isinstance(error := rig.errors[0].exception, ModelFault)
+    assert error.fact == unsaid
 
 
 async def test_a_reply_the_api_breaks_mid_stream_is_said_once_as_far_as_it_came_then_the_failure(rig: Rig) -> None:
@@ -1551,13 +1869,22 @@ async def test_a_reply_the_api_breaks_mid_stream_is_said_once_as_far_as_it_came_
     exchange, _ = rig.request()
     rig.stream(exchange, "1. Lighthouses stand ", "on rocky coasts and h")
     await rig.until(lambda: len(rig.out.said()) == 2)
-    rig.brain.end(BrainAnswered("p1", lost := StopFailed("server_error", "API Error: Connection lost mid-response. The response above may be incomplete.")))
+    rig.brain.end(
+        BrainAnswered(
+            "p1",
+            lost := StopFailed(
+                "server_error", "API Error: Connection lost mid-response. The response above may be incomplete."
+            ),
+        )
+    )
     await rig.until(lambda: len(rig.errors) == 1)
     assert rig.out.shape() == ["LLMFullResponseStartFrame", "LLMTextFrame", "LLMTextFrame", "LLMFullResponseEndFrame"]
     assert rig.out.said() == ["1. Lighthouses stand ", "on rocky coasts and h"]
     assert rig.errors[0].processor is rig.stage
     assert "Connection lost mid-response" in rig.errors[0].error
-    assert ((exchange,), "1. Lighthouses stand on rocky coasts and h", (), False, ASKED, 0.0, lost) in spoke(rig.recorded)
+    assert ((exchange,), "1. Lighthouses stand on rocky coasts and h", (), False, ASKED, 0.0, lost) in spoke(
+        rig.recorded
+    )
     # The broken reply is not in the brain's history, so its next turn tells it what the user heard, and only that one.
     await rig.say("what were you saying?")
     rig.brain.end()
@@ -1570,7 +1897,9 @@ async def test_a_reply_the_api_breaks_mid_stream_is_said_once_as_far_as_it_came_
     ]
 
 
-def broken_then_asked_again(rig: Rig, heard: Sequence[str], retried: str, ahead: Sequence[dict[str, object]] = ()) -> tuple[str, str]:
+def broken_then_asked_again(
+    rig: Rig, heard: Sequence[str], retried: str, ahead: Sequence[dict[str, object]] = ()
+) -> tuple[str, str]:
     """A reply the API breaks once `heard` has streamed, before its text block finishes, and the request Claude Code asks it
     again with, without a stream, answered `retried` whole after the blocks `ahead`: each told as the proxy tells it."""
     broken, _ = rig.request()
@@ -1578,9 +1907,21 @@ def broken_then_asked_again(rig: Rig, heard: Sequence[str], retried: str, ahead:
     overloaded = {"type": "overloaded_error", "message": "Overloaded"}
     rig.stage.hear(Heard(broken, StreamError(overloaded)))
     reply = Reached(200, 0.0, 0.0, 9, Garbled(f"the API sent an error mid-stream: {json.dumps(overloaded)}"))
-    rig.stage.hear(Exchanged(broken, BRAIN, MainTurn(None), None, "POST", "/v1/messages", 2, (), 0.0, 0.0, reply, False, root(rig.clock)))
+    rig.stage.hear(
+        Exchanged(
+            broken, BRAIN, MainTurn(None), None, "POST", "/v1/messages", 2, (), 0.0, 0.0, reply, False, root(rig.clock)
+        )
+    )
     retry, _ = rig.request({"stream": False, "messages": [{"role": "user", "content": "hi"}]})
-    message: dict[str, object] = {"type": "message", "id": "msg_1", "role": "assistant", "model": "claude-opus-5-5", "content": [*ahead, {"type": "text", "text": retried}], "stop_reason": "end_turn", "usage": {}}
+    message: dict[str, object] = {
+        "type": "message",
+        "id": "msg_1",
+        "role": "assistant",
+        "model": "claude-opus-5-5",
+        "content": [*ahead, {"type": "text", "text": retried}],
+        "stop_reason": "end_turn",
+        "usage": {},
+    }
     events = unstreamed(json.dumps(message).encode())
     assert isinstance(events, tuple)
     for event in events:
@@ -1588,9 +1929,13 @@ def broken_then_asked_again(rig: Rig, heard: Sequence[str], retried: str, ahead:
     return broken, retry
 
 
-async def test_a_reply_asked_again_that_opens_as_the_broken_one_did_goes_on_from_where_the_user_stopped_hearing_it(rig: Rig) -> None:
+async def test_a_reply_asked_again_that_opens_as_the_broken_one_did_goes_on_from_where_the_user_stopped_hearing_it(
+    rig: Rig,
+) -> None:
     await rig.say("tell me about lighthouses")
-    broken, retry = broken_then_asked_again(rig, ("Lighthouses stand ", "on rocky"), "Lighthouses stand on rocky coasts.")
+    broken, retry = broken_then_asked_again(
+        rig, ("Lighthouses stand ", "on rocky"), "Lighthouses stand on rocky coasts."
+    )
     await rig.until(lambda: len(rig.out.said()) == 3)
     rig.brain.end()
     await rig.turned()
@@ -1609,10 +1954,14 @@ async def test_a_reply_asked_again_that_opens_as_the_broken_one_did_goes_on_from
     rig.brain.end()
 
 
-async def test_a_reply_asked_again_that_opens_with_thinking_goes_on_with_the_block_the_break_left_streaming(rig: Rig) -> None:
+async def test_a_reply_asked_again_that_opens_with_thinking_goes_on_with_the_block_the_break_left_streaming(
+    rig: Rig,
+) -> None:
     await rig.say("tell me about lighthouses")
     thinking: dict[str, object] = {"type": "thinking", "thinking": "Carry on with the sentence.", "signature": "sig"}
-    broken_then_asked_again(rig, ("Lighthouses stand ", "on rocky"), "Lighthouses stand on rocky coasts.", ahead=(thinking,))
+    broken_then_asked_again(
+        rig, ("Lighthouses stand ", "on rocky"), "Lighthouses stand on rocky coasts.", ahead=(thinking,)
+    )
     await rig.until(lambda: len(rig.out.said()) == 3)
     rig.brain.end()
     await rig.turned()
@@ -1622,9 +1971,13 @@ async def test_a_reply_asked_again_that_opens_with_thinking_goes_on_with_the_blo
     assert "LLMFullResponseEndFrame" not in rig.out.shape()[texts[1] : texts[2]]
 
 
-async def test_a_reply_asked_again_that_opens_otherwise_is_said_whole_and_the_brain_told_what_the_user_heard_of_the_broken_one(rig: Rig) -> None:
+async def test_a_reply_asked_again_that_opens_otherwise_is_said_whole_and_the_brain_told_what_the_user_heard_of_the_broken_one(
+    rig: Rig,
+) -> None:
     await rig.say("tell me about lighthouses")
-    _, retry = broken_then_asked_again(rig, ("Lighthouses stand ", "on rocky"), "Most lighthouses stand on rocky coasts.")
+    _, retry = broken_then_asked_again(
+        rig, ("Lighthouses stand ", "on rocky"), "Most lighthouses stand on rocky coasts."
+    )
     await rig.until(lambda: len(rig.out.said()) == 3)
     rig.brain.end()
     await rig.turned()
@@ -1652,9 +2005,13 @@ async def test_a_reply_broken_before_it_said_a_word_is_asked_again_with_nothing_
     rig.brain.end()
 
 
-async def test_a_turn_that_fails_after_a_reply_was_asked_again_tells_the_brain_all_the_user_heard_of_it(rig: Rig) -> None:
+async def test_a_turn_that_fails_after_a_reply_was_asked_again_tells_the_brain_all_the_user_heard_of_it(
+    rig: Rig,
+) -> None:
     await rig.say("tell me about lighthouses")
-    _, retry = broken_then_asked_again(rig, ("Lighthouses stand ", "on rocky"), "Most lighthouses stand on rocky coasts.")
+    _, retry = broken_then_asked_again(
+        rig, ("Lighthouses stand ", "on rocky"), "Most lighthouses stand on rocky coasts."
+    )
     await rig.until(lambda: len(rig.out.said()) == 3)
     rig.brain.end(BrainAnswered("p1", StopFailed("server_error", "API Error: Connection lost mid-response.")))
     await rig.until(lambda: len(rig.errors) == 1)
@@ -1682,7 +2039,9 @@ async def test_what_the_user_heard_of_a_broken_turn_is_told_with_the_first_turn_
     rig.brain.end()
 
 
-async def test_a_turn_that_breaks_after_the_brain_spoke_tells_the_next_where_the_user_stopped_hearing_it(rig: Rig) -> None:
+async def test_a_turn_that_breaks_after_the_brain_spoke_tells_the_next_where_the_user_stopped_hearing_it(
+    rig: Rig,
+) -> None:
     await rig.say("tell me about lighthouses")
     rig.stream(rig.request()[0], "Lighthouses stand")
     await rig.until(lambda: len(rig.out.said()) == 1)
@@ -1695,7 +2054,9 @@ async def test_a_turn_that_breaks_after_the_brain_spoke_tells_the_next_where_the
     rig.brain.end()
 
 
-async def test_a_turn_the_brain_never_took_is_reported_as_the_model_stages_error_and_the_next_is_asked(rig: Rig) -> None:
+async def test_a_turn_the_brain_never_took_is_reported_as_the_model_stages_error_and_the_next_is_asked(
+    rig: Rig,
+) -> None:
     await rig.say("hello")
     # The brain is still running, so no watch reports it: the stage does.
     rig.brain.fail(Untaken("the brain did not take the turn typed into it in 30s"))
@@ -1715,7 +2076,7 @@ async def test_a_stay_silent_answered_in_an_earlier_turn_does_not_hold_the_next(
     # The next turn's first request carries the old call's result beside the new question: it is not this turn's call.
     await rig.say("are you there?")
     body = answering("mcp__hands__stay_silent", {"silent": True})
-    body["messages"] = [*body["messages"], {"role": "user", "content": "are you there?"}]  # pyright: ignore[reportGeneralTypeIssues, reportUnknownVariableType]
+    body["messages"] = [*body["messages"], {"role": "user", "content": "are you there?"}]
     _, route = rig.request(body)
     assert route == Send((Tail(TAIL),), refusal="final", span=APART)
     rig.brain.end()
@@ -1736,7 +2097,9 @@ async def test_a_barge_in_before_the_brain_has_sent_the_turn_stops_nothing_and_t
     assert route == Send((Tail(TAIL),), refusal="final", span=APART)
 
 
-async def test_each_text_block_of_a_turn_is_its_own_paragraph_so_a_closing_fence_stays_on_its_own_line(rig: Rig) -> None:
+async def test_each_text_block_of_a_turn_is_its_own_paragraph_so_a_closing_fence_stays_on_its_own_line(
+    rig: Rig,
+) -> None:
     """hands-narration-2mc.1zu: joined bare, the next block's words ran onto the closer and held the rest of the turn as code."""
     await rig.say("run the tests")
     exchange, _ = rig.request()
@@ -1751,7 +2114,9 @@ async def test_each_text_block_of_a_turn_is_its_own_paragraph_so_a_closing_fence
     assert "".join(rig.out.said()) == "Here is what I ran:\n```bash\nnpm test\n```\n\nAll 42 tests passed."
 
 
-async def test_a_permission_the_brain_holds_is_asked_after_its_words_and_the_users_yes_lets_its_turn_go_on(rig: Rig) -> None:
+async def test_a_permission_the_brain_holds_is_asked_after_its_words_and_the_users_yes_lets_its_turn_go_on(
+    rig: Rig,
+) -> None:
     await rig.say("make the notes say hello")
     exchange, _ = rig.request()
     rig.stream(exchange, "I'll write it.")
@@ -1764,7 +2129,8 @@ async def test_a_permission_the_brain_holds_is_asked_after_its_words_and_the_use
     assert (await asked.decided()) == Allow()
     # The turn goes on, and what it says next is heard.
     after, route = rig.request()
-    assert isinstance(route, Send) and route.refusal == "final"
+    assert isinstance(route, Send)
+    assert route.refusal == "final"
     rig.stream(after, "Done, it says hello.")
     # A text block of its own, a paragraph after the one before the question.
     await rig.until(lambda: "\n\nDone, it says hello." in rig.out.said())
@@ -1782,7 +2148,7 @@ async def test_anything_but_a_plain_yes_refuses_the_permission_and_hands_the_bra
     await rig.until(lambda: "May I use Edit on notes.txt? Say yes to allow it." in rig.out.said())
     await rig.barge_in("No, put it in the to-do list instead.")
     await rig.until(lambda: not asked.open)
-    match (await asked.decided()):
+    match await asked.decided():
         case Deny(message=message):
             assert '"No, put it in the to-do list instead."' in message
         case other:
@@ -1810,10 +2176,14 @@ async def refuse_the_edit(rig: Rig) -> str:
     await rig.say("make the notes say hello")
     exchange, _ = rig.request()
     rig.stream(exchange, "I'll write it.")
-    return await refuse(rig, "Edit", {"file_path": "/Users/bmf/notes.txt"}, "May I use Edit on notes.txt? Say yes to allow it.")
+    return await refuse(
+        rig, "Edit", {"file_path": "/Users/bmf/notes.txt"}, "May I use Edit on notes.txt? Say yes to allow it."
+    )
 
 
-async def test_a_refusal_the_brain_says_nothing_after_is_said_by_hands_so_silence_never_passes_for_it_done(rig: Rig) -> None:
+async def test_a_refusal_the_brain_says_nothing_after_is_said_by_hands_so_silence_never_passes_for_it_done(
+    rig: Rig,
+) -> None:
     after = await refuse_the_edit(rig)
     rig.stream(after, "  ")
     rig.brain.end()
@@ -1821,11 +2191,16 @@ async def test_a_refusal_the_brain_says_nothing_after_is_said_by_hands_so_silenc
     assert rig.out.said()[-1] == "I did not use Edit on notes.txt, so that is not done."
     assert acknowledgements(rig) == ["I did not use Edit on notes.txt, so that is not done."]
     [turn] = turns(rig.recorded)
-    assert (turn.facts["refusals"], turn.counts["refused"]) == (("I did not use Edit on notes.txt, so that is not done.",), 1)
+    assert (turn.facts["refusals"], turn.counts["refused"]) == (
+        ("I did not use Edit on notes.txt, so that is not done.",),
+        1,
+    )
 
 
 @pytest.mark.parametrize("why", [STOPPED, BROKEN], ids=["hands stopped its turn", "hands broke settling it"])
-async def test_a_permission_heard_asked_then_refused_as_hands_ends_its_turn_is_counted_and_said_as_a_refusal(rig: Rig, why: str) -> None:
+async def test_a_permission_heard_asked_then_refused_as_hands_ends_its_turn_is_counted_and_said_as_a_refusal(
+    rig: Rig, why: str
+) -> None:
     """The refusal that ends a turn is a refusal the user heard asked all the same: silence never passes for it done."""
     await rig.say("make the notes say hello")
     exchange, _ = rig.request()
@@ -1870,7 +2245,9 @@ async def test_a_refusal_the_user_speaks_over_is_left_to_the_turn_they_begin(rig
 async def test_a_permission_asked_and_refused_again_in_silence_is_said_once(rig: Rig) -> None:
     after = await refuse_the_edit(rig)
     rig.stream(after, "  ")
-    after = await refuse(rig, "Edit", {"file_path": "/Users/bmf/notes.txt"}, "May I use Edit on notes.txt? Say yes to allow it.")
+    after = await refuse(
+        rig, "Edit", {"file_path": "/Users/bmf/notes.txt"}, "May I use Edit on notes.txt? Say yes to allow it."
+    )
     rig.brain.end()
     await rig.turned()
     assert acknowledgements(rig) == ["I did not use Edit on notes.txt, so that is not done."]
@@ -1882,10 +2259,17 @@ async def test_a_refused_command_is_named_by_its_opening_words(rig: Rig) -> None
     await rig.say("build it")
     exchange, _ = rig.request()
     rig.stream(exchange, "On it.")
-    await refuse(rig, "Bash", {"command": "make build && " * 40 + "rm -rf ~/x"}, f"May I use Bash to run {'make build && ' * 40}rm -rf ~/x? Say yes to allow it.")
+    await refuse(
+        rig,
+        "Bash",
+        {"command": "make build && " * 40 + "rm -rf ~/x"},
+        f"May I use Bash to run {'make build && ' * 40}rm -rf ~/x? Say yes to allow it.",
+    )
     rig.brain.end()
     await rig.turned()
-    assert acknowledgements(rig) == ["I did not use Bash to run make build && make build && and so on, so that is not done."]
+    assert acknowledgements(rig) == [
+        "I did not use Bash to run make build && make build && and so on, so that is not done."
+    ]
 
 
 async def test_a_refusal_of_a_question_never_heard_to_its_end_is_not_said(rig: Rig) -> None:
@@ -1915,7 +2299,9 @@ async def test_a_permission_held_after_the_user_spoke_over_its_turn_is_refused_a
     rig.brain.end()
 
 
-async def test_words_said_before_a_permission_is_asked_are_a_turn_of_their_own_and_never_part_of_its_answer(rig: Rig) -> None:
+async def test_words_said_before_a_permission_is_asked_are_a_turn_of_their_own_and_never_part_of_its_answer(
+    rig: Rig,
+) -> None:
     await rig.say("make the notes say hello")
     # Said before the turn's first request left: it waits as the next turn.
     await rig.barge_in("also check the logs")
@@ -1954,7 +2340,9 @@ async def test_a_command_is_asked_whole_however_long_and_a_fetch_with_its_addres
     rig.brain.end()
 
 
-async def test_a_yes_said_before_the_question_has_played_allows_nothing_and_the_brain_is_told_it_went_unheard(rig: Rig) -> None:
+async def test_a_yes_said_before_the_question_has_played_allows_nothing_and_the_brain_is_told_it_went_unheard(
+    rig: Rig,
+) -> None:
     question = "May I use Bash to run rm -rf build? Say yes to allow it."
     rig.out.holding = True
     await rig.say("clear out the build directory")
@@ -1970,7 +2358,7 @@ async def test_a_yes_said_before_the_question_has_played_allows_nothing_and_the_
     await rig.worker.queue_frame(UserWords("yeah"))
     rig.brain.end()
     await rig.until(lambda: len(rig.brain.asked) == 2)
-    over = f"[hands] The user spoke over you, and nothing more was said aloud. They did not hear: \"I'll clear out the build directory. {question}\"."
+    over = f'[hands] The user spoke over you, and nothing more was said aloud. They did not hear: "I\'ll clear out the build directory. {question}".'
     assert rig.brain.asked == [heard("clear out the build directory"), f"{heard('yeah')}\n\n{over}"]
     rig.brain.end()
 
@@ -1986,7 +2374,8 @@ async def test_permissions_held_at_once_are_asked_one_at_a_time_and_each_answer_
     assert "May I use Bash to run make b? Say yes to allow it." not in rig.out.said()
     await rig.barge_in("yes")
     await rig.until(lambda: "May I use Bash to run make b? Say yes to allow it." in rig.out.said())
-    assert (await first.decided()) == Allow() and second.open
+    assert (await first.decided()) == Allow()
+    assert second.open
     await rig.barge_in("not that one")
     await rig.until(lambda: not second.open)
     assert isinstance((await second.decided()), Deny)
@@ -2035,9 +2424,17 @@ async def test_a_users_turn_whose_call_runs_on_with_nothing_said_is_acknowledged
     await rig.turned()
     # Said as a sentence of its own ahead of the answer, which is the brain's alone.
     assert rig.out.said() == ["One moment.", "The build broke on a missing import."]
-    assert rig.out.shape()[:4] == ["LLMFullResponseStartFrame", "LLMFullResponseEndFrame", "LineFrame", "LLMFullResponseStartFrame"]
+    assert rig.out.shape()[:4] == [
+        "LLMFullResponseStartFrame",
+        "LLMFullResponseEndFrame",
+        "LineFrame",
+        "LLMFullResponseStartFrame",
+    ]
     [turn] = turns(rig.recorded)
-    assert (turn.facts["asides"], turn.facts["text"]) == ((("One moment.", 3000.0),), "The build broke on a missing import.")
+    assert (turn.facts["asides"], turn.facts["text"]) == (
+        (("One moment.", 3000.0),),
+        "The build broke on a missing import.",
+    )
 
 
 async def test_a_turn_whose_answer_was_said_before_its_time_is_not_acknowledged(rig: Rig) -> None:
@@ -2067,7 +2464,14 @@ async def test_a_turn_that_said_what_it_would_do_before_its_call_is_not_acknowle
 
 
 async def test_a_turn_hands_narrates_is_never_acknowledged_since_nobody_waits_on_it(rig: Rig) -> None:
-    await rig.worker.queue_frame(Narrated("[hands] The Claude Code session api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), ()))
+    await rig.worker.queue_frame(
+        Narrated(
+            "[hands] The Claude Code session api finished a turn.",
+            "api finished a turn, and I could not tell it.",
+            SessionId("api"),
+            (),
+        )
+    )
     await rig.until(lambda: len(rig.brain.asked) == 1)
     first, _ = rig.request()
     rig.calls(first, ("t1", "mcp__hands__read_session"))
@@ -2088,7 +2492,9 @@ async def test_a_turn_is_acknowledged_once_however_many_calls_run_on_and_the_nex
     assert acknowledgements(rig) == ["One moment.", "On it."]
 
 
-async def test_words_said_while_a_call_runs_with_nothing_to_hear_stop_nothing_and_are_answered_at_once(rig: Rig) -> None:
+async def test_words_said_while_a_call_runs_with_nothing_to_hear_stop_nothing_and_are_answered_at_once(
+    rig: Rig,
+) -> None:
     rig.at(1000.0)
     await rig.say("find out why the build broke")
     first, _ = rig.request()
@@ -2111,7 +2517,11 @@ async def test_words_said_while_a_call_runs_with_nothing_to_hear_stop_nothing_an
     assert acknowledgements(rig) == ["Got it. I'll come to that when this is done."]
     [turn] = turns(rig.recorded)
     # Timed from the end of the words, the release, as the turn's own wait is.
-    assert (turn.facts["interrupted"], turn.counts["barge_ins"], turn.facts["asides"]) == (False, 1, (("Got it. I'll come to that when this is done.", 1000.0),))
+    assert (turn.facts["interrupted"], turn.counts["barge_ins"], turn.facts["asides"]) == (
+        False,
+        1,
+        (("Got it. I'll come to that when this is done.", 1000.0),),
+    )
     # The words are the next turn, with no note: nothing was spoken over.
     assert rig.brain.asked[1] == heard("and check the tests too")
     rig.brain.end()
@@ -2127,7 +2537,10 @@ async def test_each_utterance_waiting_behind_a_turn_is_answered_and_differently(
     rig.out.holding = True
     await rig.barge_in("and the lint")
     await rig.until(lambda: len(acknowledgements(rig)) == 2)
-    assert acknowledgements(rig) == ["Got it. I'll come to that when this is done.", "Heard you. That's next, once this finishes."]
+    assert acknowledgements(rig) == [
+        "Got it. I'll come to that when this is done.",
+        "Heard you. That's next, once this finishes.",
+    ]
     rig.brain.end()
     await rig.until(lambda: len(rig.brain.asked) == 2)
     [turn] = turns(rig.recorded)
@@ -2201,7 +2614,9 @@ async def test_words_that_arrive_while_a_text_block_streams_are_answered_after_i
     rig.brain.end()
 
 
-async def test_what_a_turn_says_while_the_user_speaks_over_its_silence_waits_for_them_and_it_is_not_acknowledged(rig: Rig) -> None:
+async def test_what_a_turn_says_while_the_user_speaks_over_its_silence_waits_for_them_and_it_is_not_acknowledged(
+    rig: Rig,
+) -> None:
     rig.at(1000.0)
     await rig.say("find out why the build broke")
     first, _ = rig.request()
@@ -2230,7 +2645,14 @@ async def test_what_a_turn_says_while_the_user_speaks_over_its_silence_waits_for
 
 
 async def test_words_said_over_a_tellings_silence_are_the_next_turn_and_not_answered_in_it(rig: Rig) -> None:
-    await rig.worker.queue_frame(Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), (unasked(),)))
+    await rig.worker.queue_frame(
+        Narrated(
+            "[hands] api finished a turn.",
+            "api finished a turn, and I could not tell it.",
+            SessionId("api"),
+            (unasked(),),
+        )
+    )
     await rig.until(lambda: rig.brain.asked == ["[hands] api finished a turn."])
     first, _ = rig.request()
     rig.calls(first, ("t1", "mcp__hands__read_session"))
@@ -2305,21 +2727,27 @@ async def test_a_question_queued_behind_one_heard_does_not_make_its_answer_a_bar
     await rig.until(lambda: "May I use Bash to run make a? Say yes to allow it." in rig.out.said())
     await rig.barge_in("yes")
     await rig.until(lambda: not first.open)
-    assert (await first.decided()) == Allow() and second.open
+    assert (await first.decided()) == Allow()
+    assert second.open
     rig.brain.end()
 
 
 async def test_a_reply_broken_in_a_call_block_runs_no_call(rig: Rig) -> None:
     await rig.say("what is api doing?")
     first, _ = rig.request()
-    rig.stage.hear(Heard(first, BlockStarted(0, {"type": "tool_use", "id": "t1", "name": "mcp__hands__read_session", "input": {}})))
+    rig.stage.hear(
+        Heard(first, BlockStarted(0, {"type": "tool_use", "id": "t1", "name": "mcp__hands__read_session", "input": {}}))
+    )
     # Broken before the block was whole, and asked again without a stream.
     retry, _ = rig.request({"stream": False, "messages": [{"role": "user", "content": "hi"}]})
     rig.stream(retry, "api is idle.")
     rig.brain.end()
     await rig.turned()
     [turn] = turns(rig.recorded)
-    assert (turn.counts["tools"], [entry for entry in rig.recorded if isinstance(entry, WideEvent) and entry.event == "tool.call"]) == (0, [])
+    assert (
+        turn.counts["tools"],
+        [entry for entry in rig.recorded if isinstance(entry, WideEvent) and entry.event == "tool.call"],
+    ) == (0, [])
     assert ACKNOWLEDGE_SECONDS not in rig.clock.begun
 
 
@@ -2392,7 +2820,12 @@ async def test_the_work_shown_is_the_call_the_turn_runs_with_its_input_until_its
     rig.call(exchange, "t1", "Bash", '{"command": "sl', 'eep 30"}')
     rig.call(exchange, "t2", "mcp__hands__read_session", '{"session": "api"}')
     match rig.stage.work():
-        case Working(calls=(Running(tool="Bash", input={"command": "sleep 30"}), Running(tool="read_session", input={"session": "api"}))):
+        case Working(
+            calls=(
+                Running(tool="Bash", input={"command": "sleep 30"}),
+                Running(tool="read_session", input={"session": "api"}),
+            )
+        ):
             pass
         case other:
             raise AssertionError(f"each call is shown by the name the user knows, with its input: {other}")
@@ -2423,19 +2856,29 @@ async def test_a_stop_of_the_turn_shown_ends_it_as_the_user_asked_and_never_as_a
     await rig.say("wait thirty seconds")
     exchange, _ = rig.request()
     rig.call(exchange, "t1", "Bash", '{"command": "sleep 30"}')
-    assert rig.stage.stop(turn_of(rig)) == Stopping() and rig.brain.interrupts == 1
+    assert rig.stage.stop(turn_of(rig)) == Stopping()
+    assert rig.brain.interrupts == 1
     # Stopped mid-call, as Escape stops it: a turn that acted and said nothing of it, which the user asked for.
     rig.brain.end(BrainStopped())
     await rig.turned()
     [turn] = turns(rig.recorded)
-    assert (turn.facts["stopped"], turn.facts["held_reply"], turn.facts["failed"], turn.outcome, rig.errors) == (True, True, None, "ok", [])
+    assert (turn.facts["stopped"], turn.facts["held_reply"], turn.facts["failed"], turn.outcome, rig.errors) == (
+        True,
+        True,
+        None,
+        "ok",
+        [],
+    )
     # Claude Code held the call's block, so its history keeps the turn: the next carries nothing of it.
     await rig.say("never mind")
-    assert rig.brain.asked[-1].startswith("never mind") and UNKEPT not in rig.brain.asked[-1]
+    assert rig.brain.asked[-1].startswith("never mind")
+    assert UNKEPT not in rig.brain.asked[-1]
     rig.brain.end()
 
 
-async def test_the_brain_s_running_call_is_shown_with_its_input_and_its_stop_ends_the_turn_to_idle_and_the_next_is_answered(rig: Rig) -> None:
+async def test_the_brain_s_running_call_is_shown_with_its_input_and_its_stop_ends_the_turn_to_idle_and_the_next_is_answered(
+    rig: Rig,
+) -> None:
     assert rig.stage.work() == Idle()
     await rig.say("wait a while")
     exchange, _ = rig.request()
@@ -2443,7 +2886,8 @@ async def test_the_brain_s_running_call_is_shown_with_its_input_and_its_stop_end
     work = rig.stage.work()
     assert isinstance(work, Working)
     [call] = work.calls
-    assert isinstance(call, Running) and (call.tool, call.input) == ("Bash", {"command": "sleep 120"})
+    assert isinstance(call, Running)
+    assert (call.tool, call.input) == ("Bash", {"command": "sleep 120"})
     assert rig.stage.stop(work.turn) == Stopping()
     # The stop reached the brain, which is what ends the turn; the test ends it as the brain would.
     assert rig.brain.interrupts == 1
@@ -2469,7 +2913,10 @@ async def test_a_turn_stopped_before_any_of_its_reply_was_held_is_told_the_brain
     assert (turn.facts["stopped"], turn.facts["held_reply"]) == (True, False)
     await rig.say("something shorter")
     assert rig.brain.asked[-1].startswith("something shorter")
-    assert f'{UNKEPT} what the user asked in it: "write me a long story". The user heard you say "Once upon" before they stopped it.' in rig.brain.asked[-1]
+    assert (
+        f'{UNKEPT} what the user asked in it: "write me a long story". The user heard you say "Once upon" before they stopped it.'
+        in rig.brain.asked[-1]
+    )
     rig.brain.end()
 
 
@@ -2482,7 +2929,8 @@ async def test_turns_stopped_one_after_another_before_any_reply_tell_the_last_by
         await rig.until(lambda: rig.stage.work() == Idle())
     # What the user could see as they asked, typed beside each turn's words: the same screen for every turn here.
     seen = rig.brain.asked[0].removeprefix("write me a long story\n\n")
-    assert seen and seen != rig.brain.asked[0]
+    assert seen
+    assert seen != rig.brain.asked[0]
     await rig.say("just a poem")
     told = rig.brain.asked[-1]
     # The stopped turn is told by its words, never by the screen typed beside them, which this turn says once, nor by the
@@ -2492,8 +2940,12 @@ async def test_turns_stopped_one_after_another_before_any_reply_tell_the_last_by
     rig.brain.end()
 
 
-async def test_a_telling_of_hands_stopped_before_any_reply_is_told_the_brain_as_hands_words_never_the_user_s(rig: Rig) -> None:
-    await rig.worker.queue_frame(Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), ()))
+async def test_a_telling_of_hands_stopped_before_any_reply_is_told_the_brain_as_hands_words_never_the_user_s(
+    rig: Rig,
+) -> None:
+    await rig.worker.queue_frame(
+        Narrated("[hands] api finished a turn.", "api finished a turn, and I could not tell it.", SessionId("api"), ())
+    )
     await rig.until(lambda: rig.brain.asked == ["[hands] api finished a turn."])
     rig.stream(rig.request()[0], "api opened")
     assert rig.stage.stop(turn_of(rig)) == Stopping()
@@ -2512,11 +2964,14 @@ async def test_a_stop_of_a_turn_that_has_ended_or_of_no_turn_stops_nothing(rig: 
     await rig.turned()
     await rig.say("and again")
     # The turn shown has ended, and the brain is on another: that one goes on.
-    assert rig.stage.stop(shown) == AlreadyEnded() and rig.brain.interrupts == 0
+    assert rig.stage.stop(shown) == AlreadyEnded()
+    assert rig.brain.interrupts == 0
     rig.brain.end()
 
 
-async def test_a_turn_claude_code_opened_itself_before_the_users_turn_was_told_is_spoken_as_its_own_each_ending_on_its_own(rig: Rig) -> None:
+async def test_a_turn_claude_code_opened_itself_before_the_users_turn_was_told_is_spoken_as_its_own_each_ending_on_its_own(
+    rig: Rig,
+) -> None:
     await rig.say("run the tests")
     asked, _ = rig.request()
     rig.stream(asked, "Running them in the background.")
@@ -2530,14 +2985,19 @@ async def test_a_turn_claude_code_opened_itself_before_the_users_turn_was_told_i
     notified.ended.set_result(BrainAnswered(PromptId("n1"), None))
     await rig.turned(2)
     user, notice = turns(rig.recorded)
-    assert [(event.facts["origin"], event.facts["opener"], event.facts["exchanges"], event.facts["text"]) for event in (user, notice)] == [
+    assert [
+        (event.facts["origin"], event.facts["opener"], event.facts["exchanges"], event.facts["text"])
+        for event in (user, notice)
+    ] == [
         ("awaited", "typed", (asked,), "Running them in the background."),
         ("unawaited", "notified", (told,), "The tests passed."),
     ]
     assert rig.out.said() == ["Running them in the background.", "The tests passed."]
 
 
-async def test_hands_words_filed_into_a_turn_claude_code_opened_itself_are_answered_by_it_and_their_turn_says_which(rig: Rig) -> None:
+async def test_hands_words_filed_into_a_turn_claude_code_opened_itself_are_answered_by_it_and_their_turn_says_which(
+    rig: Rig,
+) -> None:
     notified = rig.brain.opens()
     told, _ = rig.request()
     rig.stream(told, "The build finished.")
@@ -2552,19 +3012,24 @@ async def test_hands_words_filed_into_a_turn_claude_code_opened_itself_are_answe
     events = {event.facts["origin"]: event for event in turns(rig.recorded)}
     asked, notice = events["awaited"], events["unawaited"]
     # [LAW:nothing-unseen] the user's turn says which turn said its answer; it is not failed for having no request of its own.
-    assert (asked.facts["joined"], asked.facts["failed"], asked.facts["exchanges"], asked.facts["opener"]) == (notice.span_id, None, (), "notified")
+    assert (asked.facts["joined"], asked.facts["failed"], asked.facts["exchanges"], asked.facts["opener"]) == (
+        notice.span_id,
+        None,
+        (),
+        "notified",
+    )
     assert notice.facts["exchanges"] == (told, answering)
     assert "The tests passed too." in "".join(rig.out.said())
 
 
 async def test_a_turn_nobody_waited_on_leaves_what_the_next_turn_tells_the_brain_as_it_found_it(rig: Rig) -> None:
-    rig.stage._untold = ["[hands] what the user did not hear"]  # pyright: ignore[reportPrivateUsage]
+    rig.stage._untold = ["[hands] what the user did not hear"]
     notified = rig.brain.opens()
     told, _ = rig.request()
     rig.stream(told, "Half a")
     notified.ended.set_exception(RuntimeError("the brain exited"))
     await rig.turned()
-    assert rig.stage._untold == ["[hands] what the user did not hear"]  # pyright: ignore[reportPrivateUsage]
+    assert rig.stage._untold == ["[hands] what the user did not hear"]
     await rig.say("hello")
     assert rig.brain.asked[-1].endswith("[hands] what the user did not hear")
 
@@ -2596,10 +3061,13 @@ async def test_hands_words_filed_into_a_turn_withheld_while_hands_is_quiet_are_a
     await rig.turned(2)
     notice = next(event for event in turns(rig.recorded) if event.facts["origin"] == "unawaited")
     assert notice.facts["withheld"] == "The build finished."
-    assert "The tests passed too." in "".join(rig.out.said()) and "The build finished." not in "".join(rig.out.said())
+    assert "The tests passed too." in "".join(rig.out.said())
+    assert "The build finished." not in "".join(rig.out.said())
 
 
-async def test_a_turn_nobody_waited_on_that_fails_while_hands_is_quiet_is_failed_on_its_event_and_never_spoken(rig: Rig) -> None:
+async def test_a_turn_nobody_waited_on_that_fails_while_hands_is_quiet_is_failed_on_its_event_and_never_spoken(
+    rig: Rig,
+) -> None:
     rig.attention.append(replace(rig.attention[-1], quiet="on"))
     notified = rig.brain.opens()
     told, _ = rig.request()
@@ -2610,7 +3078,9 @@ async def test_a_turn_nobody_waited_on_that_fails_while_hands_is_quiet_is_failed
     assert (event.outcome, rig.errors) == ("failed", [])
 
 
-async def test_hands_words_filed_into_a_turn_claude_code_opened_itself_and_left_waiting_are_answered_in_their_own_turn(rig: Rig) -> None:
+async def test_hands_words_filed_into_a_turn_claude_code_opened_itself_and_left_waiting_are_answered_in_their_own_turn(
+    rig: Rig,
+) -> None:
     notified = rig.brain.opens()
     told, _ = rig.request()
     rig.stream(told, "The build finished.")
@@ -2627,10 +3097,16 @@ async def test_hands_words_filed_into_a_turn_claude_code_opened_itself_and_left_
     events = {event.facts["origin"]: event for event in turns(rig.recorded)}
     # [LAW:one-source-of-truth] the brain says which turn answers them, so they are spoken as the user's, not as nobody's.
     assert set(events) == {"awaited", "unawaited"}
-    assert (events["awaited"].facts["exchanges"], events["awaited"].facts["joined"], events["unawaited"].facts["exchanges"]) == ((answer,), None, (told,))
+    assert (
+        events["awaited"].facts["exchanges"],
+        events["awaited"].facts["joined"],
+        events["unawaited"].facts["exchanges"],
+    ) == ((answer,), None, (told,))
 
 
-async def test_a_turn_typed_behind_one_claude_code_opened_itself_starts_its_reply_only_once_that_one_has_ended(rig: Rig) -> None:
+async def test_a_turn_typed_behind_one_claude_code_opened_itself_starts_its_reply_only_once_that_one_has_ended(
+    rig: Rig,
+) -> None:
     await rig.say("and now?")
     notified = rig.brain.opens()
     told, _ = rig.request()
@@ -2644,7 +3120,8 @@ async def test_a_turn_typed_behind_one_claude_code_opened_itself_starts_its_repl
     await rig.turned(2)
     replies = [shape for shape in rig.out.shape() if shape in ("LLMFullResponseStartFrame", "LLMFullResponseEndFrame")]
     # Each reply ends before the next starts: no two are open at once.
-    assert all(a != b for a, b in zip(replies, replies[1:])) and replies[0] == "LLMFullResponseStartFrame"
+    assert all(a != b for a, b in itertools.pairwise(replies))
+    assert replies[0] == "LLMFullResponseStartFrame"
     assert rig.out.said() == ["The build finished.", "Nothing else."]
 
 
@@ -2674,7 +3151,9 @@ async def test_words_said_in_a_turn_withheld_while_hands_is_quiet_are_answered(r
     await rig.turned(2)
 
 
-async def test_a_barge_in_over_a_turn_withheld_while_hands_is_quiet_cuts_nothing_and_its_answer_to_hands_words_is_said(rig: Rig) -> None:
+async def test_a_barge_in_over_a_turn_withheld_while_hands_is_quiet_cuts_nothing_and_its_answer_to_hands_words_is_said(
+    rig: Rig,
+) -> None:
     rig.attention.append(replace(rig.attention[-1], quiet="on"))
     notified = rig.brain.opens()
     told, _ = rig.request()
@@ -2693,7 +3172,9 @@ async def test_a_barge_in_over_a_turn_withheld_while_hands_is_quiet_cuts_nothing
     assert "The tests passed." in "".join(rig.out.said())
 
 
-async def test_a_turn_nobody_waited_on_reads_whether_hands_is_quiet_once(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_turn_nobody_waited_on_reads_whether_hands_is_quiet_once(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
     reads: list[None] = []
     real = stage.set_to
 

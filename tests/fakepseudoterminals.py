@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from fakechildren import Refused, never_started
+
 from hands.sessions.child import Command, Ending, Exited, Lost, NeverStarted, Stop, Stopped, Unreaped
 from hands.sessions.pseudoterminal import STOP_SECONDS, TERM, ClaudeCode, last_lines
 
@@ -85,8 +86,11 @@ class FakePseudoterminals:
     async def start(self, argv: Sequence[str], cwd: Path, environment: Mapping[str, str]) -> ClaudeCode | NeverStarted:
         asked = Asked(tuple(argv), cwd, {**environment, "TERM": TERM})
         self.asked.append(asked)
-        if not cwd.is_dir():
-            return never_started(Refused(errno.ENOTDIR if cwd.exists() else errno.ENOENT), str(cwd))
+        if not await asyncio.to_thread(cwd.is_dir):
+            exists = await asyncio.to_thread(cwd.exists)
+            return never_started(Refused(errno.ENOTDIR if exists else errno.ENOENT), str(cwd))
         if (program := self.programs.get(asked.argv[0])) is None:
-            raise AssertionError(f"the test stands in for no program {asked.argv[0]!r} on a terminal: give it in `programs`, as NOT_FOUND where the test means it to be missing")
+            raise AssertionError(
+                f"the test stands in for no program {asked.argv[0]!r} on a terminal: give it in `programs`, as NOT_FOUND where the test means it to be missing"
+            )
         return _Showing(FIRST_PID + len(self.asked) - 1, program.shown(asked), program.code)

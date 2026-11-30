@@ -17,7 +17,17 @@ from pathlib import PurePosixPath
 from typing import get_args
 
 from hands.core.wire import Exchanged
-from hands.sessions.audit import Exported, Logged, Primed, LoginReported, Refocused, SettingsEdited, Severity, TypingFailed, TypingUnconfirmed
+from hands.sessions.audit import (
+    Exported,
+    Logged,
+    LoginReported,
+    Primed,
+    Refocused,
+    SettingsEdited,
+    Severity,
+    TypingFailed,
+    TypingUnconfirmed,
+)
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.wide import WideEvent, exited
 
@@ -156,7 +166,9 @@ def _file(source: str, where: str) -> str:
     line and the user's install path stay in the log.
     """
     module = source.partition(":")[0].split(".")
-    inside = "/".join(module) + ("/__init__.py" if PurePosixPath(where.rpartition(":")[0]).stem == "__init__" else ".py")
+    inside = "/".join(module) + (
+        "/__init__.py" if PurePosixPath(where.rpartition(":")[0]).stem == "__init__" else ".py"
+    )
     return f"src/{inside}" if module[0] == _OWN else inside
 
 
@@ -222,7 +234,12 @@ def _retold(kind: str, line: Payload, failed_inside: dict[tuple[str, str], set[s
     if kind != WideEvent.__name__:
         return False
     try:
-        trace, span, parent, error = line.text("trace_id"), line.text("span_id"), line.optional_text("parent_id"), line.optional_text("error")
+        trace, span, parent, error = (
+            line.text("trace_id"),
+            line.text("span_id"),
+            line.optional_text("parent_id"),
+            line.optional_text("error"),
+        )
         code = line.mapping("facts").get("exit_code")
     except Rejected:
         # A span this hands cannot read places the line inside nothing: it is a sighting, read by its cause as any is.
@@ -267,4 +284,3 @@ def read(lines: Iterable[str]) -> Read:
         sightings.setdefault((origin, cause), []).append(Sighting(origin, cause, at, named))
     groups = tuple(Group(origin, cause, tuple(seen)) for (origin, cause), seen in sightings.items())
     return Read(groups, count, unreadable, unparsed, retold, oldest, newest)
-

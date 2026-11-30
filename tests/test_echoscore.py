@@ -3,16 +3,31 @@ person's words lost, on takes built here, so the numbers a later ticket picks a 
 
 from pathlib import Path
 
+import echoes
 import numpy as np
 import pytest
-
-import echoes
 from conftest import PAIRS
-from echoscore import CHAINS, LATE, TAKES, Line, Take, Word, erle, heard_words, judged, normal, recorded, scored, summary, words_of
+from echoscore import (
+    CHAINS,
+    LATE,
+    TAKES,
+    Line,
+    Take,
+    Word,
+    erle,
+    heard_words,
+    judged,
+    normal,
+    recorded,
+    scored,
+    summary,
+    words_of,
+)
+
 from hands.sessions.wide import begun
 from hands.virtualclock import VirtualClock
-from hands.voice.clips import RATE, SLOT, Playhead, Synthesis
 from hands.voice import mlxthread, streaming
+from hands.voice.clips import RATE, SLOT, Playhead, Synthesis
 from hands.voice.streaming import Said
 
 HANDS = (Playhead(Synthesis("charles", "Hands here.", begun(VirtualClock())), 0.0),)
@@ -22,7 +37,13 @@ def built(person: tuple[Line, ...], playing: tuple[float, float], seconds: float
     """A take of `seconds` where hands plays from `playing[0]` to `playing[1]` and the person says `person`."""
     slots = round(seconds * RATE / SLOT)
     heads = tuple(HANDS if playing[0] <= slot * SLOT / RATE < playing[1] else () for slot in range(slots))
-    return Take("built", np.full(slots * SLOT, round(captured * 32768), np.int16), np.zeros(slots * SLOT, np.int16), heads, person)
+    return Take(
+        "built",
+        np.full(slots * SLOT, round(captured * 32768), np.int16),
+        np.zeros(slots * SLOT, np.int16),
+        heads,
+        person,
+    )
 
 
 def spoken(*pairs: tuple[str, float]) -> tuple[Word, ...]:
@@ -30,7 +51,17 @@ def spoken(*pairs: tuple[str, float]) -> tuple[Word, ...]:
 
 
 def test_pieces_of_a_word_are_one_word_dated_by_its_first_and_punctuation_is_none() -> None:
-    tokens = [(0, 9.12, " No"), (0, 9.44, ","), (0, 9.44, " the"), (0, 9.6, " bu"), (0, 9.6, "ild"), (0, 9.92, " bro"), (0, 9.92, "k"), (0, 9.92, "en"), (0, 11.36, ".")]
+    tokens = [
+        (0, 9.12, " No"),
+        (0, 9.44, ","),
+        (0, 9.44, " the"),
+        (0, 9.6, " bu"),
+        (0, 9.6, "ild"),
+        (0, 9.92, " bro"),
+        (0, 9.92, "k"),
+        (0, 9.92, "en"),
+        (0, 11.36, "."),
+    ]
     assert words_of(tokens, (), 0.0) == spoken(("no", 9.12), ("the", 9.44), ("build", 9.6), ("broken", 9.92))
 
 
@@ -40,12 +71,16 @@ def test_two_speakers_pieces_are_not_spelled_into_each_others_words() -> None:
 
 
 def test_the_words_decoded_as_the_clip_closed_are_dated_where_it_closed() -> None:
-    assert words_of([(0, 2.0, " say")], [Said(0, " the next, step.")], 5.0) == spoken(("say", 2.0), ("the", 5.0), ("next", 5.0), ("step", 5.0))
+    assert words_of([(0, 2.0, " say")], [Said(0, " the next, step.")], 5.0) == spoken(
+        ("say", 2.0), ("the", 5.0), ("next", 5.0), ("step", 5.0)
+    )
 
 
 def test_a_word_hands_said_before_the_person_spoke_leaked_and_the_persons_own_words_are_kept() -> None:
     take = built((Line("No, the build is broken.", 5.0),), (0.0, 12.0))
-    heard = spoken(("hands", 1.0), ("here", 1.5), ("no", 6.0), ("the", 6.2), ("build", 6.4), ("is", 6.6), ("broken", 6.8))
+    heard = spoken(
+        ("hands", 1.0), ("here", 1.5), ("no", 6.0), ("the", 6.2), ("build", 6.4), ("is", 6.6), ("broken", 6.8)
+    )
     assert judged(take, heard) == ((), spoken(("hands", 1.0), ("here", 1.5)), ())
 
 
@@ -85,7 +120,11 @@ def test_a_word_said_by_both_is_credited_to_the_person() -> None:
 
 def test_words_heard_in_place_of_more_said_are_lost_and_the_one_left_over_is_not_the_persons() -> None:
     take = built((Line("Say step.", 5.0),), (0.0, 12.0))
-    assert judged(take, spoken(("sue", 6.0), ("stop", 6.2), ("ready", 6.4))) == (("say", "step"), spoken(("ready", 6.4)), ())
+    assert judged(take, spoken(("sue", 6.0), ("stop", 6.2), ("ready", 6.4))) == (
+        ("say", "step"),
+        spoken(("ready", 6.4)),
+        (),
+    )
 
 
 def test_a_word_among_the_persons_that_they_did_not_say_is_not_theirs() -> None:
@@ -114,11 +153,14 @@ def test_erle_is_zero_where_the_microphone_and_the_cleaned_sound_are_both_silent
 
 def test_a_take_scored_has_what_was_said_lost_leaked_and_its_erle_and_a_line_says_them() -> None:
     take = built((Line("Say the next step.", 5.0),), (0.0, 12.0), captured=0.1)
-    score = scored(take, np.full(len(take.captured), 0.01, np.float32), spoken(("hands", 1.0), ("say", 6.0), ("the", 6.2)))
+    score = scored(
+        take, np.full(len(take.captured), 0.01, np.float32), spoken(("hands", 1.0), ("say", 6.0), ("the", 6.2))
+    )
     assert (score.said, score.lost, score.leaked, score.stray) == (4, ("next", "step"), spoken(("hands", 1.0)), ())
     assert score.erle == pytest.approx(20.0, abs=0.01)
     line = summary(score)
-    assert "leaked  1  lost  2 of  4  stray  0  ERLE  20.0 dB" in line and "leaked: hands;  lost: next step" in line
+    assert "leaked  1  lost  2 of  4  stray  0  ERLE  20.0 dB" in line
+    assert "leaked: hands;  lost: next step" in line
 
 
 def test_erle_is_none_where_hands_played_nothing_before_the_person_spoke() -> None:
@@ -137,19 +179,35 @@ def test_each_take_recorded_has_what_a_chain_is_run_over(fixture: Path) -> None:
 def test_the_takes_hold_what_a_person_and_hands_do_at_the_desk() -> None:
     def said(fixture: Path) -> dict[str, str]:
         """Each of hands' sentences the take plays, with its voice."""
-        return {playhead.synthesis.text: playhead.synthesis.voice for slot in recorded(fixture).playheads for playhead in slot}
+        return {
+            playhead.synthesis.text: playhead.synthesis.voice
+            for slot in recorded(fixture).playheads
+            for playhead in slot
+        }
 
     def over_hands(fixture: Path) -> list[Line]:
         take = recorded(fixture)
         return [line for line in take.person if take.played(line.start, line.start + 0.5)]
 
     long_and_slow = recorded(echoes.LONG_AND_SLOW)
-    assert not long_and_slow.person and max(len(normal(text)) for text in said(echoes.LONG_AND_SLOW)) >= 30, "long sentences of hands', with no one over them"
+    assert not long_and_slow.person, "long sentences of hands', with no one over them"
+    assert max(len(normal(text)) for text in said(echoes.LONG_AND_SLOW)) >= 30, (
+        "long sentences of hands', with no one over them"
+    )
     assert len(set(said(echoes.TWO_VOICES).values())) > 1, "two of hands' voices"
-    assert {normal(line.text)[0] for line in over_hands(echoes.SHORT_WORDS) if len(normal(line.text)) == 1} & {"yes", "no", "stop"}, "a short word over hands"
-    assert any(f" {' '.join(normal(line.text))} " in f" {' '.join(normal(text))} " for line in over_hands(echoes.SAME_WORDS) for text in said(echoes.SAME_WORDS)), "a person saying what hands says"
+    assert {normal(line.text)[0] for line in over_hands(echoes.SHORT_WORDS) if len(normal(line.text)) == 1} & {
+        "yes",
+        "no",
+        "stop",
+    }, "a short word over hands"
+    assert any(
+        f" {' '.join(normal(line.text))} " in f" {' '.join(normal(text))} "
+        for line in over_hands(echoes.SAME_WORDS)
+        for text in said(echoes.SAME_WORDS)
+    ), "a person saying what hands says"
     alone = recorded(echoes.PERSON_ALONE)
-    assert alone.person and not over_hands(echoes.PERSON_ALONE), "a person alone"
+    assert alone.person, "a person alone"
+    assert not over_hands(echoes.PERSON_ALONE), "a person alone"
 
 
 def test_a_take_whose_samples_and_slots_are_not_one_stretch_is_none() -> None:
@@ -164,11 +222,14 @@ def pair() -> streaming.Session:
 
 @pytest.mark.outside
 @pytest.mark.parametrize("fixture", TAKES, ids=lambda fixture: fixture.name)
-def test_the_desks_canceller_lets_none_of_hands_words_through_and_keeps_a_persons_words_on_every_take(fixture: Path, pair: streaming.Session) -> None:
+def test_the_desks_canceller_lets_none_of_hands_words_through_and_keeps_a_persons_words_on_every_take(
+    fixture: Path, pair: streaming.Session
+) -> None:
     """The epic's numbers, held: over the twelve takes, 0 of hands' words leaked and 1 of 101 of a person's lost. That
     one, "wait" in hands_no_echo_in_two_voices.flac, is lost with no canceller as well (the `raw` chain), the recognizer's own."""
     take = recorded(fixture)
     cleaned = CHAINS["desk"](take)
     score = scored(take, cleaned, heard_words(pair, cleaned))
-    assert score.leaked == () and score.stray == (), summary(score)
+    assert score.leaked == (), summary(score)
+    assert score.stray == (), summary(score)
     assert score.lost == (("wait",) if fixture == echoes.NO_ECHO_TWO_VOICES else ()), summary(score)

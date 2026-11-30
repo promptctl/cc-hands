@@ -4,8 +4,10 @@ import asyncio
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from functools import reduce
+from typing import override
 
 import pytest
+from conftest import Running, running
 from pipecat.frames.frames import AggregatedTextFrame, Frame, InterruptionFrame, TTSSpeakFrame, TTSTextFrame
 from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.processors.frame_processor import FrameCallback, FrameDirection, FrameProcessor
@@ -14,7 +16,6 @@ from pipecat.services.tts_service import TTSService
 from pipecat.transcriptions.language import Language
 from pipecat.utils.text.base_text_aggregator import AggregationType
 
-from conftest import Running, running
 from hands.clock import SYSTEM
 from hands.core.playback import (
     BOOKMARKS,
@@ -42,10 +43,10 @@ from hands.core.playback import (
 )
 from hands.sessions.audit import BargeIn, Entry
 from hands.sessions.wide import WideEvent
-from hands.voice.tool import audited
+from hands.voice.braindoor import playback_tools
 from hands.voice.player import LineFrame, LineText, Player, Unsaid, line_frame, said
 from hands.voice.spoken import SpokenForm
-from hands.voice.braindoor import playback_tools
+from hands.voice.tool import audited
 from hands.voice.voices import SaidInTTS
 
 # What happens at the speaker, as the taps report it: a line handed to it (a sentence's text is a sentence of the brain's),
@@ -107,7 +108,12 @@ def all_queued(playback: Playback, lines: tuple[Line, ...]) -> Playback:
         # The answer had played to its end: going back is to the reading cut off before it all the same.
         (("A.", "B.", "cut", "C.", "done", "cut"), resume, Replay(own("A.", "B.")), ()),
         # Skipping skips what was cut in on.
-        (("A.", "B.", "cut", "C.", "D.", "E.", "done", "cut"), skip, Replay(own("E.")), (Bookmark(own("A.", "B."), 0),)),
+        (
+            ("A.", "B.", "cut", "C.", "D.", "E.", "done", "cut"),
+            skip,
+            Replay(own("E.")),
+            (Bookmark(own("A.", "B."), 0),),
+        ),
         # Readings cut off one after another, each played to its end since, are gone back to latest first.
         (("A.", "cut", "B.", "cut", "C.", "done", "cut"), resume, Replay(own("B.")), (Bookmark(own("A."), 0),)),
         # A report of a sentence finishing after its reading was cut changes nothing.
@@ -118,7 +124,10 @@ def all_queued(playback: Playback, lines: tuple[Line, ...]) -> Playback:
     ],
 )
 def test_each_act_says_what_the_speaker_was_at(
-    happenings: tuple[Happening, ...], act: Callable[[Playback], tuple[Playback, Played]], replayed: Played, left: tuple[Bookmark, ...]
+    happenings: tuple[Happening, ...],
+    act: Callable[[Playback], tuple[Playback, Played]],
+    replayed: Played,
+    left: tuple[Bookmark, ...],
 ) -> None:
     after, said = act(played(*happenings))
     assert said == replayed
@@ -146,7 +155,8 @@ def test_lines_said_again_while_a_reading_still_plays_go_on_from_it() -> None:
     # The model said a few words of its own before asking to go back: those still playing, the lines follow them, and
     # the words finishing count as the words, not as the first line.
     playback = finished(handed(all_queued(streamed(Playback(), "Sure."), own("A.", "B.")), Own("A.")))
-    assert playback.reading == own("Sure.", "A.") and playback.played == 1
+    assert playback.reading == own("Sure.", "A.")
+    assert playback.played == 1
     assert resume(barge_in(playback))[1] == Replay(own("A.", "B."))
 
 
@@ -168,7 +178,8 @@ def test_a_line_the_speaker_dropped_is_no_longer_coming_so_its_reading_ends() ->
     playback = finished(handed(all_queued(Playback(), (Own("A."), hands_says(" "))), Own("A.")))
     assert not playback.over
     after = dropped(playback, hands_says(" "))
-    assert after.over and barge_in(after).stopped is None
+    assert after.over
+    assert barge_in(after).stopped is None
 
 
 def test_a_line_handed_is_the_first_of_its_equal_still_coming() -> None:
@@ -225,10 +236,11 @@ class Heard(FrameProcessor):
     """What reaches the end of the pipeline."""
 
     def __init__(self) -> None:
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        super().__init__()  # (untyped in Pipecat)
         self.frames: list[Frame] = []
         self.arrived = asyncio.Event()
 
+    @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         self.frames.append(frame)
@@ -255,7 +267,12 @@ async def test_the_player_reads_the_speaker_off_the_pipeline_and_says_the_senten
     recorded: list[Entry] = []
     player = Player(recorded.append)
     async with stood(player) as (run, heard):
-        for frame in (spoken("The parser is fixed."), spoken("Its tests pass."), spoken("It pushed."), ended("The parser is fixed.")):
+        for frame in (
+            spoken("The parser is fixed."),
+            spoken("Its tests pass."),
+            spoken("It pushed."),
+            ended("The parser is fixed."),
+        ):
             await run.worker.queue_frame(frame)
         await heard.until(1, TTSTextFrame)
         await run.worker.queue_frame(InterruptionFrame())
@@ -264,7 +281,9 @@ async def test_the_player_reads_the_speaker_off_the_pipeline_and_says_the_senten
 
         assert await player.act(resume) == own("Its tests pass.", "It pushed.")
         said = await heard.until(2, LineFrame)
-        assert [frame.line for frame in said if isinstance(frame, LineFrame)] == list(own("Its tests pass.", "It pushed."))
+        assert [frame.line for frame in said if isinstance(frame, LineFrame)] == list(
+            own("Its tests pass.", "It pushed.")
+        )
 
 
 async def test_a_line_that_crosses_the_lines_is_coming_so_a_barge_in_before_it_reaches_the_speaker_keeps_it() -> None:
@@ -284,16 +303,20 @@ class CutAtFirstLine(FrameProcessor):
     with the rest still to be pushed."""
 
     def __init__(self, player: Player) -> None:
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        super().__init__()  # (untyped in Pipecat)
         self._player = player
         self._cut = False
 
-    async def queue_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM, callback: FrameCallback | None = None) -> None:
+    @override
+    async def queue_frame(
+        self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM, callback: FrameCallback | None = None
+    ) -> None:
         if isinstance(frame, LineFrame) and not self._cut:
             self._cut = True
             self._player.played(InterruptionFrame())
         await super().queue_frame(frame, direction, callback)
 
+    @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         await self.push_frame(frame, direction)
@@ -335,7 +358,9 @@ async def test_going_back_to_a_line_hands_said_as_written_tells_the_brain_its_la
         (repeat, "I haven't said anything yet."),
     ],
 )
-async def test_an_act_with_nothing_to_say_again_says_why(act: Callable[[Playback], tuple[Playback, Played]], line: str) -> None:
+async def test_an_act_with_nothing_to_say_again_says_why(
+    act: Callable[[Playback], tuple[Playback, Played]], line: str
+) -> None:
     player = Player(lambda _: None)
     async with stood(player) as (_, heard):
         assert await player.act(act) == (hands_says(line),)
@@ -349,13 +374,22 @@ async def test_each_playback_tool_answers_with_what_was_said_and_how_many_readin
     tools = {tool.name: audited(SYSTEM, tool, recorded.append) for tool in playback_tools(player)}
     async with stood(player) as (run, heard):
         # A barge-in overtakes frames still queued, so each waits for what is ahead of it to be heard.
-        for frame, seen in ((spoken("A."), 1), (spoken("B."), 2), (InterruptionFrame(), 1), (spoken("C."), 3), (InterruptionFrame(), 2)):
+        for frame, seen in (
+            (spoken("A."), 1),
+            (spoken("B."), 2),
+            (InterruptionFrame(), 1),
+            (spoken("C."), 3),
+            (InterruptionFrame(), 2),
+        ):
             await run.worker.queue_frame(frame)
             await heard.until(seen, type(frame))
         recorded.clear()
         assert await tools["resume"].body() == {"said": '"A. B."', "waiting": 0}
         assert await tools["skip"].body() == {"said": 'hands saying "Nothing was cut off to go back to."', "waiting": 0}
-        assert [(type(entry), entry.event) for entry in recorded if isinstance(entry, WideEvent)] == [(WideEvent, "tool.run")] * 2 and len(recorded) == 2
+        assert [(type(entry), entry.event) for entry in recorded if isinstance(entry, WideEvent)] == [
+            (WideEvent, "tool.run")
+        ] * 2
+        assert len(recorded) == 2
 
 
 def test_skipping_the_last_sentence_says_so() -> None:
@@ -370,7 +404,9 @@ async def test_a_barge_in_on_a_quiet_speaker_is_a_line_that_cut_nothing_off() ->
     assert recorded == [BargeIn(None, 0)]
 
 
-async def test_the_next_barge_in_asked_for_ahead_of_it_says_how_far_the_reading_played_when_it_reached_the_speaker() -> None:
+async def test_the_next_barge_in_asked_for_ahead_of_it_says_how_far_the_reading_played_when_it_reached_the_speaker() -> (
+    None
+):
     player = Player(lambda _: None)
     async with stood(player) as (run, heard):
         for frame in (spoken("The parser is fixed."), spoken("Its tests pass."), ended("The parser is fixed.")):
@@ -393,8 +429,13 @@ class Stubbed(SaidInTTS):
     nothing at all."""
 
     def __init__(self) -> None:
-        TTSService.__init__(self, settings=PocketTTSSettings(model=None, voice="alba", language=Language.EN), text_filters=[SpokenForm()])  # pyright: ignore[reportUnknownMemberType]
+        TTSService.__init__(
+            self,
+            settings=PocketTTSSettings(model=None, voice="alba", language=Language.EN),
+            text_filters=[SpokenForm()],
+        )
 
+    @override
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
         return
         yield
@@ -408,8 +449,11 @@ async def test_hands_tts_hands_each_line_on_still_whose_it_is_and_says_which_it_
         await tts.queue_frame(line_frame(hands_says("  ")))
         [handed] = await heard.until(1, LineText)
         [unsaid] = await heard.until(1, Unsaid)
-    assert isinstance(handed, LineText) and handed.line == DRAFT and handed.will_be_spoken
-    assert isinstance(unsaid, Unsaid) and unsaid.line == hands_says("  ")
+    assert isinstance(handed, LineText)
+    assert handed.line == DRAFT
+    assert handed.will_be_spoken
+    assert isinstance(unsaid, Unsaid)
+    assert unsaid.line == hands_says("  ")
 
 
 async def test_hands_tts_refuses_a_line_that_says_not_whose_it_is() -> None:

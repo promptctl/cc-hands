@@ -12,11 +12,9 @@ from typing import Literal, Protocol, cast, get_args, get_origin, get_type_hints
 import docstring_parser
 
 from hands.clock import Clock
+from hands.core.playback import Labelled
 from hands.sessions.audit import Record
 from hands.sessions.wide import annotate, begun, fail, unit
-
-from hands.core.playback import Labelled
-
 
 # What the model is handed back from a call: an object, as every tool API carries a result.
 Result = Mapping[str, object]
@@ -138,7 +136,10 @@ def tool[A: Answer](body: Body[A]) -> Tool[A | Result]:
     lines = {param.arg_name: param.description or "" for param in docstring.params}
     hints = get_type_hints(body)
     parameters = inspect.signature(body).parameters.values()
-    properties = {parameter.name: {**_schema(hints[parameter.name]), "description": lines.get(parameter.name, "")} for parameter in parameters}
+    properties = {
+        parameter.name: {**_schema(hints[parameter.name]), "description": lines.get(parameter.name, "")}
+        for parameter in parameters
+    }
     required = tuple(parameter.name for parameter in parameters if parameter.default is inspect.Parameter.empty)
     return Tool(body.__name__, (docstring.description or "").strip(), properties, required, _closed(body, properties))
 
@@ -181,18 +182,31 @@ def _misfits(schema: JsonSchema, value: object, what: str) -> list[str]:
             return [] if isinstance(value, bool) else [f"{what} should be true or false, got {got}"]
         case {"type": "integer"}:
             # A bool is an int to Python, and no integer to the model.
-            return [] if isinstance(value, int) and not isinstance(value, bool) else [f"{what} should be an integer, got {got}"]
+            return (
+                []
+                if isinstance(value, int) and not isinstance(value, bool)
+                else [f"{what} should be an integer, got {got}"]
+            )
         case {"type": "array", "items": items}:
             if not isinstance(value, list):
                 return [f"{what} should be a list, got {got}"]
-            return [misfit for index, item in enumerate(cast(list[object], value)) for misfit in _misfits(cast(JsonSchema, items), item, f"{what}[{index}]")]
+            return [
+                misfit
+                for index, item in enumerate(cast(list[object], value))
+                for misfit in _misfits(cast(JsonSchema, items), item, f"{what}[{index}]")
+            ]
         case {"type": "object", "properties": fields, "required": required}:
             if not isinstance(value, dict):
                 return [f"{what} should be an object, got {got}"]
             given = cast(dict[str, object], value)
             return [
                 *(f"{what} has no {name}" for name in cast(list[str], required) if name not in given),
-                *(misfit for name, field in cast(Mapping[str, JsonSchema], fields).items() if name in given for misfit in _misfits(field, given[name], f"{what}.{name}")),
+                *(
+                    misfit
+                    for name, field in cast(Mapping[str, JsonSchema], fields).items()
+                    if name in given
+                    for misfit in _misfits(field, given[name], f"{what}.{name}")
+                ),
             ]
         case _:
             raise TypeError(f"a tool argument's schema {schema!r} is none written here")
@@ -208,7 +222,11 @@ def _schema(hint: object) -> JsonSchema:
             return {"type": "integer"}
         case type() if is_typeddict(hint):
             fields = get_type_hints(hint)
-            return {"type": "object", "properties": {name: _schema(field) for name, field in fields.items()}, "required": list(fields)}
+            return {
+                "type": "object",
+                "properties": {name: _schema(field) for name, field in fields.items()},
+                "required": list(fields),
+            }
         case _ if get_origin(hint) is Literal:
             return {"type": "string", "enum": list(get_args(hint))}
         case _ if get_origin(hint) is list:

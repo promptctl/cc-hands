@@ -15,6 +15,7 @@ ahead of them, so the user aggregator takes none of them in until the reply the 
 
 import asyncio
 from dataclasses import dataclass
+from typing import override
 
 from pipecat.frames.frames import Frame, SystemFrame, UserStartedSpeakingFrame
 from pipecat.processors.aggregators.llm_response_universal import LLMUserAggregator
@@ -23,8 +24,8 @@ from pipecat.turns.user_start import BaseUserTurnStartStrategy
 
 from hands.clock import Clock
 from hands.sessions.audit import Record, TurnStart, UserTurn
-from hands.voice.trigger import turn_start
 from hands.voice.clips import Clip
+from hands.voice.trigger import turn_start
 from hands.voice.turnstop import SpeechHeard, TurnOpened
 
 
@@ -55,7 +56,7 @@ class TriggerTurnStart(BaseUserTurnStartStrategy):
     """
 
     def __init__(self, clock: Clock, record: Record) -> None:
-        super().__init__(enable_interruptions=False)  # pyright: ignore[reportUnknownMemberType]  (Pipecat's **kwargs is untyped)
+        super().__init__(enable_interruptions=False)  # (Pipecat's **kwargs is untyped)
         self._record = record
         self._now = clock.now
         # Between turns, None: Pipecat ends a turn, and this is told so (`handle_user_turn_stopped`).
@@ -64,6 +65,7 @@ class TriggerTurnStart(BaseUserTurnStartStrategy):
         self._register_event_handler("on_barge_in", sync=True)
         self._register_event_handler("on_barge_in_written", sync=True)
 
+    @override
     async def process_frame(self, frame: Frame) -> ProcessFrameResult:
         match frame, self._turn:
             case TurnOpened(clip=clip), None:
@@ -83,11 +85,12 @@ class TriggerTurnStart(BaseUserTurnStartStrategy):
                 # [LAW:no-silent-failure] a turn ends only once the clip owner is done with every clip, behind each one's cut.
                 raise RuntimeError("the clip owner cut outside any user turn")
             case BargeInWritten(), _:
-                await self._call_event_handler("on_barge_in_written")  # pyright: ignore[reportUnknownMemberType]  (Pipecat's *args is untyped)
+                await self._call_event_handler("on_barge_in_written")  # (Pipecat's *args is untyped)
             case _:
                 pass
         return ProcessFrameResult.CONTINUE
 
+    @override
     async def handle_user_turn_stopped(self) -> None:
         match self._turn:
             case _Open(start=start, barge_in_after=barge_in_after, barge_in_after_speech=after_speech):
@@ -110,7 +113,7 @@ class TriggerTurnStart(BaseUserTurnStartStrategy):
         match turn.barge_in_after:
             case None:
                 turn.barge_in_after, turn.barge_in_after_speech = self._now() - turn.opened, after_speech
-                await self._call_event_handler("on_barge_in")  # pyright: ignore[reportUnknownMemberType]  (Pipecat's *args is untyped)
+                await self._call_event_handler("on_barge_in")  # (Pipecat's *args is untyped)
             case _:
                 pass
 
@@ -131,9 +134,9 @@ def interrupting(start: TriggerTurnStart, turns: LLMUserAggregator) -> None:
     written = asyncio.Event()
 
     @start.event_handler("on_barge_in")
-    async def barge_in(_start: TriggerTurnStart) -> None:  # pyright: ignore[reportUnusedFunction]
+    async def barge_in(_start: TriggerTurnStart) -> None:
         written.clear()
-        await turns.broadcast_frame(UserStartedSpeakingFrame)  # pyright: ignore[reportUnknownMemberType]  (Pipecat's **kwargs is untyped)
+        await turns.broadcast_frame(UserStartedSpeakingFrame)  # (Pipecat's **kwargs is untyped)
         # The interruption resets what the aggregator holds back, so the hold is taken behind it.
         await turns.broadcast_interruption()
         await turns.pause_processing_frames()
@@ -141,6 +144,6 @@ def interrupting(start: TriggerTurnStart, turns: LLMUserAggregator) -> None:
             await turns.resume_processing_frames()
 
     @start.event_handler("on_barge_in_written")
-    async def barge_in_written(_start: TriggerTurnStart) -> None:  # pyright: ignore[reportUnusedFunction]
+    async def barge_in_written(_start: TriggerTurnStart) -> None:
         written.set()
         await turns.resume_processing_frames()

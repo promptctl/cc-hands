@@ -6,22 +6,23 @@ import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import override
 
 import pytest
-from conftest import hearing_with, model_facts
-from speech import quiet, spoken
+from conftest import hearing_with, model_facts, patiently
 from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.metrics.metrics import TurnMetricsData
+from speech import quiet, spoken
 
 from hands.clock import SYSTEM
-from hands.sessions.wide import WideEvent, begun, unit
 from hands.fanout import Fanout
+from hands.sessions.wide import WideEvent, begun, unit
 from hands.voice.desk import AnswerWindowOpened, Leveled, Made, Served, Woken
-from hands.voice.handsvoice import HandsVoice
 from hands.voice.engaged import drive
+from hands.voice.engaged import loaded as ears_loaded
+from hands.voice.handsvoice import HandsVoice
 from hands.voice.listening import Levels
 from hands.voice.shortcut import KeyEvent, Move
-from hands.voice.engaged import loaded as ears_loaded
 from hands.voice.wake import SAMPLE_RATE, WakeWord, listening, loaded
 from hands.voice.wakemodels import PRETRAINED, Files, WakeModels
 from hands.voice.wakeword import THRESHOLD, Pretrained, Trained, Word
@@ -92,26 +93,40 @@ async def test_the_wake_word_opens_turns_with_no_key_and_off_stops_the_desk_list
         return Woken(SYSTEM.now(), over_hands=False, built_in=False) if heard == b"w" else None
 
     levels = await wake_word_level()
-    driving = asyncio.create_task(drive(SYSTEM, untapped, overheard, hearing_with(ScriptedEars(), woken), Fanout[HandsVoice]().subscribed, levels, served, events.append))
+    driving = asyncio.create_task(
+        drive(
+            SYSTEM,
+            untapped,
+            overheard,
+            hearing_with(ScriptedEars(), woken),
+            Fanout[HandsVoice]().subscribed,
+            levels,
+            served,
+            events.append,
+        )
+    )
     # Talk in the room opens nothing; the wake word opens a turn, the pause after it ends nothing, and the verdict on
     # the stop after what was asked sends it; and again.
     for each in (b"S", b"q", b"w", b"q", b"S", b"q", b"S", b"q", b"w", b"q", b"S", b"q"):
         audio.put_nowait(each)
     async with asyncio.timeout(1.0):
-        while len(served.made) < 7:
-            await asyncio.sleep(0.001)
+        await patiently(lambda: len(served.made) >= 7, lambda: len(served.made))
     deafening = asyncio.create_task(levels.choose("off", "tool"))
     async with asyncio.timeout(1.0):
-        while len(served.made) < 8:
-            await asyncio.sleep(0.001)
+        await patiently(lambda: len(served.made) >= 8, lambda: len(served.made))
     assert await deafening == "wake word"
     driving.cancel()
     with pytest.raises(asyncio.CancelledError):
         await driving
     assert served.made == ["listen", "arm", "start", "stop", "arm", "start", "stop", "deafen"]
     desk = [event for event in events if event.event == "desk"]
-    assert [(event.facts["level"], event.outcome, dict(event.counts)["start"], dict(event.counts)["by_wake_word"]) for event in desk] == [
-        ("off", "ok", 0, 1), ("wake word", "ok", 2, 7), ("off", "cancelled", 0, 0),
+    assert [
+        (event.facts["level"], event.outcome, dict(event.counts)["start"], dict(event.counts)["by_wake_word"])
+        for event in desk
+    ] == [
+        ("off", "ok", 0, 1),
+        ("wake word", "ok", 2, 7),
+        ("off", "cancelled", 0, 0),
     ]
 
 
@@ -122,15 +137,19 @@ class FakeWord(WakeWord):
         self.heard: list[bytes] = []
         self.resets = 0
 
+    @override
     def score(self, audio: bytes) -> float:
         self.heard.append(audio)
         return 0.0 if audio.count(0) == len(audio) else 0.9
 
+    @override
     def reset(self) -> None:
         self.resets += 1
 
 
-def test_the_detector_hears_the_room_while_hands_speaks_and_each_wake_says_whether_it_was_over_hands_on_the_macs_own_pair() -> None:
+def test_the_detector_hears_the_room_while_hands_speaks_and_each_wake_says_whether_it_was_over_hands_on_the_macs_own_pair() -> (
+    None
+):
     word = FakeWord()
     # Whether hands' voice may be in the second the turn would keep, and whether the desk is on the Mac's own pair.
     now = [(True, False)]
@@ -140,7 +159,12 @@ def test_the_detector_hears_the_room_while_hands_speaks_and_each_wake_says_wheth
     async def heard() -> list[tuple[bool, bool] | None]:
         with unit("desk", events.append, begun(SYSTEM), ("wake_words",)):
             echoes: list[tuple[bool, bool] | None] = []
-            for facts, audio in [((True, False), b"\x01\x02" * 160), ((False, True), b"\x01\x02" * 160), ((True, True), b"\x01\x02" * 160), ((True, True), bytes(320))]:
+            for facts, audio in [
+                ((True, False), b"\x01\x02" * 160),
+                ((False, True), b"\x01\x02" * 160),
+                ((True, True), b"\x01\x02" * 160),
+                ((True, True), bytes(320)),
+            ]:
                 now[0] = facts
                 wake = await woken(audio, False)
                 echoes.append(None if wake is None else (wake.over_hands, wake.built_in))
@@ -150,7 +174,11 @@ def test_the_detector_hears_the_room_while_hands_speaks_and_each_wake_says_wheth
     assert asyncio.run(heard()) == [(True, False), (False, True), (True, True), None]
     assert word.resets == 3
     hearings = [event for event in events if event.event == "desk.wake_word_heard"]
-    assert [(event.facts["over_hands"], event.facts["built_in"]) for event in hearings] == [(True, False), (False, True), (True, True)]
+    assert [(event.facts["over_hands"], event.facts["built_in"]) for event in hearings] == [
+        (True, False),
+        (False, True),
+        (True, True),
+    ]
     assert dict(events[-1].counts) == {"wake_words": 3}
     assert {event.parent_id for event in hearings} == {events[-1].span_id}
 
@@ -177,20 +205,28 @@ async def test_the_model_wakes_on_hey_jarvis_and_not_on_jarvis_named_in_passing(
     async with loaded(SYSTEM, SAMPLE_RATE, await files_of(models, Pretrained()), Pretrained(), events.append) as word:
         assert wakes(word, said("Hey Jarvis. What is the status of the build?"))
         assert not wakes(word, said("I was talking with Jarvis earlier about the build, and it was fine."))
-    assert [(event.event, event.outcome, model_facts(event)["phrase"]) for event in events] == [("desk.wake_word_loaded", "ok", "Hey Jarvis")]
+    assert [(event.event, event.outcome, model_facts(event)["phrase"]) for event in events] == [
+        ("desk.wake_word_loaded", "ok", "Hey Jarvis")
+    ]
 
 
 @pytest.mark.outside
 async def test_another_wake_word_wakes_on_itself_and_not_on_hey_jarvis(models: Path) -> None:
     events: list[WideEvent] = []
-    async with loaded(SYSTEM, SAMPLE_RATE, await files_of(models, Pretrained("Hey Mycroft")), Pretrained("Hey Mycroft"), events.append) as word:
+    async with loaded(
+        SYSTEM, SAMPLE_RATE, await files_of(models, Pretrained("Hey Mycroft")), Pretrained("Hey Mycroft"), events.append
+    ) as word:
         assert wakes(word, said("Hey Mycroft. What is the status of the build?"))
         assert not wakes(word, said("Hey Jarvis. What is the status of the build?"))
-    assert [(event.facts["phrase"], event.facts["model"]) for event in events] == [("Hey Mycroft", str(models / PRETRAINED["Hey Mycroft"].name))]
+    assert [(event.facts["phrase"], event.facts["model"]) for event in events] == [
+        ("Hey Mycroft", str(models / PRETRAINED["Hey Mycroft"].name))
+    ]
 
 
 @pytest.mark.outside
-async def test_a_wake_word_the_user_trained_is_heard_with_their_model_wherever_they_keep_it(tmp_path: Path, models: Path) -> None:
+async def test_a_wake_word_the_user_trained_is_heard_with_their_model_wherever_they_keep_it(
+    tmp_path: Path, models: Path
+) -> None:
     # openWakeWord's Hey Mycroft model stands in for one the user trained, under a name of their own.
     trained = tmp_path / "mine" / "hey_computer.onnx"
     trained.parent.mkdir()
@@ -205,7 +241,9 @@ async def test_a_wake_word_the_user_trained_is_heard_with_their_model_wherever_t
 async def test_a_microphone_at_another_rate_is_refused_out_loud() -> None:
     events: list[WideEvent] = []
     with pytest.raises(ValueError, match="16000 Hz"):
-        async with loaded(SYSTEM, 48_000, Files(Path("unread"), Path("unread"), Path("unread")), Pretrained(), events.append):
+        async with loaded(
+            SYSTEM, 48_000, Files(Path("unread"), Path("unread"), Path("unread")), Pretrained(), events.append
+        ):
             pass
     assert [(event.event, event.outcome) for event in events] == [("desk.wake_word_loaded", "failed")]
 
@@ -221,7 +259,9 @@ async def test_a_microphone_at_another_rate_is_refused_out_loud() -> None:
         "Hey Jarvis stop",
     ],
 )
-async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_breath_or_after_a_pause(asked: str, models: Path) -> None:
+async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_breath_or_after_a_pause(
+    asked: str, models: Path
+) -> None:
     """Silero, Smart Turn, and the wake word's model, real, on macOS's own voice: Smart Turn's verdict on what was asked
     sends the turn, not the silence after it, and not the pause after the wake word."""
     audio = said(asked) + quiet(4.0)
@@ -238,11 +278,24 @@ async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_
 
         yield buffers()
 
-    async with ears_loaded(SYSTEM, SAMPLE_RATE, events.append, "desk.loaded") as ears, loaded(SYSTEM, SAMPLE_RATE, await files_of(models, Pretrained()), Pretrained(), events.append) as word:
-        driving = asyncio.create_task(drive(SYSTEM, untapped, overheard, hearing_with(ears, listening(SYSTEM, word, lambda: False, lambda: False, events.append)), Fanout[HandsVoice]().subscribed, await wake_word_level(), served, events.append))
+    async with (
+        ears_loaded(SYSTEM, SAMPLE_RATE, events.append, "desk.loaded") as ears,
+        loaded(SYSTEM, SAMPLE_RATE, await files_of(models, Pretrained()), Pretrained(), events.append) as word,
+    ):
+        driving = asyncio.create_task(
+            drive(
+                SYSTEM,
+                untapped,
+                overheard,
+                hearing_with(ears, listening(SYSTEM, word, lambda: False, lambda: False, events.append)),
+                Fanout[HandsVoice]().subscribed,
+                await wake_word_level(),
+                served,
+                events.append,
+            )
+        )
         async with asyncio.timeout(60.0):
-            while "stop" not in served.made:
-                await asyncio.sleep(0.01)
+            await patiently(lambda: "stop" in served.made, lambda: len(served.made))
         driving.cancel()
         with pytest.raises(asyncio.CancelledError):
             await driving
@@ -259,6 +312,8 @@ def test_wake_training_scores_its_models_at_the_threshold_hands_wakes_at() -> No
     # wake-training does not import hands, so it keeps hands' threshold as a copy; this is the copy's check.
     source = Path(__file__).parent.parent / "wake-training" / "src" / "wake_training" / "evaluate.py"
     copied = next(
-        node.value for node in ast.parse(source.read_text()).body if isinstance(node, ast.Assign) and [ast.unparse(target) for target in node.targets] == ["THRESHOLD"]
+        node.value
+        for node in ast.parse(source.read_text()).body
+        if isinstance(node, ast.Assign) and [ast.unparse(target) for target in node.targets] == ["THRESHOLD"]
     )
     assert ast.literal_eval(copied) == THRESHOLD

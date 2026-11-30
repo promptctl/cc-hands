@@ -1,13 +1,12 @@
 import importlib.util
-from collections import Counter
 import sys
 import wave
+from collections import Counter
 from pathlib import Path
 from typing import cast
 
 import numpy as np
 import pytest
-
 from wake_training import corpus as corpus_module
 from wake_training import recipe
 from wake_training.corpus import BACKGROUND, IMPULSES, PIPER, TRAINING_FEATURES, VALIDATION_FEATURES, Corpus
@@ -21,7 +20,9 @@ def test_the_trainer_is_told_the_word_and_where_the_corpus_is(tmp_path: Path) ->
     assert config["model_name"] == "okay_hands"
     assert config["target_phrase"] == ["okay hands"]
     near = config["custom_negative_phrases"]
-    assert isinstance(near, list) and set(near) == set(word("Okay Hands").adversarial_negatives) and len(near) <= recipe.ADVERSARIAL_NEGATIVES  # pyright: ignore[reportUnknownArgumentType]
+    assert isinstance(near, list)
+    assert set(near) == set(word("Okay Hands").adversarial_negatives)
+    assert len(near) <= recipe.ADVERSARIAL_NEGATIVES
     assert config["output_dir"] == str(run)
     assert config["piper_sample_generator_path"] == str(run / "piper")
     assert config["rir_paths"] == [str(corpus.at(IMPULSES))]
@@ -34,7 +35,8 @@ def test_the_trainer_is_told_the_word_and_where_the_corpus_is(tmp_path: Path) ->
 def test_a_run_is_named_for_what_its_clips_are_made_from(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     corpus = Corpus(tmp_path / "corpus")
     hey = recipe.made(word("Hey Hands"), corpus)
-    assert hey.startswith("hey_hands-") and hey == recipe.made(word("hey  hands"), corpus)
+    assert hey.startswith("hey_hands-")
+    assert hey == recipe.made(word("hey  hands"), corpus)
     assert recipe.made(word("Okay Hands"), corpus) != hey
     assert recipe.made(word("Hey Hands"), Corpus(tmp_path / "elsewhere")) != hey
     # How the model is trained is not what its clips are made from: the run, and its clips, stay.
@@ -44,7 +46,7 @@ def test_a_run_is_named_for_what_its_clips_are_made_from(tmp_path: Path, monkeyp
     assert recipe.made(word("Hey Hands"), corpus) != hey
 
 
-FAKE_GENERATOR = '''
+FAKE_GENERATOR = """
 import wave
 from pathlib import Path
 
@@ -60,10 +62,12 @@ def generate_samples(text, output_dir, model, max_samples=None, **settings):
             clip.setsampwidth(2)
             clip.setframerate(22050)
             clip.writeframes(b"\\x00\\x10" * 22050)
-'''
+"""
 
 
-def test_the_adapter_binds_the_corpus_generator_and_brings_clips_to_16_khz(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_adapter_binds_the_corpus_generator_and_brings_clips_to_16_khz(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     corpus = Corpus(tmp_path / "corpus")
     package = corpus.at(PIPER) / "piper_sample_generator"
     package.mkdir(parents=True)
@@ -75,15 +79,26 @@ def test_the_adapter_binds_the_corpus_generator_and_brings_clips_to_16_khz(tmp_p
     for name in [name for name in sys.modules if name.startswith("piper_sample_generator")]:
         monkeypatch.delitem(sys.modules, name)
     spec = importlib.util.spec_from_file_location("generate_samples", adapter)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
     clips = tmp_path / "clips"
-    module.generate_samples(text=["hey hands"], max_samples=2, output_dir=str(clips), batch_size=5, auto_reduce_batch_size=True)
+    module.generate_samples(
+        text=["hey hands"], max_samples=2, output_dir=str(clips), batch_size=5, auto_reduce_batch_size=True
+    )
 
     calls = sys.modules["piper_sample_generator.__main__"].calls
-    assert calls == [{"text": ["hey hands"], "model": str(corpus.generator), "max_samples": 2, "batch_size": 5, "auto_reduce_batch_size": True}]
+    assert calls == [
+        {
+            "text": ["hey hands"],
+            "model": str(corpus.generator),
+            "max_samples": 2,
+            "batch_size": 5,
+            "auto_reduce_batch_size": True,
+        }
+    ]
     for clip in sorted(clips.glob("*.wav")):
         with wave.open(str(clip)) as heard:
             assert (heard.getframerate(), heard.getnframes()) == (16_000, 16_000)
@@ -96,7 +111,8 @@ def test_the_held_out_negatives_say_every_adversarial_negative_alike(tmp_path: P
     hey = word("Hey Hands")
     said = cast(list[str], recipe.clips(hey, Corpus(tmp_path))["custom_negative_phrases"])
     held_out = Counter(said[: recipe.VALIDATION_SAMPLES])
-    assert set(held_out) == set(hey.adversarial_negatives) and max(held_out.values()) - min(held_out.values()) <= 1
+    assert set(held_out) == set(hey.adversarial_negatives)
+    assert max(held_out.values()) - min(held_out.values()) <= 1
 
 
 def test_a_run_made_with_another_generator_is_a_run_of_its_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

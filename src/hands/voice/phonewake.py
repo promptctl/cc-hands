@@ -41,7 +41,9 @@ def unavailable(error: Unserved) -> web.Response:
     return web.Response(status=503 if error.passing else 500, text=str(error))
 
 
-def wake_routes(clock: Clock, word: Word, models: WakeModels, runtime: Release, key: str, record: Record) -> list[web.RouteDef]:
+def wake_routes(
+    clock: Clock, word: Word, models: WakeModels, runtime: Release, key: str, record: Record
+) -> list[web.RouteDef]:
     """The detector's scripts and the runtime it runs on, open as the phone's page is; and the word's settings and its
     models, under the phone's `key`, because the phone's own models are its owner's.
 

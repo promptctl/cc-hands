@@ -8,6 +8,7 @@ The person's own claude is never it: their sessions run whatever release their i
     hands install-brain     # fetches PIN's release into the brain's directory, checked against its checksum
 """
 
+import asyncio
 import functools
 import hashlib
 import os
@@ -125,14 +126,22 @@ class Pin:
             held = found.stat()
             got = _sha256(found, (held.st_dev, held.st_ino, held.st_size, held.st_mtime_ns, held.st_ctime_ns))
         except FileNotFoundError:
-            raise Unpinned(f"Claude Code {self.version}, the brain's, is not installed at {found}: run `{INSTALL}`") from None
+            raise Unpinned(
+                f"Claude Code {self.version}, the brain's, is not installed at {found}: run `{INSTALL}`"
+            ) from None
         except OSError as error:
-            raise Unpinned(f"{found} cannot be read as Claude Code {self.version}, the brain's ({error}): run `{INSTALL}` to fetch it again") from None
+            raise Unpinned(
+                f"{found} cannot be read as Claude Code {self.version}, the brain's ({error}): run `{INSTALL}` to fetch it again"
+            ) from None
         # [LAW:parse-dont-validate] only bytes that hash to the pin, in a file this process can run, are ever the brain.
         if got != expected:
-            raise Unpinned(f"{found} hashes to {got}, not the {expected} of Claude Code {self.version}, the brain's: run `{INSTALL}` to fetch it again")
+            raise Unpinned(
+                f"{found} hashes to {got}, not the {expected} of Claude Code {self.version}, the brain's: run `{INSTALL}` to fetch it again"
+            )
         if not os.access(found, os.X_OK):
-            raise Unpinned(f"{found}, Claude Code {self.version}, the brain's, cannot be run: run `{INSTALL}` to fetch it again")
+            raise Unpinned(
+                f"{found}, Claude Code {self.version}, the brain's, cannot be run: run `{INSTALL}` to fetch it again"
+            )
         return PinnedClaude(found, self.version)
 
 
@@ -180,19 +189,24 @@ async def install(config_dir: Path, pin: Pin, source: Source) -> Installed:
     partial = Path(name)
     digest = hashlib.sha256()
     try:
-        with partial.open("wb") as written:
+        written = await asyncio.to_thread(partial.open, "wb")
+        try:
 
             def write(chunk: bytes) -> None:
                 written.write(chunk)
                 digest.update(chunk)
 
             await source.fetch(url, write)
+        finally:
+            await asyncio.to_thread(written.close)
         # [LAW:single-enforcer] whatever the source, the bytes are the pin's before they are put in its place.
         if digest.hexdigest() != built.checksum:
-            raise Uninstallable(f"{url} hashes to {digest.hexdigest()}, not the {built.checksum} Claude Code {pin.version} is pinned to")
+            raise Uninstallable(
+                f"{url} hashes to {digest.hexdigest()}, not the {built.checksum} Claude Code {pin.version} is pinned to"
+            )
         os.chmod(partial, 0o755)
         # [LAW:one-source-of-truth] a file under its own name is the whole of it: a copy that is not the pin is replaced whole.
-        partial.replace(target)
+        await asyncio.to_thread(partial.replace, target)
     except source.failures as error:
         # [LAW:types-are-the-program] the source names its own failures: those are the fetch's, any other OSError is the
         # disk's, and anything else is a defect, raised as itself.
@@ -201,7 +215,7 @@ async def install(config_dir: Path, pin: Pin, source: Source) -> Installed:
         raise Uninstallable(f"could not write {url} to {target}: {error!r}") from error
     finally:
         # Whole or not there at all: a fetch that failed, did not hash to the pin, or was interrupted leaves none of itself.
-        partial.unlink(missing_ok=True)
+        await asyncio.to_thread(partial.unlink, missing_ok=True)
     # The bytes renamed into place are the ones hashed to the pin as they were written.
     return Installed(target, unpinned)
 
@@ -220,7 +234,11 @@ async def download(stall: float, url: str, write: Write) -> None:
 
 def released(base: str, stall: float) -> Source:
     """The releases served under `base` as Anthropic serves its own, fetched failing on a `stall` of that many seconds."""
-    return Source(url=lambda version, built: f"{base}/{version}/{built}/claude", fetch=functools.partial(download, stall), failures=DOWNLOAD_FAILURES)
+    return Source(
+        url=lambda version, built: f"{base}/{version}/{built}/claude",
+        fetch=functools.partial(download, stall),
+        failures=DOWNLOAD_FAILURES,
+    )
 
 
 # The release as Anthropic serves it, the one `hands install-brain` fetches.

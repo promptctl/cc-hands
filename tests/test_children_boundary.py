@@ -7,10 +7,10 @@ import ast
 from pathlib import Path
 
 import pytest
-
-import hands
 from imports import imported, qualified
 from test_processes_boundary import EXCEPTION, marked
+
+import hands
 
 SPAWNED = "hands.sessions.child.SpawnedChildren"
 # The real adapters that start processes, each named only at the root every command goes through.
@@ -30,7 +30,13 @@ def names(root: Path, adapter: str) -> dict[str, list[int]]:
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         # A type names what a value is, and makes nothing.
         typed = {id(node) for annotation in annotations(tree) for node in ast.walk(annotation)}
-        uses = (node for node in ast.walk(tree) if isinstance(node, ast.Name | ast.Attribute) and id(node) not in typed and qualified(node, named) == adapter)
+        uses = (
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Name | ast.Attribute)
+            and id(node) not in typed
+            and qualified(node, named) == adapter
+        )
         return sorted(use.lineno for use in uses if not marked(use, parents, source.splitlines()))
 
     return {path.relative_to(root).as_posix(): lines for path in sorted(root.rglob("*.py")) if (lines := found(path))}
@@ -67,4 +73,9 @@ def test_the_check_finds_each_unmarked_naming_that_makes_children(tmp_path: Path
         "typed.py": "from hands.sessions.child import SpawnedChildren\ndef f(spawned: SpawnedChildren) -> SpawnedChildren: ...\nkept: SpawnedChildren\n",
     }.items():
         (root / "sessions" / name).write_text(source)
-    assert names(root, SPAWNED) == {"sessions/aliased.py": [2], "sessions/bare.py": [2], "sessions/handed.py": [2], "sessions/relative.py": [3]}
+    assert names(root, SPAWNED) == {
+        "sessions/aliased.py": [2],
+        "sessions/bare.py": [2],
+        "sessions/handed.py": [2],
+        "sessions/relative.py": [3],
+    }

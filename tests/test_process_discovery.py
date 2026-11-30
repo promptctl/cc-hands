@@ -3,8 +3,8 @@
 from pathlib import Path
 
 import pytest
-
 from fakeprocesses import Running, processes
+
 from hands.sessions.processes import ControllingTerminal, terminal_processes
 
 
@@ -12,14 +12,20 @@ def test_a_relative_invocation_uses_the_executable_reported_by_the_process_host(
     executable = tmp_path / "versions" / "1.2.3"
     worktree = tmp_path / "worktree"
     invocation = Path("bin") / "claude"
-    table = processes(Running(42, terminal=ControllingTerminal(7, foreground=True), path=executable, invoked_as=invocation, cwd=worktree))
+    table = processes(
+        Running(
+            42, terminal=ControllingTerminal(7, foreground=True), path=executable, invoked_as=invocation, cwd=worktree
+        )
+    )
 
     [process] = terminal_processes(table).found
 
     assert (process.executable, process.cwd) == (executable, worktree)
 
 
-def test_a_process_that_exits_during_discovery_is_omitted_without_hiding_its_neighbor(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_process_that_exits_during_discovery_is_omitted_without_hiding_its_neighbor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     terminal = ControllingTerminal(7, foreground=True)
     table = processes(Running(42, terminal=terminal), Running(43, terminal=terminal))
     snapshot = table.table()

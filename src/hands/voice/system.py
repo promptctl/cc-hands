@@ -19,14 +19,22 @@ from hands.clock import Clock
 from hands.core.playback import hands_says
 from hands.core.runningon import FoundOn, LaunchedOn, NoReport, RunningOn
 from hands.core.spoken import counted
+from hands.core.stopfailure import LOGIN_EXPIRED_SAID, LoginExpired, StopFailed
+from hands.core.wire import Seconds, UsageLimitReached
 from hands.sessions.audit import Announced, Record
+from hands.sessions.model_facts import (
+    ModelActedUntold,
+    ModelFact,
+    ModelFailed,
+    ModelFault,
+    ModelReplyEmpty,
+    ModelUnanswered,
+    ModelUnreachable,
+)
 from hands.voice.devicechoice import HeardOn, Instead, Missing, Off, PlayedOn
 from hands.voice.microphone import Devices
 from hands.voice.pipeline import Voice
 from hands.voice.player import Lines, line_frame
-from hands.core.wire import Seconds, UsageLimitReached
-from hands.core.stopfailure import LOGIN_EXPIRED_SAID, LoginExpired, StopFailed
-from hands.sessions.model_facts import ModelActedUntold, ModelFact, ModelFailed, ModelFault, ModelReplyEmpty, ModelUnanswered, ModelUnreachable
 from hands.voice.shortcut import MAX_SPEECH_SECONDS, Move
 
 
@@ -179,7 +187,7 @@ def _started_playing(played: PlayedOn) -> str:
             return f", {_playing(played)}"
 
 
-def _deaf(heard: None | Missing | Off) -> str:
+def _deaf(heard: Missing | Off | None) -> str:
     """What a move of the devices says of a microphone with no device to open."""
     match heard:
         case None:
@@ -251,6 +259,7 @@ class Unrouted:
 
 
 Alarm = Say | Post | Unrouted
+
 
 def alarm(error: ErrorFrame, *, stt: FrameProcessor, llm: FrameProcessor, tts: FrameProcessor) -> Alarm:
     """What the user is told about a pipeline error, decided by the processor that raised it."""
@@ -401,10 +410,10 @@ def listen(voice: Voice, channel: SystemChannel, after_crash: bool, running_on: 
     """Connect the pipeline's own reports to the channel: its start, on the model the brain runs on, and its errors."""
 
     @voice.worker.event_handler("on_pipeline_started")
-    async def announce(_worker: PipelineWorker, _frame: Frame) -> None:  # pyright: ignore[reportUnusedFunction]
+    async def announce(_worker: PipelineWorker, _frame: Frame) -> None:
         # The devices are read once the pipeline has opened its streams on them.
         await channel.say(Started(after_crash, running_on, voice.audio.devices))
 
     @voice.worker.event_handler("on_pipeline_error")
-    async def failed(_worker: PipelineWorker, error: ErrorFrame) -> None:  # pyright: ignore[reportUnusedFunction]
+    async def failed(_worker: PipelineWorker, error: ErrorFrame) -> None:
         await channel.sound(alarm(error, stt=voice.stt, llm=voice.llm, tts=voice.tts))

@@ -86,7 +86,9 @@ class Cutter:
 
     def heard(self, frame: TTSAudioRawFrame, chunking: Chunking) -> list[Frame]:
         # [LAW:no-silent-failure] the sender resamples audio at another rate, and every cut would be off.
-        assert frame.sample_rate == chunking.rate, f"TTS audio at {frame.sample_rate} Hz reached a speaker at {chunking.rate} Hz"
+        assert frame.sample_rate == chunking.rate, (
+            f"TTS audio at {frame.sample_rate} Hz reached a speaker at {chunking.rate} Hz"
+        )
         if self._open is None:
             return []
         audio = (b"" if self._held is None else self._held.audio) + frame.audio

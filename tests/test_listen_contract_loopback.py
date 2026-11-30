@@ -6,9 +6,9 @@ from typing import cast
 
 import aiohttp
 import pytest
+from listencontract import ListenContract
 
 from hands.brain.hooklistener import HookListener, Listen, listen_on_loopback
-from listencontract import ListenContract
 
 pytestmark = pytest.mark.outside
 

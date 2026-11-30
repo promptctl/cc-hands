@@ -11,7 +11,7 @@ import huggingface_hub.constants
 import pytest
 from huggingface_hub import hf_hub_url, set_client_factory
 from huggingface_hub.errors import IncompleteSnapshotError
-from huggingface_hub.utils import _http  # pyright: ignore[reportPrivateUsage]  (the hub exports no name for its default client factory)
+from huggingface_hub.utils import _http  # (the hub exports no name for its default client factory)
 from huggingface_hub.utils.sha import git_hash
 
 from hands.sessions.wide import chain
@@ -62,7 +62,11 @@ def hub(monkeypatch: pytest.MonkeyPatch) -> Generator[list[str]]:
         if content is None:
             return httpx.Response(404)
         asked.append(request.url.path)
-        headers = {"X-Repo-Commit": transcription.REVISION, "ETag": f'"{git_hash(content)}"', "Content-Length": str(len(content))}
+        headers = {
+            "X-Repo-Commit": transcription.REVISION,
+            "ETag": f'"{git_hash(content)}"',
+            "Content-Length": str(len(content)),
+        }
         return httpx.Response(200, headers=headers, content=b"" if request.method == "HEAD" else content)
 
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
@@ -79,7 +83,9 @@ def test_a_snapshot_a_fetch_cut_short_is_fetched_whole_from_the_hub(hub: list[st
     assert set(hub) == {served_at(MISSING[0])}
 
 
-def test_offline_a_snapshot_a_fetch_cut_short_fails_naming_the_file_it_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_offline_a_snapshot_a_fetch_cut_short_fails_naming_the_file_it_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
 
     with pytest.raises(IncompleteSnapshotError) as raised:

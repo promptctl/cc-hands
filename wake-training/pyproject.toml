@@ -36,7 +36,11 @@ dependencies = [
 train-wake-word = "wake_training.cli:main"
 
 [dependency-groups]
-dev = ["pyright>=1.1", "pytest>=8", "pytest-timeout>=2.3"]
+dev = [
+    "pyrefly>=1.5.0",
+    "pytest>=8",
+    "pytest-timeout>=2.3",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -48,12 +52,12 @@ allow-direct-references = true
 [tool.hatch.build.targets.wheel]
 packages = ["src/wake_training"]
 
-[tool.pyright]
-include = ["src", "tests"]
-pythonVersion = "3.12"
-typeCheckingMode = "strict"
-reportMissingTypeStubs = false
-reportMatchNotExhaustive = "error"
+[tool.pyrefly]
+project-includes = ["src", "tests"]
+# The tests import their shared conftest by bare name, as pytest's rootdir puts it on the path for each test module.
+search-path = ["tests"]
+python-version = "3.12.0"
+preset = "strict"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

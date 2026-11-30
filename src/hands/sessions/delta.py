@@ -25,15 +25,15 @@ from typing import Literal, Protocol, cast
 
 from loguru import logger
 
+from hands.clock import wait_all
 from hands.core.delta import Branched, Changed, Commit, Delta, PullRequested, Pushed
 from hands.core.session import SessionId
-from hands.sessions.audit import Record, said
 from hands.sessions import child
+from hands.sessions.audit import Record, said
 from hands.sessions.child import Children
-from hands.tasks import settled
-from hands.clock import wait_all
 from hands.sessions.hookconfig import POST_TIMEOUT_SECONDS
 from hands.sessions.wide import annotate, begun, count, unit
+from hands.tasks import settled
 
 # What a baseline may spend, all its git commands together. It is taken while a prompt's hook waits on the daemon,
 # and the shim gives up after POST_TIMEOUT_SECONDS and prints that it cannot reach the daemon — so a baseline that
@@ -354,7 +354,9 @@ class Deltas:
         self._reached[session] = capture
         pending: asyncio.Future[Delta] = asyncio.get_running_loop().create_future()
         held.append(Held(pending))
-        task = asyncio.create_task(self._read(session, pending, start, capture), name=f"what a turn of session {session} changed")
+        task = asyncio.create_task(
+            self._read(session, pending, start, capture), name=f"what a turn of session {session} changed"
+        )
         # Held, because the loop keeps only a weak reference and would collect a task nobody is awaiting.
         self._running.add(task)
         task.add_done_callback(self._running.discard)
@@ -383,10 +385,14 @@ class Deltas:
                 await wait_all(self._clock, (reading,), self._patience)
                 if reading.done():
                     return reading.result()
-                logger.info(f"what a turn of session {session} changed is still being read, so the turn is told without it")
+                logger.info(
+                    f"what a turn of session {session} changed is still being read, so the turn is told without it"
+                )
                 return Delta()
 
-    def _unread(self, session: SessionId, held: deque[Held | Unread], reading: Literal["dropped", "unbaselined"]) -> None:
+    def _unread(
+        self, session: SessionId, held: deque[Held | Unread], reading: Literal["dropped", "unbaselined"]
+    ) -> None:
         """A turn's place in the order with no reading in it, and the event of the reading it did not have."""
         match held[-1] if held else None:
             case Unread(turns=turns):
@@ -396,7 +402,9 @@ class Deltas:
         with self._event(session):
             self._told(reading)
 
-    async def _read(self, session: SessionId, pending: asyncio.Future[Delta], start: Baseline | Capture, capture: Capture) -> None:
+    async def _read(
+        self, session: SessionId, pending: asyncio.Future[Delta], start: Baseline | Capture, capture: Capture
+    ) -> None:
         """[LAW:no-silent-failure] whatever happens here, whoever is waiting is answered rather than left."""
         began = self._clock.now()
         delta = Delta()
@@ -405,7 +413,8 @@ class Deltas:
                 # [LAW:single-enforcer] the capture is one of the reading's parts, run and waited out with the rest, so
                 # nothing it reads lands on the reading's event after it has ended.
                 _, (reading, delta, asked) = await settled(
-                    self._captured(capture, began + self._reading), self._between(start, capture, began + self._reading, began + self._patience - SPARE)
+                    self._captured(capture, began + self._reading),
+                    self._between(start, capture, began + self._reading, began + self._patience - SPARE),
                 )
                 self._told(reading)
                 annotate(changes=delta.changes, forge=asked.forge, forge_seconds=asked.seconds)
@@ -458,7 +467,9 @@ class Deltas:
     async def _standing(self, root: Path, at: datetime, deadline: float) -> Standing | None:
         """Where the repository stands, its HEAD and its refs read side by side, as of `at`, when the read of it began: None
         where git would not say where HEAD is."""
-        head, refs = await settled(self._git(root, "rev-parse", "--verify", "--quiet", "HEAD", deadline=deadline), self._refs(root, deadline))
+        head, refs = await settled(
+            self._git(root, "rev-parse", "--verify", "--quiet", "HEAD", deadline=deadline), self._refs(root, deadline)
+        )
         if head is None and not await self._unborn(root, deadline):
             # [LAW:parse-dont-validate] read as a repository with no commit, a place that is really one git could not
             # answer for compares against no commit at all: every commit ever made in it is then reachable from where
@@ -478,7 +489,9 @@ class Deltas:
         """
         return await self._git(root, "symbolic-ref", "--quiet", "HEAD", deadline=deadline) is not None
 
-    async def _between(self, start: Baseline | Capture, capture: Capture, deadline: float, forging: float) -> tuple[Reading, Delta, Asked]:
+    async def _between(
+        self, start: Baseline | Capture, capture: Capture, deadline: float, forging: float
+    ) -> tuple[Reading, Delta, Asked]:
         """What changed from the start to where the capture found the repository, told as far as the next turn's start let
         it be, and what the forge was asked.
 
@@ -495,7 +508,9 @@ class Deltas:
         # The forge beside the tree and not after it: it is a network away where git is a disk away, and the narrator gives
         # up on the whole reading at once, so a forge read after the tree spends the commit's time on a pull request.
         commits, (files, patch), (changes, asked) = await settled(
-            self._commits(baseline, ended, deadline), self._worked(baseline, capture.tree, deadline), self._moved(baseline, ended, deadline, forging)
+            self._commits(baseline, ended, deadline),
+            self._worked(baseline, capture.tree, deadline),
+            self._moved(baseline, ended, deadline, forging),
         )
         # Read once every part is in, when the capture is over and no start can overtake it any more.
         match capture.overtaken:
@@ -507,7 +522,9 @@ class Deltas:
             case "end overtaken":
                 return "end overtaken", Delta(), asked
 
-    async def _worked(self, baseline: Baseline, captured: Awaitable[str | None], deadline: float) -> tuple[tuple[Changed, ...], str]:
+    async def _worked(
+        self, baseline: Baseline, captured: Awaitable[str | None], deadline: float
+    ) -> tuple[tuple[Changed, ...], str]:
         """The files the turn left different and the patch between, from the baseline's tree to the one the capture read."""
         tree = await captured
         if tree is None or tree == baseline.tree:
@@ -528,7 +545,9 @@ class Deltas:
             # file inside the repository would have all of it here at once. The counts cost one line a file and
             # are already in hand, so they are what says no — and what is left, the files and their counts, is
             # all of a diff that size that would have survived the summariser's budget anyway.
-            logger.info(f"a turn changed {counted} lines in {baseline.root}, too many to keep the patch of, so its files are told instead")
+            logger.info(
+                f"a turn changed {counted} lines in {baseline.root}, too many to keep the patch of, so its files are told instead"
+            )
             return files, ""
         patch = await self._git(baseline.root, "diff", baseline.tree, tree, deadline=deadline)
         return files, "" if patch is None else patch[:MOST]
@@ -541,16 +560,30 @@ class Deltas:
         # What is reachable from where the turn ended and not from where it began, which is what the turn
         # added however it got there — a merge, a rebase, or an amend that rewrote the commit before it.
         listed = await self._git(
-            baseline.root, "log", f"--max-count={MOST_COMMITS}", "--format=%h%x1f%s", f"{baseline.head}..{head}" if baseline.head else head, deadline=deadline
+            baseline.root,
+            "log",
+            f"--max-count={MOST_COMMITS}",
+            "--format=%h%x1f%s",
+            f"{baseline.head}..{head}" if baseline.head else head,
+            deadline=deadline,
         )
-        return () if not listed else tuple(Commit(*line.split("\x1f", 1)) for line in listed.splitlines() if "\x1f" in line)
+        return (
+            ()
+            if not listed
+            else tuple(Commit(*line.split("\x1f", 1)) for line in listed.splitlines() if "\x1f" in line)
+        )
 
     async def _refs(self, root: Path, deadline: float) -> Refs | None:
         """Each local branch and remote-tracking ref and the commit it names. A symbolic ref names a ref, not a
         commit — `origin/HEAD` follows the remote's default branch — so none of them is one: it names a default.
         The branch HEAD is on is the one `%(HEAD)` marks, for the worktree git runs in, so it is read in the same command."""
         listed = await self._git(
-            root, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(if)%(HEAD)%(then)*%(end)", "refs/heads", "refs/remotes", deadline=deadline
+            root,
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(symref)%00%(if)%(HEAD)%(then)*%(end)",
+            "refs/heads",
+            "refs/remotes",
+            deadline=deadline,
         )
         if listed is None:
             return None
@@ -561,7 +594,9 @@ class Deltas:
             next((name.removeprefix("refs/heads/") for name, _, _, head in lines if head == "*"), None),
         )
 
-    async def _moved(self, baseline: Baseline, ended: Standing | None, deadline: float, forging: float) -> tuple[tuple[Pushed | Branched | PullRequested, ...], Asked]:
+    async def _moved(
+        self, baseline: Baseline, ended: Standing | None, deadline: float, forging: float
+    ) -> tuple[tuple[Pushed | Branched | PullRequested, ...], Asked]:
         """Whether the turn made the branch this worktree was on where it ended, whether it pushed it, and the pull requests
         opened from it.
 
@@ -579,30 +614,51 @@ class Deltas:
             return (), UNASKED
         since = int(baseline.at.timestamp())
         # `refs/remotes/<remote>/<branch>`, and a branch may hold slashes where a remote does not.
-        tracking = [name for name in refs.named if name.startswith("refs/remotes/") and name.split("/", 3)[3:] == [branch]]
+        tracking = [
+            name for name in refs.named if name.startswith("refs/remotes/") and name.split("/", 3)[3:] == [branch]
+        ]
         # A ref the turn left where it found it was pushed nothing, whatever its log says.
         moved = [name for name in tracking if baseline.refs.named.get(name) != refs.named[name]]
         made, *pushes = await settled(
             self._made(baseline.root, baseline.refs.named, branch, tracking, since, deadline),
-            *(self._pushed(baseline.root, name, baseline.refs.named.get(name), refs.named[name], deadline) for name in moved),
+            *(
+                self._pushed(baseline.root, name, baseline.refs.named.get(name), refs.named[name], deadline)
+                for name in moved
+            ),
         )
         pushed = any(pushes)
         # [LAW:carrying-cost] no pull request is opened from a remote's default branch, and most pushes are to it: asking
         # the forge after each would spend a request a turn on an answer that is always no.
-        opened, asked = await self._opened(baseline, branch, ended.at, min(deadline, forging)) if pushed and branch not in refs.defaults else ((), UNASKED)
-        return (*([Branched(branch, "created branch")] if made else []), *([Pushed(branch)] if pushed else []), *opened), asked
+        opened, asked = (
+            await self._opened(baseline, branch, ended.at, min(deadline, forging))
+            if pushed and branch not in refs.defaults
+            else ((), UNASKED)
+        )
+        return (
+            *([Branched(branch, "created branch")] if made else []),
+            *([Pushed(branch)] if pushed else []),
+            *opened,
+        ), asked
 
-    async def _made(self, root: Path, known: Mapping[str, str], branch: str, tracking: list[str], since: int, deadline: float) -> bool:
+    async def _made(
+        self, root: Path, known: Mapping[str, str], branch: str, tracking: list[str], since: int, deadline: float
+    ) -> bool:
         """Whether git logged `branch` created since the baseline, and from anything but the remote branch of its own name,
         which is a checkout of a branch that already was. A rename carries the log of the branch it renamed with it."""
         if f"refs/heads/{branch}" in known:
             return False
-        logged = await self._git(root, "reflog", "show", "--date=unix", "--format=%gd%x1f%gs", f"refs/heads/{branch}", deadline=deadline)
+        logged = await self._git(
+            root, "reflog", "show", "--date=unix", "--format=%gd%x1f%gs", f"refs/heads/{branch}", deadline=deadline
+        )
         if not logged:
             return False
         when, said = _entry(logged.splitlines()[-1])
         source = said.removeprefix("branch: Created from ")
-        return when >= since and source != said and source.removeprefix("refs/remotes/") not in {name.removeprefix("refs/remotes/") for name in tracking}
+        return (
+            when >= since
+            and source != said
+            and source.removeprefix("refs/remotes/") not in {name.removeprefix("refs/remotes/") for name in tracking}
+        )
 
     async def _pushed(self, root: Path, name: str, was: str | None, left: str, deadline: float) -> bool:
         """Whether git logged a push to the remote-tracking ref `name` between naming `was`, where the baseline found it, and
@@ -616,14 +672,18 @@ class Deltas:
         logged = await self._git(root, "reflog", "show", "--format=%H%x1f%gs", name, deadline=deadline)
         if logged is None:
             return False
-        for sha, _, said in dropwhile(lambda entry: entry[0] != left, (line.partition("\x1f") for line in logged.splitlines())):
+        for sha, _, entry_said in dropwhile(
+            lambda entry: entry[0] != left, (line.partition("\x1f") for line in logged.splitlines())
+        ):
             if sha == was:
                 return False
-            if said == _PUSHED:
+            if entry_said == _PUSHED:
                 return True
         return False
 
-    async def _opened(self, baseline: Baseline, branch: str, until: datetime, deadline: float) -> tuple[tuple[PullRequested, ...], Asked]:
+    async def _opened(
+        self, baseline: Baseline, branch: str, until: datetime, deadline: float
+    ) -> tuple[tuple[PullRequested, ...], Asked]:
         """The pull requests the forge says this user opened from `branch` between the baseline and `until`, when the turn's end
         was captured. Nothing on this machine records one.
 
@@ -639,7 +699,19 @@ class Deltas:
         if deadline <= began:
             return (), Asked("unanswered", 0.0)
         ran = await self._children.run(
-            gh, "pr", "list", "--head", branch, "--author", "@me", "--state", "all", "--json", "number,url,createdAt", limit=deadline - began, cwd=baseline.root,
+            gh,
+            "pr",
+            "list",
+            "--head",
+            branch,
+            "--author",
+            "@me",
+            "--state",
+            "all",
+            "--json",
+            "number,url,createdAt",
+            limit=deadline - began,
+            cwd=baseline.root,
             env=self._inherited,
         )
         took = round(self._clock.now() - began, 3)
@@ -648,7 +720,9 @@ class Deltas:
                 pass
             case child.NeverStarted():
                 # The OS gave no gh to ask, so nothing of the forge is known: the error is the OS's, said as the warning.
-                logger.warning(f"gh {child.said(ran)}, so the pull requests of {branch} in {baseline.root} were not asked for")
+                logger.warning(
+                    f"gh {child.said(ran)}, so the pull requests of {branch} in {baseline.root} were not asked for"
+                )
                 return (), Asked("unstarted", took)
             case child.Ran(ending=child.Exited()):
                 # Not a GitHub remote, not signed in, no default repository: gh says which.
@@ -664,10 +738,14 @@ class Deltas:
         try:
             listed: object = json.loads(out.data)
         except ValueError as error:
-            logger.warning(f"gh said something about the pull requests of {branch} that is not JSON, so none is told: {error}")
+            logger.warning(
+                f"gh said something about the pull requests of {branch} that is not JSON, so none is told: {error}"
+            )
             return (), Asked("refused", took)
         entries = cast(list[object], listed) if isinstance(listed, list) else [listed]
-        return tuple(request for entry in entries if (request := _request(entry, since, until)) is not None), Asked("answered", took)
+        return tuple(request for entry in entries if (request := _request(entry, since, until)) is not None), Asked(
+            "answered", took
+        )
 
     async def _tree(self, root: Path, deadline: float) -> str | None:
         """Everything git would keep, as one tree object, through an index of this daemon's own.
@@ -717,7 +795,13 @@ class Deltas:
             logger.warning(f"there was no time left to run git {args[0]} in {cwd}, so the turn is told without it")
             return None
         ran = await self._children.run(
-            "git", "--no-optional-locks", "-C", str(cwd), *args, limit=left, env={**self._inherited, "GIT_OPTIONAL_LOCKS": "0", **(env or {})},
+            "git",
+            "--no-optional-locks",
+            "-C",
+            str(cwd),
+            *args,
+            limit=left,
+            env={**self._inherited, "GIT_OPTIONAL_LOCKS": "0", **(env or {})},
         )
         match ran:
             case child.Ran(ending=child.Exited(code=0), out=out):
@@ -747,7 +831,9 @@ class Deltas:
 def _request(entry: object, since: datetime, until: datetime) -> PullRequested | None:
     """One pull request as `gh pr list --json number,url,createdAt` writes it, where it was opened between `since` and `until`."""
     match entry:
-        case {"number": int() as number, "url": str() as url, "createdAt": str() as created} if (opened := _instant(created)) is not None:
+        case {"number": int() as number, "url": str() as url, "createdAt": str() as created} if (
+            opened := _instant(created)
+        ) is not None:
             return PullRequested(number, url, "created") if since <= opened <= until else None
         case _:
             pass

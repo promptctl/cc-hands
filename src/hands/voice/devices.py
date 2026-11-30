@@ -13,11 +13,11 @@ from typing import Protocol
 from hands.clock import Clock
 from hands.sessions.audit import Record
 from hands.sessions.wide import annotate, begun, unit
+from hands.threads import off_loop
 from hands.voice.coreaudio import device_changes
 from hands.voice.devicechoice import Placement
 from hands.voice.microphone import Devices
 from hands.voice.system import AudioMoved, SystemFact
-from hands.threads import off_loop
 
 
 class Transport(Protocol):
@@ -93,7 +93,9 @@ async def moved(changes: asyncio.Event, current: Callable[[], Awaitable[Placemen
     return now
 
 
-async def follow_devices(clock: Clock, started: asyncio.Event, audio: Transport, say: Callable[[SystemFact], Awaitable[None]], record: Record) -> None:
+async def follow_devices(
+    clock: Clock, started: asyncio.Event, audio: Transport, say: Callable[[SystemFact], Awaitable[None]], record: Record
+) -> None:
     """Follow the audio devices once the pipeline has started, until cancelled."""
     # [LAW:no-ambient-temporal-coupling] the streams are Pipecat's to open and start until the pipeline has started.
     # A change before then is still followed: where they are wanted is compared with where they were as PortAudio

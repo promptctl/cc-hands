@@ -68,7 +68,7 @@ def _settings(changes: Sequence[tuple[str, str]]) -> Settings:
         said = "full" if level == "on" and "full" in allowed else level
         if said not in allowed:
             raise Rejected(f"{level!r} is no level of {kind}; it is one of {', '.join(allowed)}")
-        settings[kind] = said  # pyright: ignore[reportArgumentType]  (held to the kind's Literal just above)
+        settings[kind] = said  # (held to the kind's Literal just above)
     return settings
 
 
@@ -134,12 +134,18 @@ def described(attention: Attention) -> str:
     }[attention.progress]
     ended = {"on": "I say when a session ends.", "off": "I don't say when a session ends."}[attention.ended]
     told = [f"{_HOOKS[kind]} {_HOW[level]}" for kind, level in _hooks(attention) if level != "off"]
-    hooks = f"Of Claude Code's other events, I tell {_listed(told)}." if told else "I tell none of Claude Code's other events."
+    hooks = (
+        f"Of Claude Code's other events, I tell {_listed(told)}."
+        if told
+        else "I tell none of Claude Code's other events."
+    )
     quiet = {
         "on": "I'm keeping quiet for now: none of that is said until you let me talk again, and you can ask for any of it.",
         "off": "",
     }[attention.quiet]
-    return " ".join(part for part in (finished, progress, ended, hooks, quiet, "What needs your answer is always said.") if part)
+    return " ".join(
+        part for part in (finished, progress, ended, hooks, quiet, "What needs your answer is always said.") if part
+    )
 
 
 def main(argv: Sequence[str]) -> int:

@@ -5,37 +5,54 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
+from conftest import new_sessions
+
 from hands.clock import Clock
-from hands.virtualclock import VirtualClock
-from hands.core.summaries import cut
 from hands.core.effects import Effect, SessionGone, Summarise, Tell, ToldByRecord, ToldByStop
-from hands.core.occurrences import AutoDenied, Cleared, SubagentStopped
 from hands.core.events import Joined, Tick
+from hands.core.occurrences import AutoDenied, Cleared, SubagentStopped
 from hands.core.session import Membership, PromptId, SessionId
+from hands.core.summaries import cut
 from hands.sessions.audit import Announced, AuditLog, Entry, Replied, Transcribed
 from hands.sessions.home import Home
 from hands.sessions.registry import Performed, Sessions
 from hands.sessions.wide import WideEvent
-from hands.voice.tools import CATCH_UP_CLOSINGS, CATCH_UP_LEAST, catch_up_tool
+from hands.virtualclock import VirtualClock
 from hands.voice.tool import Called, audited
-from conftest import new_sessions
+from hands.voice.tools import CATCH_UP_CLOSINGS, CATCH_UP_LEAST, catch_up_tool
 
 LEFT = datetime(2026, 10, 3, 14, 0, tzinfo=UTC)
 BACK = LEFT + timedelta(minutes=10)
 
 
 def member(name: str) -> Membership:
-    return Membership(SessionId(name), pid=len(name), cwd=Path("/code") / name, transcript=Path(f"/nowhere/{name}.jsonl"))
+    return Membership(
+        SessionId(name), pid=len(name), cwd=Path("/code") / name, transcript=Path(f"/nowhere/{name}.jsonl")
+    )
 
 
 def applied(effect: Effect, failed: str | None = None) -> WideEvent:
     """The event of the registry applying what called for `effect`, which was performed, or failed with `failed`."""
     done = Performed(effect, "ok", 0.5, None) if failed is None else Performed(effect, "failed", 0.5, failed)
-    return WideEvent("applied", "e" * 32, "f" * 16, None, LEFT, 1.0, "ok" if failed is None else "failed", failed, (), {}, {"applied": Tick(0.0), "effects": (done,)})
+    return WideEvent(
+        "applied",
+        "e" * 32,
+        "f" * 16,
+        None,
+        LEFT,
+        1.0,
+        "ok" if failed is None else "failed",
+        failed,
+        (),
+        {},
+        {"applied": Tick(0.0), "effects": (done,)},
+    )
 
 
 def told(session: str, prompt: str, closing: str | None) -> WideEvent:
-    return applied(Summarise(SessionId(session), PromptId(prompt), ToldByStop(closing), ids=frozenset({PromptId(prompt)})))
+    return applied(
+        Summarise(SessionId(session), PromptId(prompt), ToldByStop(closing), ids=frozenset({PromptId(prompt)}))
+    )
 
 
 def gone(session: str) -> WideEvent:
@@ -60,7 +77,14 @@ async def catch_up(sessions: Sessions, home: Home, minutes: int = 0) -> object:
     return await catch_up_tool(sessions, home).body(minutes=minutes)
 
 
-NOTHING: dict[str, object] = {"since_minutes_ago": None, "unreadable_lines": 0, "finished": [], "ended": [], "occurred": [], "announced": []}
+NOTHING: dict[str, object] = {
+    "since_minutes_ago": None,
+    "unreadable_lines": 0,
+    "finished": [],
+    "ended": [],
+    "occurred": [],
+    "announced": [],
+}
 
 
 async def test_what_did_i_miss_after_ten_minutes_lists_every_session_that_finished(tmp_path: Path) -> None:
@@ -76,7 +100,13 @@ async def test_what_did_i_miss_after_ten_minutes_lists_every_session_that_finish
             (LEFT + timedelta(minutes=2), told("parser", "p1", "Parser fixed, tests pass.")),
             (LEFT + timedelta(minutes=3), Announced("hands could not reach the model.", "speech")),
             # A turn whose telling could not be begun still finished.
-            (LEFT + timedelta(minutes=4), applied(Summarise(SessionId("docs"), PromptId("d2"), ToldByStop(None), ids=frozenset({PromptId("d2")})), "the model is down")),
+            (
+                LEFT + timedelta(minutes=4),
+                applied(
+                    Summarise(SessionId("docs"), PromptId("d2"), ToldByStop(None), ids=frozenset({PromptId("d2")})),
+                    "the model is down",
+                ),
+            ),
             (LEFT + timedelta(minutes=5), Announced("hands could not reach the model.", "speech")),
             (LEFT + timedelta(minutes=6), told("deploy", "x1", "Deployed.")),
             (LEFT + timedelta(minutes=8), gone("scratch")),
@@ -85,7 +115,9 @@ async def test_what_did_i_miss_after_ten_minutes_lists_every_session_that_finish
     )
     called: list[object] = []
     clock = VirtualClock(epoch=BACK)
-    tool = audited(clock, catch_up_tool(await sessions_of(clock, "docs", "parser", "deploy", "scratch"), home), called.append)
+    tool = audited(
+        clock, catch_up_tool(await sessions_of(clock, "docs", "parser", "deploy", "scratch"), home), called.append
+    )
 
     result = await tool.body(minutes=0)
 
@@ -103,7 +135,11 @@ async def test_what_did_i_miss_after_ten_minutes_lists_every_session_that_finish
     }
     # [LAW:nothing-unseen] the call's event carries where the window opened.
     [event] = called
-    assert isinstance(event, WideEvent) and event.facts == {"tool": "catch_up", "called": Called({"minutes": 0}, result)}
+    assert isinstance(event, WideEvent)
+    assert event.facts == {
+        "tool": "catch_up",
+        "called": Called({"minutes": 0}, result),
+    }
 
 
 async def test_what_a_hook_said_happened_is_caught_up_on_whether_or_not_it_was_said(tmp_path: Path) -> None:
@@ -114,7 +150,10 @@ async def test_what_a_hook_said_happened_is_caught_up_on_whether_or_not_it_was_s
         home,
         [
             (LEFT, Transcribed("back in a bit")),
-            (LEFT + timedelta(minutes=1), applied(Tell(SessionId("docs"), AutoDenied("Bash", "[Data Exfiltration]", {"command": long})))),
+            (
+                LEFT + timedelta(minutes=1),
+                applied(Tell(SessionId("docs"), AutoDenied("Bash", "[Data Exfiltration]", {"command": long}))),
+            ),
             (LEFT + timedelta(minutes=2), applied(Tell(SessionId("docs"), SubagentStopped("Plan", "first")))),
             (LEFT + timedelta(minutes=2), applied(Tell(SessionId("docs"), SubagentStopped("Explore", long)))),
             (LEFT + timedelta(minutes=3), applied(Tell(SessionId("docs"), Cleared()))),
@@ -123,9 +162,22 @@ async def test_what_a_hook_said_happened_is_caught_up_on_whether_or_not_it_was_s
     )
     result = cast(dict[str, object], await catch_up(await sessions_of(VirtualClock(epoch=BACK), "docs"), home))
     assert result["occurred"] == [
-        {"session": "docs", "times": 1, "type": "AutoDenied", "tool": "Bash", "reason": "[Data Exfiltration]", "input": cut(json.dumps({"command": long}), CATCH_UP_LEAST)},
+        {
+            "session": "docs",
+            "times": 1,
+            "type": "AutoDenied",
+            "tool": "Bash",
+            "reason": "[Data Exfiltration]",
+            "input": cut(json.dumps({"command": long}), CATCH_UP_LEAST),
+        },
         # Counted by kind, with the newest said.
-        {"session": "docs", "times": 2, "type": "SubagentStopped", "agent_type": "Explore", "closing": cut(long, CATCH_UP_LEAST)},
+        {
+            "session": "docs",
+            "times": 2,
+            "type": "SubagentStopped",
+            "agent_type": "Explore",
+            "closing": cut(long, CATCH_UP_LEAST),
+        },
         {"session": "docs", "times": 1, "type": "Cleared"},
     ]
 
@@ -152,7 +204,15 @@ async def test_minutes_reaches_back_past_what_the_user_said(tmp_path: Path) -> N
 async def test_a_turn_only_the_transcripts_record_told_is_counted_with_no_words_of_its_own(tmp_path: Path) -> None:
     home = Home(tmp_path)
     interrupted = applied(Summarise(SessionId("docs"), PromptId("d2"), ToldByRecord(), ids=frozenset({PromptId("d2")})))
-    written(home, [(LEFT, Transcribed("back soon")), (LEFT, told("docs", "d1", "Fixed the links.")), (LEFT, interrupted), (BACK, Transcribed("what did I miss"))])
+    written(
+        home,
+        [
+            (LEFT, Transcribed("back soon")),
+            (LEFT, told("docs", "d1", "Fixed the links.")),
+            (LEFT, interrupted),
+            (BACK, Transcribed("what did I miss")),
+        ],
+    )
 
     assert await catch_up(await sessions_of(VirtualClock(epoch=BACK), "docs"), home) == {
         **NOTHING,
@@ -166,7 +226,24 @@ async def test_a_turn_a_hands_from_before_endings_wrote_is_read_with_its_words(t
     written(home, [(LEFT, Transcribed("back soon"))])
     with (home.audit / "00000000000000000000.jsonl").open("a") as log:
         # The shape such a hands wrote: the reply on the Summarise itself.
-        log.write(json.dumps({"at": LEFT.isoformat(), "type": "WideEvent", "event": "applied", "facts": {"effects": [{"outcome": "ok", "effect": {"type": "Summarise", "session": "docs", "closing": "Deployed."}}]}}) + "\n")
+        log.write(
+            json.dumps(
+                {
+                    "at": LEFT.isoformat(),
+                    "type": "WideEvent",
+                    "event": "applied",
+                    "facts": {
+                        "effects": [
+                            {
+                                "outcome": "ok",
+                                "effect": {"type": "Summarise", "session": "docs", "closing": "Deployed."},
+                            }
+                        ]
+                    },
+                }
+            )
+            + "\n"
+        )
     written(home, [(BACK, Transcribed("what did I miss"))])
 
     assert await catch_up(await sessions_of(VirtualClock(epoch=BACK), "docs"), home) == {
@@ -177,7 +254,9 @@ async def test_a_turn_a_hands_from_before_endings_wrote_is_read_with_its_words(t
 
 
 async def test_minutes_back_from_now_is_never_negative(tmp_path: Path) -> None:
-    assert await catch_up(await sessions_of(VirtualClock(epoch=BACK)), Home(tmp_path), minutes=-60) == {"error": "minutes is how far back to look, so it cannot be -60"}
+    assert await catch_up(await sessions_of(VirtualClock(epoch=BACK)), Home(tmp_path), minutes=-60) == {
+        "error": "minutes is how far back to look, so it cannot be -60"
+    }
 
 
 async def test_a_line_a_failed_write_left_torn_is_counted_and_the_rest_read(tmp_path: Path) -> None:
@@ -196,12 +275,17 @@ async def test_a_line_a_failed_write_left_torn_is_counted_and_the_rest_read(tmp_
     }
 
 
-async def test_with_no_earlier_words_it_reads_the_whole_log_and_names_sessions_hands_never_listed_by_id(tmp_path: Path) -> None:
+async def test_with_no_earlier_words_it_reads_the_whole_log_and_names_sessions_hands_never_listed_by_id(
+    tmp_path: Path,
+) -> None:
     home = Home(tmp_path)
     long = "word " * 4000
     written(home, [(LEFT, told("gone", "g1", long)), (BACK, Transcribed("what did I miss"))])
 
-    assert await catch_up(await sessions_of(VirtualClock(epoch=BACK)), home) == {**NOTHING, "finished": [{"session": "gone", "turns": 1, "closing": cut(long, CATCH_UP_CLOSINGS)}]}
+    assert await catch_up(await sessions_of(VirtualClock(epoch=BACK)), home) == {
+        **NOTHING,
+        "finished": [{"session": "gone", "turns": 1, "closing": cut(long, CATCH_UP_CLOSINGS)}],
+    }
 
 
 async def test_a_log_not_yet_written_is_nothing_missed(tmp_path: Path) -> None:
@@ -212,8 +296,17 @@ async def test_a_hundred_sessions_finishing_are_each_named_and_share_the_words(t
     home = Home(tmp_path)
     long = "word " * 400
     names = [f"s{n}" for n in range(100)]
-    written(home, [(LEFT, Transcribed("back soon")), *((LEFT, told(name, "p", long)) for name in names), (BACK, Transcribed("what did I miss"))])
+    written(
+        home,
+        [
+            (LEFT, Transcribed("back soon")),
+            *((LEFT, told(name, "p", long)) for name in names),
+            (BACK, Transcribed("what did I miss")),
+        ],
+    )
 
     result = await catch_up(await sessions_of(VirtualClock(epoch=BACK), *names), home)
 
-    assert [(done["session"], done["closing"]) for done in result["finished"]] == [(name, cut(long, max(CATCH_UP_LEAST, CATCH_UP_CLOSINGS // 100))) for name in names]  # type: ignore[index]
+    assert [(done["session"], done["closing"]) for done in result["finished"]] == [  # type: ignore[index]
+        (name, cut(long, max(CATCH_UP_LEAST, CATCH_UP_CLOSINGS // 100))) for name in names
+    ]

@@ -12,34 +12,33 @@ import time
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, override
 
 import numpy as np
 import pipecat.audio.turn.smart_turn.base_smart_turn as base_smart_turn
 import pipecat.audio.vad.silero as silero
 import pytest
 import pytest_asyncio
+from conftest import PAIRS, consuming, events, hearing_with, running
 from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.frames.frames import Frame, InputAudioRawFrame
 from pipecat.metrics.metrics import TurnMetricsData
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
-
-from conftest import PAIRS, consuming, events, hearing_with, running
 from test_streaming import NOT_SPEECH, READER, fixture_clips, hearings, pcm
+
 from hands.clock import SYSTEM
+from hands.fanout import Fanout
 from hands.sessions.audit import Entry
 from hands.voice import engaged, streaming
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import RATE, Clip, Fate, Hearings, Sound
-from hands.fanout import Fanout
 from hands.voice.desk import AnswerWindowOpened, Leveled, Made, Served, Woken
 from hands.voice.handsvoice import HandsVoice
-from hands.voice.turnlife import Ears
+from hands.voice.listening import Levels
 from hands.voice.ptt import PushToTalk
 from hands.voice.shortcut import KeyEvent, Move
-from hands.voice.listening import Levels
+from hands.voice.turnlife import Ears
 from hands.voice.turnstop import SpeechHeard
-
 
 pytestmark = pytest.mark.outside
 
@@ -130,7 +129,7 @@ class Downstream(FrameProcessor):
     """What reaches the frame after the clip owner: how many frames of audio, and how many cuts."""
 
     def __init__(self) -> None:
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        super().__init__()  # (untyped in Pipecat)
         self.frames = 0
         self.cuts = 0
         self._passed = asyncio.Event()
@@ -141,6 +140,7 @@ class Downstream(FrameProcessor):
             self._passed.clear()
             await self._passed.wait()
 
+    @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         match frame:
@@ -233,7 +233,12 @@ async def test_talking_over_hands_cuts_at_the_first_words_heard_and_a_cough_or_t
     assert load.outcome == "ok", load.error
     listener = Counted(recognizer, lambda: captured * FRAME)
     downstream = Downstream()
-    async with running([ClipOwner(SYSTEM, Unheard(), (listener,), record), downstream]) as run, engaged.loaded(SYSTEM, RATE, record, "desk.loaded") as models, consuming(gate, run.worker.queue_frame):
+    async with (
+        running([ClipOwner(SYSTEM, Unheard(), (listener,), record), downstream]) as run,
+        engaged.loaded(SYSTEM, RATE, record, "desk.loaded") as models,
+        consuming(gate, run.worker.queue_frame),
+    ):
+
         async def capture(audio: bytes) -> None:
             nonlocal captured
             captured += 1
@@ -275,7 +280,16 @@ async def test_talking_over_hands_cuts_at_the_first_words_heard_and_a_cough_or_t
                     raise AssertionError(f"an answer window opened though hands never spoke: {act}")
 
         driving = asyncio.create_task(
-            engaged.drive(SYSTEM, untapped, overheard, hearing_with(Microphone(models, capture, clock), unwoken), Fanout[HandsVoice]().subscribed, levels, served, record)
+            engaged.drive(
+                SYSTEM,
+                untapped,
+                overheard,
+                hearing_with(Microphone(models, capture, clock), unwoken),
+                Fanout[HandsVoice]().subscribed,
+                levels,
+                served,
+                record,
+            )
         )
         # Heard to its last frame, past the owner, or the drive failed on the way, which is said; then every hearing the
         # owner was given has its event.
@@ -304,8 +318,17 @@ async def test_talking_over_hands_cuts_at_the_first_words_heard_and_a_cough_or_t
                 cuts.setdefault(clip, at)
             case _:
                 pass
-    assert {clip: (at - FIRST[sound_at(at)]) * 1000 // RATE for clip, at in cuts.items()} == {1: 940, 2: 810, 3: 910, 4: 890}, moves
+    assert {clip: (at - FIRST[sound_at(at)]) * 1000 // RATE for clip, at in cuts.items()} == {
+        1: 940,
+        2: 810,
+        3: 910,
+        4: 890,
+    }, moves
     # Every cut the owner said reached the frame after it.
     assert downstream.cuts == sum(bool(event.facts["barge_in"]) for event in heard)
     # Nothing cut from the cough's first sample to the timeline's end.
-    assert [at for at, event in zip(listener.returned, heard, strict=True) if event.facts["barge_in"] and at >= FIRST_NOT_SPEECH] == []
+    assert [
+        at
+        for at, event in zip(listener.returned, heard, strict=True)
+        if event.facts["barge_in"] and at >= FIRST_NOT_SPEECH
+    ] == []

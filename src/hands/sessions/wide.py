@@ -33,10 +33,24 @@ if TYPE_CHECKING:
 Outcome = Literal["ok", "failed", "cancelled"]
 
 # [LAW:types-are-the-program] a fact is a value both the audit log's line (hands.sessions.audit.jsonable) and an OTLP
-# span's attribute can carry, so one neither can is refused by pyright where it is annotated, rather than found as its
+# span's attribute can carry, so one neither can is refused by pyrefly where it is annotated, rather than found as its
 # line is written. Containers are the immutable ones, since an event emitted is never changed, and an enum is one whose
-# values are strings or integers. A dataclass's own fields are its type's to admit: pyright cannot follow them here.
-type Fact = None | bool | int | float | str | datetime | timedelta | Path | StrEnum | IntEnum | DataclassInstance | tuple[Fact, ...] | frozenset[Fact]
+# values are strings or integers. A dataclass's own fields are its type's to admit: pyrefly cannot follow them here.
+type Fact = (
+    bool
+    | int
+    | float
+    | str
+    | datetime
+    | timedelta
+    | Path
+    | StrEnum
+    | IntEnum
+    | DataclassInstance
+    | tuple[Fact, ...]
+    | frozenset[Fact]
+    | None
+)
 
 
 @dataclass(frozen=True)
@@ -121,15 +135,51 @@ def unit(event: str, emit: Callable[[WideEvent], None], began: Begun, counts: tu
         # already emitted and never reach the log, so it is refused instead.
         opened.closed = True
         outcome, error, stacktrace = _how(raised, opened.failure)
-        emit(WideEvent(event, opened.trace_id, opened.span_id, opened.parent_id, began.started_at, since(began.clock, began.began), outcome, error, stacktrace, opened.counts, opened.facts))
+        emit(
+            WideEvent(
+                event,
+                opened.trace_id,
+                opened.span_id,
+                opened.parent_id,
+                began.started_at,
+                since(began.clock, began.began),
+                outcome,
+                error,
+                stacktrace,
+                opened.counts,
+                opened.facts,
+            )
+        )
 
 
-def ended(event: str, emit: Callable[[WideEvent], None], began: Begun, raised: BaseException | None, failure: str | None = None, /, **facts: Fact) -> None:
+def ended(
+    event: str,
+    emit: Callable[[WideEvent], None],
+    began: Begun,
+    raised: BaseException | None,
+    failure: str | None = None,
+    /,
+    **facts: Fact,
+) -> None:
     """Emit the event of a unit of work `began` elsewhere that no one body runs, as it ends: ok where nothing `raised`,
     cancelled where a CancelledError did, failed with what did otherwise, or with the `failure` it said, as `fail` says
     one. What raised is only written down, never raised again here, so its traceback stays the one it came up through."""
     outcome, error, stacktrace = _how(raised, failure)
-    emit(WideEvent(event, began.span.trace_id, began.span.span_id, began.span.parent_id, began.started_at, since(began.clock, began.began), outcome, error, stacktrace, {}, facts))
+    emit(
+        WideEvent(
+            event,
+            began.span.trace_id,
+            began.span.span_id,
+            began.span.parent_id,
+            began.started_at,
+            since(began.clock, began.began),
+            outcome,
+            error,
+            stacktrace,
+            {},
+            facts,
+        )
+    )
 
 
 def _how(raised: BaseException | None, failure: str | None) -> tuple[Outcome, str | None, tuple[str, ...]]:
@@ -180,7 +230,15 @@ def exited(code: int, why: str) -> str:
     return f"exited {code}: {why}"
 
 
-def child(event: str, span: Span, started_at: datetime, duration_ms: float, outcome: Outcome, error: str | None = None, **facts: Fact) -> None:
+def child(
+    event: str,
+    span: Span,
+    started_at: datetime,
+    duration_ms: float,
+    outcome: Outcome,
+    error: str | None = None,
+    **facts: Fact,
+) -> None:
     """Emit a part of the unit of work open here that was timed where it happened rather than run inside it, such as a
     request another process made on its behalf: its own event, as `span`, which `within` made inside the unit's, minted
     as the part began so that work done for it elsewhere can be its child."""
@@ -188,7 +246,11 @@ def child(event: str, span: Span, started_at: datetime, duration_ms: float, outc
     if (span.trace_id, span.parent_id) != (opened.trace_id, opened.span_id):
         # [LAW:no-silent-failure] a span minted under another unit would be written into a trace it is no part of.
         raise LookupError(f"{event} is no part of the unit of work open here")
-    opened.emit(WideEvent(event, span.trace_id, span.span_id, span.parent_id, started_at, duration_ms, outcome, error, (), {}, facts))
+    opened.emit(
+        WideEvent(
+            event, span.trace_id, span.span_id, span.parent_id, started_at, duration_ms, outcome, error, (), {}, facts
+        )
+    )
 
 
 def here() -> Span:
@@ -252,12 +314,18 @@ def chain(error: BaseException) -> tuple[str, ...]:
     while link is not None and link not in links:
         links.append(link)
         link = link.__cause__ or (None if link.__suppress_context__ else link.__context__)
-    return tuple(line for cause in reversed(links) for line in (f"{type(cause).__name__}: {cause}", *_frames(cause), *_gathered(cause)))
+    return tuple(
+        line
+        for cause in reversed(links)
+        for line in (f"{type(cause).__name__}: {cause}", *_frames(cause), *_gathered(cause))
+    )
 
 
 def _gathered(error: BaseException) -> tuple[str, ...]:
     # A TaskGroup raises its children's errors as one group, whose own name says only how many there were.
-    children = cast(BaseExceptionGroup[BaseException], error).exceptions if isinstance(error, BaseExceptionGroup) else ()
+    children = (
+        cast(BaseExceptionGroup[BaseException], error).exceptions if isinstance(error, BaseExceptionGroup) else ()
+    )
     return tuple(line for child in children for line in chain(child))
 
 

@@ -19,20 +19,34 @@ from aiohttp import web
 from aiohttp.base_protocol import BaseProtocol
 from aiohttp.streams import StreamReader
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from conftest import SYSTEM_PATH, events, executable, spawned_on
+from fakelit import BUSY, UNTRACKED, FakeLit, Held, Outcome, described, inside, issue, read, with_history
+from litcontract import LitContract, Refusal, refusing
 
 from hands.clock import SYSTEM
 from hands.sessions.audit import Entry
+from hands.sessions.backlog import (
+    LEVELS,
+    LIT_TIMEOUT_SECONDS,
+    Inherited,
+    Level,
+    Leveling,
+    Lit,
+    Move,
+    NewEpic,
+    Place,
+    Standing,
+    Untracked,
+    comment,
+    parse_level,
+)
 from hands.sessions.child import Children, SpawnedChildren
-from hands.sessions.backlog import LEVELS, LIT_TIMEOUT_SECONDS, Inherited, Level, Lit, Leveling, Move, NewEpic, Place, Standing, Untracked, comment, parse_level
 from hands.sessions.payload import Rejected
 from hands.sessions.summaries import Summaries
 from hands.sessions.wide import WideEvent, begun, unit
 from hands.virtualclock import VirtualClock
 from hands.voice.backlogpage import backlog_routes, parse_asked, parse_leveling, parse_note, parse_project, shown
 from hands.voice.summaries import Sighted, SummaryStore, sighted
-from conftest import SYSTEM_PATH, spawned_on, events, executable
-from fakelit import BUSY, UNTRACKED, FakeLit, Held, Outcome, described, inside, issue, read, with_history
-from litcontract import LitContract, Refusal, refusing
 
 KEY = "the-phones-key"
 KEYED = {"Authorization": f"Bearer {KEY}"}
@@ -51,10 +65,19 @@ ISSUES = [
     issue("e2.b", "Old", status="closed"),
     issue("e2.b.f", "Follow up"),
 ]
-RELATIONS = [inside("e1", "e1.a"), inside("e1", "e1.b"), inside("e1", "e1.c"), inside("e2", "e2.a"), inside("e2", "e2.b"), inside("e2.b", "e2.b.f")]
+RELATIONS = [
+    inside("e1", "e1.a"),
+    inside("e1", "e1.b"),
+    inside("e1", "e1.c"),
+    inside("e2", "e2.a"),
+    inside("e2", "e2.b"),
+    inside("e2.b", "e2.b.f"),
+]
 
 
-async def test_the_page_is_every_open_ticket_under_its_epic_in_the_order_lit_lists_them_with_hands_summary_and_never_its_description() -> None:
+async def test_the_page_is_every_open_ticket_under_its_epic_in_the_order_lit_lists_them_with_hands_summary_and_never_its_description() -> (
+    None
+):
     backlog = await described((ISSUES, RELATIONS))
     recorded: list[Entry] = []
     with unit("backlog.read", recorded.append, begun(SYSTEM), ("tickets", "summarised")):
@@ -62,13 +85,20 @@ async def test_the_page_is_every_open_ticket_under_its_epic_in_the_order_lit_lis
     assert page["tracked"] is True
     items = cast(list[dict[str, Any]], page["items"])
     # The follow-up inside a closed ticket is drawn where lit lists it: in that ticket's place, inside e2.
-    assert [(node["id"], [child["id"] for child in node["children"]]) for node in items] == [("e2", ["e2.a"]), ("e2.b.f", []), ("e1", ["e1.a", "e1.b"])]
+    assert [(node["id"], [child["id"] for child in node["children"]]) for node in items] == [
+        ("e2", ["e2.a"]),
+        ("e2.b.f", []),
+        ("e1", ["e1.a", "e1.b"]),
+    ]
     second, follow_up, first = items
-    assert second["summary"] == "Second, said." and first["children"][0]["summary"] == "A, said."
+    assert second["summary"] == "Second, said."
+    assert first["children"][0]["summary"] == "A, said."
     # A ticket with no summary has none, rather than its description in its place.
-    assert first["summary"] is None and first["children"][1]["summary"] is None
+    assert first["summary"] is None
+    assert first["children"][1]["summary"] is None
     assert "The words of" not in json.dumps(page)
-    assert first["children"][1]["status"] == "in_progress" and first["status"] is None
+    assert first["children"][1]["status"] == "in_progress"
+    assert first["status"] is None
     assert (first["kind"], first["children"][0]["kind"]) == ("epic", "task")
     # The frame a drop stays inside: the follow-up is drawn among the roots, and lit ranks it inside its closed parent.
     assert (second["frame"], first["children"][0]["frame"], follow_up["frame"]) == (None, "e1", "e2.b")
@@ -78,7 +108,8 @@ async def test_the_page_is_every_open_ticket_under_its_epic_in_the_order_lit_lis
     assert page["levels"] == ("high", "normal", "low")
     # The event counts what the page is given.
     [event] = events(recorded, "backlog.read")
-    assert event.counts == {"tickets": 6, "summarised": 2} and event.facts["tracked"] is True
+    assert event.counts == {"tickets": 6, "summarised": 2}
+    assert event.facts["tracked"] is True
 
 
 def test_a_project_lit_does_not_track_is_drawn_as_none() -> None:
@@ -86,7 +117,8 @@ def test_a_project_lit_does_not_track_is_drawn_as_none() -> None:
     with unit("backlog.read", recorded.append, begun(SYSTEM), ("tickets", "summarised")):
         assert shown(Untracked(Path("/nowhere"))) == {"tracked": False, "why": "lit has no workspace there"}
     [event] = events(recorded, "backlog.read")
-    assert event.facts["tracked"] is False and event.counts == {"tickets": 0, "summarised": 0}
+    assert event.facts["tracked"] is False
+    assert event.counts == {"tickets": 0, "summarised": 0}
 
 
 async def test_a_move_is_only_between_tickets_lit_ranks_inside_the_same_parent() -> None:
@@ -117,7 +149,8 @@ async def test_an_archived_parent_frames_its_children_and_a_deleted_one_frames_n
     ]
     backlog = await read((issues, [inside("gone", "gone.a"), inside("shelf", "shelf.a")]))
     # Both are roots of the tree the page draws, since lit lists neither parent.
-    assert backlog.roots() == ("r", "gone.a", "shelf.a") and backlog.children == {}
+    assert backlog.roots() == ("r", "gone.a", "shelf.a")
+    assert backlog.children == {}
     assert (backlog.above("gone.a"), backlog.above("shelf.a")) == (None, backlog.outside["shelf"])
     assert backlog.move("gone.a", Place("below", "r")) == Move("gone.a", Place("below", "r"))
     with pytest.raises(Rejected, match="not inside the same parent"):
@@ -126,17 +159,19 @@ async def test_an_archived_parent_frames_its_children_and_a_deleted_one_frames_n
 
 async def test_a_move_has_landed_only_when_the_ticket_sits_directly_beside_its_target_in_their_frame() -> None:
     backlog = await read((ISSUES, RELATIONS))
-    assert backlog.landed(Move("e1.a", Place("above", "e1.b"))) and backlog.landed(Move("e1.b", Place("below", "e1.a")))
+    assert backlog.landed(Move("e1.a", Place("above", "e1.b")))
+    assert backlog.landed(Move("e1.b", Place("below", "e1.a")))
     assert backlog.landed(Move("e2", Place("above", "e1")))
     assert not backlog.landed(Move("e1.b", Place("above", "e1.a")))
     # A closed ticket is in no frame of the backlog, so nothing lands beside it.
-    assert not backlog.landed(Move("e1.b", Place("above", "e1.c"))) and not backlog.landed(Move("e1.a", Place("above", "e1.c")))
+    assert not backlog.landed(Move("e1.b", Place("above", "e1.c")))
+    assert not backlog.landed(Move("e1.a", Place("above", "e1.c")))
     # Beside it in rank, but not in its frame.
     assert not backlog.landed(Move("e1", Place("below", "e2.a")))
 
 
 @pytest.mark.parametrize(
-    "body, why",
+    ("body", "why"),
     [
         (b"not json", "JSON"),
         (b'{"project": "/", "ticket": "a"}', "one of above or below"),
@@ -179,12 +214,20 @@ LEVELED = [
     issue("ww", "Wake words", status=None, kind="epic", topic="wake-words"),
     issue("ww.a", "Train your own", topic="wake-words"),
 ]
-LEVELED_RELATIONS = [inside("w", "w.a"), inside("w", "w.b"), inside("w", "w.c"), inside("wh", "wh.a"), inside("wl", "wl.a"), inside("ww", "ww.a")]
+LEVELED_RELATIONS = [
+    inside("w", "w.a"),
+    inside("w", "w.b"),
+    inside("w", "w.c"),
+    inside("wh", "wh.a"),
+    inside("wl", "wl.a"),
+    inside("ww", "ww.a"),
+]
 
 
 async def test_a_ticket_stands_at_the_level_its_epics_exact_title_names_for_its_topic() -> None:
     backlog = await read((LEVELED, LEVELED_RELATIONS))
-    assert backlog.standing("w.a") == Standing("w", None) and backlog.standing("wh.a") == Standing("wh", "high")
+    assert backlog.standing("w.a") == Standing("w", None)
+    assert backlog.standing("wh.a") == Standing("wh", "high")
     assert backlog.standing("w") is None
 
 
@@ -193,17 +236,30 @@ async def test_a_level_is_the_open_epic_of_that_topic_titled_exactly_so_or_one_m
     assert backlog.leveling("w.a", "high") == Leveling("w.a", "high", "wh")
     assert backlog.leveling("w.b", "low") == Leveling("w.b", "low", "wl")
     # Differently cased and of another topic are none of them wake-word's epic for normal; one is made between high and low.
-    assert backlog.leveling("w.b", "normal") == Leveling("w.b", "normal", NewEpic("wake-word", "wake word - normal", None, Place("above", "wl")))
+    assert backlog.leveling("w.b", "normal") == Leveling(
+        "w.b", "normal", NewEpic("wake-word", "wake word - normal", None, Place("above", "wl"))
+    )
     # A level's epic carries its topic, so a ticket in one goes to its topic's epic for another.
-    assert backlog.leveling("wh.a", "normal").epic == NewEpic("wake-word", "wake word - normal", None, Place("above", "wl"))
-    assert backlog.leveling("ww.a", "high").epic == NewEpic("wake-words", "wake words - high", None, Place("above", "ww"))
-    refused: list[tuple[str, Level, str]] = [("wh.a", "high", "already in wh"), ("w", "low", "is an epic"), ("nope", "low", "no ticket nope"), ("w.c", "high", "no ticket w.c")]
+    assert backlog.leveling("wh.a", "normal").epic == NewEpic(
+        "wake-word", "wake word - normal", None, Place("above", "wl")
+    )
+    assert backlog.leveling("ww.a", "high").epic == NewEpic(
+        "wake-words", "wake words - high", None, Place("above", "ww")
+    )
+    refused: list[tuple[str, Level, str]] = [
+        ("wh.a", "high", "already in wh"),
+        ("w", "low", "is an epic"),
+        ("nope", "low", "no ticket nope"),
+        ("w.c", "high", "no ticket w.c"),
+    ]
     for ticket, level, why in refused:
         with pytest.raises(Rejected, match=why):
             backlog.leveling(ticket, level)
 
 
-async def test_a_level_epic_whose_every_ticket_is_closed_is_finished_and_a_press_makes_the_level_another_one_emptied_is_used_again() -> None:
+async def test_a_level_epic_whose_every_ticket_is_closed_is_finished_and_a_press_makes_the_level_another_one_emptied_is_used_again() -> (
+    None
+):
     issues = [
         issue("w", "Train a new wake word", status=None, kind="epic", topic="wake-word"),
         issue("w.a", "Hey hands", topic="wake-word"),
@@ -213,7 +269,8 @@ async def test_a_level_epic_whose_every_ticket_is_closed_is_finished_and_a_press
     ]
     backlog = await read((issues, [inside("w", "w.a"), inside("wl", "wl.a")]))
     # lit lists the finished epic as closed, so the backlog does not hold it; the emptied one, with no ticket, is open.
-    assert "wl" not in backlog.tickets and backlog.level_epics("wake-word", None) == {"high": "wh"}
+    assert "wl" not in backlog.tickets
+    assert backlog.level_epics("wake-word", None) == {"high": "wh"}
     assert backlog.leveling("w.a", "low").epic == NewEpic("wake-word", "wake word - low", None, Place("below", "wh"))
     assert backlog.leveling("w.a", "high") == Leveling("w.a", "high", "wh")
 
@@ -222,7 +279,9 @@ async def test_a_level_epic_lit_archived_is_put_away_and_a_press_makes_the_level
     issues = [
         issue("w", "Train a new wake word", status=None, kind="epic", topic="wake-word"),
         issue("w.a", "Hey hands", topic="wake-word"),
-        issue("wh", "wake word - high", status=None, kind="epic", topic="wake-word", archived_at="2026-10-18T00:00:00Z"),
+        issue(
+            "wh", "wake word - high", status=None, kind="epic", topic="wake-word", archived_at="2026-10-18T00:00:00Z"
+        ),
         issue("wh.a", "A wake word", topic="wake-word"),
     ]
     backlog = await read((issues, [inside("w", "w.a"), inside("wh", "wh.a")]))
@@ -241,12 +300,18 @@ async def test_a_level_epic_made_is_placed_so_its_topics_levels_stay_high_over_n
     ]
     backlog = await read((issues, [inside("w", "w.a"), inside("wl", "wl.a")]))
     # Above the first lower level, wherever the ticket's own epic is.
-    assert backlog.leveling("wl.a", "normal").epic == NewEpic("wake-word", "wake word - normal", None, Place("above", "wl"))
+    assert backlog.leveling("wl.a", "normal").epic == NewEpic(
+        "wake-word", "wake word - normal", None, Place("above", "wl")
+    )
     assert backlog.leveling("w.a", "high").epic == NewEpic("wake-word", "wake word - high", None, Place("above", "wl"))
 
 
 async def test_drawn_leaves_out_an_epic_with_no_open_ticket_and_the_summary_keeps_it() -> None:
-    issues = [issue("e", "Emptied", status=None, kind="epic"), issue("f", "Full", status=None, kind="epic"), issue("f.a", "A")]
+    issues = [
+        issue("e", "Emptied", status=None, kind="epic"),
+        issue("f", "Full", status=None, kind="epic"),
+        issue("f.a", "A"),
+    ]
     backlog = await described((issues, [inside("f", "f.a")]))
     with unit("backlog.read", lambda _entry: None, begun(SYSTEM), ("tickets", "summarised")):
         page = shown(Sighted(backlog, {}))
@@ -255,7 +320,11 @@ async def test_drawn_leaves_out_an_epic_with_no_open_ticket_and_the_summary_keep
 
 
 async def test_a_level_made_inside_an_epic_is_made_in_the_same_one() -> None:
-    issues = [issue("r", "Room", status=None, kind="epic"), issue("r.w", "Wake", status=None, kind="epic", topic="wake"), issue("r.w.a", "Hey", topic="wake")]
+    issues = [
+        issue("r", "Room", status=None, kind="epic"),
+        issue("r.w", "Wake", status=None, kind="epic", topic="wake"),
+        issue("r.w.a", "Hey", topic="wake"),
+    ]
     backlog = await read((issues, [inside("r", "r.w"), inside("r.w", "r.w.a")]))
     assert backlog.leveling("r.w.a", "high").epic == NewEpic("wake", "wake - high", "r", Place("above", "r.w"))
 
@@ -263,17 +332,34 @@ async def test_a_level_made_inside_an_epic_is_made_in_the_same_one() -> None:
 async def test_a_level_is_had_only_where_its_epic_can_be_made_inside_the_roots_or_an_epic_the_backlog_holds() -> None:
     # The same wake word epic inside an epic lit archived, a ticket lit closed, and an open ticket: lit files a ticket
     # only inside an epic, and nothing is made inside work put away, so no ticket in any of them has a level.
-    frames = [issue("shelf", "Shelf", status=None, kind="epic", archived_at="2026-10-18T00:00:00Z"), issue("old", "Old bug", status="closed"), issue("open", "Open bug")]
-    wakes = [each for frame in ("shelf", "old", "open") for each in (issue(f"{frame}.w", "Wake", status=None, kind="epic", topic="wake"), issue(f"{frame}.w.a", "Hey", topic="wake"))]
-    relations = [each for frame in ("shelf", "old", "open") for each in (inside(frame, f"{frame}.w"), inside(f"{frame}.w", f"{frame}.w.a"))]
+    frames = [
+        issue("shelf", "Shelf", status=None, kind="epic", archived_at="2026-10-18T00:00:00Z"),
+        issue("old", "Old bug", status="closed"),
+        issue("open", "Open bug"),
+    ]
+    wakes = [
+        each
+        for frame in ("shelf", "old", "open")
+        for each in (
+            issue(f"{frame}.w", "Wake", status=None, kind="epic", topic="wake"),
+            issue(f"{frame}.w.a", "Hey", topic="wake"),
+        )
+    ]
+    relations = [
+        each
+        for frame in ("shelf", "old", "open")
+        for each in (inside(frame, f"{frame}.w"), inside(f"{frame}.w", f"{frame}.w.a"))
+    ]
     backlog = await read(([*frames, *wakes], relations))
     assert [backlog.standing(f"{frame}.w.a") for frame in ("shelf", "old", "open")] == [None, None, None]
-    with pytest.raises(Rejected, match="inside an epic lit ranks under neither the roots nor an epic the backlog holds"):
+    with pytest.raises(
+        Rejected, match="inside an epic lit ranks under neither the roots nor an epic the backlog holds"
+    ):
         backlog.leveling("old.w.a", "high")
 
 
 @pytest.mark.parametrize(
-    "body, why",
+    ("body", "why"),
     [
         (b"[", "JSON"),
         (b'{"project": "/", "ticket": "a"}', "level: one of high, normal, low"),
@@ -294,12 +380,14 @@ def test_a_level_is_parsed_from_its_name_alone() -> None:
 
 def test_a_level_the_page_sends_is_its_project_its_ticket_and_one_of_the_levels(tmp_path: Path) -> None:
     for level in LEVELS:
-        assert parse_leveling(json.dumps({"project": str(tmp_path), "ticket": "a", "level": level}).encode()) == (tmp_path.resolve(), "a", level)
+        assert parse_leveling(json.dumps({"project": str(tmp_path), "ticket": "a", "level": level}).encode()) == (
+            tmp_path.resolve(),
+            "a",
+            level,
+        )
 
 
 # --- the routes, with lit faked where hands runs it
-
-
 
 
 @dataclass
@@ -347,15 +435,28 @@ def routed(tmp_path: Path, lit: FakeLit) -> Routes:
     project.mkdir(parents=True)
     recorded: list[Entry] = []
     app = web.Application()
-    app.add_routes(backlog_routes(Lit(lit.children(VirtualClock()), os.environ), SummaryStore(Summaries(tmp_path / "summaries.db")), KEY, recorded.append))
+    app.add_routes(
+        backlog_routes(
+            Lit(lit.children(VirtualClock()), os.environ),
+            SummaryStore(Summaries(tmp_path / "summaries.db")),
+            KEY,
+            recorded.append,
+        )
+    )
     return Routes(app, recorded, lit, project)
 
 
 # A drop: B ranked above A in their epic.
-DROP: Held = ([issue("e", "Voice", status=None, kind="epic"), issue("e.a", "A"), issue("e.b", "B")], [inside("e", "e.a"), inside("e", "e.b")])
+DROP: Held = (
+    [issue("e", "Voice", status=None, kind="epic"), issue("e.a", "A"), issue("e.b", "B")],
+    [inside("e", "e.a"), inside("e", "e.b")],
+)
 # A leveling that makes its epic: the topic has no high epic yet, so it is made above the ticket's epic, and the ticket
 # is alone in it.
-MADE: Held = ([issue("w", "Train", status=None, kind="epic", topic="wake-word"), issue("w.a", "Hey hands", topic="wake-word")], [inside("w", "w.a")])
+MADE: Held = (
+    [issue("w", "Train", status=None, kind="epic", topic="wake-word"), issue("w.a", "Hey hands", topic="wake-word")],
+    [inside("w", "w.a")],
+)
 # A leveling into an epic that holds another ticket, which the leveled one is ranked below.
 HELD: Held = (
     [
@@ -390,13 +491,91 @@ class Case:
 
 
 WRITES = [
-    pytest.param(Case("backlog.ranked", "ranked", "rank", DROP, "/backlog/rank", {"ticket": "e.b", "above": "e.a"}, 200, Outcome(reason="command_failed"), 1), id="rank"),
-    pytest.param(Case("backlog.leveled", "created", "new", MADE, "/backlog/level", {"ticket": "w.a", "level": "high"}, 204, Outcome(reason="command_failed"), 1), id="epic made"),
-    pytest.param(Case("backlog.leveled", "ranked", "rank", MADE, "/backlog/level", {"ticket": "w.a", "level": "high"}, 204, Outcome(reason="workspace_busy"), 1), id="epic ranked"),
+    pytest.param(
+        Case(
+            "backlog.ranked",
+            "ranked",
+            "rank",
+            DROP,
+            "/backlog/rank",
+            {"ticket": "e.b", "above": "e.a"},
+            200,
+            Outcome(reason="command_failed"),
+            1,
+        ),
+        id="rank",
+    ),
+    pytest.param(
+        Case(
+            "backlog.leveled",
+            "created",
+            "new",
+            MADE,
+            "/backlog/level",
+            {"ticket": "w.a", "level": "high"},
+            204,
+            Outcome(reason="command_failed"),
+            1,
+        ),
+        id="epic made",
+    ),
+    pytest.param(
+        Case(
+            "backlog.leveled",
+            "ranked",
+            "rank",
+            MADE,
+            "/backlog/level",
+            {"ticket": "w.a", "level": "high"},
+            204,
+            Outcome(reason="workspace_busy"),
+            1,
+        ),
+        id="epic ranked",
+    ),
     # lit itself answers 6 to a parent set the backlog already holds.
-    pytest.param(Case("backlog.leveled", "moved", "parent", HELD, "/backlog/level", {"ticket": "w.a", "level": "high"}, 204, Outcome(meanwhile=already_inside), 6), id="moved"),
-    pytest.param(Case("backlog.leveled", "placed", "rank", HELD, "/backlog/level", {"ticket": "w.a", "level": "high"}, 204, Outcome(reason="command_failed"), 1), id="ranked last"),
-    pytest.param(Case("backlog.noted", "noted", "comment", MADE, "/backlog/note", {"ticket": "w.a", "text": "Split it"}, 204, Outcome(reason="command_failed"), 1), id="note"),
+    pytest.param(
+        Case(
+            "backlog.leveled",
+            "moved",
+            "parent",
+            HELD,
+            "/backlog/level",
+            {"ticket": "w.a", "level": "high"},
+            204,
+            Outcome(meanwhile=already_inside),
+            6,
+        ),
+        id="moved",
+    ),
+    pytest.param(
+        Case(
+            "backlog.leveled",
+            "placed",
+            "rank",
+            HELD,
+            "/backlog/level",
+            {"ticket": "w.a", "level": "high"},
+            204,
+            Outcome(reason="command_failed"),
+            1,
+        ),
+        id="ranked last",
+    ),
+    pytest.param(
+        Case(
+            "backlog.noted",
+            "noted",
+            "comment",
+            MADE,
+            "/backlog/note",
+            {"ticket": "w.a", "text": "Split it"},
+            204,
+            Outcome(reason="command_failed"),
+            1,
+        ),
+        id="note",
+    ),
 ]
 
 
@@ -405,29 +584,49 @@ async def test_a_write_lit_fails_having_made_it_is_one_that_landed(tmp_path: Pat
     routes = routed(tmp_path, FakeLit.of(write.backlog, {write.command: write.landed}))
     answered, body = await routes.post(write.path, **write.sent)
     assert answered == write.status, body
-    assert routes.fact(write.event, write.step) == "yes" and f"exited {write.exits}" in str(routes.fact(write.event, f"{write.step}_said"))
+    assert routes.fact(write.event, write.step) == "yes"
+    assert f"exited {write.exits}" in str(routes.fact(write.event, f"{write.step}_said"))
 
 
 @pytest.mark.parametrize("write", WRITES)
-@pytest.mark.parametrize("refused", [Outcome(writes=False, reason="workspace_busy"), Outcome(writes=False)], ids=["failed", "exited 0"])
-async def test_a_write_the_backlog_after_does_not_have_is_not_done_whatever_lit_exited(tmp_path: Path, write: Case, refused: Outcome) -> None:
+@pytest.mark.parametrize(
+    "refused", [Outcome(writes=False, reason="workspace_busy"), Outcome(writes=False)], ids=["failed", "exited 0"]
+)
+async def test_a_write_the_backlog_after_does_not_have_is_not_done_whatever_lit_exited(
+    tmp_path: Path, write: Case, refused: Outcome
+) -> None:
     routes = routed(tmp_path, FakeLit.of(write.backlog, {write.command: refused}))
     answered, body = await routes.post(write.path, **write.sent)
-    assert answered == 409 and "lit holds after does not have" in body
+    assert answered == 409
+    assert "lit holds after does not have" in body
     assert ("workspace_busy" in body) == (refused.reason == "workspace_busy")
     event = routes.event(write.event)
-    assert event.outcome == "failed" and event.error == body and event.facts[write.step] == "no"
+    assert event.outcome == "failed"
+    assert event.error == body
+    assert event.facts[write.step] == "no"
 
 
 @pytest.mark.parametrize("write", WRITES)
-@pytest.mark.parametrize(("reads", "unseen"), [(BUSY, "could not be read: lit "), (UNTRACKED, "lit no longer tracks")], ids=["unreadable", "untracked"])
-async def test_a_write_whose_backlog_cannot_be_read_again_is_not_known(tmp_path: Path, write: Case, reads: Refusal, unseen: str) -> None:
+@pytest.mark.parametrize(
+    ("reads", "unseen"),
+    [(BUSY, "could not be read: lit "), (UNTRACKED, "lit no longer tracks")],
+    ids=["unreadable", "untracked"],
+)
+async def test_a_write_whose_backlog_cannot_be_read_again_is_not_known(
+    tmp_path: Path, write: Case, reads: Refusal, unseen: str
+) -> None:
     routes = routed(tmp_path, FakeLit.of(write.backlog, {write.command: Outcome(reason="command_failed", reads=reads)}))
     answered, body = await routes.post(write.path, **write.sent)
     # lit may have written, so the answer says what is not known and never that nothing was done.
-    assert answered == 502 and body.startswith("whether lit holds ") and "is not known" in body and "command_failed" in body and unseen in body
+    assert answered == 502
+    assert body.startswith("whether lit holds ")
+    assert "is not known" in body
+    assert "command_failed" in body
+    assert unseen in body
     event = routes.event(write.event)
-    assert event.outcome == "failed" and event.error == body and event.facts[write.step] == "unknown"
+    assert event.outcome == "failed"
+    assert event.error == body
+    assert event.facts[write.step] == "unknown"
 
 
 @pytest.mark.parametrize("write", WRITES)
@@ -444,11 +643,15 @@ async def test_a_write_whose_request_is_cancelled_while_lit_is_asked_is_not_know
 
 
 @pytest.mark.parametrize("write", WRITES)
-async def test_a_write_lit_cannot_be_started_for_is_not_done_and_no_read_is_made_after_it(tmp_path: Path, write: Case) -> None:
+async def test_a_write_lit_cannot_be_started_for_is_not_done_and_no_read_is_made_after_it(
+    tmp_path: Path, write: Case
+) -> None:
     lit = FakeLit.of(write.backlog, {write.command: Outcome(gone=True)})
     routes = routed(tmp_path, lit)
     answered, body = await routes.post(write.path, **write.sent)
-    assert answered == 502 and "lit could not be started" in body and "the backlog" not in body
+    assert answered == 502
+    assert "lit could not be started" in body
+    assert "the backlog" not in body
     assert lit.calls[-1] == write.command, f"a read was made after a write no lit ran for: {lit.calls}"
     assert routes.fact(write.event, write.step) == "no"
 
@@ -457,14 +660,20 @@ async def test_a_drop_the_page_cannot_send_is_refused_before_lit_is_asked(tmp_pa
     lit = FakeLit.of(DROP, {})
     routes = routed(tmp_path, lit)
     status, body = await routes.post("/backlog/rank", ticket="e.b")
-    assert status == 400 and body.startswith("not moved: a move is ") and lit.calls == []
+    assert status == 400
+    assert body.startswith("not moved: a move is ")
+    assert lit.calls == []
 
 
 async def test_a_drop_in_a_project_lit_does_not_track_is_refused_before_anything_is_written(tmp_path: Path) -> None:
     lit = FakeLit.of(DROP, {}, reads=UNTRACKED)
     routes = routed(tmp_path, lit)
-    assert await routes.post("/backlog/rank", ticket="e.b", above="e.a") == (404, f"not moved: {routes.project} has no backlog: lit has no workspace there")
-    assert lit.calls == ["ls"] and "ranked" not in routes.event("backlog.ranked").facts
+    assert await routes.post("/backlog/rank", ticket="e.b", above="e.a") == (
+        404,
+        f"not moved: {routes.project} has no backlog: lit has no workspace there",
+    )
+    assert lit.calls == ["ls"]
+    assert "ranked" not in routes.event("backlog.ranked").facts
 
 
 def unranked_target(lit: FakeLit) -> None:
@@ -472,14 +681,21 @@ def unranked_target(lit: FakeLit) -> None:
     next(each for each in lit.issues if each["id"] == "w")["deleted_at"] = "2026-11-21T10:00:00Z"
 
 
-async def test_an_epic_made_that_cannot_be_ranked_where_asked_is_said_made_at_the_bottom_of_its_frame(tmp_path: Path) -> None:
+async def test_an_epic_made_that_cannot_be_ranked_where_asked_is_said_made_at_the_bottom_of_its_frame(
+    tmp_path: Path,
+) -> None:
     lit = FakeLit.of(MADE, {"new": Outcome(meanwhile=unranked_target)})
     routes = routed(tmp_path, lit)
     status, body = await routes.post("/backlog/level", ticket="w.a", level="high")
     event = routes.event("backlog.leveled")
-    assert (status, body) == (409, f"lit made {event.facts['epic']}, wake word - high, at the bottom of its frame, and it cannot be ranked above w: the backlog has no ticket w")
+    assert (status, body) == (
+        409,
+        f"lit made {event.facts['epic']}, wake word - high, at the bottom of its frame, and it cannot be ranked above w: the backlog has no ticket w",
+    )
     # The read after looks up the epic lit no longer lists that its ticket still names, to see whether it frames it.
-    assert event.facts["created"] == "yes" and not {"ranked", "moved", "placed"} & event.facts.keys() and lit.calls == [*READ, "new", *READ, "ls"]
+    assert event.facts["created"] == "yes"
+    assert not {"ranked", "moved", "placed"} & event.facts.keys()
+    assert lit.calls == [*READ, "new", *READ, "ls"]
 
 
 async def test_the_page_reads_the_same_bytes_of_lit_however_much_history_the_workspace_gains(tmp_path: Path) -> None:
@@ -488,29 +704,40 @@ async def test_the_page_reads_the_same_bytes_of_lit_however_much_history_the_wor
         routes = routed(tmp_path / str(at), lit)
         status, body = await routes.get("/backlog/tickets")
         drawn.append((status, body, lit.written_out))
-    assert drawn[0] == drawn[1] and drawn[0][0] == 200
+    assert drawn[0] == drawn[1]
+    assert drawn[0][0] == 200
 
 
 async def test_a_drop_reads_the_backlog_once_after_its_rank_and_answers_with_it(tmp_path: Path) -> None:
     lit = FakeLit.of(DROP, {})
     routes = routed(tmp_path, lit)
     status, body = await routes.post("/backlog/rank", ticket="e.b", above="e.a")
-    assert status == 200 and [child["id"] for child in json.loads(body)["items"][0]["children"]] == ["e.b", "e.a"]
+    assert status == 200
+    assert [child["id"] for child in json.loads(body)["items"][0]["children"]] == ["e.b", "e.a"]
     # Its descriptions only after the rank: the summaries it is answered with are found by them, and the check before is the order alone.
     assert lit.calls == [*READ, "rank", *DESCRIBED]
-    assert routes.fact("backlog.ranked", "ranked") == "yes" and str(routes.fact("backlog.ranked", "ranked_said")).startswith("lit exited 0: e.b ")
+    assert routes.fact("backlog.ranked", "ranked") == "yes"
+    assert str(routes.fact("backlog.ranked", "ranked_said")).startswith("lit exited 0: e.b ")
 
 
-async def test_a_leveling_reads_the_backlog_once_after_each_write_and_says_a_rank_it_did_not_need(tmp_path: Path) -> None:
+async def test_a_leveling_reads_the_backlog_once_after_each_write_and_says_a_rank_it_did_not_need(
+    tmp_path: Path,
+) -> None:
     lit = FakeLit.of(MADE, {})
     routes = routed(tmp_path, lit)
     assert await routes.post("/backlog/level", ticket="w.a", level="high") == (204, "")
     assert lit.calls == [*READ, "new", *READ, "rank", *READ, "parent", *READ]
     event = routes.event("backlog.leveled")
-    assert (event.facts["created"], event.facts["ranked"], event.facts["moved"], event.facts["placed"]) == ("yes", "yes", "yes", "unneeded")
+    assert (event.facts["created"], event.facts["ranked"], event.facts["moved"], event.facts["placed"]) == (
+        "yes",
+        "yes",
+        "yes",
+        "unneeded",
+    )
     # The high epic made is ranked directly above the ticket's epic, and the ticket is alone in it.
     assert lit.order().index("made-2") == lit.order().index("w") - 1
-    assert lit.parent("w.a") == "made-2" and event.facts["epic"] == "made-2"
+    assert lit.parent("w.a") == "made-2"
+    assert event.facts["epic"] == "made-2"
 
 
 async def test_a_leveling_into_an_epic_lit_holds_makes_none_and_ranks_the_ticket_last_there(tmp_path: Path) -> None:
@@ -518,20 +745,32 @@ async def test_a_leveling_into_an_epic_lit_holds_makes_none_and_ranks_the_ticket
     routes = routed(tmp_path, lit)
     assert await routes.post("/backlog/level", ticket="w.a", level="high") == (204, "")
     event = routes.event("backlog.leveled")
-    assert (event.facts["created"], event.facts["ranked"], event.facts["moved"], event.facts["placed"]) == ("unneeded", "unneeded", "yes", "yes")
-    assert lit.parent("w.a") == "wh" and lit.order().index("wh.a") < lit.order().index("w.a")
+    assert (event.facts["created"], event.facts["ranked"], event.facts["moved"], event.facts["placed"]) == (
+        "unneeded",
+        "unneeded",
+        "yes",
+        "yes",
+    )
+    assert lit.parent("w.a") == "wh"
+    assert lit.order().index("wh.a") < lit.order().index("w.a")
 
 
 async def test_a_ticket_lit_moves_in_last_among_its_epics_open_tickets_needs_no_rank(tmp_path: Path) -> None:
     # The ticket ranks below the high epic's one ticket, and lit keeps that rank when it moves it.
     below: Held = (
-        [issue("wh", "wake word - high", status=None, kind="epic", topic="wake-word"), issue("wh.a", "Custom word", topic="wake-word"), issue("w", "Train", status=None, kind="epic", topic="wake-word"), issue("w.a", "Hey hands", topic="wake-word")],
+        [
+            issue("wh", "wake word - high", status=None, kind="epic", topic="wake-word"),
+            issue("wh.a", "Custom word", topic="wake-word"),
+            issue("w", "Train", status=None, kind="epic", topic="wake-word"),
+            issue("w.a", "Hey hands", topic="wake-word"),
+        ],
         [inside("wh", "wh.a"), inside("w", "w.a")],
     )
     lit = FakeLit.of(below, {})
     routes = routed(tmp_path, lit)
     assert await routes.post("/backlog/level", ticket="w.a", level="high") == (204, "")
-    assert lit.calls == [*READ, "parent", *READ] and routes.fact("backlog.leveled", "placed") == "unneeded"
+    assert lit.calls == [*READ, "parent", *READ]
+    assert routes.fact("backlog.leveled", "placed") == "unneeded"
 
 
 def filed_last_in_high(lit: FakeLit) -> None:
@@ -546,7 +785,8 @@ async def test_a_ticket_ranked_below_the_last_and_not_last_after_is_not_placed(t
     status, body = await routes.post("/backlog/level", ticket="w.a", level="high")
     # Directly below the ticket that was last, and not last there.
     assert lit.order()[lit.order().index("wh.a") + 1] == "w.a"
-    assert status == 409 and body.startswith("the backlog lit holds after does not have w.a last in wh; lit exited 0: ")
+    assert status == 409
+    assert body.startswith("the backlog lit holds after does not have w.a last in wh; lit exited 0: ")
     assert routes.fact("backlog.leveled", "placed") == "no"
 
 
@@ -555,15 +795,27 @@ async def test_a_note_on_a_ticket_lit_does_not_hold_is_refused_before_anything_i
     routes = routed(tmp_path, lit)
     status, body = await routes.post("/backlog/note", ticket="page-nope", text="Split it")
     assert (status, body) == (404, f"not noted: lit holds no ticket page-nope in {routes.project}")
-    assert lit.calls == ["export"] and "noted" not in routes.event("backlog.noted").facts
+    assert lit.calls == ["export"]
+    assert "noted" not in routes.event("backlog.noted").facts
 
 
 async def test_a_note_is_kept_only_where_the_page_signed_the_comment_that_says_it(tmp_path: Path) -> None:
     # lit refuses the page's comment while a session leaves the same words on the ticket.
-    lit = FakeLit.of(MADE, {"comment": Outcome(writes=False, meanwhile=lambda lit: lit.note("w.a", "Split it", "claude_a-session"), reason="workspace_busy")})
+    lit = FakeLit.of(
+        MADE,
+        {
+            "comment": Outcome(
+                writes=False,
+                meanwhile=lambda lit: lit.note("w.a", "Split it", "claude_a-session"),
+                reason="workspace_busy",
+            )
+        },
+    )
     routes = routed(tmp_path, lit)
     status, body = await routes.post("/backlog/note", ticket="w.a", text="Split it")
-    assert status == 409 and body.startswith("the workspace lit holds after does not have the note on w.a; ") and routes.fact("backlog.noted", "noted") == "no"
+    assert status == 409
+    assert body.startswith("the workspace lit holds after does not have the note on w.a; ")
+    assert routes.fact("backlog.noted", "noted") == "no"
 
 
 # --- the routes, against lit itself
@@ -596,7 +848,11 @@ def test_a_note_the_page_sends_is_refused_naming_what_is_wrong(body: bytes, why:
 
 
 def test_a_note_the_page_sends_is_its_project_resolved_its_ticket_and_its_words_trimmed(tmp_path: Path) -> None:
-    assert parse_note(json.dumps({"project": str(tmp_path / "."), "ticket": "a", "text": " split it \n"}).encode()) == (tmp_path.resolve(), "a", "split it")
+    assert parse_note(json.dumps({"project": str(tmp_path / "."), "ticket": "a", "text": " split it \n"}).encode()) == (
+        tmp_path.resolve(),
+        "a",
+        "split it",
+    )
 
 
 @pytest.fixture
@@ -627,7 +883,14 @@ async def page(tmp_path: Path, started_in: Mapping[str, str]) -> AsyncGenerator[
     # The page's lit is the one in the test's own bin, lit itself until a test stubs it (`stub_lit`), and none once a
     # stub removes itself: no other lit is on the page's PATH.
     unstub_lit(tmp_path)
-    app.add_routes(backlog_routes(Lit(SpawnedChildren(clock, recorded.append), {**started_in, "PATH": f"{tmp_path / 'bin'}:{SYSTEM_PATH}"}), store, KEY, recorded.append))
+    app.add_routes(
+        backlog_routes(
+            Lit(SpawnedChildren(clock, recorded.append), {**started_in, "PATH": f"{tmp_path / 'bin'}:{SYSTEM_PATH}"}),
+            store,
+            KEY,
+            recorded.append,
+        )
+    )
     client = TestClient(TestServer(app))
     await client.start_server()
     yield Page(client, store, recorded, clock)
@@ -642,7 +905,9 @@ class Workspace:
 
     def lit(self, *arguments: str) -> str:
         """The id lit printed first."""
-        return subprocess.run([str(LIT), *arguments], cwd=self.root, check=True, capture_output=True, text=True).stdout.split()[0]
+        return subprocess.run(
+            [str(LIT), *arguments], cwd=self.root, check=True, capture_output=True, text=True
+        ).stdout.split()[0]
 
     def order(self, *ids: str) -> list[str]:
         """`ids` in the rank order `lit export` reports them in, read raw."""
@@ -650,9 +915,18 @@ class Workspace:
 
     def held(self) -> list[tuple[str, str, str | None]]:
         """Every ticket lit holds, as its id, rank, and parent, in rank order, read raw."""
-        exported = json.loads(subprocess.run([str(LIT), "export"], cwd=self.root, check=True, capture_output=True).stdout)
-        parents = {relation["src_id"]: relation["dst_id"] for relation in exported["relations"] if relation["type"] == "parent-child"}
-        return [(entry["id"], entry["rank"], parents.get(entry["id"])) for entry in sorted(exported["issues"], key=lambda entry: entry["rank"])]
+        exported = json.loads(
+            subprocess.run([str(LIT), "export"], cwd=self.root, check=True, capture_output=True).stdout
+        )
+        parents = {
+            relation["src_id"]: relation["dst_id"]
+            for relation in exported["relations"]
+            if relation["type"] == "parent-child"
+        }
+        return [
+            (entry["id"], entry["rank"], parents.get(entry["id"]))
+            for entry in sorted(exported["issues"], key=lambda entry: entry["rank"])
+        ]
 
 
 @pytest.fixture
@@ -673,7 +947,9 @@ def unstub_lit(tmp_path: Path) -> None:
 def stub_lit(tmp_path: Path, **before: str) -> None:
     """Make the page's lit one that runs each script in `before` ahead of the lit subcommand it is named for, then runs lit itself."""
     stub = tmp_path / "bin" / "lit"
-    assert stub.read_text() == f'#!/bin/sh\nexec {LIT} "$@"\n', "a second stub lit would replace the first without a word"
+    assert stub.read_text() == f'#!/bin/sh\nexec {LIT} "$@"\n', (
+        "a second stub lit would replace the first without a word"
+    )
     branches = "".join(f'if [ "$1" = {subcommand} ]; then\n{script}\nfi\n' for subcommand, script in before.items())
     executable(stub, f'#!/bin/sh\n{branches}exec {LIT} "$@"\n')
 
@@ -684,12 +960,16 @@ def epic(workspace: Workspace, title: str, *children: str, topic: str = "page") 
 
 
 async def moved(page: Page, workspace: Workspace, ticket: str, **place: str) -> tuple[int, str]:
-    response = await page.client.post("/backlog/rank", json={"project": str(workspace.root), "ticket": ticket, **place}, headers=KEYED)
+    response = await page.client.post(
+        "/backlog/rank", json={"project": str(workspace.root), "ticket": ticket, **place}, headers=KEYED
+    )
     return response.status, await response.text()
 
 
 async def leveled(page: Page, workspace: Workspace, ticket: str, level: str) -> tuple[int, str]:
-    response = await page.client.post("/backlog/level", json={"project": str(workspace.root), "ticket": ticket, "level": level}, headers=KEYED)
+    response = await page.client.post(
+        "/backlog/level", json={"project": str(workspace.root), "ticket": ticket, "level": level}, headers=KEYED
+    )
     return response.status, await response.text()
 
 
@@ -709,38 +989,56 @@ def titled(items: list[dict[str, Any]]) -> list[tuple[str, list[str]]]:
 @pytest.mark.outside
 async def test_the_page_is_served_to_anyone_and_its_backlog_to_the_phones_key_alone(page: Page) -> None:
     shown_page = await page.client.get("/backlog")
-    assert shown_page.status == 200 and "drag its card up or down" in await shown_page.text()
+    assert shown_page.status == 200
+    assert "drag its card up or down" in await shown_page.text()
     assert (await page.client.get("/backlog/tickets?project=/tmp")).status == 401
     assert (await page.client.post("/backlog/rank", json={})).status == 401
     assert (await page.client.post("/backlog/level", json={})).status == 401
     assert (await page.client.post("/backlog/note", json={})).status == 401
-    keyless = page.events("backlog.read") + page.events("backlog.ranked") + page.events("backlog.leveled") + page.events("backlog.noted")
+    keyless = (
+        page.events("backlog.read")
+        + page.events("backlog.ranked")
+        + page.events("backlog.leveled")
+        + page.events("backlog.noted")
+    )
     assert [event.error for event in keyless] == ["asked without the phone's key"] * 4
 
 
 @pytest.mark.outside
 @pytest.mark.parametrize(
-    "query, why",
-    [("", "absolute path"), ("?project=relative/path", "absolute path"), ("?project=/no/such/directory", "no directory"), ("?project=/a%00b", "is no path")],
+    ("query", "why"),
+    [
+        ("", "absolute path"),
+        ("?project=relative/path", "absolute path"),
+        ("?project=/no/such/directory", "no directory"),
+        ("?project=/a%00b", "is no path"),
+    ],
 )
-async def test_a_read_that_names_no_directory_is_refused_rather_than_asking_lit(page: Page, query: str, why: str) -> None:
+async def test_a_read_that_names_no_directory_is_refused_rather_than_asking_lit(
+    page: Page, query: str, why: str
+) -> None:
     response = await page.client.get(f"/backlog/tickets{query}", headers=KEYED)
-    assert response.status == 400 and why in await response.text()
+    assert response.status == 400
+    assert why in await response.text()
 
 
 @pytest.mark.outside
 @real_lit
 async def test_a_directory_lit_has_no_workspace_in_is_drawn_as_untracked(page: Page, tmp_path: Path) -> None:
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (await asyncio.to_thread(subprocess.run, ["git", "init", "-q"], cwd=tmp_path, check=True))
     response = await page.client.get("/backlog/tickets", params={"project": str(tmp_path)}, headers=KEYED)
-    assert response.status == 200 and await response.json() == {"tracked": False, "why": "lit has no workspace there"}
+    assert response.status == 200
+    assert await response.json() == {"tracked": False, "why": "lit has no workspace there"}
     [event] = page.events("backlog.read")
-    assert event.outcome == "ok" and event.facts["tracked"] is False
+    assert event.outcome == "ok"
+    assert event.facts["tracked"] is False
 
 
 @pytest.mark.outside
 @real_lit
-async def test_the_read_is_lits_backlog_with_hands_summaries_and_asks_for_the_rest(page: Page, workspace: Workspace) -> None:
+async def test_the_read_is_lits_backlog_with_hands_summaries_and_asks_for_the_rest(
+    page: Page, workspace: Workspace
+) -> None:
     voice, mic, parser = epic(workspace, "Voice", "Fix the mic", "Fix the parser")
     read = await sighted(Lit(spawned_on(page.clock), os.environ), page.store, workspace.root)
     assert isinstance(read, Sighted)
@@ -749,15 +1047,23 @@ async def test_the_read_is_lits_backlog_with_hands_summaries_and_asks_for_the_re
     response = await page.client.get("/backlog/tickets", params={"project": str(workspace.root)}, headers=KEYED)
     assert response.status == 200
     [node] = (await response.json())["items"]
-    assert node["id"] == voice and node["summary"] is None
-    assert [(child["id"], child["summary"]) for child in node["children"]] == [(mic, f"Said of {mic}."), (parser, f"Said of {parser}.")]
+    assert node["id"] == voice
+    assert node["summary"] is None
+    assert [(child["id"], child["summary"]) for child in node["children"]] == [
+        (mic, f"Said of {mic}."),
+        (parser, f"Said of {parser}."),
+    ]
     [event] = page.events("backlog.read")
-    assert event.outcome == "ok" and event.facts["project"] == workspace.root and event.counts == {"tickets": 3, "summarised": 2}
+    assert event.outcome == "ok"
+    assert event.facts["project"] == workspace.root
+    assert event.counts == {"tickets": 3, "summarised": 2}
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_drop_ranks_the_ticket_in_lit_and_the_page_is_answered_with_lits_order(page: Page, workspace: Workspace) -> None:
+async def test_a_drop_ranks_the_ticket_in_lit_and_the_page_is_answered_with_lits_order(
+    page: Page, workspace: Workspace
+) -> None:
     _, mic, parser, docs = epic(workspace, "Voice", "Fix the mic", "Fix the parser", "Write the docs")
     assert workspace.order(mic, parser, docs) == [mic, parser, docs]
     status, body = await moved(page, workspace, docs, above=mic)
@@ -766,12 +1072,19 @@ async def test_a_drop_ranks_the_ticket_in_lit_and_the_page_is_answered_with_lits
     [node] = json.loads(body)["items"]
     assert [child["id"] for child in node["children"]] == [docs, mic, parser]
     status, _ = await moved(page, workspace, mic, below=parser)
-    assert status == 200 and workspace.order(mic, parser, docs) == [docs, parser, mic]
+    assert status == 200
+    assert workspace.order(mic, parser, docs) == [docs, parser, mic]
     first, second = page.events("backlog.ranked")
-    assert first.outcome == "ok" and (first.facts["ticket"], first.facts["place"], first.facts["ranked"]) == (docs, Place("above", mic), "yes")
+    assert first.outcome == "ok"
+    assert (first.facts["ticket"], first.facts["place"], first.facts["ranked"]) == (
+        docs,
+        Place("above", mic),
+        "yes",
+    )
     # What it showed after: the epic and its three tickets, none said yet.
     assert first.counts == {"tickets": 4, "summarised": 0}
-    assert second.outcome == "ok" and second.facts["place"] == Place("below", parser)
+    assert second.outcome == "ok"
+    assert second.facts["place"] == Place("below", parser)
 
 
 @pytest.mark.outside
@@ -780,7 +1093,8 @@ async def test_epics_are_dragged_among_themselves(page: Page, workspace: Workspa
     voice, *_ = epic(workspace, "Voice", "Fix the mic")
     wire, *_ = epic(workspace, "Wire", "Tap it")
     status, _ = await moved(page, workspace, wire, above=voice)
-    assert status == 200 and workspace.order(voice, wire) == [wire, voice]
+    assert status == 200
+    assert workspace.order(voice, wire) == [wire, voice]
 
 
 @pytest.mark.outside
@@ -791,9 +1105,11 @@ async def test_a_move_across_epics_is_refused_and_nothing_in_lit_moves(page: Pag
     before = workspace.order(voice, mic, wire, tap)
     # lit itself would carry this out by moving the Wire epic above the Voice one.
     status, body = await moved(page, workspace, tap, above=mic)
-    assert status == 400 and "not inside the same parent" in body
+    assert status == 400
+    assert "not inside the same parent" in body
     status, body = await moved(page, workspace, "nope", above=mic)
-    assert status == 400 and "no ticket nope" in body
+    assert status == 400
+    assert "no ticket nope" in body
     assert workspace.order(voice, mic, wire, tap) == before
     assert [event.outcome for event in page.events("backlog.ranked")] == ["failed", "failed"]
 
@@ -806,7 +1122,8 @@ async def test_a_deleted_epics_child_is_moved_among_the_roots(page: Page, worksp
     other, *_ = epic(workspace, "Other", "Another")
     workspace.lit("delete", gone, "--reason", "Dropped.")
     status, _ = await moved(page, workspace, left, below=root)
-    assert status == 200 and workspace.order(root, left, other) == [root, left, other]
+    assert status == 200
+    assert workspace.order(root, left, other) == [root, left, other]
 
 
 @pytest.mark.outside
@@ -817,36 +1134,50 @@ async def test_an_archived_epics_child_is_not_moved_among_the_roots(page: Page, 
     workspace.lit("archive", shelf, "--reason", "Later.")
     before = workspace.order(root, shelf, shelved)
     status, body = await moved(page, workspace, shelved, above=root)
-    assert status == 400 and "not inside the same parent" in body
+    assert status == 400
+    assert "not inside the same parent" in body
     assert workspace.order(root, shelf, shelved) == before
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_move_lit_makes_otherwise_because_the_backlog_changed_meanwhile_is_a_conflict(page: Page, workspace: Workspace, tmp_path: Path) -> None:
+async def test_a_move_lit_makes_otherwise_because_the_backlog_changed_meanwhile_is_a_conflict(
+    page: Page, workspace: Workspace, tmp_path: Path
+) -> None:
     voice, mic, parser = epic(workspace, "Voice", "Fix the mic", "Fix the parser")
     wire, *_ = epic(workspace, "Wire", "Tap it")
     # An agent puts the parser in the Wire epic between the page's read and its rank: lit ranks the Wire epic instead.
     stub_lit(tmp_path, rank=f"{LIT} parent set --child {parser} --parent {wire} >/dev/null")
     status, body = await moved(page, workspace, parser, above=mic)
     # What lit ranked instead is said in lit's own words, to the page and on the event; nothing is undone.
-    assert status == 409 and f"does not have {parser} above {mic}" in body and f"ranked the epic {wire} instead" in body
+    assert status == 409
+    assert f"does not have {parser} above {mic}" in body
+    assert f"ranked the epic {wire} instead" in body
     assert workspace.order(voice, wire) == [wire, voice]
     [event] = page.events("backlog.ranked")
-    assert event.outcome == "failed" and event.error == body
-    assert event.facts["ranked"] == "no" and f"ranked the epic {wire} instead" in str(event.facts["ranked_said"])
+    assert event.outcome == "failed"
+    assert event.error == body
+    assert event.facts["ranked"] == "no"
+    assert f"ranked the epic {wire} instead" in str(event.facts["ranked_said"])
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_rank_lit_fails_is_a_failure_carrying_lits_verdict(page: Page, workspace: Workspace, tmp_path: Path) -> None:
+async def test_a_rank_lit_fails_is_a_failure_carrying_lits_verdict(
+    page: Page, workspace: Workspace, tmp_path: Path
+) -> None:
     _, mic, parser = epic(workspace, "Voice", "Fix the mic", "Fix the parser")
     stub_lit(tmp_path, rank=refusing("workspace_busy", "the store is locked"))
     status, body = await moved(page, workspace, parser, above=mic)
-    assert status == 409 and body.startswith(f"the backlog lit holds after does not have {parser} above {mic}; lit rank") and "workspace_busy" in body
+    assert status == 409
+    assert body.startswith(f"the backlog lit holds after does not have {parser} above {mic}; lit rank")
+    assert "workspace_busy" in body
     assert workspace.order(mic, parser) == [mic, parser]
     [event] = page.events("backlog.ranked")
-    assert event.outcome == "failed" and event.error is not None and "workspace_busy" in event.error and event.facts["ranked"] == "no"
+    assert event.outcome == "failed"
+    assert event.error is not None
+    assert "workspace_busy" in event.error
+    assert event.facts["ranked"] == "no"
 
 
 @pytest.mark.outside
@@ -862,69 +1193,112 @@ async def test_a_lit_that_does_not_answer_in_its_bound_fails_the_read(page: Page
     assert not read.done(), f"the read ended before lit's bound was waited on: {read}"
     page.clock.advance(LIT_TIMEOUT_SECONDS)
     response = await read
-    assert response.status == 502 and "was killed with SIGKILL, because it ran past" in await response.text()
+    assert response.status == 502
+    assert "was killed with SIGKILL, because it ran past" in await response.text()
     [event] = page.events("backlog.read")
-    assert event.outcome == "failed" and event.error is not None and "was killed with SIGKILL, because it ran past" in event.error
+    assert event.outcome == "failed"
+    assert event.error is not None
+    assert "was killed with SIGKILL, because it ran past" in event.error
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_rank_in_a_project_lit_then_no_longer_tracks_is_not_known_and_says_why(page: Page, workspace: Workspace, tmp_path: Path) -> None:
+async def test_a_rank_in_a_project_lit_then_no_longer_tracks_is_not_known_and_says_why(
+    page: Page, workspace: Workspace, tmp_path: Path
+) -> None:
     _, mic, parser = epic(workspace, "Voice", "Fix the mic", "Fix the parser")
     # lit ranks, and the workspace is gone before the read after.
     stub_lit(tmp_path, rank=f'{LIT} "$@" || exit\nrm -rf .git\nexit 0')
     status, body = await moved(page, workspace, parser, above=mic)
-    assert status == 502 and body.startswith(f"whether lit holds {parser} above {mic} is not known; lit exited 0: ") and body.endswith(f"; and lit no longer tracks {workspace.root}: lit has no workspace there")
+    assert status == 502
+    assert body.startswith(f"whether lit holds {parser} above {mic} is not known; lit exited 0: ")
+    assert body.endswith(f"; and lit no longer tracks {workspace.root}: lit has no workspace there")
     [event] = page.events("backlog.ranked")
-    assert event.outcome == "failed" and event.error == body and event.facts["ranked"] == "unknown"
+    assert event.outcome == "failed"
+    assert event.error == body
+    assert event.facts["ranked"] == "unknown"
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_rank_whose_backlog_could_not_be_read_again_is_not_known(page: Page, workspace: Workspace, tmp_path: Path) -> None:
+async def test_a_rank_whose_backlog_could_not_be_read_again_is_not_known(
+    page: Page, workspace: Workspace, tmp_path: Path
+) -> None:
     _, mic, parser = epic(workspace, "Voice", "Fix the mic", "Fix the parser")
     ranked = tmp_path / "ranked"
     # lit ranks, and every read after it fails.
-    stub_lit(tmp_path, ls=f'if [ -e {ranked} ]; then\n{refusing("workspace_busy", "the store is locked")}\nfi', rank=f"touch {ranked}")
+    stub_lit(
+        tmp_path,
+        ls=f"if [ -e {ranked} ]; then\n{refusing('workspace_busy', 'the store is locked')}\nfi",
+        rank=f"touch {ranked}",
+    )
     status, body = await moved(page, workspace, parser, above=mic)
-    assert status == 502 and body.startswith(f"whether lit holds {parser} above {mic} is not known; lit exited 0: ") and f"the backlog in {workspace.root} could not be read" in body and "workspace_busy" in body
+    assert status == 502
+    assert body.startswith(f"whether lit holds {parser} above {mic} is not known; lit exited 0: ")
+    assert f"the backlog in {workspace.root} could not be read" in body
+    assert "workspace_busy" in body
     assert workspace.order(mic, parser) == [parser, mic]
     [event] = page.events("backlog.ranked")
-    assert event.outcome == "failed" and event.error == body and event.facts["ranked"] == "unknown"
+    assert event.outcome == "failed"
+    assert event.error == body
+    assert event.facts["ranked"] == "unknown"
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_rank_lit_is_killed_on_after_writing_it_is_a_drop_that_landed(page: Page, workspace: Workspace, tmp_path: Path) -> None:
+async def test_a_rank_lit_is_killed_on_after_writing_it_is_a_drop_that_landed(
+    page: Page, workspace: Workspace, tmp_path: Path
+) -> None:
     _, mic, parser = epic(workspace, "Voice", "Fix the mic", "Fix the parser")
     # lit writes the rank, then is killed before it can say so.
     stub_lit(tmp_path, rank=f'{LIT} "$@" >/dev/null\nkill -9 $$')
     status, _ = await moved(page, workspace, parser, above=mic)
-    assert status == 200 and workspace.order(mic, parser) == [parser, mic]
+    assert status == 200
+    assert workspace.order(mic, parser) == [parser, mic]
     [event] = page.events("backlog.ranked")
-    assert event.outcome == "ok" and event.facts["ranked"] == "yes" and "was ended by SIGKILL" in str(event.facts["ranked_said"])
+    assert event.outcome == "ok"
+    assert event.facts["ranked"] == "yes"
+    assert "was ended by SIGKILL" in str(event.facts["ranked_said"])
 
 
 @pytest.mark.outside
 @real_lit
-@pytest.mark.parametrize("listing, why", [(refusing("workspace_busy", "locked"), "workspace_busy"), ("echo not a listing", "a line of lit's listing is 6 fields")])
-async def test_a_read_lit_cannot_give_is_a_failure_on_the_page_and_its_event(page: Page, workspace: Workspace, tmp_path: Path, listing: str, why: str) -> None:
+@pytest.mark.parametrize(
+    ("listing", "why"),
+    [
+        (refusing("workspace_busy", "locked"), "workspace_busy"),
+        ("echo not a listing", "a line of lit's listing is 6 fields"),
+    ],
+)
+async def test_a_read_lit_cannot_give_is_a_failure_on_the_page_and_its_event(
+    page: Page, workspace: Workspace, tmp_path: Path, listing: str, why: str
+) -> None:
     stub_lit(tmp_path, ls=listing)
     response = await page.client.get("/backlog/tickets", params={"project": str(workspace.root)}, headers=KEYED)
     body = await response.text()
-    assert response.status == 502 and body.startswith(f"the backlog in {workspace.root} could not be read") and why in body
+    assert response.status == 502
+    assert body.startswith(f"the backlog in {workspace.root} could not be read")
+    assert why in body
     [event] = page.events("backlog.read")
-    assert event.outcome == "failed" and event.error is not None and why in event.error
+    assert event.outcome == "failed"
+    assert event.error is not None
+    assert why in event.error
 
 
 @pytest.mark.outside
-@pytest.mark.parametrize("body, why", [(b"{}", "one of above or below"), (b'{"project": "/", "ticket": "a", "above": "b", "below": "c"}', "never both")])
+@pytest.mark.parametrize(
+    ("body", "why"),
+    [(b"{}", "one of above or below"), (b'{"project": "/", "ticket": "a", "above": "b", "below": "c"}', "never both")],
+)
 async def test_a_move_the_page_cannot_send_is_refused_and_its_event_says_why(page: Page, body: bytes, why: str) -> None:
     response = await page.client.post("/backlog/rank", data=body, headers=KEYED)
     text = await response.text()
-    assert response.status == 400 and text.startswith("not moved: ") and why in text
+    assert response.status == 400
+    assert text.startswith("not moved: ")
+    assert why in text
     [event] = page.events("backlog.ranked")
-    assert event.outcome == "failed" and event.error == text
+    assert event.outcome == "failed"
+    assert event.error == text
 
 
 @pytest.mark.outside
@@ -938,15 +1312,25 @@ async def test_a_read_asks_for_a_pass_only_while_something_is_unsaid(page: Page,
     while due := page.store.reckon(read.described.thing()).due:
         page.store.keep({each.digest: f"Said of {each.id}." for each in due})
     again = await sighted(Lit(spawned_on(page.clock), os.environ), page.store, workspace.root)
-    assert isinstance(again, Sighted) and len(again.said) == 3
+    assert isinstance(again, Sighted)
+    assert len(again.said) == 3
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(page.store.wanted(), 0.2)
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_level_moves_the_ticket_into_its_topics_epic_for_it_made_beside_its_epic_the_first_time(page: Page, workspace: Workspace) -> None:
-    train, hey, custom, many = epic(workspace, "Train a new wake word", "Implement wake word mode", "Hey hands", "Many wake words", topic="wake-word")
+async def test_a_level_moves_the_ticket_into_its_topics_epic_for_it_made_beside_its_epic_the_first_time(
+    page: Page, workspace: Workspace
+) -> None:
+    train, hey, custom, many = epic(
+        workspace,
+        "Train a new wake word",
+        "Implement wake word mode",
+        "Hey hands",
+        "Many wake words",
+        topic="wake-word",
+    )
     items = await level(page, workspace, hey, "high")
     [high] = [node for node in items if node["title"] == "wake word - high"]
     # Made directly above the epic the ticket was in, and the ticket moved into it with its id.
@@ -957,25 +1341,50 @@ async def test_a_level_moves_the_ticket_into_its_topics_epic_for_it_made_beside_
     assert titled(items) == [("wake word - high", [hey, custom]), ("Train a new wake word", [many])]
     items = await level(page, workspace, hey, "low")
     # Made directly below the epic the ticket is in now: its topic's high one.
-    assert titled(items) == [("wake word - high", [custom]), ("wake word - low", [hey]), ("Train a new wake word", [many])]
+    assert titled(items) == [
+        ("wake word - high", [custom]),
+        ("wake word - low", [hey]),
+        ("Train a new wake word", [many]),
+    ]
     low = next(node["id"] for node in items if node["title"] == "wake word - low")
     assert workspace.order(high["id"], low, train) == [high["id"], low, train]
     first, second, third = page.events("backlog.leveled")
-    assert first.outcome == "ok" and (first.facts["ticket"], first.facts["level"], first.facts["epic"], first.facts["created"], first.facts["moved"]) == (hey, "high", high["id"], "yes", "yes")
-    assert second.outcome == "ok" and (second.facts["ticket"], second.facts["epic"], second.facts["created"]) == (custom, high["id"], "unneeded")
+    assert first.outcome == "ok"
+    assert (
+        first.facts["ticket"],
+        first.facts["level"],
+        first.facts["epic"],
+        first.facts["created"],
+        first.facts["moved"],
+    ) == (hey, "high", high["id"], "yes", "yes")
+    assert second.outcome == "ok"
+    assert (second.facts["ticket"], second.facts["epic"], second.facts["created"]) == (
+        custom,
+        high["id"],
+        "unneeded",
+    )
     # Alone in a new epic, or ranked below the ticket already there, it is last where it joins and needs no rank.
     assert (first.facts["placed"], second.facts["placed"]) == ("unneeded", "unneeded")
-    assert third.outcome == "ok" and (third.facts["level"], third.facts["epic"], third.facts["created"]) == ("low", low, "yes")
+    assert third.outcome == "ok"
+    assert (third.facts["level"], third.facts["epic"], third.facts["created"]) == (
+        "low",
+        low,
+        "yes",
+    )
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_level_the_ticket_is_at_already_is_refused_and_nothing_in_lit_moves(page: Page, workspace: Workspace) -> None:
+async def test_a_level_the_ticket_is_at_already_is_refused_and_nothing_in_lit_moves(
+    page: Page, workspace: Workspace
+) -> None:
     _, hey = epic(workspace, "Train a new wake word", "Hey hands", topic="wake-word")
     await level(page, workspace, hey, "normal")
     before = workspace.held()
     status, body = await leveled(page, workspace, hey, "normal")
-    assert status == 400 and body.startswith("not leveled: ") and "already in" in body
+    assert status == 400
+    assert body.startswith("not leveled: ")
+    assert "already in" in body
     # No ticket is made, ranked, or moved to another parent.
     assert workspace.held() == before
     assert [event.outcome for event in page.events("backlog.leveled")] == ["ok", "failed"]
@@ -983,13 +1392,18 @@ async def test_a_level_the_ticket_is_at_already_is_refused_and_nothing_in_lit_mo
 
 @pytest.mark.outside
 @real_lit
-async def test_a_move_lit_refuses_after_making_the_epic_says_the_epic_was_made_and_the_ticket_was_not_moved(page: Page, workspace: Workspace, tmp_path: Path) -> None:
+async def test_a_move_lit_refuses_after_making_the_epic_says_the_epic_was_made_and_the_ticket_was_not_moved(
+    page: Page, workspace: Workspace, tmp_path: Path
+) -> None:
     _, hey = epic(workspace, "Train a new wake word", "Hey hands", topic="wake-word")
     stub_lit(tmp_path, parent=refusing("workspace_busy", "the store is locked"))
     status, body = await leveled(page, workspace, hey, "high")
     [event] = page.events("backlog.leveled")
-    assert status == 409 and body.startswith(f"the backlog lit holds after does not have {hey} in {event.facts['epic']}; lit parent") and "workspace_busy" in body
-    assert event.outcome == "failed" and (event.facts["created"], event.facts["moved"]) == ("yes", "no")
+    assert status == 409
+    assert body.startswith(f"the backlog lit holds after does not have {hey} in {event.facts['epic']}; lit parent")
+    assert "workspace_busy" in body
+    assert event.outcome == "failed"
+    assert (event.facts["created"], event.facts["moved"]) == ("yes", "no")
     # The epic stands made and empty, and the next press puts the ticket in it rather than making another.
     unstub_lit(tmp_path)
     items = await level(page, workspace, hey, "high")
@@ -1000,18 +1414,29 @@ async def test_a_move_lit_refuses_after_making_the_epic_says_the_epic_was_made_a
 
 @pytest.mark.outside
 @real_lit
-async def test_a_move_lit_is_killed_on_after_writing_it_finishes_the_leveling(page: Page, workspace: Workspace, tmp_path: Path) -> None:
+async def test_a_move_lit_is_killed_on_after_writing_it_finishes_the_leveling(
+    page: Page, workspace: Workspace, tmp_path: Path
+) -> None:
     _, hey = epic(workspace, "Train a new wake word", "Hey hands", topic="wake-word")
     stub_lit(tmp_path, parent=f'{LIT} "$@" >/dev/null\nkill -9 $$')
     assert await leveled(page, workspace, hey, "low") == (204, "")
     [event] = page.events("backlog.leveled")
-    assert event.outcome == "ok" and (event.facts["created"], event.facts["moved"], event.facts["placed"]) == ("yes", "yes", "unneeded")
+    assert event.outcome == "ok"
+    assert (event.facts["created"], event.facts["moved"], event.facts["placed"]) == (
+        "yes",
+        "yes",
+        "unneeded",
+    )
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_level_epic_made_keeps_its_topics_levels_in_order_whatever_epic_the_ticket_is_in(page: Page, workspace: Workspace) -> None:
-    _, first, second, third = epic(workspace, "Train a new wake word", "Hey hands", "Many wake words", "Train your own", topic="wake-word")
+async def test_a_level_epic_made_keeps_its_topics_levels_in_order_whatever_epic_the_ticket_is_in(
+    page: Page, workspace: Workspace
+) -> None:
+    _, first, second, third = epic(
+        workspace, "Train a new wake word", "Hey hands", "Many wake words", "Train your own", topic="wake-word"
+    )
     await level(page, workspace, first, "low")
     # From the low epic, normal goes above it, not below.
     items = await level(page, workspace, first, "normal")
@@ -1021,39 +1446,65 @@ async def test_a_level_epic_made_keeps_its_topics_levels_in_order_whatever_epic_
     items = await level(page, workspace, third, "high")
     titles = [title for title, _ in titled(items)]
     assert titles == ["wake word - high", "wake word - normal", "wake word - low"]
-    exported = json.loads(subprocess.run([str(LIT), "export"], cwd=workspace.root, check=True, capture_output=True).stdout)
-    epics = [entry["title"] for entry in sorted(exported["issues"], key=lambda entry: entry["rank"]) if entry["issue_type"] == "epic"]
+    exported = json.loads(
+        (
+            await asyncio.to_thread(
+                subprocess.run, [str(LIT), "export"], cwd=workspace.root, check=True, capture_output=True
+            )
+        ).stdout
+    )
+    epics = [
+        entry["title"]
+        for entry in sorted(exported["issues"], key=lambda entry: entry["rank"])
+        if entry["issue_type"] == "epic"
+    ]
     assert epics == ["Train a new wake word", "wake word - high", "wake word - normal", "wake word - low"]
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_level_epic_made_from_a_topics_high_one_goes_between_it_and_the_topics_epic(page: Page, workspace: Workspace) -> None:
+async def test_a_level_epic_made_from_a_topics_high_one_goes_between_it_and_the_topics_epic(
+    page: Page, workspace: Workspace
+) -> None:
     train, first, second = epic(workspace, "Train a new wake word", "Hey hands", "Many wake words", topic="wake-word")
     await level(page, workspace, first, "high")
     await level(page, workspace, second, "low")
     items = await level(page, workspace, first, "normal")
     assert [title for title, _ in titled(items)] == ["wake word - normal", "wake word - low"]
     ids = {node["title"]: node["id"] for node in items}
-    exported = json.loads(subprocess.run([str(LIT), "export"], cwd=workspace.root, check=True, capture_output=True).stdout)
+    exported = json.loads(
+        (
+            await asyncio.to_thread(
+                subprocess.run, [str(LIT), "export"], cwd=workspace.root, check=True, capture_output=True
+            )
+        ).stdout
+    )
     high = next(entry["id"] for entry in exported["issues"] if entry["title"] == "wake word - high")
-    assert workspace.order(high, ids["wake word - normal"], ids["wake word - low"], train) == [high, ids["wake word - normal"], ids["wake word - low"], train]
+    assert workspace.order(high, ids["wake word - normal"], ids["wake word - low"], train) == [
+        high,
+        ids["wake word - normal"],
+        ids["wake word - low"],
+        train,
+    ]
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_ticket_leveled_out_of_its_epic_takes_the_emptied_epic_off_the_page(page: Page, workspace: Workspace) -> None:
+async def test_a_ticket_leveled_out_of_its_epic_takes_the_emptied_epic_off_the_page(
+    page: Page, workspace: Workspace
+) -> None:
     _, hey = epic(workspace, "Train a new wake word", "Hey hands", topic="wake-word")
     items = await level(page, workspace, hey, "normal")
     assert titled(items) == [("wake word - normal", [hey])]
     [event] = page.events("backlog.leveled")
-    assert event.outcome == "ok" and event.counts == {}
+    assert event.outcome == "ok"
+    assert event.counts == {}
 
 
 @pytest.mark.outside
 @real_lit
 @pytest.mark.parametrize(
-    "before_rank, status, ranked, moved",
+    ("before_rank", "status", "ranked", "moved"),
     [
         (refusing("workspace_busy", "the store is locked"), 409, "no", None),
         (f'{LIT} "$@" >/dev/null\nkill -9 $$', 204, "yes", "yes"),
@@ -1075,15 +1526,27 @@ async def test_a_rank_lit_fails_after_the_epic_is_made_is_settled_by_the_backlog
 
 @pytest.mark.outside
 @real_lit
-async def test_a_ticket_whose_epic_is_inside_an_archived_one_is_refused_before_lit_makes_anything(page: Page, workspace: Workspace) -> None:
+async def test_a_ticket_whose_epic_is_inside_an_archived_one_is_refused_before_lit_makes_anything(
+    page: Page, workspace: Workspace
+) -> None:
     room, *_ = epic(workspace, "Room", "Keep it", topic="room")
-    wake = workspace.lit("new", "--type", "epic", "--parent", room, "--title", "Train a new wake word", "--topic", "wake-word")
+    wake = workspace.lit(
+        "new", "--type", "epic", "--parent", room, "--title", "Train a new wake word", "--topic", "wake-word"
+    )
     hey = workspace.lit("new", "--parent", wake, "--title", "Hey hands", "--topic", "wake-word")
     # Archived, the room still frames the wake word epic's rank, and the tree draws that epic as a root.
     workspace.lit("archive", room, "--reason", "Later.")
     status, body = await leveled(page, workspace, hey, "high")
-    assert status == 400 and body.startswith("not leveled: ") and "under neither the roots nor an epic the backlog holds" in body
-    exported = json.loads(subprocess.run([str(LIT), "export"], cwd=workspace.root, check=True, capture_output=True).stdout)
+    assert status == 400
+    assert body.startswith("not leveled: ")
+    assert "under neither the roots nor an epic the backlog holds" in body
+    exported = json.loads(
+        (
+            await asyncio.to_thread(
+                subprocess.run, [str(LIT), "export"], cwd=workspace.root, check=True, capture_output=True
+            )
+        ).stdout
+    )
     assert not [entry for entry in exported["issues"] if entry["title"] == "wake word - high"]
     [event] = page.events("backlog.leveled")
     assert not {"created", "ranked", "moved", "placed"} & event.facts.keys()
@@ -1095,7 +1558,9 @@ async def test_a_ticket_whose_epic_is_inside_an_archived_one_is_refused_before_l
 
 @pytest.mark.outside
 @real_lit
-async def test_a_level_epic_whose_every_ticket_is_closed_is_finished_and_the_next_press_makes_the_level_another(page: Page, workspace: Workspace) -> None:
+async def test_a_level_epic_whose_every_ticket_is_closed_is_finished_and_the_next_press_makes_the_level_another(
+    page: Page, workspace: Workspace
+) -> None:
     _, hey, custom = epic(workspace, "Train a new wake word", "Hey hands", "Custom wake word", topic="wake-word")
     items = await level(page, workspace, hey, "high")
     finished = next(node["id"] for node in items if node["title"] == "wake word - high")
@@ -1103,13 +1568,16 @@ async def test_a_level_epic_whose_every_ticket_is_closed_is_finished_and_the_nex
     items = await level(page, workspace, custom, "high")
     # lit lists the epic it closed no more, so the press makes the level an epic of its own.
     [made] = [node["id"] for node in items if node["title"] == "wake word - high"]
-    assert made != finished and titled(items) == [("wake word - high", [custom])]
+    assert made != finished
+    assert titled(items) == [("wake word - high", [custom])]
     assert page.events("backlog.leveled")[1].facts["created"] == "yes"
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_level_epic_lit_archived_is_put_away_and_the_next_press_makes_the_level_another(page: Page, workspace: Workspace) -> None:
+async def test_a_level_epic_lit_archived_is_put_away_and_the_next_press_makes_the_level_another(
+    page: Page, workspace: Workspace
+) -> None:
     _, hey, custom = epic(workspace, "Train a new wake word", "Hey hands", "Custom wake word", topic="wake-word")
     items = await level(page, workspace, hey, "high")
     shelved = next(node["id"] for node in items if node["title"] == "wake word - high")
@@ -1120,24 +1588,53 @@ async def test_a_level_epic_lit_archived_is_put_away_and_the_next_press_makes_th
     assert titled(items) == [("Hey hands", []), ("wake word - high", [custom])]
     [made] = [node["id"] for node in items if node["title"] == "wake word - high"]
     assert made != shelved
-    exported = json.loads(subprocess.run([str(LIT), "export"], cwd=workspace.root, check=True, capture_output=True).stdout)
+    exported = json.loads(
+        (
+            await asyncio.to_thread(
+                subprocess.run, [str(LIT), "export"], cwd=workspace.root, check=True, capture_output=True
+            )
+        ).stdout
+    )
     # The archived epic is kept as lit archived it, holding what it held, and nothing is moved into it.
     [kept] = [entry for entry in exported["issues"] if entry["id"] == shelved]
     assert kept["archived_at"] is not None
-    assert {relation["src_id"] for relation in exported["relations"] if relation["type"] == "parent-child" and relation["dst_id"] == shelved} == {hey}
+    assert {
+        relation["src_id"]
+        for relation in exported["relations"]
+        if relation["type"] == "parent-child" and relation["dst_id"] == shelved
+    } == {hey}
     assert page.events("backlog.leveled")[1].facts["created"] == "yes"
 
 
 def exported_epics(workspace: Workspace) -> list[dict[str, Any]]:
-    exported = json.loads(subprocess.run([str(LIT), "export"], cwd=workspace.root, check=True, capture_output=True).stdout)
-    parents = {relation["src_id"]: relation["dst_id"] for relation in exported["relations"] if relation["type"] == "parent-child"}
-    return [{**entry, "parent": parents.get(entry["id"])} for entry in sorted(exported["issues"], key=lambda entry: entry["rank"]) if entry["issue_type"] == "epic"]
+    exported = json.loads(
+        subprocess.run([str(LIT), "export"], cwd=workspace.root, check=True, capture_output=True).stdout
+    )
+    parents = {
+        relation["src_id"]: relation["dst_id"]
+        for relation in exported["relations"]
+        if relation["type"] == "parent-child"
+    }
+    return [
+        {**entry, "parent": parents.get(entry["id"])}
+        for entry in sorted(exported["issues"], key=lambda entry: entry["rank"])
+        if entry["issue_type"] == "epic"
+    ]
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_ticket_leveled_into_an_epic_holding_others_is_ranked_last_there(page: Page, workspace: Workspace) -> None:
-    _, old, second, third = epic(workspace, "Train a new wake word", "Implement wake word mode", "Hey hands", "Many wake words", topic="wake-word")
+async def test_a_ticket_leveled_into_an_epic_holding_others_is_ranked_last_there(
+    page: Page, workspace: Workspace
+) -> None:
+    _, old, second, third = epic(
+        workspace,
+        "Train a new wake word",
+        "Implement wake word mode",
+        "Hey hands",
+        "Many wake words",
+        topic="wake-word",
+    )
     await level(page, workspace, second, "high")
     await level(page, workspace, third, "high")
     # The oldest ticket ranks above both, and lit keeps that rank when it moves it: it is ranked below them instead.
@@ -1149,8 +1646,14 @@ async def test_a_ticket_leveled_into_an_epic_holding_others_is_ranked_last_there
 @pytest.mark.outside
 @real_lit
 async def test_a_topic_in_two_frames_has_its_own_level_epics_in_each(page: Page, workspace: Workspace) -> None:
-    rooms = [workspace.lit("new", "--type", "epic", "--title", title, "--topic", topic) for title, topic in [("Kitchen", "kitchen"), ("Garage", "garage")]]
-    wakes = [workspace.lit("new", "--type", "epic", "--parent", room, "--title", "Wake word", "--topic", "wake-word") for room in rooms]
+    rooms = [
+        workspace.lit("new", "--type", "epic", "--title", title, "--topic", topic)
+        for title, topic in [("Kitchen", "kitchen"), ("Garage", "garage")]
+    ]
+    wakes = [
+        workspace.lit("new", "--type", "epic", "--parent", room, "--title", "Wake word", "--topic", "wake-word")
+        for room in rooms
+    ]
     tickets = [workspace.lit("new", "--parent", wake, "--title", "Hey hands", "--topic", "wake-word") for wake in wakes]
     for ticket in tickets:
         await level(page, workspace, ticket, "high")
@@ -1162,67 +1665,102 @@ async def test_a_topic_in_two_frames_has_its_own_level_epics_in_each(page: Page,
 
 @pytest.mark.outside
 @real_lit
-async def test_an_epic_made_that_the_read_after_does_not_hold_where_it_was_asked_is_a_failure(page: Page, workspace: Workspace, tmp_path: Path) -> None:
+async def test_an_epic_made_that_the_read_after_does_not_hold_where_it_was_asked_is_a_failure(
+    page: Page, workspace: Workspace, tmp_path: Path
+) -> None:
     other, *_ = epic(workspace, "Other", "Keep it", topic="other")
     _, hey = epic(workspace, "Train a new wake word", "Hey hands", topic="wake-word")
     # lit files the new epic inside another one than it was asked to.
     stub_lit(tmp_path, new=f'exec {LIT} "$@" --parent {other}')
     status, body = await leveled(page, workspace, hey, "high")
-    assert status == 409 and body.startswith("the backlog lit holds after does not have the epic wake word - high; lit exited 0: ")
+    assert status == 409
+    assert body.startswith("the backlog lit holds after does not have the epic wake word - high; lit exited 0: ")
     [event] = page.events("backlog.leveled")
-    assert event.facts["created"] == "no" and not {"ranked", "moved"} & event.facts.keys() and "epic" not in event.facts
+    assert event.facts["created"] == "no"
+    assert not {"ranked", "moved"} & event.facts.keys()
+    assert "epic" not in event.facts
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_project_lit_stops_tracking_once_the_epic_is_made_is_said_as_such(page: Page, workspace: Workspace, tmp_path: Path) -> None:
+async def test_a_project_lit_stops_tracking_once_the_epic_is_made_is_said_as_such(
+    page: Page, workspace: Workspace, tmp_path: Path
+) -> None:
     _, hey = epic(workspace, "Train a new wake word", "Hey hands", topic="wake-word")
     made = tmp_path / "made"
-    stub_lit(tmp_path, ls=f'if [ -e {made} ]; then\n{refusing("workspace_not_initialized", "no workspace")}\nfi', new=f"touch {made}")
+    stub_lit(
+        tmp_path,
+        ls=f"if [ -e {made} ]; then\n{refusing('workspace_not_initialized', 'no workspace')}\nfi",
+        new=f"touch {made}",
+    )
     status, body = await leveled(page, workspace, hey, "high")
-    assert status == 502 and body.startswith("whether lit holds the epic wake word - high is not known; lit exited 0: ") and body.endswith(f"; and lit no longer tracks {workspace.root}: lit has no workspace there")
+    assert status == 502
+    assert body.startswith("whether lit holds the epic wake word - high is not known; lit exited 0: ")
+    assert body.endswith(f"; and lit no longer tracks {workspace.root}: lit has no workspace there")
     [event] = page.events("backlog.leveled")
     assert event.facts["created"] == "unknown"
 
 
 async def noted(page: Page, workspace: Workspace, ticket: str, text: str) -> tuple[int, str]:
-    response = await page.client.post("/backlog/note", json={"project": str(workspace.root), "ticket": ticket, "text": text}, headers=KEYED)
+    response = await page.client.post(
+        "/backlog/note", json={"project": str(workspace.root), "ticket": ticket, "text": text}, headers=KEYED
+    )
     return response.status, await response.text()
 
 
 @pytest.mark.outside
 @real_lit
 @INSIDE_A_SESSION
-async def test_a_note_is_a_lit_comment_on_the_ticket_signed_by_the_person_not_a_session(page: Page, workspace: Workspace) -> None:
+async def test_a_note_is_a_lit_comment_on_the_ticket_signed_by_the_person_not_a_session(
+    page: Page, workspace: Workspace
+) -> None:
     _, hey = epic(workspace, "Train a new wake word", "Hey hands", topic="wake-word")
     assert await noted(page, workspace, hey, "  Say which word wakes it \n") == (204, "")
-    shown = subprocess.run([str(LIT), "show", hey], cwd=workspace.root, check=True, capture_output=True, text=True).stdout
+    shown = (
+        await asyncio.to_thread(
+            subprocess.run, [str(LIT), "show", hey], cwd=workspace.root, check=True, capture_output=True, text=True
+        )
+    ).stdout
     assert f"[{getpass.getuser()}] Say which word wakes it" in shown
     [event] = page.events("backlog.noted")
-    assert event.outcome == "ok" and (event.facts["ticket"], event.facts["chars"], event.facts["noted"]) == (hey, 23, "yes")
+    assert event.outcome == "ok"
+    assert (event.facts["ticket"], event.facts["chars"], event.facts["noted"]) == (
+        hey,
+        23,
+        "yes",
+    )
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_note_on_a_ticket_lit_does_not_hold_is_refused_before_lit_is_asked_to_keep_it(page: Page, workspace: Workspace) -> None:
+async def test_a_note_on_a_ticket_lit_does_not_hold_is_refused_before_lit_is_asked_to_keep_it(
+    page: Page, workspace: Workspace
+) -> None:
     status, body = await noted(page, workspace, "page-nope", "Split it")
     assert (status, body) == (404, f"not noted: lit holds no ticket page-nope in {workspace.root}")
     [event] = page.events("backlog.noted")
-    assert event.outcome == "failed" and "noted" not in event.facts
+    assert event.outcome == "failed"
+    assert "noted" not in event.facts
 
 
 @pytest.mark.outside
 @real_lit
 async def test_a_note_for_a_flag_is_refused_before_lit_is_asked(page: Page, workspace: Workspace) -> None:
     # lit would read it as its own flag, and `--help` exits 0 keeping nothing; no ticket lit holds is one.
-    assert await noted(page, workspace, "--help", "Split it") == (404, f"not noted: lit holds no ticket --help in {workspace.root}")
+    assert await noted(page, workspace, "--help", "Split it") == (
+        404,
+        f"not noted: lit holds no ticket --help in {workspace.root}",
+    )
     [event] = page.events("backlog.noted")
-    assert event.outcome == "failed" and "noted" not in event.facts
+    assert event.outcome == "failed"
+    assert "noted" not in event.facts
 
 
 def actors(workspace: Workspace) -> list[tuple[str, str]]:
     """Each change lit recorded, as what it did and who it says did it."""
-    exported = json.loads(subprocess.run([str(LIT), "export"], cwd=workspace.root, check=True, capture_output=True).stdout)
+    exported = json.loads(
+        subprocess.run([str(LIT), "export"], cwd=workspace.root, check=True, capture_output=True).stdout
+    )
     return [(event["action"], event["actor"]) for event in exported["events"]]
 
 
@@ -1235,31 +1773,44 @@ async def test_a_level_press_is_signed_by_the_person_even_inside_a_session(page:
     await level(page, workspace, hey, "high")
     # The epic it made and the move into it are the person's.
     made = actors(workspace)[before:]
-    assert made and {actor for _, actor in made} == {getpass.getuser()}
+    assert made
+    assert {actor for _, actor in made} == {getpass.getuser()}
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_comment_signed_by_no_one_is_the_sessions_hands_runs_in(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_comment_signed_by_no_one_is_the_sessions_hands_runs_in(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _, hey = epic(workspace, "Train a new wake word", "Hey hands", topic="wake-word")
     session = str(uuid.uuid4())
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
     # `hands file-tickets` comments as the session it is run from.
     await comment(Lit(spawned_on(VirtualClock()), os.environ), workspace.root, hey, "Seen again.", Inherited())
-    exported = json.loads(subprocess.run([str(LIT), "export"], cwd=workspace.root, check=True, capture_output=True).stdout)
+    exported = json.loads(
+        (
+            await asyncio.to_thread(
+                subprocess.run, [str(LIT), "export"], cwd=workspace.root, check=True, capture_output=True
+            )
+        ).stdout
+    )
     [said] = [each for each in exported["comments"] if each["body"] == "Seen again."]
-    assert session in said["created_by"] and getpass.getuser() not in said["created_by"]
+    assert session in said["created_by"]
+    assert getpass.getuser() not in said["created_by"]
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_note_lit_is_killed_on_after_keeping_it_is_kept(page: Page, workspace: Workspace, tmp_path: Path) -> None:
+async def test_a_note_lit_is_killed_on_after_keeping_it_is_kept(
+    page: Page, workspace: Workspace, tmp_path: Path
+) -> None:
     _, hey = epic(workspace, "Train a new wake word", "Hey hands", topic="wake-word")
     # lit keeps the comment, then dies before it can say so.
     stub_lit(tmp_path, comment=f'{LIT} "$@" >/dev/null\nkill -9 $$')
     assert await noted(page, workspace, hey, "Split it") == (204, "")
     [event] = page.events("backlog.noted")
-    assert event.outcome == "ok" and event.facts["noted"] == "yes"
+    assert event.outcome == "ok"
+    assert event.facts["noted"] == "yes"
 
 
 def lit_gone_after_reading(tmp_path: Path) -> None:
@@ -1271,57 +1822,81 @@ def lit_gone_after_reading(tmp_path: Path) -> None:
 
 @pytest.mark.outside
 @real_lit
-async def test_a_note_whose_lit_is_gone_for_the_write_says_nothing_was_noted(page: Page, workspace: Workspace, tmp_path: Path) -> None:
+async def test_a_note_whose_lit_is_gone_for_the_write_says_nothing_was_noted(
+    page: Page, workspace: Workspace, tmp_path: Path
+) -> None:
     _, hey = epic(workspace, "Train a new wake word", "Hey hands", topic="wake-word")
     lit_gone_after_reading(tmp_path)
     status, body = await noted(page, workspace, hey, "Split it")
-    assert status == 502 and body.startswith(f"not noted: lit could not be started in {workspace.root}: ")
+    assert status == 502
+    assert body.startswith(f"not noted: lit could not be started in {workspace.root}: ")
     [event] = page.events("backlog.noted")
-    assert event.outcome == "failed" and event.facts["noted"] == "no"
+    assert event.outcome == "failed"
+    assert event.facts["noted"] == "no"
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_rank_whose_lit_is_gone_for_the_write_says_nothing_was_moved(page: Page, workspace: Workspace, tmp_path: Path) -> None:
+async def test_a_rank_whose_lit_is_gone_for_the_write_says_nothing_was_moved(
+    page: Page, workspace: Workspace, tmp_path: Path
+) -> None:
     _, mic, parser = epic(workspace, "Voice", "Fix the mic", "Fix the parser")
     lit_gone_after_reading(tmp_path)
     status, body = await moved(page, workspace, parser, above=mic)
-    assert status == 502 and body.startswith(f"not moved: lit could not be started in {workspace.root}: ")
+    assert status == 502
+    assert body.startswith(f"not moved: lit could not be started in {workspace.root}: ")
     assert workspace.order(mic, parser) == [mic, parser]
     [event] = page.events("backlog.ranked")
-    assert event.outcome == "failed" and event.facts["ranked"] == "no"
+    assert event.outcome == "failed"
+    assert event.facts["ranked"] == "no"
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_level_whose_lit_is_gone_for_its_first_write_says_nothing_was_leveled(page: Page, workspace: Workspace, tmp_path: Path) -> None:
+async def test_a_level_whose_lit_is_gone_for_its_first_write_says_nothing_was_leveled(
+    page: Page, workspace: Workspace, tmp_path: Path
+) -> None:
     _, hey = epic(workspace, "Train a new wake word", "Hey hands", topic="wake-word")
     lit_gone_after_reading(tmp_path)
     status, body = await leveled(page, workspace, hey, "high")
-    assert status == 502 and body.startswith(f"not leveled: lit could not be started in {workspace.root}: ")
+    assert status == 502
+    assert body.startswith(f"not leveled: lit could not be started in {workspace.root}: ")
     [event] = page.events("backlog.leveled")
-    assert event.outcome == "failed" and event.facts["created"] == "no" and "moved" not in event.facts
+    assert event.outcome == "failed"
+    assert event.facts["created"] == "no"
+    assert "moved" not in event.facts
 
 
 @pytest.mark.outside
 @real_lit
 @INSIDE_A_SESSION
-async def test_a_drop_from_the_page_ranks_outside_the_session_hands_was_started_in(page: Page, workspace: Workspace, tmp_path: Path) -> None:
+async def test_a_drop_from_the_page_ranks_outside_the_session_hands_was_started_in(
+    page: Page, workspace: Workspace, tmp_path: Path
+) -> None:
     _, mic, parser = epic(workspace, "Voice", "Fix the mic", "Fix the parser")
     seen = tmp_path / "seen"
     # lit rank takes no --by, and still runs in the person's environment, not the session's.
     stub_lit(tmp_path, rank=f'echo "session=$CLAUDE_CODE_SESSION_ID" > {seen}')
     status, _ = await moved(page, workspace, parser, above=mic)
-    assert status == 200 and seen.read_text() == "session=\n"
+    assert status == 200
+    assert seen.read_text() == "session=\n"
 
 
 @pytest.mark.outside
 @real_lit
-async def test_a_note_saved_while_a_ticket_is_leveled_waits_its_turn_and_is_kept(page: Page, workspace: Workspace) -> None:
+async def test_a_note_saved_while_a_ticket_is_leveled_waits_its_turn_and_is_kept(
+    page: Page, workspace: Workspace
+) -> None:
     _, hey, custom = epic(workspace, "Train a new wake word", "Hey hands", "Custom wake word", topic="wake-word")
-    leveling, noting = await asyncio.gather(leveled(page, workspace, hey, "high"), noted(page, workspace, custom, "Say which word"))
+    leveling, noting = await asyncio.gather(
+        leveled(page, workspace, hey, "high"), noted(page, workspace, custom, "Say which word")
+    )
     assert (leveling, noting) == ((204, ""), (204, ""))
-    shown = subprocess.run([str(LIT), "show", custom], cwd=workspace.root, check=True, capture_output=True, text=True).stdout
+    shown = (
+        await asyncio.to_thread(
+            subprocess.run, [str(LIT), "show", custom], cwd=workspace.root, check=True, capture_output=True, text=True
+        )
+    ).stdout
     assert "Say which word" in shown
 
 

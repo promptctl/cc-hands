@@ -84,10 +84,12 @@ async def test_a_fetch_cut_short_leaves_no_file_to_be_taken_for_the_file(tmp_pat
     async with serving(cut) as pin:
         with pytest.raises(IncompleteRead):
             await asyncio.to_thread(fetched, tmp_path, pin)
-    assert list(tmp_path.iterdir()) == []
+    assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
 
 
-async def test_a_fetch_that_never_finishes_is_given_up_on_whatever_the_server_keeps_sending(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_fetch_that_never_finishes_is_given_up_on_whatever_the_server_keeps_sending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     stalled = asyncio.Event()
 
     async def drip(request: web.Request) -> web.StreamResponse:
@@ -113,4 +115,4 @@ async def test_a_fetch_that_never_finishes_is_given_up_on_whatever_the_server_ke
             assert [thread.name for thread in threading.enumerate() if thread.name == "fetching model.bin"] == []
         finally:
             stalled.set()
-    assert list(tmp_path.iterdir()) == []
+    assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []

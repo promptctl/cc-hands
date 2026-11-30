@@ -28,7 +28,33 @@ from typing import Literal
 from aiohttp import web
 
 from hands.sessions.audit import Record
-from hands.sessions.backlog import LEVELS, Backlog, Described, Epic, Level, Lit, LitFailed, Move, NewEpic, Person, Place, ProjectGone, Standing, Unfinished, Unlaunched, Untracked, Workspace, adopt, comment, make_epic, parse_level, rank, read_backlog, read_described, read_workspace
+from hands.sessions.backlog import (
+    LEVELS,
+    Backlog,
+    Described,
+    Epic,
+    Level,
+    Lit,
+    LitFailed,
+    Move,
+    NewEpic,
+    Person,
+    Place,
+    ProjectGone,
+    Standing,
+    Unfinished,
+    Unlaunched,
+    Untracked,
+    Workspace,
+    adopt,
+    comment,
+    make_epic,
+    parse_level,
+    rank,
+    read_backlog,
+    read_described,
+    read_workspace,
+)
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import annotate, count, fail
 from hands.voice.keyed import keyed
@@ -80,7 +106,9 @@ def parse_leveling(body: bytes) -> tuple[Path, str, Level]:
     except ValueError as error:
         raise Rejected(f"a leveling is JSON: {error}") from error
     match sent:
-        case {"project": str(project), "ticket": str(ticket), "level": str(named)} if (level := parse_level(named)) is not None:
+        case {"project": str(project), "ticket": str(ticket), "level": str(named)} if (
+            level := parse_level(named)
+        ) is not None:
             return parse_project(project), ticket, level
         case _:
             raise Rejected(f"a leveling is {{project, ticket, and level: one of {', '.join(LEVELS)}}}")
@@ -94,7 +122,9 @@ def parse_note(body: bytes) -> tuple[Path, str, str]:
     except ValueError as error:
         raise Rejected(f"a note is JSON: {error}") from error
     match sent:
-        case {"project": str(project), "ticket": str(ticket), "text": str(text)} if text.strip() and not any("\0" in part for part in (project, ticket, text)):
+        case {"project": str(project), "ticket": str(ticket), "text": str(text)} if text.strip() and not any(
+            "\0" in part for part in (project, ticket, text)
+        ):
             return parse_project(project), ticket, text.strip()
         case _:
             raise Rejected("a note is {project, ticket, and text: what it says, not blank}, none of them holding a NUL")
@@ -123,7 +153,16 @@ def drawn(read: Sighted) -> tuple[Node, ...]:
 
     def node(id: str) -> Node:
         ticket = backlog.tickets[id]
-        return Node(id, ticket.title, ticket.kind, ticket.status, ticket.parent, said.get(id), backlog.standing(id), held(backlog.children.get(id, ())))
+        return Node(
+            id,
+            ticket.title,
+            ticket.kind,
+            ticket.status,
+            ticket.parent,
+            said.get(id),
+            backlog.standing(id),
+            held(backlog.children.get(id, ())),
+        )
 
     def held(ids: tuple[str, ...]) -> tuple[Node, ...]:
         # A ticket is drawn; an epic only over what is drawn beneath it.
@@ -210,7 +249,9 @@ def backlog_routes(lit: Lit, store: SummaryStore, key: str, record: Record) -> l
             annotate(project=project, ticket=ticket, place=place)
             move = (await _before(TREE, lit, project)).move(ticket, place)
             # Settled by the backlog with its tickets' words, as it is answered with the backlog said as the page draws it.
-            after, _ = await writes.settled(lit, project, rank(lit, project, move, person), _beside("ranked", DESCRIBED, move))
+            after, _ = await writes.settled(
+                lit, project, rank(lit, project, move, person), _beside("ranked", DESCRIBED, move)
+            )
             return web.json_response(shown(sighting(store, project, after)))
 
     @keyed(lit.children.clock, "backlog.leveled", record, key)
@@ -228,20 +269,55 @@ def backlog_routes(lit: Lit, store: SummaryStore, key: str, record: Record) -> l
                     annotate(epic=epic)
                     _landed("unneeded", "created", "ranked")
                 case NewEpic(topic=topic, title=title, parent=frame, place=place) as new:
-                    now, epic = await writes.settled(lit, project, make_epic(lit, project, new, person), Write("created", TREE, lambda backlog: backlog.level_epics(topic, frame).get(level), f"the epic {title}"))
+                    now, epic = await writes.settled(
+                        lit,
+                        project,
+                        make_epic(lit, project, new, person),
+                        Write(
+                            "created",
+                            TREE,
+                            lambda backlog: backlog.level_epics(topic, frame).get(level),
+                            f"the epic {title}",
+                        ),
+                    )
                     annotate(epic=epic)
                     try:
                         move = now.move(epic, place)
                     except Rejected as error:
-                        raise Halted(409, f"lit made {epic}, {title}, at the bottom of its frame, and it cannot be ranked {place}: {error}") from error
+                        raise Halted(
+                            409,
+                            f"lit made {epic}, {title}, at the bottom of its frame, and it cannot be ranked {place}: {error}",
+                        ) from error
                     await writes.settled(lit, project, rank(lit, project, move, person), _beside("ranked", TREE, move))
-            now, _ = await writes.settled(lit, project, adopt(lit, project, ticket, epic, person), Write("moved", TREE, lambda backlog: epic if (moved := backlog.tickets.get(ticket)) is not None and moved.parent == epic else None, f"{ticket} in {epic}"))
+            now, _ = await writes.settled(
+                lit,
+                project,
+                adopt(lit, project, ticket, epic, person),
+                Write(
+                    "moved",
+                    TREE,
+                    lambda backlog: (
+                        epic if (moved := backlog.tickets.get(ticket)) is not None and moved.parent == epic else None
+                    ),
+                    f"{ticket} in {epic}",
+                ),
+            )
             # lit keeps a ticket's rank when it moves it, which falls anywhere among its new epic's: it is ranked below
             # the last of the others, unless it is the last there already, alone there included.
             match now.children.get(epic, ()):
                 case (*_, last) if last != ticket:
                     below = now.move(ticket, Place("below", last))
-                    await writes.settled(lit, project, rank(lit, project, below, person), Write("placed", TREE, lambda backlog: ticket if backlog.children.get(epic, ())[-1:] == (ticket,) else None, f"{ticket} last in {epic}"))
+                    await writes.settled(
+                        lit,
+                        project,
+                        rank(lit, project, below, person),
+                        Write(
+                            "placed",
+                            TREE,
+                            lambda backlog: ticket if backlog.children.get(epic, ())[-1:] == (ticket,) else None,
+                            f"{ticket} last in {epic}",
+                        ),
+                    )
                 case _:
                     _landed("unneeded", "placed")
             # The page drew the press when it was made and redraws nothing, so a leveling that holds is answered with nothing more.
@@ -263,10 +339,26 @@ def backlog_routes(lit: Lit, store: SummaryStore, key: str, record: Record) -> l
                 raise Halted(404, f"lit holds no ticket {ticket} in {project}")
             # The note is kept where the backlog after it holds one more of these words by the page's signer than before.
             held = _notes(before, ticket, text, person.name)
-            await writes.settled(lit, project, comment(lit, project, ticket, text, person), Write("noted", WORKSPACE, lambda workspace: text if _notes(workspace, ticket, text, person.name) > held else None, f"the note on {ticket}"))
+            await writes.settled(
+                lit,
+                project,
+                comment(lit, project, ticket, text, person),
+                Write(
+                    "noted",
+                    WORKSPACE,
+                    lambda workspace: text if _notes(workspace, ticket, text, person.name) > held else None,
+                    f"the note on {ticket}",
+                ),
+            )
             return web.Response(status=204)
 
-    return [web.get("/backlog", page_served), web.get("/backlog/tickets", read), web.post("/backlog/rank", ranked), web.post("/backlog/level", leveled), web.post("/backlog/note", noted)]
+    return [
+        web.get("/backlog", page_served),
+        web.get("/backlog/tickets", read),
+        web.post("/backlog/rank", ranked),
+        web.post("/backlog/level", leveled),
+        web.post("/backlog/note", noted),
+    ]
 
 
 class Halted(Exception):
@@ -373,7 +465,9 @@ class Writes:
         fail(said)
         return web.Response(status=status, text=said)
 
-    async def settled[R: Backlog | Workspace, T](self, lit: Lit, project: Path, writing: Awaitable[str], write: Write[R, T]) -> tuple[R, T]:
+    async def settled[R: Backlog | Workspace, T](
+        self, lit: Lit, project: Path, writing: Awaitable[str], write: Write[R, T]
+    ) -> tuple[R, T]:
         """What `lit` holds after `writing` made `write`, read as `write` is settled by, and what `write.holds` proves of
         it, and the step is "yes"; raises Halted where it does not hold there, and the step is "no", and where it cannot
         be read again to see, and the step stays "unknown" [LAW:no-silent-failure].

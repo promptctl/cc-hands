@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, Callable, Sequence
+from typing import override
 
 import pytest
 from pipecat.frames.frames import ErrorFrame, Frame, TTSAudioRawFrame, TTSUpdateSettingsFrame
@@ -47,10 +48,11 @@ class Spoke(FrameProcessor):
     `makes` says the sound of."""
 
     def __init__(self, clock: Clock, makes: Makes, said: Callable[[str], str] = lambda text: text) -> None:
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        super().__init__()  # (untyped in Pipecat)
         self._clock, self._makes, self._said = clock, makes, said
         self._voice = ""
 
+    @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         match frame:
@@ -74,7 +76,11 @@ async def test_each_saying_is_made_in_its_voice_in_order_at_the_recording_rate()
     sayings = [Saying(ALBA, "Hands here."), Saying(MARIUS, "Which review?"), Saying(ALBA, "Hands here.")]
     clock = VirtualClock()
     out = await render(clock, Spoke(clock, made(0.5)), sayings, fetched.append)
-    assert [(one.synthesis.voice, one.synthesis.text) for one in out] == [("alba", "Hands here."), ("marius", "Which review?"), ("alba", "Hands here.")]
+    assert [(one.synthesis.voice, one.synthesis.text) for one in out] == [
+        ("alba", "Hands here."),
+        ("marius", "Which review?"),
+        ("alba", "Hands here."),
+    ]
     assert [len(one.audio) for one in out] == [RATE // 2] * 3
     # A voice is fetched once, before any is said.
     assert fetched == [ALBA, MARIUS]
@@ -120,7 +126,16 @@ def errors(_: Synthesis) -> Sequence[Frame]:
         (errors, "the model raised"),
         (raises, "the filter raised"),
     ],
-    ids=["the TTS says it failed", "it made no sound", "its sound is at two rates", "its sound is in stereo", "it closes another synthesis", "the line is said as nothing", "it pushes an error", "a frame fails to process"],
+    ids=[
+        "the TTS says it failed",
+        "it made no sound",
+        "its sound is at two rates",
+        "its sound is in stereo",
+        "it closes another synthesis",
+        "the line is said as nothing",
+        "it pushes an error",
+        "a frame fails to process",
+    ],
 )
 async def test_a_saying_that_is_not_made_is_named_with_the_reason(makes: Makes, reason: str) -> None:
     clock = VirtualClock()
@@ -130,17 +145,21 @@ async def test_a_saying_that_is_not_made_is_named_with_the_reason(makes: Makes, 
 
 async def test_a_tts_that_says_nothing_is_named_when_the_wait_ends() -> None:
     clock = VirtualClock()
-    rendering = asyncio.create_task(render(clock, Spoke(clock, lambda _: []), [Saying(ALBA, "Hands here.")], lambda _: None, timeout=5.0))
+    rendering = asyncio.create_task(
+        render(clock, Spoke(clock, lambda _: []), [Saying(ALBA, "Hands here.")], lambda _: None, timeout=5.0)
+    )
     await clock.scheduled(5.0)
     clock.advance(5.0)
-    with pytest.raises(NotRendered, match="'Hands here.' in alba: nothing came of it in 5 s"):
+    with pytest.raises(NotRendered, match=r"'Hands here.' in alba: nothing came of it in 5 s"):
         await rendering
 
 
 async def test_a_saying_the_tts_changed_is_not_the_line_that_was_asked_for() -> None:
     clock = VirtualClock()
-    with pytest.raises(NotRendered, match="it said 'x.' in alba"):
-        await render(clock, Spoke(clock, made(0.1), said=lambda _: "x."), [Saying(ALBA, "`tests/x.py`")], lambda _: None)
+    with pytest.raises(NotRendered, match=r"it said 'x.' in alba"):
+        await render(
+            clock, Spoke(clock, made(0.1), said=lambda _: "x."), [Saying(ALBA, "`tests/x.py`")], lambda _: None
+        )
 
 
 async def test_a_voice_that_cannot_be_fetched_is_refused_before_any_is_said() -> None:
@@ -156,7 +175,11 @@ class Modelless(SaidInTTS):
     """hands' own TTS service, `run_tts` and the filter as built, with Pocket's model under them taken out."""
 
     def __init__(self, clock: Clock) -> None:
-        TTSService.__init__(self, settings=PocketTTSSettings(model=None, voice="alba", language=Language.EN), text_filters=[SpokenForm()])  # pyright: ignore[reportUnknownMemberType]
+        TTSService.__init__(
+            self,
+            settings=PocketTTSSettings(model=None, voice="alba", language=Language.EN),
+            text_filters=[SpokenForm()],
+        )
         self._clock = clock
 
 
@@ -168,23 +191,30 @@ def model_makes(monkeypatch: pytest.MonkeyPatch, frames: Sequence[Frame]) -> Non
     monkeypatch.setattr(PocketTTSService, "run_tts", run_tts)
 
 
-async def test_the_service_hands_speaks_with_is_rendered_in_the_order_it_makes_a_synthesis(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_service_hands_speaks_with_is_rendered_in_the_order_it_makes_a_synthesis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     model_makes(monkeypatch, [sound(0.5)])
     clock = VirtualClock()
     sayings = [Saying(ALBA, "Hands here."), Saying(MARIUS, "Which review?")]
     out = await render(clock, Modelless(clock), sayings, lambda _: None)
-    assert [(one.synthesis.voice, one.synthesis.text, len(one.audio)) for one in out] == [("alba", "Hands here.", RATE // 2), ("marius", "Which review?", RATE // 2)]
+    assert [(one.synthesis.voice, one.synthesis.text, len(one.audio)) for one in out] == [
+        ("alba", "Hands here.", RATE // 2),
+        ("marius", "Which review?", RATE // 2),
+    ]
 
 
 async def test_the_service_hands_speaks_with_says_what_its_model_failed_with(monkeypatch: pytest.MonkeyPatch) -> None:
     model_makes(monkeypatch, [ErrorFrame("the model raised")])
     clock = VirtualClock()
-    with pytest.raises(NotRendered, match="'Hands here.' in alba: .*the model raised"):
+    with pytest.raises(NotRendered, match=r"'Hands here.' in alba: .*the model raised"):
         await render(clock, Modelless(clock), [Saying(ALBA, "Hands here.")], lambda _: None)
 
 
-async def test_the_service_hands_speaks_with_filters_a_line_before_it_is_rendered(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_service_hands_speaks_with_filters_a_line_before_it_is_rendered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     model_makes(monkeypatch, [sound(0.5)])
     clock = VirtualClock()
-    with pytest.raises(NotRendered, match="it said .* in alba"):
+    with pytest.raises(NotRendered, match=r"it said .* in alba"):
         await render(clock, Modelless(clock), [Saying(ALBA, "Open `tests/x.py`.")], lambda _: None)

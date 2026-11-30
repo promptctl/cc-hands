@@ -15,5 +15,8 @@ def test_the_model_loads_and_prints_are_of_unit_length() -> None:
 
 def test_a_model_that_does_not_load_fails_loudly_naming_its_file(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(voiceprints, "FILE", "no_such_model.onnx")
-    with pytest.raises(RuntimeError, match="the voiceprint model no_such_model.onnx from csukuangfj/speaker-embedding-models at 0743f30"):
+    with pytest.raises(
+        RuntimeError,
+        match=r"the voiceprint model no_such_model.onnx from csukuangfj/speaker-embedding-models at 0743f30",
+    ):
         voiceprints.load()

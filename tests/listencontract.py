@@ -29,7 +29,9 @@ class World(Protocol):
 class ListenContract:
     """Subclassed with a `world` fixture of the World under test."""
 
-    async def test_a_hook_posted_is_answered_with_what_the_posting_answers_it_with_handed_its_event_and_body(self, world: World) -> None:
+    async def test_a_hook_posted_is_answered_with_what_the_posting_answers_it_with_handed_its_event_and_body(
+        self, world: World
+    ) -> None:
         heard: list[tuple[str, bytes]] = []
 
         async def posted(event: str, body: bytes) -> Mapping[str, object]:
@@ -48,5 +50,5 @@ class ListenContract:
         posting: asyncio.Future[Posting] = asyncio.get_running_loop().create_future()
         listener = await world.listen(posting)
         await listener.close()
-        with pytest.raises(OSError):
+        with pytest.raises(OSError, match=r"no listener is up|Cannot connect to host"):
             await world.post(listener, EVENT, BODY)

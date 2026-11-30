@@ -51,7 +51,10 @@ class Reader:
         compared for one never holds up another's hook.
         """
         async with self._reading:
-            performing = [self._apply(reported) for reported in self._statuses.read(self._sessions.live_ids(), self._sessions.live_session)]
+            performing = [
+                self._apply(reported)
+                for reported in self._statuses.read(self._sessions.live_ids(), self._sessions.live_session)
+            ]
             performing += [self._apply(transcribed) for transcribed in await self._tails.catch_up()]
         return performing
 

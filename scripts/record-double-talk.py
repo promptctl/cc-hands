@@ -105,13 +105,28 @@ MIDDLE = (
     Reply("I can hear you. Say the next step when you are ready."),
 )
 # The person says some of hands' own words where hands says them.
-DOUBLE_TALK = Script(MIDDLE, (Said("No, the build is broken.", Alongside(1, "the build is")), Said("Say the next step again.", Alongside(2, "Say the next step"))))
+DOUBLE_TALK = Script(
+    MIDDLE,
+    (
+        Said("No, the build is broken.", Alongside(1, "the build is")),
+        Said("Say the next step again.", Alongside(2, "Say the next step")),
+    ),
+)
 # The person says only hands' own words, the whole of each line, as hands says them.
-SAME_WORDS = Script(MIDDLE, (Said("the build is green", Alongside(1, "the build is green")), Said("Say the next step when you are ready.", Alongside(2, "Say the next step when you are ready."))))
+SAME_WORDS = Script(
+    MIDDLE,
+    (
+        Said("the build is green", Alongside(1, "the build is green")),
+        Said("Say the next step when you are ready.", Alongside(2, "Say the next step when you are ready.")),
+    ),
+)
 # A reply hands says alone, and after a pause longer than any between sentences of one reply, another a person cuts into as
 # it opens.
 OPENING = Script(
-    (Reply("Hands here. Starting houdini-mcp and opening macklebox now."), Reply("Checking the speech models before we continue with the release.", 4.0)),
+    (
+        Reply("Hands here. Starting houdini-mcp and opening macklebox now."),
+        Reply("Checking the speech models before we continue with the release.", 4.0),
+    ),
     (Said("Wait, stop, that is not what I asked.", Into(1, 0.0)),),
 )
 # A "no", a "stop" and a "yes", one word over each reply.
@@ -128,7 +143,9 @@ TWO_VOICES = Script(
 # Long sentences, with no person anywhere: only hands, to be taken out.
 LONG_AND_SLOW = Script(
     (
-        Reply("I have read the three files you pointed me at, and before I change anything, I want to walk through what I found, slowly, one piece at a time, so that you can stop me if I have anything wrong."),
+        Reply(
+            "I have read the three files you pointed me at, and before I change anything, I want to walk through what I found, slowly, one piece at a time, so that you can stop me if I have anything wrong."
+        ),
         Reply(
             "The first file builds the list of sessions, the second decides which of them should speak next, and the third, which is the one I am least sure about, writes the answer back to the terminal where you are working.",
             1.5,
@@ -139,7 +156,13 @@ LONG_AND_SLOW = Script(
 # A reply, and after it hands silent while the person speaks, a long sentence and then a short word.
 ALONE = Script(
     (Reply("Hands here. Starting houdini-mcp and opening macklebox now."),),
-    (Said("The build is broken on the branch I pushed this morning, so please hold the deploy until I have looked at it.", After(0, 2.5)), Said("Yes.", After(0, 13.0))),
+    (
+        Said(
+            "The build is broken on the branch I pushed this morning, so please hold the deploy until I have looked at it.",
+            After(0, 2.5),
+        ),
+        Said("Yes.", After(0, 13.0)),
+    ),
 )
 # Each take's script, and hands' gain to the speaker: 1 at the desk, 0 as in headphones.
 TAKES = {
@@ -187,11 +210,18 @@ def speaker_up(was_muted: bool) -> Generator[None]:
 
 def main(fixture: Path, script: Script, gain: float) -> None:
     was_muted = speaker_muted()  # before the synthesis, so an output with no mute fails at once
-    sayings = [*(Saying(parse_voice(reply.voice), reply.text) for reply in script.hands), *(Saying(parse_voice(PERSON), line.text) for line in script.person)]
+    sayings = [
+        *(Saying(parse_voice(reply.voice), reply.text) for reply in script.hands),
+        *(Saying(parse_voice(PERSON), line.text) for line in script.person),
+    ]
     made_by_hands = asyncio.run(rendering(sayings))
     heard_by_hands, said_by_person = made_by_hands[: len(script.hands)], made_by_hands[len(script.hands) :]
     made = [one.audio for one in heard_by_hands]
-    onsets = list(np.cumsum([LEAD, *(len(audio) / RATE + reply.pause for audio, reply in zip(made[:-1], script.hands[1:], strict=True))]))
+    onsets = list(
+        np.cumsum(
+            [LEAD, *(len(audio) / RATE + reply.pause for audio, reply in zip(made[:-1], script.hands[1:], strict=True))]
+        )
+    )
     lines = list(zip(script.person, (one.audio for one in said_by_person), strict=True))
 
     def begins(line: Said, audio: np.ndarray) -> float:
@@ -199,26 +229,36 @@ def main(fixture: Path, script: Script, gain: float) -> None:
             case Alongside(reply, words):
                 # The line's words begin where hands', placed by its characters at Pocket TTS's own pace, begin.
                 text = script.hands[reply].text
-                return onsets[reply] + text.index(words) / len(text) * len(made[reply]) / RATE - line.text.index(words) / len(line.text) * len(audio) / RATE
+                return (
+                    onsets[reply]
+                    + text.index(words) / len(text) * len(made[reply]) / RATE
+                    - line.text.index(words) / len(line.text) * len(audio) / RATE
+                )
             case Into(reply, seconds):
                 return onsets[reply] + seconds
             case After(reply, seconds):
                 return onsets[reply] + len(made[reply]) / RATE + seconds
 
     starts = [begins(line, audio) for line, audio in lines]
-    ends = [start + len(audio) / RATE for start, (_, audio) in zip(starts, lines)]
+    ends = [start + len(audio) / RATE for start, (_, audio) in zip(starts, lines, strict=True)]
     # [LAW:no-silent-failure] a line begun before the take, or over the person's own line before it, is a script that does not say what it plays.
     if any(start < 0 or start < before for start, before in zip(starts, [0.0, *ends], strict=False)):
-        raise ValueError("the person's lines do not follow one another from the start of the take: " + "; ".join(f"{line.text!r} {start:.2f}-{end:.2f} s" for (line, _), start, end in zip(lines, starts, ends)))
+        raise ValueError(
+            "the person's lines do not follow one another from the start of the take: "
+            + "; ".join(
+                f"{line.text!r} {start:.2f}-{end:.2f} s"
+                for (line, _), start, end in zip(lines, starts, ends, strict=True)
+            )
+        )
     length = round((max([onsets[-1] + len(made[-1]) / RATE, *ends]) + TAIL) * RATE)
     hands = np.zeros(length, np.float32)
     sentence = np.full(length, -1)
-    for index, (onset, audio) in enumerate(zip(onsets, made)):
+    for index, (onset, audio) in enumerate(zip(onsets, made, strict=True)):
         at = round(onset * RATE)
         hands[at : at + len(audio)] = audio
         sentence[at : at + len(audio)] = index
     other = np.zeros(length, np.float32)
-    for start, (_, audio) in zip(starts, lines):
+    for start, (_, audio) in zip(starts, lines, strict=True):
         at = round(start * RATE)
         other[at : at + len(audio)] = audio[: length - at]
     syntheses = [one.synthesis for one in heard_by_hands]
@@ -237,7 +277,11 @@ def main(fixture: Path, script: Script, gain: float) -> None:
         chunk = out[2 * start : 2 * stop].ljust(2 * frames, b"\0")
         # As hands' speaker gives the canceller: a playhead for each sentence the buffer holds any of, where in it the
         # buffer's first sample of it is.
-        playheads = tuple(Playhead(syntheses[at], max(start / RATE - onsets[at], 0.0)) for at in dict.fromkeys(sentence[start:stop].tolist()) if at >= 0)
+        playheads = tuple(
+            Playhead(syntheses[at], max(start / RATE - onsets[at], 0.0))
+            for at in dict.fromkeys(sentence[start:stop].tolist())
+            if at >= 0
+        )
         echo.played(reference[2 * start : 2 * stop].ljust(2 * frames, b"\0"), RATE, 1, playheads)
         if stop >= length:
             done.set()
@@ -253,28 +297,56 @@ def main(fixture: Path, script: Script, gain: float) -> None:
 
     with speaker_up(was_muted):
         audio = pyaudio.PyAudio()
-        listening = audio.open(format=pyaudio.paInt16, channels=1, rate=RATE, input=True, frames_per_buffer=BUFFER, stream_callback=microphone)
+        listening = audio.open(
+            format=pyaudio.paInt16,
+            channels=1,
+            rate=RATE,
+            input=True,
+            frames_per_buffer=BUFFER,
+            stream_callback=microphone,
+        )
         time.sleep(0.2)
-        speaking = audio.open(format=pyaudio.paInt16, channels=1, rate=RATE, output=True, frames_per_buffer=BUFFER, stream_callback=speaker)
+        speaking = audio.open(
+            format=pyaudio.paInt16,
+            channels=1,
+            rate=RATE,
+            output=True,
+            frames_per_buffer=BUFFER,
+            stream_callback=speaker,
+        )
         done.wait()
         time.sleep(0.5)
         speaking.close()
         listening.close()
         audio.terminate()
 
-    as_float = lambda raw: np.frombuffer(bytes(raw), np.int16).astype(np.float32) / 32768  # noqa: E731
+    def as_float(raw: bytes | bytearray) -> np.ndarray:
+        return np.frombuffer(bytes(raw), np.int16).astype(np.float32) / 32768
+
     channels = np.stack([as_float(heard), as_float(captured), as_float(track(tuple(played)))], axis=1)
     soundfile.write(f"{fixture}.flac", channels, RATE, subtype="PCM_16")
     # Where the speaker's timeline falls on the recording's, which began as the microphone opened: the first slot the
     # canceller matched with hands' speech, less how far into its sentence that was and when the sentence began: to
     # within a 20 ms buffer, and early by it, not late, as the buffer a sentence begins in is placed at its start.
     first = next(reference for reference in played if reference is not None)
-    offset = played.index(first) * SLOT / RATE - first.playheads[0].into - onsets[syntheses.index(first.playheads[0].synthesis)]
-    slots = [None if reference is None else [syntheses.index(reference.playheads[0].synthesis), round(reference.playheads[0].into, 3)] for reference in played]
+    offset = (
+        played.index(first) * SLOT / RATE
+        - first.playheads[0].into
+        - onsets[syntheses.index(first.playheads[0].synthesis)]
+    )
+    slots = [
+        None
+        if reference is None
+        else [syntheses.index(reference.playheads[0].synthesis), round(reference.playheads[0].into, 3)]
+        for reference in played
+    ]
     described = {
         "hands": [reply.text for reply in script.hands],
         "voices": [reply.voice for reply in script.hands],
-        "other": [{"text": line.text, "start": round(start + offset, 3)} for (line, _), start in zip(lines, starts)],
+        "other": [
+            {"text": line.text, "start": round(start + offset, 3)}
+            for (line, _), start in zip(lines, starts, strict=True)
+        ],
         "played": slots,
     }
     fixture.with_suffix(".json").write_text(json.dumps(described) + "\n")

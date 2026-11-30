@@ -7,11 +7,10 @@ from pathlib import Path
 
 import pytest
 from aiohttp import web
-
-from hands.brain import pinned
 from fixtures import pins
 from npm_registry import REGISTRY
 
+from hands.brain import pinned
 
 pytestmark = pytest.mark.outside
 
@@ -32,7 +31,10 @@ def package(**members: bytes) -> bytes:
 @pytest.fixture
 async def registry() -> AsyncIterator[Callable[[str], pinned.Source]]:
     """A stand-in for npm's registry, serving a package with the pin and one without: the source of each by its name."""
-    packages = {"whole": package(**{"package.json": b"{}", "claude": RELEASE}), "without": package(**{"package.json": b"{}"})}
+    packages = {
+        "whole": package(**{"package.json": b"{}", "claude": RELEASE}),
+        "without": package(**{"package.json": b"{}"}),
+    }
 
     async def tarball(request: web.Request) -> web.Response:
         return web.Response(body=packages[request.match_info["name"]])
@@ -44,15 +46,24 @@ async def registry() -> AsyncIterator[Callable[[str], pinned.Source]]:
     site = web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
     [(_, port)] = runner.addresses
-    yield lambda name: pinned.Source(url=lambda _version, _built: f"http://127.0.0.1:{port}/{name}.tgz", fetch=REGISTRY.fetch, failures=REGISTRY.failures)
+    yield lambda name: pinned.Source(
+        url=lambda _version, _built: f"http://127.0.0.1:{port}/{name}.tgz",
+        fetch=REGISTRY.fetch,
+        failures=REGISTRY.failures,
+    )
     await runner.cleanup()
 
 
-async def test_the_pin_is_read_out_of_its_package_and_a_package_without_it_is_refused_leaving_nothing(tmp_path: Path, registry: Callable[[str], pinned.Source]) -> None:
+async def test_the_pin_is_read_out_of_its_package_and_a_package_without_it_is_refused_leaving_nothing(
+    tmp_path: Path, registry: Callable[[str], pinned.Source]
+) -> None:
     pin = pins.of(RELEASE)
-    with pytest.raises(pinned.Uninstallable, match=r"^could not fetch http://127\.0\.0\.1:\d+/without\.tgz: ExtractError\('the package holds no package/claude file'\)$"):
+    with pytest.raises(
+        pinned.Uninstallable,
+        match=r"^could not fetch http://127\.0\.0\.1:\d+/without\.tgz: ExtractError\('the package holds no package/claude file'\)$",
+    ):
         await pinned.install(tmp_path, pin, registry("without"))
     assert list(pin.claude(tmp_path).parent.iterdir()) == []
     installed = await pinned.install(tmp_path, pin, registry("whole"))
-    assert installed.fetched and pin.verified(tmp_path).path.read_bytes() == RELEASE
-
+    assert installed.fetched
+    assert pin.verified(tmp_path).path.read_bytes() == RELEASE

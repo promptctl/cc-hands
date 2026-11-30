@@ -78,7 +78,14 @@ class Terminals(Protocol):
         """Whether pane `pane` of the server at `socket` still runs its process."""
         ...
 
-    async def open(self, session: str, folder: Path, command: Sequence[str], window: Mapping[str, str], environment: Mapping[str, str]) -> Opened | Unopened | Unanswered:
+    async def open(
+        self,
+        session: str,
+        folder: Path,
+        command: Sequence[str],
+        window: Mapping[str, str],
+        environment: Mapping[str, str],
+    ) -> Opened | Unopened | Unanswered:
         """Open a detached window of tmux session `session`, in `folder`, running `command` with the variables of `window`
         set, making the session where there is none, in the server a `tmux` run in `environment` reaches, as tmux picks
         it: the one its $TMUX names, or else its default one. A server this starts takes `environment` as every window's.

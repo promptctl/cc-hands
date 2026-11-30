@@ -4,6 +4,7 @@ and children spawned, and a Mac with no managed policy (fakemachine.py)."""
 from collections.abc import Sequence
 
 from fakemachine import UNMANAGED
+
 from hands.clock import Clock
 from hands.daemon import cli
 

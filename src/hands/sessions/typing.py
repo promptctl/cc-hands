@@ -46,7 +46,14 @@ class Typist:
     def command(self, command: Command) -> None:
         """Type a slash command into the session's input and press Return: the command as keys, and its arguments
         pasted behind it, so a long paste Claude Code folds into a placeholder cannot fold the command in with it."""
-        self._ask({"pid": self.pid, "kind": "command", "command": command.word, "text": "" if command.args is None else str(command.args)})
+        self._ask(
+            {
+                "pid": self.pid,
+                "kind": "command",
+                "command": command.word,
+                "text": "" if command.args is None else str(command.args),
+            }
+        )
 
     def press(self, key: Keystroke) -> None:
         """Press one named chord."""
@@ -70,16 +77,22 @@ class Typist:
                 said = connection.makefile("rb").readline()
             except OSError as error:
                 # [LAW:no-silent-failure] fritter has the request, and may have typed it before its answer was lost.
-                raise Unconfirmed(f"the fritter wrapping {self.pid} at {self.socket} was asked to type and never said whether it did: {error}") from error
+                raise Unconfirmed(
+                    f"the fritter wrapping {self.pid} at {self.socket} was asked to type and never said whether it did: {error}"
+                ) from error
         match _answer(said):
             case {"ok": True}:
                 return
             case {"ok": False, "reason": str() as reason}:
                 raise Untyped(f"the fritter wrapping {self.pid} did not type: {reason}")
             case b"":
-                raise Unconfirmed(f"the fritter wrapping {self.pid} at {self.socket} was asked to type and hung up without saying whether it did")
+                raise Unconfirmed(
+                    f"the fritter wrapping {self.pid} at {self.socket} was asked to type and hung up without saying whether it did"
+                )
             case other:
-                raise Unconfirmed(f"the fritter wrapping {self.pid} at {self.socket} was asked to type and answered {other!r}, which says neither")
+                raise Unconfirmed(
+                    f"the fritter wrapping {self.pid} at {self.socket} was asked to type and answered {other!r}, which says neither"
+                )
 
 
 def _answer(said: bytes) -> object:

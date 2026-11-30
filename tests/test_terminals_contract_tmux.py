@@ -17,6 +17,7 @@ from itertools import count
 from pathlib import Path
 
 import pytest
+from terminalscontract import DRAWN, VALUE, VARIABLE, Ending, TerminalsContract
 
 from hands.clock import SYSTEM
 from hands.core.effects import Fritter, Writer
@@ -26,7 +27,6 @@ from hands.sessions.panes import socket_directory
 from hands.sessions.terminals import Opened, Unopened, Untyped
 from hands.sessions.tmux import TYPING, TmuxExit, TmuxTerminals, ran_at
 from hands.sessions.typing import FritterSockets, Typist
-from terminalscontract import DRAWN, VALUE, VARIABLE, Ending, TerminalsContract
 
 pytestmark = pytest.mark.outside
 
@@ -65,7 +65,13 @@ class Tmux:
         assert tmux is not None, "the contract is held to tmux, and no tmux is on the PATH"
         self._tmux = tmux
         # A server started with no config of the user's: none under this home, nor under its XDG one. Outside tmux.
-        self._environment = {"PATH": os.environ["PATH"], "TMUX_TMPDIR": str(root), "HOME": str(root), "XDG_CONFIG_HOME": str(root), "TERM": "xterm-256color"}
+        self._environment = {
+            "PATH": os.environ["PATH"],
+            "TMUX_TMPDIR": str(root),
+            "HOME": str(root),
+            "XDG_CONFIG_HOME": str(root),
+            "TERM": "xterm-256color",
+        }
         self.terminals = TmuxTerminals(SpawnedChildren(SYSTEM, lambda _: None), Path(tmux), PATIENT, PATIENT)
         self.fritters = FritterSockets(PATIENT)
         self._names = count()
@@ -111,7 +117,9 @@ class Tmux:
             case "dead":
                 self._ask("set-option", "-p", "-t", window.pane, "remain-on-exit", "on")
                 os.kill(self.pid(window), signal.SIGKILL)
-                await self._until(lambda: self._ask("display-message", "-p", "-t", window.pane, "#{pane_dead}").strip() == "1")
+                await self._until(
+                    lambda: self._ask("display-message", "-p", "-t", window.pane, "#{pane_dead}").strip() == "1"
+                )
             case "closed":
                 os.kill(self.pid(window), signal.SIGKILL)
                 await self._until(lambda: window.pane not in self._ask("list-panes", "-a", "-F", "#{pane_id}").split())
@@ -120,7 +128,17 @@ class Tmux:
         self._ask("select-window", "-t", window.pane)
         primary, secondary = os.openpty()
         fcntl.ioctl(secondary, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-        self._clients.append(subprocess.Popen([self._tmux, "-S", str(self.socket), "attach-session", "-t", window.pane], stdin=secondary, stdout=secondary, stderr=secondary, env=self._environment, start_new_session=True))
+        self._clients.append(
+            await asyncio.to_thread(
+                subprocess.Popen,
+                [self._tmux, "-S", str(self.socket), "attach-session", "-t", window.pane],
+                stdin=secondary,
+                stdout=secondary,
+                stderr=secondary,
+                env=self._environment,
+                start_new_session=True,
+            )
+        )
         device = os.fstat(secondary).st_rdev
         os.close(secondary)
         self._primaries.append(primary)
@@ -191,7 +209,13 @@ class Tmux:
 
     async def _opened(self, session: str, wrapper: list[str], environment: Mapping[str, str]) -> tuple[Opened, Path]:
         where = self._root / f"w{next(self._names)}"
-        opened = await self.terminals.open(session, self._root, [*wrapper, sys.executable, "-c", RECORDER, str(where), DRAWN, VARIABLE], {VARIABLE: VALUE}, {**self._environment, **environment})
+        opened = await self.terminals.open(
+            session,
+            self._root,
+            [*wrapper, sys.executable, "-c", RECORDER, str(where), DRAWN, VARIABLE],
+            {VARIABLE: VALUE},
+            {**self._environment, **environment},
+        )
         assert isinstance(opened, Opened), opened
         self._recorders[opened.pane] = where
         await self._until(lambda: (where / "pid").exists() and (where / "tty").exists())
@@ -200,7 +224,9 @@ class Tmux:
         return opened, where
 
     def _ask(self, *arguments: str) -> str:
-        return subprocess.run([self._tmux, "-S", str(self.socket), *arguments], capture_output=True, text=True, check=True).stdout
+        return subprocess.run(
+            [self._tmux, "-S", str(self.socket), *arguments], capture_output=True, text=True, check=True
+        ).stdout
 
     async def _until(self, done: Callable[[], bool]) -> None:
         # [LAW:no-ambient-temporal-coupling] no deadline of the world's own: the suite's timeout ends a wait that never does.
@@ -246,8 +272,35 @@ async def test_tmux_stops_a_list_at_its_first_failure_having_printed_what_ran_be
     window = await world.window("play")
     tmux, children = shutil.which("tmux"), SpawnedChildren(SYSTEM, lambda _: None)
     assert tmux is not None
-    partway = await ran_at(children, Path(tmux), world.socket, ["display-message", "-p", TYPING, ";", "paste-buffer", "-b", "hands-none", "-t", window.pane, ";", "send-keys", "-t", window.pane, "Enter"], PATIENT)
-    before = await ran_at(children, Path(tmux), world.socket, ["send-keys", "-t", "%999999", "-l", "", ";", "display-message", "-p", TYPING], PATIENT)
+    partway = await ran_at(
+        children,
+        Path(tmux),
+        world.socket,
+        [
+            "display-message",
+            "-p",
+            TYPING,
+            ";",
+            "paste-buffer",
+            "-b",
+            "hands-none",
+            "-t",
+            window.pane,
+            ";",
+            "send-keys",
+            "-t",
+            window.pane,
+            "Enter",
+        ],
+        PATIENT,
+    )
+    before = await ran_at(
+        children,
+        Path(tmux),
+        world.socket,
+        ["send-keys", "-t", "%999999", "-l", "", ";", "display-message", "-p", TYPING],
+        PATIENT,
+    )
     match partway, before:
         case TmuxExit(code=failed, out=out, err=err), TmuxExit(code=refused, out=nothing):
             assert (failed != 0, out.splitlines(), b"no buffer hands-none" in err) == (True, [TYPING.encode()], True)
@@ -264,7 +317,9 @@ async def test_tmux_opens_no_window_where_its_socket_directory_is_one_another_us
         shared.chmod(0o777)
         tmux = shutil.which("tmux")
         assert tmux is not None
-        match await TmuxTerminals(SpawnedChildren(SYSTEM, lambda _: None), Path(tmux), PATIENT, PATIENT).open("work", root, ("true",), {}, {"PATH": os.environ["PATH"], "TMUX_TMPDIR": str(root), "HOME": str(root)}):
+        match await TmuxTerminals(SpawnedChildren(SYSTEM, lambda _: None), Path(tmux), PATIENT, PATIENT).open(
+            "work", root, ("true",), {}, {"PATH": os.environ["PATH"], "TMUX_TMPDIR": str(root), "HOME": str(root)}
+        ):
             case Unopened(reason=reason):
                 assert "unsafe permissions" in reason
             case other:

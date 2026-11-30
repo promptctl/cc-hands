@@ -10,6 +10,7 @@ sentence can fail to come out is turned into one outcome the caller waits on.
 import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import override
 
 import numpy as np
 import soxr
@@ -59,12 +60,13 @@ class _Heard(FrameProcessor):
     was not made."""
 
     def __init__(self) -> None:
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        super().__init__()  # (untyped in Pipecat)
         self.outcomes = asyncio.Queue[Rendered | str]()
         self._open: Synthesis | None = None
         self._audio = bytearray()
         self._formats = set[tuple[int, int]]()
 
+    @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         match frame:
@@ -93,27 +95,43 @@ class _Heard(FrameProcessor):
             return "it made no sound"
         match sorted(self._formats):
             case [(rate, 1)]:
-                return Rendered(made.synthesis, soxr.resample(decoded(bytes(self._audio)), rate, RATE).astype(np.float32))
+                return Rendered(
+                    made.synthesis, soxr.resample(decoded(bytes(self._audio)), rate, RATE).astype(np.float32)
+                )
             case formats:
                 return f"its sound comes as {formats} (Hz, channels), and is cut as mono at one rate"
 
 
-async def render(clock: Clock, tts: FrameProcessor, sayings: Sequence[Saying], fetch: Fetch = fetched, timeout: float = SENTENCE_TIMEOUT) -> list[Rendered]:
+async def render(
+    clock: Clock,
+    tts: FrameProcessor,
+    sayings: Sequence[Saying],
+    fetch: Fetch = fetched,
+    timeout: float = SENTENCE_TIMEOUT,
+) -> list[Rendered]:
     """Each saying made into speech by `tts`, one after another, in order: the voices fetched first, as a hearing's are, then
     each saying's voice changed and its line sent through, and its sound taken as the speaker would be handed it. Raises
     `NotRendered` for the first that cannot be made."""
-    await asyncio.gather(*(asyncio.to_thread(fetch, voice) for voice in dict.fromkeys(saying.voice for saying in sayings)))
+    await asyncio.gather(
+        *(asyncio.to_thread(fetch, voice) for voice in dict.fromkeys(saying.voice for saying in sayings))
+    )
     heard = _Heard()
     worker = PipelineWorker(Pipeline([tts, heard]), idle_timeout_secs=None)
 
     @worker.event_handler("on_pipeline_error")
-    async def _failed(_worker: PipelineWorker, error: ErrorFrame) -> None:  # pyright: ignore[reportUnusedFunction]
+    async def _failed(_worker: PipelineWorker, error: ErrorFrame) -> None:
         heard.outcomes.put_nowait(error.error)
 
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
     running = asyncio.create_task(runner.run())
-    running.add_done_callback(lambda ended: heard.outcomes.put_nowait("the pipeline ended" if ended.cancelled() or ended.exception() is None else f"the pipeline ended: {ended.exception()!r}"))
+    running.add_done_callback(
+        lambda ended: heard.outcomes.put_nowait(
+            "the pipeline ended"
+            if ended.cancelled() or ended.exception() is None
+            else f"the pipeline ended: {ended.exception()!r}"
+        )
+    )
     rendered: list[Rendered] = []
     try:
         for saying in sayings:

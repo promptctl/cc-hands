@@ -39,7 +39,7 @@ HANDSHAKE_SECONDS = 10.0
 _HEAD_ENDS = b"\r\n\r\n"
 _PIPED = 1 << 16
 # urllib's reading of no_proxy against a host, which typeshed leaves undeclared: True for a host reached directly.
-_bypassed = cast("Callable[[str, dict[str, str]], bool]", getattr(urllib.request, "proxy_bypass_environment"))
+_bypassed = cast("Callable[[str, dict[str, str]], bool]", vars(urllib.request)["proxy_bypass_environment"])
 
 
 def host_port(host: str, port: int) -> str:
@@ -67,7 +67,9 @@ def outward(world: Mapping[str, str]) -> Outward:
     """How the proxy reaches the world from `world`, hands' own environment; raises Uninterceptable for an outer proxy
     it cannot reach a host through."""
     proxies = _proxies(world)
-    return Outward(proxies, {scheme: _outer(scheme, named) for scheme, named in proxies.items() if scheme in ("http", "https")})
+    return Outward(
+        proxies, {scheme: _outer(scheme, named) for scheme, named in proxies.items() if scheme in ("http", "https")}
+    )
 
 
 def _proxies(world: Mapping[str, str]) -> dict[str, str]:
@@ -75,7 +77,11 @@ def _proxies(world: Mapping[str, str]) -> dict[str, str]:
     its scheme, its lower-case spelling over any other, and one set empty in lower case naming none."""
     # [LAW:one-source-of-truth] the standard library's own two passes, which it runs only on os.environ: any spelling,
     # then the lower case alone, which an empty value takes away.
-    spelled = {name.lower().removesuffix("_proxy"): value for name, value in world.items() if value and name.lower().endswith("_proxy")}
+    spelled = {
+        name.lower().removesuffix("_proxy"): value
+        for name, value in world.items()
+        if value and name.lower().endswith("_proxy")
+    }
     lower = {name.lower().removesuffix("_proxy"): value for name, value in world.items() if name.endswith("_proxy")}
     return {scheme: value for scheme, value in (spelled | lower).items() if value}
 
@@ -89,10 +95,14 @@ def _outer(scheme: str, named: str) -> URL:
         port = proxy.port
     except ValueError as error:
         # The URL itself is left out of what is said: it may carry the outer proxy's credentials.
-        raise Uninterceptable(f"{scheme}_proxy or {scheme.upper()}_PROXY names an outer proxy by no URL hands' proxy can read ({error}): name it by an http:// URL with a host and a port") from error
+        raise Uninterceptable(
+            f"{scheme}_proxy or {scheme.upper()}_PROXY names an outer proxy by no URL hands' proxy can read ({error}): name it by an http:// URL with a host and a port"
+        ) from error
     if proxy.scheme != "http" or not proxy.host or port == 0:
         said = f"its scheme {proxy.scheme!r}, its host {proxy.host!r} and its port {port}"
-        raise Uninterceptable(f"{scheme}_proxy or {scheme.upper()}_PROXY names an outer proxy of {said}: hands' proxy reaches one at an http:// URL with a host and a port that is not 0")
+        raise Uninterceptable(
+            f"{scheme}_proxy or {scheme.upper()}_PROXY names an outer proxy of {said}: hands' proxy reaches one at an http:// URL with a host and a port that is not 0"
+        )
     return proxy
 
 
@@ -127,7 +137,9 @@ def admission(told: str | None, credential: str) -> Admitted | Unadmitted:
         return Unadmitted("its Proxy-Authorization is not Basic credentials")
     # Compared in a time that says nothing of how much of it matched. A header aiohttp read as other than UTF-8 holds its
     # bytes as surrogates, which are encoded back as they came: never this run's credential, and refused as any other.
-    same = hmac.compare_digest(presented.strip().encode(errors="surrogateescape"), credential.partition(" ")[2].encode())
+    same = hmac.compare_digest(
+        presented.strip().encode(errors="surrogateescape"), credential.partition(" ")[2].encode()
+    )
     return Admitted() if same else Unadmitted("its Proxy-Authorization is not this run's credential")
 
 
@@ -137,7 +149,9 @@ class Connects:
     [LAW:single-enforcer] the one place a CONNECT is answered: to the API's host by `inside`, the API's own server, and
     to every other host by a tunnel."""
 
-    def __init__(self, authority: Authority, outward: Outward, inside: web.Server, clock: Clock, record: Record) -> None:
+    def __init__(
+        self, authority: Authority, outward: Outward, inside: web.Server, clock: Clock, record: Record
+    ) -> None:
         self._authority = authority
         self._outward = outward
         self._inside = inside
@@ -188,7 +202,11 @@ class Connects:
             except (TlsRefused, TimeoutError) as error:
                 # [LAW:no-silent-failure] a client refusing the proxy's TLS leaves its every request to the API unmade,
                 # and nothing answers it that: said here, as fritter says its HandshakeRefused.
-                how = f"its handshake took longer than {HANDSHAKE_SECONDS:g} seconds" if isinstance(error, TimeoutError) else str(error)
+                how = (
+                    f"its handshake took longer than {HANDSHAKE_SECONDS:g} seconds"
+                    if isinstance(error, TimeoutError)
+                    else str(error)
+                )
                 said = f"a client of hands' proxy did not finish TLS for {self._authority.host}, so none of its requests reach the API: {how}"
                 fail(said)
                 logger.error(said)
@@ -205,7 +223,7 @@ class Connects:
         annotate(through="directly" if onward is None else str(onward.origin()))
         try:
             far_reader, far_writer = await _reached(self._clock, host, port, onward)
-        except (OuterRefused, OSError, TimeoutError) as error:
+        except (OuterRefused, OSError) as error:
             unreached = f"hands' proxy could not reach {host_port(host, port)}: {type(error).__name__}: {error}"
             fail(unreached)
             logger.warning(unreached)
@@ -232,7 +250,9 @@ async def _established(request: web.BaseRequest) -> web.StreamResponse:
     return established
 
 
-async def _reached(clock: Clock, host: str, port: int, onward: URL | None) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+async def _reached(
+    clock: Clock, host: str, port: int, onward: URL | None
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
     """A connection to `host`:`port`, through `onward`, an outer proxy, or directly, made within REACH_SECONDS."""
     async with clock.timeout(REACH_SECONDS):
         match onward:
@@ -255,16 +275,22 @@ async def _through(outer: URL, host: str, port: int) -> tuple[asyncio.StreamRead
         try:
             answer = await reader.readuntil(_HEAD_ENDS)
         except asyncio.IncompleteReadError as error:
-            raise OuterRefused(f"the outer proxy at {told} closed the connection without answering its CONNECT, {len(error.partial)} bytes in") from error
+            raise OuterRefused(
+                f"the outer proxy at {told} closed the connection without answering its CONNECT, {len(error.partial)} bytes in"
+            ) from error
         except asyncio.LimitOverrunError as error:
-            raise OuterRefused(f"the outer proxy at {told} answered its CONNECT with a head longer than the {error.consumed} bytes read") from error
+            raise OuterRefused(
+                f"the outer proxy at {told} answered its CONNECT with a head longer than the {error.consumed} bytes read"
+            ) from error
         status = answer.split(b"\r\n", 1)[0]
         # Any 2xx grants the tunnel (RFC 9110 §9.3.6).
         match status.split(b" ", 2):
             case [version, code, *_] if version.startswith(b"HTTP/") and code.isdigit() and 200 <= int(code) < 300:
                 return reader, writer
             case _:
-                raise OuterRefused(f"the outer proxy at {told} answered its CONNECT {status.decode(errors='replace')!r}")
+                raise OuterRefused(
+                    f"the outer proxy at {told} answered its CONNECT {status.decode(errors='replace')!r}"
+                )
     except BaseException:
         writer.close()
         raise
@@ -286,7 +312,9 @@ class _Reset(Exception):
         self.side = side
 
 
-async def _piped(source: _Side[asyncio.StreamReader], sink: _Side[asyncio.StreamWriter], moved: Callable[[int], None]) -> None:
+async def _piped(
+    source: _Side[asyncio.StreamReader], sink: _Side[asyncio.StreamWriter], moved: Callable[[int], None]
+) -> None:
     """What `source` reads written on to `sink` as it came, each part's size told to `moved`, until it ends; then the
     sink's writing ends too. A side that resets ends the tunnel, and the CONNECT's event says which and how."""
     try:

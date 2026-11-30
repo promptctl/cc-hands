@@ -4,7 +4,11 @@ prints it, and as a test standing in for that claude gives it (conftest.LOGGED_I
 import json
 
 # What it says of whoever holds a login, by the login's method.
-HOLDERS: dict[str, dict[str, str]] = {"claude.ai": {"email": "brain@example.com"}, "api_key": {"email": "brain@example.com", "apiKeySource": "/login managed key"}, "oauth_token": {}}
+HOLDERS: dict[str, dict[str, str]] = {
+    "claude.ai": {"email": "brain@example.com"},
+    "api_key": {"email": "brain@example.com", "apiKeySource": "/login managed key"},
+    "oauth_token": {},
+}
 
 
 def auth_status(logged_in: bool, method: str = "claude.ai", provider: str = "firstParty") -> str:

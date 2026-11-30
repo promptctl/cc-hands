@@ -22,8 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from hands.core.session import ESCAPES
 from hands.clock import Clock
+from hands.core.session import ESCAPES
 from hands.sessions import wide
 from hands.sessions.child import Command, Ending, Lost, NeverStarted, Running, SpawnedChildren, Terminal, Unreaped
 
@@ -160,7 +160,9 @@ class SpawnedPseudoterminals:
             os.close(slave)
             raise
         try:
-            started = self.children.start(_holding_terminal(os.ttyname(slave), argv), cwd, {**environment, "TERM": TERM}, Terminal(slave, closed))
+            started = self.children.start(
+                _holding_terminal(os.ttyname(slave), argv), cwd, {**environment, "TERM": TERM}, Terminal(slave, closed)
+            )
         finally:
             # The child holds its own: the read ends once it, and whatever it started, have let go of theirs.
             os.close(slave)

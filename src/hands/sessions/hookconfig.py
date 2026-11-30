@@ -64,7 +64,16 @@ DISPLAY_TIMEOUT_SECONDS = 2
 
 # The hooks whose occurrences hands only passes on (hands.core.occurrences), as the user sets each to be said.
 PASSED_ON = ("PermissionDenied", "SubagentStart", "SubagentStop", "TaskCompleted", "ConfigChange", "PreCompact")
-SUBSCRIBED = ("SessionStart", "UserPromptSubmit", "Stop", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "SessionEnd", *PASSED_ON)
+SUBSCRIBED = (
+    "SessionStart",
+    "UserPromptSubmit",
+    "Stop",
+    "PermissionRequest",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "SessionEnd",
+    *PASSED_ON,
+)
 
 # [LAW:dataflow-not-control-flow] what each hook declares beyond its command, as a table; the rest take Claude Code's defaults.
 _DECLARED_TIMEOUTS: Mapping[str, int] = {"PermissionRequest": PERMISSION_HOOK_TIMEOUT_SECONDS}
@@ -91,7 +100,12 @@ def plugin_hooks() -> dict[str, object]:
     # first on its path, so a project's own json.py or hands/ cannot stand in for hands' modules.
     command: dict[str, object] = {"type": "command", "command": SHIM_COMMAND, "args": []}
     display = {"type": "http", "url": DISPLAY_URL, "timeout": DISPLAY_TIMEOUT_SECONDS}
-    return {"hooks": {**{event: [{**_matched(event), "hooks": [{**command, **declared(event)}]}] for event in SUBSCRIBED}, "MessageDisplay": [{"hooks": [display]}]}}
+    return {
+        "hooks": {
+            **{event: [{**_matched(event), "hooks": [{**command, **declared(event)}]}] for event in SUBSCRIBED},
+            "MessageDisplay": [{"hooks": [display]}],
+        }
+    }
 
 
 def _matched(event: str) -> dict[str, object]:
@@ -154,7 +168,22 @@ def brain_hook(event: str, listener: str) -> dict[str, object]:
 def relayed(url: str, timeout: float) -> dict[str, object]:
     """A command hook that posts its payload to `url` and prints the answer as its output, failing loudly, with its reply
     shown, on any answer but a success. Exec form (`args` set), so no shell stands between."""
-    return {"type": "command", "command": "curl", "args": ["-sS", "--fail-with-body", "--max-time", f"{timeout:g}", "-H", "Content-Type: application/json", "--data-binary", "@-", url], "timeout": timeout}
+    return {
+        "type": "command",
+        "command": "curl",
+        "args": [
+            "-sS",
+            "--fail-with-body",
+            "--max-time",
+            f"{timeout:g}",
+            "-H",
+            "Content-Type: application/json",
+            "--data-binary",
+            "@-",
+            url,
+        ],
+        "timeout": timeout,
+    }
 
 
 def main() -> None:

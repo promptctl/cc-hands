@@ -1,4 +1,3 @@
-# pyright: basic, reportAttributeAccessIssue=false
 # PyObjC ships no type stubs and loads its names lazily, so a static check cannot see them; this file is the only one
 # that touches Quartz.
 """The talk key's edge: Right Shift, and every other key, as macOS reports them from whichever app has focus.
@@ -99,10 +98,17 @@ def tap(clock: Clock, heard: Callable[[KeyEvent], None]) -> Callable[[], None]:
     for kind in WATCHED_KINDS:
         watched |= Quartz.CGEventMaskBit(kind)
     port = Quartz.CGEventTapCreate(
-        Quartz.kCGSessionEventTap, Quartz.kCGHeadInsertEventTap, Quartz.kCGEventTapOptionListenOnly, watched, callback, None
+        Quartz.kCGSessionEventTap,
+        Quartz.kCGHeadInsertEventTap,
+        Quartz.kCGEventTapOptionListenOnly,
+        watched,
+        callback,
+        None,
     )
     if port is None:
-        raise RuntimeError("macOS refused to let hands watch the keyboard: grant Input Monitoring to the app hands runs in")
+        raise RuntimeError(
+            "macOS refused to let hands watch the keyboard: grant Input Monitoring to the app hands runs in"
+        )
     source = Quartz.CFMachPortCreateRunLoopSource(None, port, 0)
     running: Future[object] = Future()
 

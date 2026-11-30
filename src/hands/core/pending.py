@@ -122,7 +122,9 @@ def coalesce(pending: Sequence[Pending], live: Mapping[SessionId, Session]) -> t
     soonest: dict[SessionId, int] = {}
     ranks = [0] * len(told)
     for at in reversed(range(len(told))):
-        ranks[at] = soonest[stories[at]] = min(_SOONEST.index(priority(told[at].pending)), soonest.get(stories[at], len(_SOONEST)))
+        ranks[at] = soonest[stories[at]] = min(
+            _SOONEST.index(priority(told[at].pending)), soonest.get(stories[at], len(_SOONEST))
+        )
     # [LAW:dataflow-not-control-flow] sorted is stable, so arrival order holds within a priority with no second key.
     return tuple(each for _, each in sorted(zip(ranks, told, strict=True), key=lambda ranked: ranked[0]))
 
@@ -155,7 +157,13 @@ def _story(pending: Pending) -> SessionId:
     match pending:
         case Narrate(moment=moment):
             return moment.session
-        case Finished(session=session) | Unread(session=session) | SessionGone(session=session) | Working(session=session) | Mentioned(session=session):
+        case (
+            Finished(session=session)
+            | Unread(session=session)
+            | SessionGone(session=session)
+            | Working(session=session)
+            | Mentioned(session=session)
+        ):
             return session
 
 
@@ -163,8 +171,16 @@ def _current(pending: Sequence[Coalesced]) -> list[Coalesced]:
     """What a session was doing, dropped where its story tells how that turn ended: the result says it better, and
     progress heard after it would be heard out of date. Progress of the turn after it is news, wherever the result of
     the turn before stands: a result is told once it is summarised, and the next turn's calls do not wait on that."""
-    ends = [(at, each.pending) for at, each in enumerate(pending) if isinstance(each.pending, Finished | Unread | SessionGone)]
-    return [each for at, each in enumerate(pending) if not (isinstance(each.pending, Working) and any(_ends(end, each.pending, at < where) for where, end in ends))]
+    ends = [
+        (at, each.pending)
+        for at, each in enumerate(pending)
+        if isinstance(each.pending, Finished | Unread | SessionGone)
+    ]
+    return [
+        each
+        for at, each in enumerate(pending)
+        if not (isinstance(each.pending, Working) and any(_ends(end, each.pending, at < where) for where, end in ends))
+    ]
 
 
 def _ends(end: Finished | Unread | SessionGone, progress: Working, before: bool) -> bool:
@@ -200,9 +216,18 @@ def _folded(pending: Sequence[Coalesced]) -> list[Coalesced]:
         match each.pending:
             case Finished() | Working() as folding:
                 # A subagent's work folds only with its own: each is said as the work of the call that started it.
-                slot = (type(folding), story, between.get(story, 0), folding.of if isinstance(folding, Working) and isinstance(folding.of, AgentTask) else None)
+                slot = (
+                    type(folding),
+                    story,
+                    between.get(story, 0),
+                    folding.of if isinstance(folding, Working) and isinstance(folding.of, AgentTask) else None,
+                )
                 before = slots.get(slot)
-                slots[slot] = each if before is None else Coalesced(_joined(before.pending, folding), (*before.sources, *each.sources))
+                slots[slot] = (
+                    each
+                    if before is None
+                    else Coalesced(_joined(before.pending, folding), (*before.sources, *each.sources))
+                )
             case _:
                 between[story] = between.get(story, 0) + 1
                 slots[(at,)] = each
@@ -214,7 +239,9 @@ def _joined(before: Pending, each: Finished | Working) -> Pending:
     match before, each:
         case Finished(news=earlier), Finished(session=session, news=news, amount=amount):
             return Finished(session, (*earlier, *news), amount)
-        case Working(of=frozenset() as was, doings=earlier), Working(session=session, of=frozenset() as turn, doings=doings):
+        case Working(of=frozenset() as was, doings=earlier), Working(
+            session=session, of=frozenset() as turn, doings=doings
+        ):
             return Working(session, was | turn, (*earlier, *doings))
         case Working(of=AgentTask() as agent, doings=earlier), Working(session=session, doings=doings):
             return Working(session, agent, (*earlier, *doings))

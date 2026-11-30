@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from loguru import logger
+
 from hands.core.reducer import reduce
 from hands.core.session import Gone, Membership, Registry, Session, SessionId, Unreported
 from hands.core.status import Busy, Idle, Report, Shell, Stamp, Status, Unknown, UnknownReason, Waiting
@@ -30,7 +31,12 @@ def edited(name: str, **fields: object) -> bytes:
 def member_of(raw: bytes, config: Path = Path("/config")) -> Membership:
     record = json.loads(raw)
     session = SessionId(record["sessionId"])
-    return Membership(session, pid=record["pid"], cwd=Path(record["cwd"]), transcript=config / "projects" / "-work" / f"{session}.jsonl")
+    return Membership(
+        session,
+        pid=record["pid"],
+        cwd=Path(record["cwd"]),
+        transcript=config / "projects" / "-work" / f"{session}.jsonl",
+    )
 
 
 def report_of(member: Membership, raw: bytes) -> Report:
@@ -67,7 +73,9 @@ def test_the_shell_status_seen_on_2_1_280_is_read_as_shell() -> None:
         ({"status": "waiting", "waitingFor": "a coffee"}, Waiting(UnknownReason("a coffee"))),
     ],
 )
-def test_a_status_or_reason_this_version_does_not_know_is_unknown_never_idle(fields: dict[str, object], status: Status) -> None:
+def test_a_status_or_reason_this_version_does_not_know_is_unknown_never_idle(
+    fields: dict[str, object], status: Status
+) -> None:
     raw = edited("idle", **fields)
     assert report_of(member_of(raw), raw).status == status
 
@@ -91,7 +99,9 @@ def test_a_file_that_is_not_this_sessions_status_is_refused(fields: dict[str, ob
 def unset(name: str, **fields: object) -> bytes:
     """The file as Claude Code first writes it, as its session starts: no status set in it yet."""
     record = json.loads(written(name))
-    return json.dumps({**{key: value for key, value in record.items() if key not in ("status", "statusUpdatedAt")}, **fields}).encode()
+    return json.dumps(
+        {**{key: value for key, value in record.items() if key not in ("status", "statusUpdatedAt")}, **fields}
+    ).encode()
 
 
 @pytest.mark.parametrize("fields", [{}, {"status": None}], ids=["absent", "null"])
@@ -209,7 +219,9 @@ def test_a_status_unread_for_unread_seconds_is_said_once_with_how_long_not_every
     assert logged(lambda: live.heard(statuses)) == []
     clock.now += UNREAD_SECONDS
     warnings = logged(lambda: [live.heard(statuses) for _ in range(3)])
-    assert len(warnings) == 1 and "in 2.0s" in warnings[0] and "keeps no status" in warnings[0]
+    assert len(warnings) == 1
+    assert "in 2.0s" in warnings[0]
+    assert "keeps no status" in warnings[0]
     assert "transcript is read only when a Stop tells a turn" in warnings[0]
 
 
@@ -219,7 +231,8 @@ def test_a_status_file_removed_as_its_session_exits_is_not_said(tmp_path: Path) 
     live.heard(statuses)
     status_file(live.member).unlink()
     heard: list[Report] = []
-    assert logged(lambda: heard.extend(live.heard(statuses))) == [] and heard == []
+    assert logged(lambda: heard.extend(live.heard(statuses))) == []
+    assert heard == []
     busy = live.sets("busy", 2000)
     assert live.heard(statuses) == [busy]
 
@@ -230,9 +243,11 @@ def test_a_read_that_fails_once_is_neither_heard_again_nor_said(tmp_path: Path) 
     live.heard(statuses)
     live.writes(written("busy")[:40])  # caught half rewritten
     heard: list[Report] = []
-    assert logged(lambda: heard.extend(live.heard(statuses))) == [] and heard == []
+    assert logged(lambda: heard.extend(live.heard(statuses))) == []
+    assert heard == []
     live.sets("busy", 1000)
-    assert logged(lambda: heard.extend(live.heard(statuses))) == [] and heard == []
+    assert logged(lambda: heard.extend(live.heard(statuses))) == []
+    assert heard == []
 
 
 def test_a_status_unread_for_unread_seconds_is_said_whatever_the_reason_on_each_read(tmp_path: Path) -> None:
@@ -243,7 +258,8 @@ def test_a_status_unread_for_unread_seconds_is_said_whatever_the_reason_on_each_
     clock.now += UNREAD_SECONDS
     live.writes(edited("idle", statusUpdatedAt=1000, sessionId="another-session"))
     warnings = logged(lambda: live.heard(statuses))
-    assert len(warnings) == 1 and "for session another-session now" in warnings[0]
+    assert len(warnings) == 1
+    assert "for session another-session now" in warnings[0]
 
 
 def test_a_status_read_in_between_starts_the_wait_again(tmp_path: Path) -> None:
@@ -265,7 +281,8 @@ def test_a_session_whose_file_sets_no_status_yet_says_nothing_and_is_heard_once_
     statuses = Statuses(clock)
     live.writes(unset("idle"))
     heard: list[Report] = []
-    assert logged(lambda: [heard.extend(live.heard(statuses)) for _ in range(3)]) == [] and heard == []
+    assert logged(lambda: [heard.extend(live.heard(statuses)) for _ in range(3)]) == []
+    assert heard == []
     idle = live.sets("idle", 1000)
     assert live.heard(statuses) == [idle]
 
@@ -277,7 +294,8 @@ def test_a_file_that_never_sets_a_status_is_said(tmp_path: Path) -> None:
     live.heard(statuses)
     clock.now += UNREAD_SECONDS
     warnings = logged(lambda: live.heard(statuses))
-    assert len(warnings) == 1 and "sets no status" in warnings[0]
+    assert len(warnings) == 1
+    assert "sets no status" in warnings[0]
 
 
 def test_a_status_this_version_does_not_know_is_passed_on_and_said(tmp_path: Path) -> None:
@@ -286,7 +304,8 @@ def test_a_status_this_version_does_not_know_is_passed_on_and_said(tmp_path: Pat
     heard: list[Report] = []
     warnings = logged(lambda: heard.extend(live.heard(statuses)))
     assert [report.status for report in heard] == [Unknown("dreaming")]
-    assert len(warnings) == 1 and "'dreaming'" in warnings[0]
+    assert len(warnings) == 1
+    assert "'dreaming'" in warnings[0]
 
 
 def test_a_file_that_is_refused_is_heard_again_once_it_is_the_sessions(tmp_path: Path) -> None:
@@ -316,7 +335,9 @@ def test_each_session_is_read_only_once_the_report_before_it_is_applied(tmp_path
 def test_a_status_is_stamped_with_when_it_was_read(tmp_path: Path) -> None:
     live = Live(tmp_path)
     live.sets("idle", 1000)
-    assert [reported.at for reported in Statuses(clock=lambda: 42.0).read([live.member.id], lambda _: live.session)] == [42.0]
+    assert [
+        reported.at for reported in Statuses(clock=lambda: 42.0).read([live.member.id], lambda _: live.session)
+    ] == [42.0]
 
 
 def test_a_session_that_ended_while_the_one_before_was_applied_is_not_read(tmp_path: Path) -> None:

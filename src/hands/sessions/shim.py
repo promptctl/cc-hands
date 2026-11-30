@@ -22,6 +22,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import override
 
 from hands.clock import SYSTEM, Clock
 from hands.core.session import Membership
@@ -62,6 +63,7 @@ class _UnixConnection(http.client.HTTPConnection):
         super().__init__("hands", timeout=timeout)
         self._path = path
 
+    @override
     def connect(self) -> None:
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         connection.settimeout(self.timeout)
@@ -85,7 +87,9 @@ def record(processes: Processes, home: Home, payload: Payload) -> None:
                     # hook but a start or an end [LAW:one-source-of-truth], so it is written before the post. A file left
                     # by a dead process under this session's id names another pid, so it is replaced.
                     write_membership(home, heard)
-                case Membership(id=heard.id) as recorded if not recorded.transcript.exists() and heard.transcript.exists():
+                case Membership(id=heard.id) as recorded if (
+                    not recorded.transcript.exists() and heard.transcript.exists()
+                ):
                     # Claude Code renames the transcript when the session enters a worktree, and every hook after names
                     # where it is now, so the file follows it: to the transcript that is there. A background hook that
                     # fired before the rename lands late naming the path it left, which is gone, so the file names
@@ -178,7 +182,9 @@ def unreached(processes: Processes, home: Home, clock: Clock, error: Unreached) 
             return 0
         # [LAW:no-silent-failure] a daemon that died, refused to start, hung, or cannot be judged, and one running its pipeline that
         # does not answer, are each reported with what the heartbeat says of it.
-        case heartbeat.Down() | heartbeat.Refused() | heartbeat.Unresponsive() | heartbeat.Unreadable() | heartbeat.Up():
+        case (
+            heartbeat.Down() | heartbeat.Refused() | heartbeat.Unresponsive() | heartbeat.Unreadable() | heartbeat.Up()
+        ):
             print(f"hands: {error}; {heartbeat.describe(verdict, now)}", file=sys.stderr)
             return FAILED
 

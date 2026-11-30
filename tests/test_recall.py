@@ -7,19 +7,56 @@ from pathlib import Path
 from typing import get_args
 
 import pytest
-
 from fakeparties import main_on_fakes
-from hands.virtualclock import VirtualClock
-from hands.core.trace import Span
-from hands.core.effects import Allow, AllowWith, Approve, Command, Deny, Fritter, HookReply, Input, Key, Reply, Text, Type, Withdraw
+
+from hands.core.effects import (
+    Allow,
+    AllowWith,
+    Approve,
+    Command,
+    Deny,
+    Fritter,
+    HookReply,
+    Input,
+    Key,
+    Reply,
+    Text,
+    Type,
+    Withdraw,
+)
 from hands.core.events import Attached, Event, PermissionRequested, Tick
-from hands.core.session import AskedQuestion, Blocker, CommandName, DenyAndInterrupt, Membership, Option, Permission, Plan, PromptText, Question, RequestId, SessionId
-from hands.sessions.audit import AuditLog, Entry, Replied, Transcribed, Typing, TypingFailed, TypingUnconfirmed, forwards, segment
+from hands.core.session import (
+    AskedQuestion,
+    Blocker,
+    CommandName,
+    DenyAndInterrupt,
+    Membership,
+    Option,
+    Permission,
+    Plan,
+    PromptText,
+    Question,
+    RequestId,
+    SessionId,
+)
+from hands.core.trace import Span
+from hands.sessions.audit import (
+    AuditLog,
+    Entry,
+    Replied,
+    Transcribed,
+    Typing,
+    TypingFailed,
+    TypingUnconfirmed,
+    forwards,
+    segment,
+)
 from hands.sessions.home import Home
 from hands.sessions.names import Finished, NameGiven, Names, NameWithheld
 from hands.sessions.recall import Moment, Moments, recall
 from hands.sessions.registry import Performed
 from hands.sessions.wide import WideEvent
+from hands.virtualclock import VirtualClock
 from hands.voice.naming import judge
 from hands.voice.tool import audited, tool
 
@@ -47,7 +84,19 @@ def typed(prompt: str) -> Typing:
 
 def applied(event: Event, *effects: Reply) -> WideEvent:
     """The event of the registry applying `event`, each of its effects performed."""
-    return WideEvent("applied", "e" * 32, "f" * 16, None, MORNING, 1.0, "ok", None, (), {}, {"applied": event, "effects": tuple(Performed(effect, "ok", 0.5, None) for effect in effects)})
+    return WideEvent(
+        "applied",
+        "e" * 32,
+        "f" * 16,
+        None,
+        MORNING,
+        1.0,
+        "ok",
+        None,
+        (),
+        {},
+        {"applied": event, "effects": tuple(Performed(effect, "ok", 0.5, None) for effect in effects)},
+    )
 
 
 def asked(request: str, on: Blocker) -> WideEvent:
@@ -60,7 +109,19 @@ def answered(request: str, reply: HookReply) -> WideEvent:
 
 def prompted(name: NameGiven | NameWithheld) -> WideEvent:
     """The event of a prompt's hook, whose reply gave the session a name hands decided, or withheld it."""
-    return WideEvent("hook", "c" * 32, "d" * 16, None, MORNING, 1.0, "ok", None, (), {}, {"hook": "UserPromptSubmit", "session": BILLING, "name": name})
+    return WideEvent(
+        "hook",
+        "c" * 32,
+        "d" * 16,
+        None,
+        MORNING,
+        1.0,
+        "ok",
+        None,
+        (),
+        {},
+        {"hook": "UserPromptSubmit", "session": BILLING, "name": name},
+    )
 
 
 def test_a_sent_draft_is_recalled_by_a_word_in_it_under_the_session_it_went_to(tmp_path: Path) -> None:
@@ -138,29 +199,54 @@ def test_a_torn_line_is_counted_and_the_lines_after_it_are_read(tmp_path: Path) 
 async def test_a_session_goes_by_the_name_its_judging_found_it_with(tmp_path: Path) -> None:
     home = Home(tmp_path)
     transcript = tmp_path / "billing.jsonl"
-    transcript.write_text(json.dumps({"type": "custom-title", "customTitle": "billing", "sessionId": BILLING}, separators=(",", ":")) + "\n")
+    transcript.write_text(
+        json.dumps({"type": "custom-title", "customTitle": "billing", "sessionId": BILLING}, separators=(",", ":"))
+        + "\n"
+    )
     log = AuditLog(home.audit, clock=lambda: MORNING)
 
     async def keeps(_text: str) -> str:
         return "billing"
 
-    await judge(VirtualClock(epoch=MORNING), Finished(Membership(BILLING, pid=1, cwd=tmp_path, transcript=transcript), "done"), Names(), (), keeps, log.record)
+    await judge(
+        VirtualClock(epoch=MORNING),
+        Finished(Membership(BILLING, pid=1, cwd=tmp_path, transcript=transcript), "done"),
+        Names(),
+        (),
+        keeps,
+        log.record,
+    )
     log.record(typed("Drop the token-helper."))
     assert [moment.heading for moment in recall(home.audit, [], 20).moments] == ["sent to billing"]
 
 
-def test_hands_recall_prints_one_line_a_moment_in_local_time_and_records_what_it_took(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_hands_recall_prints_one_line_a_moment_in_local_time_and_records_what_it_took(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     home = Home(tmp_path)
     times = written(home, [Transcribed("drop the\ntoken helper"), Transcribed("something else")])
     assert main_on_fakes(["--home", str(tmp_path), "recall", "token"]) == 0
-    assert capsys.readouterr().out == f"The log reaches back to {times[0].astimezone():%a %d %b %H:%M}.\n{times[0].astimezone():%a %d %b %H:%M} user: drop the token helper\n"
+    assert (
+        capsys.readouterr().out
+        == f"The log reaches back to {times[0].astimezone():%a %d %b %H:%M}.\n{times[0].astimezone():%a %d %b %H:%M} user: drop the token helper\n"
+    )
     # [LAW:nothing-unseen] the recall's own event, last on the log it read, with what it was asked and what it found.
-    [event] = [line for line in (json.loads(line) for line in segment(home.audit, 0).read_text().splitlines()) if line.get("event") == "memory.recall"]
-    assert (event["event"], event["outcome"], event["facts"]) == ("memory.recall", "ok", {"words": ["token"], "most": 20, "since": times[0].isoformat(timespec="milliseconds")})
+    [event] = [
+        line
+        for line in (json.loads(line) for line in segment(home.audit, 0).read_text().splitlines())
+        if line.get("event") == "memory.recall"
+    ]
+    assert (event["event"], event["outcome"], event["facts"]) == (
+        "memory.recall",
+        "ok",
+        {"words": ["token"], "most": 20, "since": times[0].isoformat(timespec="milliseconds")},
+    )
     assert event["counts"] == {"lines": 2, "unreadable": 0, "moments": 2, "matched": 1, "printed": 1}
 
 
-def test_hands_recall_on_a_home_with_no_log_says_so_in_its_counts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_hands_recall_on_a_home_with_no_log_says_so_in_its_counts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     assert main_on_fakes(["--home", str(tmp_path), "recall"]) == 0
     assert capsys.readouterr().out == "The log is empty.\n"
     # The recall's own event, read before the command's was written.
@@ -191,23 +277,38 @@ def test_a_send_goes_by_the_name_its_session_was_given_after_it_and_one_that_fai
 def test_an_answered_question_is_recalled_with_what_the_user_chose(tmp_path: Path) -> None:
     home = Home(tmp_path)
     options = tuple(Option(f"option {number}", "a long description " * 20) for number in range(4))
-    question = Question((AskedQuestion("Which database?", options, several=False), AskedQuestion("Which ORM?", options, several=False)), {"questions": ["a long echoed input " * 40]})
+    question = Question(
+        (AskedQuestion("Which database?", options, several=False), AskedQuestion("Which ORM?", options, several=False)),
+        {"questions": ["a long echoed input " * 40]},
+    )
     times = written(
         home,
         [
             prompted(NameGiven("billing")),
             asked("q", question),
-            answered("q", AllowWith({**question.input, "answers": {"Which database?": "Postgres", "Which ORM?": "SQLAlchemy"}})),
+            answered(
+                "q",
+                AllowWith({**question.input, "answers": {"Which database?": "Postgres", "Which ORM?": "SQLAlchemy"}}),
+            ),
         ],
     )
-    assert recall(home.audit, [], 20).moments == (Moment(times[2], "answered", "answered in billing", "Which database? Which ORM?, chose: Postgres; SQLAlchemy"),)
+    assert recall(home.audit, [], 20).moments == (
+        Moment(times[2], "answered", "answered in billing", "Which database? Which ORM?, chose: Postgres; SQLAlchemy"),
+    )
 
 
 # Every variant of what a Typing, PermissionRequested, or Reply line can hold, so a variant added to a union fails here
 # rather than in a recall that meets its first line.
 INPUTS: tuple[Input, ...] = (Text(PromptText("p")), Command(CommandName("c"), None), Key("escape"))
 BLOCKERS: tuple[Blocker, ...] = (Permission("Bash", {}), Question((), {}), Plan("p"))
-REPLIES: tuple[HookReply, ...] = (Allow(), AllowWith({"answers": {}}), Approve("default"), Deny("no"), DenyAndInterrupt("stopped"), Withdraw())
+REPLIES: tuple[HookReply, ...] = (
+    Allow(),
+    AllowWith({"answers": {}}),
+    Approve("default"),
+    Deny("no"),
+    DenyAndInterrupt("stopped"),
+    Withdraw(),
+)
 
 
 def test_recall_reads_every_input_request_and_reply_the_log_can_hold(tmp_path: Path) -> None:
@@ -218,15 +319,24 @@ def test_recall_reads_every_input_request_and_reply_the_log_can_hold(tmp_path: P
     written(
         home,
         [*(Typing(Type(BILLING, Fritter(Path("/s"), 1), input), SPAN) for input in INPUTS)]
-        + [line for number, (on, reply) in enumerate(zip(BLOCKERS * 2, REPLIES)) for line in (asked(f"r{number}", on), answered(f"r{number}", reply))],
+        + [
+            line
+            for number, (on, reply) in enumerate(zip(BLOCKERS * 2, REPLIES, strict=True))
+            for line in (asked(f"r{number}", on), answered(f"r{number}", reply))
+        ],
     )
     # The Withdraw decided nothing, so it is the one reply with no moment.
     moments = recall(home.audit, [], 20).moments
     assert len(moments) == len(INPUTS) + len(REPLIES) - 1
-    assert any(moment.heading.startswith("denied and stopped in") and moment.text.endswith(", told: stopped") for moment in moments)
+    assert any(
+        moment.heading.startswith("denied and stopped in") and moment.text.endswith(", told: stopped")
+        for moment in moments
+    )
 
 
-def test_a_session_hands_saw_join_goes_by_its_project_as_hands_speaks_it_and_a_silent_reply_is_no_moment(tmp_path: Path) -> None:
+def test_a_session_hands_saw_join_goes_by_its_project_as_hands_speaks_it_and_a_silent_reply_is_no_moment(
+    tmp_path: Path,
+) -> None:
     home = Home(tmp_path)
     times = written(
         home,
@@ -237,11 +347,15 @@ def test_a_session_hands_saw_join_goes_by_its_project_as_hands_speaks_it_and_a_s
             prompted(NameGiven("atlantis plan wait")),
         ],
     )
-    assert recall(home.audit, ["home-infra"], 20).moments == (Moment(times[1], "sent", "sent to home-infra, atlantis plan wait", "plan the atlantis wait"),)
+    assert recall(home.audit, ["home-infra"], 20).moments == (
+        Moment(times[1], "sent", "sent to home-infra, atlantis plan wait", "plan the atlantis wait"),
+    )
     assert recall(home.audit, [], 20).found == 1
 
 
-async def test_a_tool_hands_called_is_a_moment_of_the_conversation_and_no_part_of_what_is_recalled(tmp_path: Path) -> None:
+async def test_a_tool_hands_called_is_a_moment_of_the_conversation_and_no_part_of_what_is_recalled(
+    tmp_path: Path,
+) -> None:
     home = Home(tmp_path)
 
     async def set_trigger(trigger: str) -> dict[str, object]:
@@ -269,7 +383,9 @@ def test_a_send_never_confirmed_is_recalled_as_maybe_sent_saying_why(tmp_path: P
     home = Home(tmp_path)
     times = written(home, [typed("first"), TypingUnconfirmed(typed("first").effect, "fritter never answered")])
     taken = folded(home, Moments())
-    assert [(moment.at, moment.heading, moment.text) for moment in taken.moments()] == [(times[0], f"maybe sent to {BILLING}", "first, which was never confirmed: fritter never answered")]
+    assert [(moment.at, moment.heading, moment.text) for moment in taken.moments()] == [
+        (times[0], f"maybe sent to {BILLING}", "first, which was never confirmed: fritter never answered")
+    ]
 
 
 def test_only_the_newest_kept_are_held_and_a_send_no_longer_kept_fails_unseen(tmp_path: Path) -> None:

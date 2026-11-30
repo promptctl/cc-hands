@@ -9,10 +9,9 @@ import json
 from collections.abc import Mapping
 
 import pytest
-
-from pinnedbrain import TURN, Hands, MockApi
-from pinnedbrain import claude_code, hands, mock_api, mock_binary  # pyright: ignore[reportUnusedImport]
 from conftest import events
+from pinnedbrain import TURN, Hands, MockApi
+
 from hands.brain.process import Brain
 
 pytestmark = pytest.mark.outside
@@ -28,7 +27,7 @@ def moves(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     held HOLD_SECONDS past the brain's answer, goes, and a start as it arrives. Asked for before `hands`, so the brain's
     launch is posted through it."""
     seen: list[tuple[str, str]] = []
-    posted = Brain._posted  # pyright: ignore[reportPrivateUsage]
+    posted = Brain._posted
 
     async def holding(brain: Brain, event: str, body: bytes) -> Mapping[str, object]:
         if event == "SessionStart":
@@ -43,9 +42,15 @@ def moves(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     return seen
 
 
-async def test_a_clear_and_a_resume_start_the_session_entered_only_once_the_end_of_the_one_left_is_answered(moves: list[tuple[str, str]], mock_api: MockApi, hands: Hands) -> None:
+async def test_a_clear_and_a_resume_start_the_session_entered_only_once_the_end_of_the_one_left_is_answered(
+    moves: list[tuple[str, str]], mock_api: MockApi, hands: Hands
+) -> None:
     for words in ("say hello", "say cleared", "say resumed"):
-        mock_api.script(f"1-{words}", {"lastUserContains": [words], "bodyContains": [TURN]}, {"type": "text", "text": f"{words.title()}."})
+        mock_api.script(
+            f"1-{words}",
+            {"lastUserContains": [words], "bodyContains": [TURN]},
+            {"type": "text", "text": f"{words.title()}."},
+        )
     await hands.connected()
     # A turn first, so the conversation the brain launched in has a transcript a /resume can find.
     await hands.say("say hello")
@@ -64,8 +69,19 @@ async def test_a_clear_and_a_resume_start_the_session_entered_only_once_the_end_
     await hands.until(lambda: "Say Resumed." in "".join(hands.out.said()))
     entered = moves[2][1]
     # Each start came only once the end before it was answered, however long that answer was held.
-    assert moves == [("SessionStart", launched), ("SessionEnd", launched), ("SessionStart", entered), ("SessionEnd", entered), ("SessionStart", launched)]
+    assert moves == [
+        ("SessionStart", launched),
+        ("SessionEnd", launched),
+        ("SessionStart", entered),
+        ("SessionEnd", entered),
+        ("SessionStart", launched),
+    ]
     assert entered != launched
-    assert [(event.facts["left"], event.facts["entered"], event.facts["source"]) for event in events(hands.recorded, "brain.session")] == [
-        (launched, launched, "startup"), (launched, entered, "clear"), (entered, launched, "resume"),
+    assert [
+        (event.facts["left"], event.facts["entered"], event.facts["source"])
+        for event in events(hands.recorded, "brain.session")
+    ] == [
+        (launched, launched, "startup"),
+        (launched, entered, "clear"),
+        (entered, launched, "resume"),
     ]

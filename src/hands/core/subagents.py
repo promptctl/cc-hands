@@ -30,7 +30,15 @@ def reporting(turn: Turn) -> tuple[AgentTask, ...]:
     as any step is, by the one telling whose steps hold it.
     """
     opening = turn.opening
-    notified = (opening.agent,) if isinstance(opening, Notified) and opening.agent is not None and isinstance(turn.standing, Answering) else ()
-    returned = tuple(AgentTask(step.id, step.description) for step in turn.steps if isinstance(step, SubagentDispatched) and step.id is not None and step.report is not None)
+    notified = (
+        (opening.agent,)
+        if isinstance(opening, Notified) and opening.agent is not None and isinstance(turn.standing, Answering)
+        else ()
+    )
+    returned = tuple(
+        AgentTask(step.id, step.description)
+        for step in turn.steps
+        if isinstance(step, SubagentDispatched) and step.id is not None and step.report is not None
+    )
     reported = tuple(step.agent for step in turn.steps if isinstance(step, Reported) and step.agent is not None)
     return tuple({task.id: task for task in (*notified, *returned, *reported)}.values())

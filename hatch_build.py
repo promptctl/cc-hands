@@ -27,7 +27,12 @@ class FritterHook(BuildHookInterface[Any]):
         # No VCS stamp: Go stamps a build inside a checkout with the checkout's HEAD, so every commit would change
         # fritter's bytes, which hands.sessions.wrapper.carried compares, and call every session's fritter stale.
         # Without it, fritter's bytes are its sources' alone.
-        subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-o", str(built), "."], cwd=root / "fritter", env=environ, check=True)
+        subprocess.run(
+            ["go", "build", "-trimpath", "-buildvcs=false", "-o", str(built), "."],
+            cwd=root / "fritter",
+            env=environ,
+            check=True,
+        )
         if version == "editable":
             return
         # The binary is ignored by git, which the wheel's file selection follows, so it is taken in by name.

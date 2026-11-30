@@ -6,34 +6,33 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import cast, override
 
 import pytest
-from pipecat.frames.frames import InterruptionFrame, TTSSpeakFrame
-from pipecat.processors.filters.identity_filter import IdentityFilter
-from pipecat.frames.frames import Frame
-from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
-
-from conftest import laid_out, new_sessions, Running, running
+from conftest import Running, laid_out, new_sessions, running
+from fixtures.fakemachine import UNMANAGED
 from fixtures.pins import LAID_OUT
+from pipecat.frames.frames import Frame, InterruptionFrame, TTSSpeakFrame
+from pipecat.processors.filters.identity_filter import IdentityFilter
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from served import voiced
+from test_playback import Heard
+
 from hands.clock import SYSTEM
+from hands.core.playback import hands_says
 from hands.daemon import config
 from hands.daemon.config import Claude, Config
 from hands.sessions.audit import Entry, SettingsEdited
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
-from hands.core.playback import hands_says
+from hands.sessions.wide import WideEvent
+from hands.voice.braindoor import Voiced, brain_door, silent
 from hands.voice.modelswitch import Switches
 from hands.voice.offeredmodels import OFFERED_MODELS, OfferedModel
 from hands.voice.player import Marker, Markers, Player
-from hands.voice.tool import After, Answer, Called, Effect, Tool, audited, result_of
-from hands.sessions.wide import WideEvent
-from hands.voice.tools import model_tools
-from hands.voice.braindoor import Voiced, silent, brain_door
 from hands.voice.refocus import Refocus
-from served import voiced
-from test_playback import Heard
-from fixtures.fakemachine import UNMANAGED
+from hands.voice.tool import After, Answer, Called, Effect, Tool, audited, result_of
+from hands.voice.tools import model_tools
 
 SPOKEN_FILE = """# hands, by hand
 [llm]
@@ -84,12 +83,14 @@ def test_the_model_hands_runs_on_already_is_refused_and_nothing_is_written(tmp_p
     home.config.write_text(SPOKEN_FILE)
     own = _own(home)
     home.config.write_text(SPOKEN_FILE + '[talk]\npersonality = "Dry."\n')
-    with pytest.raises(Rejected, match="^hands runs on claude-sonnet-5-5 already$"):
+    with pytest.raises(Rejected, match=r"^hands runs on claude-sonnet-5-5 already$"):
         own.weigh("claude-sonnet-5-5")
     assert home.config.read_text() == SPOKEN_FILE + '[talk]\npersonality = "Dry."\n'
 
 
-async def test_a_model_the_file_names_already_since_the_start_is_chosen_and_the_run_starts_again_on_it(tmp_path: Path) -> None:
+async def test_a_model_the_file_names_already_since_the_start_is_chosen_and_the_run_starts_again_on_it(
+    tmp_path: Path,
+) -> None:
     home = Home(tmp_path)
     home.config.write_text(SPOKEN_FILE)
     running_on = config.load(home)
@@ -98,7 +99,9 @@ async def test_a_model_the_file_names_already_since_the_start_is_chosen_and_the_
     home.config.write_text(on_opus)
     config.OwnModel(home, LAID_OUT, UNMANAGED, {}, running_on).weigh("claude-opus-5-5").keep()
     assert home.config.read_text() == on_opus
-    assert await asyncio.wait_for(config.edited(home, LAID_OUT, UNMANAGED, {}, lambda _entry: None, running_on, SYSTEM, period=0.01), 2.0) == SettingsEdited(path=str(home.config), refused=None)
+    assert await asyncio.wait_for(
+        config.edited(home, LAID_OUT, UNMANAGED, {}, lambda _entry: None, running_on, SYSTEM, period=0.01), 2.0
+    ) == SettingsEdited(path=str(home.config), refused=None)
 
 
 def test_a_file_whose_one_fault_is_its_model_is_mended_by_a_model_chosen(tmp_path: Path) -> None:
@@ -115,13 +118,15 @@ def test_a_model_on_a_home_a_start_would_refuse_is_refused_before_it_is_written(
     home = Home(tmp_path)
     home.config.write_text(SPOKEN_FILE)
     (home.brain / "settings.json").write_text('{"syncClaudeAiPlugins": false}')
-    with pytest.raises(Rejected, match="^the brain would load its account's syncClaudeAiSkills: "):
+    with pytest.raises(Rejected, match=r"^the brain would load its account's syncClaudeAiSkills: "):
         _own(home).weigh("claude-opus-5-5")
     assert home.config.read_text() == SPOKEN_FILE
 
 
 @pytest.mark.parametrize(("held", "refused"), [("[llm\n", "not TOML"), ('llm = "claude"\n', "llm should be a table")])
-def test_a_model_chosen_on_a_file_it_cannot_be_set_in_is_refused_naming_the_file(tmp_path: Path, held: str, refused: str) -> None:
+def test_a_model_chosen_on_a_file_it_cannot_be_set_in_is_refused_naming_the_file(
+    tmp_path: Path, held: str, refused: str
+) -> None:
     home = Home(tmp_path)
     home.config.write_text(held)
     with pytest.raises(Rejected, match=f"^{home.config}: {refused}"):
@@ -135,7 +140,9 @@ def test_a_save_by_hand_after_the_choice_was_weighed_is_not_written_over(tmp_pat
     choice = _own(home).weigh("claude-opus-5-5")
     assert choice.to == "claude-opus-5-5"
     home.config.write_text(SPOKEN_FILE + "# saved by hand\n")
-    with pytest.raises(Rejected, match="changed after the choice was made, by another choice kept first or a save by hand"):
+    with pytest.raises(
+        Rejected, match="changed after the choice was made, by another choice kept first or a save by hand"
+    ):
         choice.keep()
     assert home.config.read_text() == SPOKEN_FILE + "# saved by hand\n"
 
@@ -167,7 +174,9 @@ class Watched:
         self.lock.release()
 
 
-def test_a_model_kept_while_a_sample_line_is_written_waits_for_the_write_and_is_refused_on_the_file_it_left(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_model_kept_while_a_sample_line_is_written_waits_for_the_write_and_is_refused_on_the_file_it_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     home = Home(tmp_path)
     home.config.write_text(SPOKEN_FILE)
     choice = _own(home).weigh("claude-opus-5-5")
@@ -205,7 +214,9 @@ def test_a_model_kept_while_a_sample_line_is_written_waits_for_the_write_and_is_
         written.set()
     line.join()
     model.join()
-    assert refused == [f"{home.config} changed after the choice was made, by another choice kept first or a save by hand, so the choice was not written over it"]
+    assert refused == [
+        f"{home.config} changed after the choice was made, by another choice kept first or a save by hand, so the choice was not written over it"
+    ]
     assert "Mary here." in home.config.read_text()
     assert config.load(home).config.llm.model == "claude-sonnet-5-5"
 
@@ -226,7 +237,10 @@ def test_a_model_chosen_while_a_model_flag_outranks_the_file_is_refused_naming_t
     home.config.write_text(SPOKEN_FILE)
     flagged = config.OwnModel(home, LAID_OUT, UNMANAGED, {}, config.load(home, "claude-fable-5-1"))
     assert flagged.running() == "claude-fable-5-1"
-    with pytest.raises(Rejected, match=f"^hands was started with --model claude-fable-5-1, which it keeps over {home.config} until it is started without it$"):
+    with pytest.raises(
+        Rejected,
+        match=f"^hands was started with --model claude-fable-5-1, which it keeps over {home.config} until it is started without it$",
+    ):
         flagged.weigh("claude-opus-5-5")
     assert home.config.read_text() == SPOKEN_FILE
 
@@ -235,7 +249,11 @@ async def test_a_model_kept_is_an_edit_the_run_starts_again_on(tmp_path: Path) -
     home = Home(tmp_path)
     home.config.write_text(SPOKEN_FILE)
     running_on = config.load(home)
-    watching = asyncio.create_task(asyncio.wait_for(config.edited(home, LAID_OUT, UNMANAGED, {}, lambda _entry: None, running_on, SYSTEM, period=0.01), 2.0))
+    watching = asyncio.create_task(
+        asyncio.wait_for(
+            config.edited(home, LAID_OUT, UNMANAGED, {}, lambda _entry: None, running_on, SYSTEM, period=0.01), 2.0
+        )
+    )
     config.OwnModel(home, LAID_OUT, UNMANAGED, {}, running_on).weigh("claude-opus-5-5").keep()
     assert await watching == SettingsEdited(path=str(home.config), refused=None)
 
@@ -280,7 +298,12 @@ async def spoken(player: Player, speaker: FrameProcessor | None = None) -> Async
 def _voiced(own: FakeOwn, player: Player) -> dict[str, Voiced]:
     """The model tools as a voice turn serves the brain them."""
     sessions, home = new_sessions(clock=SYSTEM), Home(Path("/nonexistent"))
-    return voiced(brain_door(sessions, home, player, Refocus(sessions, home, lambda _entry: None), lambda: None, Switches(player)), model_tools(own))
+    return voiced(
+        brain_door(
+            sessions, home, player, Refocus(sessions, home, lambda _entry: None), lambda: None, Switches(player)
+        ),
+        model_tools(own),
+    )
 
 
 def _tools(own: FakeOwn, player: Player) -> dict[str, Tool[Answer]]:
@@ -301,6 +324,7 @@ async def test_a_line_heard_to_its_end_is_said_so() -> None:
 class Unfinished(FrameProcessor):
     """An output transport whose speaker never finishes what it is handed: it passes on every frame but a marker."""
 
+    @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         match frame:
@@ -365,7 +389,9 @@ async def test_use_model_shows_the_brain_the_models_hands_offers_and_refuses_ano
     [_, use_model] = model_tools(own)
     assert use_model.properties["model"]["enum"] == list(OFFERED_MODELS)
     # Asked for by a name it does not offer, the brain is told the ones it does, and nothing is weighed or kept.
-    assert await use_model.body(model="claude-opus-9") == {"error": f"'claude-opus-9' is no model; it is one of {', '.join(OFFERED_MODELS)}"}
+    assert await use_model.body(model="claude-opus-9") == {
+        "error": f"'claude-opus-9' is no model; it is one of {', '.join(OFFERED_MODELS)}"
+    }
     assert own.kept == []
 
 
@@ -378,7 +404,9 @@ async def test_a_switch_said_but_refused_as_it_is_kept_is_said_aloud() -> None:
         with pytest.raises(Rejected):
             await _effect(answer)()
         said = await heard.until(2, TTSSpeakFrame)
-    assert [frame.text for frame in said if isinstance(frame, TTSSpeakFrame)][1] == "The switch to claude-opus-5-5 did not happen: the home's brain is not logged in"
+    assert [frame.text for frame in said if isinstance(frame, TTSSpeakFrame)][
+        1
+    ] == "The switch to claude-opus-5-5 did not happen: the home's brain is not logged in"
     assert own.kept == []
 
 
@@ -402,7 +430,9 @@ async def test_use_model_cut_off_before_its_line_is_heard_switches_nothing() -> 
         await heard.until(1, TTSSpeakFrame)
         await run.worker.queue_frame(InterruptionFrame())
         result = await call
-    assert result == {"error": "The user spoke over hands saying it would switch to claude-opus-5-5, so it did not switch. Ask whether they still want it."}
+    assert result == {
+        "error": "The user spoke over hands saying it would switch to claude-opus-5-5, so it did not switch. Ask whether they still want it."
+    }
     assert own.kept == []
 
 
@@ -413,6 +443,7 @@ async def test_model_in_use_is_the_model_hands_runs_on() -> None:
 
 async def test_each_model_tool_call_is_one_event_naming_the_model_run_on_and_the_one_switched_to() -> None:
     recorded: list[Entry] = []
+
     def audited_tools(player: Player) -> dict[str, Tool[Answer]]:
         return {name: audited(SYSTEM, tool, recorded.append) for name, tool in _tools(FakeOwn(), player).items()}
 
@@ -431,6 +462,18 @@ async def test_each_model_tool_call_is_one_event_naming_the_model_run_on_and_the
     events = [entry for entry in recorded if isinstance(entry, WideEvent)]
     assert [(event.outcome, cast(Called, event.facts["called"]).result) for event in events] == [
         ("ok", {"running_on": "claude-sonnet-5-5"}),
-        ("ok", {"said": "Switching to claude-opus-5-5. I'll be back in a few seconds.", "running_on": "claude-sonnet-5-5", "switching_to": "claude-opus-5-5"}),
-        ("failed", {"error": "The user spoke over hands saying it would switch to claude-opus-5-5, so it did not switch. Ask whether they still want it."}),
+        (
+            "ok",
+            {
+                "said": "Switching to claude-opus-5-5. I'll be back in a few seconds.",
+                "running_on": "claude-sonnet-5-5",
+                "switching_to": "claude-opus-5-5",
+            },
+        ),
+        (
+            "failed",
+            {
+                "error": "The user spoke over hands saying it would switch to claude-opus-5-5, so it did not switch. Ask whether they still want it."
+            },
+        ),
     ]

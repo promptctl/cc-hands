@@ -1,17 +1,18 @@
 """The desk's end-of-turn detection on the real models; test_engaged.py drives the desk on scripted ears."""
 
+from typing import override
+
 import pytest
 from conftest import model_facts
 from echoes import OPENING, cut_in, replayed, take
 from pipecat.audio.vad.vad_analyzer import VADState
 from speech import quiet, spoken
-
-from hands.voice.dtln import pretrained
-from hands.sessions.wide import WideEvent
-from hands.virtualclock import VirtualClock
-from hands.voice.engaged import SMART_TURN, SMART_TURN_REVISION, STOP_SECS, loaded
 from test_engaged import Rig, stopped
 
+from hands.sessions.wide import WideEvent
+from hands.virtualclock import VirtualClock
+from hands.voice.dtln import pretrained
+from hands.voice.engaged import SMART_TURN, SMART_TURN_REVISION, STOP_SECS, loaded
 
 pytestmark = pytest.mark.outside
 
@@ -20,6 +21,7 @@ class _Ticking(VirtualClock):
     """A clock that passes a tenth of a second at every read, so what is timed between two reads is never zero, and no real
     second is waited."""
 
+    @override
     def now(self) -> float:
         self.at += 0.1
         return self.at
@@ -33,7 +35,8 @@ async def test_loading_the_models_is_its_own_unit_of_work() -> None:
     facts = model_facts(loaded_event)
     # Smart Turn's warm-up took some time on the clock it was given, and how much is on the load.
     warmup = facts.pop("smart_turn_warmup_secs")
-    assert isinstance(warmup, float) and warmup > 0
+    assert isinstance(warmup, float)
+    assert warmup > 0
     assert (loaded_event.event, loaded_event.outcome, facts) == (
         "desk.loaded",
         "ok",
@@ -41,7 +44,9 @@ async def test_loading_the_models_is_its_own_unit_of_work() -> None:
     )
 
 
-@pytest.mark.parametrize(("said", "complete"), [("create a ticket to read session history.", True), ("can you tell me about the", False)])
+@pytest.mark.parametrize(
+    ("said", "complete"), [("create a ticket to read session history.", True), ("can you tell me about the", False)]
+)
 async def test_smart_turn_judges_a_finished_sentence_complete_and_one_broken_off_not(said: str, complete: bool) -> None:
     # As the trigger gives it: the speech as speech, then the silence the detector ends it at, then the question.
     audio = spoken(said)
@@ -72,7 +77,9 @@ async def test_a_pause_between_words_is_inside_the_turn_heard_by_the_real_models
     assert verdicts.count(True) + desk.counts["ended_on_silence"] == 1
 
 
-async def test_hands_alone_at_the_desk_through_the_canceller_arms_no_turn_though_its_opening_is_heard_uncancelled() -> None:
+async def test_hands_alone_at_the_desk_through_the_canceller_arms_no_turn_though_its_opening_is_heard_uncancelled() -> (
+    None
+):
     # A canceller's first reply at the desk's speaker, up to where a person cuts into the next: heard as captured until
     # the canceller reads its echo path (hands.voice.echo.EchoPath), 0.28 s in, longer than after a pause, too short a
     # stretch of hands for Silero to start on. Heard all as captured, it arms a turn.

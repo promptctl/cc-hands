@@ -9,54 +9,80 @@ import asyncio
 import functools
 import json
 import re
-from datetime import timedelta
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Literal, TypedDict
 
 from loguru import logger
 
-from hands.clock import Clock
-from hands.voice.modelswitch import OwnModel, chosen
-from hands.voice.offeredmodels import OfferedModel
-from hands.voice.tool import Answer, Result, Tool, read_back, tool
+from hands import spotify
 from hands.brain.usage import Usage
+from hands.clock import Clock
+from hands.core.attention import Attention, Kind, Overlay, Spoken, Withheld
+from hands.core.delta import Delta
 from hands.core.drafts import AmendDraft, DiscardDraft, DraftAmended, DraftOutcome, DraftStaged, SendDraft, StageDraft
+from hands.core.drilldown import drill
 from hands.core.effects import Allow, Answers, Approve, Command, Decision, Deny, KeepPlanning, ModeAfterPlan
 from hands.core.keyboard import Interrupt, SendCommand
-from hands.core.session import Membership, CommandName, KEYSTROKES, PromptText, RequestId, Resolution, Session, SessionId, Staged
-from hands.core.delta import Delta
-from hands.core.attention import Attention, Kind, Overlay, Spoken, Withheld
-from hands.core.drilldown import drill
+from hands.core.place import Modality
+from hands.core.session import (
+    KEYSTROKES,
+    CommandName,
+    Membership,
+    PromptText,
+    RequestId,
+    Resolution,
+    Session,
+    SessionId,
+    Staged,
+)
+from hands.core.standing import phase, spoken_state, standing_of
 from hands.core.summaries import Due, cut, turn_digest
 from hands.core.tmux import InPane, NotInTmux, Pane, PaneUnread, Unanswered
-from hands.core.standing import phase, spoken_state, standing_of
 from hands.core.turn import Budget, Happening, Opening, body, describe, turns
-from hands.sessions.child import Children
-from hands.sessions.processes import Processes
-from hands.sessions.backfill import Reading, read_transcript
-from hands.sessions.backlog import BACKLOG, Backlog, Epic, Listed, Lit, LitFailed, Ticket, Untracked, Workspace, lookup, read_done, read_words, read_workspace, ticket_id, tracked
+from hands.sessions import attention as settings
 from hands.sessions import catchup, closesession, panes, startsession
-from hands.sessions.terminals import Terminals
 from hands.sessions.audit import Record
+from hands.sessions.backfill import Reading, read_transcript
+from hands.sessions.backlog import (
+    BACKLOG,
+    Backlog,
+    Epic,
+    Listed,
+    Lit,
+    LitFailed,
+    Ticket,
+    Untracked,
+    Workspace,
+    lookup,
+    read_done,
+    read_words,
+    read_workspace,
+    ticket_id,
+    tracked,
+)
+from hands.sessions.child import Children
 from hands.sessions.focus import Unreadable, focused
-from hands.sessions.payload import Rejected
 from hands.sessions.home import Home
 from hands.sessions.overlays import Overlays
+from hands.sessions.payload import Rejected
+from hands.sessions.processes import Processes
 from hands.sessions.registry import Listing, Sessions
-from hands.sessions import attention as settings
-from hands.core.place import Modality
+from hands.sessions.terminals import Terminals
 from hands.voice.listening import Level, Listening
-from hands.voice.trigger import PhoneLevel, described, described_at_phone
-from hands.voice.wakeword import Word
+from hands.voice.modelswitch import OwnModel, chosen
 from hands.voice.narrator import Recount, Recounts, delivery, set_to
-from hands.voice.summaries import Sighted, SummaryStore, sighted
+from hands.voice.offeredmodels import OfferedModel
 from hands.voice.readback import identifier, keyboard_readback, readback, spoken_mode, spoken_name
 from hands.voice.speech import answer_readback, told
-from hands.voice.voices import Voices
+from hands.voice.summaries import Sighted, SummaryStore, sighted
+from hands.voice.tool import Answer, Result, Tool, read_back, tool
+from hands.voice.trigger import PhoneLevel, described, described_at_phone
 from hands.voice.voicechoice import VOICES, parse_voice, spoken
-from hands import spotify
+from hands.voice.voices import Voices
+from hands.voice.wakeword import Word
 
 # How much of a session one reading hands over. A session that has run for an hour has hundreds of steps, and
 # all of them at once is a context spent on history; the rest are read on from `more_since`, in order.
@@ -66,10 +92,16 @@ READBACK_COUNT = 40
 DENIED_BY_VOICE = "The user denied this by voice."
 
 # What the agent reads when the user sends a plan back without saying what to change.
-SENT_BACK_BY_VOICE = "The user sent the plan back by voice without saying what to change. Ask them what they want different."
+SENT_BACK_BY_VOICE = (
+    "The user sent the plan back by voice without saying what to change. Ask them what they want different."
+)
 
 # answer_plan's approvals, by the mode each leaves plan mode for.
-_APPROVALS: Mapping[str, ModeAfterPlan] = {"approve": "resume", "auto-accept edits": "acceptEdits", "manually approve edits": "default"}
+_APPROVALS: Mapping[str, ModeAfterPlan] = {
+    "approve": "resume",
+    "auto-accept edits": "acceptEdits",
+    "manually approve edits": "default",
+}
 
 
 # A slash command's name, with the slash the model may have kept from what the user said.
@@ -77,7 +109,21 @@ _COMMAND_NAME = re.compile(r"/?([A-Za-z0-9][A-Za-z0-9_:-]*)")
 
 
 def acts(
-    sessions: Sessions, terminals: Terminals, processes: Processes, children: Children, store: SummaryStore, home: Home, recounts: Recounts, switch: Callable[[Modality], None], levels: Listening, at_phone: Callable[[], PhoneLevel | None], wake: Word, own: OwnModel, voices: Voices, catalogue: spotify.Catalogue, environment: Mapping[str, str],
+    sessions: Sessions,
+    terminals: Terminals,
+    processes: Processes,
+    children: Children,
+    store: SummaryStore,
+    home: Home,
+    recounts: Recounts,
+    switch: Callable[[Modality], None],
+    levels: Listening,
+    at_phone: Callable[[], PhoneLevel | None],
+    wake: Word,
+    own: OwnModel,
+    voices: Voices,
+    catalogue: spotify.Catalogue,
+    environment: Mapping[str, str],
     record: Record,
 ) -> list[Tool[Answer]]:
     """hands' own tools, in the order its schema lists them, each the act alone: [LAW:types-are-the-program] built with
@@ -116,7 +162,14 @@ def acts(
     ]
 
 
-def list_sessions_tool(sessions: Sessions, terminals: Terminals, processes: Processes, overlays: Overlays, home: Home, environment: Mapping[str, str]) -> Tool[Result]:
+def list_sessions_tool(
+    sessions: Sessions,
+    terminals: Terminals,
+    processes: Processes,
+    overlays: Overlays,
+    home: Home,
+    environment: Mapping[str, str],
+) -> Tool[Result]:
     async def list_sessions() -> Result:
         """List the running Claude Code sessions by name, what each is doing, and the permission mode each is in.
 
@@ -134,17 +187,28 @@ def list_sessions_tool(sessions: Sessions, terminals: Terminals, processes: Proc
         so keys reach it by `tmux -S <socket> send-keys -t <pane>`; or "not in tmux", or says why it cannot be read.
         """
         listings = sessions.live()
-        in_panes, focus = await asyncio.gather(panes.panes(terminals, processes, [listing.session.membership.pid for listing in listings], environment), _focus(home))
+        in_panes, focus = await asyncio.gather(
+            panes.panes(terminals, processes, [listing.session.membership.pid for listing in listings], environment),
+            _focus(home),
+        )
         return {
-            "sessions": [{**describe_listing(listing), "overlay": await _overlay(overlays, listing.session.membership.id), "tmux": _in_pane(pane)} for listing, pane in zip(listings, in_panes, strict=True)],
+            "sessions": [
+                {
+                    **describe_listing(listing),
+                    "overlay": await _overlay(overlays, listing.session.membership.id),
+                    "tmux": _in_pane(pane),
+                }
+                for listing, pane in zip(listings, in_panes, strict=True)
+            ],
             "focus": focus,
         }
 
     return tool(list_sessions)
 
 
-
-def read_screen_tool(sessions: Sessions, terminals: Terminals, processes: Processes, environment: Mapping[str, str]) -> Tool[Result]:
+def read_screen_tool(
+    sessions: Sessions, terminals: Terminals, processes: Processes, environment: Mapping[str, str]
+) -> Tool[Result]:
     async def read_screen(session: str) -> Result:
         """What a session's terminal shows now, as text, read off the tmux pane it runs in.
 
@@ -167,9 +231,14 @@ def read_screen_tool(sessions: Sessions, terminals: Terminals, processes: Proces
                     case str(screen):
                         return {"screen": screen, "tmux": _in_pane(pane)}
                     case Unanswered(reason=reason):
-                        return {"error": f"the screen of {spoken_name(sessions, id)} could not be read: {reason}", "tmux": _in_pane(pane)}
+                        return {
+                            "error": f"the screen of {spoken_name(sessions, id)} could not be read: {reason}",
+                            "tmux": _in_pane(pane),
+                        }
             case NotInTmux():
-                return {"error": f"{spoken_name(sessions, id)} runs in no tmux pane, and hands reads a screen only off one"}
+                return {
+                    "error": f"{spoken_name(sessions, id)} runs in no tmux pane, and hands reads a screen only off one"
+                }
             case PaneUnread(reason=reason):
                 return {"error": f"which tmux pane {spoken_name(sessions, id)} runs in could not be read: {reason}"}
 
@@ -186,7 +255,7 @@ def _in_pane(pane: InPane) -> str | Mapping[str, str | int]:
             return {"cannot_read": reason}
 
 
-async def _focus(home: Home) -> SessionId | None | Mapping[str, str]:
+async def _focus(home: Home) -> SessionId | Mapping[str, str] | None:
     match await asyncio.to_thread(focused, home):
         case Unreadable(reason):
             return {"cannot_read": reason}
@@ -206,7 +275,9 @@ async def _overlay(overlays: Overlays, session: SessionId) -> str:
 # and short enough that a screenful of them still leaves room for the conversation they are read into.
 # A reading is of the transcript alone, so it shows no repository delta and budgets none: what a turn changed
 # in git is told when the turn stops, to the summariser, and is not a session's to be read back out of.
-READBACK_BUDGET = Budget(opening=200, said=400, input=120, result=200, steps=READBACK_COUNT, files=0, commits=0, changes=0)
+READBACK_BUDGET = Budget(
+    opening=200, said=400, input=120, result=200, steps=READBACK_COUNT, files=0, commits=0, changes=0
+)
 
 
 # How much of a finished turn the summariser is shown to say it in one sentence: its request, and how it started and
@@ -294,7 +365,9 @@ def session_tools(sessions: Sessions, store: SummaryStore) -> list[Tool[Result]]
         if since and not marked:
             # [LAW:no-silent-failure] a mark from another turn, or from a transcript since rewritten, is said rather
             # than read as "from the start", which would tell the whole turn over again unasked.
-            return {"error": f"turn {turn} of session {session} has no record {since}; call again with since empty to read from its start"}
+            return {
+                "error": f"turn {turn} of session {session} has no record {since}; call again with since empty to read from its start"
+            }
         start = marked[-1] + 1 if marked else span.start
         rest = reading.happenings[start : span.stop]
         # The earliest of what it has not had, not the newest: read on from `more_since` and a turn is
@@ -313,14 +386,20 @@ def session_tools(sessions: Sessions, store: SummaryStore) -> list[Tool[Result]]
         # back for, so the mark is the last record every happening of which is settled.
         waiting = {happening.ref for happening in shown[len(settled) :]}
         return {
-            "happened": [{"record": happening.ref, "what": describe(happening, READBACK_BUDGET)} for happening in shown],
+            "happened": [
+                {"record": happening.ref, "what": describe(happening, READBACK_BUDGET)} for happening in shown
+            ],
             # Two different facts, so two answers: more of the turn this reading did not reach, and a call that has
             # not come back. Told as one, the model cannot tell "read on" from "wait and ask again".
             "more": len(rest) > len(shown),
             "working": len(settled) < len(shown),
             # A record carries no uuid only rarely, and naming nothing reads as "from the start" next time.
             "more_since": next(
-                (happening.ref for happening in reversed(settled) if happening.ref is not None and happening.ref not in waiting),
+                (
+                    happening.ref
+                    for happening in reversed(settled)
+                    if happening.ref is not None and happening.ref not in waiting
+                ),
                 since,
             ),
         }
@@ -407,12 +486,22 @@ def backlog_tools(sessions: Sessions, store: SummaryStore, lit: Lit) -> list[Too
             id = ticket_id(ticket)
         except Rejected as error:
             return {"error": str(error)}
-        return await _answered(sessions, session, lambda project: _ticket(lit, store, project, id, full), lambda untracked: {"error": f"{untracked.project} has no backlog, so no ticket {id}: {untracked.why}"})
+        return await _answered(
+            sessions,
+            session,
+            lambda project: _ticket(lit, store, project, id, full),
+            lambda untracked: {"error": f"{untracked.project} has no backlog, so no ticket {id}: {untracked.why}"},
+        )
 
     return [tool(read_backlog), tool(read_ticket)]
 
 
-async def _answered(sessions: Sessions, session: str, answer: Callable[[Path], Awaitable[Result | Untracked]], untracked: Callable[[Untracked], Result]) -> Result:
+async def _answered(
+    sessions: Sessions,
+    session: str,
+    answer: Callable[[Path], Awaitable[Result | Untracked]],
+    untracked: Callable[[Untracked], Result],
+) -> Result:
     """What `answer` says of the backlog of the project `session` works in, what the tool says where it has none
     (`untracked`), or why it could not be read.
 
@@ -461,7 +550,9 @@ async def _ticket(lit: Lit, store: SummaryStore, project: Path, ticket: str, ful
         case Sighted(described=backlog, said=said) if ticket in backlog.tickets:
             children, above = backlog.children.get(ticket, ()), backlog.above(ticket)
             # How far each ticket handed over with its counts is: those the backlog holds, a parent outside it not.
-            done = await read_done(lit, project, backlog, [ticket, *children, *([above.id] if isinstance(above, Epic | Ticket) else [])])
+            done = await read_done(
+                lit, project, backlog, [ticket, *children, *([above.id] if isinstance(above, Epic | Ticket) else [])]
+            )
             placed = {
                 **_ticket_line(backlog, said, done, ticket),
                 **({} if above is None else {"parent": _parent_line(backlog, said, done, above)}),
@@ -486,7 +577,10 @@ async def _ticket(lit: Lit, store: SummaryStore, project: Path, ticket: str, ful
         case Untracked() as untracked:
             return untracked
         case Workspace(comments=comments):
-            said_on = [{"by": comment.by, "at": comment.at.isoformat(), "body": comment.body} for comment in comments.get(ticket, ())]
+            said_on = [
+                {"by": comment.by, "at": comment.at.isoformat(), "body": comment.body}
+                for comment in comments.get(ticket, ())
+            ]
             return {**placed, "description": description, "comments": said_on}
 
 
@@ -505,7 +599,9 @@ def _ticket_line(backlog: Backlog, said: Mapping[str, str], done: Mapping[str, i
     }
 
 
-def _parent_line(backlog: Backlog, said: Mapping[str, str], done: Mapping[str, int], parent: Epic | Ticket | Listed) -> dict[str, object]:
+def _parent_line(
+    backlog: Backlog, said: Mapping[str, str], done: Mapping[str, int], parent: Epic | Ticket | Listed
+) -> dict[str, object]:
     """A ticket's parent as the backlog tools hand it over: as a ticket of the backlog, or as lit lists it outside."""
     match parent:
         case Epic(id=id) | Ticket(id=id):
@@ -553,12 +649,18 @@ def tell_turn_tool(sessions: Sessions, recounts: Recounts) -> Tool[Result]:
         match recounts.of(id):
             case None:
                 # [LAW:no-silent-failure] said as what it is, never as a turn that did nothing.
-                return {"error": f"no turn of {name} has finished since hands started; read_session reads what it did before"}
+                return {
+                    "error": f"no turn of {name} has finished since hands started; read_session reads what it did before"
+                }
             case Recount(tellings=(), unread=False):
                 turn = f"[hands] The Claude Code session {name} finished a turn with nothing in it hands could tell. Tell the user so."
             case Recount(tellings=tellings, unread=unread):
-                failed = (f"[hands] hands could not read {'the rest of ' if tellings else ''}the turn the Claude Code session {name} finished. Tell the user so.",)
-                turn = "\n\n".join((*(told(id, name, (telling,), "full") for telling in tellings), *(failed if unread else ())))
+                failed = (
+                    f"[hands] hands could not read {'the rest of ' if tellings else ''}the turn the Claude Code session {name} finished. Tell the user so.",
+                )
+                turn = "\n\n".join(
+                    (*(told(id, name, (telling,), "full") for telling in tellings), *(failed if unread else ()))
+                )
         return {"turn": turn, "now": now}
 
     return tool(tell_turn)
@@ -580,7 +682,9 @@ def expand_tool(sessions: Sessions, recounts: Recounts) -> Tool[Result]:
         held = recounts.of(id)
         if held is None or not held.parts:
             # [LAW:no-silent-failure] said as what it is, never as a turn with nothing in it.
-            return {"error": f"hands holds no finished turn of {name} to open; read_session and read_turn read what it did"}
+            return {
+                "error": f"hands holds no finished turn of {name} to open; read_session and read_turn read what it did"
+            }
         topic = part.strip().lower()
         chosen = held.parts if not topic else tuple(segment for segment in held.parts if segment.topic.name == topic)
         if not chosen:
@@ -593,7 +697,11 @@ def expand_tool(sessions: Sessions, recounts: Recounts) -> Tool[Result]:
         depth = recounts.open(id, topic) + 1 if topic else 0
         drilled = drill(chosen, depth)
         # [LAW:nothing-unseen] the depth rides on the result, so the call's event says how far down this asking went.
-        return {"parts": [{"part": topic, "told": told} for topic, told in drilled.told], "deeper": drilled.deeper, "depth": depth}
+        return {
+            "parts": [{"part": topic, "told": told} for topic, told in drilled.told],
+            "deeper": drilled.deeper,
+            "depth": depth,
+        }
 
     return tool(expand)
 
@@ -647,12 +755,20 @@ def catch_up_tool(sessions: Sessions, home: Home) -> Tool[Result]:
             "since_minutes_ago": None if missed.since is None else round((at - missed.since).total_seconds() / 60),
             "unreadable_lines": missed.unreadable,
             "finished": [
-                {"session": spoken_name(sessions, done.session), "turns": done.turns, "closing": None if done.closing is None else cut(done.closing, share)}
+                {
+                    "session": spoken_name(sessions, done.session),
+                    "turns": done.turns,
+                    "closing": None if done.closing is None else cut(done.closing, share),
+                }
                 for done in missed.finished
             ],
             "ended": [spoken_name(sessions, session) for session in missed.ended],
             "occurred": [
-                {"session": spoken_name(sessions, happened.session), "times": happened.times, **{key: _shown(value) for key, value in happened.newest.items()}}
+                {
+                    "session": spoken_name(sessions, happened.session),
+                    "times": happened.times,
+                    **{key: _shown(value) for key, value in happened.newest.items()},
+                }
                 for happened in missed.occurred
             ],
             "announced": [{"text": said.text, "times": said.times} for said in missed.announced],
@@ -765,7 +881,11 @@ def listening_tools(levels: Listening, at_phone: Callable[[], PhoneLevel | None]
                 return {"level": phone, "readback": described_at_phone(phone)}
         was = await levels.choose(level, "tool")
         # [LAW:nothing-unseen] the level asked from lands on the call's event, so a change and a no-op read apart.
-        return {"level": level, "was": was, "readback": f"{'Already' if was == level else 'Okay'}. {described(level, wake)}"}
+        return {
+            "level": level,
+            "was": was,
+            "readback": f"{'Already' if was == level else 'Okay'}. {described(level, wake)}",
+        }
 
     return [tool(listening_level), tool(set_listening_level)]
 
@@ -815,7 +935,10 @@ def voice_tools(voices: Voices) -> list[Tool[Result]]:
             await voices.use(voice)
         except (Rejected, OSError) as error:
             return {"error": str(error)}
-        return {"speaking_in": str(voice), "readback": f"This is {spoken(voice)}, and I'll speak in this voice from now on."}
+        return {
+            "speaking_in": str(voice),
+            "readback": f"This is {spoken(voice)}, and I'll speak in this voice from now on.",
+        }
 
     async def find_voices(query: str, limit: int = 10) -> Result:
         """Search Kyutai's voice library for voices whose paths contain the words given. Each name it returns is a voice
@@ -882,7 +1005,11 @@ def usage_tool(usage: Usage) -> Tool[Result]:
         return {
             "model": None if held is None else held.model,
             "in_context_tokens": None if held is None else held.tokens,
-            "spent": {"input_tokens": reading.spent.input_tokens, "output_tokens": reading.spent.output_tokens, "replies": reading.spent.replies},
+            "spent": {
+                "input_tokens": reading.spent.input_tokens,
+                "output_tokens": reading.spent.output_tokens,
+                "replies": reading.spent.replies,
+            },
         }
 
     return tool(context_usage)
@@ -994,7 +1121,15 @@ async def _searched(catalogue: spotify.Catalogue, query: str, kind: spotify.Kind
     return {"found": [spotify.said(found) for found in await catalogue.search(query, kind)]}
 
 
-def start_session_tool(clock: Clock, terminals: Terminals, processes: Processes, home: Home, record: Record, environment: Mapping[str, str], members: Callable[[], Iterable[Membership]]) -> Tool[Result]:
+def start_session_tool(
+    clock: Clock,
+    terminals: Terminals,
+    processes: Processes,
+    home: Home,
+    record: Record,
+    environment: Mapping[str, str],
+    members: Callable[[], Iterable[Membership]],
+) -> Tool[Result]:
     """[LAW:nothing-unseen] each start is its own session.start event, inside the call's."""
 
     async def start_session(folder: str, model: str = "") -> Result:
@@ -1007,7 +1142,9 @@ def start_session_tool(clock: Clock, terminals: Terminals, processes: Processes,
             model: The model it starts on, as the user named it (opus, sonnet, haiku, or a model id). Empty for Claude Code's own default.
         """
         try:
-            started = await startsession.start(home, clock, terminals, processes, record, Path(folder), model or None, environment, members)
+            started = await startsession.start(
+                home, clock, terminals, processes, record, Path(folder), model or None, environment, members
+            )
         except startsession.NotStarted as why:
             return {"error": str(why)}
         return {"session": started.session, "tmux_session": started.tmux_session, "pane": started.pane}
@@ -1074,7 +1211,11 @@ def set_overlay_tool(sessions: Sessions, overlays: Overlays) -> Tool[Result]:
             return {"error": str(error)}
         # [LAW:one-source-of-truth] the delivery the narrator computes, from what is set as it reads it, so the readback
         # says what will happen to the session's next turn.
-        return {"readback": _overlay_readback(spoken_name(sessions, id), await set_to(lambda: settings.attention(overlays.home)), overlay)}
+        return {
+            "readback": _overlay_readback(
+                spoken_name(sessions, id), await set_to(lambda: settings.attention(overlays.home)), overlay
+            )
+        }
 
     return tool(set_overlay)
 
@@ -1124,7 +1265,9 @@ def draft_tools(sessions: Sessions) -> list[Tool[Result]]:
             text: The prompt.
             resolutions: Each spoken phrase you turned into something exact, such as a file name, with what you made of it. Empty when you resolved nothing.
         """
-        return await _answer(sessions, session, lambda id: StageDraft(id, parse_draft(text, resolutions)), sessions.draft, aloud)
+        return await _answer(
+            sessions, session, lambda id: StageDraft(id, parse_draft(text, resolutions)), sessions.draft, aloud
+        )
 
     async def amend_draft(session: str, text: str, resolutions: list[Resolved]) -> Result:
         """Replace a session's staged draft with a corrected one when the user changes it.
@@ -1134,7 +1277,9 @@ def draft_tools(sessions: Sessions) -> list[Tool[Result]]:
             text: The whole corrected prompt, not only the changed words.
             resolutions: Every resolution the corrected prompt relies on.
         """
-        return await _answer(sessions, session, lambda id: AmendDraft(id, parse_draft(text, resolutions)), sessions.draft, aloud)
+        return await _answer(
+            sessions, session, lambda id: AmendDraft(id, parse_draft(text, resolutions)), sessions.draft, aloud
+        )
 
     async def discard_draft(session: str) -> Result:
         """Throw away a session's staged draft without sending it.
@@ -1193,7 +1338,13 @@ def keyboard_tools(sessions: Sessions) -> list[Tool[Result]]:
             command: The command's name, such as "compact" or "model".
             args: What follows the name, such as "opus" for model. Empty when the user gave nothing.
         """
-        return await _answer(sessions, session, lambda id: SendCommand(id, parse_command(command, args)), sessions.keyboard, _for_the_model(keyboard_readback))
+        return await _answer(
+            sessions,
+            session,
+            lambda id: SendCommand(id, parse_command(command, args)),
+            sessions.keyboard,
+            _for_the_model(keyboard_readback),
+        )
 
     async def interrupt_session(session: str) -> Result:
         """Stop what a session is doing, as pressing Escape at its keyboard does. At a permission dialog that is the dialog's no.
@@ -1286,7 +1437,9 @@ def parse_plan_decision(decision: str, message: str) -> Approve | KeepPlanning:
         case (choice, _) if choice in _APPROVALS:
             raise Rejected("a message goes only with keep planning; an approval carries none, so nothing was answered")
         case (other, _):
-            raise Rejected(f"decision should be 'approve', 'auto-accept edits', 'manually approve edits', or 'keep planning', got {other!r}")
+            raise Rejected(
+                f"decision should be 'approve', 'auto-accept edits', 'manually approve edits', or 'keep planning', got {other!r}"
+            )
 
 
 def _request_id(request: str) -> RequestId:
@@ -1298,7 +1451,10 @@ def _request_id(request: str) -> RequestId:
 def parse_draft(text: str, resolutions: list[Resolved]) -> Staged:
     """The model's arguments, parsed once into a draft whose text is safe to type."""
     # [LAW:parse-dont-validate] PromptText is made here and nowhere else.
-    return Staged(_prompt_text(text, "the draft text"), tuple(Resolution(heard=item["heard"], meant=item["meant"]) for item in resolutions))
+    return Staged(
+        _prompt_text(text, "the draft text"),
+        tuple(Resolution(heard=item["heard"], meant=item["meant"]) for item in resolutions),
+    )
 
 
 def parse_command(name: str, args: str) -> Command:

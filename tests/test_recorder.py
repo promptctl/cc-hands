@@ -2,6 +2,7 @@
 the clip's own format, in a directory of the run's own, written off the event loop once it ends; the store kept under its
 cap by whole runs, oldest first; and anything that cannot be written failing its own unit with why."""
 
+import asyncio
 import contextlib
 import json
 import wave
@@ -10,12 +11,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from hands.virtualclock import VirtualClock
 from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
-from hands.voice.clipowner import ClipOwner
-from hands.voice.clips import RATE, Clip, Reference, Sound, Playhead, Synthesis
+from hands.virtualclock import VirtualClock
 from hands.voice import recorder as recorders
+from hands.voice.clipowner import ClipOwner
+from hands.voice.clips import RATE, Clip, Playhead, Reference, Sound, Synthesis
 from hands.voice.recorder import Recorder, track
 
 
@@ -49,28 +50,44 @@ async def kept(clock: VirtualClock, recorder: Recorder, clip: Clip, sound: Sound
     """The clip told to the recorder as the owner tells it, whole as it ends, and its writing run as the owner runs a
     hearing."""
     owner = ClipOwner(clock, Unused(), (recorder,), recorded.append)
-    assert recorder.opened(clip, Sound(b"", b"", ())) == () and recorder.heard(sound) == ()
+    assert recorder.opened(clip, Sound(b"", b"", ())) == ()
+    assert recorder.heard(sound) == ()
     [write] = recorder.ended(clip, "sent", sound)
     # As the owner's hearing lane runs it: one that fails is said on its event, and the lane hears on.
     with contextlib.suppress(Exception):
-        await owner._heard(recorder, clip, write, begun(clock))  # pyright: ignore[reportPrivateUsage]
+        await owner._heard(recorder, clip, write, begun(clock))
     return events(recorded, "hearing")[-1]
 
 
-async def test_a_clip_at_the_desk_is_kept_as_heard_with_what_hands_played_over_it_and_in_which_voices(tmp_path: Path) -> None:
+async def test_a_clip_at_the_desk_is_kept_as_heard_with_what_hands_played_over_it_and_in_which_voices(
+    tmp_path: Path,
+) -> None:
     clock = VirtualClock()
     recorded: list[Entry] = []
     directory = tmp_path / "clips" / "run"
     clip = Clip(7, "engaged conversation")
     played = (Reference(tone(-1), RATE, 1, (ALBA,), True), Reference(tone(-2), RATE, 1, (ALBA, MARY), False), None)
-    event = await kept(clock, Recorder(clock, tmp_path / "clips", "run", recorded.append), clip, Sound(tone(1) + tone(2, 2), tone(9, 3), played), recorded)
+    event = await kept(
+        clock,
+        Recorder(clock, tmp_path / "clips", "run", recorded.append),
+        clip,
+        Sound(tone(1) + tone(2, 2), tone(9, 3), played),
+        recorded,
+    )
     assert event.outcome == "ok"
     # What it heard, and what the speaker played against each 10 ms of it, sample for sample: silence where no TTS.
     assert read(directory / "7.heard.wav") == (1, RATE, tone(1) + tone(2, 2))
     assert read(directory / "7.played.wav")[:2] == (1, RATE)
-    assert len(read(directory / "7.played.wav")[2]) == len(tone(1, 3)) and read(directory / "7.played.wav")[2][-320:] == tone(0)
+    assert len(read(directory / "7.played.wav")[2]) == len(tone(1, 3))
+    assert read(directory / "7.played.wav")[2][-320:] == tone(0)
     assert json.loads((directory / "7.json").read_text()) == {
-        "clip": 7, "opener": "engaged conversation", "fate": "sent", "seconds": 0.03, "played": True, "voices": ["alba"], "unreached": 0.01,
+        "clip": 7,
+        "opener": "engaged conversation",
+        "fate": "sent",
+        "seconds": 0.03,
+        "played": True,
+        "voices": ["alba"],
+        "unreached": 0.01,
         # Each sentence hands said over it, from the 10 ms it began playing in, as far into it as it was, to the end of
         # the last.
         "said": [
@@ -80,7 +97,12 @@ async def test_a_clip_at_the_desk_is_kept_as_heard_with_what_hands_played_over_i
     }
     # [LAW:nothing-unseen] where it went, how long, whether what was played went with it, and the voices of hands' that
     # may be in it: not mary's, which reached nothing.
-    assert (event.facts["kept"], event.facts["seconds"], event.facts["played"], event.facts["voices"]) == (directory / "7.heard.wav", 0.03, True, ("alba",))
+    assert (event.facts["kept"], event.facts["seconds"], event.facts["played"], event.facts["voices"]) == (
+        directory / "7.heard.wav",
+        0.03,
+        True,
+        ("alba",),
+    )
 
 
 def test_what_the_speaker_played_is_put_in_the_clips_format_a_run_at_a_time_slot_for_slot() -> None:
@@ -89,10 +111,13 @@ def test_what_the_speaker_played_is_put_in_the_clips_format_a_run_at_a_time_slot
     wave_ = (8000 * np.sin(2 * np.pi * 440 * np.arange(played_rate // 2) / played_rate)).astype(np.int16)
     stereo = np.repeat(wave_, 2).tobytes()
     size = 4 * played_rate // 100
-    references = tuple(Reference(stereo[at : at + size], played_rate, 2, (ALBA,), True) for at in range(0, len(stereo), size))
+    references = tuple(
+        Reference(stereo[at : at + size], played_rate, 2, (ALBA,), True) for at in range(0, len(stereo), size)
+    )
     played = np.frombuffer(track((*references, None)), np.int16).astype(np.float64)
     # One slot for each reference, the last silent; and the same tone at the clip's rate, past the resampler's edges.
-    assert len(played) == (len(references) + 1) * RATE // 100 and not played[-RATE // 100 :].any()
+    assert len(played) == (len(references) + 1) * RATE // 100
+    assert not played[-RATE // 100 :].any()
     expected = 8000 * np.sin(2 * np.pi * 440 * np.arange(len(played)) / RATE)
     middle = slice(RATE // 20, RATE // 2 - RATE // 20)
     assert np.max(np.abs(played[middle] - expected[middle])) < 100
@@ -101,8 +126,15 @@ def test_what_the_speaker_played_is_put_in_the_clips_format_a_run_at_a_time_slot
 async def test_a_clip_at_the_phone_is_kept_with_nothing_said_to_have_played_over_it(tmp_path: Path) -> None:
     clock = VirtualClock()
     recorded: list[Entry] = []
-    event = await kept(clock, Recorder(clock, tmp_path, "run", recorded.append), Clip(1, "phone button"), Sound(tone(3), tone(3), None), recorded)
-    assert event.outcome == "ok" and event.facts["played"] is False
+    event = await kept(
+        clock,
+        Recorder(clock, tmp_path, "run", recorded.append),
+        Clip(1, "phone button"),
+        Sound(tone(3), tone(3), None),
+        recorded,
+    )
+    assert event.outcome == "ok"
+    assert event.facts["played"] is False
     assert read(tmp_path / "run" / "1.heard.wav") == (1, RATE, tone(3))
     assert not (tmp_path / "run" / "1.played.wav").exists()
 
@@ -111,7 +143,13 @@ async def test_two_runs_named_alike_keep_their_clips_apart(tmp_path: Path) -> No
     clock = VirtualClock()
     recorded: list[Entry] = []
     for level in (1, 2):
-        await kept(clock, Recorder(clock, tmp_path, "2026-10-30T10-00-00Z", recorded.append), Clip(1, "shortcut"), Sound(tone(level), tone(level), ()), recorded)
+        await kept(
+            clock,
+            Recorder(clock, tmp_path, "2026-10-30T10-00-00Z", recorded.append),
+            Clip(1, "shortcut"),
+            Sound(tone(level), tone(level), ()),
+            recorded,
+        )
     assert read(tmp_path / "2026-10-30T10-00-00Z" / "1.heard.wav")[2] == tone(1)
     assert read(tmp_path / "2026-10-30T10-00-00Z-2" / "1.heard.wav")[2] == tone(2)
 
@@ -121,8 +159,17 @@ async def test_a_clip_that_cannot_be_written_fails_its_hearing_saying_why(tmp_pa
     blocked = tmp_path / "file"
     blocked.write_text("in the way")
     recorded: list[Entry] = []
-    event = await kept(clock, Recorder(clock, blocked / "clips", "run", recorded.append), Clip(1, "shortcut"), Sound(tone(3), tone(3), ()), recorded)
-    assert (event.outcome, event.error) == ("failed", f"NotADirectoryError: [Errno 20] Not a directory: '{blocked / 'clips'}'")
+    event = await kept(
+        clock,
+        Recorder(clock, blocked / "clips", "run", recorded.append),
+        Clip(1, "shortcut"),
+        Sound(tone(3), tone(3), ()),
+        recorded,
+    )
+    assert (event.outcome, event.error) == (
+        "failed",
+        f"NotADirectoryError: [Errno 20] Not a directory: '{blocked / 'clips'}'",
+    )
 
 
 def older(root: Path, name: str, size: int) -> None:
@@ -131,7 +178,17 @@ def older(root: Path, name: str, size: int) -> None:
     (root / name / "1.heard.wav").write_bytes(bytes(size))
 
 
-async def test_a_store_taken_over_its_cap_deletes_whole_runs_oldest_first_and_never_the_runs_own(tmp_path: Path) -> None:
+def _names(directory: Path) -> list[str]:
+    return [path.name for path in directory.iterdir()]
+
+
+def _size(directory: Path) -> int:
+    return sum(path.stat().st_size for path in directory.rglob("*") if path.is_file())
+
+
+async def test_a_store_taken_over_its_cap_deletes_whole_runs_oldest_first_and_never_the_runs_own(
+    tmp_path: Path,
+) -> None:
     clock = VirtualClock()
     recorded: list[Entry] = []
     older(tmp_path, "2026-10-01T00-00-00Z", 10_000)
@@ -140,13 +197,18 @@ async def test_a_store_taken_over_its_cap_deletes_whole_runs_oldest_first_and_ne
     recorder = Recorder(clock, tmp_path, "2026-10-03T00-00-00Z", recorded.append, cap=14_000)
     await kept(clock, recorder, Clip(1, "shortcut"), Sound(tone(1, 10), tone(1, 10), ()), recorded)
     [pruned] = events(recorded, "clips.pruned")
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["2026-10-02T00-00-00Z", "2026-10-03T00-00-00Z"]
-    kept_bytes = sum(path.stat().st_size for path in tmp_path.rglob("*") if path.is_file())
-    assert (pruned.outcome, pruned.facts["runs"], pruned.facts["freed"], pruned.facts["kept"]) == ("ok", ("2026-10-01T00-00-00Z",), 10_000, kept_bytes)
+    assert sorted(await asyncio.to_thread(_names, tmp_path)) == ["2026-10-02T00-00-00Z", "2026-10-03T00-00-00Z"]
+    kept_bytes = await asyncio.to_thread(_size, tmp_path)
+    assert (pruned.outcome, pruned.facts["runs"], pruned.facts["freed"], pruned.facts["kept"]) == (
+        "ok",
+        ("2026-10-01T00-00-00Z",),
+        10_000,
+        kept_bytes,
+    )
     # A cap this run alone is over deletes every other run, and keeps this one whole.
     recorder = Recorder(clock, tmp_path, "2026-10-04T00-00-00Z", recorded.append, cap=100)
     await kept(clock, recorder, Clip(1, "shortcut"), Sound(tone(1, 10), tone(1, 10), ()), recorded)
-    assert [path.name for path in tmp_path.iterdir()] == ["2026-10-04T00-00-00Z"]
+    assert await asyncio.to_thread(_names, tmp_path) == ["2026-10-04T00-00-00Z"]
     assert (tmp_path / "2026-10-04T00-00-00Z" / "1.heard.wav").exists()
 
 
@@ -154,12 +216,20 @@ async def test_a_store_under_its_cap_deletes_nothing(tmp_path: Path) -> None:
     clock = VirtualClock()
     recorded: list[Entry] = []
     older(tmp_path, "2026-10-01T00-00-00Z", 10_000)
-    await kept(clock, Recorder(clock, tmp_path, "2026-10-03T00-00-00Z", recorded.append, cap=14_000), Clip(1, "shortcut"), Sound(tone(1), tone(1), ()), recorded)
+    await kept(
+        clock,
+        Recorder(clock, tmp_path, "2026-10-03T00-00-00Z", recorded.append, cap=14_000),
+        Clip(1, "shortcut"),
+        Sound(tone(1), tone(1), ()),
+        recorded,
+    )
     assert events(recorded, "clips.pruned") == []
-    assert len(list(tmp_path.iterdir())) == 2
+    assert len(await asyncio.to_thread(_names, tmp_path)) == 2
 
 
-async def test_a_run_alone_over_the_cap_prunes_nothing_and_never_walks_the_store_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_run_alone_over_the_cap_prunes_nothing_and_never_walks_the_store_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     clock = VirtualClock()
     recorded: list[Entry] = []
     walked: list[Path] = []
@@ -173,5 +243,6 @@ async def test_a_run_alone_over_the_cap_prunes_nothing_and_never_walks_the_store
     recorder = Recorder(clock, tmp_path, "run", recorded.append, cap=100)
     for number in (1, 2, 3):
         await kept(clock, recorder, Clip(number, "shortcut"), Sound(tone(1, 10), tone(1, 10), ()), recorded)
-    assert events(recorded, "clips.pruned") == [] and walked == []
+    assert events(recorded, "clips.pruned") == []
+    assert walked == []
     assert len(list((tmp_path / "run").glob("*.heard.wav"))) == 3

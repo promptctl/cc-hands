@@ -164,7 +164,9 @@ class _SystemTimeout:
         await self._timeout.__aenter__()
         return self
 
-    async def __aexit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> bool | None:
+    async def __aexit__(
+        self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
+    ) -> bool | None:
         return await self._timeout.__aexit__(kind, error, trace)
 
     def reschedule(self, when: float | None) -> None:
@@ -188,7 +190,12 @@ async def wait_first(clock: Clock, futures: Collection[asyncio.Future[Any]], tim
     await _waited(clock, futures, timeout, "FIRST_COMPLETED")
 
 
-async def _waited(clock: Clock, futures: Collection[asyncio.Future[Any]], timeout: float, until: Literal["ALL_COMPLETED", "FIRST_COMPLETED"]) -> None:
+async def _waited(
+    clock: Clock,
+    futures: Collection[asyncio.Future[Any]],
+    timeout: float,
+    until: Literal["ALL_COMPLETED", "FIRST_COMPLETED"],
+) -> None:
     # [LAW:one-source-of-truth] the two waits differ only in when `asyncio.wait` returns; how either ends is said here.
     import asyncio
 

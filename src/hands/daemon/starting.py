@@ -13,14 +13,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, NoReturn
 
-from hands.clock import Clock
-from hands.sessions.processes import Pid
-from hands.daemon.restart import RESTART_SIGNAL
-from hands.sessions import heartbeat
-from hands.sessions.home import Home
-from hands.sessions import wide
-from hands.sessions.wide import Fact, WideEvent, begun
 from hands import footprint
+from hands.clock import Clock
+from hands.daemon.restart import RESTART_SIGNAL
+from hands.sessions import heartbeat, wide
+from hands.sessions.home import Home
+from hands.sessions.processes import Pid
+from hands.sessions.wide import Fact, WideEvent, begun
 from hands.voice.listening import Level
 
 # The signals that stop a run as the q key does: closing its terminal is how a run in a terminal is most often ended.
@@ -29,7 +28,7 @@ QUIT_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 type Ending = Literal["quit", "restart"]
 # How each signal that stops a run ends it: the restart signal, which the plugin's restart skill sends, stops it as the
 # others do and then starts it again.
-STOP_SIGNALS: dict[signal.Signals, Ending] = {**{number: "quit" for number in QUIT_SIGNALS}, RESTART_SIGNAL: "restart"}
+STOP_SIGNALS: dict[signal.Signals, Ending] = {**dict.fromkeys(QUIT_SIGNALS, "quit"), RESTART_SIGNAL: "restart"}
 # What the last heartbeat of a run says its pipeline is, by how the run ended: a restart is the next run starting, so
 # the indicator never reads the moment between the two as hands having stopped, and posts nothing.
 LAST_BEAT: dict[Ending, heartbeat.PipelineState] = {"quit": "stopped", "restart": "starting"}
@@ -196,7 +195,14 @@ class Start:
         self._ended = True
         # What raised is the caller's to raise on; the event only writes it down. [LAW:nothing-unseen] how big hands was
         # as its start ended: the models that load after it are on their own loads' events (hands.voice.loads).
-        wide.ended("hands.start", emit, self._began, raised, **self._facts, **footprint.size(footprint.measured(footprint.footprint)))
+        wide.ended(
+            "hands.start",
+            emit,
+            self._began,
+            raised,
+            **self._facts,
+            **footprint.size(footprint.measured(footprint.footprint)),
+        )
 
     @contextmanager
     def ending(self, emit: Callable[[WideEvent], None]) -> Generator[None]:
@@ -257,7 +263,13 @@ def execv(argv: list[str]) -> NoReturn:
     os.execv(argv[0], argv)
 
 
-async def start[T](prepare: Callable[[], Coroutine[object, object, T]], heart: heartbeat.Heart, live: Callable[[], int], degraded: Callable[[], tuple[heartbeat.Degradation, ...]], stop: Stop, clock: Clock
+async def start[T](
+    prepare: Callable[[], Coroutine[object, object, T]],
+    heart: heartbeat.Heart,
+    live: Callable[[], int],
+    degraded: Callable[[], tuple[heartbeat.Degradation, ...]],
+    stop: Stop,
+    clock: Clock,
 ) -> T | None:
     """What `prepare` makes, while the loop beats "starting"; None when told to stop first.
 
@@ -267,7 +279,13 @@ async def start[T](prepare: Callable[[], Coroutine[object, object, T]], heart: h
     a stuck loop as not responding.
     """
     preparing = asyncio.create_task(prepare())
-    starting = asyncio.create_task(keep_beating(lambda: heart.beat("starting", None, live(), listening=False, degraded=degraded()), heart.period.total_seconds(), clock))
+    starting = asyncio.create_task(
+        keep_beating(
+            lambda: heart.beat("starting", None, live(), listening=False, degraded=degraded()),
+            heart.period.total_seconds(),
+            clock,
+        )
+    )
     quitting = asyncio.create_task(stop.wait())
     try:
         await asyncio.wait({preparing, starting, quitting}, return_when=asyncio.FIRST_COMPLETED)

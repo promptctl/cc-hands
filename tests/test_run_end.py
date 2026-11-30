@@ -8,18 +8,18 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-
 from conftest import unedited
-from hands.virtualclock import VirtualClock
+
 from hands.daemon.cli import launch
 from hands.daemon.restart import RESTART_SIGNAL
 from hands.daemon.run import stopping, until_told
-from hands.daemon.starting import QUIT_SIGNALS, Cause, Ended, Failed, QuitKey, Signalled, Start, Stop, Failing
-from hands.voice.listening import Levels
-from hands.tasks import cancel_and_wait
+from hands.daemon.starting import QUIT_SIGNALS, Cause, Ended, Failed, Failing, QuitKey, Signalled, Start, Stop
 from hands.sessions import audit, heartbeat
 from hands.sessions.audit import SettingsEdited
 from hands.sessions.wide import WideEvent
+from hands.tasks import cancel_and_wait
+from hands.virtualclock import VirtualClock
+from hands.voice.listening import Levels
 
 NOW = datetime(2026, 10, 23, 12, 0, 0, tzinfo=UTC)
 FAILED = Failing("the namer", OSError("the disk is gone"))
@@ -35,7 +35,9 @@ def events(recorded: list[audit.Entry], name: str) -> list[WideEvent]:
 
 def ran(recorded: list[audit.Entry]) -> list[tuple[str, object, object]]:
     """Each hands.run event's outcome, causes, and ending."""
-    return [(event.outcome, event.facts["stopped_by"], event.facts["ending"]) for event in events(recorded, "hands.run")]
+    return [
+        (event.outcome, event.facts["stopped_by"], event.facts["ending"]) for event in events(recorded, "hands.run")
+    ]
 
 
 def stopped(heart: heartbeat.Heart) -> bool:
@@ -48,7 +50,14 @@ class Launched:
 
     def __init__(self, tmp_path: Path, now: list[Step], then: list[Step], ready: bool = True) -> None:
         clock = VirtualClock(epoch=NOW)
-        self.heart = heartbeat.Heart(tmp_path / "status.json", pid=4242, started_at=NOW, period=timedelta(milliseconds=10), kick_watchdog=lambda: None, clock=clock)
+        self.heart = heartbeat.Heart(
+            tmp_path / "status.json",
+            pid=4242,
+            started_at=NOW,
+            period=timedelta(milliseconds=10),
+            kick_watchdog=lambda: None,
+            clock=clock,
+        )
         self.recorded: list[audit.Entry] = []
         self.running = asyncio.Event()
         run_start = Start(restarted=False, clock=clock)
@@ -64,7 +73,9 @@ class Launched:
                 do(step, stop)
             return Ended(None, 0)
 
-        self.task = asyncio.create_task(launch(lambda: run, Levels("off"), self.heart, lambda: (), unedited, self.recorded.append, run_start, clock))
+        self.task = asyncio.create_task(
+            launch(lambda: run, Levels("off"), self.heart, lambda: (), unedited, self.recorded.append, run_start, clock)
+        )
 
 
 def do(step: Step, stop: Stop) -> None:
@@ -76,7 +87,9 @@ def do(step: Step, stop: Stop) -> None:
 
 
 @pytest.mark.parametrize("number", QUIT_SIGNALS)
-async def test_each_quit_signal_ends_a_run_as_a_quit_named_by_the_signal(tmp_path: Path, number: signal.Signals) -> None:
+async def test_each_quit_signal_ends_a_run_as_a_quit_named_by_the_signal(
+    tmp_path: Path, number: signal.Signals
+) -> None:
     launched = Launched(tmp_path, [], [])
     await launched.running.wait()
     os.kill(os.getpid(), number)
@@ -104,8 +117,13 @@ async def test_a_failed_task_ends_a_run_failed_with_its_error(tmp_path: Path) ->
     assert not stopped(launched.heart)
 
 
-@pytest.mark.parametrize(("first", "name"), [(QuitKey(), "q key"), (Signalled(RESTART_SIGNAL), "SIGUSR1"), (Signalled(signal.SIGTERM), "SIGTERM")])
-async def test_a_task_that_fails_as_the_run_winds_down_fails_it_whatever_stopped_it_first(tmp_path: Path, first: Cause, name: str) -> None:
+@pytest.mark.parametrize(
+    ("first", "name"),
+    [(QuitKey(), "q key"), (Signalled(RESTART_SIGNAL), "SIGUSR1"), (Signalled(signal.SIGTERM), "SIGTERM")],
+)
+async def test_a_task_that_fails_as_the_run_winds_down_fails_it_whatever_stopped_it_first(
+    tmp_path: Path, first: Cause, name: str
+) -> None:
     # Failed, and so not restarted: the event's ending is what the run raises.
     launched = Launched(tmp_path, [first], [FAILED])
     with pytest.raises(OSError, match="the disk is gone"):
@@ -126,16 +144,28 @@ async def test_a_teardown_that_raises_after_the_restart_signal_fails_the_run(tmp
 
 async def test_a_task_failed_and_a_teardown_that_raises_are_both_raised_and_both_on_the_event(tmp_path: Path) -> None:
     launched = Launched(tmp_path, [FAILED], [TEARDOWN])
-    with pytest.RaisesGroup(pytest.RaisesExc(OSError, match="the disk is gone"), pytest.RaisesExc(ConnectionError, match="the device went away")):
+    with pytest.RaisesGroup(
+        pytest.RaisesExc(OSError, match="the disk is gone"),
+        pytest.RaisesExc(ConnectionError, match="the device went away"),
+    ):
         await launched.task
     assert ran(launched.recorded) == [("failed", ("the namer", "escaped"), "failed")]
     [event] = events(launched.recorded, "hands.run")
-    assert event.error == "ExceptionGroup: OSError: the disk is gone; ConnectionError: the device went away (2 sub-exceptions)"
-    assert "OSError: the disk is gone" in event.stacktrace and "ConnectionError: the device went away" in event.stacktrace
+    assert (
+        event.error
+        == "ExceptionGroup: OSError: the disk is gone; ConnectionError: the device went away (2 sub-exceptions)"
+    )
+    assert "OSError: the disk is gone" in event.stacktrace
+    assert "ConnectionError: the device went away" in event.stacktrace
 
 
 async def test_a_run_that_fails_before_it_was_ready_fails_its_start_too(tmp_path: Path) -> None:
-    launched = Launched(tmp_path, [Failing("the pipeline", RuntimeError("the pipeline ended without being told to stop"))], [], ready=False)
+    launched = Launched(
+        tmp_path,
+        [Failing("the pipeline", RuntimeError("the pipeline ended without being told to stop"))],
+        [],
+        ready=False,
+    )
     with pytest.raises(RuntimeError):
         await launched.task
     [start] = events(launched.recorded, "hands.start")
@@ -145,18 +175,36 @@ async def test_a_run_that_fails_before_it_was_ready_fails_its_start_too(tmp_path
 
 async def test_a_run_that_returns_with_no_cause_told_fails_saying_so(tmp_path: Path) -> None:
     clock = VirtualClock(epoch=NOW)
-    heart = heartbeat.Heart(tmp_path / "status.json", pid=4242, started_at=NOW, period=timedelta(milliseconds=10), kick_watchdog=lambda: None, clock=clock)
+    heart = heartbeat.Heart(
+        tmp_path / "status.json",
+        pid=4242,
+        started_at=NOW,
+        period=timedelta(milliseconds=10),
+        kick_watchdog=lambda: None,
+        clock=clock,
+    )
     recorded: list[audit.Entry] = []
 
     async def run(_stop: Stop) -> Ended:
         return Ended(None, 0)
 
     with pytest.raises(LookupError, match="no cause told"):
-        await launch(lambda: run, Levels("off"), heart, lambda: (), unedited, recorded.append, Start(restarted=False, clock=clock), clock)
+        await launch(
+            lambda: run,
+            Levels("off"),
+            heart,
+            lambda: (),
+            unedited,
+            recorded.append,
+            Start(restarted=False, clock=clock),
+            clock,
+        )
     assert ran(recorded) == [("failed", ("escaped",), "failed")]
 
 
-async def test_a_pipeline_that_ends_on_its_own_is_told_before_the_teardown_and_a_quit_after_it_does_not_hide_it() -> None:
+async def test_a_pipeline_that_ends_on_its_own_is_told_before_the_teardown_and_a_quit_after_it_does_not_hide_it() -> (
+    None
+):
     # As converse runs it: the pipeline told on, then waited on beside the stop.
     stop = Stop()
 
@@ -199,8 +247,8 @@ async def test_a_task_that_raises_as_it_is_cancelled_is_told_before_the_cancel_r
     async def closes_badly() -> None:
         try:
             await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            raise TEARDOWN
+        except asyncio.CancelledError as cancelled:
+            raise TEARDOWN from cancelled
 
     task = asyncio.create_task(closes_badly(), name="the phone")
     task.add_done_callback(stopping(stop))
@@ -212,14 +260,21 @@ async def test_a_task_that_raises_as_it_is_cancelled_is_told_before_the_cancel_r
 
 async def test_a_settings_watch_that_raises_as_the_run_ends_fails_it_on_its_event(tmp_path: Path) -> None:
     clock = VirtualClock(epoch=NOW)
-    heart = heartbeat.Heart(tmp_path / "status.json", pid=4242, started_at=NOW, period=timedelta(milliseconds=10), kick_watchdog=lambda: None, clock=clock)
+    heart = heartbeat.Heart(
+        tmp_path / "status.json",
+        pid=4242,
+        started_at=NOW,
+        period=timedelta(milliseconds=10),
+        kick_watchdog=lambda: None,
+        clock=clock,
+    )
     recorded: list[audit.Entry] = []
 
     async def watch_that_closes_badly() -> SettingsEdited:
         try:
             await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            raise TEARDOWN
+        except asyncio.CancelledError as cancelled:
+            raise TEARDOWN from cancelled
         raise AssertionError("an event nothing sets was set")
 
     async def run(stop: Stop) -> Ended:
@@ -227,6 +282,15 @@ async def test_a_settings_watch_that_raises_as_the_run_ends_fails_it_on_its_even
         return Ended(None, 0)
 
     with pytest.raises(ConnectionError, match="the device went away"):
-        await launch(lambda: run, Levels("off"), heart, lambda: (), watch_that_closes_badly, recorded.append, Start(restarted=False, clock=clock), clock)
+        await launch(
+            lambda: run,
+            Levels("off"),
+            heart,
+            lambda: (),
+            watch_that_closes_badly,
+            recorded.append,
+            Start(restarted=False, clock=clock),
+            clock,
+        )
     assert ran(recorded) == [("failed", ("q key", "settings unreadable"), "failed")]
     assert not stopped(heart)

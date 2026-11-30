@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from conftest import events
 
 from hands.clock import SYSTEM
 from hands.core.brainwork import AlreadyEnded, BrainWork, Epoch, Idle, Running, StopOutcome, Stopping, Working
@@ -17,14 +18,14 @@ from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent
 from hands.voice import longpoll
 from hands.voice.brainpage import brain_routes
-from conftest import events
-
 
 pytestmark = pytest.mark.outside
 
 KEY = "the-phones-key"
 KEYED = {"Authorization": f"Bearer {KEY}"}
-SLEEPING = Working("turn-1", Epoch(1000.0), (Running("Bash", {"command": "sleep 30", "description": "Wait"}, Epoch(1002.0)),))
+SLEEPING = Working(
+    "turn-1", Epoch(1000.0), (Running("Bash", {"command": "sleep 30", "description": "Wait"}, Epoch(1002.0)),)
+)
 
 
 @dataclass
@@ -74,18 +75,25 @@ async def test_the_read_shows_the_call_the_brain_runs_with_its_input_and_the_mac
     answered = await page.client.get("/brain", headers=KEYED)
     body = await answered.json()
     assert body["shown"] == {
-        "doing": "working", "turn": "turn-1", "since": 1000.0,
+        "doing": "working",
+        "turn": "turn-1",
+        "since": 1000.0,
         "calls": [{"tool": "Bash", "since": 1002.0, "input": {"command": "sleep 30", "description": "Wait"}}],
     }
-    assert isinstance(body["now"], float) and isinstance(body["seen"], str)
+    assert isinstance(body["now"], float)
+    assert isinstance(body["seen"], str)
     [read] = page.events("brain.read")
     assert (read.outcome, read.facts["doing"], read.counts["calls"]) == ("ok", "working", 1)
 
 
 async def test_an_input_that_could_not_be_read_is_shown_as_such(page: Page) -> None:
-    page.brain.work_now = Working("turn-1", Epoch(1000.0), (Running("Bash", Unreadable("tool call Bash's input is not JSON"), Epoch(1002.0)),))
+    page.brain.work_now = Working(
+        "turn-1", Epoch(1000.0), (Running("Bash", Unreadable("tool call Bash's input is not JSON"), Epoch(1002.0)),)
+    )
     body = await (await page.client.get("/brain", headers=KEYED)).json()
-    assert body["shown"]["calls"] == [{"tool": "Bash", "since": 1002.0, "unreadable": "tool call Bash's input is not JSON"}]
+    assert body["shown"]["calls"] == [
+        {"tool": "Bash", "since": 1002.0, "unreadable": "tool call Bash's input is not JSON"}
+    ]
 
 
 async def test_a_read_that_has_seen_the_work_answers_once_the_call_ends(page: Page) -> None:
@@ -96,9 +104,11 @@ async def test_a_read_that_has_seen_the_work_answers_once_the_call_ends(page: Pa
     assert not waiting.done()
     page.brain.work_now = Working("turn-1", Epoch(1000.0), ())
     body = await (await waiting).json()
-    assert body["shown"]["calls"] == [] and body["seen"] != seen
+    assert body["shown"]["calls"] == []
+    assert body["seen"] != seen
     _, read = page.events("brain.read")
-    assert read.facts["changed"] is True and read.counts["calls"] == 0
+    assert read.facts["changed"] is True
+    assert read.counts["calls"] == 0
 
 
 async def test_stop_names_the_turn_it_was_shown_and_says_what_came_of_it(page: Page) -> None:

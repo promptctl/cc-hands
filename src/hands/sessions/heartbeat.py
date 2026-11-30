@@ -29,6 +29,7 @@ class Refusal:
 
     reason: str
 
+
 # How often the daemon rewrites the file.
 HEARTBEAT = timedelta(seconds=2)
 # A reader that has missed this many heartbeats in a row calls the daemon unresponsive.
@@ -132,8 +133,30 @@ class Heart:
     # The wall clock each beat is stamped on.
     clock: Clock
 
-    def beat(self, pipeline: PipelineState | Refusal, last_audio_out: datetime | None, live_sessions: int, *, listening: bool, degraded: tuple[Degradation, ...]) -> None:
-        write(self.path, Status(self.pid, self.started_at, self.clock.wall(), self.period, pipeline, last_audio_out, live_sessions, listening, degraded, Path(sys.prefix)))
+    def beat(
+        self,
+        pipeline: PipelineState | Refusal,
+        last_audio_out: datetime | None,
+        live_sessions: int,
+        *,
+        listening: bool,
+        degraded: tuple[Degradation, ...],
+    ) -> None:
+        write(
+            self.path,
+            Status(
+                self.pid,
+                self.started_at,
+                self.clock.wall(),
+                self.period,
+                pipeline,
+                last_audio_out,
+                live_sessions,
+                listening,
+                degraded,
+                Path(sys.prefix),
+            ),
+        )
         # [LAW:single-enforcer] every beat, from every path that writes one, kicks the watchdog.
         self.kick_watchdog()
 

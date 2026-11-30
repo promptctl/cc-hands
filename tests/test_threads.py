@@ -6,8 +6,8 @@ import threading
 from contextlib import aclosing
 
 import pytest
-
 from conftest import settled, taken
+
 from hands.threads import SerialThread, ThreadsafeQueue
 
 

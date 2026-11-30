@@ -475,7 +475,7 @@ uv run hands phone                      # the addresses a phone opens the talk p
                                         # there with `lit rank`; its High, Normal, and Low move it into its epic's topic's `<topic> - high/normal/low` epic
 uv run hands indicator                  # the daemon's verdict in the menu bar; `hands run` starts one
 uv run hands tmux-status                # the menu bar's title for a tmux status line, coloured by the verdict
-make check                              # the unit layer (tests that need nothing outside the process) and pyright; docs/testing.md
+make check                              # the unit layer (tests that need nothing outside the process) and pyrefly; docs/testing.md
 make check-pair                         # the real streaming pair's cases, which load the speech models: outside.yml's `pair` job, run by name
 make check-rest                         # every other test that needs the outside, fritter's Go tests and wake-training's suite: outside.yml's `rest` job
                                         # each test run holds itself offline in macOS's sandbox (tests/offline.py), hands' once its fetches are done, so it needs macOS 15 or later
@@ -500,7 +500,7 @@ busy, is load testing, and it is not done here: what it finds depends on the mac
 gives confidence nothing earned. A race is shown by forcing its interleaving inside the test, a delay or a gate put
 into a fake at the step in question, and it is fixed when that forced test passes.
 
-`pytest` and `pyright` judge the code. The eval judges what a listener hears: it tells four
+`pytest` and `pyrefly` judge the code. The eval judges what a listener hears: it tells four
 real turns, lifted whole out of real transcripts, and checks that the facts are there, that
 no code name reached the ear, that what is spoken stays within its configured length, and
 that every number the model said is a number the turn showed. It exits 0 when every check held, 1 when one

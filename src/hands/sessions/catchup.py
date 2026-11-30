@@ -102,17 +102,41 @@ def _fold(entries: Iterable[Mapping[str, object]], since: datetime | None, unrea
                 for performed in cast(list[object], effects):
                     match performed:
                         # A turn is told once however its telling went: one whose summary failed still finished.
-                        case {"outcome": "ok" | "failed", "effect": {"type": "Summarise", "session": str(session), "ending": {"type": "ToldByStop", "closing": str() | None as closing}}}:
+                        case {
+                            "outcome": "ok" | "failed",
+                            "effect": {
+                                "type": "Summarise",
+                                "session": str(session),
+                                "ending": {"type": "ToldByStop", "closing": str() | None as closing},
+                            },
+                        }:
                             closings.setdefault(SessionId(session), []).append(closing)
-                        case {"outcome": "ok" | "failed", "effect": {"type": "Summarise", "session": str(session), "ending": {"type": "ToldByRecord"}}}:
+                        case {
+                            "outcome": "ok" | "failed",
+                            "effect": {
+                                "type": "Summarise",
+                                "session": str(session),
+                                "ending": {"type": "ToldByRecord"},
+                            },
+                        }:
                             # Told by the transcript's record alone, which carries no reply.
                             closings.setdefault(SessionId(session), []).append(None)
-                        case {"outcome": "ok" | "failed", "effect": {"type": "Summarise", "session": str(session), "closing": str() | None as closing}}:
+                        case {
+                            "outcome": "ok" | "failed",
+                            "effect": {
+                                "type": "Summarise",
+                                "session": str(session),
+                                "closing": str() | None as closing,
+                            },
+                        }:
                             # Written by a hands from before a telling said how its end was heard, which the log still holds.
                             closings.setdefault(SessionId(session), []).append(closing)
                         case {"outcome": "ok" | "failed", "effect": {"type": "SessionGone", "session": str(session)}}:
                             ended[SessionId(session)] = None
-                        case {"outcome": "ok" | "failed", "effect": {"type": "Tell", "session": str(session), "occurrence": object() as occurrence}}:
+                        case {
+                            "outcome": "ok" | "failed",
+                            "effect": {"type": "Tell", "session": str(session), "occurrence": object() as occurrence},
+                        }:
                             newest = cast(Mapping[str, object], occurrence)
                             key = (SessionId(session), newest.get("type"))
                             occurred[key] = Happened(key[0], occurred[key].times + 1 if key in occurred else 1, newest)
@@ -122,5 +146,15 @@ def _fold(entries: Iterable[Mapping[str, object]], since: datetime | None, unrea
                 announced[text] = announced.get(text, 0) + 1
             case _:
                 pass
-    finished = tuple(Finished(session, len(said), next((words for words in reversed(said) if words), None)) for session, said in closings.items())
-    return Missed(since, finished, tuple(ended), tuple(occurred.values()), tuple(Announcement(text, times) for text, times in announced.items()), unreadable)
+    finished = tuple(
+        Finished(session, len(said), next((words for words in reversed(said) if words), None))
+        for session, said in closings.items()
+    )
+    return Missed(
+        since,
+        finished,
+        tuple(ended),
+        tuple(occurred.values()),
+        tuple(Announcement(text, times) for text, times in announced.items()),
+        unreadable,
+    )

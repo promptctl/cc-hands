@@ -4,14 +4,14 @@ the model."""
 
 import numpy as np
 import pytest
+from echoes import CANCELLED, NO_ECHO, OPENING, cut_in, replayed, take
+from fakedtln import passing, silencing
 
 from hands.sessions.wide import begun
 from hands.virtualclock import VirtualClock
-from hands.voice.clips import RATE, SLOT, Reference, Playhead, Sound, Synthesis
+from hands.voice.clips import RATE, SLOT, Playhead, Reference, Sound, Synthesis
 from hands.voice.dtln import Dtln, pretrained
 from hands.voice.echo import Cancelled, EchoCanceller, EchoPath, Reading, echo_path
-from echoes import CANCELLED, NO_ECHO, OPENING, cut_in, replayed, take
-from fakedtln import passing, silencing
 
 HEARD_RATE, PLAYED_RATE = 16000, 24000
 
@@ -57,7 +57,9 @@ def test_the_echo_of_what_the_speaker_played_is_taken_out_of_what_the_microphone
 def test_a_voice_with_nothing_playing_is_heard_as_it_was_said() -> None:
     canceller = EchoCanceller(passing())
     voice = _noise(2.0, HEARD_RATE, seed=2).tobytes()
-    cleaned = b"".join(canceller.heard(voice[start : start + 640], HEARD_RATE, 1).heard for start in range(0, len(voice), 640))
+    cleaned = b"".join(
+        canceller.heard(voice[start : start + 640], HEARD_RATE, 1).heard for start in range(0, len(voice), 640)
+    )
     assert abs(_power_db(cleaned[16000:]) - _power_db(voice[16000:])) < 3
 
 
@@ -70,7 +72,9 @@ def test_a_voice_after_the_speaker_stops_being_written_to_is_heard_as_it_was_sai
         canceller.played(buffer, HEARD_RATE, 1, ())
         canceller.heard(buffer, HEARD_RATE, 1)
     voice = _noise(2.0, HEARD_RATE, seed=2).tobytes()  # then the user, with nothing more written
-    cleaned = b"".join(canceller.heard(voice[start : start + 640], HEARD_RATE, 1).heard for start in range(0, len(voice), 640))
+    cleaned = b"".join(
+        canceller.heard(voice[start : start + 640], HEARD_RATE, 1).heard for start in range(0, len(voice), 640)
+    )
     assert abs(_power_db(cleaned[16000:]) - _power_db(voice[16000:])) < 3
 
 
@@ -111,15 +115,22 @@ def test_reference_held_through_a_whole_second_that_never_needed_it_is_slipped_b
     assert canceller.counts() == {"heard": 200, "unplayed": 0, "dropped": 0, "slipped": 28, "unreached": 0, "unread": 0}
 
 
-def test_each_microphone_buffer_comes_with_what_the_speaker_played_against_each_of_its_frames_as_it_was_played() -> None:
+def test_each_microphone_buffer_comes_with_what_the_speaker_played_against_each_of_its_frames_as_it_was_played() -> (
+    None
+):
     """What hands keeps of what it said over a clip: the reference frame each 10 ms of the microphone was matched with,
     in the speaker's own format, untouched on the capture thread, where it was hands' TTS; None for anything else."""
     canceller = EchoCanceller(passing())
-    tone = (8000 * np.sin(2 * np.pi * 440 * np.arange(int(0.02 * PLAYED_RATE)) / PLAYED_RATE)).astype(np.int16).tobytes()
+    tone = (
+        (8000 * np.sin(2 * np.pi * 440 * np.arange(int(0.02 * PLAYED_RATE)) / PLAYED_RATE)).astype(np.int16).tobytes()
+    )
     canceller.played(tone, PLAYED_RATE, 1, (ALBA,))
     cancelled = canceller.heard(bytes(640), HEARD_RATE, 1)
     half = len(tone) // 2
-    assert cancelled.played == (Reference(tone[:half], PLAYED_RATE, 1, (ALBA,), True), Reference(tone[half:], PLAYED_RATE, 1, (ALBA,), True))
+    assert cancelled.played == (
+        Reference(tone[:half], PLAYED_RATE, 1, (ALBA,), True),
+        Reference(tone[half:], PLAYED_RATE, 1, (ALBA,), True),
+    )
     # Nothing more played: no TTS. Nor is a cue, nor silence the TTS's voice is on: none of it is hands speaking.
     assert canceller.heard(bytes(320), HEARD_RATE, 1).played == (None,)
     canceller.played(tone[:half], PLAYED_RATE, 1, ())
@@ -184,10 +195,12 @@ def test_the_delay_is_the_echos_lag_while_the_path_is_read_there_and_none_while_
     assert path.delay is None  # unread
     _path_over(path, _room(played, 0.3), played)
     assert path.reading == "there"
-    assert path.delay is not None and abs(path.delay - round(0.068 * HEARD_RATE)) < 0.002 * HEARD_RATE
+    assert path.delay is not None
+    assert abs(path.delay - round(0.068 * HEARD_RATE)) < 0.002 * HEARD_RATE
     # The headphones go on: the lag of a path since lost is not the path's.
     _path_over(path, _dbfs(-62, 3.0, seed=6), played[: 3 * PLAYED_RATE])
-    assert path.reading == "none" and path.delay is None
+    assert path.reading == "none"
+    assert path.delay is None
 
 
 def test_hands_heard_by_no_microphone_is_no_echo_path_once_two_seconds_of_it_are_read() -> None:
@@ -232,7 +245,9 @@ def test_the_echo_path_is_unread_again_after_hands_plays_nothing_for_three_secon
     assert _path_over(path, _dbfs(-62, 4.0, seed=6), None) == ["none", "none", "unread", "unread"]
 
 
-def test_with_no_echo_path_read_the_microphone_is_heard_as_it_captured_and_each_reference_says_whether_it_reached() -> None:
+def test_with_no_echo_path_read_the_microphone_is_heard_as_it_captured_and_each_reference_says_whether_it_reached() -> (
+    None
+):
     canceller = EchoCanceller(passing())
     played = _noise(4.0, PLAYED_RATE, seed=3)
     room = _dbfs(-62, 4.0, seed=6).astype(np.int16)
@@ -245,7 +260,8 @@ def test_with_no_echo_path_read_the_microphone_is_heard_as_it_captured_and_each_
         heard.append((captured, canceller.heard(captured, HEARD_RATE, 1)))
     reached = [reference.reached for _, cancelled in heard for reference in cancelled.played if reference is not None]
     # Unread, hands' voice may be in the microphone; read none, a whole stretch in, it is not.
-    assert reached[:200] == [True] * 200 and not any(reached[200:])
+    assert reached[:200] == [True] * 200
+    assert not any(reached[200:])
     # Unread or read none, the person is heard as the microphone captured them, not ducked under hands.
     assert b"".join(cancelled.heard for _, cancelled in heard) == _delayed(b"".join(captured for captured, _ in heard))
     assert (canceller.counts()["unread"], canceller.counts()["unreached"]) == (200, 200)
@@ -259,7 +275,9 @@ def _unreached(sound: Sound) -> int:
 # canceller cancel, and how much the model takes out is the test above's, and tests/test_echoscore.py's on these takes.
 
 
-def test_hands_through_the_desks_speaker_never_reads_as_reaching_nothing_and_is_cancelled_within_a_reply_s_opening() -> None:
+def test_hands_through_the_desks_speaker_never_reads_as_reaching_nothing_and_is_cancelled_within_a_reply_s_opening() -> (
+    None
+):
     sound = replayed(silencing(), *take(CANCELLED))
     assert _unreached(sound) == 0
     # Unread until a stretch says there is an echo path: hands' first sentence, from 1.24 s, is heard uncancelled for
@@ -279,7 +297,9 @@ def _uncancelled_from(sound: Sound, onset: float, end: float) -> float:
     heard through the canceller."""
     buffer, per_second = 4 * SLOT, RATE // (2 * SLOT)
     delayed = _delayed(sound.captured)
-    cancelled = [sound.heard[at : at + buffer] != delayed[at : at + buffer] for at in range(0, len(sound.heard), buffer)]
+    cancelled = [
+        sound.heard[at : at + buffer] != delayed[at : at + buffer] for at in range(0, len(sound.heard), buffer)
+    ]
     after = cancelled[round(onset * per_second) : round(end * per_second)]
     opened = after.index(True)
     assert all(after[opened:])
@@ -301,4 +321,5 @@ def test_hands_in_headphones_is_heard_as_captured_and_reaches_nothing_once_a_str
     # The microphone is heard as captured throughout, the person's lines over hands with it; hands' voice may be in it
     # until a whole stretch shows no echo path, 1.01 s of hands in, and is not from then on.
     assert sound.heard == _delayed(sound.captured)
-    assert all(reached[:100]) and not any(reached[102:])
+    assert all(reached[:100])
+    assert not any(reached[102:])

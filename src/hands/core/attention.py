@@ -54,7 +54,19 @@ class Attention:
 
 
 # Each kind as the user and the model name it: Attention's fields, which a test holds this to.
-Kind = Literal["finished", "progress", "ended", "quiet", "permission_denied", "subagent_start", "subagent_stop", "task_completed", "config_change", "pre_compact", "clear"]
+Kind = Literal[
+    "finished",
+    "progress",
+    "ended",
+    "quiet",
+    "permission_denied",
+    "subagent_start",
+    "subagent_stop",
+    "task_completed",
+    "config_change",
+    "pre_compact",
+    "clear",
+]
 
 
 # What decided how a finished turn reaches the user. Told as it finishes, how much of it, and why: finished turns are

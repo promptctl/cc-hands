@@ -41,16 +41,19 @@ SAMPLED = "memory.sampled"
 def limit_cache(on: OnMLX) -> int:
     """Bound MLX's cache of freed buffers at CACHE_LIMIT, for every model the process runs on MLX, and say the bound
     it had before."""
-    import mlx.core as mx  # pyright: ignore[reportMissingTypeStubs]
+    import mlx.core as mx
 
     return mx.set_cache_limit(CACHE_LIMIT)
 
 
 def mlx_held(on: OnMLX) -> Mapping[str, float]:
     """MLX's split of the GPU memory it holds: its live arrays, and its cache of freed buffers."""
-    import mlx.core as mx  # pyright: ignore[reportMissingTypeStubs]
+    import mlx.core as mx
 
-    return {"mlx_active_mb": footprint.megabytes(mx.get_active_memory()), "mlx_cache_mb": footprint.megabytes(mx.get_cache_memory())}
+    return {
+        "mlx_active_mb": footprint.megabytes(mx.get_active_memory()),
+        "mlx_cache_mb": footprint.megabytes(mx.get_cache_memory()),
+    }
 
 
 class Sampler:
@@ -60,7 +63,14 @@ class Sampler:
     for again, so the sampler keeps one piece of work waiting there at most, however long the thread is held; one the
     thread answers after its sample gave up is let go of, so every split an event says was read as that sample waited."""
 
-    def __init__(self, clock: Clock, record: Record, read: Callable[[], int] = footprint.footprint, held: Callable[[OnMLX], Mapping[str, Fact]] = mlx_held, waiting: Callable[[], int] = mlxthread.waiting) -> None:
+    def __init__(
+        self,
+        clock: Clock,
+        record: Record,
+        read: Callable[[], int] = footprint.footprint,
+        held: Callable[[OnMLX], Mapping[str, Fact]] = mlx_held,
+        waiting: Callable[[], int] = mlxthread.waiting,
+    ) -> None:
         self._clock = clock
         self._record = record
         self._read = read

@@ -5,11 +5,20 @@ from typing import Literal
 
 from hands.core.occurrences import Occurrence
 from hands.core.progress import Doing
-from hands.core.session import Blocker, DenyAndInterrupt, Instant, Membership, FinishedCall, Mode, PromptId, RequestId, SessionId
+from hands.core.session import (
+    Blocker,
+    DenyAndInterrupt,
+    FinishedCall,
+    Instant,
+    Membership,
+    Mode,
+    PromptId,
+    RequestId,
+    SessionId,
+)
 from hands.core.status import Report, Stamp
 from hands.core.stopfailure import StopFailed
 from hands.core.turn import AgentId, AgentTask
-
 
 # `fork` starts a new session forked from another, under its own id.
 StartSource = Literal["startup", "resume", "clear", "compact", "fork"]
@@ -318,7 +327,22 @@ class Tick:
 
 # Events about a session the registry must already know; a join is how it comes to.
 # What moves a live session on its axes; its end is the one session event that moves none of them.
-Moving = Prompted | Stopped | Closed | Interrupted | CarriedOut | Taken | Continued | Unqueued | Launched | ReportedBack | Read | StatusReported | PermissionRequested | ToolFinished
+Moving = (
+    Prompted
+    | Stopped
+    | Closed
+    | Interrupted
+    | CarriedOut
+    | Taken
+    | Continued
+    | Unqueued
+    | Launched
+    | ReportedBack
+    | Read
+    | StatusReported
+    | PermissionRequested
+    | ToolFinished
+)
 SessionEvent = Moving | Progressed | Displayed | Occurred | Ended
 # What a hook of a running session says happened in it, besides a permission request, which reaches the model only as it
 # is held (Sessions.hold) and never as one more event applied.

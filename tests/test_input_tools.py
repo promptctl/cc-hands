@@ -9,28 +9,32 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from conftest import new_sessions
 from loguru import logger
-from pipecat.processors.aggregators.llm_response_universal import AssistantTurnStoppedMessage, LLMUserAggregatorParams, UserTurnMessageAddedMessage
+from pipecat.processors.aggregators.llm_response_universal import (
+    AssistantTurnStoppedMessage,
+    LLMUserAggregatorParams,
+    UserTurnMessageAddedMessage,
+)
 
 from hands.clock import SYSTEM
 from hands.core.effects import Command, Fritter, Input, Key, Text, Type
 from hands.core.events import Ended, Joined, Launched, Prompted, StatusReported, Stopped
 from hands.core.session import CommandName, Membership, PromptId, PromptText, RequestId, SessionId
-from hands.core.turn import AgentId
 from hands.core.status import Busy, Idle, Report, Stamp, Waiting
 from hands.core.tmux import Behind, Keyboard, NotInTmux, Pane, PaneUnread
-from hands.sessions.terminals import Unconfirmed, Untyped
+from hands.core.turn import AgentId
 from hands.sessions.audit import AuditLog, Entry, Record, Typing, TypingFailed, TypingUnconfirmed, tail
-from hands.sessions.wide import begun, unit
+from hands.sessions.home import Home
 from hands.sessions.registry import Sessions
-from hands.voice.modelswitch import Switches
+from hands.sessions.terminals import Unconfirmed, Untyped
+from hands.sessions.wide import begun, unit
+from hands.voice.braindoor import BrainDoor
 from hands.voice.conversation import record_turns, turns
+from hands.voice.modelswitch import Switches
+from hands.voice.player import Player
 from hands.voice.tool import Result, Tool, audited, tool
 from hands.voice.tools import draft_tools, keyboard_tools
-from hands.voice.player import Player
-from hands.voice.braindoor import BrainDoor
-from hands.sessions.home import Home
-from conftest import new_sessions
 
 
 def unrecorded(_: object) -> None:
@@ -55,7 +59,15 @@ def in_pane(pane: Keyboard) -> Callable[[Sequence[int]], Awaitable[list[Keyboard
     return keyboards
 
 
-async def joined(tmp: Path, record: Record = unrecorded, typed: Callable[[Type[Input]], None] = lambda _: None, pane: Keyboard = NotInTmux()) -> tuple[Sessions, SessionId]:
+NOT_IN_TMUX = NotInTmux()
+
+
+async def joined(
+    tmp: Path,
+    record: Record = unrecorded,
+    typed: Callable[[Type[Input]], None] = lambda _: None,
+    pane: Keyboard = NOT_IN_TMUX,
+) -> tuple[Sessions, SessionId]:
     sessions = new_sessions(clock=SYSTEM, record=record, typist=typing_into(typed), keyboards=in_pane(pane))
     membership = Membership(SessionId("s1"), pid=4242, cwd=Path("/code/cc-hands"), transcript=tmp / "none.jsonl")
     await sessions.apply(Joined(membership, "startup"))
@@ -79,12 +91,20 @@ async def test_a_draft_staged_amended_and_discarded_is_read_back_at_each_step(tm
     tools = draft_tools(sessions)
     resolved = [{"heard": "auth middleware", "meant": "authMiddleware.ts"}]
 
-    staged = await call(tools, "stage_draft", session=id, text="refactor authMiddleware.ts to use the old helper", resolutions=resolved)
+    staged = await call(
+        tools, "stage_draft", session=id, text="refactor authMiddleware.ts to use the old helper", resolutions=resolved
+    )
     assert staged == {
         "says": "Draft for cc-hands, reading 'auth middleware' as auth Middleware dot ts: refactor auth Middleware dot ts to use the old helper",
         "as": "the draft for cc-hands read back",
     }
-    amended = await call(tools, "amend_draft", session=id, text="refactor authMiddleware.ts to use the new token helper", resolutions=resolved)
+    amended = await call(
+        tools,
+        "amend_draft",
+        session=id,
+        text="refactor authMiddleware.ts to use the new token helper",
+        resolutions=resolved,
+    )
     assert amended == {
         "says": "New draft for cc-hands: refactor auth Middleware dot ts to use the new token helper",
         "as": "the amended draft for cc-hands read back",
@@ -93,7 +113,9 @@ async def test_a_draft_staged_amended_and_discarded_is_read_back_at_each_step(tm
     assert await call(tools, "discard_draft", session=id) == {"readback": "There is no draft for cc-hands."}
 
 
-async def test_an_ended_session_is_told_its_draft_cannot_change_and_the_draft_can_still_be_discarded(tmp_path: Path) -> None:
+async def test_an_ended_session_is_told_its_draft_cannot_change_and_the_draft_can_still_be_discarded(
+    tmp_path: Path,
+) -> None:
     sessions, id = await joined(tmp_path)
     tools = draft_tools(sessions)
     await call(tools, "stage_draft", session=id, text="run the tests", resolutions=[])
@@ -116,17 +138,25 @@ async def test_an_ended_session_is_told_its_draft_cannot_change_and_the_draft_ca
         ("fine", "none", "resolutions should be a list"),
     ],
 )
-async def test_arguments_that_do_not_parse_are_refused_to_the_model(text: str, resolutions: object, error: str, tmp_path: Path) -> None:
+async def test_arguments_that_do_not_parse_are_refused_to_the_model(
+    text: str, resolutions: object, error: str, tmp_path: Path
+) -> None:
     sessions, id = await joined(tmp_path)
     result = await call(draft_tools(sessions), "stage_draft", session=id, text=text, resolutions=resolutions)
     assert error in str(result["error"])
 
 
-async def test_a_draft_for_no_session_or_with_none_staged_is_refused_to_the_model_which_can_retry(tmp_path: Path) -> None:
+async def test_a_draft_for_no_session_or_with_none_staged_is_refused_to_the_model_which_can_retry(
+    tmp_path: Path,
+) -> None:
     sessions, id = await joined(tmp_path)
     [stage, amend, *_] = draft_tools(sessions)
-    assert await call([stage], "stage_draft", session="cc-hands", text="run the tests", resolutions=[]) == {"error": "There is no session cc-hands."}
-    assert await call([amend], "amend_draft", session=id, text="run the tests", resolutions=[]) == {"error": "There is no draft for cc-hands."}
+    assert await call([stage], "stage_draft", session="cc-hands", text="run the tests", resolutions=[]) == {
+        "error": "There is no session cc-hands."
+    }
+    assert await call([amend], "amend_draft", session=id, text="run the tests", resolutions=[]) == {
+        "error": "There is no draft for cc-hands."
+    }
 
 
 async def test_the_draft_tools_say_their_arguments_and_complete_through_a_barge_in(tmp_path: Path) -> None:
@@ -134,18 +164,24 @@ async def test_the_draft_tools_say_their_arguments_and_complete_through_a_barge_
     tools = draft_tools(sessions)
     assert [tool.name for tool in tools] == ["stage_draft", "amend_draft", "discard_draft", "send_draft"]
     assert tools[0].required == ("session", "text", "resolutions")
-    assert tools[0].properties["resolutions"]["items"] == {"type": "object", "properties": {"heard": {"type": "string"}, "meant": {"type": "string"}}, "required": ["heard", "meant"]}
+    assert tools[0].properties["resolutions"]["items"] == {
+        "type": "object",
+        "properties": {"heard": {"type": "string"}, "meant": {"type": "string"}},
+        "required": ["heard", "meant"],
+    }
 
 
 async def fire(aggregator: object, event: str, message: object) -> None:
     """Raise one of an aggregator's events as Pipecat does when a turn is added to the context, and wait for its handlers."""
-    handler = cast(Callable[..., Awaitable[None]], getattr(aggregator, "_call_event_handler"))
+    handler = cast(Callable[..., Awaitable[None]], aggregator._call_event_handler)
     await handler(event, message)
     # Pipecat runs each async handler as a task of its own.
-    await asyncio.gather(*(task for _, task in cast(set[tuple[str, asyncio.Task[None]]], getattr(aggregator, "_event_tasks"))))
+    await asyncio.gather(*(task for _, task in cast(set[tuple[str, asyncio.Task[None]]], aggregator._event_tasks)))
 
 
-async def test_a_dictation_is_traced_in_the_audit_log_from_what_the_user_said_to_the_readback_hands_said(tmp_path: Path) -> None:
+async def test_a_dictation_is_traced_in_the_audit_log_from_what_the_user_said_to_the_readback_hands_said(
+    tmp_path: Path,
+) -> None:
     path = tmp_path / "audit"
     record = AuditLog(path, clock=lambda: datetime.now(UTC)).record
     sessions, id = await joined(tmp_path, record)
@@ -165,8 +201,13 @@ async def test_a_dictation_is_traced_in_the_audit_log_from_what_the_user_said_to
         ("Transcribed", "tell cc-hands to run the tests"),
         ("tool.run", "stage_draft"),
     ]
-    assert written[2]["facts"]["called"]["result"] == {"says": "Draft for cc-hands: run the tests", "as": "the draft for cc-hands read back"}
-    assert [datetime.fromisoformat(line["at"]) for line in written] == sorted(datetime.fromisoformat(line["at"]) for line in written)
+    assert written[2]["facts"]["called"]["result"] == {
+        "says": "Draft for cc-hands: run the tests",
+        "as": "the draft for cc-hands read back",
+    }
+    assert [datetime.fromisoformat(line["at"]) for line in written] == sorted(
+        datetime.fromisoformat(line["at"]) for line in written
+    )
 
 
 async def test_what_was_heard_is_shown_in_the_terminal_in_the_words_heard() -> None:
@@ -177,7 +218,11 @@ async def test_what_was_heard_is_shown_in_the_terminal_in_the_words_heard() -> N
     user, assistant = turns(LLMUserAggregatorParams())
     record_turns(user, assistant, unrecorded)
     try:
-        await fire(user, "on_user_turn_message_added", UserTurnMessageAddedMessage("Don't say \"stop\",\n  can you hear me?", "t1"))
+        await fire(
+            user,
+            "on_user_turn_message_added",
+            UserTurnMessageAddedMessage('Don\'t say "stop",\n  can you hear me?', "t1"),
+        )
     finally:
         logger.remove(sink)
 
@@ -192,7 +237,11 @@ async def test_a_control_in_what_was_heard_reaches_the_terminal_as_its_escape_an
     user, assistant = turns(LLMUserAggregatorParams())
     record_turns(user, assistant, unrecorded)
     try:
-        await fire(user, "on_user_turn_message_added", UserTurnMessageAddedMessage("\x1b[2Kgone\x07 back\x08\x08 {x}\x9b2J\x7f\u202eo", "t1"))
+        await fire(
+            user,
+            "on_user_turn_message_added",
+            UserTurnMessageAddedMessage("\x1b[2Kgone\x07 back\x08\x08 {x}\x9b2J\x7f\u202eo", "t1"),
+        )
     finally:
         for each in sink:
             logger.remove(each)
@@ -202,9 +251,13 @@ async def test_a_control_in_what_was_heard_reaches_the_terminal_as_its_escape_an
     assert not {"\x1b", "\x07", "\x08", "\x9b", "\x7f", "\u202e"} & set(written)
 
 
-async def wrapped(tmp: Path, typist: Callable[[Type[Input]], None], record: Record = unrecorded) -> tuple[Sessions, SessionId]:
+async def wrapped(
+    tmp: Path, typist: Callable[[Type[Input]], None], record: Record = unrecorded
+) -> tuple[Sessions, SessionId]:
     sessions = new_sessions(clock=SYSTEM, record=record, typist=typing_into(typist), keyboards=in_pane(NotInTmux()))
-    await sessions.apply(Joined(Membership(SessionId("s1"), 4242, Path("/code/cc-hands"), tmp / "none.jsonl", tmp / "f.sock"), "startup"))
+    await sessions.apply(
+        Joined(Membership(SessionId("s1"), 4242, Path("/code/cc-hands"), tmp / "none.jsonl", tmp / "f.sock"), "startup")
+    )
     return sessions, SessionId("s1")
 
 
@@ -233,10 +286,14 @@ async def test_a_send_fritter_could_not_type_is_said_with_the_draft_it_was(tmp_p
     }
     # The log pairs the send with its failure, which is how recall tells a send that never arrived.
     [typing] = [entry for entry in recorded if isinstance(entry, Typing)]
-    assert [entry for entry in recorded if isinstance(entry, TypingFailed)] == [TypingFailed(typing.effect, "fritter did not type into session s1: cannot write to the session")]
+    assert [entry for entry in recorded if isinstance(entry, TypingFailed)] == [
+        TypingFailed(typing.effect, "fritter did not type into session s1: cannot write to the session")
+    ]
 
 
-async def test_a_send_fritter_never_answered_for_is_said_to_have_maybe_been_sent_so_it_is_not_sent_twice(tmp_path: Path) -> None:
+async def test_a_send_fritter_never_answered_for_is_said_to_have_maybe_been_sent_so_it_is_not_sent_twice(
+    tmp_path: Path,
+) -> None:
     def unanswered(_: Type[Input]) -> None:
         raise Unconfirmed("the fritter wrapping 4242 was asked to type and never said whether it did: timed out")
 
@@ -250,7 +307,11 @@ async def test_a_send_fritter_never_answered_for_is_said_to_have_maybe_been_sent
     }
     # The log pairs the send with its unknown end, which is how recall tells a send that may have arrived.
     [typing] = [entry for entry in recorded if isinstance(entry, Typing)]
-    assert [entry for entry in recorded if isinstance(entry, TypingUnconfirmed | TypingFailed)] == [TypingUnconfirmed(typing.effect, "the fritter wrapping 4242 was asked to type and never said whether it did: timed out")]
+    assert [entry for entry in recorded if isinstance(entry, TypingUnconfirmed | TypingFailed)] == [
+        TypingUnconfirmed(
+            typing.effect, "the fritter wrapping 4242 was asked to type and never said whether it did: timed out"
+        )
+    ]
 
 
 async def test_a_send_cancelled_while_it_is_typed_is_logged_as_maybe_typed_and_stays_cancelled(tmp_path: Path) -> None:
@@ -264,7 +325,11 @@ async def test_a_send_cancelled_while_it_is_typed_is_logged_as_maybe_typed_and_s
     with pytest.raises(asyncio.CancelledError):
         await call(tools, "send_draft", session=id)
     [typing] = [entry for entry in recorded if isinstance(entry, Typing)]
-    assert [entry for entry in recorded if isinstance(entry, TypingUnconfirmed | TypingFailed)] == [TypingUnconfirmed(typing.effect, "the typing was stopped before its writer said whether it typed: CancelledError()")]
+    assert [entry for entry in recorded if isinstance(entry, TypingUnconfirmed | TypingFailed)] == [
+        TypingUnconfirmed(
+            typing.effect, "the typing was stopped before its writer said whether it typed: CancelledError()"
+        )
+    ]
 
 
 async def test_a_session_nobody_wrapped_is_refused_by_name_and_its_draft_survives(tmp_path: Path) -> None:
@@ -277,15 +342,21 @@ async def test_a_session_nobody_wrapped_is_refused_by_name_and_its_draft_survive
     assert await call(tools, "discard_draft", session=id) == {"readback": "Discarded the draft for cc-hands."}
 
 
-async def test_a_session_nobody_wrapped_in_a_tmux_pane_is_sent_a_draft_a_command_and_an_interrupt_through_it(tmp_path: Path) -> None:
+async def test_a_session_nobody_wrapped_in_a_tmux_pane_is_sent_a_draft_a_command_and_an_interrupt_through_it(
+    tmp_path: Path,
+) -> None:
     pane = Pane(tmp_path / "default", "%3", "work", 1)
     typed: list[Type[Input]] = []
     sessions, id = await joined(tmp_path, typed=typed.append, pane=pane)
     await sessions.apply(StatusReported(id, Report(Busy(), Stamp(1)), 0.0))
     await call(draft_tools(sessions), "stage_draft", session=id, text="run the tests", resolutions=[])
     assert await call(draft_tools(sessions), "send_draft", session=id) == {"readback": "Sent the draft to cc-hands."}
-    assert await call(keyboard_tools(sessions), "send_command", session=id, command="compact") == {"readback": "Typed /compact into cc-hands."}
-    assert await call(keyboard_tools(sessions), "interrupt_session", session=id) == {"readback": "Typed Escape into cc-hands."}
+    assert await call(keyboard_tools(sessions), "send_command", session=id, command="compact") == {
+        "readback": "Typed /compact into cc-hands."
+    }
+    assert await call(keyboard_tools(sessions), "interrupt_session", session=id) == {
+        "readback": "Typed Escape into cc-hands."
+    }
     assert typed == [
         Type(id, pane, Text(PromptText("run the tests"))),
         Type(id, pane, Command(CommandName("compact"), None)),
@@ -294,13 +365,17 @@ async def test_a_session_nobody_wrapped_in_a_tmux_pane_is_sent_a_draft_a_command
 
 
 async def test_a_session_nobody_wrapped_whose_pane_could_not_be_read_is_refused_saying_why(tmp_path: Path) -> None:
-    sessions, id = await joined(tmp_path, pane=PaneUnread("tmux at /tmp/tmux-501/default did not answer list-panes in 2 seconds"))
+    sessions, id = await joined(
+        tmp_path, pane=PaneUnread("tmux at /tmp/tmux-501/default did not answer list-panes in 2 seconds")
+    )
     assert await call(keyboard_tools(sessions), "send_command", session=id, command="compact") == {
         "readback": "cc-hands was not started under fritter, and which tmux pane it runs in could not be read, so hands cannot type into it: tmux at /tmp/tmux-501/default did not answer list-panes in 2 seconds."
     }
 
 
-async def test_only_a_send_waits_on_its_pane_so_staging_and_amending_are_decided_as_they_are_asked(tmp_path: Path) -> None:
+async def test_only_a_send_waits_on_its_pane_so_staging_and_amending_are_decided_as_they_are_asked(
+    tmp_path: Path,
+) -> None:
     read: list[Sequence[int]] = []
 
     async def keyboards(pids: Sequence[int]) -> list[Keyboard]:
@@ -308,7 +383,12 @@ async def test_only_a_send_waits_on_its_pane_so_staging_and_amending_are_decided
         return [NotInTmux()] * len(pids)
 
     sessions = new_sessions(clock=SYSTEM, keyboards=keyboards)
-    await sessions.apply(Joined(Membership(SessionId("s1"), pid=4242, cwd=Path("/code/cc-hands"), transcript=tmp_path / "none.jsonl"), "startup"))
+    await sessions.apply(
+        Joined(
+            Membership(SessionId("s1"), pid=4242, cwd=Path("/code/cc-hands"), transcript=tmp_path / "none.jsonl"),
+            "startup",
+        )
+    )
     tools = draft_tools(sessions)
     await call(tools, "stage_draft", session="s1", text="run the tests", resolutions=[])
     await call(tools, "amend_draft", session="s1", text="run the tests again", resolutions=[])
@@ -317,7 +397,9 @@ async def test_only_a_send_waits_on_its_pane_so_staging_and_amending_are_decided
     assert read == [[4242]]
 
 
-async def test_a_session_nobody_wrapped_behind_another_program_in_its_pane_is_refused_and_nothing_is_typed(tmp_path: Path) -> None:
+async def test_a_session_nobody_wrapped_behind_another_program_in_its_pane_is_refused_and_nothing_is_typed(
+    tmp_path: Path,
+) -> None:
     typed: list[Type[Input]] = []
     sessions, id = await joined(tmp_path, typed=typed.append, pane=Behind(Pane(tmp_path / "default", "%3", "work", 1)))
     assert await call(keyboard_tools(sessions), "interrupt_session", session=id) == {
@@ -354,7 +436,8 @@ async def test_what_is_typed_is_in_the_audit_log_before_the_readback(tmp_path: P
     # Which writer typed it: the fritter that wrapped the session, or tmux in its pane.
     assert written[-3]["effect"]["writer"] == {"type": "Fritter", "socket": str(tmp_path / "f.sock"), "pid": 4242}
     # What was typed is joined to the call that typed it by the call's span.
-    assert written[-3]["span"]["span_id"] == written[-1]["span_id"] and written[-1]["facts"]["tool"] == "send_draft"
+    assert written[-3]["span"]["span_id"] == written[-1]["span_id"]
+    assert written[-1]["facts"]["tool"] == "send_draft"
 
 
 async def test_a_command_with_blank_arguments_is_typed_without_them(tmp_path: Path) -> None:
@@ -377,13 +460,17 @@ async def test_stop_presses_escape_in_a_working_session_and_nothing_in_one_at_it
     sessions, id = await wrapped(tmp_path, typed.append)
     tools = keyboard_tools(sessions)
     await sessions.apply(StatusReported(id, Report(Idle(), Stamp(1)), 0.0))
-    assert await call(tools, "interrupt_session", session=id) == {"readback": "cc-hands is at its prompt, so there is nothing to interrupt."}
+    assert await call(tools, "interrupt_session", session=id) == {
+        "readback": "cc-hands is at its prompt, so there is nothing to interrupt."
+    }
     await sessions.apply(StatusReported(id, Report(Busy(), Stamp(2)), 1.0))
     assert await call(tools, "interrupt_session", session=id) == {"readback": "Typed Escape into cc-hands."}
     assert typed == [Type(id, Fritter(tmp_path / "f.sock", 4242), Key("escape"))]
 
 
-async def test_stop_presses_nothing_in_a_session_at_its_prompt_while_a_subagent_works_in_the_background(tmp_path: Path) -> None:
+async def test_stop_presses_nothing_in_a_session_at_its_prompt_while_a_subagent_works_in_the_background(
+    tmp_path: Path,
+) -> None:
     typed: list[Type[Input]] = []
     sessions, id = await wrapped(tmp_path, typed.append)
     turn = PromptId("p1")
@@ -412,7 +499,9 @@ async def test_a_command_fritter_could_not_type_is_said_with_why(tmp_path: Path)
 
 async def test_a_command_tmux_never_answered_for_is_said_to_have_maybe_been_typed(tmp_path: Path) -> None:
     def unanswered(_: Type[Input]) -> None:
-        raise Unconfirmed("tmux at /tmp/tmux-501/default was asked to type into pane %3 and never said whether it did: tmux was killed")
+        raise Unconfirmed(
+            "tmux at /tmp/tmux-501/default was asked to type into pane %3 and never said whether it did: tmux was killed"
+        )
 
     sessions, id = await wrapped(tmp_path, unanswered)
     assert await call(keyboard_tools(sessions), "send_command", session=id, command="compact") == {
@@ -443,7 +532,9 @@ async def test_a_session_at_a_permission_dialog_is_sent_no_command(tmp_path: Pat
         ("model", "opus \\", "ends with a backslash"),
     ],
 )
-async def test_command_arguments_that_do_not_parse_are_refused_out_loud(command: object, args: str, error: str, tmp_path: Path) -> None:
+async def test_command_arguments_that_do_not_parse_are_refused_out_loud(
+    command: object, args: str, error: str, tmp_path: Path
+) -> None:
     typed: list[Type[Input]] = []
     sessions, id = await wrapped(tmp_path, typed.append)
     result = await call(keyboard_tools(sessions), "send_command", session=id, command=command, args=args)
@@ -462,13 +553,20 @@ async def test_a_command_is_in_the_audit_log_before_the_readback(tmp_path: Path)
     path = tmp_path / "audit"
     record = AuditLog(path, clock=lambda: datetime.now(UTC)).record
     sessions, id = await wrapped(tmp_path, lambda _: None, record)
-    await call([audited(SYSTEM, tool, record) for tool in keyboard_tools(sessions)], "send_command", session=id, command="compact")
+    await call(
+        [audited(SYSTEM, tool, record) for tool in keyboard_tools(sessions)],
+        "send_command",
+        session=id,
+        command="compact",
+    )
     written = [json.loads(line) for line in tail(path, 1000)[0]]
     assert [kind(line) for line in written][-3:] == ["Typing", "TypingConfirmed", "tool.run"]
     assert written[-3]["effect"]["input"] == {"type": "Command", "name": "compact", "args": None}
 
 
-async def test_an_act_served_in_a_voice_turn_says_hands_is_acting_as_it_is_called_and_answers_as_before(tmp_path: Path) -> None:
+async def test_an_act_served_in_a_voice_turn_says_hands_is_acting_as_it_is_called_and_answers_as_before(
+    tmp_path: Path,
+) -> None:
     happened: list[str] = []
 
     async def look(where: str) -> Result:
@@ -480,7 +578,9 @@ async def test_an_act_served_in_a_voice_turn_says_hands_is_acting_as_it_is_calle
         happened.append(f"looked {where}")
         return {"saw": where}
 
-    [served] = BrainDoor({}, (), Home(tmp_path), lambda: happened.append("acting"), Switches(Player(lambda _entry: None))).serve([tool(look)])
+    [served] = BrainDoor(
+        {}, (), Home(tmp_path), lambda: happened.append("acting"), Switches(Player(lambda _entry: None))
+    ).serve([tool(look)])
     looking = served.tool
     assert await looking.body(where="up") == {"saw": "up"}
     assert happened == ["acting", "looked up"]
