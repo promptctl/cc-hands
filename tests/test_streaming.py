@@ -396,7 +396,7 @@ async def test_clips_spoken_while_the_models_load_are_heard_once_they_have() -> 
             "diarization": streaming.DIARIZATION,
             "diarization_revision": streaming.DIARIZATION_REVISION,
             "preset": "ultra_low",
-            "gating": streaming.GATING,
+            "hangover_chunks": streaming.HANGOVER_CHUNKS,
             "transcription_delay_ms": 160,
         },
     )
@@ -438,7 +438,9 @@ def test_a_recognizer_that_frames_the_run_with_another_fft_is_refused_before_a_s
 
     monkeypatch.setattr(mlx_audio.stt, "load", recognizer)
     with pytest.raises(ValueError, match="FFT of 400; hands places a clip's last mel frame on 512"):
-        mlxthread.call(lambda on: streaming.load(on, Path("recognizer"), Path("diarization"), streaming.GATING))
+        mlxthread.call(
+            lambda on: streaming.load(on, Path("recognizer"), Path("diarization"), streaming.HANGOVER_CHUNKS)
+        )
 
 
 def test_a_speaker_is_the_number_the_session_gave_them() -> None:
@@ -458,7 +460,7 @@ GAP = streaming.RATE // 2
 def pair() -> Any:
     """The real pair, loaded once, as a run loads it, on the MLX thread, and the only one the suite holds while this module
     runs."""
-    return mlxthread.call(PAIRS.fetched(streaming.GATING))
+    return mlxthread.call(PAIRS.fetched(streaming.HANGOVER_CHUNKS))
 
 
 @pytest.fixture
@@ -762,8 +764,8 @@ def test_a_clip_whose_last_chunk_is_committed_by_the_last_step_of_its_silence_ke
 
 # Six turns of TS3003's four people, AMI Meeting Corpus (Mix-Headset; CC BY 4.0, University of Edinburgh), each from 0.1 s
 # before its first word to engaged.STOP_SECS past its last, a silence nobody sounds in by AMI's manual word-level
-# transcripts, which give each turn's words. scripts/measure-gating.py measures every such turn of the sixteen test
-# meetings; these six it found ending right at GATING 1 and not at 4. They stay together: with less of each voice heard
+# transcripts, which give each turn's words. scripts/measure-hangover.py measures every such turn of the sixteen test
+# meetings; these six it found ending right at a hangover of 0 chunks and not at 3. They stay together: with less of each voice heard
 # before them, the diarizer gives one person two numbers (promptctl-voice-i15t.qg8.2d2).
 TURNS = "turns_ending_in_silence.flac"
 # Each turn's first and last word, in seconds of its meeting, its person, and its words.
@@ -781,7 +783,7 @@ KNOWN = [
 def test_a_turn_that_ends_in_silence_ends_on_its_last_words_and_only_its_speaker_says_them(
     session: Callable[[str], Session], shape: str
 ) -> None:
-    # GATING decides how a clip's last words come out. At 4, four of these end otherwise in this run: "yeah" alone,
+    # The hangover decides how a clip's last words come out. At 3 chunks, four of these end otherwise in this run: "yeah" alone,
     # "concept", "but uh", "bit better", and in engaged conversation a second speaker says "But it breaks." after the first.
     live = Live(session(f"turns-{shape}"))
     # Each fixture clip opens LEAD before its turn's first word.

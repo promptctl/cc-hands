@@ -1939,7 +1939,7 @@ each 10 ms frame, and the session masks each speaker's frames into a recognizer 
 speaker's own, so a word comes out of one speaker's stream. The diarizer's arrival-order speaker
 cache carries who has been heard from clip to clip, so speaker 0 is the first voice of the run in
 every clip; a new session would number everyone from 0 again. A speaker's stream is stepped
-only in the chunks the diarizer hears them in (`GATING`, set by `scripts/measure-gating.py` on
+only in the chunks the diarizer hears them in (`HANGOVER_CHUNKS`, set by `scripts/measure-hangover.py` on
 AMI turns that end in silence): stepped on past them, on frames masked to zero, it ends more turns
 on words nobody said. At the clip's end the session is fed silence until the diarizer has
 committed the clip's last chunk, and every speaker's stream is closed on one chunk of silence as

@@ -1,13 +1,13 @@
-"""Measure how a clip's last words come out at each GATING (hands.voice.streaming), on turns with known words that end in
+"""Measure how a clip's last words come out at each hangover (HANGOVER_CHUNKS, hands.voice.streaming), on turns with known words that end in
 silence, fed in clips as the listener feeds them.
 
-    uv run scripts/measure-gating.py DIR [GATING ...]    # fetches what it needs into DIR once; GATING 1 2 4 if none given
+    uv run scripts/measure-hangover.py DIR [CHUNKS ...]    # fetches what it needs into DIR once; hangovers 0 1 3 if none given
 
 The turns: AMI Meeting Corpus's sixteen test meetings (Mix-Headset, CC BY 4.0), cut by AMI's manual word-level
 transcripts into each turn one person says alone (`turntaking.turns`) that nobody sounds in for BEFORE ahead of it or for
 engaged.STOP_SECS past it, as a turn ends. Each is a clip in the two shapes a clip takes, cut and fed as the real-pair
 tests cut and feed theirs (tests/listening.py): the shortcut, let go just after the last word, and engaged conversation,
-closed once STOP_SECS of the silence after it are heard. One session per meeting, as a run has one, loaded at each GATING.
+closed once STOP_SECS of the silence after it are heard. One session per meeting, as a run has one, loaded at each hangover.
 
 A clip's end is scored against its known words, aligned: whether its last word is right; insertions past the last known
 word; deletions from the end; words given to anyone but the person whose turn it is; and the word error rate.
@@ -80,9 +80,9 @@ def scored(known: tuple[str, ...], ended: streaming.Ended) -> Counter[str]:
     )
 
 
-def measured(gating: int, meetings: list[list[tuple[tuple[str, ...], dict[str, np.ndarray]]]]) -> None:
-    """Every meeting's clips at `gating`, on a pair loaded for it alone, let go as it ends: no two pairs are held at once."""
-    pair = mlxthread.call(streaming.fetched(gating))
+def measured(hangover: int, meetings: list[list[tuple[tuple[str, ...], dict[str, np.ndarray]]]]) -> None:
+    """Every meeting's clips at `hangover`, on a pair loaded for it alone, let go as it ends: no two pairs are held at once."""
+    pair = mlxthread.call(streaming.fetched(hangover))
     for shape in SHAPES:
         total = Counter[str]()
         for clips in meetings:
@@ -92,7 +92,7 @@ def measured(gating: int, meetings: list[list[tuple[tuple[str, ...], dict[str, n
             for words, clip in clips:
                 total += scored(words, run.spoken(clip[shape])[1])
         print(
-            f"{shape} GATING {gating}: {total['clips']} clips; last word right {total['last']}; insertions past the last word {total['insertions']}, "
+            f"{shape} HANGOVER_CHUNKS {hangover}: {total['clips']} clips; last word right {total['last']}; insertions past the last word {total['insertions']}, "
             f"deletions from the end {total['deletions']}, given to anyone else {total['others']}; WER {total['errors'] / total['words']:.3f}",
             flush=True,
         )
@@ -101,7 +101,7 @@ def measured(gating: int, meetings: list[list[tuple[tuple[str, ...], dict[str, n
 def main() -> None:
     directory = Path(sys.argv[1])
     directory.mkdir(parents=True, exist_ok=True)
-    gatings = [int(gating) for gating in sys.argv[2:]] or [1, 2, 4]
+    hangovers = [int(hangover) for hangover in sys.argv[2:]] or [0, 1, 3]
     archive = zipfile.ZipFile(fetched(directory, AMI_WORDS))
     # Each meeting's clips in each shape, and the words said in them, copied out so its whole audio, a few hundred MB, is let
     # go.
@@ -118,8 +118,8 @@ def main() -> None:
                 for said in alone
             ]
         )
-    for gating in gatings:
-        measured(gating, meetings)
+    for hangover in hangovers:
+        measured(hangover, meetings)
 
 
 if __name__ == "__main__":

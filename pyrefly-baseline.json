@@ -274,7 +274,7 @@
       "severity": "error"
     },
     {
-      "column": 67,
+      "column": 76,
       "path": "scripts/measure-newcomers.py",
       "name": "explicit-any-use",
       "concise_description": "The type of attribute `session` is an explicit `Any`",
@@ -2594,7 +2594,7 @@
       "column": 24,
       "path": "src/hands/brain/stage.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_unsaid` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `_say_fallback` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -2608,7 +2608,7 @@
       "column": 24,
       "path": "src/hands/brain/stage.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_unsaid` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `_say_fallback` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -2629,7 +2629,7 @@
       "column": 24,
       "path": "src/hands/brain/stage.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_unsaid` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `_say_fallback` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -14288,14 +14288,14 @@
       "severity": "error"
     },
     {
-      "column": 38,
+      "column": 47,
       "path": "src/hands/voice/turnlife.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `detect` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 50,
+      "column": 59,
       "path": "src/hands/voice/turnlife.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `judge` is partially unknown; it contains an implicit `Any`",
@@ -38305,7 +38305,7 @@
       "severity": "error"
     },
     {
-      "column": 49,
+      "column": 67,
       "path": "tests/test_engaged.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -38620,7 +38620,7 @@
       "severity": "error"
     },
     {
-      "column": 36,
+      "column": 45,
       "path": "tests/test_engaged.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -38746,7 +38746,7 @@
       "severity": "error"
     },
     {
-      "column": 36,
+      "column": 45,
       "path": "tests/test_engaged.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -38900,7 +38900,7 @@
       "severity": "error"
     },
     {
-      "column": 36,
+      "column": 45,
       "path": "tests/test_engaged.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -39187,7 +39187,7 @@
       "severity": "error"
     },
     {
-      "column": 27,
+      "column": 36,
       "path": "tests/test_engaged_models.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `detect` is partially unknown; it contains an implicit `Any`",
@@ -50128,7 +50128,7 @@
       "severity": "error"
     },
     {
-      "column": 32,
+      "column": 33,
       "path": "tests/test_playback.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
@@ -66410,7 +66410,7 @@
       "severity": "error"
     },
     {
-      "column": 65,
+      "column": 73,
       "path": "tests/test_talking_over.py",
       "name": "explicit-any",
       "concise_description": "Explicit `Any` is not allowed",
@@ -71387,7 +71387,7 @@
       "severity": "error"
     },
     {
-      "column": 24,
+      "column": 33,
       "path": "tests/test_voiceturn.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
@@ -71408,7 +71408,7 @@
       "severity": "error"
     },
     {
-      "column": 24,
+      "column": 33,
       "path": "tests/test_voiceturn.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
@@ -71786,7 +71786,7 @@
       "severity": "error"
     },
     {
-      "column": 89,
+      "column": 91,
       "path": "tests/test_whisper.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `transcribed` is partially unknown; it contains an implicit `Any`",
@@ -71989,7 +71989,7 @@
       "severity": "error"
     },
     {
-      "column": 86,
+      "column": 88,
       "path": "tests/test_whisper_takes.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `transcribed` is partially unknown; it contains an implicit `Any`",

@@ -527,9 +527,9 @@ class Pairs:
 
     _loaded: list[weakref.ref[streaming.Session]] = field(default_factory=list[weakref.ref[streaming.Session]])
 
-    def fetched(self, gating: int) -> Callable[[OnMLX], streaming.Session]:
-        """The real pair at `gating`, fetched now: what loads it on the MLX thread, once no pair loaded before is held."""
-        load = _FETCHED(gating)
+    def fetched(self, hangover_chunks: int) -> Callable[[OnMLX], streaming.Session]:
+        """The real pair with `hangover_chunks`, fetched now: what loads it on the MLX thread, once no pair loaded before is held."""
+        load = _FETCHED(hangover_chunks)
         return lambda on: self._loaded_from(lambda: load(on))
 
     def _loaded_from(self, load: Callable[[], streaming.Session]) -> streaming.Session:
