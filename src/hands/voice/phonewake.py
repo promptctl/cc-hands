@@ -6,11 +6,14 @@ it is held to, so the phrase that wakes the phone is the phrase that wakes the d
 The page and the worker that runs the models ask nothing of any site but hands.
 """
 
+from pathlib import Path
+
 from aiohttp import web
 
 from hands.clock import Clock
 from hands.sessions.audit import Record
 from hands.sessions.wide import annotate, begun, fail, unit
+from hands.threads import off_loop
 from hands.voice import ortweb
 from hands.voice.bearerroute import bearer_only
 from hands.voice.clips import PRE_ROLL_SECONDS
@@ -29,6 +32,19 @@ KEPT_A_YEAR = "public, max-age=31536000, immutable"
 # The three models, each by the role it plays: the word's is one role whichever word it is, so no path the user chose is in
 # a URL.
 MODEL_PREFIX = "/wake/models/"
+# What a model is served as: bytes the page reads whole.
+MODEL_TYPE = "application/octet-stream"
+
+
+async def file_response(path: Path, content_type: str, cache_control: str) -> web.Response:
+    """`path`'s bytes as the body of a response, read off the loop and written as any body is.
+
+    [LAW:single-enforcer] the one way a file reaches the phone's page, and never through the platform's sendfile, which
+    aiohttp's FileResponse hands a file to. A page compiled ORT's WebAssembly with three of its 16 KiB pages missing, from
+    a file whose bytes were the pinned ones; and on macOS CPython's os.sendfile retries a send a signal interrupted from
+    the same offset, so the bytes it had sent reach the page twice (promptctl-testing-c3u.sm9)."""
+    body = await off_loop(path.read_bytes, f"reading {path.name}")
+    return web.Response(body=body, content_type=content_type, headers={"Cache-Control": cache_control})
 
 
 def unavailable(error: Unserved) -> web.Response:
@@ -60,9 +76,7 @@ def wake_routes(
                     return unavailable(error)
                 # [LAW:nothing-unseen] a request that made hands fetch the file, or write over one with other bytes, says so.
                 annotate(file=file.pin.name, source=kept.how)
-                response = web.FileResponse(kept.path, headers={"Cache-Control": KEPT_A_YEAR})
-                response.content_type = file.content_type
-                return response
+                return await file_response(kept.path, file.content_type, KEPT_A_YEAR)
 
         return web.get(f"{ortweb.PREFIX}{file.pin.name}", serve)
 
@@ -94,7 +108,7 @@ def wake_routes(
             except Unserved as error:
                 return unavailable(error)
             annotate(**ensured.facts())
-            return web.FileResponse(ensured.files.by_role()[role], headers={"Cache-Control": "no-store"})
+            return await file_response(ensured.files.by_role()[role], MODEL_TYPE, "no-store")
 
         return web.get(f"{MODEL_PREFIX}{role}", serve)
 

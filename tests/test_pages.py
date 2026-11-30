@@ -3,10 +3,12 @@ the route tests' fakes: a choice made on each page as a person makes it, and wha
 
 import asyncio
 import base64
+import os
 import subprocess
 import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import BinaryIO
 
 import numpy as np
 import pytest
@@ -433,6 +435,33 @@ async def test_a_second_page_runs_the_runtime_from_the_browsers_copy(keeping_bro
     assert len(runtime()) == 2
 
 
+class Resending:
+    """The platform's sendfile as CPython runs it on macOS: a send a signal interrupts having put bytes on the wire is
+    retried from the same offset for that many bytes, so they reach the page twice. Reproduced with os.sendfile and a
+    handled SIGALRM (promptctl-testing-c3u.sm9); the page reads as many bytes as it was told, the repeat among them."""
+
+    # The bytes the interrupted send had put on the wire.
+    INTERRUPTED = 8
+
+    async def __call__(self, transport: asyncio.WriteTransport, file: BinaryIO, offset: int, count: int) -> int:
+        sent = os.pread(file.fileno(), count, offset)
+        transport.write(sent[: self.INTERRUPTED] + sent[: -self.INTERRUPTED])
+        return len(sent)
+
+
+async def test_the_detector_runs_the_runtime_and_the_models_hands_read_whatever_the_platforms_sendfile_sends(
+    browser: Opened, hands: Hands, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A page compiled ORT's WebAssembly with three of its pages missing, from a file whose bytes were the pinned ones
+    # (promptctl-testing-c3u.sm9): the page runs what hands read, never what the platform's send makes of it.
+    monkeypatch.setattr(asyncio.get_running_loop(), "sendfile", Resending())
+    page = await browser.open(hands.address("/"))
+    await detecting(page)
+    assert await page.evaluate("events") == [
+        {"kind": "ready", "phrase": "Hey Jarvis", "threshold": THRESHOLD, "preRollSeconds": PRE_ROLL_SECONDS}
+    ]
+
+
 class Unreachable:
     """A fetch that cannot reach the release."""
 
@@ -481,7 +510,6 @@ async def test_models_hands_cannot_fetch_reach_the_page_as_why_it_waits_in_hands
     ]
 
 
-@pytest.mark.quarantined("promptctl-testing-c3u.sm9", until="2026-12-06")
 @pytest.mark.parametrize("wake_models", [WithTwoWords], indirect=True)
 async def test_a_model_that_scores_two_words_is_refused_by_the_phone_as_the_desk_refuses_it(
     browser: Opened, hands: Hands
