@@ -114,8 +114,12 @@ async def test_a_look_that_fails_partway_through_the_wait_says_how_far_the_wait_
 
 
 @pytest.mark.parametrize(
-    "shown", [{"level": "engaged", "voices": ["charles"]}, {"voices": ["charles"], "level": "engaged"}]
+    "shown",
+    [
+        {"listening_mode": "conversation", "voices": ["charles"]},
+        {"voices": ["charles"], "listening_mode": "conversation"},
+    ],
 )
 def test_a_version_is_of_what_is_shown_whatever_order_it_was_built_in(shown: dict[str, object]) -> None:
-    assert version_of(shown) == version_of({"level": "engaged", "voices": ["charles"]})
-    assert version_of(shown) != version_of({"level": "off", "voices": ["charles"]})
+    assert version_of(shown) == version_of({"listening_mode": "conversation", "voices": ["charles"]})
+    assert version_of(shown) != version_of({"listening_mode": "off", "voices": ["charles"]})

@@ -35,11 +35,11 @@ dialogs, whose `<prompt>` carries `bargein` and `bargeintype`.
 
 | Here | In standard terms |
 |---|---|
-| the clip | the listening window: the time the microphone is the user's, opened by push-to-talk, a wake word, or an engaged conversation (open mic) |
-| the trigger that opened the clip | the activation mode: push-to-talk or the phone's button, the wake word, engaged conversation |
+| the clip | the listening window: the time the microphone is the user's, opened by push-to-talk, a wake word, or conversation mode (open mic) |
+| the trigger that opened the clip | the activation mode: push-to-talk or the phone's button, the wake word, conversation mode |
 | the cut | barge-in: the user's speech stops what the system is saying (VoiceXML `bargein="true"`) |
 | a clip the hand opened cuts as it opens | VoiceXML's DTMF barge-in: a key press stops the prompt at once, with nothing to recognize |
-| a clip the voice opened, the wake word's or engaged conversation's, cuts once words are heard in it | nearest VoiceXML `bargeintype="speech"`, which stops the prompt on detected speech; the echo canceller takes hands' own voice out of the microphone's sound before anything hears it, so speech left in it is a person's, and a cough or a door, which the recognizer decodes to no words, cuts nothing |
+| a clip the voice opened, the wake word's or conversation mode's, cuts once words are heard in it | nearest VoiceXML `bargeintype="speech"`, which stops the prompt on detected speech; the echo canceller takes hands' own voice out of the microphone's sound before anything hears it, so speech left in it is a person's, and a cough or a door, which the recognizer decodes to no words, cuts nothing |
 | the brain's turn | a dialog turn: one message to the agent and everything it says and does in reply |
 | a session telling | a proactive notification: hands speaking about a Claude Code session unprompted |
 | the note | context carry-over: what the next turn is told about the one cut off |
@@ -54,7 +54,7 @@ tables under the tree carry the reason for each branch and the code and test tha
 flowchart TD
     speak(["The user speaks"]) --> opened{"What opened the listening window?"}
     opened -- "push-to-talk, the phone's button" --> now["Cut as the window opens"]
-    opened -- "wake word, engaged conversation" --> whisper{"Are words heard in it, after the canceller took hands' voice out?"}
+    opened -- "wake word, conversation mode" --> whisper{"Are words heard in it, after the canceller took hands' voice out?"}
     whisper -- "yes" --> words["Cut once they are"]
     whisper -- "no: nobody spoke, a cough, the room" --> nocut(["No cut: the reply plays on as if nothing had opened"])
     now --> inflight{"Is a brain turn in flight?"}
@@ -79,7 +79,7 @@ the mechanism, `docs/architecture.md:1683–1707`). The cut is Pipecat's `Interr
 | The clip was opened by | It cuts |
 |---|---|
 | the user's hand: the shortcut, the phone's button | as it opens |
-| the voice: the wake word, engaged conversation | once the streaming recognizer decodes words in it, while the clip is open (`streaming.Stream.said`), on the first of them; words it holds until the clip closes, a short "no" or "yes", as it closes, on the words the transcriber heard in it (`clipowner._closing`), ahead of them |
+| the voice: the wake word, conversation mode | once the streaming recognizer decodes words in it, while the clip is open (`streaming.Stream.said`), on the first of them; words it holds until the clip closes, a short "no" or "yes", as it closes, on the words the transcriber heard in it (`clipowner._closing`), ahead of them |
 | the voice, where nobody spoke | nothing, so nothing has to be undone |
 | the wake word, said over hands on the Mac's own microphone and speakers | nothing, and opens no turn (`voice/desk.py`) |
 

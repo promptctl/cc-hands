@@ -5,8 +5,8 @@ silence, fed in clips as the listener feeds them.
 
 The turns: AMI Meeting Corpus's sixteen test meetings (Mix-Headset, CC BY 4.0), cut by AMI's manual word-level
 transcripts into each turn one person says alone (`turntaking.turns`) that nobody sounds in for BEFORE ahead of it or for
-engaged.STOP_SECS past it, as a turn ends. Each is a clip in the two shapes a clip takes, cut and fed as the real-pair
-tests cut and feed theirs (tests/listening.py): the shortcut, let go just after the last word, and engaged conversation,
+deskdriver.STOP_SECS past it, as a turn ends. Each is a clip in the two shapes a clip takes, cut and fed as the real-pair
+tests cut and feed theirs (tests/listening.py): the shortcut, let go just after the last word, and conversation mode,
 closed once STOP_SECS of the silence after it are heard. One session per meeting, as a run has one, loaded at each hangover.
 
 A clip's end is scored against its known words, aligned: whether its last word is right; insertions past the last known
@@ -26,7 +26,7 @@ import numpy as np
 from measuring import AMI_AUDIO, AMI_TEST, RATE, SHAPES, Live, fetched, mono, turn
 from turntaking import Stretch, turns
 
-from hands.voice import engaged, mlxthread, streaming
+from hands.voice import deskdriver, mlxthread, streaming
 
 AMI_WORDS = "https://groups.inf.ed.ac.uk/ami/AMICorpusAnnotations/ami_public_manual_1.6.2.zip"
 PEOPLE = "ABCD"
@@ -108,7 +108,7 @@ def main() -> None:
     meetings = list[list[tuple[tuple[str, ...], dict[str, np.ndarray]]]]()
     for name in AMI_TEST:
         audio = mono(fetched(directory, AMI_AUDIO.format(name)))
-        alone = turns(*transcribed(archive, name), len(audio) / RATE, before=BEFORE, after=engaged.STOP_SECS)
+        alone = turns(*transcribed(archive, name), len(audio) / RATE, before=BEFORE, after=deskdriver.STOP_SECS)
         meetings.append(
             [
                 (

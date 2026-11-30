@@ -71,7 +71,7 @@ from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.registry import Listing, Sessions
 from hands.sessions.terminals import Terminals
-from hands.voice.listening import Level, Listening
+from hands.voice.listening import Listening, ListeningMode
 from hands.voice.modelswitch import OwnModel, chosen
 from hands.voice.narrator import HeldSummaries, TurnSummaries, delivery, set_to
 from hands.voice.offeredmodels import OfferedModel
@@ -79,7 +79,7 @@ from hands.voice.readback import identifier, keyboard_readback, readback, spoken
 from hands.voice.speech import answer_readback, told
 from hands.voice.summaries import Sighted, SummaryStore, sighted
 from hands.voice.tool import Answer, Result, Tool, read_back, tool
-from hands.voice.trigger import PhoneLevel, described, described_at_phone
+from hands.voice.trigger import PhoneListeningMode, described, described_at_phone
 from hands.voice.voicechoice import VOICES, parse_voice, spoken
 from hands.voice.voices import Voices
 from hands.voice.wakeword import Word
@@ -117,8 +117,8 @@ def acts(
     home: Home,
     held_summaries: HeldSummaries,
     switch: Callable[[Modality], None],
-    levels: Listening,
-    at_phone: Callable[[], PhoneLevel | None],
+    modes: Listening,
+    at_phone: Callable[[], PhoneListeningMode | None],
     wake: Word,
     own: OwnModel,
     voices: Voices,
@@ -151,7 +151,7 @@ def acts(
         catch_up_tool(sessions, home),
         attention_tool(home),
         modality_tool(switch),
-        *listening_tools(levels, at_phone, wake),
+        *listening_tools(modes, at_phone, wake),
         *voice_tools(voices),
         *model_tools(own),
         *spotify_tools(spotify.Player(functools.partial(spotify.osascript, children)), catalogue),
@@ -844,50 +844,52 @@ def _modality_readback(modality: Modality) -> str:
             return "Okay, audio only."
 
 
-def listening_tools(levels: Listening, at_phone: Callable[[], PhoneLevel | None], wake: Word) -> list[Tool[Result]]:
-    """How the place hands is at listens between the user's turns. At the Mac: saying the level the desk is at, and
-    choosing another while hands runs, as a triple tap does; `wake` is the wake word. At the phone, `at_phone` says the
-    phone's level, which only the page's own button sets, so choosing says so and changes neither level."""
+def listening_tools(
+    modes: Listening, at_phone: Callable[[], PhoneListeningMode | None], wake: Word
+) -> list[Tool[Result]]:
+    """How the place hands is at listens between the user's turns. At the Mac: saying the listening mode the desk is in,
+    and choosing another while hands runs, as a triple tap does; `wake` is the wake word. At the phone, `at_phone` says
+    the phone's listening mode, which only the page's own button sets, so choosing says so and changes neither mode."""
 
-    async def listening_level() -> Result:
-        """Say how hands listens between turns where the user is: at the desk, off, for the wake word, or engaged, hearing
+    async def listening_mode() -> Result:
+        """Say how hands listens between turns where the user is: at the desk, off, for the wake word, or in conversation mode, hearing
         speech alone; at the phone, off or for the wake word.
 
         Call this when the user asks how to talk to hands, or whether the microphone is on. Say the returned readback.
         """
         match at_phone():
             case None:
-                return {"level": levels.level, "readback": described(levels.level, wake)}
+                return {"mode": modes.mode, "readback": described(modes.mode, wake)}
             case phone:
-                return {"level": phone, "readback": described_at_phone(phone)}
+                return {"mode": phone, "readback": described_at_phone(phone)}
 
-    async def set_listening_level(level: Level) -> Result:
-        """Choose how the desk listens between the user's turns; holding Right Shift talks at every level. At the phone this
-        changes nothing, and the readback says what sets the phone's level.
+    async def set_listening_mode(mode: ListeningMode) -> Result:
+        """Choose how the desk listens between the user's turns; holding Right Shift talks in every mode. At the phone this
+        changes nothing, and the readback says what sets the phone's listening mode.
 
-        Call this when the user asks for the microphone off, for the wake word, or for engaged conversation. Say the
+        Call this when the user asks for the microphone off, for the wake word, or for conversation mode. Say the
         returned readback.
 
         Args:
-            level: "off", the microphone closed between turns but for a few seconds after each reply at the desk, for
+            mode: "off", the microphone closed between turns but for a few seconds after each reply at the desk, for
                 the user's answer; "wake word", listening for the wake word, and for an answer as "off" does; or
-                "engaged", where speech alone opens each turn.
+                "conversation", where speech alone opens each turn.
         """
         match at_phone():
             case None:
                 pass
             case phone:
-                # [LAW:one-source-of-truth] the phone's level is its page's: a choice made here would be a second setting for it.
-                return {"level": phone, "readback": described_at_phone(phone)}
-        was = await levels.choose(level, "tool")
-        # [LAW:nothing-unseen] the level asked from lands on the call's event, so a change and a no-op read apart.
+                # [LAW:one-source-of-truth] the phone's listening mode is its page's: a choice made here would be a second setting for it.
+                return {"mode": phone, "readback": described_at_phone(phone)}
+        was = await modes.choose(mode, "tool")
+        # [LAW:nothing-unseen] the mode asked from lands on the call's event, so a change and a no-op read apart.
         return {
-            "level": level,
+            "mode": mode,
             "was": was,
-            "readback": f"{'Already' if was == level else 'Okay'}. {described(level, wake)}",
+            "readback": f"{'Already' if was == mode else 'Okay'}. {described(mode, wake)}",
         }
 
-    return [tool(listening_level), tool(set_listening_level)]
+    return [tool(listening_mode), tool(set_listening_mode)]
 
 
 def voice_tools(voices: Voices) -> list[Tool[Result]]:

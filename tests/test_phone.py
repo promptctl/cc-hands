@@ -88,7 +88,7 @@ from hands.voice.wakeword import Pretrained
 def unused_gallery() -> Gallery:
     """A gallery no request in these tests reads: the page's own routes are tested in test_gallerypage, and the one check
     that the phone's server mounts them is made on the port below."""
-    return Gallery(voices=Mock(), levels=Mock(), desk=Mock(), own=Mock(), switches=Mock(), wake=Pretrained())
+    return Gallery(voices=Mock(), modes=Mock(), desk=Mock(), own=Mock(), switches=Mock(), wake=Pretrained())
 
 
 def unused_wake(home: Home) -> tuple[WakeModels, PinnedCache]:
@@ -660,7 +660,7 @@ async def heard_from(script: Sequence[bytes | str]) -> list[tuple[str, int, int,
 
 
 @pytest.mark.outside
-async def test_a_quiet_is_heard_as_the_zero_audio_it_counts_and_a_turn_around_it_is_heard_as_ever() -> None:
+async def test_a_silence_is_heard_as_the_zero_audio_it_counts_and_a_turn_around_it_is_heard_as_ever() -> None:
     held = await heard_from(around_a_press(silence_message))
     zeros = await heard_from(around_a_press(zero_audio))
     assert held == zeros
@@ -676,12 +676,12 @@ async def test_a_quiet_is_heard_as_the_zero_audio_it_counts_and_a_turn_around_it
 
 
 @pytest.mark.outside
-async def test_a_call_that_sends_only_quiet_messages_is_not_hung_up_for_sending_nothing() -> None:
+async def test_a_call_that_sends_only_silence_messages_is_not_hung_up_for_sending_nothing() -> None:
     clock = VirtualClock()
     async with calling(clock) as up:
         due = phone_module.IDLE_TIMEOUT_SECONDS
         await clock.scheduled(due)
-        # Each quiet comes a little before the call would be let go, four times the span in all.
+        # Each silence comes a little before the call would be let go, four times the span in all.
         for _ in range(4):
             clock.advance(phone_module.IDLE_TIMEOUT_SECONDS - 0.5)
             up.page.send(silence_message(1024))
@@ -695,9 +695,9 @@ async def test_a_call_that_sends_only_quiet_messages_is_not_hung_up_for_sending_
         assert left(calls(up.recorded)[0]).reason == "idle timeout"
 
 
-# What one message of the page's may hold, or count in a `quiet`, at a call's rate: 100 ms.
+# What one message of the page's may hold, or count in a `silence`, at a call's rate: 100 ms.
 LARGEST_MESSAGE = [(48000, 4800), (44100, 4410), (16000, 1600)]
-UNREADABLE_QUIETS = [
+UNREADABLE_SILENCES = [
     json.dumps({"kind": "silence", "samples": samples})
     for samples in (0, -1, 1.5, 1024.0, "1024", True, None, [1024], 4801, 144000)
 ] + [
@@ -706,7 +706,7 @@ UNREADABLE_QUIETS = [
     '{"samples": 1024}',
     "[1024]",
     "1024",
-    "quiet",
+    "silence",
     "{",
     f'{{"kind": "silence", "samples": {"9" * 5000}}}',
     "[" * 100000,
@@ -714,14 +714,14 @@ UNREADABLE_QUIETS = [
 UNREADABLE_AUDIO = [b"", b"\x01", b"\x01\x02\x03", bytes(2 * 4801)]
 
 
-@pytest.mark.parametrize("said", [*UNREADABLE_QUIETS, *UNREADABLE_AUDIO, 7, None])
-def test_what_the_page_sends_that_is_not_audio_a_quiet_or_the_button_is_not_read(said: object) -> None:
+@pytest.mark.parametrize("said", [*UNREADABLE_SILENCES, *UNREADABLE_AUDIO, 7, None])
+def test_what_the_page_sends_that_is_not_audio_a_silence_or_the_button_is_not_read(said: object) -> None:
     with pytest.raises(Rejected):
         parse_said(said, 48000)
 
 
 @pytest.mark.parametrize(("rate", "most"), LARGEST_MESSAGE)
-def test_audio_and_a_quiet_are_read_from_one_sample_up_to_what_one_message_may_hold(rate: int, most: int) -> None:
+def test_audio_and_a_silence_are_read_from_one_sample_up_to_what_one_message_may_hold(rate: int, most: int) -> None:
     for samples in (1, most):
         assert parse_said(silence_message(samples), rate) == Silence(samples)
         assert parse_said(bytes(2 * samples), rate) == bytes(2 * samples)
@@ -732,7 +732,7 @@ def test_audio_and_a_quiet_are_read_from_one_sample_up_to_what_one_message_may_h
 
 
 @pytest.mark.parametrize("samples", [0, -1])
-def test_a_quiet_that_counts_no_samples_is_not_made(samples: int) -> None:
+def test_a_silence_that_counts_no_samples_is_not_made(samples: int) -> None:
     with pytest.raises(Rejected):
         Silence(samples)
 
@@ -790,7 +790,7 @@ async def test_the_call_says_how_many_samples_its_page_held_back() -> None:
 
 
 @pytest.mark.outside
-async def test_a_quiet_hands_cannot_read_leaves_what_is_heard_as_if_it_had_not_been_sent() -> None:
+async def test_a_silence_hands_cannot_read_leaves_what_is_heard_as_if_it_had_not_been_sent() -> None:
     readable = [*map(silence_message, HELD_BACK)]
     assert await heard_from([silence_message(4801), *readable]) == await heard_from(readable)
 
@@ -1100,7 +1100,7 @@ async def test_while_hands_is_at_the_phone_the_desk_is_neither_heard_nor_played_
 
 
 @pytest.mark.outside
-async def test_a_page_that_goes_quiet_is_hung_up_and_hands_is_at_the_desk_again(
+async def test_a_page_that_goes_idle_is_hung_up_and_hands_is_at_the_desk_again(
     call: Call, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A browser closed outright says nothing; its microphone simply stops arriving.

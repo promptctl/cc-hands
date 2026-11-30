@@ -9,10 +9,10 @@ from conftest import VirtualClock, patiently
 
 from hands.sessions.audit import Cued, Entry, Played
 from hands.voice.cues import (
+    CONVERSATION,
     CUE_LEVEL,
     CUE_SECONDS,
     DROPPED,
-    ENGAGED,
     FOLLOW_UP_WINDOW,
     OFF,
     OPENED,
@@ -105,7 +105,7 @@ def test_the_window_after_hands_spoke_dips_and_rises_above_the_keys_pitches_in_a
     def directions(cue: Cue) -> tuple[int, ...]:
         return tuple(int(np.sign(end - start)) for start, end in cue.glides)
 
-    others = (OPENED, SENT, DROPPED, RECEIVED.cue, WORKING.cue, OFF, WAKE_WORD, ENGAGED)
+    others = (OPENED, SENT, DROPPED, RECEIVED.cue, WORKING.cue, OFF, WAKE_WORD, CONVERSATION)
     assert directions(FOLLOW_UP_WINDOW) == (-1, 1)
     assert directions(FOLLOW_UP_WINDOW) not in {directions(cue) for cue in others}
 

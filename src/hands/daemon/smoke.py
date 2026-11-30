@@ -248,7 +248,7 @@ class Caller:
 
     async def keep_sending(self) -> None:
         """A message every FRAME_SECS for as long as the call is up, a `silence` where no turn is open, as the page sends one:
-        hands hangs up a call that goes quiet, as it does a page that is closed."""
+        hands hangs up a call that goes idle, as it does a page that is closed."""
         start, sent = self.clock.now(), 0
         held_back = silence_message(FRAME_BYTES // 2)
         while True:

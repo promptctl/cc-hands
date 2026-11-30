@@ -100,7 +100,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> 
 
     gallery = Gallery(
         voices=voices,
-        levels=Listening(),
+        modes=Listening(),
         desk=Desk(),
         own=Own(),
         switches=Switches(Speaker(VirtualClock())),

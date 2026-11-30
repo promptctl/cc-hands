@@ -20,7 +20,7 @@ from hands.sessions import heartbeat, wide
 from hands.sessions.home import Home
 from hands.sessions.processes import Pid
 from hands.sessions.wide import Fact, WideEvent, begun
-from hands.voice.listening import Level
+from hands.voice.listening import ListeningMode
 
 # The signals that stop a run as the q key does: closing its terminal is how a run in a terminal is most often ended.
 QUIT_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -37,20 +37,20 @@ LAST_BEAT: dict[Ending, heartbeat.PipelineState] = {"quit": "stopped", "restart"
 @dataclass(frozen=True)
 class Handover:
     """What a run that restarts hands the next across the exec: the menu-bar indicator it showed, which the next ends for
-    one of its own, and the level its desk was at, which the next one's starts at."""
+    one of its own, and the listening mode its desk was in, which the next one's starts in."""
 
     indicator: Pid
-    level: Level
+    mode: ListeningMode
 
     def arguments(self) -> tuple[str, ...]:
         """The handover as `hands run` reads it back, each one argument (`hands.daemon.cli`)."""
-        return ("--restarted", str(self.indicator), f"--level={self.level}")
+        return ("--restarted", str(self.indicator), f"--listening-mode={self.mode}")
 
 
-def starts_at(handover: Handover | None) -> Level:
-    """[LAW:one-source-of-truth] the level a run's desk starts at: off on a start that is no restart, and on a restart the
-    level its handover names."""
-    return "off" if handover is None else handover.level
+def starts_at(handover: Handover | None) -> ListeningMode:
+    """[LAW:one-source-of-truth] the listening mode a run's desk starts in: off on a start that is no restart, and on a
+    restart the mode its handover names."""
+    return "off" if handover is None else handover.mode
 
 
 class CannotStart(Exception):

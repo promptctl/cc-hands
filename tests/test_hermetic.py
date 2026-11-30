@@ -17,7 +17,7 @@ from conftest import executable, hermetic, without_claude
 from fetches import CANNOT_FETCH, Fetches, failed, fetching
 from huggingface_hub.errors import OfflineModeIsEnabled
 
-from hands.voice.engaged import SMART_TURN
+from hands.voice.deskdriver import SMART_TURN
 
 
 def test_a_path_without_claude_finds_the_tools_beside_it(tmp_path: Path) -> None:

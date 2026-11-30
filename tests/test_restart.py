@@ -30,7 +30,7 @@ from hands.sessions.home import Home
 from hands.sessions.membership import write_membership
 from hands.sessions.processes import Pid, parse_pid
 from hands.sessions.wide import WideEvent
-from hands.voice.listening import Levels
+from hands.voice.listening import ListeningModes
 
 NOW = datetime(2026, 10, 3, 12, 0, 0, tzinfo=UTC)
 EDITED = audit.SettingsEdited(path="/home/config.toml", refused=None)
@@ -200,7 +200,7 @@ async def test_settings_edited_end_a_run_as_a_restart(tmp_path: Path) -> None:
     assert (
         await launch(
             lambda: run,
-            Levels("off"),
+            ListeningModes("off"),
             heart,
             lambda: (),
             edited,
@@ -243,7 +243,7 @@ async def test_settings_edited_as_a_run_ends_are_taken_up_by_the_next_start_and_
     assert (
         await launch(
             lambda: run,
-            Levels("off"),
+            ListeningModes("off"),
             heart,
             lambda: (),
             edited,
@@ -279,7 +279,7 @@ async def test_settings_that_cannot_be_watched_stop_the_run_saying_so(tmp_path: 
     with pytest.raises(PermissionError, match=r"config.toml"):
         await launch(
             lambda: run,
-            Levels("off"),
+            ListeningModes("off"),
             heart,
             lambda: (),
             edited,
@@ -349,7 +349,7 @@ async def test_the_restart_signal_ends_a_run_as_a_restart_whose_last_heartbeat_s
     launched = asyncio.create_task(
         launch(
             lambda: run,
-            Levels("off"),
+            ListeningModes("off"),
             heart,
             lambda: (),
             unedited,
@@ -390,7 +390,7 @@ async def test_a_restart_asked_while_a_quit_winds_the_run_down_does_not_start_it
     launched = asyncio.create_task(
         launch(
             lambda: run,
-            Levels("off"),
+            ListeningModes("off"),
             heart,
             lambda: (),
             unedited,

@@ -573,7 +573,9 @@ async def test_a_press_that_was_shift_leaves_nothing_behind_for_the_next_clip(ri
     assert rig.heard[0].startswith(said * 2)
 
 
-async def test_an_engaged_turn_keeps_the_second_the_desk_heard_before_it_and_listens_on_after(rig: Rig) -> None:
+async def test_a_conversation_mode_turn_keeps_the_second_the_desk_heard_before_it_and_listens_on_after(
+    rig: Rig,
+) -> None:
     # Pipecat keeps the last second of audio nobody is speaking in: 50 frames of 20 ms. The desk listens for 1.6 s
     # while the room is quiet, then the user's first word comes as the detector makes sure of it.
     room, onset, said, after = (bytes([n, n]) * 320 for n in (1, 2, 3, 4))
@@ -588,7 +590,7 @@ async def test_an_engaged_turn_keeps_the_second_the_desk_heard_before_it_and_lis
     assert after not in rig.heard[0]
 
 
-async def test_an_engaged_start_that_was_only_noise_opens_no_turn_and_the_desk_listens_on(rig: Rig) -> None:
+async def test_a_conversation_mode_start_that_was_only_noise_opens_no_turn_and_the_desk_listens_on(rig: Rig) -> None:
     noise, said = (bytes([n, n]) * 320 for n in (1, 3))
     listening: list[Key] = ["listening"]
     await rig.clip(["listening", "arming", "arming", "listening"], sound=noise)
@@ -610,7 +612,7 @@ async def test_a_phone_turn_opened_while_the_desk_listens_hears_nothing_the_desk
 
 
 async def test_a_turn_ended_and_the_next_armed_between_two_frames_is_sent(rig: Rig) -> None:
-    # The verdict ends an engaged turn and the voice arms the next before the microphone captures a frame at rest.
+    # The verdict ends a turn in conversation mode and the voice arms the next before the microphone captures a frame at rest.
     said, more = (bytes([n, n]) * 320 for n in (3, 5))
     turn = (
         Gate()
@@ -741,7 +743,7 @@ def end_of(rig: Rig, clip: int) -> list[WideEvent]:
 async def test_words_said_over_hands_in_a_clip_the_voice_opened_cut_it_off_while_the_user_is_still_speaking(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # As the audit log had it (hands-voice-o6o): engaged conversation, hands reading a reply, and the user speaking over
+    # As the audit log had it (hands-voice-o6o): conversation mode, hands reading a reply, and the user speaking over
     # it for seconds; hands was cut off only once end-of-turn detection closed the clip and Whisper heard it whole.
     async with reading(monkeypatch, tmp_path) as (rig, cut, line):
         rig.streamed.said.put("wait, not")
@@ -1041,10 +1043,10 @@ def play_out[S, E](
                 heapq.heappush(due, (at, next(arrival), later))
             for act in acts:
                 match act:
-                    # What moves no gate: a verdict asked for, a level, and the window's cue and what came of it.
+                    # What moves no gate: a verdict asked for, a change of listening mode, and the window's cue and what came of it.
                     case (
                         voiceturn.Judging()
-                        | desk.Leveled()
+                        | desk.ModeChanged()
                         | desk.FollowUpWindowOpened()
                         | desk.FollowUpWindowClosed()
                         | desk.NoFollowUpWindow()
@@ -1069,9 +1071,9 @@ def shortcut_timeline(told: Sequence[tuple[float, KeyEvent]], seconds: float) ->
     )
 
 
-def engaged_conversation(told: Sequence[tuple[float, desk.Event]], seconds: float) -> Timeline:
+def in_conversation_mode(told: Sequence[tuple[float, desk.Event]], seconds: float) -> Timeline:
     """The desk, told `told`, with its key's presses told as `keys.tapped` tells them and each turn's limit as
-    `engaged.drive` tells it."""
+    `deskdriver.drive` tells it."""
 
     def asked(was: desk.Desk, event: desk.Event, now: desk.Desk) -> tuple[tuple[float, desk.Event], ...]:
         return (
@@ -1093,10 +1095,16 @@ async def test_a_shortcut_turn_of_three_minutes_of_speech_reaches_the_brain_whol
     assert rig.heard[0].rstrip(b"\x00") == SPEECH * timeline.clip_frames()
 
 
-async def test_an_engaged_turn_of_three_minutes_of_speech_reaches_the_brain_whole_as_one_turn(rig: Rig) -> None:
-    engage = [(1.0, desk.Chosen("engaged", "tool"))]
-    timeline = engaged_conversation(
-        [*engage, (2.0, voiceturn.SpeechStarted(2.0)), (182.0, voiceturn.TurnEnded("verdict", voiceturn.TurnId(1)))],
+async def test_a_conversation_mode_turn_of_three_minutes_of_speech_reaches_the_brain_whole_as_one_turn(
+    rig: Rig,
+) -> None:
+    to_conversation = [(1.0, desk.Chosen("conversation", "tool"))]
+    timeline = in_conversation_mode(
+        [
+            *to_conversation,
+            (2.0, voiceturn.SpeechStarted(2.0)),
+            (182.0, voiceturn.TurnEnded("verdict", voiceturn.TurnId(1))),
+        ],
         183.0,
     )
     assert timeline.moves == ["listen", "arm", "start", "stop"]
@@ -1125,13 +1133,13 @@ async def test_a_turn_whose_release_never_comes_is_sent_at_the_limit_with_all_it
     assert last.audio == bytes(len(SPEECH))
 
 
-async def test_an_engaged_turn_that_never_ends_is_sent_at_the_limit_with_all_it_recorded(
+async def test_a_conversation_mode_turn_that_never_ends_is_sent_at_the_limit_with_all_it_recorded(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("hands.voice.shortcut.MAX_SPEECH_SECONDS", 3.0)
-    engage = [(1.0, desk.Chosen("engaged", "tool"))]
+    to_conversation = [(1.0, desk.Chosen("conversation", "tool"))]
     # Speech that never stops and is never judged ended.
-    timeline = engaged_conversation([*engage, (2.0, voiceturn.SpeechStarted(2.0))], 6.0)
+    timeline = in_conversation_mode([*to_conversation, (2.0, voiceturn.SpeechStarted(2.0))], 6.0)
     assert timeline.moves == ["listen", "arm", "start", "timeout"]
     await rig.play(timeline)
     await rig.texts.put("what I said before the limit")

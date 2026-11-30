@@ -89,8 +89,8 @@ from hands.voice.briefing import as_sent
 from hands.voice.clips import Trigger
 from hands.voice.conversation import cue_receipt, record_turns
 from hands.voice.cues import RECEIVED, WORKING, IdleCues, cues
+from hands.voice.deskdriver import loaded
 from hands.voice.devices import follow_devices
-from hands.voice.engaged import loaded
 from hands.voice.floor import Floor
 from hands.voice.gallerypage import Gallery
 from hands.voice.keys import drive_quit, tapped
@@ -354,10 +354,10 @@ async def run(
     its terminals, its screen and its configure, are on it too, and the brain's start makes its own on it, so no part of
     the run is on another.
 
-    [LAW:one-source-of-truth] `listening` and `driving` are the one owner of the level the desk listens at
-    (`hands.voice.listening.Levels`), made before the run so a restart reads the level last chosen whatever the run
+    [LAW:one-source-of-truth] `listening` and `driving` are the one owner of the desk's listening mode
+    (`hands.voice.listening.ListeningModes`), made before the run so a restart reads the mode last chosen whatever the run
     reached: the tools and the pages read and ask through `listening`, and the desk's driver, handed `driving`, steps the
-    level the run starts at and every one after.
+    mode the run starts in and every one after.
     """
     clock = children.clock
     voice: Voice | None = None
@@ -449,11 +449,11 @@ async def run(
                 environment,
                 record,
             )
-            # The page's own reads and choices, each the one its tool makes: the same chooser, level, key, model, and speaker.
+            # The page's own reads and choices, each the one its tool makes: the same chooser, listening mode, key, model, and speaker.
             # [LAW:single-enforcer] one owner of a switch under way, whether the user asks by voice or on the page.
             switches = Switches(player)
             gallery = Gallery(
-                voices=voice_choices, levels=listening, desk=key, own=own, switches=switches, wake=config.wake
+                voices=voice_choices, modes=listening, desk=key, own=own, switches=switches, wake=config.wake
             )
             # [LAW:no-ambient-temporal-coupling] the model is up before the voice is built around its stage.
             async with mind(
@@ -571,7 +571,7 @@ async def configured(
     # from (None where the home has none and every setting is its default), the collector they name, the
     # model the run reaches and the brain's account, the voice it
     # starts speaking in, the one the user kept or the default, the personality it comes across in, None for hands' own,
-    # the wake word the desk listens for at its wake word level, with the model of the user's own it is heard with, None for
+    # the wake word the desk listens for in wake word mode, with the model of the user's own it is heard with, None for
     # openWakeWord's own, and the audio devices config.toml chooses for the desk.
     read_from = read.settings.path(home)
     run_start.heard(
@@ -611,7 +611,7 @@ async def converse(
     names: Names,
     held_summaries: HeldSummaries,
     idle_cues: IdleCues,
-    levels: Driving,
+    modes: Driving,
     wake_word: Word,
     run_start: Start,
     environment: Mapping[str, str],
@@ -734,7 +734,7 @@ async def converse(
         await pipeline.started.wait()
         await serve_desk(
             key=voice.key,
-            levels=levels,
+            modes=modes,
             tapped=tapped,
             microphone=voice.audio.input(),
             speaker=voice.audio.output,
@@ -820,7 +820,7 @@ async def converse(
     phone.add_done_callback(stop_if_failed)
     background.append(phone)
     logger.info(
-        "hold Right Shift to talk, release to send. Triple tap Right Command for the wake word, Right Shift for engaged conversation."
+        "hold Right Shift to talk, release to send. Triple tap Right Command for the wake word, Right Shift for conversation mode."
     )
     if sys.stdin.isatty():
         quit_key = asyncio.create_task(drive_quit(lambda: stop.tell(QuitKey())), name="the terminal quit key")

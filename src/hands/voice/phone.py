@@ -18,8 +18,8 @@ for its echo cancellation as well; so the phone's audio is gated by the gate alo
 microphone's wait for the room to go quiet: a clip of its button holds what was said while the button was down, and a clip of
 its wake begins with the second the page kept from before its detector fired.
 
-The page also tells hands when its detector heard the wake word (`wake`), which of its two levels the phone listens at
-(`level`, `off` at the start of every call), what became of its detector (`detector`: loaded, waiting on hands, hands having answered, or failed), each
+The page also tells hands when its detector heard the wake word (`wake`), which of its two listening modes the phone is in
+(`mode`, `off` at the start of every call), what became of its detector (`detector`: loaded, waiting on hands, hands having answered, or failed), each
 word it heard that opened no turn because one was open (`ignored`), and whether the screen stays on (`screen`). A wake is a
 press the page numbered, which the gate may refuse: it opens a turn made by no hand, or is answered `unopened` with the reason.
 
@@ -50,7 +50,7 @@ from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipOpened, ClipReleas
 from hands.voice.ptt import Framed, PushToTalk, Refusal
 from hands.voice.shortcut import Move
 from hands.voice.transcript import Line
-from hands.voice.trigger import PHONE_WAKE, PhoneLevel, Trigger
+from hands.voice.trigger import PHONE_WAKE, PhoneListeningMode, Trigger
 from hands.voice.wakeword import THRESHOLD
 
 # The length of each frame sent to the phone: Opus's own 20 ms.
@@ -342,10 +342,10 @@ class Unreadable:
 
 
 @dataclass(frozen=True)
-class Level:
-    """The level the page has the phone listening at: it is deaf at `off` alone."""
+class ModeSet:
+    """The listening mode the page set the phone to: it is deaf in `off` alone."""
 
-    level: PhoneLevel
+    mode: PhoneListeningMode
 
 
 @dataclass(frozen=True)
@@ -407,7 +407,7 @@ Said = (
     | Button
     | Wake
     | Unreadable
-    | Level
+    | ModeSet
     | DetectorLoaded
     | DetectorWaiting
     | DetectorAnswered
@@ -420,7 +420,7 @@ Said = (
 
 def parse_said(message: object, rate: int) -> Said:
     """One message of the page's: 16-bit mono audio at the offer's rate `rate`, a `silence`, the button pressed or released,
-    a `wake`, an `ignored` hearing, a `level`, a `detector`, or the `screen`; raises Rejected for anything else, and for
+    a `wake`, an `ignored` hearing, a `mode`, a `detector`, or the `screen`; raises Rejected for anything else, and for
     audio or a count of more than one message may hold. A `wake` whose score is not a probability is still a wake, returned
     as `Unreadable`."""
     most = largest_message(rate)
@@ -446,12 +446,12 @@ def parse_said(message: object, rate: int) -> Said:
                         return Silence(samples)
                     case "wake":
                         return _wake(said)
-                    case "level":
-                        match said.text("level"):
-                            case "off" | "wake word" as level:
-                                return Level(level)
+                    case "mode":
+                        match said.text("mode"):
+                            case "off" | "wake word" as mode:
+                                return ModeSet(mode)
                             case other:
-                                raise Rejected(f"its level is {other!r}, which is neither off nor wake word")
+                                raise Rejected(f"its listening mode is {other!r}, which is neither off nor wake word")
                     case "ignored":
                         return Ignored(_probability(said.number("score")))
                     case "detector":
@@ -527,7 +527,7 @@ class Call:
     # How many milestones of its turns, and lines of the transcript, the page has been told.
     told: int = 0
     lines: int = 0
-    # The samples its page has held back as `quiet` messages, and the messages it sent that hands could not read.
+    # The samples its page has held back as `silence` messages, and the messages it sent that hands could not read.
     held_back: int = 0
     rejected: int = 0
 
@@ -707,8 +707,8 @@ class Phone:
                     self.took(self._key.end(self._key.gate.turn, "stop", "phone push-to-talk"))
                 case Wake() | Unreadable():
                     self._wake(call, said)
-                case Level(level=level):
-                    self._level(level)
+                case ModeSet(mode=mode):
+                    self._set_mode(mode)
                 # [LAW:nothing-unseen] each fact the page tells of its detector is its own event, so a detector that never ran, one
                 # that waits on hands, one that failed and one that ran and heard nothing are four different records.
                 case DetectorLoaded(browser=browser):
@@ -780,9 +780,9 @@ class Phone:
             case _:
                 pass
 
-    def _level(self, level: PhoneLevel) -> None:
-        """The level the page has the phone listening at, which is the gate's for the phone, and the gate says each change."""
-        match level:
+    def _set_mode(self, mode: PhoneListeningMode) -> None:
+        """The listening mode the page set the phone to, which is the gate's for the phone, and the gate says each change."""
+        match mode:
             case "wake word":
                 self.took(self._key.move("listen", PHONE_WAKE))
             case "off":

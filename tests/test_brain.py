@@ -2171,7 +2171,7 @@ async def test_a_brain_that_never_turns_its_input_on_is_refused_with_what_it_sho
 
 
 @pytest.mark.outside
-async def test_a_conversation_the_brain_cannot_come_up_in_is_let_go_so_the_next_start_begins_anew(
+async def test_a_conversation_the_brain_cannot_come_up_in_is_let_go_so_the_next_start_begins_from_scratch(
     tmp_path: Path, fake_claude: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("hands.brain.process.START_SECONDS", 1.0)

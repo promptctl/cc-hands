@@ -173,11 +173,11 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
     talk = (await page.locator("#talk").bounding_box()) or {}
     await page.mouse.move(talk["x"] + talk["width"] / 2, talk["y"] + talk["height"] / 2)
     for _ in range(2):
-        await until_sent(page, "quiet", 3)
+        await until_sent(page, "silence", 3)
         await at_the_edge(page, page.mouse.down)
         await until_sent(page, "audio", 3)
         await at_the_edge(page, page.mouse.up)
-    await until_sent(page, "quiet", 3)
+    await until_sent(page, "silence", 3)
     timeline: list[dict[str, int | str]] = await page.evaluate("timeline")
     # Each button's mark says how many blocks the tap had posted when the button moved. A turn holds exactly the blocks after
     # its press's mark, through its release's: none posted before the press rides in it, and none after the release.
@@ -198,7 +198,7 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
                     "a block posted before the release was held back from the turn"
                 )
                 inside = False
-            case {"quiet": _}:
+            case {"silence": _}:
                 assert not inside, "a count was sent inside a turn"
             case {"audio": _}:
                 assert inside, "microphone audio was sent outside a turn"

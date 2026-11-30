@@ -1,13 +1,13 @@
-"""The wake word: at the desk's wake word level (`hands.voice.desk`), saying it opens a turn with no hand on the key,
-and end-of-turn detection closes it, with the models engaged conversation hears with (`hands.voice.engaged`).
+"""The wake word: in the desk's wake word mode (`hands.voice.desk`), saying it opens a turn with no hand on the key,
+and end-of-turn detection closes it, with the models conversation mode hears with (`hands.voice.deskdriver`).
 
 The word is config.toml's (`hands.daemon.config`): one of openWakeWord's own, "Hey Jarvis" unless another is named, or
 one the user trained with openWakeWord. Its model listens to the desk's microphone through the echo canceller. It hears
-what engaged conversation hears, the room with hands' own voice taken out by the echo canceller once it has read that
+what conversation mode hears, the room with hands' own voice taken out by the echo canceller once it has read that
 hands' voice reaches the microphone (`hands.voice.echo.EchoPath`), a quarter of a second into a reply, and a second or
 more where the microphone or speaker opened mid-reply; an echo under the room's own sound is never read, and is heard
 as it was, under that sound, while hands speaks as much as while it is quiet: the wake word
-said over a reply opens a turn that cuts it off. The desk listens for as long as the level is the wake word's, so the
+said over a reply opens a turn that cuts it off. The desk listens for as long as it is in wake word mode, so the
 clip owner keeps the second before each turn opens and the wake word, and anything said while the detector made sure
 of it, are in the turn.
 
@@ -99,8 +99,8 @@ def listening(
     built_in: Callable[[], bool],
     emit: Callable[[WideEvent], None],
 ) -> Callable[[bytes, bool], Awaitable[Woken | None]]:
-    """The wake word each buffer of the desk's microphone ends with, if it does, the detector reset at a buffer the wake
-    word's level `begun` with, so nothing of the room before it is heard, and what `over_hands` and `built_in` say as it is."""
+    """The wake word each buffer of the desk's microphone ends with, if it does, the detector reset at a buffer wake word
+    mode `begun` with, so nothing of the room before it is heard, and what `over_hands` and `built_in` say as it is."""
 
     async def woken(audio: bytes, begun: bool) -> Woken | None:
         if begun:

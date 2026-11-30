@@ -1,6 +1,6 @@
 """The rules of a turn the voice opened: how it ends, whoever owns it.
 
-A turn the voice opens, the wake word's or engaged conversation's, ends by Smart Turn's verdict on the speech that stopped,
+A turn the voice opens, the wake word's or conversation mode's, ends by Smart Turn's verdict on the speech that stopped,
 by the silence that runs on past it, by the limit, or, for a wake that nothing was asked after, by being thrown away. The
 owner of the turn, the desk's phase at the Mac or the gate for anything that hears a person speak elsewhere, holds which
 turn is open and steps it with what it is told. This module is the step, which is pure: a turn and what it was told make
@@ -80,7 +80,7 @@ class Waiting:
 
 @dataclass(frozen=True)
 class Speaking:
-    """Turn `id`, opened at `since`, with speech in it: said after the wake word, or opened by speech, engaged."""
+    """Turn `id`, opened at `since`, with speech in it: said after the wake word, or opened by speech in conversation mode."""
 
     id: TurnId
     since: Instant

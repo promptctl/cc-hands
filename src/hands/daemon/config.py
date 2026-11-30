@@ -10,7 +10,7 @@ run runs starts the run again, on the file as edited.
 
     [talk]
     personality = "Dry and wry, with a bit of wit."   # how hands comes across, in the user's words; hands' own by default
-    wake_word = "Hey Mycroft"     # what the desk listens for at its wake word level: Hey Jarvis (the default), Hey Mycroft, Hey Rhasspy, or Alexa
+    wake_word = "Hey Mycroft"     # what the desk listens for in wake word mode: Hey Jarvis (the default), Hey Mycroft, Hey Rhasspy, or Alexa
     wake_word_model = "~/wake/hey_computer.onnx"      # or a model of your own, trained with openWakeWord on wake_word, said as written
 
     [audio]
@@ -72,7 +72,7 @@ class Claude:
 class Config:
     """`collector` is the OpenTelemetry collector each wide event is also sent to, over OTLP/HTTP; None sends them nowhere
     but the audit log. `personality` is how hands comes across, in the user's own words; None is hands' own. `wake` is
-    the wake word the desk listens for at its wake word level. `devices` are the audio devices the desk hears and
+    the wake word the desk listens for in wake word mode. `devices` are the audio devices the desk hears and
     speaks on."""
 
     llm: Claude = Claude()

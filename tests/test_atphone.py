@@ -18,7 +18,7 @@ from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.atphone import drive
-from hands.voice.phone import Asked, Call, Level, Outbound, Phone, Said, Wake
+from hands.voice.phone import Asked, Call, ModeSet, Outbound, Phone, Said, Wake
 from hands.voice.ptt import Framed, PushToTalk
 from hands.voice.shortcut import MAX_SPEECH_SECONDS, Move
 from hands.voice.trigger import PHONE_WAKE
@@ -91,7 +91,7 @@ class Rig:
         self.key = PushToTalk(self.clock, self.recorded.append)
         self.page = Page(self.clock, self.key, self.recorded.append)
         self.key.go("phone")
-        self.page.says(Level("wake word"))
+        self.page.says(ModeSet("wake word"))
         self.driving: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
@@ -228,8 +228,8 @@ def call_ends(rig: Rig) -> None:
     rig.key.go("desk")
 
 
-def level_goes_off(rig: Rig) -> None:
-    rig.page.says(Level("off"))
+def listening_mode_goes_off(rig: Rig) -> None:
+    rig.page.says(ModeSet("off"))
 
 
 def hand_at_the_desk(rig: Rig) -> None:
@@ -238,8 +238,8 @@ def hand_at_the_desk(rig: Rig) -> None:
 
 @pytest.mark.parametrize(
     ("ends", "by"),
-    [(call_ends, "call"), (level_goes_off, "level"), (hand_at_the_desk, "push-to-talk")],
-    ids=["the call ends", "the level goes off", "a hand at the desk takes hands there"],
+    [(call_ends, "call"), (listening_mode_goes_off, "listening mode"), (hand_at_the_desk, "push-to-talk")],
+    ids=["the call ends", "the listening mode goes off", "a hand at the desk takes hands there"],
 )
 async def test_whatever_ends_a_wakes_turn_ends_the_drivers_following_of_it_and_the_next_wake_opens_a_turn(
     ends: Callable[[Rig], None], by: str
@@ -258,7 +258,7 @@ async def test_whatever_ends_a_wakes_turn_ends_the_drivers_following_of_it_and_t
     assert rig.turn_detector.detected == heard
     # Hands at the phone again, listening: the next wake is a turn of its own, and is heard from its start.
     rig.key.go("phone")
-    rig.page.says(Level("wake word"))
+    rig.page.says(ModeSet("wake word"))
     rig.page.says("start")
     rig.page.says("stop")
     rig.page.says(Wake(0.9))

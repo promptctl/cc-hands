@@ -397,7 +397,7 @@ class Tails:
     async def spoken(self, summary: TurnSummary) -> None:
         """Mark what a telling held as told, on the turn it was made of, whatever has opened since, and let go of it.
 
-        [LAW:carrying-cost] a turn's steps hold its whole output, and a session that goes quiet after a long turn would
+        [LAW:carrying-cost] a turn's steps hold its whole output, and a session that goes idle after a long turn would
         keep all of it until its next prompt; what is told is never shown again, so only what is untold is kept.
 
         Under the same lock as the reading: a summary takes seconds, and the turn it was asked about can open its

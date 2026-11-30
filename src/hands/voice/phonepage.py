@@ -173,7 +173,7 @@ def phone_pages(
     """Every page the phone opens, under the phone's `key`. The phone's page reads and stops `brain`. The conversation
     page reads the audit log at `audit` and hands `typed` what is typed into it; the backlog page reads its summaries
     from `store` and runs its writes through `children` in `environment`, the one hands was started in; the gallery page sets hands'
-    voices, level, modality, and model through `gallery`; the wake word page's detector runs the word `gallery` names, on the
+    voices, listening mode, modality, and model through `gallery`; the wake word page's detector runs the word `gallery` names, on the
     models `models` fetches and the runtime `runtime` serves (`hands.voice.phonewake`).
 
     [LAW:one-source-of-truth] the one composition of the phone's routes: hands serves it, and so do the tests of the phone's

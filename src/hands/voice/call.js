@@ -455,7 +455,7 @@ async function connect(claim) {
   function ready(started, word, Ring) {
     made.listening = {phase: "ready", stop: started.stop, started, ring: new Ring(Math.round(word.preRollSeconds * audio.sampleRate)), phrase: word.phrase};
     tell({kind: "detector", state: "loaded", browser: BROWSER});
-    tell({kind: "level", level: "wake word"});
+    tell({kind: "mode", mode: "wake word"});
     refresh();
   }
   // hands is told as a wait begins and as it ends, not each time it asks again: a null `why` is hands having answered, after
@@ -472,13 +472,13 @@ async function connect(claim) {
     drawNote();
   }
   // [LAW:single-enforcer] the one way out of a detector's life while the call goes on: it is stopped, and a detector that was
-  // listening tells hands the phone no longer is, for hands holds the level the page last told it for as long as the call lasts.
+  // listening tells hands the phone no longer is, for hands holds the listening mode the page last told it for as long as the call lasts.
   // A call that ends is retired instead, for hands is at the desk again as that call goes.
   function leave(next) {
     const was = made.listening;
     was.stop();
     made.listening = next;
-    if (was.phase === "ready") tell({kind: "level", level: "off"});
+    if (was.phase === "ready") tell({kind: "mode", mode: "off"});
     refresh();
   }
   function failed(why) {

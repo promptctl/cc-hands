@@ -1,4 +1,4 @@
-"""Talking over hands: a clip engaged conversation opens, where the desk's own detector opens it and with what the clip
+"""Talking over hands: a clip conversation mode opens, where the desk's own detector opens it and with what the clip
 owner kept from before it, cuts hands off on the first words the streaming recognizer hears in it, at the same place in
 the audio on every machine; a cough and the keyboard cut nothing.
 
@@ -29,12 +29,12 @@ from test_streaming import NOT_SPEECH, READER, fixture_clips, hearings, pcm
 from hands.clock import SYSTEM
 from hands.fanout import Fanout
 from hands.sessions.audit import Entry
-from hands.voice import engaged, streaming
+from hands.voice import deskdriver, streaming
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import RATE, Clip, Fate, Hearings, Sound
-from hands.voice.desk import FollowUpWindowOpened, Leveled, Made, Served, Woken
+from hands.voice.desk import FollowUpWindowOpened, Made, ModeChanged, Served, Woken
 from hands.voice.handsvoice import HandsVoice
-from hands.voice.listening import Levels
+from hands.voice.listening import ListeningModes
 from hands.voice.ptt import PushToTalk
 from hands.voice.shortcut import KeyEvent, Move
 from hands.voice.turnlife import TurnDetector
@@ -235,7 +235,7 @@ async def test_talking_over_hands_cuts_at_the_first_words_heard_and_a_cough_or_t
     downstream = Downstream()
     async with (
         running([ClipOwner(SYSTEM, Unheard(), (listener,), record), downstream]) as run,
-        engaged.loaded(SYSTEM, RATE, record, "desk.loaded") as models,
+        deskdriver.loaded(SYSTEM, RATE, record, "desk.loaded") as models,
         consuming(gate, run.worker.queue_frame),
     ):
 
@@ -250,15 +250,15 @@ async def test_talking_over_hands_cuts_at_the_first_words_heard_and_a_cough_or_t
             await record.until(lambda: len(hearings(record.entries)) == len(listener.returned))
 
         frames = pcm(TIMELINE)
-        levels = Levels("off")
-        engaging = asyncio.create_task(levels.choose("engaged", "tool"))
+        modes = ListeningModes("off")
+        choosing_conversation = asyncio.create_task(modes.choose("conversation", "tool"))
 
         @asynccontextmanager
         async def overheard() -> AsyncGenerator[AsyncIterator[bytes]]:
             async def buffers() -> AsyncIterator[bytes]:
-                # Engaged before the first frame is overheard, so the desk hears all of it: the choice is answered once
+                # In conversation mode before the first frame is overheard, so the desk hears all of it: the choice is answered once
                 # the desk has stepped it.
-                await engaging
+                await choosing_conversation
                 for at in range(0, len(frames), 2 * FRAME):
                     yield frames[at : at + 2 * FRAME]
                 await asyncio.Event().wait()
@@ -274,19 +274,19 @@ async def test_talking_over_hands_cuts_at_the_first_words_heard_and_a_cough_or_t
                             gate.end(gate.gate.turn, how, by)
                         case beginning:
                             gate.move(beginning, by)
-                case Leveled():
+                case ModeChanged():
                     pass
                 case FollowUpWindowOpened():
                     raise AssertionError(f"an follow-up window opened though hands never spoke: {act}")
 
         driving = asyncio.create_task(
-            engaged.drive(
+            deskdriver.drive(
                 SYSTEM,
                 untapped,
                 overheard,
                 hearing_with(Microphone(models, capture, clock), unwoken),
                 Fanout[HandsVoice]().subscribed,
-                levels,
+                modes,
                 served,
                 record,
             )

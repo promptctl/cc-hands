@@ -1476,7 +1476,7 @@ the segment playing, or the last one played, and "more on that" is `expand()` on
 Pipecat's output transport reports text as its audio plays, and on an interruption only
 the text that played reaches the reply the audit log records. pocket-tts reports no word timings, so the
 finest position is a sentence. As built (`hands.core.playback`, `hands.voice.player`), a
-reading is the run of sentences handed to the speaker since it last fell quiet, whether
+reading is the run of sentences handed to the speaker since it last stopped speaking, whether
 the model's reply or lines said as written. An observer reads it off two processors'
 pushes: each sentence as the TTS service makes it, and each sentence's `TTSTextFrame` and
 each barge-in as the output transport lets them go; a processor standing in the pipeline
@@ -1821,7 +1821,7 @@ When a turn cuts is the trigger's that opened its clip (`turn_start` in
 from the gate's write that opened its turn. A clip the user's hand opens, the shortcut or the
 phone's button, cuts as it opens, Pipecat's VAD start: holding one and letting go with
 nothing said is how the user stops hands. A clip the voice opens, the wake word's or
-engaged conversation's, cuts only once words are heard in it, because the desk hears through the
+conversation mode's, cuts only once words are heard in it, because the desk hears through the
 echo canceller, and a cough or a door opens a clip too. The streaming model
 (`hands.voice.streaming`, NVIDIA's Nemotron Speech Streaming paired with Nemotron 3 Diarization
 on MLX, one session for the run, fed only the clips) decodes silence, hiss and clicks to no
@@ -2053,13 +2053,13 @@ turn's `UserAsked` says it:
 
 | Trigger | Down | Up |
 |---|---|---|
-| `push-to-talk` | Right Shift held alone for 600 ms, in any app, at every level (`hands.voice.shortcut`) | released, or open five minutes; a key, click or scroll while it is held leaves the turn open |
-| `conversation mode` | at the engaged level, Silero confirms speech on the desk microphone (`hands.voice.engaged`) | Smart Turn judges the speech complete, or the silence after it runs past its `stop_secs`, or it is open five minutes; leaving the level sends it |
+| `push-to-talk` | Right Shift held alone for 600 ms, in any app, in every listening mode (`hands.voice.shortcut`) | released, or open five minutes; a key, click or scroll while it is held leaves the turn open |
+| `conversation mode` | in conversation mode, Silero confirms speech on the desk microphone (`hands.voice.deskdriver`) | Smart Turn judges the speech complete, or the silence after it runs past its `stop_secs`, or it is open five minutes; leaving the mode sends it |
 | `button` | a HID button or headset button pressed | released |
 | `phone push-to-talk` | the phone page's talk button pressed | released |
-| `wake word` | at the wake word level, openWakeWord hears the wake word, "Hey Jarvis" unless config.toml names another, on the desk microphone (`hands.voice.wake`) | as `conversation mode`'s, once what is asked has started after the wake word |
-| `follow-up window` | off or at the wake word level, Silero hears speech start within `FOLLOW_UP_WINDOW_SECONDS` of hands falling quiet at the desk, with a microphone there (`hands.voice.desk`) | as `conversation mode`'s |
-| `phone wake word` | the phone page's detector heard the wake word and sent `wake`, while the phone's level is `wake word` and hands is at the phone (`hands.voice.phone`) | as `wake word`'s, by the same code, followed by the phone's driver (`hands.voice.atphone`) |
+| `wake word` | in wake word mode, openWakeWord hears the wake word, "Hey Jarvis" unless config.toml names another, on the desk microphone (`hands.voice.wake`) | as `conversation mode`'s, once what is asked has started after the wake word |
+| `follow-up window` | off or in wake word mode, Silero hears speech start within `FOLLOW_UP_WINDOW_SECONDS` of hands stopping speaking at the desk, with a microphone there (`hands.voice.desk`) | as `conversation mode`'s |
+| `phone wake word` | the phone page's detector heard the wake word and sent `wake`, while the phone's listening mode is `wake word` and hands is at the phone (`hands.voice.phone`) | as `wake word`'s, by the same code, followed by the phone's driver (`hands.voice.atphone`) |
 
 The gate's transitions are one exhaustive match over (position, move, trigger), so who may
 open a turn, press over one and end one is not a rule each caller keeps. A voice arms only
@@ -2084,31 +2084,31 @@ complete, so a stop goes to it only once speech has started again after the wake
 The models are reset at the wake (`Life.reset`): Silero is quiet until sure of speech
 again and Smart Turn holds none, so what is asked starts as any speech does, after a
 pause or in the same breath, and Smart Turn judges it alone. The desk listens for as
-long as it is at the wake word's level, so the wake word is in the turn's audio for
+long as it is in wake word mode, so the wake word is in the turn's audio for
 Whisper.
 
-**The desk is one mode, at one of three levels** (`hands.voice.desk`). The phone's
-button is there for every call. At the desk, one driver (`hands.voice.engaged.drive`)
-runs for the whole run, and Right Shift held alone opens a turn at every level. The
-level says what else does. `off`, a cold start's, keeps the microphone closed between
-turns. `wake word` listens for the wake word. `engaged` has speech alone open each turn.
-A restart comes back at the level the run before it was at: the run hands it on as
-`--level`, and the new run's desk is made at it, the start's choice. The desk listens
-at off until the models it hears with are loaded, holding the level last chosen, by the
-start, a tap, a tool or a page, and only then makes the listen move, so the gate hears
-the desk listen and the level's cue plays when the room can be heard. One owner holds
-the level (`hands.voice.listening.Levels`), made before the run so a restart told while
-the models load still carries the level last chosen. Each holder is handed the port it
+**The desk is in one of three listening modes** (`hands.voice.desk`). The phone's
+button is there for every call. At the desk, one driver (`hands.voice.deskdriver.drive`)
+runs for the whole run, and Right Shift held alone opens a turn in every mode. The
+mode says what else does. `off`, a cold start's, keeps the microphone closed between
+turns. `wake word` listens for the wake word. `conversation` has speech alone open each turn.
+A restart comes back in the mode the run before it was in: the run hands it on as
+`--listening-mode`, and the new run's desk is made in it, the start's choice. The desk's
+listening is off until the models it hears with are loaded, holding the mode last chosen, by
+the start, a tap, a tool or a page, and only then makes the listen move, so the gate hears
+the desk listen and the mode's cue plays when the room can be heard. One owner holds
+the mode (`hands.voice.listening.ListeningModes`), made before the run so a restart told while
+the models load still carries the mode last chosen. Each holder is handed the port it
 uses: the driver alone writes it, after each step; the tools and the pages read it and
 ask; the run's end reads it.
 A triple tap of Right Command toggles `wake word`, and one of Right Shift toggles
-`engaged` (`hands.voice.taps`): three presses of the modifier alone inside a second,
+`conversation` (`hands.voice.taps`): three presses of the modifier alone inside a second,
 with no other key between. Either switches straight from the other. The brain's
-`listening_level` says the level, and `set_listening_level` chooses one, as a page's
-level button does, through the same queue the taps step in. Each change of level plays its own cue. A voice turn open
-as the level changes is sent, and a key turn goes on. The desk is one value whose
-variants carry the level, so a key turn and a voice turn are never open together, and
-the voice opens nothing while the key is down. Every model the levels hear with, Silero,
+`listening_mode` says the mode, and `set_listening_mode` chooses one, as a page's
+mode button does, through the same queue the taps step in. Each change of mode plays its own cue. A voice turn open
+as the mode changes is sent, and a key turn goes on. The desk is one value whose
+variants carry the mode, so a key turn and a voice turn are never open together, and
+the voice opens nothing while the key is down. Every model the modes hear with, Silero,
 Smart Turn, and the wake word's, is fetched and loaded as the desk starts, and one
 that cannot be fails the run with what could not be loaded.
 
@@ -2124,14 +2124,14 @@ holds no turn, so each end, verdict, limit and ask names the number its owner mi
 opened, and the owner applies it only to that turn; one for a turn that has since been replaced,
 even one opened at the same instant, ends nothing. A verdict that ends a turn is given to its owner first, ahead of whatever was told while Smart Turn thought, by `Life` for every owner alike. The models take one use at a time, and `Life` refuses a use begun beside another.
 
-**A listening desk listens between turns.** The levels move the gate with the
+**A listening desk listens between turns.** The listening modes move the gate with the
 shortcut's own moves, plus two of their own: `listen` as the desk leaves `off` and
 `deafen` as it returns. Off, the follow-up window makes the same two, `listen` as it opens and `deafen` once it and what
 it opened are over. Both come from one rule in the desk's step, for every move of its phase: the gate is told the desk
-hears the room exactly while `hears` says it does, each move named for what it hears for: the level where that listens,
-off the window (`voice/desk.py`). The step also says what closed each window, and why hands falling quiet opened none;
+hears the room exactly while `hears` says it does, each move named for what it hears for: the mode where that listens,
+off the window (`voice/desk.py`). The step also says what closed each window, and why none opened when hands stopped speaking;
 `desk.model_reset`, beside it, says when the models are reset in full or only in their speech state, so the driver only
-carries out what the desk decides. Hands falling quiet is the speaker's: it tells each time hands leaves who is
+carries out what the desk decides. Hands stopping speaking is the speaker's news: it tells each time hands leaves who is
 speaking, with where hands spoke, so a reply played on the phone, or to a desk with no microphone, opens no window
 there. For a TTS's audio, Pipecat says hands stopped
 only on the stop frame the TTS sends behind a response's last audio, so the window follows a reply played to its end,
@@ -2139,7 +2139,7 @@ not a pause between its sentences. While the desk listens, the key rests at `lis
 between turns rather than `up`: the microphone's bytes reach Whisper, which keeps the last
 second of them as Pipecat keeps audio nobody is speaking in, so the turn the voice opens
 starts with the words said while Silero made sure of them (about 0.2 s). Listening is each
-place's own: the gate holds the set of places that listen, the desk's level and the phone's
+place's own: the gate holds the set of places that listen, the desk's listening mode and the phone's
 never move each other, and the key rests at `listening` only where hands is at a place that
 listens. At the phone while the desk listens, the key rests at `up`, what the desk hears opens
 no turn there, and the desk listens again once hands is back; the reverse holds for the phone. Both models hear the desk through the echo canceller; measured on MacBook speakers, a
@@ -2170,11 +2170,11 @@ tells the moves as it took them. Only a turn opening moves hands, never a press 
 arming, which may be Shift: so a clip
 at the place hands is not at keeps none of the words said before it opened a turn,
 and typing at the desk never takes a call's replies off the phone. The phone listens between turns
-when its page says so: `level` is `off` or `wake word`, held for the call and `off` as each call
+when its page says so: `mode` is `off` or `wake word`, held for the call and `off` as each call
 starts, and the page's `wake` opens a turn only where hands is at the phone and it listens, or is
 answered `unopened` with the gate's reason, which the page shows in hands' words (hands is at the desk is no
 mistake of the page's, the phone not listening or a turn being open is). Each `wake` is a `phone.wake` event, each change of
-level a `phone.leveled` event, from and to and what made it, the page's word or a call that came or went,
+listening mode a `phone.mode_changed` event, from and to and what made it, the page's word or a call that came or went,
 and each `detector` a `phone.detector` event, its `state` `loaded`, `waiting` (hands gave it no answer, with why),
 `answered` (hands did, after a wait) or `failed`. A word the detector heard that opened no turn, for a turn of
 the page's own was open or its edge was on the way, is a `phone.ignored` event with its score, so every hearing is in the record; and
@@ -2185,9 +2185,9 @@ driver (`hands.voice.atphone`) that runs the shared life of a voice turn on the 
 turn: it hears from the wake on, never the second the page sent before it, and asks the gate to end
 the turn by the same rules as the desk's wake word turn, one `phone.turn` event for each turn
 followed: how it ended, by which move (the limit is `timeout`, a wake nothing was asked after `drop`), and what
-ended it, a trigger, a call, or the level going off. The brain's `listening_level` and `set_listening_level` speak for the place hands is at:
-at the phone they say the phone's level and that the page's `Phone wake word` button sets it, and
-change neither level. Each move of hands
+ended it, a trigger, a call, or the listening mode going off. The brain's `listening_mode` and `set_listening_mode` speak for the place hands is at:
+at the phone they say the phone's listening mode and that the page's `Phone wake word` button sets it, and
+change neither mode. Each move of hands
 between the places is one `place.moved` event: from where to where, what made it (the trigger, or a
 call), and whether a clip open at the place it left was sent. A move
 a call made is part of that call's trace.

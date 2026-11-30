@@ -38,10 +38,10 @@ from hands.sessions.wide import begun, ended
 from hands.threads import ThreadsafeQueue
 from hands.voice.clips import Fate, ReferenceFrames
 from hands.voice.shortcut import Beginning, Ending, Instant, Move
-from hands.voice.trigger import PhoneLevel, Trigger, by_hand, place_of
+from hands.voice.trigger import PhoneListeningMode, Trigger, by_hand, place_of
 from hands.voice.voiceturn import TurnId
 
-# [LAW:types-are-the-program] the key is up; listening, the desk heard between turns at the wake word or engaged, or off
+# [LAW:types-are-the-program] the key is up; listening, the desk heard between turns in wake word or conversation mode, or off
 # in the follow-up window, so a turn the voice
 # opens keeps the words said before the detector was sure of them; arming, pressed but not yet meaning talk, which hears
 # so the words said before it does are kept; or down, a clip. The edges decide every move, so the gate never sees one
@@ -52,9 +52,9 @@ Key = Literal["up", "listening", "arming", "down"]
 # opened there.
 Refusal = Literal["elsewhere", "deaf", "busy"]
 
-# What ended a turn: the trigger whose move it was, a call that came or went, or a place's listening going off, which no
-# trigger is the turn of.
-Cause = Trigger | Literal["call", "level"]
+# What ended a turn: the trigger whose move it was, a call that came or went, or a place's listening mode going off,
+# which no trigger is the turn of.
+Cause = Trigger | Literal["call", "listening mode"]
 
 
 @dataclass(frozen=True)
@@ -129,9 +129,9 @@ class Gate:
 
     position: Position = Resting("push-to-talk")
     place: Place = "desk"
-    # [LAW:one-source-of-truth] the places that listen between turns: the desk at its wake word or engaged level, the phone
-    # at its wake word level, which its page tells for the call and no longer. Each place's own, so the desk's level and the
-    # phone's never move each other.
+    # [LAW:one-source-of-truth] the places that listen between turns: the desk in wake word or conversation mode, the
+    # phone in wake word mode, which its page tells for the call and no longer. Each place's own, so the desk's listening
+    # mode and the phone's never move each other.
     listening: frozenset[Place] = frozenset()
     # [LAW:no-ambient-temporal-coupling] each turn's outcome is recorded in order, not left in a key position: one move
     # can end a turn and open the next, so the clip owner reads each turn's end and outcome off this record as it grows.
@@ -277,14 +277,14 @@ class Gate:
         return isinstance(self.position, Open)
 
     @property
-    def phone_level(self) -> PhoneLevel:
-        """The level the phone's page has it listening at for this call."""
+    def phone_mode(self) -> PhoneListeningMode:
+        """The listening mode the phone's page has it in for this call."""
         return "wake word" if "phone" in self.listening else "off"
 
     @property
-    def at_phone(self) -> PhoneLevel | None:
-        """The phone's level where hands is at the phone; None at the desk, whose level is the desk's own."""
-        return self.phone_level if self.place == "phone" else None
+    def at_phone(self) -> PhoneListeningMode | None:
+        """The phone's listening mode where hands is at the phone; None at the desk, whose mode is the desk's own."""
+        return self.phone_mode if self.place == "phone" else None
 
     def audible(self, audio: bytes) -> bytes:
         """The microphone bytes as the pipeline hears them: intact while the key is pressed or hands is at a place that listens,
@@ -405,8 +405,8 @@ class PushToTalk:
         self._modality = to
 
     def _take(self, move: Move, by: Trigger) -> tuple[Move, ...]:
-        # A place's listening going off is no trigger's turn: what it ends, it ends as the level.
-        return self._become(lambda gate: gate.step(move, by), "level" if move in ("listen", "deafen") else by)
+        # A place's listening mode going off is no trigger's turn: what it ends, it ends as the listening mode.
+        return self._become(lambda gate: gate.step(move, by), "listening mode" if move in ("listen", "deafen") else by)
 
     def _become(self, step: Callable[[Gate], tuple[tuple[Move, ...], Gate]], by: Cause) -> tuple[Move, ...]:
         """Write the gate `step` produces from the current one, and return the moves it made."""
@@ -431,16 +431,16 @@ class PushToTalk:
                     self._tell(GateOpened(TurnId(number), gate.opened, self._clock.now()))
                 case "arm" | "disarm" | "listen" | "deafen":
                     pass
-        # [LAW:nothing-unseen] the one writer of the gate writes each change of the phone's level as one `phone.leveled`
-        # event, whichever made it: the page's word, or the call that came or went.
-        if gate.phone_level != before.phone_level:
+        # [LAW:nothing-unseen] the one writer of the gate writes each change of the phone's listening mode as one
+        # `phone.mode_changed` event, whichever made it: the page's word, or the call that came or went.
+        if gate.phone_mode != before.phone_mode:
             ended(
-                "phone.leveled",
+                "phone.mode_changed",
                 self._record,
                 begun(self._clock),
                 None,
-                was=before.phone_level,
-                now=gate.phone_level,
+                was=before.phone_mode,
+                now=gate.phone_mode,
                 by=by,
             )
         # [LAW:nothing-unseen] the one writer of the gate writes each move of the place as one `place.moved` event,

@@ -18,7 +18,7 @@ from hands.sessions.summaries import Summaries
 from hands.spotify import Catalogue, Missing
 from hands.voice.braindoor import BrainDoor, ServedTool
 from hands.voice.library import Library
-from hands.voice.listening import Levels
+from hands.voice.listening import ListeningModes
 from hands.voice.narrator import HeldSummaries
 from hands.voice.player import Player
 from hands.voice.ptt import PushToTalk
@@ -34,7 +34,7 @@ def every_act(sessions: Sessions, home: Home) -> list[Tool[Answer]]:
     """Every act a voice turn is served, as the daemon builds them, on `home` and with no Spotify credentials."""
     settings = Settings(None, Config())
     given = acts(
-        sessions, FakeTerminals(), processes(), FakeChildren(sessions.clock), SummaryStore(Summaries(home.root / "summaries.db")), home, HeldSummaries(), PushToTalk(sessions.clock, lambda _entry: None).switch, Levels("off"), lambda: None, Pretrained(), OwnModel(home, pinned.PIN, UNMANAGED, {}, settings),
+        sessions, FakeTerminals(), processes(), FakeChildren(sessions.clock), SummaryStore(Summaries(home.root / "summaries.db")), home, HeldSummaries(), PushToTalk(sessions.clock, lambda _entry: None).switch, ListeningModes("off"), lambda: None, Pretrained(), OwnModel(home, pinned.PIN, UNMANAGED, {}, settings),
         Voices(home, Player(lambda _entry: None).lines, lambda _voice: None, Library(sessions.clock, lambda: []), DEFAULT, SampleLines(home, settings)), Catalogue(Missing("no credentials in tests"), sessions.clock), {"TMUX_TMPDIR": str(home.root)},
         lambda _entry: None,
     )  # fmt: skip

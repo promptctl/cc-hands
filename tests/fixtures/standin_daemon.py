@@ -27,7 +27,7 @@ from hands.sessions.home import Home
 from hands.sessions.kernel import KERNEL
 from hands.sessions.liveness import sweep
 from hands.sessions.registry import Sessions, unread, untyped
-from hands.voice.listening import Levels
+from hands.voice.listening import ListeningModes
 
 
 def main() -> None:
@@ -60,7 +60,7 @@ def main() -> None:
     match asyncio.run(
         launch(
             lambda: run,
-            Levels("off"),
+            ListeningModes("off"),
             heart,
             lambda: (),
             lambda: edited(home, pins.LAID_OUT, UNMANAGED, {}, audit.record, settings, SYSTEM, period=0.05),

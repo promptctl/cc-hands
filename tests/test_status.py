@@ -25,7 +25,7 @@ from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 from hands.threads import off_loop
 from hands.virtualclock import VirtualClock
-from hands.voice.listening import Levels
+from hands.voice.listening import ListeningModes
 
 NOW = datetime(2026, 9, 14, 12, 0, 0, tzinfo=UTC)
 BEAT = timedelta(seconds=2)
@@ -192,7 +192,7 @@ async def test_a_start_still_importing_pipecat_beats_starting_until_the_run_it_l
     launched = asyncio.create_task(
         launch(
             load,
-            Levels("off"),
+            ListeningModes("off"),
             heart,
             lambda: (),
             unedited,
@@ -231,7 +231,7 @@ async def test_a_stop_during_the_pipecat_import_ends_the_run_as_stopped(tmp_path
     launched = asyncio.create_task(
         launch(
             load,
-            Levels("off"),
+            ListeningModes("off"),
             heart,
             lambda: (),
             unedited,

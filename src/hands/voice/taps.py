@@ -1,5 +1,5 @@
-"""Triple taps: Right Shift or Right Command pressed three times by itself, with nothing else between, sets the level the
-desk listens at (`hands.voice.desk`). A pure machine from what the keyboard did to the tap it completed, if any.
+"""Triple taps: Right Shift or Right Command pressed three times by itself, with nothing else between, sets the desk's
+listening mode (`hands.voice.desk`). A pure machine from what the keyboard did to the tap it completed, if any.
 
 A tap is a press of the modifier alone. Right Shift held long enough to mean talk (`hands.voice.shortcut`) is no
 tap, so its third press completes the tap only as it is let go, once it is known not to be one. Typing never makes a

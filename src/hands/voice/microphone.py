@@ -409,7 +409,7 @@ class Speaker(LocalAudioOutputTransport):
     ) -> None:
         super().__init__(py_audio, params)
         self._key = key
-        # Whether the desk has no microphone to hear an answer with, read as hands falls quiet.
+        # Whether the desk has no microphone to hear an answer with, read as hands stops speaking.
         self._deaf = deaf
         self._phone = phone
         self._choice = choice

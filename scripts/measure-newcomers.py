@@ -5,7 +5,7 @@ each the run heard alone first, on hands' diarizer (hands.voice.streaming.diariz
 
 The voices: AMI Meeting Corpus's sixteen test meetings (Mix-Headset, CC BY 4.0), cut into each turn one person says
 alone (`measuring.meeting_turns`) that nobody sounds in, laughs and coughs included, for LEAD ahead of it or for
-engaged.STOP_SECS past it, per pyannote's AMI-diarization-setup references, and that is no longer than LONGEST, as a clip
+deskdriver.STOP_SECS past it, per pyannote's AMI-diarization-setup references, and that is no longer than LONGEST, as a clip
 is. Each ordered pair of people in a meeting is a user, the voice the run knows, and a newcomer. A run hears the user
 alone in each of USERS of their turns, then the newcomer alone in each of NEWCOMERS of theirs, then one clip of the next
 turn of each, joined, both orders: the same joined clip for every amount heard. Each clip is followed by the silence
@@ -28,7 +28,7 @@ from typing import Any
 import numpy as np
 from measuring import AMI_AUDIO, AMI_TEST, LEAD, RATE, fetched, meeting_turns, mono, turn
 
-from hands.voice import engaged, mlxthread, streaming
+from hands.voice import deskdriver, mlxthread, streaming
 from hands.voice.mlxthread import OnMLX
 from hands.voice.streaming import MEL_HOP, SUBSAMPLING, through
 
@@ -97,7 +97,7 @@ def main() -> None:
         audio = mono(fetched(directory, AMI_AUDIO.format(name)))
         alone = [
             t
-            for t in meeting_turns(directory, name, len(audio) / RATE, before=LEAD, after=engaged.STOP_SECS)
+            for t in meeting_turns(directory, name, len(audio) / RATE, before=LEAD, after=deskdriver.STOP_SECS)
             if t.end - t.start <= LONGEST
         ]
         for user, newcomer in itertools.permutations(sorted({t.person for t in alone}), 2):
@@ -109,10 +109,10 @@ def main() -> None:
                 first, second = shared if order == "newcomer first" else shared[::-1]
                 joined = (
                     turn(audio, first.start, first.end, 0.0),
-                    turn(audio, second.start, second.end, engaged.STOP_SECS),
+                    turn(audio, second.start, second.end, deskdriver.STOP_SECS),
                 )
                 earlier = [
-                    (turn(audio, t.start, t.end, engaged.STOP_SECS),) for t in (*mine[:users], *theirs[:newcomers])
+                    (turn(audio, t.start, t.end, deskdriver.STOP_SECS),) for t in (*mine[:users], *theirs[:newcomers])
                 ]
                 *each, together = mlxthread.call(
                     lambda on, earlier=earlier, joined=joined: decided(on, session, [*earlier, joined])

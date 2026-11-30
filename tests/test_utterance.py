@@ -273,7 +273,7 @@ async def test_the_output_transport_passes_what_reads_an_utterance_in_order_with
     assert speakers.speaker.sounded  # the line reached the device
 
 
-async def test_the_speaker_says_hands_started_speaking_and_once_its_audio_has_played_out_that_it_fell_quiet_at_the_desk() -> (
+async def test_the_speaker_says_hands_started_speaking_and_once_its_audio_has_played_out_that_it_stopped_speaking_at_the_desk() -> (
     None
 ):
     speakers = Speakers()

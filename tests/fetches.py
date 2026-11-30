@@ -31,7 +31,7 @@ from sentences import INSTALL_FAILURES, PUNKT_TAB, install
 
 from hands.brain import pinned
 from hands.clock import SYSTEM
-from hands.voice import dtln, engaged, ortweb, streaming, transcription, voiceprints
+from hands.voice import deskdriver, dtln, ortweb, streaming, transcription, voiceprints
 from hands.voice.pinnedfile import Mismatch, PinnedCache, Unserved
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Pretrained
@@ -60,7 +60,7 @@ def loaded_by_mlx_audio(repo: str, revision: str) -> Weights:
 WEIGHTS = (
     loaded_by_mlx_audio(streaming.MODEL, streaming.REVISION),
     loaded_by_mlx_audio(streaming.DIARIZATION, streaming.DIARIZATION_REVISION),
-    loaded_by_mlx_audio(engaged.SMART_TURN, engaged.SMART_TURN_REVISION),
+    loaded_by_mlx_audio(deskdriver.SMART_TURN, deskdriver.SMART_TURN_REVISION),
     Weights(f"{transcription.MODEL} at {transcription.REVISION}", transcription.weights),
     # The voiceprint model is one file of a repository of many, so only it is fetched.
     Weights(f"{voiceprints.FILE} from {voiceprints.MODEL} at {voiceprints.REVISION}", voiceprints.weights),

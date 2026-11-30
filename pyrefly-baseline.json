@@ -3168,6 +3168,13 @@
       "column": 5,
       "path": "src/hands/daemon/cli.py",
       "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `Action` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "src/hands/daemon/cli.py",
+      "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `ArgumentParser` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
@@ -3336,35 +3343,35 @@
       "column": 79,
       "path": "src/hands/daemon/cli.py",
       "name": "explicit-any-use",
-      "concise_description": "The type of attribute `level` is an explicit `Any`",
+      "concise_description": "The type of attribute `listening_mode` is an explicit `Any`",
       "severity": "error"
     },
     {
-      "column": 81,
+      "column": 21,
       "path": "src/hands/daemon/cli.py",
       "name": "explicit-any-use",
       "concise_description": "The type of this argument is an explicit `Any`",
       "severity": "error"
     },
     {
-      "column": 91,
+      "column": 31,
       "path": "src/hands/daemon/cli.py",
       "name": "explicit-any-use",
       "concise_description": "The type of attribute `model` is an explicit `Any`",
       "severity": "error"
     },
     {
-      "column": 98,
+      "column": 21,
       "path": "src/hands/daemon/cli.py",
       "name": "explicit-any-use",
       "concise_description": "The type of this argument is an explicit `Any`",
       "severity": "error"
     },
     {
-      "column": 108,
+      "column": 31,
       "path": "src/hands/daemon/cli.py",
       "name": "explicit-any-use",
-      "concise_description": "The type of attribute `level` is an explicit `Any`",
+      "concise_description": "The type of attribute `listening_mode` is an explicit `Any`",
       "severity": "error"
     },
     {
@@ -8135,7 +8142,7 @@
       "severity": "error"
     },
     {
-      "column": 107,
+      "column": 106,
       "path": "src/hands/voice/atdesk.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -9475,21 +9482,329 @@
       "column": 20,
       "path": "src/hands/voice/desk.py",
       "name": "bad-return",
-      "concise_description": "Returned type `Literal['engaged'] | FollowUp | FollowUpWindow` is not assignable to declared return type `FollowUpWindow | None`",
+      "concise_description": "Returned type `Literal['conversation'] | FollowUp | FollowUpWindow` is not assignable to declared return type `FollowUpWindow | None`",
       "severity": "error"
     },
     {
       "column": 77,
       "path": "src/hands/voice/desk.py",
       "name": "bad-argument-type",
-      "concise_description": "Argument `Literal['engaged'] | FollowUp | FollowUpWindow` is not assignable to parameter `window` with type `FollowUpWindow` in function `_closes`",
+      "concise_description": "Argument `Literal['conversation'] | FollowUp | FollowUpWindow` is not assignable to parameter `window` with type `FollowUpWindow` in function `_closes`",
       "severity": "error"
     },
     {
       "column": 32,
       "path": "src/hands/voice/desk.py",
       "name": "bad-argument-type",
-      "concise_description": "Argument `Literal['engaged'] | FollowUp | FollowUpWindow` is not assignable to parameter `window` with type `FollowUpWindow` in function `_shut`",
+      "concise_description": "Argument `Literal['conversation'] | FollowUp | FollowUpWindow` is not assignable to parameter `window` with type `FollowUpWindow` in function `_shut`",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any",
+      "concise_description": "Explicit `Any` is not allowed",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any-use",
+      "concise_description": "The return type of this lambda is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any-use",
+      "concise_description": "The return type of this lambda is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any",
+      "concise_description": "Explicit `Any` is not allowed",
+      "severity": "error"
+    },
+    {
+      "column": 59,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any",
+      "concise_description": "Explicit `Any` is not allowed",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of this attribute is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `dict[str, Any]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 30,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `zeros` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "bad-override",
+      "concise_description": "Class member `SmartTurn._model_executor` overrides parent class `BaseSmartTurn` in an inconsistent manner",
+      "severity": "error"
+    },
+    {
+      "column": 71,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any",
+      "concise_description": "Explicit `Any` is not allowed",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `on` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 73,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any",
+      "concise_description": "Explicit `Any` is not allowed",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of `verdict` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `_model` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `predict_endpoint` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 39,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `prediction` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 74,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `probability` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `analyze_audio` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 43,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `analyze_end_of_turn` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `cleanup` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `cleanup` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `(loading: Future[Models]) -> Awaitable[None]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 16,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of `literal` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 46,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of `name` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 63,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of this argument is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of this argument is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of `trigger` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of this argument is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of `why` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of this argument is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of `closer` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 43,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `taken` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `Task[None]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `Task[None]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `Task[None]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 44,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `get` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 55,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 60,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `judge` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `Scheduled` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -10025,314 +10340,6 @@
       "severity": "error"
     },
     {
-      "column": 36,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any-use",
-      "concise_description": "The return type of this lambda is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any-use",
-      "concise_description": "The return type of this lambda is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
-      "column": 59,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this attribute is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/hands/voice/engaged.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `dict[str, Any]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 30,
-      "path": "src/hands/voice/engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `zeros` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/hands/voice/engaged.py",
-      "name": "bad-override",
-      "concise_description": "Class member `SmartTurn._model_executor` overrides parent class `BaseSmartTurn` in an inconsistent manner",
-      "severity": "error"
-    },
-    {
-      "column": 71,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "src/hands/voice/engaged.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `on` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 73,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `verdict` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `_model` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 31,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `predict_endpoint` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 39,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `prediction` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 74,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `probability` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 32,
-      "path": "src/hands/voice/engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `analyze_audio` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 43,
-      "path": "src/hands/voice/engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `analyze_end_of_turn` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "src/hands/voice/engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `cleanup` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 26,
-      "path": "src/hands/voice/engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `cleanup` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "src/hands/voice/engaged.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `(loading: Future[Models]) -> Awaitable[None]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 38,
-      "path": "src/hands/voice/engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "src/hands/voice/engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 16,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `literal` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 46,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `name` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 63,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 33,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `trigger` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 36,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `why` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 36,
-      "path": "src/hands/voice/engaged.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `closer` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 44,
-      "path": "src/hands/voice/engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `taken` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/hands/voice/engaged.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Task[None]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "src/hands/voice/engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/hands/voice/engaged.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Task[None]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "src/hands/voice/engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/hands/voice/engaged.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Task[None]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "src/hands/voice/engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 44,
-      "path": "src/hands/voice/engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `get` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 55,
-      "path": "src/hands/voice/engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 60,
-      "path": "src/hands/voice/engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `judge` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 33,
-      "path": "src/hands/voice/engaged.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Scheduled` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
       "column": 17,
       "path": "src/hands/voice/floor.py",
       "name": "partially-unknown-type",
@@ -10543,14 +10550,14 @@
       "severity": "error"
     },
     {
-      "column": 59,
+      "column": 67,
       "path": "src/hands/voice/gallerypage.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `read` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 36,
+      "column": 35,
       "path": "src/hands/voice/gallerypage.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
@@ -11201,7 +11208,7 @@
       "severity": "error"
     },
     {
-      "column": 57,
+      "column": 65,
       "path": "src/hands/voice/phone.py",
       "name": "implicit-reexport",
       "concise_description": "`Trigger` is not exported from module `hands.voice.trigger`",
@@ -11824,7 +11831,7 @@
       "severity": "error"
     },
     {
-      "column": 45,
+      "column": 53,
       "path": "src/hands/voice/ptt.py",
       "name": "implicit-reexport",
       "concise_description": "`Trigger` is not exported from module `hands.voice.trigger`",
@@ -13693,7 +13700,7 @@
       "severity": "error"
     },
     {
-      "column": 28,
+      "column": 27,
       "path": "src/hands/voice/tools.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
@@ -13707,7 +13714,7 @@
       "severity": "error"
     },
     {
-      "column": 41,
+      "column": 40,
       "path": "src/hands/voice/tools.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -19923,7 +19930,7 @@
       "severity": "error"
     },
     {
-      "column": 29,
+      "column": 28,
       "path": "tests/test_atdesk.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
@@ -32551,6 +32558,13 @@
       "severity": "error"
     },
     {
+      "column": 9,
+      "path": "tests/test_daemon_config.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
       "column": 13,
       "path": "tests/test_daemon_config.py",
       "name": "explicit-any-use",
@@ -36968,6 +36982,1042 @@
       "severity": "error"
     },
     {
+      "column": 32,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait_for` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 41,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `get` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_told` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_told` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 67,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `served` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `served` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_deskdriver.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `audio` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "tests/test_deskdriver.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `begun` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_deskdriver.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `tap` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `tap` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 57,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 1,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `start_loading` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `start_loading` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `tap` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 45,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `start_loading` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 86,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 90,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `served` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 34,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_deskdriver.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_deskdriver.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `audio` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 45,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `served` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `drained` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `drained` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_deskdriver.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `audio` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 35,
+      "path": "tests/test_deskdriver.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `begun` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 45,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `served` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `drained` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `say` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `drained` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `say` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `say` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `say` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `drained` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `say` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `say` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `say` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/test_deskdriver.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `on` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 35,
+      "path": "tests/test_deskdriver.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `port` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 68,
+      "path": "tests/test_deskdriver.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `clock` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 82,
+      "path": "tests/test_deskdriver.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `sample_rate` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 1,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "tests/test_deskdriver_models.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `detect` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 1,
+      "path": "tests/test_deskdriver_models.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "tests/test_deskdriver_models.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/test_deskdriver_models.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 30,
+      "path": "tests/test_deskdriver_models.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `judge` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_deskdriver_models.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_deskdriver_models.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_deskdriver_models.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `drained` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_deskdriver_models.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_deskdriver_models.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_deskdriver_models.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_deskdriver_models.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_deskdriver_models.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `drained` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_deskdriver_models.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_deskdriver_models.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 30,
       "path": "tests/test_devices.py",
       "name": "partially-unknown-type",
@@ -38274,1042 +39324,6 @@
       "path": "tests/test_echoscore.py",
       "name": "explicit-any-use",
       "concise_description": "The type of attribute `name` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 32,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait_for` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 41,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `get` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_told` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_told` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 67,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `served` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `served` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 31,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 33,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_engaged.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `audio` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 33,
-      "path": "tests/test_engaged.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `begun` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_engaged.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `tap` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `tap` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 26,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 52,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 1,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `start_loading` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `start_loading` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `tap` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 31,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 45,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 18,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `start_loading` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 26,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 86,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 90,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `served` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 38,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_engaged.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_engaged.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `audio` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 45,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `served` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `drained` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `drained` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_engaged.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `audio` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 35,
-      "path": "tests/test_engaged.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `begun` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 45,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `served` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `drained` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `say` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `drained` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `say` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `say` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `say` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `drained` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `say` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `say` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `say` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 15,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `settle` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "tests/test_engaged.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `on` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 35,
-      "path": "tests/test_engaged.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `port` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 68,
-      "path": "tests/test_engaged.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `clock` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 82,
-      "path": "tests/test_engaged.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `sample_rate` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 1,
-      "path": "tests/test_engaged.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 36,
-      "path": "tests/test_engaged_models.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `detect` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 1,
-      "path": "tests/test_engaged_models.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/test_engaged_models.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/test_engaged_models.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 30,
-      "path": "tests/test_engaged_models.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `judge` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_engaged_models.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_engaged_models.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_engaged_models.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `drained` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_engaged_models.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_engaged_models.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_engaged_models.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_engaged_models.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_engaged_models.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `drained` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_engaged_models.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_engaged_models.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -46645,21 +46659,21 @@
       "column": 9,
       "path": "tests/test_phone.py",
       "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Literal['start', 'stop'] | DetectorAnswered | DetectorFailed | DetectorLoaded | DetectorWaiting | Ignored | Level | Pcm | ScreenKept | ScreenUnkept | Silence | Unreadable | Wake` and is not used; assign to `_` if this is intentional",
+      "concise_description": "Result of call expression is of type `Literal['start', 'stop'] | DetectorAnswered | DetectorFailed | DetectorLoaded | DetectorWaiting | Ignored | ModeSet | Pcm | ScreenKept | ScreenUnkept | Silence | Unreadable | Wake` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
       "column": 9,
       "path": "tests/test_phone.py",
       "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Literal['start', 'stop'] | DetectorAnswered | DetectorFailed | DetectorLoaded | DetectorWaiting | Ignored | Level | Pcm | ScreenKept | ScreenUnkept | Silence | Unreadable | Wake` and is not used; assign to `_` if this is intentional",
+      "concise_description": "Result of call expression is of type `Literal['start', 'stop'] | DetectorAnswered | DetectorFailed | DetectorLoaded | DetectorWaiting | Ignored | ModeSet | Pcm | ScreenKept | ScreenUnkept | Silence | Unreadable | Wake` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
       "column": 9,
       "path": "tests/test_phone.py",
       "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Literal['start', 'stop'] | DetectorAnswered | DetectorFailed | DetectorLoaded | DetectorWaiting | Ignored | Level | Pcm | ScreenKept | ScreenUnkept | Silence | Unreadable | Wake` and is not used; assign to `_` if this is intentional",
+      "concise_description": "Result of call expression is of type `Literal['start', 'stop'] | DetectorAnswered | DetectorFailed | DetectorLoaded | DetectorWaiting | Ignored | ModeSet | Pcm | ScreenKept | ScreenUnkept | Silence | Unreadable | Wake` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -47506,7 +47520,7 @@
       "column": 9,
       "path": "tests/test_phone_listening.py",
       "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Literal['start', 'stop'] | DetectorAnswered | DetectorFailed | DetectorLoaded | DetectorWaiting | Ignored | Level | Pcm | ScreenKept | ScreenUnkept | Silence | Unreadable | Wake` and is not used; assign to `_` if this is intentional",
+      "concise_description": "Result of call expression is of type `Literal['start', 'stop'] | DetectorAnswered | DetectorFailed | DetectorLoaded | DetectorWaiting | Ignored | ModeSet | Pcm | ScreenKept | ScreenUnkept | Silence | Unreadable | Wake` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -55455,21 +55469,21 @@
       "severity": "error"
     },
     {
-      "column": 20,
+      "column": 17,
       "path": "tests/test_run_end.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 28,
+      "column": 25,
       "path": "tests/test_run_end.py",
       "name": "partially-unknown-type",
       "concise_description": "The return type of this lambda is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 72,
+      "column": 17,
       "path": "tests/test_run_end.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -66508,14 +66522,14 @@
       "severity": "error"
     },
     {
-      "column": 40,
+      "column": 53,
       "path": "tests/test_talking_over.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 47,
+      "column": 59,
       "path": "tests/test_talking_over.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",
@@ -66550,7 +66564,7 @@
       "severity": "error"
     },
     {
-      "column": 21,
+      "column": 24,
       "path": "tests/test_talking_over.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `drive` is partially unknown; it contains an implicit `Any`",
@@ -67943,7 +67957,7 @@
       "severity": "error"
     },
     {
-      "column": 35,
+      "column": 34,
       "path": "tests/test_trigger.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `taken` is partially unknown; it contains an implicit `Any`",
@@ -71485,7 +71499,7 @@
       "severity": "error"
     },
     {
-      "column": 44,
+      "column": 43,
       "path": "tests/test_wake.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `choose` is partially unknown; it contains an implicit `Any`",

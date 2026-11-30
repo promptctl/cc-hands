@@ -1,4 +1,4 @@
-"""The gallery on the phone's page: the voices heard and chosen, the listening level, the modality, and the model, each
+"""The gallery on the phone's page: the voices heard and chosen, the listening mode, the modality, and the model, each
 choice the one its tool makes, and each refused where the tool refuses it."""
 
 import asyncio
@@ -19,7 +19,7 @@ from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice.gallerypage import Gallery, gallery_routes
 from hands.voice.library import Found
-from hands.voice.listening import Asker, Level
+from hands.voice.listening import Asker, ListeningMode
 from hands.voice.longpoll import POLL_SECONDS, WAIT_SECONDS
 from hands.voice.modelswitch import Switches
 from hands.voice.offeredmodels import OFFERED_MODELS, OfferedModel
@@ -74,12 +74,12 @@ class Voicing:
 
 @dataclass
 class Listening:
-    level: Level = "off"
-    chosen: list[tuple[Level, Asker]] = field(default_factory=list[tuple[Level, Asker]])
+    mode: ListeningMode = "off"
+    chosen: list[tuple[ListeningMode, Asker]] = field(default_factory=list[tuple[ListeningMode, Asker]])
 
-    async def choose(self, level: Level, by: Asker) -> Level:
-        was, self.level = self.level, level
-        self.chosen.append((level, by))
+    async def choose(self, mode: ListeningMode, by: Asker) -> ListeningMode:
+        was, self.mode = self.mode, mode
+        self.chosen.append((mode, by))
         return was
 
 
@@ -145,7 +145,7 @@ class Page:
     client: TestClient[web.Request, web.Application]
     clock: VirtualClock
     voices: Voicing
-    levels: Listening
+    modes: Listening
     desk: Desk
     speaker: Speaker
     own: Own
@@ -168,7 +168,7 @@ class Page:
 async def page() -> AsyncGenerator[Page]:
     # A read's wait passes only as a test moves the page's clock.
     clock = VirtualClock()
-    voices, levels, desk, speaker, own = Voicing(), Listening(), Desk(), Speaker(clock), Own()
+    voices, modes, desk, speaker, own = Voicing(), Listening(), Desk(), Speaker(clock), Own()
     recorded: list[Entry] = []
     arrived = asyncio.Event()
 
@@ -176,11 +176,11 @@ async def page() -> AsyncGenerator[Page]:
         recorded.append(entry)
         arrived.set()
 
-    gallery = Gallery(voices=voices, levels=levels, desk=desk, own=own, switches=Switches(speaker), wake=Pretrained())
+    gallery = Gallery(voices=voices, modes=modes, desk=desk, own=own, switches=Switches(speaker), wake=Pretrained())
     app = web.Application()
     app.add_routes(gallery_routes(clock, gallery, KEY, record))
     async with TestClient(TestServer(app)) as client:
-        yield Page(client, clock, voices, levels, desk, speaker, own, recorded, arrived)
+        yield Page(client, clock, voices, modes, desk, speaker, own, recorded, arrived)
 
 
 @pytest.mark.outside
@@ -189,7 +189,7 @@ async def test_the_page_is_served_and_its_reads_and_choices_need_the_phones_key(
     body = await shown.text()
     assert shown.status == 200
     assert "hands' voices and options" in body
-    # The level control is the desk's own: the phone page has its wake word button beside Connect.
+    # The listening mode control is the desk's own: the phone page has its wake word button beside Connect.
     assert "Listening at the desk" in body
     assert shown.headers["Cache-Control"] == "no-store"
 
@@ -203,15 +203,15 @@ async def test_the_page_is_served_and_its_reads_and_choices_need_the_phones_key(
 
 @pytest.mark.outside
 async def test_the_read_lists_every_voice_the_speaking_one_and_the_options(page: Page) -> None:
-    page.levels.level = "engaged"
+    page.modes.mode = "conversation"
     response = await page.client.get("/gallery/state", headers=KEYED)
     body = await response.json()
     assert (isinstance(body["seen"], str), body["waits"]) == (True, WAIT_SECONDS)
     assert body["shown"] == {
         "voices": list(VOICES),
         "speaking_in": "charles",
-        "levels": ["off", "wake word", "engaged"],
-        "level": "engaged",
+        "listening_modes": ["off", "wake word", "conversation"],
+        "listening_mode": "conversation",
         "modalities": ["screen", "audio-only"],
         "modality": "screen",
         "models": list(OFFERED_MODELS),
@@ -221,10 +221,10 @@ async def test_the_read_lists_every_voice_the_speaking_one_and_the_options(page:
     assert (
         read.outcome,
         read.facts["speaking_in"],
-        read.facts["level"],
+        read.facts["listening_mode"],
         read.facts["modality"],
         read.facts["running_on"],
-    ) == ("ok", "charles", "engaged", "screen", OFFERED_MODELS[0])
+    ) == ("ok", "charles", "conversation", "screen", OFFERED_MODELS[0])
 
 
 async def _seen(page: Page) -> str:
@@ -358,19 +358,19 @@ async def test_a_body_that_is_not_a_request_is_refused_with_what_it_should_be(pa
 
 @pytest.mark.outside
 async def test_a_listening_level_is_chosen_and_its_readback_is_the_one_the_voice_tool_gives(page: Page) -> None:
-    response = await page.client.post("/gallery/level", headers=KEYED, json={"level": "wake word"})
+    response = await page.client.post("/gallery/listening-mode", headers=KEYED, json={"listening_mode": "wake word"})
     body = await response.json()
-    assert body == {"level": "wake word", "was": "off", "readback": described("wake word", Pretrained())}
-    assert page.levels.chosen == [("wake word", "page")]
-    [choice] = page.events("gallery.level")
-    assert (choice.outcome, choice.facts["level"], choice.facts["was"]) == ("ok", "wake word", "off")
+    assert body == {"listening_mode": "wake word", "was": "off", "readback": described("wake word", Pretrained())}
+    assert page.modes.chosen == [("wake word", "page")]
+    [choice] = page.events("gallery.listening_mode")
+    assert (choice.outcome, choice.facts["listening_mode"], choice.facts["was"]) == ("ok", "wake word", "off")
 
 
 @pytest.mark.outside
 async def test_a_level_hands_does_not_listen_at_is_refused(page: Page) -> None:
-    response = await page.client.post("/gallery/level", headers=KEYED, json={"level": "loud"})
+    response = await page.client.post("/gallery/listening-mode", headers=KEYED, json={"listening_mode": "loud"})
     assert response.status == 400
-    assert page.levels.chosen == []
+    assert page.modes.chosen == []
 
 
 @pytest.mark.outside
@@ -477,7 +477,7 @@ def test_the_routes_are_the_gallery_and_its_seven_choices_and_two_reads() -> Non
     clock = VirtualClock()
     gallery = Gallery(
         voices=Voicing(),
-        levels=Listening(),
+        modes=Listening(),
         desk=Desk(),
         own=Own(),
         switches=Switches(Speaker(clock)),
@@ -494,7 +494,7 @@ def test_the_routes_are_the_gallery_and_its_seven_choices_and_two_reads() -> Non
             "POST /gallery/use",
             "POST /gallery/preview",
             "POST /gallery/line",
-            "POST /gallery/level",
+            "POST /gallery/listening-mode",
             "POST /gallery/modality",
             "POST /gallery/model",
         ]

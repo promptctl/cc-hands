@@ -77,7 +77,7 @@ is not, what does it; it exits 0 only when every step is done.
 
 8. hands itself, in that terminal; then hold Right Shift in any app to talk. The
    microphone is off between turns; triple tap Right Command for the wake word, or Right
-   Shift for engaged conversation, and the same again to turn it off. Its first start
+   Shift for conversation mode, and the same again to turn it off. Its first start
    fetches Whisper's model, about 1.6 GB, NVIDIA's Nemotron Speech Streaming, about
    2.3 GB, Nemotron 3 Diarization on MLX, about 190 MB, and Smart Turn on MLX, about
    32 MB, from the Hugging Face hub, and the wake word's models, about 3 MB, from
@@ -210,7 +210,7 @@ collector = "http://otel.example:4318"   # an OpenTelemetry collector's OTLP/HTT
 
 [talk]
 personality = "Dry and wry, with a bit of wit."   # how hands comes across, in your own words
-wake_word = "Hey Mycroft"     # what the desk listens for at its wake word level
+wake_word = "Hey Mycroft"     # what the desk listens for in wake word mode
 
 [audio]
 input_device = "MacBook Pro Microphone"   # auto (the default), a device's name, or off

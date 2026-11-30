@@ -50,8 +50,8 @@ VOCABULARY = vocabulary.prompt(
             "cues",
         ],
         *[
+            "deskdriver",
             "devicechoice",
-            "engaged",
             "floor",
             "gallerypage",
             "keyed",

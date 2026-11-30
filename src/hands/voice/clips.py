@@ -1,6 +1,6 @@
 """What a clip is, and the two ways a model hears one; nothing here loads Pipecat.
 
-A clip is one span of audio the gate opened and closed: the talk key's press to its release, engaged conversation's
+A clip is one span of audio the gate opened and closed: the talk key's press to its release, conversation mode's
 detector from speech to the end of the turn, a phone's button, the wake word; or words the user typed, a clip with no
 audio. The clip owner (`hands.voice.clipowner`) cuts and numbers every clip and gives each model the same samples of it,
 in the order they were captured. A model is one of two things to it:
@@ -45,10 +45,11 @@ SLOT = RATE // 100
 
 
 # [LAW:domain-language] a trigger is what moves the gate (docs/architecture.md, "The gate has one owner and several
-# triggers"). The desk has four (`hands.voice.desk`): Right Shift held alone, at every level (`hands.voice.shortcut`); speech,
-# engaged (`hands.voice.engaged`); the wake word said, at its level (`hands.voice.wake`); and speech in the window after
-# hands spoke, at the other two. The phone's are its page's talk button, there for every call, and the wake word its page's
-# detector heard, at its level (`hands.voice.phone`).
+# triggers"). The desk has four (`hands.voice.desk`): Right Shift held alone, in every listening mode
+# (`hands.voice.shortcut`); speech, in conversation mode (`hands.voice.deskdriver`); the wake word said, in wake word mode
+# (`hands.voice.wake`); and speech in the follow-up window after hands spoke, in the other two. The phone's are its page's
+# talk button, there for every call, and the wake word its page's detector heard, in its wake word mode
+# (`hands.voice.phone`).
 Trigger = Literal[
     "push-to-talk", "conversation mode", "wake word", "follow-up window", "phone push-to-talk", "phone wake word"
 ]

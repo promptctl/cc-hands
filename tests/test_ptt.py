@@ -78,14 +78,14 @@ def test_every_turn_is_counted_sent_or_thrown_away_and_the_key_rests_after_eithe
     ) == Gate(Open("push-to-talk"), "desk", ended=("sent",))
 
 
-def test_an_engaged_desk_is_heard_between_turns_and_each_turn_ends_back_to_listening() -> None:
-    engaged = Gate().after("listen", "conversation mode")
-    assert (engaged.key, engaged.listening, engaged.turn_open) == ("listening", DESK, False)
-    assert engaged.audible(LOUD) == LOUD
-    turn = engaged.after("arm", "conversation mode").after("start", "conversation mode")
+def test_a_desk_in_conversation_mode_is_heard_between_turns_and_each_turn_ends_back_to_listening() -> None:
+    in_conversation = Gate().after("listen", "conversation mode")
+    assert (in_conversation.key, in_conversation.listening, in_conversation.turn_open) == ("listening", DESK, False)
+    assert in_conversation.audible(LOUD) == LOUD
+    turn = in_conversation.after("arm", "conversation mode").after("start", "conversation mode")
     assert turn.turn_open
     assert turn.after("stop", "conversation mode").key == "listening"
-    assert engaged.after("arm", "conversation mode").after("disarm", "conversation mode").key == "listening"
+    assert in_conversation.after("arm", "conversation mode").after("disarm", "conversation mode").key == "listening"
     # And listens on; the turn the limit sent was opened by the voice.
     assert turn.after("timeout", "conversation mode") == Gate(
         Resting("conversation mode"), "desk", DESK, ended=("sent",)
@@ -100,7 +100,7 @@ def test_an_engaged_desk_is_heard_between_turns_and_each_turn_ends_back_to_liste
         (Open("push-to-talk"), "down"),
     ],
 )
-def test_disengaging_stops_the_desk_listening_and_leaves_a_hands_press_or_turn_to_end_as_it_ends(
+def test_deafening_stops_the_desk_listening_and_leaves_a_hands_press_or_turn_to_end_as_it_ends(
     position: Position, after: str
 ) -> None:
     gate = Gate(position, "desk", DESK).after("deafen", "conversation mode")
@@ -131,7 +131,7 @@ def test_each_place_listens_by_its_own_level_and_neither_moves_the_other() -> No
     assert at_the_phone.moved("desk").key == "listening"
     # And the reverse: the phone listening, the desk not.
     phone_listens = Gate().moved("phone").after("listen", "phone wake word")
-    assert (phone_listens.key, phone_listens.audible(LOUD), phone_listens.phone_level) == (
+    assert (phone_listens.key, phone_listens.audible(LOUD), phone_listens.phone_mode) == (
         "listening",
         LOUD,
         "wake word",
@@ -146,7 +146,7 @@ def test_each_place_listens_by_its_own_level_and_neither_moves_the_other() -> No
 def test_a_call_that_comes_or_goes_leaves_the_phone_not_listening_and_the_key_follows() -> None:
     gate = Gate().moved("phone").after("listen", "phone wake word")
     assert (gate.key, gate.at_phone) == ("listening", "wake word")
-    # A call coming where hands already is: the level is the call's, so it starts off, and the key at rest says so.
+    # A call coming where hands already is: the phone's listening mode is the call's, so it starts off, and the key at rest says so.
     moves, again = gate.called("phone")
     assert (moves, again.key, again.listening, again.refusal("phone wake word"), again.at_phone) == (
         (),
@@ -478,13 +478,13 @@ def test_a_place_going_deaf_ends_the_turn_its_voice_has_open_as_the_level_and_th
     key.move("arm", "phone wake word")
     key.move("start", "phone wake word")
     key.move("deafen", "phone wake word")
-    assert told[-1] == GateEnded(TurnId(0), "stop", "level")
+    assert told[-1] == GateEnded(TurnId(0), "stop", "listening mode")
     key.move("listen", "phone wake word")
-    key.go("desk")  # the call goes: the level is the call's, and goes off with it
-    assert [level.facts for level in events(recorded, "phone.leveled")] == [
-        {"was": "off", "now": "wake word", "by": "level"},
-        {"was": "wake word", "now": "off", "by": "level"},
-        {"was": "off", "now": "wake word", "by": "level"},
+    key.go("desk")  # the call goes: the phone's listening mode is the call's, and goes off with it
+    assert [mode.facts for mode in events(recorded, "phone.mode_changed")] == [
+        {"was": "off", "now": "wake word", "by": "listening mode"},
+        {"was": "wake word", "now": "off", "by": "listening mode"},
+        {"was": "off", "now": "wake word", "by": "listening mode"},
         {"was": "wake word", "now": "off", "by": "call"},
     ]
 

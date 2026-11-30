@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 
-from hands.voice import engaged, mlxthread, streaming
+from hands.voice import deskdriver, mlxthread, streaming
 from hands.voice.mlxthread import OnMLX
 from hands.voice.streaming import RATE, Ended, Samples, Session, Spoken, through
 
@@ -16,7 +16,7 @@ from hands.voice.streaming import RATE, Ended, Samples, Session, Spoken, through
 # push-to-talk, let go RELEASE after it, or conversation mode, closed on the STOP_SECS of silence after it.
 LEAD = 0.1
 RELEASE = 0.2
-SHAPES = {"push-to-talk": RELEASE, "conversation-mode": engaged.STOP_SECS}
+SHAPES = {"push-to-talk": RELEASE, "conversation-mode": deskdriver.STOP_SECS}
 
 
 def turn(audio: Samples, start: float, end: float, after: float) -> Samples:

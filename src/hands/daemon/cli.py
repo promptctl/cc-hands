@@ -58,7 +58,15 @@ from hands.tasks import cancel_and_wait
 from hands.threads import off_loop
 from hands.visible import VISIBLE
 from hands.voice import summarising
-from hands.voice.listening import LEVELS, Driving, Level, Levels, Listened, Listening, parse_level
+from hands.voice.listening import (
+    LISTENING_MODES,
+    Driving,
+    Listened,
+    Listening,
+    ListeningMode,
+    ListeningModes,
+    parse_listening_mode,
+)
 from hands.voice.offeredmodels import OfferedModel, parse_model
 from hands.voice.portaudio import Listed, Lists, default_input, default_output, listing
 
@@ -315,11 +323,14 @@ def main(
         help="this run is a restart, which only hands passes: it is no crash, and the menu-bar indicator INDICATOR_PID the run before showed is ended for one this run starts",
     )
     running.add_argument(
-        "--level",
-        type=listening_level,
-        metavar="{" + ",".join(LEVELS) + "}",
-        help="the level the desk listens at as a restart starts, which only hands passes, beside --restarted: the one the run before's desk was at; a start that is no restart listens at off",
+        "--listening-mode",
+        type=listening_mode_flag,
+        metavar="{" + ",".join(LISTENING_MODES) + "}",
+        help="the listening mode the desk is in as a restart starts, which only hands passes, beside --restarted: the one the run before's desk was in; a start that is no restart starts with listening off",
     )
+    # [LAW:no-mode-explosion] exception: a hands from before the listening mode had its name restarts into this one with
+    # --level, and "engaged" for conversation. promptctl-voice-oalb.5p3 deletes this flag.
+    running.add_argument("--level", type=older_level_flag, dest="listening_mode", help=argparse.SUPPRESS)
     running.add_argument(
         "--model",
         help="the model to run on in place of the one config.toml names, kept across every restart of this run; a model chosen by voice is refused while it holds",
@@ -417,7 +428,7 @@ def main(
     with logging_to(clock, home) as audit_log:
         match arguments.command:
             case "run":
-                handover = handed_over(parser, arguments.restarted, arguments.level)
+                handover = handed_over(parser, arguments.restarted, arguments.listening_mode)
                 # [LAW:no-ambient-temporal-coupling] before the run reads its configuration, which may fetch a library
                 # voice: the token is in the process's environment by then. The run's alone, as the one command that
                 # fetches a voice, so no other starts the keychain's reader; once there is a log, which tells of it.
@@ -428,7 +439,15 @@ def main(
                 # [LAW:one-source-of-truth] the live environment, not a copy of it: a restart is execv in this process, so
                 # what the start and every weigh of an edit judge is what the restart runs in.
                 return run_daemon(
-                    clock, parties, home, pin, os.environ, audit_log, handover, arguments.model, arguments.level
+                    clock,
+                    parties,
+                    home,
+                    pin,
+                    os.environ,
+                    audit_log,
+                    handover,
+                    arguments.model,
+                    arguments.listening_mode,
                 )
             case "tmux-status":
                 return show_segment(clock, parties.processes, home)
@@ -436,18 +455,20 @@ def main(
                 return commanded(clock, parties, home, pin, release, audit_log.record, arguments)
 
 
-def handed_over(parser: argparse.ArgumentParser, indicator: Pid | None, level: Level | None) -> Handover | None:
-    """[LAW:parse-dont-validate] `hands run`'s --restarted and --level as the handover from the run before: none on a
-    start that is no restart, which listens at off. Exits 2 for a level with no restart."""
-    match indicator, level:
+def handed_over(parser: argparse.ArgumentParser, indicator: Pid | None, mode: ListeningMode | None) -> Handover | None:
+    """[LAW:parse-dont-validate] `hands run`'s --restarted and --listening-mode as the handover from the run before:
+    none on a start that is no restart, which starts with listening off. Exits 2 for a listening mode with no restart."""
+    match indicator, mode:
         case None, None:
             return None
         case None, str():
-            parser.error("--level is a restart's, passed beside --restarted: a start that is no restart listens at off")
+            parser.error(
+                "--listening-mode is a restart's, passed beside --restarted: a start that is no restart starts with listening off"
+            )
         case int() as shown, None:
-            # [LAW:no-mode-explosion] exception: a restart exec'd by a hands from before the level was carried names none,
-            # and comes back at off, as every restart did then; its start says level_flag None. promptctl-voice-oalb.5p3
-            # deletes this arm.
+            # [LAW:no-mode-explosion] exception: a restart exec'd by a hands from before the listening mode was carried
+            # names none, and comes back with listening off, as every restart did then; its start says
+            # listening_mode_flag None. promptctl-voice-oalb.5p3 deletes this arm.
             return Handover(shown, "off")
         case int() as shown, str() as named:
             return Handover(shown, named)
@@ -462,12 +483,18 @@ def indicator_pid(text: str) -> Pid:
         raise argparse.ArgumentTypeError(f"{text!r} is not a process id") from error
 
 
-def listening_level(text: str) -> Level:
-    """[LAW:parse-dont-validate] --level's value as the level it names."""
+def listening_mode_flag(text: str) -> ListeningMode:
+    """[LAW:parse-dont-validate] --listening-mode's value as the listening mode it names."""
     try:
-        return parse_level(text)
+        return parse_listening_mode(text)
     except Rejected as error:
         raise argparse.ArgumentTypeError(str(error)) from error
+
+
+def older_level_flag(text: str) -> ListeningMode:
+    """[LAW:parse-dont-validate] --level's value, as a hands from before the listening mode had its name passes it, as
+    the listening mode it names: its "engaged" is conversation."""
+    return listening_mode_flag("conversation" if text == "engaged" else text)
 
 
 def model_flag(text: str) -> OfferedModel:
@@ -489,7 +516,7 @@ def run_daemon(
     audit_log: audit.AuditLog,
     handover: Handover | None,
     model: str | None,
-    level_flag: Level | None,
+    mode_flag: ListeningMode | None,
 ) -> int:
     """`hands run`: the daemon, whose units of work are its start and every one it runs, never one command's.
 
@@ -505,9 +532,9 @@ def run_daemon(
         case None:
             pass
     run_start = Start(handover is not None, clock)
-    # [LAW:nothing-unseen] the --model that outranks the file's, and the --level, None where there was none, and the level
-    # chosen for the desk to start at, said by a start refused first.
-    run_start.heard(model_flag=model, level_flag=level_flag, level_chosen=starts_at(handover))
+    # [LAW:nothing-unseen] the --model that outranks the file's, and the --listening-mode, None where there was none, and
+    # the listening mode chosen for the desk to start in, said by a start refused first.
+    run_start.heard(model_flag=model, listening_mode_flag=mode_flag, listening_mode_chosen=starts_at(handover))
     # Refused at the door, a run holds no heartbeat yet, and leaves the one there to what wrote it: a running hands,
     # or a crash the next run must read. A restart's run holds it already, since it holds the home: the run before it
     # beat starting under this pid, which it keeps. Before the settings are read there is no collector: the start ends
@@ -796,10 +823,10 @@ def run_here(
     run_start.heard(indicator=shown)
     # [LAW:one-source-of-truth] what the collector is failing to take is folded from the Exported lines as they are written.
     exports = Exports(audit_log.record, clock)
-    # [LAW:one-source-of-truth] the one owner of the level the desk listens at, made before the run and read after it, so a
-    # restart carries the level last chosen, or, where the run never stepped its desk, the one it was to start at: the run
+    # [LAW:one-source-of-truth] the one owner of the desk's listening mode, made before the run and read after it, so a
+    # restart carries the mode last chosen, or, where the run never stepped its desk, the one it was to start at: the run
     # is handed it as the tools' and pages' Listening and the driver's Driving, and the run's end as Listened.
-    levels = Levels(starts_at(handover))
+    modes = ListeningModes(starts_at(handover))
     with exporting(settings.config.collector, exports.record, clock) as exported:
         record = told_on_terminal(exported)
         ending = asyncio.run(
@@ -816,10 +843,10 @@ def run_here(
                     exports.degraded,
                     after_crash,
                     run_start,
-                    levels,
-                    levels,
+                    modes,
+                    modes,
                 ),
-                levels,
+                modes,
                 heart,
                 exports.degraded,
                 lambda: edited(home, pin, parties.machine, environment, record, settings, clock),
@@ -832,7 +859,7 @@ def run_here(
         case "quit":
             return "quit"
         case "restart":
-            return Handover(shown, levels.last_chosen)
+            return Handover(shown, modes.last_chosen)
 
 
 # hands' run, given the Stop that every cause of its end is told to; it ends saying what it knew last.
@@ -841,7 +868,7 @@ type Run = Callable[[Stop], Coroutine[object, object, Ended]]
 
 async def launch(
     load: Callable[[], Run],
-    levels: Listened,
+    modes: Listened,
     heart: heartbeat.Heart,
     degraded: Callable[[], tuple[heartbeat.Degradation, ...]],
     edited: Callable[[], Coroutine[object, object, audit.SettingsEdited]],
@@ -850,8 +877,8 @@ async def launch(
     clock: Clock,
 ) -> Ending:
     """The run `load` makes, with that load, which imports Pipecat, as the first step of its start; then how it was told
-    to end, or, where it failed, every failing cause's error raised together as one group. `levels` is the level the
-    run's desk listens at and the one last chosen, which its event says.
+    to end, or, where it failed, every failing cause's error raised together as one group. `modes` is the listening mode
+    the run's desk is in and the one last chosen, which its event says.
     A run that ends before it was ready ends its start here: failed with what it raised, or cancelled, told to stop first.
 
     [LAW:single-enforcer] a SIGTERM, a terminal's Ctrl-C, the terminal closing (SIGHUP), the restart signal, the q key,
@@ -909,12 +936,12 @@ async def launch(
                         )
             except BaseException as error:
                 stop.tell(Failing("escaped", error))
-            # [LAW:nothing-unseen] the level the desk listened at, the one last chosen, which a restart starts at, and the
-            # choices asked for that it never took, however the run ended.
+            # [LAW:nothing-unseen] the listening mode the desk was in, the one last chosen, which a restart starts in, and
+            # the choices asked for that it never took, however the run ended.
             listened: dict[str, wide.Fact] = {
-                "listening_level": levels.level,
-                "level_chosen": levels.last_chosen,
-                "choices_untaken": levels.unanswered,
+                "listening_mode": modes.mode,
+                "listening_mode_chosen": modes.last_chosen,
+                "choices_untaken": modes.unanswered,
             }
             match stop.end:
                 case Failed() as failed:
@@ -1503,7 +1530,7 @@ def recall_moments(clock: Clock, home: Home, record: audit.Record, words: Sequen
 
 
 def crashed_before(clock: Clock, processes: Processes, home: Home) -> bool:
-    """Whether the last run ended without being stopped: its heartbeat names a pid that is gone, or one that went quiet."""
+    """Whether the last run ended without being stopped: its heartbeat names a pid that is gone, or one whose heartbeat stopped."""
     now = clock.wall()
     verdict = heartbeat.look(processes, home.status, now)
     if isinstance(verdict, heartbeat.Unreadable):

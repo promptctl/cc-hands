@@ -52,7 +52,7 @@ class VoiceConfig:
     voice: voicechoice.Chosen
     # How the model comes across, in the user's words; None is hands' own.
     personality: str | None = None
-    # What the desk listens for at its wake word level.
+    # What the desk listens for in wake word mode.
     wake: Word = field(default_factory=Pretrained)
     # The audio devices the desk hears and speaks on.
     devices: Choices = field(default_factory=Choices)

@@ -620,7 +620,7 @@ async def test_a_clip_with_no_speech_left_in_it_after_the_canceller_cuts_nothing
 @pytest.mark.parametrize(
     ("played", "by"),
     [((), "wake word"), (("charles",), "wake word"), (("charles",), "conversation mode")],
-    ids=["nothing played", "hands played, wake word", "hands played, engaged"],
+    ids=["nothing played", "hands played, wake word", "hands played, conversation mode"],
 )
 async def test_a_voice_opened_clip_nothing_cut_while_open_cuts_on_the_transcribers_words_as_it_closes_ahead_of_them(
     played: tuple[str, ...], by: Trigger
@@ -762,7 +762,7 @@ async def test_a_clip_thrown_away_is_said_discarded_and_never_sent_though_a_turn
 async def test_a_clip_ends_as_the_gate_writes_its_end_and_no_frame_after_it_is_waited_for(
     fate: Fate, said: str
 ) -> None:
-    """[LAW:no-ambient-temporal-coupling] the microphone may never send again: the place it is at went quiet, or its call
+    """[LAW:no-ambient-temporal-coupling] the microphone may never send again: the place it is at stopped sending, or its call
     went. The write of the turn's end is the clip's end, and it is resolved on that alone."""
     listener = Heeding("given")
     async with rigged(Scripted([None]), (listener,)) as rig:

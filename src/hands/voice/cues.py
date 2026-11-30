@@ -17,7 +17,7 @@ from loguru import logger
 
 from hands.clock import Clock
 from hands.sessions.audit import Cued, Played, Record
-from hands.voice.desk import Leveled
+from hands.voice.desk import ModeChanged
 from hands.voice.shortcut import MAX_SPEECH_SECONDS, Move
 
 CUE_SECONDS = 0.06
@@ -39,14 +39,14 @@ SENT = Cue("turn: ended", ((990.0, 660.0),))
 DROPPED = Cue("turn: dropped", ((330.0, 330.0), (330.0, 330.0)))
 # Sent, as a release sends: the line alone says the limit ended it, with the key perhaps still down.
 TIMED_OUT = Cue(f"turn: ended, open {MAX_SPEECH_SECONDS:.0f}s", SENT.glides)
-# The desk's level changing (`hands.voice.desk`): two falling tones as the microphone goes off between turns, but for the
-# follow-up window, two rising as it listens for the wake word, and three rising as it is engaged. Two tones or more, so none
-# is taken for a turn opening or ending, and the wake word's and engagement's told apart by count.
+# The desk's listening mode changing (`hands.voice.desk`): two falling tones as the microphone goes off between turns, but for the
+# follow-up window, two rising as it listens for the wake word, and three rising in conversation mode. Two tones or more, so none
+# is taken for a turn opening or ending, and the wake word's and conversation mode's told apart by count.
 OFF = Cue("desk: microphone off", ((990.0, 660.0), (990.0, 660.0)))
 WAKE_WORD = Cue("desk: listening for the wake word", ((660.0, 990.0), (660.0, 990.0)))
-ENGAGED = Cue("desk: engaged", ((660.0, 990.0), (660.0, 990.0), (660.0, 990.0)))
+CONVERSATION = Cue("desk: conversation mode", ((660.0, 990.0), (660.0, 990.0), (660.0, 990.0)))
 # The follow-up window opening (`hands.voice.desk`): a dip, one tone falling and one rising, above the key's pitches, so it
-# is taken neither for a turn's edge, one tone, nor for a level, whose tones all go one way.
+# is taken neither for a turn's edge, one tone, nor for a listening mode, whose tones all go one way.
 FOLLOW_UP_WINDOW = Cue("desk: the follow-up window is open", ((1175.0, 880.0), (880.0, 1175.0)))
 
 
@@ -68,7 +68,7 @@ WORKING = IdleCue(Cue("working", ((880.0, 880.0),)), 2.0)
 
 def cues(move: Move) -> tuple[Cue, ...]:
     """What a move shows and plays: the turn's edges; nothing of the microphone arming, which every Shift does; and
-    nothing of the desk's hearing the room, which its level's cue says (`level_cue`), or the follow-up window's."""
+    nothing of the desk's hearing the room, which its listening mode's cue says (`mode_cue`), or the follow-up window's."""
     match move:
         case "start":
             return (OPENED,)
@@ -82,15 +82,15 @@ def cues(move: Move) -> tuple[Cue, ...]:
             return ()
 
 
-def level_cue(leveled: Leveled) -> Cue:
-    """What a change of the desk's level plays: the level it went to."""
-    match leveled.now:
+def mode_cue(changed: ModeChanged) -> Cue:
+    """What a change of the desk's listening mode plays: the mode it went to."""
+    match changed.now:
         case "off":
             return OFF
         case "wake word":
             return WAKE_WORD
-        case "engaged":
-            return ENGAGED
+        case "conversation":
+            return CONVERSATION
 
 
 @cache

@@ -65,7 +65,7 @@ from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
 from hands.virtualclock import VirtualClock
 from hands.voice import dtln, streaming, transcription
-from hands.voice.engaged import WakeWordDetector
+from hands.voice.deskdriver import WakeWordDetector
 from hands.voice.mlxthread import OnMLX
 from hands.voice.ptt import Gate, GateWritten, KeyedAudio, PushToTalk
 from hands.voice.turnlife import TurnDetector
