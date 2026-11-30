@@ -191,16 +191,14 @@ async def test_a_callback_told_from_another_thread_runs_on_the_loop() -> None:
     assert on == [threading.main_thread()]
 
 
-def test_a_callback_told_to_a_loop_that_has_closed_is_let_go_of_and_said_by_its_name_alone() -> None:
-    """What it was given is never said: it may be a child's whole output, or the sound of every buffer captured."""
+def test_a_callback_told_to_a_loop_that_has_closed_is_let_go_of_and_its_teller_is_told_so() -> None:
+    """Only the teller knows what its callback carried, so the hop says nothing of its own: a failure is its teller's to
+    say, and news that came after the run ended goes with the run."""
     loop, ran = asyncio.new_event_loop(), list[str]()
     loop.close()
     with logged() as lines:
-        tell(loop, ran.append, "a key pressed as the run ended")
-    assert ran == []
-    [line] = lines
-    assert isinstance(line, Logged)
-    assert (line.level, repr(ran.append) in line.message, "a key pressed" in line.message) == ("warning", True, False)
+        told = tell(loop, ran.append, "a key pressed as the run ended")
+    assert (told, ran, lines) == (False, [], [])
 
 
 def test_work_off_the_loop_that_fails_after_its_loop_has_closed_says_so_with_what_it_raised() -> None:

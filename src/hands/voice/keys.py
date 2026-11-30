@@ -36,7 +36,8 @@ async def tapped(
             clock.call_at(at, partial(into, later))
 
     def heard_on_the_tap(event: KeyEvent) -> None:
-        tell(loop, arrived, event)
+        # A key pressed once the loop has closed is let go of with the run.
+        _ = tell(loop, arrived, event)
 
     stop = tap(clock, heard_on_the_tap)
     try:

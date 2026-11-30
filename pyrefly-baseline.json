@@ -41763,6 +41763,20 @@
       "severity": "error"
     },
     {
+      "column": 16,
+      "path": "tests/test_microphone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "tests/test_microphone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `setup` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 9,
       "path": "tests/test_microphone.py",
       "name": "unused-parameter",
@@ -42579,6 +42593,13 @@
       "path": "tests/test_microphone.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `Output` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 16,
+      "path": "tests/test_microphone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

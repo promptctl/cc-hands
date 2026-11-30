@@ -606,9 +606,12 @@ class SpawnedChildren:
         loop = asyncio.get_running_loop()
         ended: asyncio.Future[Ran | Lost] = loop.create_future()
         began, handed = _as(env, self.clock)
-        started = self._captured(
-            began, Command(argv, cwd, handed), limit, lambda result: tell(loop, ended.set_result, result), given
-        )
+
+        def settle(result: Ran | Lost) -> None:
+            # An answer whose asker's loop has closed is let go of with the run: the child's event has said how it ended.
+            _ = tell(loop, ended.set_result, result)
+
+        started = self._captured(began, Command(argv, cwd, handed), limit, settle, given)
         if isinstance(started, NeverStarted):
             return started
         return await _awaited(_bounded(bound), started, ended, self.clock)
@@ -631,13 +634,17 @@ class SpawnedChildren:
         def finish(ended_as: Ending) -> tuple[Ending, dict[str, wide.Fact]]:
             return ended_as, self._after(stdio)
 
+        def settle(result: Ending | Lost) -> None:
+            # As `run`'s: an end whose asker's loop has closed is let go of with the run, its event written.
+            _ = tell(loop, ended.set_result, result)
+
         started = self._spawned(
             Command(tuple(argv), cwd, env),
             _streams(stdio),
             wide.begun(self.clock),
             None,
             finish,
-            lambda result: tell(loop, ended.set_result, result),
+            settle,
         )
         return started if isinstance(started, NeverStarted) else Running(started.pid, ended, started, self.clock)
 
@@ -759,13 +766,15 @@ class SpawnedChildren:
         /,
         **told: wide.Fact,
     ) -> None:
-        """[LAW:nothing-unseen] the one `child.run` event each child writes, as it is reaped or as it fails to start."""
+        """[LAW:nothing-unseen] the one `child.run` event each child writes, as it is reaped or as it fails to start. Its
+        failure begins with its program, as `said` words it to be begun: the terminal says a failed event by its name
+        and its error alone, and `child.run` names no child."""
         wide.ended(
             "child.run",
             self.emit,
             began,
             raised,
-            failure,
+            None if failure is None else f"{parsed.program} {failure}",
             program=parsed.program,
             argv=parsed.argv,
             limit=limit,

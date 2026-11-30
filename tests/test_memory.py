@@ -105,7 +105,7 @@ async def held_up(go: threading.Event) -> asyncio.Future[None]:
     loop, running = asyncio.get_running_loop(), asyncio.Event()
 
     def holds(_: OnMLX) -> None:
-        tell(loop, running.set)
+        assert tell(loop, running.set)
         go.wait()
 
     holding = mlxthread.settles(holds)

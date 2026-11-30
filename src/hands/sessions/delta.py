@@ -28,7 +28,7 @@ from loguru import logger
 from hands.clock import wait_all
 from hands.core.delta import Branched, Changed, Commit, Delta, PullRequested, Pushed
 from hands.core.session import SessionId
-from hands.sessions import child, wide
+from hands.sessions import child
 from hands.sessions.audit import Record, said
 from hands.sessions.child import Children
 from hands.sessions.hookconfig import POST_TIMEOUT_SECONDS
@@ -139,8 +139,9 @@ Reading = Literal[Unbaselined, "dropped", "read", Overtaken]
 Index = Literal["copied", "empty", "unlocated"]
 
 # [LAW:nothing-unseen] the git commands that did not answer, on the baseline's event and the reading's alike: a git that timed
-# out or would not start leaves the same empty answer as a repository with nothing in it, and this tells them apart.
-_GIT_COUNTS = ("git_unanswered",)
+# out or would not start, or that the deadline left no time to run, leaves the same empty answer as a repository with
+# nothing in it, and these tell them apart. Each that ran says how it ended in its own `child.run` event.
+_GIT_COUNTS = ("git_unanswered", "git_unrun")
 # The counts a baseline's event always carries: the captures under way when it began, and those of them it overtook.
 _BASELINE_COUNTS = ("captures_waited", "captures_overtaken", *_GIT_COUNTS)
 # The counts a reading's event always carries, 0 where it found none or never got as far as looking.
@@ -784,26 +785,16 @@ class Deltas:
     async def _git(self, cwd: Path, *args: str, env: Mapping[str, str] | None = None, deadline: float) -> str | None:
         """What one git command said, or None where git could not answer inside what is left of the deadline.
 
-        [LAW:no-silent-failure] a repository that cannot be read leaves the turn told without its delta, rather
-        than failing the summary of a turn that mostly happened elsewhere, and says why on the event of the unit
-        reading it: a git that ran and did not answer in the `child.run` event its child writes as a part of that
-        unit's, and one there was no time left to run as a part of it, failed. The deadline is the whole
-        reading's, not this command's: five commands that each take a second are as late as one that takes
-        five, and it is the total a hook or a listener is waiting through.
+        [LAW:no-silent-failure] a repository that cannot be read leaves the turn told without its delta, rather than
+        failing the summary of a turn that mostly happened elsewhere, and the event of the unit reading it counts each
+        git that did not answer: one that ran says how it ended in its own `child.run` event, and one there was no time
+        left to run is counted apart. The deadline is the whole reading's, not this command's: five commands that each
+        take a second are as late as one that takes five, and it is the total a hook or a listener is waiting through.
         """
         left = deadline - self._clock.now()
         if left <= 0:
-            count(git_unanswered=1)
-            # [LAW:nothing-unseen] no child ran, so none writes an event: the command is the unit's part that failed.
-            wide.child(
-                f"git.{args[0]}",
-                wide.within(self._clock, wide.here()),
-                self._clock.wall(),
-                0.0,
-                "failed",
-                "no time was left to run it",
-                cwd=cwd,
-            )
+            # [LAW:nothing-unseen] no git ran, so no child writes an event: the unit's own count is the record.
+            count(git_unrun=1)
             return None
         ran = await self._children.run(
             "git",

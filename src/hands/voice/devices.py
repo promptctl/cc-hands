@@ -103,6 +103,7 @@ async def follow_devices(
     await started.wait()
     loop = asyncio.get_running_loop()
     changes = asyncio.Event()
+    # A change once the loop has closed is let go of with the run.
     with device_changes(lambda: tell(loop, changes.set)):
         # Read off the loop: CoreAudio answers under a lock it may be holding while it tears down a device that is gone.
         await follow(clock, changes, lambda: off_loop(audio.wanted, "reading the audio devices"), audio, say, record)

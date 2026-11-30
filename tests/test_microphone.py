@@ -11,7 +11,8 @@ from unittest.mock import Mock
 
 import pyaudio
 import pytest
-from conftest import patiently, running, speaker_writers
+from conftest import logged, running, speaker_writers
+from doorbell import Doorbell
 from pipecat.audio.filters.base_audio_filter import BaseAudioFilter
 from pipecat.clocks.system_clock import SystemClock
 from pipecat.frames.frames import (
@@ -36,7 +37,7 @@ from test_clipowner import Scripted, Seen
 
 from hands.clock import SYSTEM
 from hands.core.place import Place
-from hands.sessions.audit import Entry, Record
+from hands.sessions.audit import Entry, Logged, Record
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.clipowner import ClipOwner
@@ -344,6 +345,7 @@ async def test_a_capture_that_fails_ends_the_pipeline_rather_than_leaving_hands_
     devices = await rigs(floor_control(SYSTEM, lambda _: None))
     errors: list[str] = []
     pushed: list[tuple[Frame, FrameDirection]] = []
+    bell = Doorbell()
 
     async def push_error(
         error_msg: str,
@@ -356,17 +358,42 @@ async def test_a_capture_that_fails_ends_the_pipeline_rather_than_leaving_hands_
 
     async def push_frame(frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
         pushed.append((frame, direction))
+        bell.ring()
 
     devices.microphone.push_error = push_error
     devices.microphone.push_frame = push_frame
     assert devices.microphone._captured(room(), LOUD, 320, {}, 0) == (None, pyaudio.paAbort)
     # The hop onto the loop, and the task it starts there, end the pipeline with its end the last thing pushed.
-    await patiently(lambda: bool(pushed), lambda: errors)
+    await bell.until(lambda: bool(pushed))
     assert errors == [f"the microphone stopped: its capture failed: {why}"]
     [(frame, direction)] = pushed
     assert isinstance(frame, EndWorkerFrame)
     assert (frame.reason, direction) == ("the microphone stopped: its capture failed", FrameDirection.UPSTREAM)
     assert devices.pushed == []
+
+
+async def test_a_capture_that_fails_once_its_loop_has_closed_still_says_why_the_microphone_stopped(rigs: Rigs) -> None:
+    """The run has ended, so no pipeline is left to end, but why the device stopped is said, with what it raised."""
+    devices = await rigs(FloorControl(SYSTEM, lambda _: None))
+    closed = asyncio.new_event_loop()
+    closed.close()
+    await BaseObject.setup(devices.microphone, TaskManager(loop=closed))
+    portaudio = FreshPortAudio([])
+    _ = devices.microphone.open_stream(cast(PortAudio, portaudio), Refusing())
+    capture = cast(Callable[[bytes, int, object, int], tuple[None, int]], portaudio.opened[-1]["stream_callback"])
+    with logged() as lines:
+        assert capture(LOUD, 320, {}, 0) == (None, pyaudio.paAbort)
+    [line] = lines
+    assert isinstance(line, Logged)
+    assert (
+        line.level,
+        line.message.startswith("the microphone stopped: its capture failed"),
+        "refused the frame" in line.message,
+    ) == (
+        "error",
+        True,
+        True,
+    )
 
 
 async def test_what_the_pipeline_hears_that_cannot_be_handed_on_ends_the_pipeline_rather_than_leaving_hands_deaf(
@@ -1129,6 +1156,7 @@ async def test_a_playout_the_canceller_fails_ends_the_pipeline_rather_than_leavi
     devices.speaker._sample_rate = 16000
     errors: list[str] = []
     pushed: list[tuple[Frame, FrameDirection]] = []
+    bell = Doorbell()
 
     async def push_error(
         error_msg: str,
@@ -1141,6 +1169,7 @@ async def test_a_playout_the_canceller_fails_ends_the_pipeline_rather_than_leavi
 
     async def push_frame(frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
         pushed.append((frame, direction))
+        bell.ring()
 
     devices.speaker.push_error = push_error
     devices.speaker.push_frame = push_frame
@@ -1149,7 +1178,7 @@ async def test_a_playout_the_canceller_fails_ends_the_pipeline_rather_than_leavi
     pull = cast(Pull, portaudio.opened[-1]["stream_callback"])
     assert pull(None, 320, {}, 0)[1] == pyaudio.paAbort
     # As for the microphone: the pipeline's end is the last thing pushed.
-    await patiently(lambda: bool(pushed), lambda: errors)
+    await bell.until(lambda: bool(pushed))
     assert errors == ["the speaker stopped: its playout failed: the audio processing module refused the frame"]
     [(frame, direction)] = pushed
     assert isinstance(frame, EndWorkerFrame)

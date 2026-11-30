@@ -533,8 +533,9 @@ class Speaker(LocalAudioOutputTransport):
                 count(**opened.stream.counts())
 
     def _report(self, taken: Taken) -> None:
-        # On the device's thread, or the writer's: the syntheses are the loop's.
-        tell(self.get_event_loop(), self.syntheses.took, taken)
+        # On the device's thread, or the writer's: the syntheses are the loop's, and what the device took once the loop
+        # has closed is let go of with the run.
+        _ = tell(self.get_event_loop(), self.syntheses.took, taken)
 
     def _failed(self, error: Exception) -> None:
         # On the device's thread, as the microphone's capture fails on its own.
@@ -899,7 +900,8 @@ class GatedMicrophone(LocalAudioInputTransport):
                     overheard = cancelled.audio
                 case None:
                     overheard = bytes(len(cancelled.audio))
-            tell(self.get_event_loop(), self._overheard.publish, overheard)
+            # What the room said once the loop has closed is let go of with the run.
+            _ = tell(self.get_event_loop(), self._overheard.publish, overheard)
         except Exception as error:
             # [LAW:no-silent-failure] PyAudio would abort the stream on a raise and say so only on stderr, leaving
             # hands running deaf; the pipeline is ended instead, and the run with it.
@@ -919,10 +921,12 @@ async def _end(processor: FrameProcessor, stopped: str, error: Exception) -> Non
 
 def _ended(processor: FrameProcessor, stopped: str, error: Exception) -> None:
     """From a device's thread: the pipeline `processor` is in, ended on the loop, as a task of the processor's own, which
-    Pipecat holds and whose failure it says.
+    Pipecat holds and whose failure it says; where the loop has closed, the run has ended, and the failure is said here.
 
     [LAW:single-enforcer] the one hop a device's failure takes to the pipeline, the speaker's and the microphone's."""
-    tell(processor.get_event_loop(), _ending, processor, stopped, error)
+    if not tell(processor.get_event_loop(), _ending, processor, stopped, error):
+        # [LAW:no-silent-failure] nothing is left to end, but why the device stopped is still said, with its exception.
+        logger.opt(exception=error).error(f"{stopped}, after its loop had closed")
 
 
 def _ending(processor: FrameProcessor, stopped: str, error: Exception) -> asyncio.Task[None]:

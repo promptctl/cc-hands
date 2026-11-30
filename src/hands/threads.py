@@ -138,7 +138,7 @@ def _handed[T](
     work that failed after its loop had closed is said here, with its exception, as `_copied` says work that failed after
     its waiter had gone: no `_copied` will run to say it. A result is let go of with the loop, as `_copied` lets go of one
     whose waiter has gone."""
-    if not _hopped(loop, _copied, done, settled, name) and (error := done.exception()) is not None:
+    if not tell(loop, _copied, done, settled, name) and (error := done.exception()) is not None:
         logger.opt(exception=error).error(f"work on {name} failed after its loop had closed")
 
 
@@ -185,7 +185,12 @@ class ThreadsafeQueue[Item]:
         if self._wake_consumer is not None:
             raise RuntimeError("this queue has already been consumed, and is consumed once")
         loop, put = asyncio.get_running_loop(), asyncio.Event()
-        self._wake_consumer = lambda: tell(loop, put.set)
+
+        def wake() -> None:
+            # A put once the loop has closed is let go of with the run: no consumer is left to take it.
+            _ = tell(loop, put.set)
+
+        self._wake_consumer = wake
         while True:
             put.clear()
             while not self._items.empty():
@@ -193,20 +198,14 @@ class ThreadsafeQueue[Item]:
             await put.wait()
 
 
-def tell[*Args](loop: asyncio.AbstractEventLoop, callback: Callable[[*Args], object], *args: *Args) -> None:
-    """Run `callback` on `loop`, from whichever thread, or let it go where the loop has closed: that is only when the run
-    has already ended, and there is nobody left to tell. [LAW:nothing-unseen] a callback let go of is said, so a hop
-    that came too late is not taken for one never made, and named by the callback alone: never by what it was given,
-    which may be a child's whole output, or the sound of a buffer the microphone captured."""
-    if not _hopped(loop, callback, *args):
-        logger.warning(f"{callback!r} came after its loop had closed, and was let go of")
-
-
-def _hopped[*Args](loop: asyncio.AbstractEventLoop, callback: Callable[[*Args], object], *args: *Args) -> bool:
-    """Whether `callback` was put on `loop` to run, from whichever thread: not where the loop has closed.
+def tell[*Args](loop: asyncio.AbstractEventLoop, callback: Callable[[*Args], object], *args: *Args) -> bool:
+    """Whether `callback` was put on `loop` to run, from whichever thread: not where the loop has closed, which is only
+    once the run has ended.
 
     [LAW:single-enforcer] the one hop onto a loop from another thread in hands (tests/test_threads_boundary.py), so a
-    loop that has closed is met here alone, and each caller says what letting go of its callback means."""
+    loop that has closed is met here alone. [LAW:nothing-unseen] what letting go of a callback means is its caller's to
+    say, as only the caller knows what it carried: a failure is said, with its exception, and news that came after the
+    run ended, a key, a buffer captured, an answer whose asker is gone, is let go of with the run."""
     try:
         loop.call_soon_threadsafe(callback, *args)
     except RuntimeError:

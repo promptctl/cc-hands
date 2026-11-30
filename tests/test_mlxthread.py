@@ -76,7 +76,7 @@ class Port:
         self.ports.ran("in", self.number)
         held = self.ports.holding.pop(self.number, None)
         if held is not None:
-            tell(held.loop, held.inside.set)
+            assert tell(held.loop, held.inside.set)
             held.let_go.wait()
         self.ports.ran("out", self.number)
         return SimpleNamespace(prediction=0, probability=0.0)

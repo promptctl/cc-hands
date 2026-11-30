@@ -609,7 +609,7 @@ async def test_a_watch_that_cannot_be_made_is_a_child_never_started_and_said_fai
     [event] = events(recorded, "child.run")
     assert (event.outcome, event.error, event.facts["ending"]) == (
         "failed",
-        "could not be started: Too many open files",
+        "true could not be started: Too many open files",
         "never_started",
     )
 
@@ -699,7 +699,7 @@ async def test_a_child_past_its_limit_is_killed_with_what_it_started(tmp_path: P
     assert ran.ending == Killed(Kill(Limit(0.3)))
     await until_gone(int(pid.read_text()))
     [event] = events(recorded, "child.run")
-    assert (event.outcome, event.error) == ("failed", "was killed with SIGKILL, because it ran past 0.3s")
+    assert (event.outcome, event.error) == ("failed", "sh was killed with SIGKILL, because it ran past 0.3s")
 
 
 @pytest.mark.outside
@@ -758,7 +758,10 @@ async def test_a_program_that_is_not_there_never_started_and_the_os_says_why() -
     assert isinstance(outcome, NeverStarted)
     assert (outcome.error.errno, outcome.error.filename) == (errno.ENOENT, "/nonexistent/hands-no-such-program")
     [event] = events(recorded, "child.run")
-    assert (event.outcome, event.error) == ("failed", "could not be started: No such file or directory")
+    assert (event.outcome, event.error) == (
+        "failed",
+        "/nonexistent/hands-no-such-program could not be started: No such file or directory",
+    )
 
 
 @pytest.mark.outside
