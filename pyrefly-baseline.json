@@ -11068,14 +11068,14 @@
       "severity": "error"
     },
     {
-      "column": 67,
+      "column": 22,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 72,
+      "column": 27,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `_fail` is partially unknown; it contains an implicit `Any`",
@@ -11313,14 +11313,14 @@
       "severity": "error"
     },
     {
-      "column": 67,
+      "column": 26,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 72,
+      "column": 39,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `_fail` is partially unknown; it contains an implicit `Any`",
@@ -11338,6 +11338,13 @@
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `push_frame` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 49,
+      "path": "src/hands/voice/microphone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `create_task` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -41567,20 +41574,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "tests/test_microphone.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `get_event_loop`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/test_microphone.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `get_event_loop`",
-      "severity": "error"
-    },
-    {
       "column": 47,
       "path": "tests/test_microphone.py",
       "name": "partially-unknown-type",
@@ -41641,6 +41634,13 @@
       "path": "tests/test_microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "tests/test_microphone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `setup` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -41753,6 +41753,13 @@
       "path": "tests/test_microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `resolved` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 1,
+      "path": "tests/test_microphone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -67639,6 +67646,13 @@
       "path": "tests/test_threads.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_threads.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

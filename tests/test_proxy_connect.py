@@ -7,23 +7,23 @@ import contextlib
 import socket
 import ssl
 import struct
-from collections.abc import AsyncGenerator, AsyncIterator, Generator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import aiohttp
 import pytest
 from aiohttp import web
-from conftest import patiently
+from conftest import logged, patiently, taken
 from cryptography.hazmat.primitives import serialization
-from loguru import logger
 from test_proxy import HEADERS, REQUEST, STREAM, Serve, Wire, only_exchange, serving, streamed
 from yarl import URL
 
 from hands.clock import SYSTEM, Clock
 from hands.core.session import SessionId
 from hands.core.wire import API_HOST, UPSTREAM, Exchanged, MainTurn, Reached, Send, Sent, Synthesize, Synthetic, Tail
-from hands.sessions.audit import Entry, Logged, logged_to
+from hands.daemon.cli import told_on_terminal
+from hands.sessions.audit import Entry, Logged
 from hands.sessions.authority import mint
 from hands.sessions.connect import HANDSHAKE_SECONDS, REACH_SECONDS
 from hands.sessions.proxy import Proxy, serve_proxy
@@ -194,20 +194,14 @@ async def connect_event(recorded: asyncio.Queue[Entry]) -> WideEvent:
     return await recorded_as(recorded, "proxy.connect")
 
 
-@contextlib.contextmanager
-def logging() -> Generator[list[Entry]]:
-    """Every line the daemon's log is given from what hands logs while this is open (hands.sessions.audit.logged_to)."""
-    lines = list[Entry]()
-    sink = logged_to(lines.append, lambda _: True)
-    try:
-        yield lines
-    finally:
-        logger.remove(sink)
+def as_the_daemon_records(event: WideEvent) -> None:
+    """`event` recorded as the daemon records every event, which says a unit that failed on the terminal."""
+    told_on_terminal(lambda _: None)(event)
 
 
-def beside(lines: list[Entry], event: WideEvent) -> list[Logged]:
-    """The Logged lines that say `event`'s error again, beside the event that holds it."""
-    return [line for line in lines if isinstance(line, Logged) and line.message == event.error]
+def beside(lines: list[Entry], error: str) -> list[Logged]:
+    """The Logged lines that say `error` again, beside the event that holds it."""
+    return [line for line in lines if isinstance(line, Logged) and error in line.message]
 
 
 def exchanges(wire: Wire) -> list[Exchanged]:
@@ -396,35 +390,29 @@ async def test_whose_a_request_is_is_said_by_its_connection_and_its_form_never_b
     assert [path for path, _, _ in upstream.asked] == ["//v1/messages", "/v1/messages?beta=true"]
 
 
-async def test_a_client_that_refuses_the_proxys_tls_is_said_on_the_terminal_and_kept_once_on_its_connects_event(
-    serve: Serve,
+async def test_a_client_that_refuses_the_proxys_tls_is_said_once_on_the_terminal_and_kept_once_on_its_connects_event(
+    serve: Serve, errors: list[str]
 ) -> None:
     upstream, wire = await serve(streamed)
-    logged: list[str] = []
-    sink = logger.add(lambda message: logged.append(message.record["message"]), level="ERROR")
-    try:
-        with logging() as lines:
-            # A client not given the proxy's trust file: it trusts the system's authorities alone, and refuses the
-            # proxy's.
-            async with aiohttp.ClientSession() as client:
-                with pytest.raises(aiohttp.ClientConnectorCertificateError):
-                    await client.post(
-                        UPSTREAM + "/v1/messages",
-                        data=REQUEST,
-                        proxy=wire.proxy.through.url,
-                        ssl=ssl.create_default_context(),
-                    )
-            event = await connect_event(wire.recorded)
-    finally:
-        logger.remove(sink)
+    with logged() as lines:
+        # A client not given the proxy's trust file: it trusts the system's authorities alone, and refuses the proxy's.
+        async with aiohttp.ClientSession() as client:
+            with pytest.raises(aiohttp.ClientConnectorCertificateError):
+                await client.post(
+                    UPSTREAM + "/v1/messages",
+                    data=REQUEST,
+                    proxy=wire.proxy.through.url,
+                    ssl=ssl.create_default_context(),
+                )
+        event = await connect_event(wire.recorded)
+        as_the_daemon_records(event)
     said = f"a client of hands' proxy did not finish TLS for {API_HOST}, so none of its requests reach the API: "
     assert event.outcome == "failed"
     assert event.error is not None
     assert event.error.startswith(said)
     assert "tls" not in event.facts
-    # Said on the terminal, and kept once in the log, on the event.
-    assert [line for line in logged if line.startswith(said)] == [event.error]
-    assert beside(lines, event) == []
+    # Said once on the terminal, from the event, and kept once in the log, on the event.
+    assert (taken(errors), beside(lines, event.error)) == ([f"proxy.connect failed: {event.error}"], [])
     assert (upstream.asked, wire.seen) == ([], [])
 
 
@@ -497,9 +485,11 @@ async def test_closing_the_proxy_ends_each_tunnel_still_open_and_says_so(serve: 
         server.close()
 
 
-async def test_a_host_the_proxy_cannot_reach_is_refused_saying_so(serve: Serve) -> None:
+async def test_a_host_the_proxy_cannot_reach_is_refused_saying_so_once_on_the_terminal_and_once_in_the_log(
+    serve: Serve, errors: list[str]
+) -> None:
     _, wire = await serve(streamed)
-    with logging() as lines:
+    with logged() as lines:
         reader, writer = await connected(wire.proxy)
         try:
             # Port 1 on loopback: nothing listens there.
@@ -508,11 +498,12 @@ async def test_a_host_the_proxy_cannot_reach_is_refused_saying_so(serve: Serve) 
         finally:
             writer.close()
         event = await connect_event(wire.recorded)
+        as_the_daemon_records(event)
     assert status == b"HTTP/1.1 502 Bad Gateway"
     assert body.startswith(b"hands' proxy could not reach 127.0.0.1:1: ")
     assert event.outcome == "failed"
     assert event.error == body.decode()
-    assert beside(lines, event) == []
+    assert (taken(errors), beside(lines, event.error)) == ([f"proxy.connect failed: {event.error}"], [])
 
 
 @pytest.mark.parametrize("target", ["nowhere", "example.com:0"])
@@ -643,9 +634,11 @@ async def test_a_request_in_absolute_form_for_the_apis_origin_is_the_apis(serve:
     assert len(exchanges(wire)) == 1
 
 
-async def test_a_relay_to_an_origin_the_proxy_cannot_reach_is_a_502_its_event_saying_why(serve: Serve) -> None:
+async def test_a_relay_to_an_origin_the_proxy_cannot_reach_is_a_502_its_event_saying_why_once_on_the_terminal(
+    serve: Serve, errors: list[str]
+) -> None:
     _, wire = await serve(streamed)
-    with logging() as lines:
+    with logged() as lines:
         reader, writer = await connected(wire.proxy)
         try:
             # Port 1 on loopback: nothing listens there.
@@ -656,6 +649,7 @@ async def test_a_relay_to_an_origin_the_proxy_cannot_reach_is_a_502_its_event_sa
         finally:
             writer.close()
         event = await recorded_as(wire.recorded, "proxy.relay")
+        as_the_daemon_records(event)
     assert status == b"HTTP/1.1 502 Bad Gateway"
     assert body.startswith(b"hands' proxy could not reach http://127.0.0.1:1: ClientConnectorError: ")
     assert (event.outcome, event.error, event.facts) == (
@@ -663,7 +657,7 @@ async def test_a_relay_to_an_origin_the_proxy_cannot_reach_is_a_502_its_event_sa
         body.decode(),
         {"origin": "http://127.0.0.1:1", "through": "directly"},
     )
-    assert beside(lines, event) == []
+    assert (taken(errors), beside(lines, body.decode())) == ([f"proxy.relay failed: {body.decode()}"], [])
 
 
 async def test_what_a_client_sends_in_one_write_with_a_connect_for_a_tunnel_reaches_its_host_first(

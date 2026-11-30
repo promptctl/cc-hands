@@ -67,7 +67,7 @@ from hands.core.wire import (
     streams,
 )
 from hands.sessions import wide
-from hands.sessions.audit import Record, said
+from hands.sessions.audit import Record
 from hands.sessions.authority import Uninterceptable, also_trusted, mint, onward_trust, trusted
 from hands.sessions.connect import Admitted, Connects, Unadmitted, admission, host_port, outward
 from hands.sessions.onloopback import on_loopback
@@ -403,7 +403,6 @@ async def serve_proxy(
             except (aiohttp.ClientError, OSError) as error:
                 unreached = f"hands' proxy could not reach {target.origin()}: {type(error).__name__}: {error}"
                 fail(unreached)
-                said(unreached)
                 return web.Response(status=REFUSED, text=unreached)
             annotate(status=reached.status)
             async with reached:

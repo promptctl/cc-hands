@@ -30,6 +30,7 @@ from pipecat.transports.local.audio import (
     LocalAudioTransportParams,
 )
 from pipecat.utils.asyncio.task_manager import TaskManager
+from pipecat.utils.base_object import BaseObject
 from test_atphone import Page
 from test_clipowner import Scripted, Seen
 
@@ -160,8 +161,6 @@ class Rig:
                     pass
 
         self.microphone.push_frame = push_frame
-        self.microphone.get_event_loop = asyncio.get_running_loop
-        self.speaker.get_event_loop = asyncio.get_running_loop
         # As the pipeline's start starts it.
         self.forwarding = asyncio.create_task(self.microphone._forward())
 
@@ -190,6 +189,11 @@ class Rig:
 async def devices() -> AsyncGenerator[Rig, None]:
     """The rig, its speaker cleaned up as the test ends, which ends its stream's writer."""
     rig = Rig()
+    # The task manager the pipeline's setup gives each processor: their loop, and the tasks that end the pipeline when a
+    # device fails.
+    manager = TaskManager(loop=asyncio.get_running_loop())
+    for processor in (rig.microphone, rig.speaker):
+        await BaseObject.setup(processor, manager)
     yield rig
     rig.forwarding.cancel()
     # [LAW:no-silent-failure] what the microphone's task raised fails the test; only the cancel that ends it is let go.
@@ -293,7 +297,33 @@ class Refusing(Room):
         raise RuntimeError("the audio processing module refused the frame")
 
 
-async def test_a_capture_the_canceller_fails_ends_the_pipeline_rather_than_leaving_hands_deaf(devices: Rig) -> None:
+class FailingFloorControl:
+    """Floor control that raises on every capture, as a defect in it would."""
+
+    def captured(self, *_: object) -> None:
+        raise RuntimeError("floor control could not place the frame")
+
+
+def refused_by_the_canceller(_rig: Rig) -> Room:
+    return Refusing()
+
+
+def failed_in_floor_control(rig: Rig) -> Room:
+    rig.microphone._floor_control = cast(FloorControl, FailingFloorControl())
+    return rig.room
+
+
+# Whatever in the capture fails: the canceller, or floor control as it places the frame.
+@pytest.mark.parametrize(
+    ("failing", "why"),
+    [
+        (refused_by_the_canceller, "the audio processing module refused the frame"),
+        (failed_in_floor_control, "floor control could not place the frame"),
+    ],
+)
+async def test_a_capture_that_fails_ends_the_pipeline_rather_than_leaving_hands_deaf(
+    devices: Rig, failing: Callable[[Rig], Room], why: str
+) -> None:
     errors: list[str] = []
     pushed: list[tuple[Frame, FrameDirection]] = []
 
@@ -311,9 +341,9 @@ async def test_a_capture_the_canceller_fails_ends_the_pipeline_rather_than_leavi
 
     devices.microphone.push_error = push_error
     devices.microphone.push_frame = push_frame
-    assert devices.microphone._captured(Refusing(), LOUD, 320, {}, 0) == (None, pyaudio.paAbort)
+    assert devices.microphone._captured(failing(devices), LOUD, 320, {}, 0) == (None, pyaudio.paAbort)
     await asyncio.sleep(0.01)
-    assert errors == ["the microphone stopped: its capture failed: the audio processing module refused the frame"]
+    assert errors == [f"the microphone stopped: its capture failed: {why}"]
     assert [(type(frame), direction) for frame, direction in pushed] == [(EndWorkerFrame, FrameDirection.UPSTREAM)]
     assert devices.pushed == []
 

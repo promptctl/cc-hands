@@ -6,7 +6,6 @@ write to an audio device that is gone — would hold a stopped daemon open for a
 
 import asyncio
 import concurrent.futures
-import contextlib
 import queue
 import threading
 from collections.abc import AsyncGenerator, Callable
@@ -185,6 +184,11 @@ class ThreadsafeQueue[Item]:
 
 def tell[*Args](loop: asyncio.AbstractEventLoop, callback: Callable[[*Args], object], *args: *Args) -> None:
     """Run `callback` on `loop`, from whichever thread. [LAW:single-enforcer] the one hop onto the loop that lets go of
-    a loop already closed: that is only when the run has already ended, and there is nobody left to tell."""
-    with contextlib.suppress(RuntimeError):
+    a loop already closed: that is only when the run has already ended, and there is nobody left to tell.
+    [LAW:nothing-unseen] what it lets go of is said, with what it was given, so a hop that came too late is not taken for
+    one never made."""
+    try:
         loop.call_soon_threadsafe(callback, *args)
+    except RuntimeError:
+        # The one RuntimeError call_soon_threadsafe raises is for a loop that has closed.
+        logger.warning(f"{callback!r} with {args!r} came after its loop had closed, and was let go of")

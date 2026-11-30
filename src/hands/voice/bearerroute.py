@@ -22,8 +22,7 @@ def refusal(request: web.Request, token: str) -> web.Response | None:
     """The answer to a page's request that does not carry the phone's token, a 401; None to one that does.
 
     [LAW:single-enforcer] the one place a page's request is held to the phone's token, and the one refusal of one
-    without it: the routes `bearer_only` guards, and the phone's offer (`hands.voice.phonepage`), whose event is the
-    call's.
+    without it.
     """
     return None if bears(request.headers.get("Authorization", ""), token) else web.Response(status=401, text=NO_TOKEN)
 

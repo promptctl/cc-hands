@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from conftest import new_sessions, patiently
+from conftest import logged, new_sessions, patiently
 from loguru import logger
 from pipecat.frames.frames import Frame, TTSSpeakFrame
 
@@ -588,9 +588,7 @@ async def test_a_turn_that_stops_again_after_another_hook_blocked_its_stop_tells
 
 
 async def test_a_missing_transcript_is_said_to_have_failed_and_logged(tmp_path: Path) -> None:
-    recorded: list[Entry] = []
-    sink = logged_to(recorded.append, lambda _: True)
-    try:
+    with logged() as recorded:
         utterance = heard()
         spoken = said(
             await summarise_turn(
@@ -604,8 +602,6 @@ async def test_a_missing_transcript_is_said_to_have_failed_and_logged(tmp_path: 
                 HeldSummaries(),
             )
         )
-    finally:
-        logger.remove(sink)
     assert utterance.failure is not None
     assert "FileNotFoundError" in utterance.failure
     assert isinstance(spoken, TTSSpeakFrame)

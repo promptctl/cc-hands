@@ -6,9 +6,10 @@ import threading
 from contextlib import aclosing
 
 import pytest
-from conftest import settled, taken
+from conftest import logged, settled, taken
 
-from hands.threads import SerialThread, ThreadsafeQueue
+from hands.sessions.audit import Logged
+from hands.threads import SerialThread, ThreadsafeQueue, tell
 
 
 def named(name: str) -> list[threading.Thread]:
@@ -163,3 +164,28 @@ async def test_a_consumer_after_the_first_has_closed_is_refused() -> None:
     queue.put(1)
     with pytest.raises(RuntimeError, match="consumed once"):
         await anext(queue.consume())
+
+
+async def test_a_callback_told_from_another_thread_runs_on_the_loop() -> None:
+    ran = asyncio.Event()
+    on = list[threading.Thread]()
+
+    def callback() -> None:
+        on.append(threading.current_thread())
+        ran.set()
+
+    told = threading.Thread(target=tell, args=(asyncio.get_running_loop(), callback))
+    told.start()
+    told.join()
+    await ran.wait()
+    assert on == [threading.main_thread()]
+
+
+def test_a_callback_told_to_a_loop_that_has_closed_is_let_go_of_and_said() -> None:
+    loop = asyncio.new_event_loop()
+    loop.close()
+    with logged() as lines:
+        tell(loop, print, "a key pressed as the run ended")
+    assert [line.message if isinstance(line, Logged) else line for line in lines] == [
+        "<built-in function print> with ('a key pressed as the run ended',) came after its loop had closed, and was let go of"
+    ]

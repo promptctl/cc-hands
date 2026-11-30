@@ -28,7 +28,7 @@ import asyncio
 import queue
 import threading
 from collections import defaultdict, deque
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager, aclosing
 from dataclasses import dataclass
 from datetime import timedelta
@@ -50,7 +50,7 @@ from pipecat.frames.frames import (
     TTSAudioRawFrame,
     UserStoppedSpeakingFrame,
 )
-from pipecat.processors.frame_processor import FrameDirection, FrameProcessorSetup
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor, FrameProcessorSetup
 from pipecat.transports.base_input import BaseInputTransport
 from pipecat.transports.base_output import BaseOutputTransport
 from pipecat.transports.base_transport import BaseTransport
@@ -537,7 +537,7 @@ class Speaker(LocalAudioOutputTransport):
 
     def _failed(self, error: Exception) -> None:
         # On the device's thread, as the microphone's capture fails on its own.
-        tell(self.get_event_loop(), lambda: asyncio.ensure_future(self._fail(error)))
+        _ended(self, self._fail, error)
 
     async def _fail(self, error: Exception) -> None:
         await self.push_error(
@@ -894,27 +894,23 @@ class GatedMicrophone(LocalAudioInputTransport):
         # it keeps learning the room, and takes the speaker's sound in step with it.
         try:
             cancelled = echo.cancel(in_data, self._sample_rate, self._params.audio_in_channels)
+            # [LAW:single-enforcer] the gate alone decides which input the pipeline and the wake-word trigger receive:
+            # while hands is at the phone, no desk frame enters the pipeline, so its input is the phone's unbroken, and
+            # the trigger receives silence of the same length, so sound in the room opens nothing.
+            match self._floor_control.captured(
+                "desk", cancelled.audio, in_data, cancelled.reference, self._sample_rate, self._params.audio_in_channels
+            ):
+                case Framed():
+                    overheard = cancelled.audio
+                case None:
+                    overheard = bytes(len(cancelled.audio))
+            tell(self.get_event_loop(), self._overheard.publish, overheard)
         except Exception as error:
             # [LAW:no-silent-failure] PyAudio would abort the stream on a raise and say so only on stderr, leaving
             # hands running deaf; the pipeline is ended instead, and the run with it.
-            self._failed("its capture failed", error)
+            _ended(self, partial(self._fail, "its capture failed"), error)
             return None, pyaudio.paAbort
-        # [LAW:single-enforcer] the gate alone decides which input the pipeline and the wake-word trigger receive:
-        # while hands is at the phone, no desk frame enters the pipeline, so its input is the phone's unbroken, and the
-        # trigger receives silence of the same length, so sound in the room opens nothing.
-        match self._floor_control.captured(
-            "desk", cancelled.audio, in_data, cancelled.reference, self._sample_rate, self._params.audio_in_channels
-        ):
-            case Framed():
-                overheard = cancelled.audio
-            case None:
-                overheard = bytes(len(cancelled.audio))
-        tell(self.get_event_loop(), self._overheard.publish, overheard)
         return None, pyaudio.paContinue
-
-    def _failed(self, what: str, error: Exception) -> None:
-        # On the audio thread: the pipeline is ended on the loop.
-        tell(self.get_event_loop(), lambda: asyncio.ensure_future(self._fail(what, error)))
 
     async def _fail(self, what: str, error: Exception) -> None:
         """End the pipeline, saying the microphone stopped because `what` happened."""
@@ -922,6 +918,24 @@ class GatedMicrophone(LocalAudioInputTransport):
             f"the microphone stopped: {what}", exception=error, force_treat_as_permanent=True
         )  # (untyped in Pipecat)
         await self.push_frame(EndWorkerFrame(reason=f"the microphone stopped: {what}"), FrameDirection.UPSTREAM)
+
+
+def _ended(
+    processor: FrameProcessor, fail: Callable[[Exception], Coroutine[object, object, None]], error: Exception
+) -> None:
+    """From a device's thread: the pipeline `processor` is in, ended by `fail(error)` on the loop, as a task of the
+    processor's own, which Pipecat holds and whose failure it says.
+
+    [LAW:single-enforcer] the one hop a device's failure takes to the pipeline, the speaker's and the microphone's."""
+    tell(processor.get_event_loop(), _ending, processor, fail, error)
+
+
+def _ending(
+    processor: FrameProcessor, fail: Callable[[Exception], Coroutine[object, object, None]], error: Exception
+) -> asyncio.Task[None]:
+    """The task, on the loop, that ends the pipeline: its coroutine is made where it runs, and none for a loop already
+    closed."""
+    return cast("asyncio.Task[None]", processor.create_task(fail(error), "ending the pipeline"))  # (untyped in Pipecat)
 
 
 @dataclass(frozen=True)

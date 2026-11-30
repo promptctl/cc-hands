@@ -54,7 +54,7 @@ from hands.brain.process import BrainStart
 from hands.clock import SYSTEM, Clock
 from hands.core.front import FrontUnread, InFront
 from hands.daemon import cli, watchdog
-from hands.sessions.audit import Entry, Record, SettingsEdited
+from hands.sessions.audit import Entry, Record, SettingsEdited, logged_to
 from hands.sessions.child import ChildrenOn, SpawnedChildren
 from hands.sessions.delta import BASELINING, PATIENCE, Deltas
 from hands.sessions.home import Home
@@ -326,6 +326,17 @@ def errors() -> Iterator[list[str]]:
     try:
         yield logged
         assert logged == [], f"logged and never asserted: {logged}"
+    finally:
+        logger.remove(sink)
+
+
+@contextmanager
+def logged() -> Generator[list[Entry]]:
+    """Every line the daemon's log is given from what hands logs while this is open (`hands.sessions.audit.logged_to`)."""
+    lines = list[Entry]()
+    sink = logged_to(lines.append, lambda _: True)
+    try:
+        yield lines
     finally:
         logger.remove(sink)
 
