@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 from doorbell import Watch
-from terminalscontract import DRAWN, VALUE, VARIABLE, Ending, TerminalsContract
+from terminalscontract import DRAWN, EXITED, VALUE, VARIABLE, Ending, TerminalsContract
 
 from hands.clock import SYSTEM
 from hands.core.effects import Fritter, Writer
@@ -36,10 +36,11 @@ pytestmark = pytest.mark.outside
 PATIENT, AT_ONCE = 60.0, 0.2
 # A window's program: it draws DRAWN, asks its terminal for bracketed paste, then reads its terminal raw, recording what
 # it was given as VARIABLE, the device of its terminal, its pid and its parent's, and every byte it reads, under the
-# directory it is given.
+# directory it is given. A SIGUSR1 has it exit with the code it is given.
 RECORDER = r"""
-import os, sys, tty
-where, drawn, variable = sys.argv[1], sys.argv[2], sys.argv[3]
+import os, signal, sys, tty
+where, drawn, variable, code = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+signal.signal(signal.SIGUSR1, lambda *_: os._exit(code))
 os.makedirs(where, exist_ok=True)
 os.write(1, b"\x1b[?2004h" + drawn.encode() + b"\r\n")
 tty.setraw(0)
@@ -121,9 +122,9 @@ class Tmux:
 
     async def end(self, window: Opened, ending: Ending) -> None:
         match ending:
-            case "dead":
+            case "killed" | "exited":
                 self._ask("set-option", "-p", "-t", window.pane, "remain-on-exit", "on")
-                os.kill(self.pid(window), signal.SIGKILL)
+                os.kill(self.pid(window), signal.SIGKILL if ending == "killed" else signal.SIGUSR1)
                 await self._until(
                     lambda: self._ask("display-message", "-p", "-t", window.pane, "#{pane_dead}").strip() == "1"
                 )
@@ -221,7 +222,7 @@ class Tmux:
         opened = await self.terminals.open(
             session,
             self._root,
-            [*wrapper, sys.executable, "-c", RECORDER, str(where), DRAWN, VARIABLE],
+            [*wrapper, sys.executable, "-c", RECORDER, str(where), DRAWN, VARIABLE, str(EXITED)],
             {VARIABLE: VALUE},
             {**self._environment, **environment},
         )

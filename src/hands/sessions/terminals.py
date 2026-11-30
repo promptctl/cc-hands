@@ -11,6 +11,7 @@ from typing import Literal, Protocol
 
 from hands.core.effects import Fritter, Input, Type
 from hands.core.tmux import Pane, Server, Unanswered
+from hands.sessions.child import Exited, Signalled
 
 
 class Untyped(Exception):
@@ -40,9 +41,23 @@ class Unopened:
     reason: str
 
 
-# A pane as its server says it is: running its process, dead (its process ended, the pane kept by remain-on-exit), or
-# closed, with its window, since its process ended.
-PaneState = Literal["running", "dead", "closed"]
+@dataclass(frozen=True)
+class UnknownSignal:
+    """A signal that ended a pane's process, as its server `printed` it, which names no signal Python knows."""
+
+    printed: str
+
+
+@dataclass(frozen=True)
+class Dead:
+    """A pane whose process ended and that remain-on-exit keeps: how the process ended, as its server says, or None
+    where it says the pane is dead and not how."""
+
+    ending: Exited | Signalled | UnknownSignal | None
+
+
+# A pane as its server says it is: running its process, dead, or closed, with its window, since its process ended.
+type PaneState = Literal["running", "closed"] | Dead
 
 
 class Terminals(Protocol):
@@ -68,14 +83,8 @@ class Terminals(Protocol):
         tmux's notice that it is dead, which takes a line of what its program drew off the screen (tmux 3.8)."""
         ...
 
-    async def tail(self, socket: Path, pane: str, lines: int) -> str | Unanswered:
-        """The last `lines` lines holding text that pane `pane` of the server at `socket` has drawn, from its history and
-        then its screen: what a dead pane's program drew before it ended among them, and none of the empty rows between
-        that and the notice tmux writes on the screen's bottom row."""
-        ...
-
     async def state(self, socket: Path, pane: str) -> PaneState | Unanswered:
-        """Whether pane `pane` of the server at `socket` still runs its process."""
+        """Whether pane `pane` of the server at `socket` still runs its process, and how a dead one's ended."""
         ...
 
     async def open(

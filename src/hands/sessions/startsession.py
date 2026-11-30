@@ -18,8 +18,11 @@ from hands.core.session import Membership, SessionId
 from hands.core.tmux import Unanswered
 from hands.sessions import audit, wide
 from hands.sessions.home import HOME_VARIABLE, Home
-from hands.sessions.processes import Process, Processes, TableRefused, ancestors, table_of
-from hands.sessions.terminals import Opened, Terminals, Unopened
+from hands.sessions.child import Exited, Signalled, said
+from hands.sessions.claudestate import FirstScreen, first_screen, held_at, read, state_file, unreadable, untold
+from hands.sessions.files import Unread
+from hands.sessions.processes import Process, Processes, StartedAs, TableRefused, Undescribed, ancestors, table_of
+from hands.sessions.terminals import Dead, Opened, Terminals, UnknownSignal, Unopened
 from hands.sessions.untap import untap_script, untapped
 
 # What a session gives each process it runs, naming itself as their parent: Claude Code's, and fritter's
@@ -56,13 +59,12 @@ SETTINGS = json.dumps({"enableAllProjectMcpServers": True})
 JOIN_SECONDS = 30.0
 # How often the sessions and the session's pane are looked at while it joins.
 LOOK_SECONDS = 0.25
-# How many of the last lines a `claude` that ended before it joined drew the brain is told: about a screenful, all a
-# usage line or the end of a stack trace needs, bounded whatever the pane's history holds.
-TOLD_LINES = 50
 
 
 class NotStarted(Exception):
-    """The session was not started, or did not join hands. The message says why, with what its pane showed when it had one."""
+    """The session was not started, or did not join hands. The message says why: how its program ended, or, where it
+    still runs, the pane it runs in and the first screen Claude Code holds it at, where its state says that is the
+    cause."""
 
 
 @dataclass(frozen=True)
@@ -161,7 +163,7 @@ async def _started(
     wide.annotate(session=member.id, under_fritter=member.fritter is not None)
     if member.fritter is None:
         raise NotStarted(
-            f"session {member.id} joined hands in tmux pane {window.pane}, but not under fritter, so hands cannot type into it: {home.bin / 'claude'} did not wrap it"
+            f"session {member.id} joined hands in {_pane(window.socket, window.pane)}, but not under fritter, so hands cannot type into it: {home.bin / 'claude'} did not wrap it"
         )
     return Started(member.id, name, window.pane)
 
@@ -200,37 +202,81 @@ async def _joined(
 ) -> Membership:
     socket, pane = window.socket, window.pane
     deadline = clock.now() + JOIN_SECONDS
-    while (member := joined(members(), window.pid, await _table(processes))) is None:
+    while (member := joined(members(), window.pid, table := await _table(processes))) is None:
         # Asked of the server that opened the pane, the one its id names a pane of.
         match await terminals.state(socket, pane):
             case Unanswered(reason=reason):
                 raise NotStarted(
-                    f"whether `claude` in {folder} still runs in tmux pane {pane} could not be read: {reason}"
+                    f"whether `claude` in {folder} still runs in {_pane(socket, pane)} could not be read: {reason}"
                 )
             case "closed":
                 raise NotStarted(f"`claude` in {folder} ended before it joined hands, and its window closed with it")
-            case "dead":
-                # Its last lines, where what it said as it ended is: tmux's notice that it is dead takes the screen.
+            case Dead(ending=ending):
                 raise NotStarted(
-                    f"`claude` in {folder} ended before it joined hands; the last of what tmux pane {pane} drew:\n{_read(await terminals.tail(socket, pane, TOLD_LINES))}"
+                    f"`claude` in {folder} {_died(ending)} before it joined hands, in {_pane(socket, pane)}, which tmux keeps dead"
                 )
             case "running":
                 pass
         if clock.now() > deadline:
-            # [LAW:one-source-of-truth] the one capture read_screen reads a session's screen by.
-            raise NotStarted(
-                f"`claude` in {folder} has not joined hands in {JOIN_SECONDS:.0f} seconds, and is still running in tmux pane {pane}, which shows:\n{_read(await terminals.shown(socket, pane))}"
-            )
+            raise NotStarted(_unjoined(folder, _pane(socket, pane), _holding(processes, table.get(window.pid), folder)))
         await clock.sleep(LOOK_SECONDS)
     return member
 
 
-def _read(screen: str | Unanswered) -> str:
-    match screen:
-        case str():
-            return screen
-        case Unanswered(reason=reason):
-            return f"(tmux could not show it: {reason})"
+def _died(ending: Exited | Signalled | UnknownSignal | None) -> str:
+    """How a pane's process ended, as tmux says it, or only that it did."""
+    match ending:
+        case Exited() | Signalled():
+            return said(ending)
+        case UnknownSignal(printed=printed):
+            return f"was ended by a signal tmux calls {printed}"
+        case None:
+            return "ended"
+
+
+def _holding(processes: Processes, process: Process | None, folder: Path) -> tuple[FirstScreen | None, Path] | Unread:
+    """The first screen Claude Code's state says the `claude` `process` runs in `folder` is held at, None for none, and
+    the state that says so; or why that cannot be told. [LAW:one-source-of-truth] the state is the one that process runs
+    on, by the environment it was started with: a tmux server already running gives a window its own, never hands'."""
+    match None if process is None else processes.started_as(process):
+        case StartedAs(environment=environment):
+            pass
+        case None:
+            return Unread("the pane's process has ended")
+        case Undescribed(call=call, errno=number):
+            return Unread(
+                f"the kernel would not say what the pane's process runs with ({call} refused it, errno {number})"
+            )
+    match state_file(environment, folder):
+        case Unread() as unread:
+            return unread
+        case path:
+            pass
+    match first_screen(read(path, folder)):
+        case Unread() as unread:
+            return Unread(unreadable(path, unread))
+        case screen:
+            return screen, path
+
+
+def _pane(socket: Path, pane: str) -> str:
+    """[LAW:one-source-of-truth] A window's pane as a start names it: with the socket of its tmux server, as list_sessions
+    names one, since a pane is found only on its own server (`tmux -S <socket> ... -t <pane>`)."""
+    return f"tmux pane {pane} of the server at {socket}"
+
+
+def _unjoined(folder: Path, where: str, holding: tuple[FirstScreen | None, Path] | Unread) -> str:
+    """Why a `claude` still running in the pane `where` names has not joined: the first screen Claude Code holds it at,
+    where its state says so, and never what its pane shows."""
+    waited = f"`claude` in {folder} has not joined hands in {JOIN_SECONDS:.0f} seconds"
+    still = f"{waited}, and is still running in {where}"
+    match holding:
+        case (FirstScreen() as screen, path):
+            return f"{waited}: {held_at(screen, folder, path)}, in {where}"
+        case (None, _):
+            return still
+        case Unread(reason=reason):
+            return f"{still}; {untold(reason)}"
 
 
 async def _table(processes: Processes) -> dict[int, Process]:

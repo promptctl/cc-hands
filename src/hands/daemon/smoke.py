@@ -40,11 +40,13 @@ from hands.core.session import Membership, SessionId
 from hands.daemon.exits import Exit, Failed
 from hands.sessions import audit, child, heartbeat
 from hands.sessions.child import Children, NeverStarted
+from hands.sessions.files import Unread
 from hands.sessions.home import HOME_VARIABLE, Home
 from hands.sessions.liveness import live
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.pseudoterminal import ClaudeCode, Pseudoterminals
+from hands.sessions.claudestate import FirstScreen, first_screen, held_at, read, state_file, unreadable, untold
 from hands.sessions.startsession import as_from_a_terminal, joined
 from hands.sessions.wide import annotate
 from hands.sessions.wrapper import EVERY_RUN
@@ -409,35 +411,52 @@ async def _stages(smoked: Run, folder: Path, environment: Mapping[str, str]) -> 
     await asyncio.to_thread(folder.mkdir, parents=True)
     (folder / f"{smoked.word}.txt").write_text("")
     # The claude on PATH, the shim or not, is started as hands starts every claude: its auto-updater off.
-    match await smoked.pseudoterminals.start(
-        [claude], folder, {**as_from_a_terminal(environment), **EVERY_RUN, HOME_VARIABLE: str(home.root)}
-    ):
+    started_with = {**as_from_a_terminal(environment), **EVERY_RUN, HOME_VARIABLE: str(home.root)}
+    match await smoked.pseudoterminals.start([claude], folder, started_with):
         case NeverStarted(error=error):
             raise NotReached("joined", f"{claude} could not be started: {error}")
         case session:
             pass
+    failed: BaseException | None = None
     try:
-        member = await _joined(smoked, folder, claude, session)
+        member = await _joined(smoked, folder, claude, session, started_with)
         peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         caller = Caller(peer, peer.createDataChannel("talk", ordered=True), smoked.clock)
         try:
             await _called(home, caller)
             smoked.reached("called", f"hands answered a call at https://127.0.0.1:{PHONE_PORT}")
             await _turns(smoked, caller, member.id, said, weights)
-        except NotReached as missed:
-            # [LAW:nothing-unseen] what the session showed is part of why a stage it took part in was not reached.
-            raise NotReached(missed.stage, f"{missed.why}\nthe smoke session showed:\n{session.shown()}") from missed
         finally:
             for task in caller.tasks:
                 task.cancel()
             await peer.close()
-    finally:
-        stopped = await session.stop()
-        if isinstance(stopped, child.Unreaped | child.Lost):
-            raise RuntimeError(f"the smoke test's Claude Code {child.said(stopped)}")
+    except BaseException as error:
+        # Held until the session is stopped, which every way the run ends does first, a cancel among them.
+        failed = error
+    # [LAW:single-enforcer] the session is stopped once, however the run ends, and an end hands could not reap or lost
+    # is said on the session's own event as well.
+    stopped = await session.stop()
+    match failed:
+        case NotReached() as missed:
+            # [LAW:nothing-unseen] how the session ended is part of why a stage it took part in was not reached: as it
+            # ended of itself, as the stop ended it, still running, or as the stop could not.
+            raise NotReached(missed.stage, f"{missed.why}; the smoke session {child.said(stopped)}") from missed
+        case _ if isinstance(stopped, child.Unreaped | child.Lost):
+            # [LAW:no-silent-failure] a session hands could not reap, or whose end it lost, fails a run no stage failed,
+            # what else failed it kept as the cause; a stage not reached says it in its why.
+            raise RuntimeError(f"the smoke test's Claude Code {child.said(stopped)}") from failed
+        case None:
+            pass
+        case _:
+            raise failed
 
 
-async def _joined(smoked: Run, folder: Path, claude: str, session: ClaudeCode) -> Membership:
+async def _joined(
+    smoked: Run, folder: Path, claude: str, session: ClaudeCode, started_with: Mapping[str, str]
+) -> Membership:
+    """The membership the smoke session, started with `started_with`, joins hands as, once it has; NotReached where it
+    ends first, or has not joined by JOIN_SECONDS, saying the first screen Claude Code holds it at where its state says
+    that is the cause."""
     home = smoked.home
 
     async def found() -> Membership | None:
@@ -446,23 +465,31 @@ async def _joined(smoked: Run, folder: Path, claude: str, session: ClaudeCode) -
         running, _ = live(smoked.processes, home)
         if (member := joined(running, session.pid, smoked.processes.table())) is not None:
             return member
-        # [LAW:no-silent-failure] a session that ended unjoined never joins: said at once, with how it ended.
+        # [LAW:no-silent-failure] a session that ended unjoined never joins: said at once, how it ended with the stage's
+        # failure (`smoke`).
         if session.exit.done():
-            raise NotReached(
-                "joined",
-                f"`{claude}` started in {folder} {child.said(session.exit.result())} before it joined hands; it showed:\n{session.shown()}",
-            )
+            raise NotReached("joined", f"`{claude}` started in {folder} ended before it joined hands")
         return None
 
-    member = await until(
-        smoked.clock,
-        "joined",
-        JOIN_SECONDS,
-        found,
-        lambda: (
-            f"`{claude}` started in {folder} never joined hands: no hook of its wrote a membership to {home.memberships}; it showed:\n{session.shown()}"
-        ),
-    )
+    def unjoined() -> str:
+        waited = f"`{claude}` started in {folder} never joined hands in {JOIN_SECONDS:.0f}s"
+        unwritten = f"{waited}: no hook of its wrote a membership to {home.memberships}"
+        # Read as the deadline passes: what Claude Code's state says then, the state the session was started on, never
+        # what its terminal shows.
+        match state_file(started_with, folder):
+            case Unread(reason=reason):
+                return f"{unwritten}; {untold(reason)}"
+            case state:
+                pass
+        match first_screen(read(state, folder)):
+            case FirstScreen() as screen:
+                return f"{waited}: {held_at(screen, folder, state)}, which nobody at the smoke test's terminal answers: answer it in a `claude` of your own in {folder}"
+            case None:
+                return unwritten
+            case Unread() as unread:
+                return f"{unwritten}; {untold(unreadable(state, unread))}"
+
+    member = await until(smoked.clock, "joined", JOIN_SECONDS, found, unjoined)
     annotate(session=member.id)
     if member.fritter is None:
         raise NotReached(

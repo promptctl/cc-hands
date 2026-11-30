@@ -3,7 +3,7 @@ each surface."""
 
 import pytest
 
-from hands.core.screen import Box, plain, typable
+from hands.core.screen import Box, Untypable, plain, typable
 
 RULE = "─" * 40
 NBSP = " "
@@ -23,35 +23,49 @@ NBSP = " "
     ],
 )
 def test_a_turn_goes_into_the_prompt(shown: str) -> None:
-    assert typable(shown) is not None
+    assert isinstance(typable(shown), Box)
 
 
+# Each with why the turn does not go in, as hands can tell it from the capture alone.
 @pytest.mark.parametrize(
-    "shown",
+    ("shown", "why"),
     [
         pytest.param(
             " Write file\n Do you want to create notes.txt?\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently",
+            "no_input",
             id="a permission dialog",
         ),
         pytest.param(
             f"{RULE}\n❯{NBSP}/com\n{RULE}\n ❯ /compact   Clear history but keep a summary\n   /config",
+            "keys_held",
             id="autocomplete below the prompt",
         ),
-        pytest.param(f"{RULE}\n❯{NBSP}fix\n{RULE}\n search prompts: fix", id="history search"),
-        pytest.param(f"{RULE}\n❯{NBSP}\n{RULE}\n no matching prompt: zz", id="history search finding nothing"),
+        pytest.param(f"{RULE}\n❯{NBSP}fix\n{RULE}\n search prompts: fix", "keys_held", id="history search"),
+        pytest.param(
+            f"{RULE}\n❯{NBSP}\n{RULE}\n no matching prompt: zz", "keys_held", id="history search finding nothing"
+        ),
         pytest.param(
             f"● Earlier:\n❯{NBSP}a prompt quoted in the transcript\n Do you want to proceed?\n ❯ 1. Yes\n   2. No",
+            "no_input",
             id="transcript text imitating the prompt above a dialog",
         ),
-        pytest.param(f"some output\n❯{NBSP}\n{RULE}", id="a prompt row with no rule above it"),
-        pytest.param(f"❯{NBSP}\n{RULE}", id="a prompt row on the screen's first row"),
-        pytest.param(f"{RULE}\n❯ hello\n{RULE}", id="the pointer followed by an ordinary space"),
-        pytest.param("", id="a blank screen"),
-        pytest.param(f"{RULE}\n!{NBSP}ls\n{RULE}", id="bash mode, where the turn would run as a shell command"),
+        pytest.param(f"some output\n❯{NBSP}\n{RULE}", "no_input", id="a prompt row with no rule above it"),
+        pytest.param(f"❯{NBSP}\n{RULE}", "no_input", id="a prompt row on the screen's first row"),
+        pytest.param(f"{RULE}\n❯ hello\n{RULE}", "no_input", id="the pointer followed by an ordinary space"),
+        pytest.param("", "no_input", id="a blank screen"),
+        pytest.param(
+            f"{RULE}\nresearcher{NBSP}\n{RULE}", "no_input", id="another agent viewed, its name in place of the pointer"
+        ),
+        pytest.param(
+            f"{RULE}\n!{NBSP}ls\n{RULE}", "bash_mode", id="bash mode, where the turn would run as a shell command"
+        ),
+        pytest.param(
+            f"some output\n!{NBSP}ls\n{RULE}", "no_input", id="bash mode's prefix with no rule above it, no input box"
+        ),
     ],
 )
-def test_a_turn_does_not_go_into_the_prompt(shown: str) -> None:
-    assert typable(shown) is None
+def test_a_turn_does_not_go_into_the_prompt_and_why_is_said(shown: str, why: Untypable) -> None:
+    assert typable(shown) == why
 
 
 def test_the_box_is_what_settles_while_a_turn_draws_above_it() -> None:
@@ -90,7 +104,7 @@ def _boxed(*rows: str) -> str:
 )
 def test_an_empty_input_holds_no_words(row: str) -> None:
     box = typable(_boxed(row))
-    assert box is not None
+    assert isinstance(box, Box)
     assert not box.drafted
 
 
@@ -109,25 +123,25 @@ def test_an_empty_input_holds_no_words(row: str) -> None:
 )
 def test_words_in_the_input_are_drafted(rows: list[str]) -> None:
     box = typable(_boxed(*rows))
-    assert box is not None
+    assert isinstance(box, Box)
     assert box.drafted
 
 
 def test_the_box_s_rows_are_plain_text() -> None:
     box = typable(_boxed(f"❯{NBSP}{DIM}Try{RESET}"))
-    assert box is not None
+    assert isinstance(box, Box)
     assert "\x1b" not in box.rows
     assert plain(f"{DIM}a{RESET}b") == "ab"
 
 
 def test_the_box_counts_the_rows_its_input_fills() -> None:
     box = typable(_boxed(f"❯{NBSP}one", "  ─── two", "  three"))
-    assert box is not None
+    assert isinstance(box, Box)
     assert box.input == 3
 
 
 def test_attributes_carry_across_rows_as_tmux_writes_them() -> None:
     # tmux writes no SGR where a row starts in the attributes the row above ended in.
     box = typable("\n".join([f"{DIM}{RULE}", f"❯{NBSP}Try", f"{RESET}{RULE}"]))
-    assert box is not None
+    assert isinstance(box, Box)
     assert not box.drafted

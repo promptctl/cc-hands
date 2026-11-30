@@ -7,6 +7,7 @@ ask it are here alone.
 
 import re
 import shutil
+import signal
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,8 +16,18 @@ from hands.core.effects import Command, Input, Key, Text
 from hands.core.session import Keystroke
 from hands.core.tmux import Listed, Pane, Server, Unanswered
 from hands.sessions import child
-from hands.sessions.child import Children
-from hands.sessions.terminals import Opened, PaneState, Terminals, Unconfirmed, Unopened, Untyped, device
+from hands.sessions.child import Children, Exited, Signalled
+from hands.sessions.terminals import (
+    Dead,
+    Opened,
+    PaneState,
+    Terminals,
+    Unconfirmed,
+    UnknownSignal,
+    Unopened,
+    Untyped,
+    device,
+)
 
 # What tmux says, on stderr, for a socket no server listens on any more, as a server that exited leaves behind, and
 # for one that is gone; never "error connecting to" for any other reason, as a path too long for a socket.
@@ -116,33 +127,24 @@ class TmuxTerminals:
     async def shown(self, socket: Path, pane: str) -> str | Unanswered:
         return await _capture(self._children, self._tmux, socket, pane, ("-p",), self._answer)
 
-    async def tail(self, socket: Path, pane: str, lines: int) -> str | Unanswered:
-        # From the start of its history: any number of empty rows may lie under the last `lines` that hold text.
-        match await _capture(self._children, self._tmux, socket, pane, ("-p", "-S", "-"), self._answer):
-            case str(drawn):
-                return "\n".join([line for line in drawn.split("\n") if line.strip()][-lines:])
-            case Unanswered() as unanswered:
-                return unanswered
-
     async def state(self, socket: Path, pane: str) -> PaneState | Unanswered:
         # list-panes, since display-message answers for a pane that is gone as though it were there (tmux 3.6).
         match await ran_at(
             self._children,
             self._tmux,
             socket,
-            ("list-panes", "-t", pane, "-f", f"#{{==:#{{pane_id}},{pane}}}", "-F", "#{pane_dead}"),
+            ("list-panes", "-t", pane, "-f", f"#{{==:#{{pane_id}},{pane}}}", "-F", _STATE),
             self._answer,
         ):
-            case TmuxExit(code=0, out=b"0\n"):
-                return "running"
-            case TmuxExit(code=0, out=b"1\n"):
-                return "dead"
+            case TmuxExit(code=0, out=out) if (state := _stated(out)) is not None:
+                return state
             case TmuxExit(err=err) if _NO_PANE.match(err) or _NO_SERVER.match(err):
                 # Its window closed with it, and with the last window, its server.
                 return "closed"
-            case TmuxExit() as answered:
+            case TmuxExit(code=code, out=out) as answered:
+                said = _said(answered)
                 return Unanswered(
-                    f"tmux at {socket} did not say whether pane {pane} runs: it answered {answered.out!r}, {_said(answered)}"
+                    f"tmux at {socket} did not say whether pane {pane} runs: it exited {code}, printing {out!r}{f': {said}' if said else ''}"
                 )
             case TmuxUnstarted(reason=reason):
                 return Unanswered(reason)
@@ -269,9 +271,6 @@ class NoTmux:
     async def shown(self, socket: Path, pane: str) -> str | Unanswered:
         return Unanswered(self._reason)
 
-    async def tail(self, socket: Path, pane: str, lines: int) -> str | Unanswered:
-        return Unanswered(self._reason)
-
     async def state(self, socket: Path, pane: str) -> PaneState | Unanswered:
         return Unanswered(self._reason)
 
@@ -323,6 +322,35 @@ def _opened(made: bool, opened: TmuxExit) -> Opened | Unanswered:
         case None:
             # [LAW:parse-dont-validate] tmux opened something it did not name: a window may be running.
             return Unanswered(f"tmux opened a window and named it {opened.out!r}, which is no socket, pane and pid")
+
+
+# What list-panes prints of a pane's state: whether it is dead, and a dead one's exit status, or the signal that ended it.
+_STATE = "#{pane_dead}\t#{pane_dead_status}\t#{pane_dead_signal}"
+
+
+def _stated(out: bytes) -> PaneState | None:
+    """[LAW:parse-dont-validate] The pane's state as list-panes prints it by _STATE, or None where what it printed is
+    none."""
+    match out.decode(errors="replace").removesuffix("\n").split("\t"):
+        case ["0", _, _]:
+            return "running"
+        case ["1", status, ""] if status.isdigit():
+            return Dead(Exited(int(status)))
+        case ["1", "", ""]:
+            return Dead(None)
+        case ["1", "", said]:
+            return Dead(UnknownSignal(said) if (died := _signal(said)) is None else Signalled(died))
+        case _:
+            return None
+
+
+def _signal(said: str) -> signal.Signals | None:
+    """The signal tmux names: by name, as tmux 3.8 spells it (`term`), or by number, as it prints one it has no name
+    for; None for one Python has no name for."""
+    try:
+        return signal.Signals(int(said)) if said.isdigit() else signal.Signals["SIG" + said.upper()]
+    except (KeyError, ValueError):
+        return None
 
 
 def _said(ran: TmuxExit) -> str:

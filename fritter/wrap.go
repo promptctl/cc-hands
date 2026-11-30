@@ -61,7 +61,7 @@ func start(argv []string, env []string) (*Wrapped, error) {
 // [LAW:dataflow-not-control-flow] Both directions run the same copy every iteration.
 // Where a byte came from - the user's keyboard or the control socket - is a value the
 // writer carries, never a branch in the pump.
-func (w *Wrapped) run(stdin *os.File, stdout io.Writer, killed <-chan os.Signal) (int, error) {
+func (w *Wrapped) run(stdin *os.File, stdout io.Writer, killed <-chan os.Signal) (*os.ProcessState, error) {
 	// Closed last of everything here, so the forwarding below covers the drain and the
 	// terminal being put back, and then ends: the channel is the caller's and outlives run.
 	finished := make(chan struct{})
@@ -84,7 +84,7 @@ func (w *Wrapped) run(stdin *os.File, stdout io.Writer, killed <-chan os.Signal)
 		}
 		// Its exit is the kill just sent, so what Wait says about it is already known.
 		_ = w.cmd.Wait()
-		return 0, err
+		return nil, err
 	}
 	// [LAW:no-silent-failure] A terminal left in raw mode is a shell the user cannot
 	// type into afterwards, so the restore runs on every path out of here, including a
@@ -154,14 +154,14 @@ func (w *Wrapped) run(stdin *os.File, stdout io.Writer, killed <-chan os.Signal)
 		}
 	}()
 
+	// A child that exited nonzero or was signalled is an ExitError, and ended all the same.
 	if err := w.cmd.Wait(); err != nil {
 		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			return exitCode(exit), nil
+		if !errors.As(err, &exit) {
+			return nil, fmt.Errorf("waiting for %s: %w", w.cmd.Path, err)
 		}
-		return 0, fmt.Errorf("waiting for %s: %w", w.cmd.Path, err)
 	}
-	return 0, nil
+	return w.cmd.ProcessState, nil
 }
 
 // screen is the user's terminal as the child's output sees it: written to until it hangs
@@ -245,10 +245,35 @@ func (w *Wrapped) attach(tty *os.File) (func(), error) {
 // Shells report a signalled child as 128 plus the signal, and everything that reads exit
 // codes already knows that convention, so fritter speaks it too.
 // [LAW:no-silent-failure] The alternative is a wrapper that quietly rewrites how its
-// child died.
-func exitCode(exit *exec.ExitError) int {
-	if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+// child died. 128 plus the signal is a code a child can exit with too, so a caller that
+// must tell the two apart is told how the child ended by --ended (howEnded).
+func exitCode(ended *os.ProcessState) int {
+	if status, ok := ended.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 		return 128 + int(status.Signal())
 	}
-	return exit.ExitCode()
+	return ended.ExitCode()
+}
+
+// howEnded is how the child ended, as --ended writes it: "exited" and its code, or
+// "signalled" and the number of the signal that ended it, which no exit code can be
+// mistaken for.
+func howEnded(ended *os.ProcessState) string {
+	if status, ok := ended.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		return fmt.Sprintf("signalled %d\n", int(status.Signal()))
+	}
+	return fmt.Sprintf("exited %d\n", ended.ExitCode())
+}
+
+// writeEnding writes how the child ended to path, whole: written beside it and renamed
+// into place, so a reader finds all of it there or none.
+func writeEnding(path string, ended *os.ProcessState) error {
+	staged := path + ".new"
+	if err := os.WriteFile(staged, []byte(howEnded(ended)), 0o600); err != nil {
+		return fmt.Errorf("cannot write how the session ended to %s: %w", path, err)
+	}
+	if err := os.Rename(staged, path); err != nil {
+		os.Remove(staged)
+		return fmt.Errorf("cannot write how the session ended to %s: %w", path, err)
+	}
+	return nil
 }

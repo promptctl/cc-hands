@@ -1031,7 +1031,7 @@ def fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     reads is written, one line each, to the file TYPED names, a side question with the session it was asked under, and
     each prompt a Return sent is a line in the file ANSWERED names once it is done with all it does with it at once; a side
     question it is started with, after `--`, is taken as if typed. A turn "wait" runs until Escape, "stuck" runs whatever is pressed, "fail" is failed by the API, "fail blank", "fail odd" and "fail unnamed" end in a StopFailure whose message is empty, is not text, or names no error, "deaf"
-    is never taken, "garbled" is taken as other words and runs until Escape, an Escape writing the record of the interruption and setting it idle, "write" asks permission to write notes.txt beside TYPED, writing it only if allowed, then an MCP server's input, "ask and wait" and "ask twice and wait" ask it once or twice, each from a thread of its own, and run until Escape, "ask held" asks it from a thread and keeps its dialog drawn until the file RELEASE names exists, "slow" ends half a second late, "stray" asks one under an earlier turn's prompt id, and "die", as a turn or a side question, ends the program; a side question "stubborn" writes that it was told to end, and does not. A turn "play <name>" is the turn of
+    is never taken, "garbled" is taken as other words and runs until Escape, an Escape writing the record of the interruption and setting it idle, "write" asks permission to write notes.txt beside TYPED, writing it only if allowed, then an MCP server's input, "ask and wait" and "ask twice and wait" ask it once or twice, each from a thread of its own, and run until Escape, "ask held" asks it from a thread and keeps its dialog drawn until the file RELEASE names exists, "slow" ends half a second late, "stray" asks one under an earlier turn's prompt id, and "die", as a turn or a side question, ends the program, exiting 3, as the turn "crash" ends it by SIGKILL; a side question "stubborn" writes that it was told to end, and does not. A turn "play <name>" is the turn of
     that name tests/turns.py holds as Claude Code was recorded running it, opened by the words typed, and writes
     ["played", name] once it has said all of it. It writes a line to said.log beside TYPED as each line of the recording starts, and with
     PLAY_PAUSE named waits that many seconds before starting each line ahead of the first transcript record. It starts its session as it starts, and "/clear" or "/resume <id>" ends it and starts another, running each command hook its --settings name with the payload on stdin; the one FAILING_HOOK names fails."""
@@ -1226,6 +1226,9 @@ def submit(text):
     if said == "die":
         os.write(1, b"bye\\r\\n")
         sys.exit(3)
+    if said == "crash":
+        os.write(1, b"bye\\r\\n")
+        os.kill(os.getpid(), signal.SIGKILL)
     if said in ("wait", "stuck"):
         turn, turn_text = prompt, text
         return

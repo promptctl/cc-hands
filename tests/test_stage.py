@@ -46,7 +46,8 @@ from hands.brain.process import (
     BrainEnded,
     BrainStopped,
     ClaudeTurn,
-    Untaken,
+    NotTaken,
+    Seen,
     model,
 )
 from hands.brain.stage import (
@@ -1501,7 +1502,7 @@ async def test_what_a_turn_the_brain_never_took_was_typed_with_is_told_ahead_of_
     rig.out.playing = Bookmark((hands_says("api finished its turn."),), 0)
     await rig.interrupt()
     await rig.stop()
-    rig.brain.fail(Untaken("the brain did not take the turn typed into it in 30s"))
+    rig.brain.fail(NotTaken(30, Seen.EMPTY))
     await rig.turned()
     await rig.say("again")
     second = '[hands] The user cut in. They did not hear: hands saying "api finished its turn.".'
@@ -2037,7 +2038,7 @@ async def test_what_the_user_heard_of_a_broken_turn_is_told_with_the_first_turn_
     rig.brain.end(BrainAnswered("p1", StopFailed("server_error", "API Error: Connection lost mid-response.")))
     await rig.until(lambda: len(rig.errors) == 1)
     await rig.say("what were you saying?")
-    rig.brain.fail(Untaken("the brain did not take the turn typed into it in 30s"))
+    rig.brain.fail(NotTaken(30, Seen.EMPTY))
     await rig.until(lambda: len(rig.errors) == 2)
     await rig.say("again")
     note = '[hands] Your last turn was broken off. The user heard you say "Lighthouses stand", then that it failed. Mention this only if the user asks.'
@@ -2065,7 +2066,7 @@ async def test_a_turn_the_brain_never_took_is_reported_as_the_model_stages_error
 ) -> None:
     await rig.say("hello")
     # The brain is still running, so no watch reports it: the stage does.
-    rig.brain.fail(Untaken("the brain did not take the turn typed into it in 30s"))
+    rig.brain.fail(NotTaken(30, Seen.EMPTY))
     await rig.until(lambda: len(rig.errors) == 1)
     assert rig.errors[0].processor is rig.stage
     assert "did not take the turn" in rig.errors[0].error

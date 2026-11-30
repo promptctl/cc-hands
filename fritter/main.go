@@ -5,7 +5,7 @@
 // a unix socket, and anything asked for there is typed into the program's input as
 // though someone at the keyboard had typed it.
 //
-//	fritter [--socket-dir DIR] [--tap UPSTREAM --tap-ca VARIABLE --tap-to SOCKET] -- COMMAND [ARGS...]
+//	fritter [--socket-dir DIR] [--ended FILE] [--tap UPSTREAM --tap-ca VARIABLE --tap-to SOCKET] -- COMMAND [ARGS...]
 //
 // The socket's path is published to the child in FRITTER_SOCKET, so anything the child
 // spawns - a hook, a subprocess - inherits the address and can hand it on. That is the
@@ -14,6 +14,13 @@
 //
 // With a tap (tap.go), fritter is the child's HTTP proxy, and sends a copy of each of its
 // exchanges with one server to SOCKET.
+//
+// With --ended, fritter writes how the child ended to FILE before it exits: "exited" and
+// its code, or "signalled" and the signal's number. Its own exit says a signal as 128
+// plus the signal, as shells do, which a child can exit with too; FILE cannot be misread.
+// A fritter that ends without writing it has said nothing of its child: its exit is its
+// own failure's, one of the codes below or the Go runtime's 2, or a signal that ended
+// fritter itself.
 //
 // fritter knows nothing about Claude Code, and Claude Code is only its first caller.
 package main
@@ -29,7 +36,7 @@ import (
 	"github.com/bmf/cc-hands/fritter/intercept"
 )
 
-const usage = "usage: fritter [--socket-dir DIR] [--tap UPSTREAM --tap-ca VARIABLE --tap-to SOCKET] -- COMMAND [ARGS...]"
+const usage = "usage: fritter [--socket-dir DIR] [--ended FILE] [--tap UPSTREAM --tap-ca VARIABLE --tap-to SOCKET] -- COMMAND [ARGS...]"
 
 // Exit codes fritter itself produces. Anything else is the child's own, passed through
 // unchanged, because a wrapper that rewrote its child's exit code would make every
@@ -91,18 +98,27 @@ func run(args []string, stdin *os.File, stdout io.Writer) int {
 	}
 	go wrapped.serve(socket.listener)
 
-	code, err := wrapped.run(stdin, stdout, killed)
+	ended, err := wrapped.run(stdin, stdout, killed)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fritter: %v\n", err)
 		return failed
 	}
-	return code
+	if options.ended != "" {
+		// [LAW:no-silent-failure] an exit with the child's code and no FILE would be read
+		// as fritter's own, so a FILE not written is fritter's failure, the child's end said.
+		if err := writeEnding(options.ended, ended); err != nil {
+			fmt.Fprintf(os.Stderr, "fritter: %v; it %s", err, howEnded(ended))
+			return failed
+		}
+	}
+	return exitCode(ended)
 }
 
 type options struct {
-	dir  string
-	tap  *tapping // nil when the child's traffic is not tapped
-	argv []string
+	dir   string
+	ended string   // "" when how the child ended is not to be written
+	tap   *tapping // nil when the child's traffic is not tapped
+	argv  []string
 }
 
 // parse splits fritter's own arguments from the command it wraps at the "--" that
@@ -123,10 +139,11 @@ func parse(args []string) (options, error) {
 			if dir, ok := given["--socket-dir"]; ok {
 				parsed.dir = dir
 			}
+			parsed.ended = given["--ended"]
 			tap, err := tapOf(given)
 			parsed.tap = tap
 			return parsed, err
-		case "--socket-dir", "--tap", "--tap-ca", "--tap-to":
+		case "--socket-dir", "--ended", "--tap", "--tap-ca", "--tap-to":
 			flag := args[i]
 			if i+1 >= len(args) || args[i+1] == "" {
 				return options{}, fmt.Errorf("%s needs a value", flag)
@@ -174,9 +191,10 @@ func tapOf(given map[string]string) (*tapping, error) {
 
 // warn reports something fritter could not do, without stopping what it was doing.
 //
-// It goes to stderr, which on a wrapped session is the user's own terminal, because a
-// wrapper that failed quietly would leave the caller believing text was typed that
-// never was `[LAW:no-silent-failure]`.
+// It goes to stderr, which on a session the user wrapped is their own terminal, and on
+// hands' brain a file its end reports (src/hands/brain/process.py, `InTmux.err`),
+// because a wrapper that failed quietly would leave the caller believing text was typed
+// that never was `[LAW:no-silent-failure]`.
 func warn(format string, args ...any) {
 	// A carriage return as well as a line feed, because the terminal this goes to is one
 	// fritter put into raw mode, where a bare line feed drops a line without returning to

@@ -18,9 +18,10 @@ once the session has joined hands.
 A started session has been told nothing. Starting one is not a send: when the user also said what it should do, stage
 that for the new session, by its id, as any prompt is staged, and send it when they say to.
 
-When it fails, it says why. A session that has not joined in time is usually at a dialog, such as Claude Code asking
-whether to trust a folder it has never worked in; the error holds what its pane shows. Tell the user what it asks, and
-answer it only as they say, in that pane, as you answer any session's dialog from the shell.
+When it fails, it says why. When the error names a tmux pane and its server, read that pane before you send it keys,
+with `tmux -S <socket> capture-pane -p -t <pane>`. When the error says what Claude Code waits on, tell the user so. When
+it says the session is still running, hands does not know what it waits on, so tell them what the pane asks. Either
+way, answer it only as they say, in that pane on that server, as you answer any session's dialog from the shell.
 
 Say what you did in a sentence: "Started a session in billing, on Opus."
 

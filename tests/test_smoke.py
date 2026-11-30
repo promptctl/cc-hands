@@ -9,21 +9,34 @@ import json
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import numpy as np
 import pytest
 from aiortc import RTCPeerConnection
 from aiortc.exceptions import InvalidStateError
 from fakeparties import main_on_fakes
+from fakechildren import FakeChildren
 from fakeprocesses import FakeProcesses, Running, processes
-from fakepseudoterminals import FakePseudoterminals, Shows
-
+from fakepseudoterminals import FIRST_PID, Exits, FakePseudoterminals, Hangs, Outlives
 from hands.clock import SYSTEM
 from hands.core.effects import Fritter, Summarise, Text, ToldByStop, Type
 from hands.core.session import PromptId, PromptText, SessionId
 from hands.core.trace import Span
-from hands.daemon.smoke import FOLDER, IDLE_TIMEOUT_SECONDS, WORDS, Caller, Ear, Line, NotReached, parsed, proof
+from hands.daemon.smoke import (
+    FOLDER,
+    IDLE_TIMEOUT_SECONDS,
+    JOIN_SECONDS,
+    POLL_SECONDS,
+    WORDS,
+    Caller,
+    Ear,
+    Line,
+    NotReached,
+    Run,
+    parsed,
+    proof,
+)
 from hands.sessions import heartbeat
 from hands.sessions.audit import (
     ClipHeard,
@@ -35,12 +48,13 @@ from hands.sessions.audit import (
     encoded,
     segment,
 )
-from hands.sessions.child import Children
+from hands.sessions.child import Children, NeverStarted
 from hands.sessions.home import Home
 from hands.sessions.liveness import live
 from hands.sessions.startsession import joined
-from hands.sessions.wide import Fact, Outcome, WideEvent
+from hands.sessions.wide import Fact, Outcome, WideEvent, begun, unit
 from hands.voice import transcription
+from hands.virtualclock import VirtualClock
 from hands.voice.mlxthread import OnMLX
 
 SESSION = SessionId("5086f176-e3cf-4222-bdb9-d7993c507d33")
@@ -259,6 +273,64 @@ def test_the_smoke_session_is_the_one_that_joined_under_its_process(tmp_path: Pa
     assert (found.id, found.fritter) == (SESSION, Path("/tmp/f/session.sock"))
 
 
+# What Claude Code's state, as the smoke session's .claude.json holds it, says of the smoke folder, and what the joined
+# stage then says of a session that runs and never joins: the first screen that holds it, where the state names one,
+# and never what the session's terminal shows.
+@pytest.mark.parametrize(
+    ("state", "why"),
+    [
+        (
+            {"hasCompletedOnboarding": True, "projects": {}},
+            "Claude Code is asking whether to trust {folder}, which {state} records no trust of, nor of a folder above it, which nobody at the smoke test's terminal answers: answer it in a `claude` of your own in {folder}",
+        ),
+        (
+            None,
+            "Claude Code is at its onboarding, which {state} does not record as finished, which nobody at the smoke test's terminal answers: answer it in a `claude` of your own in {folder}",
+        ),
+        (
+            {"hasCompletedOnboarding": True, "projects": {"{folder}": {"hasTrustDialogAccepted": True}}},
+            "no hook of its wrote a membership to {memberships}",
+        ),
+        (
+            {"hasCompletedOnboarding": True, "projects": []},
+            "no hook of its wrote a membership to {memberships}; whether Claude Code is at one of its first screens could not be told: {state} unreadable: its projects should be a JSON object, got list",
+        ),
+    ],
+)
+async def test_a_smoke_session_that_never_joins_is_said_with_the_first_screen_claude_codes_state_says_holds_it(
+    tmp_path: Path, state: dict[str, object] | None, why: str
+) -> None:
+    from hands.daemon import smoke
+
+    clock = VirtualClock()
+    home = Home(tmp_path / "home")
+    home.memberships.mkdir(parents=True)
+    folder = (home.root / FOLDER).resolve()
+    folder.mkdir()
+    user = tmp_path / "user"
+    user.mkdir()
+    held = user / ".claude.json"
+    if state is not None:
+        held.write_text(json.dumps(state).replace("{folder}", str(folder)))
+    environment = {"PATH": "/usr/bin", "HOME": str(user)}
+    terminals = FakePseudoterminals({"claude": Hangs()})
+    session = await terminals.start(["claude"], folder, environment)
+    assert not isinstance(session, NeverStarted)
+    smoked = Run(home, WORDS[0], 0, FakeChildren(clock, {}), terminals, processes())
+    joining = asyncio.ensure_future(smoke._joined(smoked, folder, "claude", session, environment))
+    # Polled until the time to join is past: the poll after that says why it never joined.
+    while clock.now() <= JOIN_SECONDS:
+        await clock.sleeping(clock.now() + POLL_SECONDS)
+        clock.advance(POLL_SECONDS)
+    with pytest.raises(NotReached) as missed:
+        await joining
+    waited = f"`claude` started in {folder} never joined hands in {JOIN_SECONDS:.0f}s"
+    assert (missed.value.stage, missed.value.why) == (
+        "joined",
+        f"{waited}: {why.format(folder=folder, state=held, memberships=home.memberships)}",
+    )
+
+
 def events(home: Home) -> list[dict[str, Any]]:
     return [
         line for line in map(json.loads, segment(home.audit, 0).read_text().splitlines()) if line["type"] == "WideEvent"
@@ -351,7 +423,7 @@ def stand_in_run(
         return b""
 
     # The stand-in claude exits at once, so the run stops at joined.
-    terminals = FakePseudoterminals({str(real): Shows(lambda _asked: "a stand-in", 0)})
+    terminals = FakePseudoterminals({str(real): Exits(lambda _asked: 3)})
     monkeypatch.setattr(smoke, "_synthesized", synthesized)
     assert (
         main_on_fakes(
@@ -363,9 +435,54 @@ def stand_in_run(
     return failed, [dict(asked.environment) for asked in terminals.asked]
 
 
+def test_a_smoke_session_hands_could_not_reap_is_said_whatever_else_failed_the_run_which_it_keeps_as_the_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hands.daemon import smoke
+
+    home = Home(tmp_path / "home")
+    now = datetime.now(UTC)
+    home.memberships.mkdir(parents=True)
+    heartbeat.write(
+        home.status, heartbeat.Status(HANDS, now, now, heartbeat.HEARTBEAT, "running", None, 0, False, (), None)
+    )
+    real = tmp_path / "real" / "claude"
+    real.parent.mkdir()
+    real.write_text("#!/bin/sh\n")
+    real.chmod(0o755)
+
+    def unloaded(_on: OnMLX, _weights: Path) -> None:
+        pass
+
+    async def synthesized(_children: Children, _text: str) -> bytes:
+        return b""
+
+    async def broken(*_args: object) -> NoReturn:
+        raise RuntimeError("the smoke test's own failure")
+
+    monkeypatch.setattr(transcription, "load", unloaded)
+    monkeypatch.setattr(smoke, "_synthesized", synthesized)
+    monkeypatch.setattr(smoke, "_joined", broken)
+    terminals = FakePseudoterminals({str(real): Outlives()})
+    clock = VirtualClock()
+
+    async def run() -> None:
+        with unit("smoke", lambda _event: None, begun(clock)):
+            await smoke.smoke(
+                FakeChildren(clock, {}), terminals, up(now), home, {"PATH": str(real.parent), "HOME": str(tmp_path)}
+            )
+
+    with pytest.raises(
+        RuntimeError, match=rf"^the smoke test's Claude Code was killed, and still not reaped .* as {FIRST_PID}$"
+    ) as unreaped:
+        asyncio.run(run())
+    assert str(unreaped.value.__cause__) == "the smoke test's own failure"
+
+
 def stopped_by_the_stand_in(tmp_path: Path) -> str:
-    """The line a run stand_in_run made fails with, once it has started its claude."""
-    return f"FAILED joined: `{tmp_path / 'real' / 'claude'}` started in {(tmp_path / 'home' / FOLDER).resolve()} exited 0 before it joined hands; it showed:"
+    """The line a run stand_in_run made fails with, once it has started its claude: the stage, and how the session
+    ended, as the stop that ends every run says it."""
+    return f"FAILED joined: `{tmp_path / 'real' / 'claude'}` started in {(tmp_path / 'home' / FOLDER).resolve()} ended before it joined hands; the smoke session exited 3"
 
 
 def test_the_claude_the_smoke_run_starts_runs_with_its_auto_updater_off(

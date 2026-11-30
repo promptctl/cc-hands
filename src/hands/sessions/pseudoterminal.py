@@ -1,4 +1,5 @@
-"""A Claude Code run on a pseudo-terminal hands holds: read as fast as it draws, and the last of what it showed kept.
+"""A Claude Code run on a pseudo-terminal hands holds: read as fast as it draws, so it never waits to draw, and none of
+what it draws kept.
 
 The brain and the smoke test's working session both run so; what each runs, and in what environment,
 is theirs to say.
@@ -9,11 +10,11 @@ in tests, the two held to one contract (tests/pseudoterminalcontract.py).
 """
 
 import asyncio
+import errno
 import fcntl
 import os
 import pty
 import queue
-import re
 import struct
 import termios
 import threading
@@ -22,8 +23,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from loguru import logger
+
 from hands.clock import Clock
-from hands.core.session import ESCAPES
 from hands.sessions import wide
 from hands.sessions.child import Command, Ending, Lost, NeverStarted, Running, SpawnedChildren, Terminal, Unreaped
 
@@ -31,51 +33,37 @@ from hands.sessions.child import Command, Ending, Lost, NeverStarted, Running, S
 ROWS, COLS = 50, 200
 # The terminal a program run on one is told it is on.
 TERM = "xterm-256color"
-# How much of what it last showed is kept, for the line that says it exited or never came up.
-SHOWN_BYTES = 16 * 1024
-SHOWN_LINES = 20
 # How long a Claude Code told to stop has before it is killed.
 STOP_SECONDS = 5.0
 
-# What a terminal is told rather than shown, and the keys it is sent.
-_CONTROL = re.compile(rf"{ESCAPES.pattern}|[\x00-\x09\x0b-\x1f\x7f]")
 
+def _drain(master: int, closed: queue.SimpleQueue[OSError | None]) -> None:
+    """Read the pseudo-terminal's master side, held by hands, as fast as it is written, keeping nothing. Once no process
+    holds the slave open the read ends, the master is closed, and `closed` is put None; a read that fails first ends
+    it the same way, and `closed` is put its error, for the child's event to say."""
 
-class _Terminal:
-    """The pseudo-terminal's master side, held by hands: read as fast as it is written, and the last of it kept. Once
-    no process holds the slave open its read ends, and `closed` is put to."""
+    def read() -> None:
+        # A thread of its own: nothing is drawn when nothing reads, and a terminal's reads block.
+        failed: OSError | None = None
+        while True:
+            try:
+                data = os.read(master, 65536)
+            except OSError as error:
+                # EIO is how a master says no process holds the slave any more: the terminal's end.
+                if error.errno != errno.EIO:
+                    failed = error
+                    # [LAW:no-silent-failure] said at once too: the program may draw on into a terminal nobody reads
+                    # for long before it is reaped and its event written.
+                    logger.error(
+                        f"hands stopped reading a terminal it holds, which a program may block on drawing to: {error}"
+                    )
+                break
+            if not data:
+                break
+        os.close(master)
+        closed.put(failed)
 
-    def __init__(self, master: int, closed: queue.SimpleQueue[None]) -> None:
-        self._shown = b""
-        self._lock = threading.Lock()
-
-        def read() -> None:
-            # A thread of its own: nothing is drawn when nothing reads, and a terminal's reads block.
-            while True:
-                try:
-                    data = os.read(master, 65536)
-                except OSError:
-                    data = b""
-                if not data:
-                    break
-                with self._lock:
-                    self._shown = (self._shown + data)[-SHOWN_BYTES:]
-            os.close(master)
-            closed.put(None)
-
-        threading.Thread(target=read, name="a Claude Code's terminal", daemon=True).start()
-
-    def last(self) -> str:
-        """The last lines it showed, as text."""
-        with self._lock:
-            return last_lines(self._shown.decode(errors="replace"))
-
-
-def last_lines(shown: str) -> str:
-    """The last lines of what a terminal showed, as text: what it was told rather than shown taken out, and its blank
-    lines."""
-    lines = [line.rstrip() for line in _CONTROL.sub("", shown.replace("\r", "\n")).split("\n") if line.strip()]
-    return "\n".join(lines[-SHOWN_LINES:])
+    threading.Thread(target=read, name="a Claude Code's terminal", daemon=True).start()
 
 
 class ClaudeCode(Protocol):
@@ -86,11 +74,7 @@ class ClaudeCode(Protocol):
 
     @property
     def exit(self) -> asyncio.Future[Ending | Lost]:
-        """How it ended, once it has and what it showed last is read to its end."""
-        ...
-
-    def shown(self) -> str:
-        """The last lines it showed on its terminal."""
+        """How it ended, once it has and its terminal is read to its end."""
         ...
 
     async def stop(self) -> Ending | Lost | Unreaped:
@@ -117,9 +101,8 @@ type PseudoterminalsOn = Callable[[Clock, Callable[[wide.WideEvent], None]], Pse
 class _Held:
     """A program running on a terminal hands holds, as SpawnedPseudoterminals starts it."""
 
-    def __init__(self, running: Running, terminal: _Terminal) -> None:
+    def __init__(self, running: Running) -> None:
         self._running = running
-        self._terminal = terminal
 
     @property
     def pid(self) -> int:
@@ -127,12 +110,8 @@ class _Held:
 
     @property
     def exit(self) -> asyncio.Future[Ending | Lost]:
-        """How it ended, once it has and what it showed last is read to its end."""
+        """How it ended, once it has and its terminal is read to its end."""
         return self._running.ended
-
-    def shown(self) -> str:
-        """The last lines it showed on its terminal."""
-        return self._terminal.last()
 
     async def stop(self) -> Ending | Lost | Unreaped:
         return await self._running.stopped(STOP_SECONDS)
@@ -149,12 +128,12 @@ class SpawnedPseudoterminals:
         # shell it runs under would take as nothing to run. Whether it can be run is the shell's exec's to say, alone.
         Command(tuple(argv), cwd, environment)
         master, slave = pty.openpty()
-        closed: queue.SimpleQueue[None] = queue.SimpleQueue()
+        closed: queue.SimpleQueue[OSError | None] = queue.SimpleQueue()
         try:
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
             # [LAW:no-ambient-temporal-coupling] read before the child starts, so nothing that can fail comes between its
             # start and the read of its terminal; the read closes the master once no process holds the slave.
-            terminal = _Terminal(master, closed)
+            _drain(master, closed)
         except BaseException:
             os.close(master)
             os.close(slave)
@@ -170,7 +149,7 @@ class SpawnedPseudoterminals:
             case NeverStarted():
                 return started
             case Running():
-                return _Held(started, terminal)
+                return _Held(started)
 
 
 def _holding_terminal(terminal: str, argv: Sequence[str]) -> list[str]:

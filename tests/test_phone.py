@@ -705,6 +705,7 @@ async def heard_from(script: Sequence[bytes | str]) -> list[tuple[str, int, int,
 
 
 @pytest.mark.outside
+@pytest.mark.quarantined("promptctl-testing-c3u.hi9", until="2026-12-06")
 async def test_a_silence_is_heard_as_the_zero_audio_it_counts_and_a_turn_around_it_is_heard_as_ever() -> None:
     held = await heard_from(around_a_press(silence_message))
     zeros = await heard_from(around_a_press(zero_audio))

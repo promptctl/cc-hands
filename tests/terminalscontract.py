@@ -7,6 +7,7 @@ fritter. A claim they no longer keep fails the outside run, and the fake is chan
 
 import asyncio
 import re
+import signal
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal, Protocol, get_args
@@ -17,7 +18,8 @@ from faketerminals import DEAD, keyed
 from hands.core.effects import Command, Fritter, Input, Key, Text, Writer
 from hands.core.session import CommandName, Keystroke, PromptText
 from hands.core.tmux import Listed, Pane, Unanswered
-from hands.sessions.terminals import Fritters, Opened, Terminals, Unconfirmed, Unopened, Untyped
+from hands.sessions.child import Exited, Signalled
+from hands.sessions.terminals import Dead, Fritters, Opened, Terminals, Unconfirmed, Unopened, Untyped
 
 # What each window's program draws once it is up.
 DRAWN = "hello from the pane"
@@ -31,8 +33,10 @@ INPUTS = [
     *(Key(key) for key in get_args(Keystroke)),
 ]
 TYPED = ["text", "command", "bare command", *get_args(Keystroke)]
-# How a pane's program ends: its pane kept by remain-on-exit, or its window closed with it.
-Ending = Literal["dead", "closed"]
+# How a pane's program ends: killed with SIGKILL, or exiting EXITED, its pane kept by remain-on-exit either way; or killed
+# with its window closed with it.
+Ending = Literal["killed", "exited", "closed"]
+EXITED = 3
 
 
 class World(Protocol):
@@ -147,21 +151,21 @@ class TerminalsContract:
     async def test_a_pane_shows_what_its_program_drew(self, world: World) -> None:
         window = await world.window("work")
         assert await world.terminals.shown(world.socket, window.pane) == DRAWN
-        assert await world.terminals.tail(world.socket, window.pane, 5) == DRAWN
 
-    async def test_a_pane_runs_until_its_program_ends_then_is_dead_where_kept_and_closed_where_not(
+    async def test_a_pane_runs_until_its_program_ends_then_is_dead_as_it_ended_where_kept_and_closed_where_not(
         self, world: World
     ) -> None:
-        # A third window, so its server outlives the two that end.
-        kept, closed, running = await world.window("work"), await world.window("work"), await world.window("work")
-        assert [await world.terminals.state(world.socket, window.pane) for window in (kept, closed)] == [
-            "running",
-            "running",
-        ]
-        await world.end(kept, "dead")
+        # A fourth window, so its server outlives the three that end.
+        killed, exited, closed, running = [await world.window("work") for _ in range(4)]
+        assert [await world.terminals.state(world.socket, window.pane) for window in (killed, exited, closed)] == [
+            "running"
+        ] * 3
+        await world.end(killed, "killed")
+        await world.end(exited, "exited")
         await world.end(closed, "closed")
-        assert [await world.terminals.state(world.socket, window.pane) for window in (kept, closed)] == [
-            "dead",
+        assert [await world.terminals.state(world.socket, window.pane) for window in (killed, exited, closed)] == [
+            Dead(Signalled(signal.SIGKILL)),
+            Dead(Exited(EXITED)),
             "closed",
         ]
         # A dead pane runs nothing and is listed as none.
@@ -172,21 +176,13 @@ class TerminalsContract:
                 pytest.fail(f"listed as {other}")
         assert isinstance(await world.terminals.shown(world.socket, closed.pane), Unanswered)
 
-    async def test_a_dead_pane_shows_tmuxs_notice_in_place_of_what_its_program_drew_which_its_tail_keeps(
-        self, world: World
-    ) -> None:
+    async def test_a_dead_pane_shows_tmuxs_notice_in_place_of_what_its_program_drew(self, world: World) -> None:
         window, _ = await world.window("work"), await world.window("work")
-        await world.end(window, "dead")
-        match (
-            await world.terminals.shown(world.socket, window.pane),
-            await world.terminals.tail(world.socket, window.pane, 5),
-        ):
-            case str(shown), str(tail):
+        await world.end(window, "killed")
+        match await world.terminals.shown(world.socket, window.pane):
+            case str(shown):
                 assert shown.split("\n")[-1].startswith(DEAD)
                 assert DRAWN not in shown
-                assert tail.split("\n")[0] == DRAWN
-                assert tail.split("\n")[-1].startswith(DEAD)
-                assert await world.terminals.tail(world.socket, window.pane, 1) == tail.split("\n")[-1]
             case other:
                 pytest.fail(f"read as {other}")
 
@@ -213,10 +209,9 @@ class TerminalsContract:
             world.terminals.panes(world.socket),
             world.terminals.clients(world.socket),
             world.terminals.shown(world.socket, window.pane),
-            world.terminals.tail(world.socket, window.pane, 5),
             world.terminals.state(world.socket, window.pane),
         )
-        assert [type(answer) for answer in asked] == [Unanswered] * 5
+        assert [type(answer) for answer in asked] == [Unanswered] * 4
         assert all(str(world.socket) in answer.reason for answer in asked if isinstance(answer, Unanswered))
         assert isinstance(
             await world.terminals.open("work", world.directory, ("true",), {}, world.environment), Unopened

@@ -38,7 +38,7 @@ class Pinned:
         )
         await self.hands.connected()
         await self.hands.say("link the file")
-        await self.hands.until(lambda: len(self.hands.held()) == 1 and QUESTION in self.hands.shown())
+        await self.hands.until(self._dialog_up)
 
     async def paste(self, text: str) -> None:
         # The model's reply to a turn holding the first and the last line of what is pasted: the turn the chord sends.
@@ -57,9 +57,15 @@ class Pinned:
     async def key(self, name: str) -> None:
         await self.hands.keyed(name)
 
+    async def _dialog_up(self) -> bool:
+        return len(self.hands.held()) == 1 and QUESTION in await self.hands.screen()
+
     async def shows(self, text: str) -> str:
-        await self.hands.until(lambda: text in self.hands.shown())
-        return self.hands.shown()
+        async def shown() -> bool:
+            return text in await self.hands.screen()
+
+        await self.hands.until(shown)
+        return await self.hands.screen()
 
     async def ran(self) -> bool:
         # The symlink the dialog's command makes: a chord that said yes would have it run.

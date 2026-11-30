@@ -463,7 +463,7 @@ The binding is half of a contract hands' typing depends on: the chord hands send
 - **A file without `"enter": null`** leaves every turn unsent.
 - **A file that binds Ctrl-Q to `confirm:yes` or `select:accept`** makes hands' submit approve dialogs.
 
-So the whole file is hands' to write, from the same definition its typing sends the chord from: `start` in `src/hands/brain/process.py` writes `KEYBINDINGS`, built from `SUBMIT`, over whatever is there, before it spawns the brain. `settings.json` is different: hands writes it once and leaves it to the person. Claude Code reloads the file on every edit ("Edits", above), so an edit made while the brain runs changes the chord's meaning at once, not at hands' next start. hands does not watch the file: a turn typed after such an edit is left at the prompt, and its take ends `Untaken` with the screen, the words still at the prompt, in its message.
+So the whole file is hands' to write, from the same definition its typing sends the chord from: `start` in `src/hands/brain/process.py` writes `KEYBINDINGS`, built from `SUBMIT`, over whatever is there, before it spawns the brain. `settings.json` is different: hands writes it once and leaves it to the person. Claude Code reloads the file on every edit ("Edits", above), so an edit made while the brain runs changes the chord's meaning at once, not at hands' next start. hands does not watch the file: a turn typed after such an edit is left at the prompt, and its take ends `Untaken`, saying a look then found its prompt holding words.
 
 ## The rule
 

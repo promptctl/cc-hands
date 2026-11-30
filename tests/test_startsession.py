@@ -4,17 +4,22 @@ outside any session, and the session that joined hands named."""
 import asyncio
 import json
 import os
+import signal
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from itertools import count
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from fakechildren import NOT_THERE, FakeChildren
 from fakeprocesses import FakeProcesses, Running, processes
-from faketerminals import DEAD, FakePane, FakeServer, FakeTerminals, Wedged
+from faketerminals import FakePane, FakeServer, FakeTerminals, Wedged
 
 from hands.core.session import Membership, SessionId
+from hands.core.tmux import Unanswered
+from hands.sessions import child
 from hands.sessions.audit import AuditLog, segment
 from hands.sessions.home import Home
 from hands.sessions.startsession import (
@@ -25,7 +30,7 @@ from hands.sessions.startsession import (
     as_from_a_terminal,
     descends,
 )
-from hands.sessions.terminals import Terminals
+from hands.sessions.terminals import Dead, PaneState, Terminals, UnknownSignal
 from hands.sessions.tmux import NoTmux, TmuxTerminals
 from hands.virtualclock import VirtualClock
 from hands.voice.tool import Result
@@ -59,7 +64,8 @@ class Starts:
 
     def _opened(self, pane: FakePane, command: Sequence[str], environment: Mapping[str, str]) -> None:
         self.ran.append((command, environment))
-        self.processes.add(Running(pane.pid, terminal=None))
+        # Run with the environment its window was given, as the kernel says of it.
+        self.processes.add(Running(pane.pid, terminal=None, environment={**environment, **pane.environment}))
         if self._then is not None:
             self._then(self, pane, command, environment)
 
@@ -93,6 +99,12 @@ class Starts:
             return await start_session.body(folder=str(folder), model=model)
 
         return dict(await called())
+
+
+def in_pane(starts: Starts) -> str:
+    """The pane a start's window opened in, named as a start names it, with its server's socket."""
+    (socket,) = starts.fake.servers
+    return f"tmux pane %0 of the server at {socket}"
 
 
 def started(home: Home) -> list[dict[str, Any]]:
@@ -177,45 +189,196 @@ async def test_a_session_started_where_no_tmux_is_on_path_answers_that_it_was_no
     assert (event["outcome"], event["error"]) == ("failed", f"NotStarted: {reason}")
 
 
-async def test_a_claude_that_ends_before_it_joins_is_said_with_what_its_pane_showed_or_that_its_window_closed(
-    tmp_path: Path,
+# Said as tmux says it: a status as the status it is, 137 too, which fritter gives for a Claude Code ended by SIGKILL and
+# a Claude Code can exit with as well; a signal by its name.
+@pytest.mark.parametrize(
+    ("ending", "said"),
+    [
+        (child.Exited(1), "exited 1"),
+        (child.Exited(137), "exited 137"),
+        (child.Signalled(signal.SIGTERM), "was ended by SIGTERM"),
+    ],
+)
+async def test_a_claude_that_ends_before_it_joins_is_said_with_how_it_ended_and_nothing_its_pane_drew(
+    tmp_path: Path, ending: child.Exited | child.Signalled, said: str
 ) -> None:
     def dies(starts: Starts, pane: FakePane, _command: Sequence[str], _environment: Mapping[str, str]) -> None:
         pane.screen = "error: unknown option '--settings'"
-        pane.end()
+        pane.end(ending)
 
+    starts = Starts(home_in(tmp_path), dies)
+    folder = folder_in(tmp_path)
+    assert (await starts.start(folder))[
+        "error"
+    ] == f"`claude` in {folder} {said} before it joined hands, in {in_pane(starts)}, which tmux keeps dead"
+    assert "unknown option" not in json.dumps(started(starts.home))
+
+
+async def test_a_claude_whose_window_closes_before_it_joins_is_said_so(tmp_path: Path) -> None:
     def closes(starts: Starts, pane: FakePane, _command: Sequence[str], _environment: Mapping[str, str]) -> None:
         [server] = starts.fake.servers.values()
         server.close(pane)
 
     folder = folder_in(tmp_path)
-    # What it said as it ended is told, though tmux's notice that it is dead took its screen.
-    assert (
-        (await Starts(home_in(tmp_path / "dies"), dies).start(folder))["error"]
-        == f"`claude` in {folder} ended before it joined hands; the last of what tmux pane %0 drew:\nerror: unknown option '--settings'\n{DEAD} (signal kill)"
-    )
-    assert (await Starts(home_in(tmp_path / "closes"), closes).start(folder))[
+    assert (await Starts(home_in(tmp_path), closes).start(folder))[
         "error"
     ] == f"`claude` in {folder} ended before it joined hands, and its window closed with it"
 
 
-async def test_a_claude_still_running_unjoined_once_its_time_is_up_is_said_with_what_its_pane_shows(
-    tmp_path: Path,
+async def test_a_claude_whose_dead_pane_tmux_gives_no_ending_for_is_said_to_have_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    starts = Starts(home_in(tmp_path), lambda _starts, _pane, _command, _environment: None)
+
+    async def untold(_socket: Path, _pane: str) -> PaneState | Unanswered:
+        return Dead(None)
+
+    monkeypatch.setattr(starts.terminals, "state", untold)
+    folder = folder_in(tmp_path)
+    assert (await starts.start(folder))[
+        "error"
+    ] == f"`claude` in {folder} ended before it joined hands, in {in_pane(starts)}, which tmux keeps dead"
+
+
+async def test_a_claude_whose_pane_a_signal_python_has_no_name_for_ended_is_said_with_the_signal_tmux_printed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    starts = Starts(home_in(tmp_path), lambda _starts, _pane, _command, _environment: None)
+
+    async def unnamed(_socket: Path, _pane: str) -> PaneState | Unanswered:
+        return Dead(UnknownSignal("34"))
+
+    monkeypatch.setattr(starts.terminals, "state", unnamed)
+    folder = folder_in(tmp_path)
+    assert (
+        (await starts.start(folder))["error"]
+        == f"`claude` in {folder} was ended by a signal tmux calls 34 before it joined hands, in {in_pane(starts)}, which tmux keeps dead"
+    )
+
+
+async def test_a_claude_whose_pane_tmux_does_not_answer_for_is_said_with_the_pane_and_its_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    starts = Starts(home_in(tmp_path), lambda _starts, _pane, _command, _environment: None)
+
+    async def unanswered(_socket: Path, _pane: str) -> PaneState | Unanswered:
+        return Unanswered("tmux said nothing")
+
+    monkeypatch.setattr(starts.terminals, "state", unanswered)
+    folder = folder_in(tmp_path)
+    assert (await starts.start(folder))[
+        "error"
+    ] == f"whether `claude` in {folder} still runs in {in_pane(starts)} could not be read: tmux said nothing"
+
+
+async def _unjoined(
+    tmp_path: Path,
+    environment: Mapping[str, str],
+    then: Callable[[Starts, FakePane], None] = lambda _starts, _pane: None,
+) -> tuple[Path, str, str]:
+    """The folder a `claude` that never joins was started in, with `environment`, what the start answers once its time to
+    join is up, `then` done as its window opens, and the pane it ran in, as a start names it. Its pane shows the trust
+    question, which nothing hands says may carry."""
+
     def holds(starts: Starts, pane: FakePane, _command: Sequence[str], _environment: Mapping[str, str]) -> None:
         pane.screen = "Do you trust the files in this folder?"
+        then(starts, pane)
 
     starts = Starts(home_in(tmp_path), holds)
     folder = folder_in(tmp_path)
     started_at = starts.clock.at
-    answer = asyncio.ensure_future(starts.start(folder))
+    answer = asyncio.ensure_future(starts.start(folder, environment=environment))
     # Looked at once every LOOK_SECONDS, until the time to join is past: the look after that says so.
     while starts.clock.at - started_at <= JOIN_SECONDS:
         await starts.clock.sleeping(starts.clock.at + LOOK_SECONDS)
         starts.clock.advance(LOOK_SECONDS)
+    error = (await answer)["error"]
+    assert "Do you trust" not in json.dumps(started(starts.home))
+    return folder, error, in_pane(starts)
+
+
+def _state_in(home: Path, state: object) -> dict[str, str]:
+    """An environment whose Claude Code keeps `state` as its .claude.json, in `home`."""
+    home.mkdir(exist_ok=True)
+    (home / ".claude.json").write_text(json.dumps(state))
+    return {"PATH": "/usr/bin", "HOME": str(home)}
+
+
+def _onboarded(projects: object) -> dict[str, object]:
+    """A state Claude Code wrote once its onboarding finished, with `projects`."""
+    return {"hasCompletedOnboarding": True, "projects": projects}
+
+
+async def test_a_claude_unjoined_in_a_folder_claude_code_does_not_trust_is_said_to_be_asking_whether_to_trust_it(
+    tmp_path: Path,
+) -> None:
+    environment = _state_in(tmp_path / "home", _onboarded({"/elsewhere": {"hasTrustDialogAccepted": True}}))
+    folder, error, where = await _unjoined(tmp_path, environment)
+    state = tmp_path / "home" / ".claude.json"
     assert (
-        (await answer)["error"]
-        == f"`claude` in {folder} has not joined hands in 30 seconds, and is still running in tmux pane %0, which shows:\nDo you trust the files in this folder?"
+        error
+        == f"`claude` in {folder} has not joined hands in 30 seconds: Claude Code is asking whether to trust {folder}, which {state} records no trust of, nor of a folder above it, in {where}"
+    )
+
+
+async def test_a_claude_unjoined_whose_claude_code_has_not_been_onboarded_is_said_to_be_at_its_onboarding_whatever_it_trusts(
+    tmp_path: Path,
+) -> None:
+    # Claude Code shows its onboarding before it asks about a folder: a state that is not there records none finished.
+    folder, error, where = await _unjoined(tmp_path, {"PATH": "/usr/bin", "HOME": str(tmp_path / "nobody")})
+    state = tmp_path / "nobody" / ".claude.json"
+    assert (
+        error
+        == f"`claude` in {folder} has not joined hands in 30 seconds: Claude Code is at its onboarding, which {state} does not record as finished, in {where}"
+    )
+
+
+async def test_a_claude_unjoined_in_a_folder_claude_code_trusts_claims_no_first_screen_and_names_its_pane(
+    tmp_path: Path,
+) -> None:
+    # Trusted as Claude Code records it: the folder or one above it.
+    environment = _state_in(tmp_path / "home", _onboarded({str(tmp_path.resolve()): {"hasTrustDialogAccepted": True}}))
+    folder, error, where = await _unjoined(tmp_path, environment)
+    assert error == f"`claude` in {folder} has not joined hands in 30 seconds, and is still running in {where}"
+
+
+async def test_a_claude_unjoined_where_claude_codes_state_cannot_be_read_claims_no_first_screen_and_says_so(
+    tmp_path: Path,
+) -> None:
+    environment = _state_in(tmp_path / "home", _onboarded([]))
+    folder, error, where = await _unjoined(tmp_path, environment)
+    still = f"`claude` in {folder} has not joined hands in 30 seconds, and is still running in {where}"
+    assert error.startswith(
+        f"{still}; whether Claude Code is at one of its first screens could not be told: {tmp_path / 'home' / '.claude.json'} unreadable: "
+    )
+
+
+async def test_a_claude_unjoined_in_a_window_a_running_tmux_server_gave_its_own_environment_is_said_from_the_state_that_claude_runs_on(
+    tmp_path: Path,
+) -> None:
+    # hands' own state trusts the folder; the server's, which its window's claude runs on, trusts nothing.
+    ours = _state_in(tmp_path / "home", _onboarded({str(tmp_path.resolve()): {"hasTrustDialogAccepted": True}}))
+    theirs = _state_in(tmp_path / "server", _onboarded({}))
+
+    def on_the_servers(starts: Starts, pane: FakePane) -> None:
+        starts.processes.add(Running(pane.pid, terminal=None, environment=theirs))
+
+    folder, error, where = await _unjoined(tmp_path, ours, on_the_servers)
+    state = tmp_path / "server" / ".claude.json"
+    assert (
+        error
+        == f"`claude` in {folder} has not joined hands in 30 seconds: Claude Code is asking whether to trust {folder}, which {state} records no trust of, nor of a folder above it, in {where}"
+    )
+
+
+async def test_a_claude_unjoined_whose_panes_process_has_ended_claims_no_first_screen_and_says_why(
+    tmp_path: Path,
+) -> None:
+    environment = _state_in(tmp_path / "home", _onboarded({}))
+    folder, error, where = await _unjoined(tmp_path, environment, lambda starts, pane: starts.processes.end(pane.pid))
+    assert (
+        error
+        == f"`claude` in {folder} has not joined hands in 30 seconds, and is still running in {where}; whether Claude Code is at one of its first screens could not be told: the pane's process has ended"
     )
 
 
@@ -223,7 +386,7 @@ async def test_a_session_that_joins_outside_fritter_is_said_to_be_one_hands_cann
     starts = Starts(home_in(tmp_path), lambda starts, pane, _command, _environment: starts.joins(pane, fritter=False))
     error = (await starts.start(folder_in(tmp_path)))["error"]
     assert error.startswith(
-        "session s0 joined hands in tmux pane %0, but not under fritter, so hands cannot type into it"
+        f"session s0 joined hands in {in_pane(starts)}, but not under fritter, so hands cannot type into it"
     )
 
 

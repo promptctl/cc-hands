@@ -247,13 +247,24 @@ def sent_said(sent: Sent) -> str:
             return f"SIGTERM, to stop within {seconds:.1f}s"
 
 
+# How much of what a child wrote to its stderr is said with its ending: enough for a usage line or the end of a trace.
+ERR_CHARS = 300
+
+
+def tail(err: str) -> str:
+    """[LAW:one-source-of-truth] What a program wrote to its stderr, as hands says it: its last ERR_CHARS, where the
+    cause of an end is written, marked where the rest was cut."""
+    err = err.strip()
+    return err if len(err) <= ERR_CHARS else f"…{err[-ERR_CHARS:]}"
+
+
 def said(outcome: Outcome | Ending) -> str:
     """[LAW:one-source-of-truth] how a child ended, in the one wording its event and its callers' errors use, said of
     the child as its program's name would begin it: a child that exited nonzero as `wide.exited` says a command's exit,
     with what it wrote to its stderr."""
     match outcome:
         case Ran(ending=Exited(code=code), err=err):
-            return wide.exited(code, err.text().strip()[:300])
+            return wide.exited(code, tail(err.text()))
         case Ran(ending=ended):
             return said(ended)
         case Exited(code=code):
@@ -331,10 +342,11 @@ class Null:
 @dataclass(frozen=True)
 class Terminal:
     """A child run on the slave side of a pseudo-terminal whose master hands reads: `closed` is put to once that read
-    has reached its end, which comes once no process holds the slave open."""
+    has ended, None where it reached the terminal's end, which comes once no process holds the slave open, or the
+    error that ended it first."""
 
     slave: int
-    closed: queue.SimpleQueue[None]
+    closed: queue.SimpleQueue[OSError | None]
 
 
 type Stdio = Null | Terminal
@@ -521,7 +533,7 @@ class Running:
 
     @property
     def ended(self) -> asyncio.Future[Ending | Lost]:
-        """How it ended, once it is reaped and, on a terminal, what it showed last is read: [LAW:single-enforcer] a
+        """How it ended, once it is reaped and, on a terminal, its terminal is read to its end: [LAW:single-enforcer] a
         view its holder may cancel, which leaves the one its thread settles alone."""
         return asyncio.shield(self._ended)
 
@@ -749,14 +761,15 @@ class SpawnedChildren:
         return never
 
     def _after(self, stdio: Stdio) -> dict[str, wide.Fact]:
-        """What a child's stdio says once it is reaped: whether what it showed on its terminal was read to its end."""
+        """What a child's stdio says once it is reaped: whether its terminal was read to its end, and what ended the read
+        where something else did."""
         match stdio:
             case Terminal(closed=closed):
                 try:
-                    self.clock.take(closed, DRAIN_SECONDS)
+                    failed = self.clock.take(closed, DRAIN_SECONDS)
                 except queue.Empty:
                     return {"drained": False}
-                return {"drained": True}
+                return {"drained": True} if failed is None else {"drained": False, "drain_failed": str(failed)}
             case Null():
                 return {}
 

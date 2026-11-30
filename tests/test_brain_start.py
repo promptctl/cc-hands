@@ -14,8 +14,7 @@ from conftest import settled
 from fakechildren import Answer, Answers, Programs, exited
 from fakelistener import FakeListener
 from fakeprocesses import processes
-from fakepseudoterminals import FakePseudoterminals, Shows
-
+from fakepseudoterminals import Exits, FakePseudoterminals, Hangs
 from hands.brain import pinned
 from hands.brain.configdir import Unstartable
 from hands.brain.hooklistener import HookListener, Posting
@@ -34,8 +33,6 @@ from hands.voice.backends import Account
 SESSION = SessionId("b1")
 # The conversation an earlier start left held, which this one resumes.
 HELD = SessionId("a0")
-# What hands' client of the brain's pane showed before it ended.
-SHOWN = "tmux: the brain's session could not be made"
 
 # Each wait of a start before its brain exists, where a test holds it: on a party, or for its brain, on its clock.
 type Step = Literal["listening", "ending a session left", "starting the client", "waiting for the brain"]
@@ -44,8 +41,8 @@ type Step = Literal["listening", "ending a session left", "starting the client",
 class _Parties:
     """The parties a start makes, each a fake that keeps what it was asked, made on the clock and record the start hands
     their makers, kept in `made_on`: tmux on the PATH, which finds no server of an earlier hands' to end a session on;
-    hands' client of the pane, which shows SHOWN and exits `client`, or runs until it is stopped; a table with no pane's
-    shell in it; and a listener. The
+    hands' client of the pane, which exits `client`, or runs until it is stopped; a table with no pane's shell in it; and
+    a listener. The
     party at `held_at` holds the start for ever once it reaches it, and says so in `reached`."""
 
     def __init__(
@@ -63,7 +60,7 @@ class _Parties:
         self.temporary.mkdir()
         monkeypatch.setattr(tempfile, "tempdir", str(self.temporary))
         self.programs = Programs({str(self.tmux): Answers(self._tmux)})
-        self.terminals = FakePseudoterminals({"/bin/sh": Shows(lambda _asked: SHOWN, client)})
+        self.terminals = FakePseudoterminals({"/bin/sh": Hangs() if client is None else Exits(lambda _asked: client)})
         self.processes = processes()
         self.listener = FakeListener()
         self.held_at = held_at
@@ -159,7 +156,7 @@ class _Client:
         return started
 
 
-async def test_a_start_whose_pane_ends_before_its_brain_comes_up_is_refused_with_what_it_showed_lets_go_of_all_it_took_and_forgets_its_conversation(
+async def test_a_start_whose_pane_ends_before_its_brain_comes_up_is_refused_with_how_it_ended_lets_go_of_all_it_took_and_forgets_its_conversation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clock = VirtualClock()
@@ -170,9 +167,10 @@ async def test_a_start_whose_pane_ends_before_its_brain_comes_up_is_refused_with
     await clock.sleeping(0.05)
     await settled()
     clock.advance_to(0.05)
+    # Said by how its pane ended and what the start waited for, never by what its client drew.
     with pytest.raises(
         Unstartable,
-        match=f"the brain's tmux session was ended under it while fritter had not started the brain and opened its socket; it showed:\n{SHOWN}",
+        match=r"^the brain's pane never ran while fritter had not started the brain and opened its socket, 0\.1s into its start$",
     ):
         await starting
     # Both its parties made on the one clock and record it was started on.
@@ -183,10 +181,10 @@ async def test_a_start_whose_pane_ends_before_its_brain_comes_up_is_refused_with
         False,
     )
     [launched] = [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "brain.launch"]
-    assert (launched.outcome, launched.facts["tmux_session"], launched.facts["pane"], launched.facts["let_go"]) == (
+    assert (launched.outcome, launched.facts["tmux_session"], launched.facts["ending"], launched.facts["let_go"]) == (
         "failed",
         brain_session(parties.config_dir),
-        "ended",
+        "never_ran",
         HELD,
     )
 
