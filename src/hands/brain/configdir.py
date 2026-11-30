@@ -15,6 +15,8 @@ from xml.parsers.expat import ExpatError
 
 from hands.brain import pinned
 from hands.core.session import PERMISSION_MODES, PermissionMode, PinnedClaude, Runnable, UnknownMode
+from hands.sessions.claudestate import STATE, Absent, State, unreadable
+from hands.sessions.claudestate import read as read_state
 from hands.sessions.files import Unread
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.untap import ROUTING
@@ -31,7 +33,6 @@ KEPT_OUT = ("syncClaudeAiSkills", "syncClaudeAiPlugins")
 SETTINGS_MODES: dict[str, PermissionMode] = {**PERMISSION_MODES, "manual": "default"}
 
 SETTINGS = "settings.json"
-STATE = ".claude.json"
 
 
 @dataclass(frozen=True)
@@ -92,21 +93,6 @@ class Policy:
 
 
 @dataclass(frozen=True)
-class Absent:
-    """A file that is not there."""
-
-
-@dataclass(frozen=True)
-class State:
-    """What Claude Code's own .claude.json records of its first screens: its onboarding finished, the directory the brain
-    runs in, or one above it, trusted, and the API keys it was asked about, by their last 20 characters."""
-
-    onboarded: bool | Unread
-    trusted: bool | Unread
-    answered: frozenset[str] | Unread
-
-
-@dataclass(frozen=True)
 class ConfigDir:
     """The brain's config directory, every file of it read, and the directory the brain runs in, as Claude Code records
     a directory it trusts: resolved."""
@@ -136,7 +122,12 @@ def read(config_dir: Path, pin: pinned.Pin, machine: Machine) -> ConfigDir:
     # realpath, not resolve: a link loop is a directory Claude Code trusts none of, never a raise.
     here = Path(os.path.realpath(cwd(config_dir)))
     return ConfigDir(
-        config_dir, here, claude, _settings(config_dir / SETTINGS), _state(config_dir / STATE, here), _policies(machine)
+        config_dir,
+        here,
+        claude,
+        _settings(config_dir / SETTINGS),
+        read_state(config_dir / STATE, here),
+        _policies(machine),
     )
 
 
@@ -242,47 +233,6 @@ def _unread(env: Env | Unread, path: Path) -> tuple[str, ...]:
             return ()
 
 
-def _state(path: Path, cwd: Path) -> State | Absent | Unread:
-    try:
-        said = Payload.parse(path.read_bytes())
-    except FileNotFoundError:
-        return Absent()
-    except (OSError, Rejected) as error:
-        return Unread(str(error))
-    return State(_flag(said, "hasCompletedOnboarding"), _trusted(said, cwd), _answered(said))
-
-
-def _flag(said: Payload, key: str) -> bool | Unread:
-    try:
-        return said.optional_flag(key)
-    except Rejected as error:
-        return Unread(str(error))
-
-
-def _trusted(said: Payload, cwd: Path) -> bool | Unread:
-    try:
-        projects = Payload.of(said.fields.get("projects", {}), "its projects").fields
-        return any(
-            Payload.of(projects[place], place).optional_flag("hasTrustDialogAccepted")
-            for place in map(str, (cwd, *cwd.parents))
-            if place in projects
-        )
-    except Rejected as error:
-        return Unread(str(error))
-
-
-def _answered(said: Payload) -> frozenset[str] | Unread:
-    try:
-        responses = Payload.of(said.fields.get("customApiKeyResponses", {}), "its API key answers")
-        return frozenset(
-            key
-            for key in (*responses.optional_items("approved"), *responses.optional_items("rejected"))
-            if isinstance(key, str)
-        )
-    except Rejected as error:
-        return Unread(str(error))
-
-
 def runnable(config: ConfigDir) -> Runnable | tuple[str, ...]:
     """What a Claude Code of hands' own is run with on `config`, or every reason none may run on it, each naming its fix:
     no pinned claude, or settings it must not start on, which a run of one, `hands login`'s among them, would load."""
@@ -377,7 +327,7 @@ def unanswered(config: ConfigDir) -> tuple[str, ...]:
             return (f"no {state}",)
         case Unread() as unread:
             # Claude Code's own first run is what writes this state, so it is the run that mends one hands cannot read.
-            return (_unreadable(state, unread),)
+            return (unreadable(state, unread),)
         case State(onboarded=onboarded, trusted=trusted, answered=answered):
             pass
     return (
@@ -387,14 +337,10 @@ def unanswered(config: ConfigDir) -> tuple[str, ...]:
     )
 
 
-def _unreadable(state: Path, unread: Unread) -> str:
-    return f"{state} unreadable: {unread.reason}"
-
-
 def _screen(passed: bool | Unread, state: Path, why: str) -> tuple[str, ...]:
     match passed:
         case Unread() as unread:
-            return (_unreadable(state, unread),)
+            return (unreadable(state, unread),)
         case bool():
             return () if passed else (why,)
 
@@ -402,7 +348,7 @@ def _screen(passed: bool | Unread, state: Path, why: str) -> tuple[str, ...]:
 def _keyed(answered: frozenset[str] | Unread, settings: Settings | Unread, state: Path, path: Path) -> tuple[str, ...]:
     match answered, settings:
         case Unread() as unread, _:
-            return (_unreadable(state, unread),)
+            return (unreadable(state, unread),)
         case frozenset(), Settings(env=Env(key=str() as key)):
             return () if key in answered else (f"the API key {path} sets unanswered",)
         case _:

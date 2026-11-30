@@ -1144,13 +1144,25 @@ claude (`claude`: hands' copy of the release `hands.brain.pinned` names, refused
 the checksum beside that version, in words naming `hands install-brain`, whose event is `brain.install`), and in which
 conversation (`conversation`: `resumed`, or `fresh` with the one held before it that Claude Code has no transcript of, `untranscribed`), and, where it failed, the conversation it let go of (`let_go`), or
 with what failed it: a hands built without its fritter is refused in the words `hands install-fritter` refuses it with. Its run
-(`brain.run`), a part of the launch, runs from then until its process ends, with its exit code and the last of what it
-showed. Each turn typed into it (`brain.turn`), a part of the `voice.turn` that asked it, runs from its typing to its
-end, with the prompt id Claude Code took it under (`taken`), whether that id was of a turn Claude Code already had, so
+(`brain.run`), a part of the launch, runs from then until its process ends, with how it ended (`ending`: `exited`, with
+its `exit_code`, or `signalled`, with the `signal` that ended it, as fritter writes how its Claude Code ended
+(`--ended`), apart from the status fritter exits with, which says a signal as a code a program can exit with too;
+`fritter_ended`, fritter having written nothing of its Claude Code, with its own `fritter_exit_code` or
+`fritter_signal`; `stopped` by hands' stop, and `hung_up`, its pane closed under it by something other than hands, each
+with how what the pane ran ended then, in those same names; `killed` by hands, having outlived its stop; `no_status`,
+its pane gone with no status from its shell; `never_ran`; or `unreadable`, with what its pane's shell wrote in its
+`status` or fritter in its `ended`, or why that file could not be read (`status_unread`, `ended_unread`), which fails the
+run), and the end
+of what tmux, its launch and its fritter wrote to their stderr (`err`, or `err_unread`), never its screen. A launch that
+fails before its run says how its pane ended in the same facts. Each turn typed into it (`brain.turn`), a part of the `voice.turn` that asked it, runs from its typing to its
+end, with how long it waited for an empty prompt and how many looks at the screen that took (`at_prompt_after`,
+`looks`), how many rows of words it emptied from the input first (`emptied`), the prompt id Claude Code took it under (`taken`), whether that id was of a turn Claude Code already had, so
 it queued the words behind or into that turn (`queued`), the id it was told under (`told`), the tools its latest request
 offered the model (`offered`), the ids of the turn of Claude Code's that answered it (`ids`), how its telling was found
 to be that turn's (`matched`: `id`, or `behind` for words run as the turn behind the one told), and why the order of
-the brain's turns was lost while it was in flight (`order_lost`), or with the error that failed it. Each clear (`brain.clear`), the Escape and then the Ctrl-C hands presses to stop what Claude Code runs and empty its input, runs from the stop until its Ctrl-C has gone, with whether it was for a turn (`for_turn`), how long it waited before reading whether Claude Code held anything still, to keep its Ctrl-C clear of Claude Code's exit (`spaced`), and how long from the Escape until it read Claude Code holding nothing (`stopped_in`, never less than `spaced`), or with the error that failed it. Its Ctrl-C goes whether or not Claude Code stopped: one that did not is pressed once the stop's time has passed. What Claude Code's turns are is the model's to read: its session is a session of the
+the brain's turns was lost while it was in flight (`order_lost`), or with the error that failed it; a turn untaken says
+what the take's last look found (`untaken`: `words`, `empty`, `changing`; `no_input`, `bash_mode` or `keys_held`, why its prompt took no keys; `unread` where the screen could
+not be read, or `unlooked` where no look had finished) and whether it was pasted first (`pasted`), never the screen. Each clear (`brain.clear`), the Escape and then the Ctrl-C hands presses to stop what Claude Code runs and empty its input, runs from the stop until its Ctrl-C has gone, with whether it was for a turn (`for_turn`), how long it waited before reading whether Claude Code held anything still, to keep its Ctrl-C clear of Claude Code's exit (`spaced`), and how long from the Escape until it read Claude Code holding nothing (`stopped_in`, never less than `spaced`), or with the error that failed it. Its Ctrl-C goes whether or not Claude Code stopped: one that did not is pressed once the stop's time has passed. What Claude Code's turns are is the model's to read: its session is a session of the
 one model of a turn (`core/reducer.py`), in a `Sessions` of its own (`brain.process.model`), fed as a working session's
 is: its hooks, each applied by the same `Reader.hooked` as a working session's, answered once it is applied, and its
 Stop held as a working session's is, and its status and transcript by the same `Reader`, on its period and through now
@@ -1776,8 +1788,11 @@ home the session reports to is given its window by name. It is launched trusting
 (`--settings` with `enableAllProjectMcpServers`), as the dialog's "use this and all future MCP servers" would, since that
 dialog holds a session before it can join; one the user turned down stays down. The tool returns once the registry holds
 a session whose process the window started, so it can be staged for at once, with its id and pane, or an error saying
-why: the folder is no whole path, no tmux, `claude` ended first, it has not joined in 30 seconds (usually a dialog, whose
-pane it shows), or it joined outside fritter. A session started has been told nothing: what the user wants of it is
+why: the folder is no whole path, no tmux, `claude` ended first (how, as tmux says), it has not joined in 30 seconds, or
+it joined outside fritter. A pane is named with its tmux server's socket, as list_sessions names one, since a pane is
+found only on its own server. One not joined names its pane, and the first screen Claude Code holds it at as its cause
+where the state that `claude` runs on, by the environment its process was started with, says it has not been through
+that screen: its onboarding, then the folder's trust question (`hands.sessions.claudestate`); never what the pane shows. A session started has been told nothing: what the user wants of it is
 staged and sent as any prompt is. Each start is a `session.start` event.
 
 **Closing a session.** The brain's `close_session` tool ends the sessions it is given, all together, as its

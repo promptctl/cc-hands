@@ -1,5 +1,6 @@
 """The tmux hands asks the user's servers through: the one found on the PATH as the run starts, or none."""
 
+import signal
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,8 @@ from fakechildren import NOT_THERE, FakeChildren, exited
 from hands.core.effects import Command, Text
 from hands.core.session import CommandName, PromptText
 from hands.core.tmux import Pane, Unanswered
-from hands.sessions.terminals import Unconfirmed, Unopened, Untyped
+from hands.sessions.child import Exited, Signalled
+from hands.sessions.terminals import Dead, PaneState, Unconfirmed, UnknownSignal, Unopened, Untyped
 from hands.sessions.tmux import TYPING, NoTmux, TmuxTerminals, on_path
 from hands.virtualclock import VirtualClock
 
@@ -71,3 +73,35 @@ async def test_a_typing_tmux_stopped_after_its_first_key_may_have_typed_and_one_
     before = FakeChildren(VirtualClock(), {str(tmp_path / "tmux"): exited(1, err=b"can't find pane: %3\n")})
     with pytest.raises(Untyped, match=f"tmux at {SOCKET} did not type into pane %3: can't find pane: %3"):
         await TmuxTerminals(before, tmp_path / "tmux").type(pane, command)
+
+
+# As tmux 3.8 prints a pane's state: a dead one's exit status, or the signal that ended it by name, or by number where
+# it has no name for it. A dead pane it gives neither for is dead all the same, and a signal Python has no name for is
+# kept as tmux printed it.
+@pytest.mark.parametrize(
+    ("printed", "state"),
+    [
+        (b"0\t\t\n", "running"),
+        (b"1\t3\t\n", Dead(Exited(3))),
+        (b"1\t\tkill\n", Dead(Signalled(signal.SIGKILL))),
+        (b"1\t\t31\n", Dead(Signalled(signal.Signals(31)))),
+        (b"1\t\t\n", Dead(None)),
+        (b"1\t\tnosuchsignal\n", Dead(UnknownSignal("nosuchsignal"))),
+    ],
+)
+async def test_a_panes_state_is_what_tmux_prints_of_it_a_dead_ones_with_how_its_program_ended(
+    tmp_path: Path, printed: bytes, state: PaneState
+) -> None:
+    terminals = TmuxTerminals(
+        FakeChildren(VirtualClock(), {str(tmp_path / "tmux"): exited(0, out=printed)}), tmp_path / "tmux"
+    )
+    assert await terminals.state(SOCKET, "%3") == state
+
+
+async def test_a_pane_state_tmux_prints_none_of_is_unanswered_saying_what_it_printed(tmp_path: Path) -> None:
+    terminals = TmuxTerminals(
+        FakeChildren(VirtualClock(), {str(tmp_path / "tmux"): exited(0, out=b"dead\n")}), tmp_path / "tmux"
+    )
+    assert await terminals.state(SOCKET, "%3") == Unanswered(
+        f"tmux at {SOCKET} did not say whether pane %3 runs: it exited 0, printing {b'dead\n'!r}"
+    )

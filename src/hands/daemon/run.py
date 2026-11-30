@@ -36,7 +36,7 @@ from hands.brain.configdir import Unstartable
 from hands.brain.context import EVERY, LINE_TIME, Keeper, Kept, Store
 from hands.brain.fork import Newest
 from hands.brain.mcp import CallSpans, serve_mcp
-from hands.brain.process import Brain, BrainStart, Launch, Station, conversation, exited, workdir
+from hands.brain.process import Brain, BrainStart, Launch, Station, brain_ended, conversation, workdir
 from hands.brain.session import BrainSession
 from hands.brain.stage import BrainStage
 from hands.brain.usage import Usage
@@ -321,8 +321,7 @@ async def mind(
 
 async def outlived(brain: Brain) -> None:
     # [LAW:no-silent-failure] a brain that ends while hands runs leaves every question unanswered, so it stops the run.
-    code = await brain.exited()
-    raise RuntimeError(f"the brain ended while hands was running: {exited(code)}")
+    raise RuntimeError(f"{brain_ended(await brain.exited())} while hands was running")
 
 
 async def run(

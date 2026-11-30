@@ -16,6 +16,7 @@ what the login brings from the account.
 
 import asyncio
 import contextlib
+import enum
 import glob
 import hashlib
 import json
@@ -62,7 +63,7 @@ from hands.core.effects import (
 from hands.core.events import Ended, Ending, Event, Joined, Prompted, StartSource, Stopped, UnknownSource
 from hands.core.reducer import UNTOLD
 from hands.core.runningon import FoundOn, LaunchedOn, NoReport, RunningOn
-from hands.core.screen import Box, plain, typable
+from hands.core.screen import Box, Untypable, typable
 from hands.core.session import (
     DenyAndInterrupt,
     Keystroke,
@@ -85,8 +86,21 @@ from hands.core.tmux import Unanswered
 from hands.core.trace import Span
 from hands.core.wire import ApiRoute, Direct, MainTurn, Observed, Sent, ThroughProxy, tool_names
 from hands.sessions.audit import LoginReported, Record
-from hands.sessions.child import Children, ChildrenOn, Exited, Lost, NeverStarted, Ran, Unreaped, said
-from hands.sessions.files import replace_whole
+from hands.sessions.child import (
+    ERR_CHARS,
+    Children,
+    ChildrenOn,
+    Exited,
+    Lost,
+    NeverStarted,
+    Ran,
+    Signalled,
+    Unreaped,
+    facts,
+    said,
+    tail,
+)
+from hands.sessions.files import Unread, replace_whole
 from hands.sessions.heartbeat import LOGIN_EXPIRED, Degradation
 from hands.sessions.hookconfig import BRAIN_HOOKS, BRAIN_REPLY_BY_SECONDS, TAKE_SECONDS, brain_hook
 from hands.sessions.hooks import Hook, PermissionHook, hook_output, parse_own_hook
@@ -216,6 +230,19 @@ ESCAPE_SECONDS = 4.0
 # model's wait past an idle for the record of how the turn ended (UNTOLD). [LAW:one-source-of-truth] the model's two
 # bounds are the model's, so a change to either moves this one.
 INTERRUPT_SECONDS = ESCAPE_SECONDS + READ_SECONDS + UNTOLD / 1000
+
+
+@dataclass(frozen=True)
+class Bound:
+    """[LAW:one-source-of-truth] The launch's one bound: when its start began, and how long it has to come up."""
+
+    began: float
+    seconds: float
+
+    @property
+    def by(self) -> float:
+        return self.began + self.seconds
+
 
 # The chord that sends the brain's prompt. Return is the yes of every dialog; Ctrl-Q, bound to the prompt's submit in the
 # brain's own keybindings, resolves to that submit or to nothing in every context, so no turn hands types can answer a
@@ -446,11 +473,34 @@ def brain_session(config_dir: Path) -> str:
     return f"hands-brain-{hashlib.sha256(str(config_dir.resolve()).encode()).hexdigest()[:8]}"
 
 
-# The brain's exit code when its pane ended without fritter's status: the session was ended under it, or the pane's
-# shell killed. Outside the 0-255 any exit status is, so never one fritter could exit with.
-PANE_ENDED = 256
 # How long the pane's end waits before it looks again for the status its shell writes, while the shell runs.
 PANE_LOOK_SECONDS = 0.02
+
+
+@dataclass(frozen=True)
+class FritterEnded:
+    """fritter ended without writing how its Claude Code ended: it could not be run, failed, or was itself ended before
+    its Claude Code was. `ending` is fritter's own, as its pane's shell saw it."""
+
+    ending: Exited | Signalled
+
+
+# [LAW:types-are-the-program] How what the brain's pane ran ended: its Claude Code, as fritter wrote it (fritter's
+# `--ended`), or fritter itself, where it wrote nothing of its Claude Code.
+type RanEnding = Exited | Signalled | FritterEnded
+
+
+@dataclass(frozen=True)
+class StoppedByHands:
+    """hands ended the brain's tmux session and the brain ended with it: hands told its pane's shell so before it ended
+    the session, and the hangup then reached that shell while fritter ran. `ending` is how what it ran ended then."""
+
+    ending: RanEnding
+
+
+@dataclass(frozen=True)
+class KilledByHands:
+    """hands killed the brain's pane, which had not ended STOP_SECONDS after hands ended its session."""
 
 
 @dataclass(frozen=True)
@@ -461,22 +511,124 @@ class Unkilled:
     reason: str
 
 
-# How the brain's pane ended as hands stopped it: of its own once its session was ended, or by a kill of its group once
-# it had not within STOP_SECONDS; or that it could not be killed.
-type PaneEnd = Literal["ended", "killed"] | Unkilled
+@dataclass(frozen=True)
+class HungUp:
+    """The brain's pane was closed under it: a hangup reached its shell while fritter ran, hands having told it of no
+    end, as tmux sends one when the pane's session, window or the pane itself is ended. `ending` is how what it ran
+    ended then."""
 
-# [LAW:types-are-the-program] how the brain's run ended, as hands heard it: the exit code of what ran on hands'
-# terminal (`exited`), or that hands let go of its pane unended.
-type BrainExit = int | Unkilled
+    ending: RanEnding
 
 
-def pane_ended(end: PaneEnd) -> dict[str, Fact]:
-    """[LAW:nothing-unseen] how the brain's pane ended, as the event it was stopped in records it."""
-    match end:
-        case Unkilled(reason=reason):
-            return {"pane": "unkilled", "unkilled": reason}
-        case "ended" | "killed":
-            return {"pane": end}
+@dataclass(frozen=True)
+class NoStatus:
+    """The brain's pane's shell ended without writing how fritter ended: it was killed."""
+
+
+@dataclass(frozen=True)
+class NeverRan:
+    """The brain's pane's shell never ran: tmux made no session for it, or the shell ended before its first line."""
+
+
+@dataclass(frozen=True)
+class Unreadable:
+    """A file of the brain's workspace that tells how it ended, its pane's shell's `status` or fritter's `ended`, as
+    hands could not read it: what was `written` in it, or why it could not be read. Either is hands' own bug, as each is
+    written whole by hands' own code."""
+
+    file: Literal["status", "ended"]
+    written: str | Unread
+
+
+# [LAW:types-are-the-program] How the brain ended, as hands, its pane's shell and fritter saw it: how what the pane ran
+# ended, of itself or after the hangup that ended it; the cause hands saw where no status was written; or that hands let
+# go of its pane unended.
+type BrainEnding = (
+    Exited
+    | Signalled
+    | FritterEnded
+    | StoppedByHands
+    | KilledByHands
+    | Unkilled
+    | HungUp
+    | NoStatus
+    | NeverRan
+    | Unreadable
+)
+
+# The file of the brain's workspace in which hands tells its pane's shell, before it ends the brain's session, that the
+# hangup coming is hands'.
+STOPPING = "stopping"
+# The file of the brain's workspace fritter writes how its Claude Code ended in.
+ENDED = "ended"
+
+# What the pane's shell writes as fritter ends: its status, and who hung the shell up while fritter ran, where anything
+# did: hands, as it told the shell it would, or anything else.
+_STATUS = re.compile(r"(?P<code>\d{1,3})(?: (?P<by>stopped|hungup))?\n")
+# What fritter writes of how its Claude Code ended: its exit's code, or the number of the signal that ended it.
+_ENDED = re.compile(r"(?P<how>exited|signalled) (?P<number>\d{1,3})\n")
+
+
+def brain_ending(written: str | Unread | None, ended: str | Unread | None, ran: bool, killed: bool) -> BrainEnding:
+    """[LAW:parse-dont-validate] How the brain ended, read once: from what its pane's shell `written` as fritter ended,
+    and what fritter wrote it `ended` with, each None where nothing was written; whether that shell `ran`, having written
+    its pid; and whether hands `killed` its pane."""
+    match written:
+        case None if killed:
+            return KilledByHands()
+        case None:
+            return NoStatus() if ran else NeverRan()
+        case Unread():
+            return Unreadable("status", written)
+        case str():
+            pass
+    if (status := _STATUS.fullmatch(written)) is None:
+        return Unreadable("status", written)
+    match _ran(int(status["code"]), written, ended):
+        case Unreadable() as unreadable:
+            return unreadable
+        case ending:
+            pass
+    match status["by"]:
+        case None:
+            # It ended of itself, whatever hands had told the shell since.
+            return ending
+        case "stopped":
+            return StoppedByHands(ending)
+        case _:
+            return HungUp(ending)
+
+
+def _ran(code: int, written: str, ended: str | Unread | None) -> RanEnding | Unreadable:
+    """How what the pane ran ended: as fritter wrote its Claude Code `ended`, or, where it wrote nothing, as fritter's own
+    status `code`, of the status the pane's shell `written`, says it ended."""
+    match ended:
+        case None:
+            # [LAW:parse-dont-validate] fritter exits of its own only with its failures' codes, all under 128, and with
+            # its Claude Code's only once it has written how that ended: a status over 128 is the shell's 128 and the
+            # signal that ended fritter itself, which the shell's `$?` cannot say otherwise.
+            if code <= 128:
+                return FritterEnded(Exited(code))
+            own = _signal(code - 128)
+            return Unreadable("status", written) if own is None else FritterEnded(Signalled(own))
+        case Unread():
+            return Unreadable("ended", ended)
+        case str():
+            pass
+    if (how := _ENDED.fullmatch(ended)) is None:
+        return Unreadable("ended", ended)
+    number = int(how["number"])
+    if how["how"] == "exited":
+        return Exited(number)
+    return Unreadable("ended", ended) if (died := _signal(number)) is None else Signalled(died)
+
+
+def _signal(number: int) -> signal.Signals | None:
+    """The signal of `number`, None where the platform has none of it."""
+    try:
+        return signal.Signals(number)
+    except ValueError:
+        return None
 
 
 # What tmux says to a kill-session for a session it does not hold, on a server that runs or one that does not.
@@ -495,9 +647,20 @@ class Wrote:
 def _whole(command: str, path: Path) -> str:
     """[LAW:single-enforcer] the shell line that writes what `command` prints to `path` whole: into a file beside it, then
     moved into place, so hands never reads one half-written. Each file the pane's shell writes for hands (pane.sh) is
-    written so, and read so: `_wrote`, `InTmux._ended`, `InTmux.shown`, `InTmux.screen`."""
+    written so, and read so: `_wrote`, `_written`, `InTmux.screen`."""
     written = path.with_name(f"{path.name}.new")
     return f"{command} > {shlex.quote(str(written))} && mv {shlex.quote(str(written))} {shlex.quote(str(path))}"
+
+
+def _written(path: Path) -> str | Unread | None:
+    """What a file of the brain's workspace holds, None where it is not there, or why it could not be read."""
+    try:
+        # Read as bytes are, so a byte hands' own code never writes is shown where the file is said, not raised.
+        return path.read_text(errors="backslashreplace")
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return Unread(str(error))
 
 
 def _wrote(path: Path) -> Wrote | None:
@@ -542,9 +705,11 @@ class InTmux:
         # Each read once it is written: the pane's shell writes each pid once.
         self._shell: Wrote | None = None
         self._fritter: Wrote | None = None
+        # Whether hands killed the brain's pane, which then writes nothing of how fritter ended.
+        self._killed = False
         # Why hands let go of the pane unended, once it has (`stop`).
         self._let_go: asyncio.Future[Unkilled] = asyncio.get_running_loop().create_future()
-        self.exit = asyncio.ensure_future(self._end())
+        self.exit: asyncio.Future[BrainEnding] = asyncio.ensure_future(self._end())
 
     @property
     def shell(self) -> Wrote | None:
@@ -581,14 +746,23 @@ class InTmux:
             case str() as shown:
                 return shown
 
-    def shown(self) -> str:
-        """The last lines the pane showed: as it ended, once it has, else as hands' client draws it."""
+    @property
+    def err(self) -> str | Unread:
+        """The end of what the brain's launch wrote to its stderr: tmux's refusal of its session, the launch's own when
+        fritter could not be run, and fritter's failures; or why it could not be read. None of it is a screen, since its
+        Claude Code draws on the pty fritter gives it."""
         try:
-            return (self._workspace / "shown").read_text().rstrip()
+            with (self._workspace / "err").open("rb") as err:
+                # Only the end is read: a brain that ran for days may have written much more than is said of it.
+                _ = err.seek(max(0, err.seek(0, os.SEEK_END) - ERR_CHARS * 4))
+                return tail(err.read().decode(errors="replace"))
         except FileNotFoundError:
-            return self._client.shown()
+            return ""
+        except OSError as error:
+            # [LAW:no-silent-failure] what reads it goes on to end the brain's turns: a stderr unread is said, not raised.
+            return Unread(str(error))
 
-    async def _end(self) -> BrainExit:
+    async def _end(self) -> BrainEnding:
         """[LAW:single-enforcer] the pane's end as hands hears it: its own, or hands letting go of it unended. hands
         watches no pane it let go of."""
         heard = asyncio.ensure_future(self._ended())
@@ -598,7 +772,9 @@ class InTmux:
             await cancel_and_wait(heard)
         return self._let_go.result() if heard.cancelled() else heard.result()
 
-    async def _ended(self) -> int:
+    async def _ended(self) -> BrainEnding:
+        """[LAW:parse-dont-validate] How the brain ended, read once, as its pane's shell wrote it and as hands sent it
+        an end."""
         # The client exits once the pane has written fritter's status, or the session is gone without it.
         await asyncio.shield(self._client.exit)
         # The client lets go as the session ends, which may be before the pane's shell has written fritter's status: it is
@@ -619,19 +795,28 @@ class InTmux:
                         )
                     refused = True
             await self._children.clock.sleep(PANE_LOOK_SECONDS)
-        # The pane's shell moves the status into place whole (pane.sh), so one there is fritter's code.
-        try:
-            return int((self._workspace / "status").read_text())
-        except FileNotFoundError:
-            return PANE_ENDED
+        # The pane's shell moves the status into place whole (pane.sh), and fritter its Claude Code's ending before it
+        # exits, so each there is whole, and the ending is there before the status is.
+        return brain_ending(
+            _written(self._workspace / "status"), _written(self._workspace / ENDED), shell is not None, self._killed
+        )
 
-    async def stop(self) -> PaneEnd:
+    async def stop(self) -> None:
         """Stop hands' client, then end the session, which hangs up fritter, and wait for its status; the pane's
-        processes are killed once it has not ended within STOP_SECONDS. Returns how the pane ended, or why it could not be
-        killed.
+        processes are killed once it has not ended within STOP_SECONDS. How it ended, or why hands let go of it unended,
+        is its `exit`'s.
 
         [LAW:no-ambient-temporal-coupling] the client first: a client stopped while it is still making the session
         would otherwise make it after the session was ended, and leave the brain running in it."""
+        # [LAW:no-ambient-temporal-coupling] told to the pane's shell before the client's stop, whose end destroys a
+        # session nobody is attached to: the shell reads it as the hangup comes, so the hangup that follows is hands'.
+        try:
+            (self._workspace / STOPPING).touch()
+        except OSError as error:
+            # [LAW:no-silent-failure] the brain is stopped all the same, and what its ending cannot say is said here.
+            logger.error(
+                f"could not tell the brain's pane that hands stops it, so its ending cannot say the stop was hands': {error}"
+            )
         stopped = await self._client.stop()
         if isinstance(stopped, Unreaped | Lost):
             # [LAW:no-silent-failure] the session is ended all the same, and the client's own end is said.
@@ -640,22 +825,25 @@ class InTmux:
         try:
             async with self._children.clock.timeout(STOP_SECONDS):
                 await asyncio.shield(self.exit)
-                return "ended"
+                return
         except TimeoutError:
             pass
-        match end := self._kill():
-            case Unkilled():
-                # [LAW:no-silent-failure] said by whoever stops the pane, never raised over what its stop may be cleaning
-                # up after, and its exit.
-                self._let_go.set_result(end)
-            case "ended" | "killed":
+        match self._kill():
+            case Unkilled() as unkilled:
+                # [LAW:no-silent-failure] the pane's exit, said by whatever reads it, never raised over what its stop may
+                # be cleaning up after.
+                self._let_go.set_result(unkilled)
+            case "killed":
+                # [LAW:no-ambient-temporal-coupling] set with nothing awaited since the kill, so the ending read next is
+                # of a pane killed.
+                self._killed = True
+            case "ended":
                 pass
         await asyncio.shield(self.exit)
-        return end
 
-    def _kill(self) -> PaneEnd:
-        """Kill the group the pane's shell leads, fritter in it, unless a later process took the shell's pid: how the
-        pane ended, by the kill or of its own before it, or why it could not be killed."""
+    def _kill(self) -> Literal["ended", "killed"] | Unkilled:
+        """Kill the group the pane's shell leads, fritter in it, unless a later process took the shell's pid: whether
+        the kill reached the pane, or it had ended of its own before it, or why it could not be killed."""
         if (shell := self.shell) is None:
             # A shell yet to write its pid has started nothing of the brain's: it writes it before fritter.
             return "ended"
@@ -699,8 +887,8 @@ async def in_tmux(
     """Run a slim Claude Code's command on `account` in the brain's tmux session on the user's default tmux server, the one
     `tmux attach` reaches, so a person can watch it and type into it.
 
-    `workspace` is a private directory, new to each start, for the two scripts, the pane's pid, and fritter's status: a
-    pane's command goes through tmux, which caps one near 16 KB, and the brain's instruction rides its argv."""
+    `workspace` is a private directory, new to each start, for the two scripts, the pane's pid, and fritter's status and
+    stderr: a pane's command goes through tmux, which caps one near 16 KB, and the brain's instruction rides its argv."""
     inherited = untapped(station.inherited)
     tmux = shutil.which("tmux", path=inherited.get("PATH"))
     if tmux is None:
@@ -752,25 +940,33 @@ async def in_tmux(
         f"{_whole('echo $$', pid)}\n"
         f"{_whole('echo "$TMUX_PANE"', workspace / 'pane_id')}\n"
         # A hangup reaches only the pane's shell, its session's leader, on macOS: passed on to fritter, which the
-        # shell waits on for its status. Run in the background so the wait can be broken by the hangup, with the
-        # pane's terminal for its input, which a background command is otherwise not given.
-        "trap 'kill -HUP \"$fritter\" 2>/dev/null' HUP\n"
-        f'env -i TERM="$TERM" TMUX="$TMUX" TMUX_PANE="$TMUX_PANE" {shlex.join([sys.executable, "-I", "-c", launch, str(workspace / "env"), *argv])} <&0 &\n'
+        # shell waits on for its status, and said with that status and with who hung it up, read as it comes: hands,
+        # which says so in STOPPING before it ends the session, or anything else. fritter is run in the background so
+        # the wait can be broken by the hangup, with the pane's terminal for its input, which a background command is
+        # otherwise not given. Its stderr, the launch's and then fritter's own, goes on the end of the workspace's
+        # (`InTmux.err`), the pane's terminal keeping its output alone.
+        f'env -i TERM="$TERM" TMUX="$TMUX" TMUX_PANE="$TMUX_PANE" {shlex.join([sys.executable, "-I", "-c", launch, str(workspace / "env"), *argv])} <&0 2>>{shlex.quote(str(workspace / "err"))} &\n'
         "fritter=$!\n"
+        # Armed once fritter's pid is known, so every hangup the trap takes is passed on. One that comes before ends the
+        # shell, whose end as the terminal's controlling process hangs up fritter, in its process group, and leaves no
+        # status, as is so. A kill that fails finds fritter already gone, whose status the wait has all the same.
+        f"stopping={shlex.quote(str(workspace / STOPPING))}\n"
+        "by=\n"
+        'trap \'if [ -e "$stopping" ]; then by=" stopped"; else by=" hungup"; fi; kill -HUP "$fritter" 2>/dev/null\' HUP\n'
         f"{_whole('echo "$fritter"', workspace / 'fritter')}\n"
         # A wait the hangup broke off says 128+HUP; fritter is waited on again until the shell has its status, which a
         # wait for a child already collected answers 127 to.
         'wait "$fritter"; code=$?\n'
         'while [ "$code" -gt 128 ]; do wait "$fritter" 2>/dev/null; again=$?; [ "$again" -eq 127 ] && break; code=$again; done\n'
-        # What the pane showed as fritter ended, kept past the pane: what hands' client drew is tmux's repaint of it.
-        # Kept only when it was read: a pane already gone leaves what hands' client drew as the word.
-        f"{_whole(f'{shlex.quote(tmux)} -S {shlex.quote(str(socket))} capture-pane -p -J -t "$TMUX_PANE"', workspace / 'shown')}\n"
-        # fritter's status.
-        f"{_whole('echo $code', status)}\n"
+        # fritter's status, and who hung it up. The hangup the shell's own end of the session sends it next changes nothing
+        # written.
+        f"{_whole('echo "$code$by"', status)}\n"
         f'{shlex.quote(tmux)} -S {shlex.quote(str(socket))} kill-session -t "$TMUX_PANE"\n'
     )
     tmuxed = shlex.join([tmux, "-S", str(socket)])
     # In hands' own environment, never the brain's: a server this client starts gives the user's own windows its environment.
+    # What tmux says to the commands that make the session, a refusal among them, goes on the end of the workspace's
+    # stderr (`InTmux.err`), ahead of what the pane's launch writes there.
     (workspace / "client.sh").write_text(
         f"{tmuxed} "
         + shlex.join(
@@ -819,6 +1015,7 @@ async def in_tmux(
                 "on",
             ]
         )
+        + f" 2>>{shlex.quote(str(workspace / 'err'))}"
         # Attached again while the brain runs, as a person may detach every other client; never sizing the window, which
         # is the size of whoever watches it.
         + f"\nwhile [ ! -e {shlex.quote(str(status))} ] && {tmuxed} has-session -t ={session} 2>/dev/null; do {tmuxed} attach-session -f ignore-size -t ={session} || sleep 0.2; done\n"
@@ -838,8 +1035,98 @@ class StopUnrecorded(Exception):
     """The brain's Claude Code did not stop the turn hands pressed Escape for, as the model reads it: the stop is no stop."""
 
 
+class Seen(enum.Enum):
+    """[LAW:types-are-the-program] What one look at the brain's screen found of a prompt that takes keys, as `typable`
+    reads it, in the words an Untaken says it in: never the screen, so no error can quote one."""
+
+    WORDS = "its prompt holding words"
+    EMPTY = "its prompt empty"
+    # Two captures SETTLE_SECONDS apart showed input boxes that differ.
+    CHANGING = "its prompt being drawn"
+
+
+# [LAW:types-are-the-program] What one look at the brain's screen found: a prompt that takes keys, as it was, or why the
+# prompt takes none.
+type Found = Seen | Untypable
+
+
 class Untaken(Exception):
-    """The brain was typed a turn and never took it: it is on a screen that is not its input."""
+    """The brain was not typed a turn within its take, or was typed one and never took it: it is on a screen that is not
+    its input. `found` is what the take's last look found: never the screen, so no error can quote one."""
+
+    def __init__(self, said: str, found: Found | BrainGone | None) -> None:
+        super().__init__(said)
+        self.found = found
+
+
+class TypedNothing(Untaken):
+    """[LAW:types-are-the-program] The brain was typed no turn within its take of `take` seconds: no look found its prompt
+    empty before it ran out, and one that found it so as it ran out types nothing. `found` is what the last look to
+    finish found, None where none had; a look that could not read the screen raised BrainGone, the take's end."""
+
+    def __init__(self, take: float, found: Found | None) -> None:
+        looked = (
+            "no look at its screen had finished"
+            if found is None
+            else f"the last look at its screen found {_finding(found)}"
+        )
+        # Only where Claude Code's first screens are among what draws no prompt input.
+        hint = (
+            "; if it is on one of Claude Code's first screens, `hands login` answers them"
+            if found == "no_input"
+            else ""
+        )
+        super().__init__(f"the brain was typed no turn in {take:g}s: {looked}{hint}", found)
+
+
+class NotTaken(Untaken):
+    """[LAW:types-are-the-program] The brain was typed a turn and did not take it within its take of `take` seconds.
+    `found` is what a look then found, or the BrainGone that stopped it reading the screen. [LAW:no-silent-failure] it
+    claims no cause it cannot tell apart: words at the prompt are a chord that sent nothing (as an edit to the brain's
+    keybindings.json leaves it) or words Claude Code has yet to read; an empty prompt, a dialog that dropped the paste or
+    a turn Claude Code took whose hook has yet to come."""
+
+    def __init__(self, take: float, found: Found | BrainGone) -> None:
+        super().__init__(
+            f"the brain did not take the turn typed into it in {take:g}s; a look then found {_finding(found)}", found
+        )
+
+
+def _finding(found: Found | BrainGone) -> str:
+    """[LAW:one-source-of-truth] What a look found, as an Untaken says it."""
+    match found:
+        case BrainGone():
+            return f"nothing, as {found}"
+        case Seen():
+            return found.value
+        case "no_input":
+            return "no prompt input"
+        case "bash_mode":
+            return "its prompt in bash mode"
+        case "keys_held":
+            return "its prompt with the keys held below it"
+
+
+def _seen(box: Box | Untypable) -> Found:
+    """[LAW:one-source-of-truth] What `typable`'s reading of one capture is, as a look says it."""
+    match box:
+        case Box(drafted=drafted):
+            return Seen.WORDS if drafted else Seen.EMPTY
+        case _:
+            return box
+
+
+def _seen_fact(seen: Found | BrainGone | None) -> str:
+    """[LAW:one-source-of-truth] What a take's last look found, as the `untaken` fact its turn's event carries."""
+    match seen:
+        case Seen():
+            return seen.name.lower()
+        case str():
+            return seen
+        case BrainGone():
+            return "unread"
+        case None:
+            return "unlooked"
 
 
 class NotLoggedIn(Exception):
@@ -1324,20 +1611,22 @@ class BrainTerminal(Protocol):
     """The terminal the brain's Claude Code runs in, as the brain reads and ends it: `InTmux`, or a test's."""
 
     @property
-    def exit(self) -> "asyncio.Future[BrainExit]":
-        """Its process's exit code, once it has ended; or why hands let go of it unended."""
+    def exit(self) -> "asyncio.Future[BrainEnding]":
+        """How its process ended, once it has; or why hands let go of it unended."""
         ...
 
     async def screen(self) -> str:
-        """What it shows now, its attributes kept as SGR."""
+        """What it shows now, its attributes kept as SGR: read to act on, never to be said."""
         ...
 
-    def shown(self) -> str:
-        """The last lines it showed."""
+    @property
+    def err(self) -> str | Unread:
+        """What its fritter has written to its stderr, which holds nothing of its screen, or why it could not be read."""
         ...
 
-    async def stop(self) -> PaneEnd:
-        """Ends it, and returns how it ended once its exit is in: its process's, or that hands let go of it unended."""
+    async def stop(self) -> None:
+        """Ends it, and returns once its exit is in, as its `exit` says: its process's end, or that hands let go of it
+        unended."""
         ...
 
 
@@ -1439,8 +1728,7 @@ class Brain:
 
     @property
     def shell(self) -> int:
-        """The pane's shell, which runs fritter and outlives it to write what the pane showed and fritter's status into
-        the brain's socket dir."""
+        """The pane's shell, which runs fritter and outlives it to write fritter's status into the brain's socket dir."""
         return self._shell
 
     async def ask(self, text: str, asks: Callable[[Asked], None]) -> BrainEnded:
@@ -1450,7 +1738,7 @@ class Brain:
         while True:
             # An end already heard is the reason, whether or not a stop came after it.
             if self._exit.done():
-                raise BrainGone(f"the brain had ended before it was asked: {exited(self._exit.result())}")
+                raise BrainGone(f"{brain_ended(self._exit.result())} before it was asked")
             if self._shutdown is not None:
                 raise BrainGone("the brain was being stopped when it was asked")
             if self._turn is None:
@@ -1660,6 +1948,10 @@ class Brain:
                     fail(f"the brain's turn ended in error: {error}")
                 case BrainStopped():
                     annotate(stopped=True)
+                case Untaken(found=found) as untaken:
+                    # [LAW:nothing-unseen] what the take's last look found, and whether the turn was pasted.
+                    annotate(untaken=_seen_fact(found), pasted=turn.pasted)
+                    fail(f"the brain failed the turn: {untaken}")
                 case failed:
                     fail(f"the brain failed the turn: {failed}")
 
@@ -1684,28 +1976,49 @@ class Brain:
         # [LAW:no-ambient-temporal-coupling] one take, from the first look at the screen until Claude Code says it took the
         # turn or ended it.
         sleeping = asyncio.ensure_future(self._clock.sleep(turn.take))
+        began, looks, pause, emptied = self._clock.now(), 0, 0.0, 0
+        # [LAW:dataflow-not-control-flow] what the last look to finish found, the take's own value: a look the take cut
+        # off found nothing.
+        last: Found | None = None
         try:
             # [LAW:single-enforcer] words in the input, whatever left them there (a turn not taken, a person at the pane, an
             # earlier run), are deleted before the paste, so none joins the turn. The look only reads; what is typed, the
             # input's holder types here, whole, so no key of a look the pause cut off reaches the brain after the take.
             # [LAW:no-ambient-temporal-coupling] the last look before the paste comes after every held dialog is refused:
             # a dialog Claude Code held back for the draft, drawn once it empties, is waited on as any is.
-            while True:
-                looking = asyncio.ensure_future(self._at_prompt())
-                try:
-                    await asyncio.wait({looking, sleeping}, return_when=asyncio.FIRST_COMPLETED)
-                finally:
-                    await cancel_and_wait(looking)
-                # A take that ran out as the prompt showed types nothing: the turn would be Claude Code's with nobody waiting.
-                if looking.cancelled() or sleeping.done():
-                    # [LAW:no-silent-failure] what the screen showed instead is the reason, read with the input still held.
-                    raise Untaken(
-                        f"the brain's screen showed no empty prompt to type the turn at in {turn.take:g}s; if it is on one of Claude Code's first screens, `hands login` answers them; it showed:\n{await self._shown()}"
-                    )
-                box = looking.result()
-                if not box.drafted:
-                    break
-                await self._emptied(box)
+            try:
+                while True:
+                    looks += 1
+                    looking = asyncio.ensure_future(self._look(pause))
+                    try:
+                        await asyncio.wait({looking, sleeping}, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        await cancel_and_wait(looking)
+                    # A look that finished counts, even as the take runs out; one that could not read the screen raises.
+                    found = None if looking.cancelled() else looking.result()
+                    if found is not None:
+                        last = _seen(found) if isinstance(found, Box) else found
+                    # A take that ran out as the prompt showed types nothing: the turn would be Claude Code's with nobody waiting.
+                    if sleeping.done():
+                        # [LAW:no-silent-failure] what the last look found is the reason, as `typable` read it, never the screen.
+                        raise TypedNothing(turn.take, last)
+                    match found:
+                        case Box(drafted=False):
+                            break
+                        case Box() as box:
+                            # [LAW:nothing-unseen] on the turn's own event: how many rows of words the input held over
+                            # the take's passes, which the turn would have joined. The words themselves are the screen's,
+                            # which hands cannot tell the meaning of, so they go nowhere.
+                            emptied += box.input
+                            annotate(emptied=emptied)
+                            await self._emptied(box)
+                            pause = 0.0
+                        case _:
+                            pause = LOOK_SECONDS
+            finally:
+                # [LAW:nothing-unseen] how long the turn waited for the prompt, and how many looks that took, found or not:
+                # a turn typed at once reads 1.
+                annotate(at_prompt_after=round(self._clock.now() - began, 3), looks=looks)
             # Written whole, never cut off by the take: a write cancelled here would still reach the brain from its
             # thread, as a turn nobody waits on.
             turn.pasted = True
@@ -1716,17 +2029,10 @@ class Brain:
                 sleeping.result()
             if not (turn.taken.done() or turn.answered.done()):
                 # The screen is read before the take is judged again: Claude Code may take the turn as it is read.
-                shown = await self._shown()
+                seen = await self._looked()
                 if not (turn.taken.done() or turn.answered.done()):
-                    # [LAW:no-silent-failure] the screen says why, read with the input still held: words left at the prompt
-                    # are a submit chord that no longer sends it, as an edit to the brain's keybindings.json leaves it; an
-                    # empty prompt, a dialog drawn as the turn was pasted, which dropped it.
-                    self._over(
-                        turn,
-                        Untaken(
-                            f"the brain did not take the turn typed into it in {turn.take:g}s; it showed:\n{shown}"
-                        ),
-                    )
+                    # [LAW:no-silent-failure] what a look then finds is the reason, read with the input still held.
+                    raise NotTaken(turn.take, seen)
         finally:
             await cancel_and_wait(sleeping)
             # [LAW:no-silent-failure] a pause that failed, however the take ended, says so, and is not taken for the time
@@ -1739,8 +2045,6 @@ class Brain:
         the cursor's row, Ctrl-K takes the line break after it and Ctrl-H the one before, joining a neighbouring row
         into it. They are the text input's own editing keys, which stop no turn and arm no exit
         (docs/claude-code-behavior.md). Whether they emptied it is the next look's to say."""
-        # [LAW:nothing-unseen] on the turn's own event: what the input held that the turn would have joined.
-        annotate(emptied=box.rows)
 
         def empty(typist: BrainTypist) -> None:
             for key in _EMPTY_ROW * box.input:
@@ -1749,31 +2053,27 @@ class Brain:
         # Written whole, in one call, as the paste is.
         await self._type(empty)
 
-    async def _at_prompt(self) -> Box:
-        """The input box, once the brain's screen, settled, shows a turn would go into its prompt (`typable`): two captures
-        SETTLE_SECONDS apart whose input boxes agree, the second taken only once the first shows one. The sleeps set
-        only how often hands looks; no outcome turns on them."""
-        began, looks = self._clock.now(), 0
-        try:
-            while True:
-                looks += 1
-                if (first := typable(await self._claude.screen())) is not None:
-                    await self._clock.sleep(SETTLE_SECONDS)
-                    if typable(await self._claude.screen()) == first:
-                        return first
-                await self._clock.sleep(LOOK_SECONDS)
-        finally:
-            # [LAW:nothing-unseen] how long the turn waited for the prompt, and how many reads that took, found or not: a
-            # turn typed at once reads 1.
-            annotate(at_prompt_after=round(self._clock.now() - began, 3), looks=looks)
+    async def _look(self, pause: float) -> Box | Found:
+        """One look at the brain's screen, `pause` after the last: the input box its prompt shows, once two captures
+        SETTLE_SECONDS apart agree on one (`typable`), the second taken only once the first shows one; or what it found
+        instead. The sleeps set only how often hands looks; no outcome turns on them."""
+        if pause:
+            await self._clock.sleep(pause)
+        if not isinstance(first := typable(await self._claude.screen()), Box):
+            return first
+        await self._clock.sleep(SETTLE_SECONDS)
+        # [LAW:one-source-of-truth] the second capture's own reading where its prompt takes no keys: a dialog drawn since.
+        if not isinstance(second := typable(await self._claude.screen()), Box):
+            return second
+        return first if second == first else Seen.CHANGING
 
-    async def _shown(self) -> str:
-        """The brain's screen, for an Untaken's reason: a screen that cannot be read says so there, and never stands in
-        for the turn not taken."""
+    async def _looked(self) -> Found | BrainGone:
+        """What a look at the brain's screen finds now, for an Untaken's reason: a screen that cannot be read says so
+        there, and never stands in for the turn not taken."""
         try:
-            return plain(await self._claude.screen())
+            return _seen(typable(await self._claude.screen()))
         except BrainGone as error:
-            return f"(nothing: {error})"
+            return error
 
     async def _clear(self, turn: _Turn | None) -> None:
         """Stops whatever Claude Code runs and empties its input, with the input held, for `turn`, and returns once the
@@ -1808,8 +2108,7 @@ class Brain:
             annotate(spaced=round(spacing, 3))
             # Taken once Claude Code holds nothing of what it ran: every turn it ran told, and nothing of it waiting in its
             # queue. The Escape alone stops it, in up to half a second on CI (promptctl-testing-px1f.6i5).
-            # [LAW:no-silent-failure] still held past INTERRUPT_SECONDS, it was not stopped, and says what Claude Code
-            # showed.
+            # [LAW:no-silent-failure] still held past INTERRUPT_SECONDS, it was not stopped, and says what the model holds.
             waiting = asyncio.ensure_future(self._told_out())
             try:
                 await wait_first(self._clock, (waiting, self._exit), INTERRUPT_SECONDS)
@@ -1818,9 +2117,9 @@ class Brain:
             unstopped: StopUnrecorded | None = None
             if waiting.cancelled():
                 if self._exit.done():
-                    raise BrainGone("the brain exited while hands stopped what it ran")
+                    raise BrainGone(f"{brain_ended(self._exit.result())} while hands stopped what it ran")
                 unstopped = StopUnrecorded(
-                    f"the brain's Claude Code did not stop what hands pressed Escape for in {INTERRUPT_SECONDS:g}s: the model holds {self._modelled()}; it showed:\n{self._claude.shown()}"
+                    f"the brain's Claude Code did not stop what hands pressed Escape for in {INTERRUPT_SECONDS:g}s: the model holds {self._modelled()}"
                 )
             else:
                 waiting.result()
@@ -1918,15 +2217,15 @@ class Brain:
             case _:
                 pass
 
-    async def started(self, by: float) -> None:
+    async def started(self, bound: Bound) -> None:
         """Returns once the launch's own start is applied, the conversation it launched in held. Raises Unstartable,
-        saying which, when the brain is adrift or its Claude Code ends first, or no start comes by `by`, the launch's
-        deadline. [LAW:no-silent-failure] hands' own reading of the brain failing is no reason the conversation cannot come
+        saying which, when the brain is adrift or its Claude Code ends first, or no start comes within `bound`, the
+        launch's. [LAW:no-silent-failure] hands' own reading of the brain failing is no reason the conversation cannot come
         up, as a launch it failed would let the conversation go: it is said as the brain is waited on (`exited`), and by a
         launch that fails for its own reason."""
         # [LAW:no-ambient-temporal-coupling] the first of them ends the wait, so a start is up the moment it is applied and
         # a launch that cannot come up fails the moment hands knows it.
-        await wait_first(self._clock, (self._launch_started, self._adrift, self._exit), by - self._clock.now())
+        await wait_first(self._clock, (self._launch_started, self._adrift, self._exit), bound.by - self._clock.now())
         # Before the start: a start applied in a conversation that could not be held is adrift all the same (`_entered`).
         if self._adrift.done():
             raise Unstartable(str(self._adrift.exception()))
@@ -1938,7 +2237,11 @@ class Brain:
             else f"hands' reading of the brain had failed ({type(failed).__name__}: {failed}), and "
         )
         raise _unstarted(
-            self._exit, self._claude.shown(), f"{unread}the brain's Claude Code had posted no start of its session"
+            self._clock,
+            bound,
+            self._exit,
+            self._claude.err,
+            f"{unread}the brain's Claude Code had posted no start of its session",
         ) from failed
 
     def _read_failure(self) -> BaseException | None:
@@ -1946,26 +2249,28 @@ class Brain:
         reading = self._reading
         return reading.exception() if reading.done() and not reading.cancelled() else None
 
-    async def reported(self, by: float) -> RunningOn | NoReport:
+    async def reported(self, bound: Bound) -> RunningOn | NoReport:
         """The plugin's report of the model and the context its session has used, once the start is applied: Claude Code
         raises its session.start only once its SessionStart hook is answered (docs/claude-code-behavior.md). Or why there is
-        none hands could read by `by`, the launch's deadline. Raises Unstartable where the brain is adrift or its Claude
+        none hands could read within `bound`, the launch's. Raises Unstartable where the brain is adrift or its Claude
         Code ended first, as `started` does: a brain gone or answering nobody is no brain up."""
-        await wait_first(self._clock, (self._reported, self._adrift, self._exit), by - self._clock.now())
+        await wait_first(self._clock, (self._reported, self._adrift, self._exit), bound.by - self._clock.now())
         if self._adrift.done():
             raise Unstartable(str(self._adrift.exception()))
         if self._reported.done():
             return self._reported.result()
         if self._exit.done():
-            raise _unstarted(self._exit, self._claude.shown(), f"hands' plugin had posted no {SESSION_START}")
+            raise _unstarted(
+                self._clock, bound, self._exit, self._claude.err, f"hands' plugin had posted no {SESSION_START}"
+            )
         # [LAW:no-silent-failure] hands says the context used is not known, never a figure nobody reported.
         logger.error(
             f"the brain's Claude Code reported no model or context used by its launch's deadline: hands' plugin posted no {SESSION_START}"
         )
         return "late"
 
-    async def exited(self) -> BrainExit:
-        """Waits for the brain to end, and returns its exit code, or why hands let go of it unended; the line that says it ended is written once, however many
+    async def exited(self) -> BrainEnding:
+        """Waits for the brain to end, and returns how it did; the line that says it ended is written once, however many
         wait. Raises what stopped the model reading the brain's turns, if that came first: no turn's end would be heard;
         or that the brain is adrift (`_adrift`)."""
         await asyncio.wait(
@@ -2010,7 +2315,7 @@ class Brain:
                     # [LAW:no-silent-failure] the terminal is ended however the wait for its work went, a loop's end
                     # cancelling it among them: its pane would otherwise run on in a session nothing else ends.
                     async with self._input:
-                        annotate(**pane_ended(await self._claude.stop()))
+                        await self._claude.stop()
                         await asyncio.shield(self._exit)
                 annotate(waited_after_exit=await self.drained())
 
@@ -2018,24 +2323,23 @@ class Brain:
         # [LAW:no-silent-failure] a key the terminal refuses raises Untyped, or Unconfirmed where it never answers, which no turn's end catches: `_broke` says it.
         await asyncio.to_thread(typing, self._typist)
 
-    async def _run_out(self, up: Begun) -> BrainExit:
+    async def _run_out(self, up: Begun) -> BrainEnding:
         # [LAW:nothing-unseen] the brain's run, from fritter starting its Claude Code to its process's end, is one event as it ends:
-        # its exit code, and the last of what it showed on its terminal; or that hands stopped waiting for its end.
+        # how it ended, and the end of what its launch wrote to its stderr; or that hands stopped waiting for its end.
         with unit("brain.run", self._record, up):
-            match end := await asyncio.shield(self._claude.exit):
-                case Unkilled(reason=reason):
-                    annotate(unkilled=reason)
-                case int(code):
-                    annotate(code=code)
-            annotate(pid=self.pid, shown=self._claude.shown())
+            how = await asyncio.shield(self._claude.exit)
+            annotate(pid=self.pid, **_ending_facts(how), **_err_facts(self._claude.err))
+            if isinstance(how, Unreadable):
+                # [LAW:no-silent-failure] hands' own bug: the run fails saying so, and every turn is still ended.
+                fail(brain_ended(how))
             # Nothing is left to interrupt, and every dialog it held is answered all the same.
-            self._sessions.hear(Ending(self._session.id(), DenyAndInterrupt(f"the brain ended: {exited(end)}")))
+            self._sessions.hear(Ending(self._session.id(), DenyAndInterrupt(brain_ended(how))))
             # [LAW:no-silent-failure] a turn that can never end is said to have failed, not left waiting.
-            gone = f"the brain ended before it answered: {exited(end)}"
+            gone = f"{brain_ended(how)} before it answered"
             self._claude_turns.failed(BrainGone(gone))
             if self._turn is not None:
                 self._over(self._turn, BrainGone(gone))
-        return end
+        return how
 
     async def posted(self, event: str, body: bytes) -> Mapping[str, object]:
         """A hook the brain posted, to the path of its event, as it was posted, and the body its post is answered with:
@@ -2451,7 +2755,7 @@ class Brain:
             self._turn = None
         if turn.answered.done():
             return
-        if isinstance(outcome, Untaken) and turn.pasted:
+        if isinstance(outcome, NotTaken):
             self._untaken = turn
         # A broken turn ends with what broke it, whatever ended it: its Stop, its stop's Escape, or the brain's exit.
         match outcome if turn.broken is None else turn.broken:
@@ -2544,21 +2848,31 @@ async def start(
                 # A unix socket's path is capped near 104 bytes on macOS, so not under the brain's own directory.
                 sockets = Path(tempfile.mkdtemp(prefix="hands-brain-"))
                 taken.callback(shutil.rmtree, sockets)
-                # Every wait for the brain is bounded by `by`, from the spawn to its own start; the spawn's own tmux
-                # commands each by tmux's answer, so the launch is over by whichever ends later.
-                by = clock.now() + START_SECONDS
+                # [LAW:single-enforcer] every wait for the brain is bounded by `bound`, from the spawn to its own start;
+                # the spawn's own tmux commands each by tmux's answer, so the launch is over by whichever ends later.
+                bound = Bound(clock.now(), START_SECONDS)
                 running = await in_tmux(
                     children,
                     pseudoterminals,
                     processes,
                     station,
                     launch.account,
-                    [str(fritter), "--socket-dir", str(sockets), "--", *command(launch, listener.url)],
+                    [
+                        str(fritter),
+                        "--socket-dir",
+                        str(sockets),
+                        "--ended",
+                        str(sockets / ENDED),
+                        "--",
+                        *command(launch, listener.url),
+                    ],
                     sockets,
                 )
                 held.push_async_callback(_pane_stopped, running)
                 annotate(tmux_session=brain_session(station.config_dir))
-                typist, wrapper, shell = await _until(clock, running, by, partial(_typist, running, processes, sockets))
+                typist, wrapper, shell = await _until(
+                    clock, running, bound, partial(_typist, running, processes, sockets)
+                )
                 annotate(pid=wrapper)
                 brain = Brain(
                     running,
@@ -2584,10 +2898,10 @@ async def start(
                 # it launched in held, so the next start resumes what this one says. The brain answers every hook from
                 # here, in whichever order the two come, since Claude Code may wait on its start before it turns its
                 # input on.
-                await _until(clock, running, by, partial(_input_up, typist))
-                await brain.started(by)
+                await _until(clock, running, bound, partial(_input_up, typist))
+                await brain.started(bound)
                 # Where nothing hands could read was reported, the model is only the one the brain was launched on.
-                reported = await brain.reported(by)
+                reported = await brain.reported(bound)
                 running_on = reported if isinstance(reported, RunningOn) else LaunchedOn(station.model, reported)
                 annotate(**_found(running_on))
                 # Up: the brain is its caller's to stop.
@@ -2627,24 +2941,25 @@ def _found(running_on: FoundOn) -> dict[str, Fact]:
 
 async def _pane_stopped(running: InTmux) -> None:
     """Stop the brain's pane, the event it is stopped in saying how it ended."""
-    annotate(**pane_ended(await running.stop()))
+    await running.stop()
+    annotate(**_ending_facts(running.exit.result()))
 
 
 class _NotYet(Exception):
     """What a launch still waits for, said by what it asked."""
 
 
-async def _until[T](clock: Clock, running: InTmux, by: float, ready: Callable[[], Awaitable[T]]) -> T:
-    """What `ready` finds once the brain's launch has it, asked again until `by` or the brain's end. `ready` raises
-    _NotYet, saying what it still waits for, while it has nothing: what the launch fails saying."""
+async def _until[T](clock: Clock, running: InTmux, bound: Bound, ready: Callable[[], Awaitable[T]]) -> T:
+    """What `ready` finds once the brain's launch has it, asked again until `bound` runs out or the brain ends. `ready`
+    raises _NotYet, saying what it still waits for, while it has nothing: what the launch fails saying."""
     waiting = "the brain had not started"
-    while clock.now() < by and not running.exit.done():
+    while clock.now() < bound.by and not running.exit.done():
         try:
             return await ready()
         except _NotYet as still:
             waiting = str(still)
         await clock.sleep(0.05)
-    raise _unstarted(running.exit, running.shown(), waiting)
+    raise _unstarted(clock, bound, running.exit, running.err, waiting)
 
 
 def _sockets_under(sockets: Path) -> list[Path]:
@@ -2694,22 +3009,105 @@ async def _input_up(typist: Typist) -> None:
         raise _NotYet(f"the brain had not turned its input on ({error})") from error
 
 
-def _unstarted(exit: asyncio.Future[BrainExit], shown: str, waiting: str) -> Unstartable:
-    """[LAW:one-source-of-truth] a launch that did not come up, ended by the brain's end or by its deadline, as every wait
-    of the launch says it. What the brain's terminal showed says why: a fritter that could not be run at all fails there,
-    in the shell it was run by."""
+def _unstarted(
+    clock: Clock, bound: Bound, exit: asyncio.Future[BrainEnding], err: str | Unread, waiting: str
+) -> Unstartable:
+    """[LAW:one-source-of-truth] A launch that did not come up, ended by the brain's end or by its `bound` running out,
+    said the same way by every wait of the launch: what it waited for and for how long, how the brain ended if it had,
+    and the end of what its launch wrote to its stderr. That is where a session tmux refused, a fritter that could not
+    be run, or one that failed on its own, says why."""
     if exit.done():
-        return Unstartable(f"{exited(exit.result())} while {waiting}; it showed:\n{shown}")
-    return Unstartable(f"{waiting} after {START_SECONDS:.0f}s; it showed:\n{shown}")
+        why = f"{brain_ended(exit.result())} while {waiting}, {clock.now() - bound.began:.1f}s into its start"
+    else:
+        why = f"{waiting} after {bound.seconds:g}s"
+    match err:
+        case Unread(reason=reason):
+            return Unstartable(f"{why}; its stderr could not be read: {reason}")
+        case "":
+            return Unstartable(why)
+        case str():
+            return Unstartable(f"{why}; its stderr: {err}")
 
 
-def exited(end: BrainExit) -> str:
-    """How the brain's run ended, as the exit code of what ran on hands' terminal says it, or hands letting go of it."""
-    match end:
+def _err_facts(err: str | Unread) -> dict[str, Fact]:
+    """The facts the brain's run carries of what its launch wrote to its stderr: its end, or why it could not be read."""
+    return {"err_unread": err.reason} if isinstance(err, Unread) else {"err": err}
+
+
+def _ending_facts(how: BrainEnding) -> dict[str, Fact]:
+    """[LAW:one-source-of-truth] The facts the brain's run carries of how it ended: one `ending` naming the arm, and how
+    what its pane ran ended, as `child.facts` writes a child's: its Claude Code's `exit_code` or `signal`, or, where
+    fritter wrote none, fritter's own, as `fritter_exit_code` or `fritter_signal`."""
+    match how:
+        case Exited() | Signalled():
+            return facts(how)
+        case FritterEnded():
+            return {"ending": "fritter_ended", **_ran_facts(how)}
+        case StoppedByHands(ending=ending):
+            return {"ending": "stopped", **_ran_facts(ending)}
+        case KilledByHands():
+            return {"ending": "killed"}
         case Unkilled(reason=reason):
-            return f"hands let go of its pane: {reason}"
-        case int(code):
-            return "the brain's tmux session was ended under it" if code == PANE_ENDED else f"fritter exited ({code})"
+            return {"ending": "unkilled", "unkilled": reason}
+        case HungUp(ending=ending):
+            return {"ending": "hung_up", **_ran_facts(ending)}
+        case NoStatus():
+            return {"ending": "no_status"}
+        case NeverRan():
+            return {"ending": "never_ran"}
+        case Unreadable(file=file, written=written):
+            return {
+                "ending": "unreadable",
+                **({f"{file}_unread": written.reason} if isinstance(written, Unread) else {file: tail(written)}),
+            }
+
+
+def _ran_facts(ending: RanEnding) -> dict[str, Fact]:
+    """How what the brain's pane ran ended, as facts beside the `ending` that names the arm."""
+    match ending:
+        case Exited() | Signalled():
+            return {name: fact for name, fact in facts(ending).items() if name != "ending"}
+        case FritterEnded(ending=own):
+            return {f"fritter_{name}": fact for name, fact in _ran_facts(own).items()}
+
+
+def brain_ended(how: BrainEnding) -> str:
+    """[LAW:one-source-of-truth] How the brain ended, in the one wording every error that says it uses."""
+    match how:
+        case Exited() | Signalled() | FritterEnded():
+            return _ran_said(how)
+        case StoppedByHands():
+            return "the brain was stopped by hands"
+        case KilledByHands():
+            return f"the brain was killed by hands, not having ended {STOP_SECONDS:.0f}s after hands ended its session"
+        case Unkilled(reason=reason):
+            return f"hands let go of the brain's pane, which had not ended {STOP_SECONDS:.0f}s after hands ended its session: {reason}"
+        case HungUp(ending=ending):
+            return f"the brain's tmux pane was closed under it, and {_ran_said(ending)}"
+        case NoStatus():
+            return "the brain's pane ended without a status from its shell"
+        case NeverRan():
+            return "the brain's pane never ran"
+        case Unreadable(file=file, written=Unread(reason=reason)):
+            return f"the brain's {_UNREADABLE[file]} could not be read: {reason}"
+        case Unreadable(file=file, written=written):
+            return f"the brain's {_UNREADABLE[file]} is one hands cannot read: {tail(str(written))!r}"
+
+
+# What each file that tells how the brain ended is, as its errors name it.
+_UNREADABLE: Mapping[Literal["status", "ended"], str] = {
+    "status": "pane's status",
+    "ended": "fritter's record of how its Claude Code ended",
+}
+
+
+def _ran_said(ending: RanEnding) -> str:
+    """How what the brain's pane ran ended, said as the brain's own end, or as fritter's where it wrote none."""
+    match ending:
+        case Exited() | Signalled():
+            return f"the brain {said(ending)}"
+        case FritterEnded(ending=own):
+            return f"fritter {said(own)} without saying how the brain ended"
 
 
 def _child_of(table: Mapping[int, Process], pid: int) -> int | None:

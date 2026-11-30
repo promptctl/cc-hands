@@ -4,8 +4,10 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from fakepseudoterminals import NOT_FOUND, NOT_RUNNABLE, Asked, FakePseudoterminals, Shows
-from pseudoterminalcontract import VARIABLE, PseudoterminalsContract
+from fakepseudoterminals import NOT_FOUND, NOT_RUNNABLE, Asked, Exits, FakePseudoterminals, Hangs
+from pseudoterminalcontract import VALUE, VARIABLE, PseudoterminalsContract
+
+from hands.sessions.pseudoterminal import TERM
 
 
 class FakeWorld:
@@ -21,19 +23,23 @@ class FakeWorld:
     def environment(self) -> Mapping[str, str]:
         return {}
 
-    def program(self, name: str, shown: str, code: int) -> str:
-        self.fake.programs[name] = Shows(lambda _asked: shown, code)
+    def program(self, name: str, code: int) -> str:
+        self.fake.programs[name] = Exits(lambda _asked: code)
         return name
 
-    def echoing(self, name: str) -> str:
-        def echoed(asked: Asked) -> str:
-            return f"{asked.cwd}\n{asked.environment.get(VARIABLE, '')}\n{asked.environment['TERM']}\n"
+    def checking(self, name: str) -> str:
+        def checked(asked: Asked) -> int:
+            return (
+                0
+                if (asked.cwd, asked.environment.get(VARIABLE), asked.environment["TERM"]) == (self.folder, VALUE, TERM)
+                else 1
+            )
 
-        self.fake.programs[name] = Shows(echoed, 0)
+        self.fake.programs[name] = Exits(checked)
         return name
 
     def hung(self, name: str) -> str:
-        self.fake.programs[name] = Shows(lambda _asked: "")
+        self.fake.programs[name] = Hangs()
         return name
 
     def unfound(self) -> str:
@@ -60,7 +66,7 @@ async def test_a_start_of_a_program_the_test_stands_in_for_none_of_is_the_tests_
 
 
 async def test_each_start_is_kept_as_its_program_is_handed_it(tmp_path: Path) -> None:
-    fake = FakePseudoterminals({"claude": NOT_FOUND, "sh": Shows(lambda _asked: "")})
+    fake = FakePseudoterminals({"claude": NOT_FOUND, "sh": Hangs()})
     await fake.start(["claude", "--print"], tmp_path, {"HOME": "/h"})
     await fake.start(["sh"], tmp_path, {})
     assert fake.asked == [

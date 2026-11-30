@@ -11,11 +11,23 @@ import pytest
 from conftest import settled, taken
 from fakechildren import FakeChildren, exited
 from fakeprocesses import KILL, LAUNCHD, PROC_PID, FakeProcesses, Group, RefusingTable, Running, processes
-from fakepseudoterminals import FakePseudoterminals, Shows
+from fakepseudoterminals import Exits, FakePseudoterminals, Hangs
 
 from hands.brain.configdir import Unstartable
-from hands.brain.process import PANE_ENDED, PANE_LOOK_SECONDS, InTmux, Unkilled, Wrote, _brain_of, _child_of
-from hands.sessions.child import NeverStarted
+from hands.brain.process import (
+    PANE_LOOK_SECONDS,
+    BrainEnding,
+    FritterEnded,
+    InTmux,
+    KilledByHands,
+    NeverRan,
+    NoStatus,
+    Unkilled,
+    Wrote,
+    _brain_of,
+    _child_of,
+)
+from hands.sessions.child import Exited, NeverStarted
 from hands.sessions.processes import START_SLACK_SECONDS, parse_pid
 from hands.sessions.pseudoterminal import STOP_SECONDS
 from hands.virtualclock import VirtualClock
@@ -41,7 +53,9 @@ def _written(workspace: Path, ago: float = 0.0) -> float:
 async def _pane(clock: VirtualClock, workspace: Path, table: FakeProcesses, code: int | None) -> InTmux:
     """The brain's pane on `table`, its workspace `workspace`, shown by a client that has exited `code`, or that runs until
     it is stopped with None."""
-    client = await FakePseudoterminals({"/bin/sh": Shows(lambda _asked: "", code)}).start(["/bin/sh"], workspace, {})
+    client = await FakePseudoterminals({"/bin/sh": Hangs() if code is None else Exits(lambda _asked: code)}).start(
+        ["/bin/sh"], workspace, {}
+    )
     assert not isinstance(client, NeverStarted)
     return InTmux(
         FakeChildren(clock, {"tmux": exited(0)}),
@@ -70,20 +84,21 @@ async def test_a_pane_whose_shell_still_runs_ends_with_the_status_the_shell_writ
     assert not pane.exit.done()
     (tmp_path / "status").write_text("3\n")
     clock.advance_to(PANE_LOOK_SECONDS)
-    assert await pane.exit == 3
+    # No fritter wrote how a Claude Code ended: the status is its own.
+    assert await pane.exit == FritterEnded(Exited(3))
 
 
 @pytest.mark.parametrize(
-    "shell",
-    ["taken", "gone", "unwritten"],
+    ("shell", "ending"),
+    [("taken", NoStatus()), ("gone", NoStatus()), ("unwritten", NeverRan())],
     ids=[
         "its pid taken by a process started after the shell wrote it",
         "its pid no process's",
         "its pid never written",
     ],
 )
-async def test_a_pane_whose_shell_has_ended_without_a_status_has_ended_as_its_session_was(
-    tmp_path: Path, shell: str
+async def test_a_pane_whose_shell_has_ended_without_a_status_ended_with_no_status_or_never_ran(
+    tmp_path: Path, shell: str, ending: BrainEnding
 ) -> None:
     table = processes()
     if shell != "unwritten":
@@ -95,7 +110,7 @@ async def test_a_pane_whose_shell_has_ended_without_a_status_has_ended_as_its_se
     pane = await _pane(VirtualClock(), tmp_path, table, 0)
     await settled()
     assert pane.exit.done()
-    assert pane.exit.result() == PANE_ENDED
+    assert pane.exit.result() == ending
 
 
 async def test_a_pane_whose_shell_the_kernel_will_not_look_at_says_so_once_and_waits_for_its_status(
@@ -111,7 +126,7 @@ async def test_a_pane_whose_shell_the_kernel_will_not_look_at_says_so_once_and_w
     assert (pane.exit.done(), taken(errors)) == (False, [WAITED])
     (tmp_path / "status").write_text("3\n")
     clock.advance_to(2 * PANE_LOOK_SECONDS)
-    assert await pane.exit == 3
+    assert await pane.exit == FritterEnded(Exited(3))
 
 
 async def test_a_pane_not_ended_within_its_stop_has_the_group_its_shell_leads_killed_and_ends_then(
@@ -133,10 +148,10 @@ async def test_a_pane_not_ended_within_its_stop_has_the_group_its_shell_leads_ki
     clock.advance_to(STOP_SECONDS + PANE_LOOK_SECONDS)
     # The shell and fritter, in its group, are killed; the brain, on a terminal of its own, is fritter's to end.
     assert (await stopping, table.signalled, sorted(table.running), pane.exit.result()) == (
-        "killed",
+        None,
         [(Group(SHELL), signal.SIGKILL)],
         [LAUNCHD, CLAUDE],
-        PANE_ENDED,
+        KilledByHands(),
     )
 
 
@@ -158,7 +173,8 @@ async def test_a_pane_whose_shell_ended_and_whose_pid_another_process_took_as_it
     clock.advance_to(STOP_SECONDS)
     await settled()
     clock.advance_to(last + PANE_LOOK_SECONDS)
-    assert (await stopping, table.signalled, pane.exit.result()) == ("ended", [], PANE_ENDED)
+    # Its shell ended of its own, writing no status, and nothing was killed.
+    assert (await stopping, table.signalled, pane.exit.result()) == (None, [], NoStatus())
 
 
 @pytest.mark.parametrize(
@@ -187,12 +203,7 @@ async def test_a_pane_that_could_not_be_killed_is_let_go_of_unended_its_stop_say
     await clock.scheduled(STOP_SECONDS)
     clock.advance_to(STOP_SECONDS)
     # Its shell runs on, and its exit is that hands let go of it.
-    assert (await stopping, table.signalled, pane.exit.result(), taken(errors)) == (
-        Unkilled(reason),
-        [],
-        Unkilled(reason),
-        said,
-    )
+    assert (await stopping, table.signalled, pane.exit.result(), taken(errors)) == (None, [], Unkilled(reason), said)
 
 
 async def test_a_pane_whose_shell_is_gone_while_fritter_runs_in_its_group_has_the_group_killed(tmp_path: Path) -> None:

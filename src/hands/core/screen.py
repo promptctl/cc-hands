@@ -7,6 +7,7 @@ Pure: the capture is the input, and nothing here reads the screen.
 
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 # The prompt input's first row: `❯`, or `!` in bash mode, then U+00A0. tmux returns U+00A0 as its own character, and
 # Python's `strip` takes it for a space, so a row is matched before anything is stripped, and only ASCII spaces are.
@@ -30,6 +31,14 @@ class Box:
     rows: str
     input: int
     drafted: bool
+
+
+# [LAW:types-are-the-program] Why a turn pasted now would not go into Claude Code's prompt input, as one capture shows
+# it: `no_input`, no prompt row drawn as an input box's first row, as a dialog, an overlay or a startup screen has the
+# keys, or a prompt the rule does not read (another agent's name in place of `❯`, screen-reader mode); `bash_mode`, the
+# prompt row `!`, where a turn pasted would run as a shell command; `keys_held`, a select's cursor, the autocomplete list
+# or the history search below the prompt row holding the keys.
+type Untypable = Literal["no_input", "bash_mode", "keys_held"]
 
 
 def plain(shown: str) -> str:
@@ -93,10 +102,10 @@ def _styled(parameters: str, dim: bool, inverse: bool) -> tuple[bool, bool]:
     return dim, inverse
 
 
-def typable(shown: str) -> Box | None:
+def typable(shown: str) -> Box | Untypable:
     """The input box of the screen `shown`, a `-e` capture, from its top rule down, when a turn pasted now goes into Claude Code's prompt
     input: a prompt row is drawn as the box's first row, under its top rule, nothing below it holds the keys, and the
-    prompt is not in bash mode, where the turn would run as a shell command. None otherwise.
+    prompt is not in bash mode, where the turn would run as a shell command. Why not, otherwise.
 
     Only the box: what is drawn above it, a turn's spinner and streamed output, changes every frame while the prompt
     takes keys all along."""
@@ -105,15 +114,14 @@ def typable(shown: str) -> Box | None:
     # Transcript text above the box can show a prompt row too; Claude Code draws the input box last.
     found = [(at, prompt[1]) for at, row in enumerate(rows) if (prompt := _PROMPT.match(row))]
     if not found:
-        return None
+        return "no_input"
     at, pointer = found[-1]
-    if (
-        pointer != "❯"
-        or at == 0
-        or not rows[at - 1].lstrip(" ").startswith("─")
-        or any(_TAKEN.match(row) for row in rows[at + 1 :])
-    ):
-        return None
+    if at == 0 or not rows[at - 1].lstrip(" ").startswith("─"):
+        return "no_input"
+    if pointer != "❯":
+        return "bash_mode"
+    if any(_TAKEN.match(row) for row in rows[at + 1 :]):
+        return "keys_held"
     # The input's rows run from the prompt row to the box's closing rule, drawn in the prompt's column, where a draft's
     # own rows are indented past the prompt's `❯` and so never end it, whatever they start with.
     column = rows[at].index(pointer)

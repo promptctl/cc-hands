@@ -37,6 +37,7 @@ from hands.brain.stage import BrainStage
 from hands.clock import SYSTEM
 from hands.core.attention import Attention
 from hands.core.runningon import FoundOn
+from hands.core.screen import plain
 from hands.core.session import Runnable
 from hands.core.wire import SIDE_QUESTION_OPENING, Exchanged, Observed, Sent
 from hands.daemon.run import mind
@@ -176,11 +177,12 @@ class Hands:
     # What the brain's start found of the model it runs on.
     running_on: FoundOn
 
-    async def until(self, what: Callable[[], bool]) -> None:
+    async def until(self, what: Callable[[], bool | Awaitable[bool]]) -> None:
+        """Until `what` holds, a check of the moment or one that reads, as a read of the brain's screen does."""
         patience = asyncio.timeout(PATIENCE_SECONDS)
         try:
             async with patience:
-                while not what():
+                while not await _holds(what()):
                     # [LAW:no-silent-failure] a watch that ends stops hands' run, and an error the pipeline raises is said to
                     # the user, so here each fails the test with its reason, not a minute later as a timeout.
                     assert not self.errors, self.errors
@@ -195,8 +197,14 @@ class Hands:
             if not patience.expired():
                 raise
             # [LAW:no-silent-failure] a wait that runs out says where hands was: what it said, and what the brain was doing.
+            # [LAW:no-silent-failure] the wait's running out is the failure: a screen that cannot be read is said within it,
+            # whatever the read raised, never in its place.
+            try:
+                screen = await self.screen()
+            except Exception as unread:
+                screen = f"(unread: {unread!r})"
             raise AssertionError(
-                f"waited {PATIENCE_SECONDS:g}s: hands said {self.out.said()!r}, the brain's work {self.stage.work()!r}, after {len(self.sent)} requests through hands' proxy, the brain's screen:\n{self.shown()}"
+                f"waited {PATIENCE_SECONDS:g}s: hands said {self.out.said()!r}, the brain's work {self.stage.work()!r}, after {len(self.sent)} requests through hands' proxy, the brain's screen:\n{screen}"
             ) from None
 
     async def say(self, words: str) -> None:
@@ -227,9 +235,9 @@ class Hands:
             )
         )
 
-    def shown(self) -> str:
-        """The last lines the brain's terminal showed."""
-        return self._claude().shown()
+    async def screen(self) -> str:
+        """What the brain's terminal shows now, as text: for a test to wait on, and to say where a wait ran out."""
+        return plain(await self._claude().screen())
 
     def held(self) -> tuple[object, ...]:
         """The dialogs the brain's model holds now: what Claude Code has stacked, the first on its screen."""
@@ -269,6 +277,12 @@ class Hands:
 
     def _claude(self) -> Any:
         return self.stage._brain._claude
+
+
+async def _holds(held: bool | Awaitable[bool]) -> bool:
+    """[LAW:single-enforcer] the one place a check's shape is met, so no caller of `until` wraps a check of the moment
+    to wait on it as it waits on a read of the brain's screen."""
+    return held if isinstance(held, bool) else await held
 
 
 def _runnable(brain: Path) -> Runnable:

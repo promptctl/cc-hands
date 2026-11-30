@@ -61,15 +61,19 @@ from hands.brain.process import (
     Brain,
     BrainAnswered,
     BrainEnded,
+    BrainEnding,
     BrainGone,
     BrainStopped,
     BrainUp,
     Fresh,
+    FritterEnded,
+    HungUp,
     InTmux,
     Launch,
     NotLoggedIn,
     Resumed,
     Station,
+    StoppedByHands,
     StopUnrecorded,
     Untaken,
     _child_of,
@@ -111,7 +115,7 @@ from hands.daemon.run import mind
 from hands.daemon.starting import CannotStart
 from hands.sessions import wrapper
 from hands.sessions.audit import Entry, Record, segment
-from hands.sessions.child import Children, NeverStarted, SpawnedChildren
+from hands.sessions.child import Children, Exited, NeverStarted, Signalled, SpawnedChildren
 from hands.sessions.files import Unread
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import BRAIN_HOOKS, PERMISSION_HOOK_TIMEOUT_SECONDS, POST_TIMEOUT_SECONDS, relayed
@@ -886,7 +890,7 @@ async def test_every_claude_code_of_hands_own_runs_with_its_auto_updater_off(
             [str(recorder)],
             workspace,
         )
-        assert await running.exit == 0
+        assert await running.exit == FritterEnded(Exited(0))
     finally:
         shutil.rmtree(workspace)
     assert (tmp_path / "seen").read_text() == "updater=1"
@@ -1010,9 +1014,11 @@ async def test_a_turn_is_typed_behind_a_space_and_ends_at_its_stop_hook_and_the_
         launched.trace_id,
         launched.span_id,
     )
+    # Ended by hands' stop, which hung its pane up.
     assert ran.facts["pid"] == brain.pid
-    assert isinstance(ran.facts["code"], int)
-    assert isinstance(ran.facts["shown"], str)
+    assert ran.facts["ending"] == "stopped"
+    assert isinstance(ran.facts["err"], str)
+    assert "shown" not in ran.facts
     # Its stop is a part of its launch too, and says how much of the brain's own work it waited on.
     assert (shutdown.event, shutdown.outcome, shutdown.parent_id) == ("brain.shutdown", "ok", launched.span_id)
     assert isinstance(shutdown.facts["waited_on"], int)
@@ -1353,17 +1359,20 @@ async def test_a_dialog_still_drawn_after_it_was_answered_no_takes_no_key_and_th
 
 
 @pytest.mark.outside
-async def test_a_dialog_that_takes_the_paste_answers_nothing_and_the_turn_is_untaken_saying_what_the_screen_showed(
+async def test_a_dialog_that_takes_the_paste_answers_nothing_and_the_turn_is_untaken_saying_it_found_no_prompt_input(
     tmp_path: Path, fake_claude: Path, monkeypatch: pytest.MonkeyPatch, watch: Watch
 ) -> None:
     # A dialog committed between hands' look at the screen and Claude Code's read of the paste.
     monkeypatch.setenv("AMBUSH", "1")
     brain = await launched_brain(Sleeping(_chord_read(watch, tmp_path)), launch(tmp_path), lambda _entry: None)
     try:
-        with pytest.raises(Untaken, match=r"Do you want to create ambush.txt"):
+        with pytest.raises(
+            Untaken, match=r"did not take the turn typed into it in .*s; a look then found no prompt input"
+        ) as untaken:
             await asyncio.wait_for(brain.ask("hello", unasked), 10)
     finally:
         await brain.stop()
+    assert "ambush.txt" not in str(untaken.value)
     # Nothing is pressed to clear what the screen never showed: the dialog dropped the words.
     assert typed(tmp_path) == [["dropped", " hello"], ["unbound"]]
 
@@ -1384,18 +1393,20 @@ async def test_the_brains_keybindings_are_hands_own_written_whole_at_every_start
 
 
 @pytest.mark.outside
-async def test_a_turn_typed_after_its_keybindings_were_edited_to_unbind_the_chord_is_untaken_showing_its_words_at_the_prompt(
+async def test_a_turn_typed_after_its_keybindings_were_edited_to_unbind_the_chord_is_untaken_saying_its_prompt_held_words(
     tmp_path: Path, fake_claude: Path, watch: Watch
 ) -> None:
     brain = await launched_brain(Sleeping(_chord_read(watch, tmp_path)), launch(tmp_path), lambda _entry: None)
     try:
         # As a person's edit while the brain runs, which Claude Code reloads at once.
         (tmp_path / "brain" / "keybindings.json").write_text(json.dumps({"bindings": []}))
-        with pytest.raises(Untaken, match="did not take the turn typed into it") as untaken:
+        with pytest.raises(
+            Untaken, match=r"did not take the turn typed into it in .*s; a look then found its prompt holding words$"
+        ) as untaken:
             await asyncio.wait_for(brain.ask("hello", unasked), 10)
     finally:
         await brain.stop()
-    assert "❯  hello" in str(untaken.value)
+    assert "hello" not in str(untaken.value)
 
 
 @pytest.mark.outside
@@ -1587,7 +1598,7 @@ async def test_a_stop_claude_code_does_not_carry_out_fails_its_turn_saying_what_
         stopping.set()
         with pytest.raises(
             StopUnrecorded,
-            match=rf"did not stop what hands pressed Escape for in {re.escape(f'{INTERRUPT_SECONDS:g}')}s: the model holds Session\(.*turn=Opened\(turn='p1'.*it showed:",
+            match=rf"did not stop what hands pressed Escape for in {re.escape(f'{INTERRUPT_SECONDS:g}')}s: the model holds Session\(.*turn=Opened\(turn='p1'",
         ) as raised:
             await asyncio.wait_for(asking, 10)
         # The stop's Ctrl-C went only once its time had passed, never while Claude Code might still read it with the ESC
@@ -1658,28 +1669,35 @@ def test_text_passed_on_to_the_brain_is_typed_as_the_characters_it_shows() -> No
     assert pasted("cut \ud83d, whole \U0001f600") == "cut \\ud83d, whole \U0001f600"
 
 
+# A Claude Code that exits, and one a signal ends, which fritter writes as its signal: never as the 137 it exits with.
 @pytest.mark.outside
+@pytest.mark.parametrize(
+    ("turn", "ending", "said", "facts"),
+    [
+        ("die", Exited(3), "exited 3", {"ending": "exited", "exit_code": 3}),
+        ("crash", Signalled(signal.SIGKILL), "was ended by SIGKILL", {"ending": "signalled", "signal": "SIGKILL"}),
+    ],
+)
 async def test_a_brain_that_dies_mid_turn_fails_the_turn_and_says_once_how_it_ended(
-    tmp_path: Path, fake_claude: Path, watch: Watch
+    tmp_path: Path, fake_claude: Path, watch: Watch, turn: str, ending: BrainEnding, said: str, facts: dict[str, object]
 ) -> None:
     recorded: list[Entry] = []
     brain = await launched_brain(SYSTEM, launch(tmp_path), recorded.append)
     try:
         # Bounded, so a brain that never dies fails here, naming the wait it hung in.
         async with asyncio.timeout(TAKE_SECONDS * 2):
-            with pytest.raises(BrainGone, match="exited"):
-                await brain.ask("die", unasked)
-            assert await brain.exited() == 3
+            with pytest.raises(BrainGone, match=f"^the brain {said} before it answered$"):
+                await brain.ask(turn, unasked)
+            assert await brain.exited() == ending
             with pytest.raises(BrainGone, match="before it was asked"):
                 await brain.ask("anyone?", unasked)
     finally:
         # The watch that saw it die and this stop both wait on the one exit; a brain that did not die is ended here.
         await brain.stop()
     [ran] = events(recorded, "brain.run")
-    shown = ran.facts["shown"]
-    assert ran.facts["code"] == 3
-    assert isinstance(shown, str)
-    assert "bye" in shown
+    assert {name: ran.facts[name] for name in facts} == facts
+    # What its Claude Code drew as it ended is the screen's, and no event carries it.
+    assert "bye" not in repr(recorded)
 
 
 @pytest.mark.outside
@@ -1941,8 +1959,9 @@ async def test_a_brain_session_a_person_is_attached_to_outlives_hands_client_and
         assert tmux_at("has-session", "-t", f"={session}").returncode == 0
         await person.stop()
         await watch.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode != 0)
-        # Its fritter was hung up with the session.
-        assert await running.exit == 128 + signal.SIGHUP
+        # What the pane ran, no fritter, wrote no ending: it was hung up with the session, which hands had not asked
+        # for, and its pane's shell saw it ended by the hangup.
+        assert await running.exit == HungUp(FritterEnded(Signalled(signal.SIGHUP)))
     finally:
         await running.stop()
         shutil.rmtree(workspace)
@@ -1955,20 +1974,21 @@ async def test_the_brains_exit_is_its_fritters_status_whether_it_ends_itself_or_
 ) -> None:
     station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
-    assert (
-        await (
-            await in_tmux(
-                spawned_on(SYSTEM),
-                spawned_terminals(SYSTEM),
-                KERNEL,
-                station,
-                PLAN,
-                ["/bin/sh", "-c", "exit 3"],
-                workspace,
-            )
-        ).exit
-        == 3
+    # A line drawn on the pane and a line written to stderr, each made as it runs, so neither is in the scripts written.
+    drawing = "printf '%s%s\\n' 'drawn on ' 'the pane'; printf '%s%s\\n' 'said on ' 'stderr' >&2; exit 3"
+    exited = await in_tmux(
+        spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", drawing], workspace
     )
+    assert (await exited.exit, exited.err) == (FritterEnded(Exited(3)), "said on stderr")
+    # What the pane drew is kept nowhere: no file of the brain's workspace holds it.
+    holding = await asyncio.to_thread(
+        lambda: [
+            path.name
+            for path in workspace.iterdir()
+            if path.is_file() and "drawn on the pane" in path.read_text(errors="replace")
+        ]
+    )
+    assert holding == []
     (workspace / "status").unlink()
     (workspace / "pane").unlink()
     ended = await in_tmux(
@@ -1977,8 +1997,9 @@ async def test_the_brains_exit_is_its_fritters_status_whether_it_ends_itself_or_
     try:
         await watch.until(lambda: tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode == 0)
         tmux_at("kill-session", "-t", f"={brain_session(station.config_dir)}")
-        # The pane's shell outlives the hangup to say how fritter ended.
-        assert await ended.exit == 128 + signal.SIGHUP
+        # The pane's shell outlives the hangup to say what it ran was hung up, by something other than hands, and how
+        # it ended.
+        assert await ended.exit == HungUp(FritterEnded(Signalled(signal.SIGHUP)))
     finally:
         await ended.stop()
         shutil.rmtree(workspace)
@@ -2017,7 +2038,7 @@ async def test_a_person_who_detaches_hands_client_or_opens_a_window_beside_the_b
         # A window opened beside it does not keep the session once fritter ends.
         assert tmux_at("new-window", "-d", "-t", f"={session}:", "sleep 60").returncode == 0
         go.touch()
-        assert await running.exit == 5
+        assert await running.exit == FritterEnded(Exited(5))
         await person.exit
         await watch.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode != 0)
     finally:
@@ -2044,7 +2065,8 @@ async def test_a_stopped_brain_waits_for_its_fritters_status_and_leaves_no_sessi
         )
         await watch.until(ready.exists)
         await running.stop()
-        assert running.exit.result() == 7
+        # Stopped by hands, with the status what it ran ended with as the hangup reached it.
+        assert running.exit.result() == StoppedByHands(FritterEnded(Exited(7)))
         assert tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode != 0
     finally:
         shutil.rmtree(workspace)
@@ -2060,20 +2082,17 @@ async def test_the_brains_pane_has_none_of_the_tmux_servers_own_environment(tmp_
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     try:
         seen = tmp_path / "seen"
-        assert (
-            await (
-                await in_tmux(
-                    spawned_on(SYSTEM),
-                    spawned_terminals(SYSTEM),
-                    KERNEL,
-                    station,
-                    PLAN,
-                    ["/bin/sh", "-c", f'printf "%s" "${{ANTHROPIC_API_KEY-unset}} $CLAUDE_CONFIG_DIR" > {seen}'],
-                    workspace,
-                )
-            ).exit
-            == 0
-        )
+        assert await (
+            await in_tmux(
+                spawned_on(SYSTEM),
+                spawned_terminals(SYSTEM),
+                KERNEL,
+                station,
+                PLAN,
+                ["/bin/sh", "-c", f'printf "%s" "${{ANTHROPIC_API_KEY-unset}} $CLAUDE_CONFIG_DIR" > {seen}'],
+                workspace,
+            )
+        ).exit == FritterEnded(Exited(0))
         assert seen.read_text() == f"unset {tmp_path / 'brain'}"
     finally:
         tmux_at("kill-session", "-t", "=theirs")
@@ -2125,48 +2144,34 @@ async def test_a_hands_that_dies_without_stopping_its_claude_code_leaves_nothing
 
 
 @pytest.mark.outside
-async def test_a_fritter_that_cannot_be_run_is_refused_with_what_its_terminal_showed(
+async def test_a_fritter_that_cannot_be_run_is_refused_with_how_it_ended_and_what_its_launch_said(
     tmp_path: Path, fake_claude: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     unrunnable = tmp_path / "fritter"
     shutil.copy(fritter, unrunnable)
     unrunnable.chmod(0o644)
     monkeypatch.setattr(wrapper, "PACKAGED", unrunnable)
-    with pytest.raises(Unstartable, match=r"(?s)fritter exited \(126\).*[Pp]ermission denied"):
+    with pytest.raises(
+        Unstartable,
+        match=rf"^fritter exited 126 without saying how the brain ended while .*; its stderr: {re.escape(str(unrunnable))}: Permission denied$",
+    ):
         await launched_brain(SYSTEM, launch(tmp_path), lambda _entry: None)
 
 
 @pytest.mark.outside
-async def test_a_brain_that_never_turns_its_input_on_is_refused_with_what_it_showed_and_left_not_running(
+async def test_a_brain_that_never_turns_its_input_on_is_refused_saying_what_it_waited_for_and_left_not_running(
     tmp_path: Path, fake_claude: Path, monkeypatch: pytest.MonkeyPatch, watch: Watch
 ) -> None:
     monkeypatch.setattr("hands.brain.process.START_SECONDS", 1.0)
-    await asyncio.to_thread(fake_claude.write_text, "#!/bin/sh\necho stuck on a screen\nsleep 30\n")
-    # The start's second is up once the screen hands' client shows has the brain's echo, not a second after the start: on
-    # a loaded machine a second can pass before the pane is drawn, and the refusal would show only tmux's status line.
-    panes: list[InTmux] = []
-
-    async def recording(
-        children: Children,
-        pseudoterminals: Pseudoterminals,
-        processes: Processes,
-        station: Station,
-        account: Account,
-        argv: Sequence[str],
-        workspace: Path,
-    ) -> InTmux:
-        panes.append(await in_tmux(children, pseudoterminals, processes, station, account, argv, workspace))
-        return panes[-1]
-
-    monkeypatch.setattr("hands.brain.process.in_tmux", recording)
+    began = tmp_path / "began"
+    await asyncio.to_thread(fake_claude.write_text, f"#!/bin/sh\ntouch {began}\necho stuck on a screen\nsleep 30\n")
+    # The start's second runs from when its Claude Code began: on a loaded machine a second can pass before fritter has
+    # started it, and the refusal would say fritter had not started the brain.
     with pytest.raises(
-        Unstartable, match=r"(?s)had not turned its input on \(.*bracketed paste.*\) after 1s.*stuck on a screen"
-    ):
-        await launched_brain(
-            UntilShown(lambda: bool(panes) and "stuck on a screen" in panes[0].shown()),
-            launch(tmp_path),
-            lambda _entry: None,
-        )
+        Unstartable, match=r"(?s)^the brain had not turned its input on \(.*bracketed paste.*\) after 1s"
+    ) as unstartable:
+        await launched_brain(Held(began.exists), launch(tmp_path), lambda _entry: None)
+    assert "stuck on a screen" not in str(unstartable.value)
     await none_running(watch, tmp_path)
 
 
@@ -2182,9 +2187,27 @@ async def test_a_conversation_the_brain_cannot_come_up_in_is_let_go_so_the_next_
     (brain / "conversation").write_text("c1\n")
     transcript(brain, "c1")
     recorded: list[Entry] = []
-    with pytest.raises(Unstartable, match="No conversation found"):
+    # The start's second runs from when hands has seen the brain end, so on a loaded machine its bound never runs out first.
+    panes: list[InTmux] = []
+
+    async def recording(
+        children: Children,
+        pseudoterminals: Pseudoterminals,
+        processes: Processes,
+        station: Station,
+        account: Account,
+        argv: Sequence[str],
+        workspace: Path,
+    ) -> InTmux:
+        panes.append(await in_tmux(children, pseudoterminals, processes, station, account, argv, workspace))
+        return panes[-1]
+
+    monkeypatch.setattr("hands.brain.process.in_tmux", recording)
+    with pytest.raises(Unstartable, match=r"^the brain exited 0 while "):
         await launched_brain(
-            SYSTEM, replace(launch(tmp_path), conversation=conversation(brain, SessionId("n1"))), recorded.append
+            Held(lambda: bool(panes) and panes[0].exit.done()),
+            replace(launch(tmp_path), conversation=conversation(brain, SessionId("n1"))),
+            recorded.append,
         )
     [launched] = events(recorded, "brain.launch")
     assert (launched.outcome, launched.facts["conversation"], launched.facts["let_go"]) == ("failed", "resumed", "c1")
@@ -2901,6 +2924,27 @@ async def test_a_brain_that_exits_while_a_stop_waits_ends_the_turn_gone_not_unre
         await brain.stop()
 
 
+class Held(SystemClock):
+    """The machine's clock, held at the time it was first read until `going`, and running from there after: a bound
+    taken at that first read is counted from when what a test waits on had begun, however long that took."""
+
+    def __init__(self, going: Callable[[], bool]) -> None:
+        self._going = going
+        self._held: float | None = None
+        self._went: float | None = None
+
+    @override
+    def now(self) -> float:
+        now = super().now()
+        if self._held is None:
+            self._held = now
+        if self._went is None:
+            if not self._going():
+                return self._held
+            self._went = now
+        return self._held + (now - self._went)
+
+
 class Sleeping(SystemClock):
     """The machine's clock, but its sleeps pass as `sleep` says: a test holds a bound open until what it waits on is
     done, and lets every other sleep run its real time."""
@@ -2911,22 +2955,6 @@ class Sleeping(SystemClock):
     @override
     def sleep(self, seconds: float) -> asyncio.Future[None]:
         return asyncio.ensure_future(self._sleeping(seconds))
-
-
-class UntilShown(SystemClock):
-    """The machine's clock, held at the time it was first read until `shown`, and the machine's after: a deadline ahead of
-    that first read cannot come due before what a test waits on is on a screen, however long that takes."""
-
-    def __init__(self, shown: Callable[[], bool]) -> None:
-        self._shown = shown
-        self._held: float | None = None
-
-    @override
-    def now(self) -> float:
-        now = super().now()
-        if self._held is None:
-            self._held = now
-        return now if self._shown() else self._held
 
 
 def taking(take: Callable[[float], Awaitable[None]]) -> Sleeping:

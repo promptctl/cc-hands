@@ -14,9 +14,10 @@ from hands.core.effects import Command, Fritter, Input, Key, Text
 from hands.core.front import FrontUnread
 from hands.core.session import Keystroke
 from hands.core.tmux import Listed, Pane, Server, Unanswered
+from hands.sessions import child
 from hands.sessions.panes import socket_directory
 from hands.sessions.screen import FrontApp, FrontTab
-from hands.sessions.terminals import Opened, PaneState, Unconfirmed, Unopened, Untyped
+from hands.sessions.terminals import Dead, Opened, PaneState, Unconfirmed, Unopened, Untyped
 
 # How a program that asked for bracketed paste reads a paste, as tmux and fritter bracket it.
 PASTE_START, PASTE_END = "\x1b[200~", "\x1b[201~"
@@ -29,8 +30,8 @@ ROWS = 24
 @dataclass
 class FakePane:
     """A pane of a fake tmux server: its id, the device of its terminal, the tmux session and window it is in, the pid of
-    the process it runs, what its screen shows and what scrolled off it into history, whether its process ended and the
-    pane was kept (`dead`), what its program read of what was typed into it, and the variables its window was given."""
+    the process it runs, what its screen shows, how its process ended where it did and the pane was kept (`ended`), what
+    its program read of what was typed into it, and the variables its window was given."""
 
     id: str
     terminal: int
@@ -38,19 +39,23 @@ class FakePane:
     window: int = 0
     pid: int = 0
     screen: str = ""
-    history: str = ""
-    dead: bool = False
+    ended: child.Exited | child.Signalled | None = None
     read: str = ""
     # The variables the window was opened with, beyond its server's environment.
     environment: dict[str, str] = field(default_factory=dict[str, str])
 
-    def end(self) -> None:
-        """Its program ends and the pane is kept, as remain-on-exit keeps one in tmux 3.8: the screen, ROWS rows, scrolls
-        a row into history, and tmux writes its notice on the bottom row, under every row the program left empty."""
-        top, *rest = [*(rows := self.screen.split("\n")), *[""] * (ROWS - len(rows))]
-        self.history = "\n".join(part for part in (self.history, top) if part)
-        self.screen = "\n".join([*rest, f"{DEAD} (signal kill)"])
-        self.dead = True
+    def end(self, ending: child.Exited | child.Signalled) -> None:
+        """Its program ends as `ending` says and the pane is kept, as remain-on-exit keeps one in tmux 3.8: the screen,
+        ROWS rows, scrolls a row off, and tmux writes its notice on the bottom row, under every row the program left
+        empty."""
+        _, *rest = [*(rows := self.screen.split("\n")), *[""] * (ROWS - len(rows))]
+        match ending:
+            case child.Exited(code=code):
+                how = f"status {code}"
+            case child.Signalled(signal=died):
+                how = f"signal {died.name.removeprefix('SIG').lower()}"
+        self.screen = "\n".join([*rest, f"{DEAD} ({how})"])
+        self.ended = ending
 
 
 @dataclass(frozen=True)
@@ -140,7 +145,11 @@ class FakeTerminals:
                 return Listed({})
             case FakeServer(panes=panes):
                 return Listed(
-                    {pane.terminal: Pane(socket, pane.id, pane.session, pane.window) for pane in panes if not pane.dead}
+                    {
+                        pane.terminal: Pane(socket, pane.id, pane.session, pane.window)
+                        for pane in panes
+                        if pane.ended is None
+                    }
                 )
 
     async def clients(self, socket: Path) -> Mapping[int, int] | Unanswered:
@@ -163,15 +172,6 @@ class FakeTerminals:
             case Unanswered() as unanswered:
                 return unanswered
 
-    async def tail(self, socket: Path, pane: str, lines: int) -> str | Unanswered:
-        match self._shown(socket, pane):
-            case FakePane(history=history, screen=screen):
-                return "\n".join(
-                    [line for part in (history, screen) for line in part.split("\n") if line.strip()][-lines:]
-                )
-            case Unanswered() as unanswered:
-                return unanswered
-
     async def state(self, socket: Path, pane: str) -> PaneState | Unanswered:
         match self._asked(socket, "list-panes"):
             case Unanswered() as unanswered:
@@ -182,8 +182,8 @@ class FakeTerminals:
                 match server.pane(pane):
                     case None:
                         return "closed"
-                    case FakePane(dead=dead):
-                        return "dead" if dead else "running"
+                    case FakePane(ended=ended):
+                        return "running" if ended is None else Dead(ended)
 
     async def open(
         self,
@@ -213,7 +213,7 @@ class FakeTerminals:
                 )
             case FakeServer(answering=Answering()) as server if (
                 typed := server.pane(pane.id)
-            ) is not None and typed.dead:
+            ) is not None and typed.ended is not None:
                 raise Untyped(f"tmux at {pane.socket} did not type into pane {pane.id}: its program has exited")
             case FakeServer(answering=Answering()) as server if (typed := server.pane(pane.id)) is not None:
                 typed.read += keyed(input)

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
@@ -54,15 +55,24 @@ from hands.brain.process import (
     UNREAD,
     UNVOICED,
     Asked,
+    Bound,
     Brain,
     BrainAnswered,
-    BrainExit,
+    BrainEnding,
     BrainGone,
     BrainStopped,
-    PaneEnd,
+    FritterEnded,
+    HungUp,
+    KilledByHands,
+    NeverRan,
+    NoStatus,
+    StoppedByHands,
     Unkilled,
+    Unreadable,
     Untaken,
     _Turn,
+    brain_ended,
+    brain_ending,
 )
 from hands.brain.session import BrainSession
 from hands.core.effects import (
@@ -107,6 +117,8 @@ from hands.core.wire import MainTurn, Sent
 from hands.daemon import readiness
 from hands.sessions import heartbeat, statusfile
 from hands.sessions.audit import Entry, LoginReported, Record
+from hands.sessions.child import Exited, Signalled
+from hands.sessions.files import Unread
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import BRAIN_HOOKS
 from hands.sessions.hooks import hook_output
@@ -126,21 +138,66 @@ async def until(check: Callable[[], bool]) -> None:
     await patiently(check, lambda: None)
 
 
-async def test_a_turn_whose_screen_never_shows_the_prompt_is_untaken_saying_what_it_showed_with_nothing_typed() -> None:
+# A line of the conversation the brain's screen draws above its prompt, as Claude Code's does.
+DRAWN = "a line only the brain's screen holds"
+
+
+def _carrying(drawn: str, recorded: Sequence[Entry], *said: str) -> list[str]:
+    """What the brain said or recorded that carries `drawn`, text only its screen showed: hands acts on the screen and
+    says none of it, since it cannot tell what that text is."""
+    return [each for each in [*said, *map(repr, recorded)] if drawn in each]
+
+
+async def test_words_typed_again_after_the_input_was_emptied_are_emptied_too_and_counted_with_the_first() -> None:
+    recorded: list[Entry] = []
     clock = VirtualClock()
-    brain, keys = _built(clock)
+    brain, keys = _built(clock, recorded.append)
+    keys.claude_code.type("a person's words")
+    # A person types again as the first pass ends, so the next look finds words once more.
+    again: list[str] = []
+
+    def typed_again() -> None:
+        if not again:
+            again.append("more words")
+            keys.claude_code.type("more words")
+
+    keys.before["ctrl_h"] = typed_again
+    asking = asyncio.ensure_future(brain.ask("and now?", unasked))
+    for _ in range(3):
+        await passed(clock, SETTLE_SECONDS)
+    await until(lambda: len(keys.pressed) == 9)
+    clock.advance_to(TAKE_SECONDS)
+    with pytest.raises(Untaken):
+        await asking
+    assert [key.strip() for key in keys.pressed] == [*["ctrl_e", "ctrl_u", "ctrl_k", "ctrl_h"] * 2, "and now?"]
+    await until(lambda: len(events(recorded, "brain.turn")) == 1)
+    [turn] = events(recorded, "brain.turn")
+    assert turn.facts["emptied"] == 2
+
+
+async def test_a_turn_whose_screen_never_shows_the_prompt_is_untaken_saying_its_last_look_found_none_with_nothing_typed() -> (
+    None
+):
+    recorded: list[Entry] = []
+    clock = VirtualClock()
+    brain, keys = _built(clock, recorded.append)
     keys.claude_code.at_dialog()
     asking = asyncio.ensure_future(brain.ask("and now?", unasked))
     # Each look that sees the dialog waits a look's pause, so four pauses waited out are four looks.
     for _ in range(4):
         await passed(clock, LOOK_SECONDS)
     clock.advance_to(TAKE_SECONDS)
-    with pytest.raises(
-        Untaken, match=r"showed no empty prompt to type the turn at.*`hands login` answers them"
-    ) as untaken:
+    with pytest.raises(Untaken) as untaken:
         await asking
-    assert keys.claude_code.shown() in str(untaken.value)
+    assert (
+        str(untaken.value)
+        == f"the brain was typed no turn in {TAKE_SECONDS:g}s: the last look at its screen found no prompt input; if it is on one of Claude Code's first screens, `hands login` answers them"
+    )
     assert keys.pressed == []
+    await until(lambda: len(events(recorded, "brain.turn")) == 1)
+    [turn] = events(recorded, "brain.turn")
+    assert (turn.facts["untaken"], turn.facts["pasted"]) == ("no_input", False)
+    assert _carrying(DRAWN, recorded, str(untaken.value)) == []
 
 
 async def test_words_left_in_the_input_while_claude_code_runs_its_own_turn_are_deleted_before_a_turn_is_pasted_and_that_turn_runs_on() -> (
@@ -158,18 +215,25 @@ async def test_words_left_in_the_input_while_claude_code_runs_its_own_turn_are_d
     await passed(clock, SETTLE_SECONDS)
     await until(lambda: len(keys.pressed) == 5)
     clock.advance_to(TAKE_SECONDS)
-    with pytest.raises(Untaken):
+    with pytest.raises(Untaken) as untaken:
         await asking
     assert [key.strip() for key in keys.pressed] == ["ctrl_e", "ctrl_u", "ctrl_k", "ctrl_h", "and now?"]
     assert len(brain._claude_turns.opened_itself) == 1
     await until(lambda: len(events(recorded, "brain.turn")) == 1)
     [turn] = events(recorded, "brain.turn")
-    assert "a person's words" in str(turn.facts["emptied"])
+    # The one row of words emptied is counted, and the words are the screen's: no event or error carries them.
+    assert (turn.facts["emptied"], turn.facts["untaken"], turn.facts["pasted"]) == (1, "empty", True)
+    assert (
+        str(untaken.value)
+        == f"the brain did not take the turn typed into it in {TAKE_SECONDS:g}s; a look then found its prompt empty"
+    )
+    assert _carrying("a person's words", recorded, str(untaken.value)) == []
 
 
-async def test_a_turn_whose_input_keeps_its_words_is_untaken_saying_what_it_showed_and_never_pasted() -> None:
+async def test_a_turn_whose_input_keeps_its_words_is_untaken_saying_its_prompt_held_words_and_never_pasted() -> None:
+    recorded: list[Entry] = []
     clock = VirtualClock()
-    brain, keys = _built(clock)
+    brain, keys = _built(clock, recorded.append)
     keys.claude_code.type("a person's words")
     # An input the brain's keys do not reach: they are pressed, and the words stay.
     keys.press = lambda key: keys.pressed.append(key)
@@ -178,13 +242,129 @@ async def test_a_turn_whose_input_keeps_its_words_is_untaken_saying_what_it_show
     for _ in range(3):
         await passed(clock, SETTLE_SECONDS)
     clock.advance_to(TAKE_SECONDS)
-    with pytest.raises(Untaken, match="showed no empty prompt") as untaken:
+    with pytest.raises(Untaken) as untaken:
         await asking
-    assert "a person's words" in str(untaken.value)
-    assert "\x1b" not in str(untaken.value)
+    assert (
+        str(untaken.value)
+        == f"the brain was typed no turn in {TAKE_SECONDS:g}s: the last look at its screen found its prompt holding words"
+    )
     assert not any("and now?" in key for key in keys.pressed)
     assert "escape" not in keys.pressed
     assert "ctrl_c" not in keys.pressed
+    await until(lambda: len(events(recorded, "brain.turn")) == 1)
+    [turn] = events(recorded, "brain.turn")
+    assert (turn.facts["untaken"], turn.facts["pasted"]) == ("words", False)
+    assert _carrying("a person's words", recorded, str(untaken.value)) == []
+
+
+async def test_a_look_that_settles_as_the_take_runs_out_is_the_reason_and_nothing_is_typed() -> None:
+    recorded: list[Entry] = []
+    clock = VirtualClock()
+    brain, keys = _built(clock, recorded.append)
+    asking = asyncio.ensure_future(brain.ask("and now?", unasked))
+    # The first capture finds the prompt, and the take runs out as the second confirms it.
+    await clock.sleeping(SETTLE_SECONDS)
+    clock.advance_to(TAKE_SECONDS)
+    with pytest.raises(Untaken) as untaken:
+        await asking
+    assert (
+        str(untaken.value)
+        == f"the brain was typed no turn in {TAKE_SECONDS:g}s: the last look at its screen found its prompt empty"
+    )
+    assert keys.pressed == []
+    await until(lambda: len(events(recorded, "brain.turn")) == 1)
+    [turn] = events(recorded, "brain.turn")
+    assert (turn.facts["untaken"], turn.facts["pasted"]) == ("empty", False)
+
+
+async def test_a_prompt_in_bash_mode_is_never_typed_into_and_the_turn_is_untaken_saying_so_never_sending_the_user_to_log_in() -> (
+    None
+):
+    recorded: list[Entry] = []
+    clock = VirtualClock()
+    brain, keys = _built(clock, recorded.append)
+    # A person typed `!` at the brain's prompt: a turn pasted would run as a shell command.
+    keys.drawn = "\n".join(["─" * 40, "!\u00a0", "─" * 40])
+    asking = asyncio.ensure_future(brain.ask("and now?", unasked))
+    await passed(clock, LOOK_SECONDS)
+    clock.advance_to(TAKE_SECONDS)
+    with pytest.raises(Untaken) as untaken:
+        await asking
+    assert (
+        str(untaken.value)
+        == f"the brain was typed no turn in {TAKE_SECONDS:g}s: the last look at its screen found its prompt in bash mode"
+    )
+    assert keys.pressed == []
+    await until(lambda: len(events(recorded, "brain.turn")) == 1)
+    [turn] = events(recorded, "brain.turn")
+    assert (turn.facts["untaken"], turn.facts["pasted"]) == ("bash_mode", False)
+
+
+async def test_a_look_whose_second_capture_finds_a_dialog_drawn_since_found_no_prompt_input_not_one_being_drawn() -> (
+    None
+):
+    recorded: list[Entry] = []
+    clock = VirtualClock()
+    brain, keys = _built(clock, recorded.append)
+    asking = asyncio.ensure_future(brain.ask("and now?", unasked))
+    # The first capture finds the prompt empty; a dialog is drawn before the second, as the take runs out.
+    await clock.sleeping(SETTLE_SECONDS)
+    keys.claude_code.at_dialog()
+    clock.advance_to(TAKE_SECONDS)
+    with pytest.raises(Untaken) as untaken:
+        await asking
+    assert (
+        str(untaken.value)
+        == f"the brain was typed no turn in {TAKE_SECONDS:g}s: the last look at its screen found no prompt input; if it is on one of Claude Code's first screens, `hands login` answers them"
+    )
+    assert keys.pressed == []
+    await until(lambda: len(events(recorded, "brain.turn")) == 1)
+    [turn] = events(recorded, "brain.turn")
+    assert (turn.facts["untaken"], turn.facts["pasted"]) == ("no_input", False)
+
+
+async def test_a_turn_a_dialog_takes_after_its_paste_is_untaken_saying_it_found_no_prompt_input_and_never_sends_the_user_to_log_in() -> (
+    None
+):
+    recorded: list[Entry] = []
+    clock = VirtualClock()
+    brain, keys = _built(clock, recorded.append)
+    asking = asyncio.ensure_future(brain.ask("and now?", unasked))
+    await passed(clock, SETTLE_SECONDS)
+    await until(lambda: len(keys.pressed) == 1)
+    # A dialog drawn as the paste went in, as a tool's permission question is.
+    keys.claude_code.at_dialog()
+    clock.advance_to(TAKE_SECONDS)
+    with pytest.raises(Untaken) as untaken:
+        await asking
+    assert (
+        str(untaken.value)
+        == f"the brain did not take the turn typed into it in {TAKE_SECONDS:g}s; a look then found no prompt input"
+    )
+    await until(lambda: len(events(recorded, "brain.turn")) == 1)
+    [turn] = events(recorded, "brain.turn")
+    assert (turn.facts["untaken"], turn.facts["pasted"]) == ("no_input", True)
+    assert _carrying(DRAWN, recorded, str(untaken.value)) == []
+
+
+async def test_a_turn_not_taken_on_a_screen_that_then_cannot_be_read_says_why_it_could_not_be_read() -> None:
+    recorded: list[Entry] = []
+    clock = VirtualClock()
+    brain, keys = _built(clock, recorded.append)
+    asking = asyncio.ensure_future(brain.ask("and now?", unasked))
+    await passed(clock, SETTLE_SECONDS)
+    await until(lambda: len(keys.pressed) == 1)
+    keys.unreadable = BrainGone("the brain's pane is gone")
+    clock.advance_to(TAKE_SECONDS)
+    with pytest.raises(Untaken) as untaken:
+        await asking
+    assert (
+        str(untaken.value)
+        == f"the brain did not take the turn typed into it in {TAKE_SECONDS:g}s; a look then found nothing, as the brain's pane is gone"
+    )
+    await until(lambda: len(events(recorded, "brain.turn")) == 1)
+    [turn] = events(recorded, "brain.turn")
+    assert (turn.facts["untaken"], turn.facts["pasted"]) == ("unread", True)
 
 
 def _launch(clock: VirtualClock) -> Span:
@@ -578,10 +758,7 @@ async def test_a_brain_whose_reading_failed_still_lets_go_of_what_it_held_as_it_
     with pytest.raises(OSError, match="the transcript went"):
         brain._reading.result()
     [shutdown] = events(recorded, "brain.shutdown")
-    assert (shutdown.outcome, shutdown.facts) == (
-        "ok",
-        {"interrupted": False, "waited_on": 0, "pane": "ended", "waited_after_exit": 0},
-    )
+    assert (shutdown.outcome, shutdown.facts) == ("ok", {"interrupted": False, "waited_on": 0, "waited_after_exit": 0})
 
 
 async def test_a_brain_whose_pane_could_not_be_ended_is_let_go_of_its_turns_failed_and_its_end_says_why(
@@ -596,22 +773,23 @@ async def test_a_brain_whose_pane_could_not_be_ended_is_let_go_of_its_turns_fail
     _took(brain, "n1", NOTICE)
     (notified,) = brain._claude_turns.opened_itself
     await brain.stop()
-    said = f"hands let go of its pane: {let_go.reason}"
-    # Whoever waits on the brain, or asks it, once it is stopped is told why too.
+    said = brain_ended(let_go)
+    # Whoever waits on the brain, or asks it, once it is stopped is told why too, in the one wording of its end.
     assert (
         await brain.exited(),
         str(notified.ended.exception()),
         listener.let_go,
         (tmp_path / "sockets").exists(),
-    ) == (let_go, f"the brain ended before it answered: {said}", True, False)
-    with pytest.raises(BrainGone, match=re.escape(f"the brain had ended before it was asked: {said}")):
+    ) == (let_go, f"{said} before it answered", True, False)
+    with pytest.raises(BrainGone, match=re.escape(f"{said} before it was asked")):
         await brain.ask("hello", unasked)
+    # The pane's end is the brain's run's to say, and only its.
     [shutdown], [run] = events(recorded, "brain.shutdown"), events(recorded, "brain.run")
     assert (run.outcome, run.facts["unkilled"], shutdown.outcome, shutdown.facts) == (
         "ok",
         let_go.reason,
         "ok",
-        {"interrupted": False, "waited_on": 0, "pane": "unkilled", "unkilled": let_go.reason, "waited_after_exit": 0},
+        {"interrupted": False, "waited_on": 0, "waited_after_exit": 0},
     )
 
 
@@ -1225,8 +1403,8 @@ async def test_a_turn_of_a_kind_added_to_the_openers_opens_and_ends_with_no_othe
 
 class _Keys:
     """The brain's terminal and typist, as fritter is both: its typist takes keys, each typing and press, in order; and
-    its screen, as tmux shows it, which shows the prompt unless the test says else: every capture it was read for is
-    counted. Its screen is the fake Claude Code the terminal contract holds to the pinned one on the chord's two claims (tests/claudescreen.py; the rest
+    its screen, as tmux shows it, which shows the prompt unless the test says else, under a line of the conversation
+    (DRAWN): every capture it was read for is counted. Its screen is the fake Claude Code the terminal contract holds to the pinned one on the chord's two claims (tests/claudescreen.py; the rest
     it plays is the docs' and held by nothing yet), and what hands types reaches it as the pin takes it: a paste, then the
     chord."""
 
@@ -1236,13 +1414,19 @@ class _Keys:
         self.pressed: list[str] = []
         self.claude_code = ClaudeScreen(CHORD)
         self.looked = 0
+        # A screen a test draws in place of Claude Code's, None while Claude Code's is shown.
+        self.drawn: str | None = None
+        # Why its screen cannot be read, as a pane that has gone gives: None while it can be.
+        self.unreadable: BrainGone | None = None
+        # What its fritter wrote to its stderr, or why it could not be read.
+        self.err: str | Unread = ""
         # What each key does in the typist's thread once it is pressed and before it is answered: a gate holds it, a
         # raise fails it.
         self.before: dict[Keystroke, Callable[[], object]] = {}
-        # Its process's exit, heard as the terminal's stop ends it.
-        self.exit: asyncio.Future[BrainExit] = asyncio.get_running_loop().create_future()
+        # How its process ended, heard as the terminal's stop ends it.
+        self.exit: asyncio.Future[BrainEnding] = asyncio.get_running_loop().create_future()
         # How its stop ends it.
-        self.ends: PaneEnd = "ended"
+        self.ends: BrainEnding = StoppedByHands(Exited(0))
 
     def type(self, text: str, submit: str) -> None:
         # Every turn is sent by the brain's own chord, never by Return.
@@ -1257,18 +1441,14 @@ class _Keys:
             self.before[key]()
         self.claude_code.key(tmux_key(key))
 
-    async def stop(self) -> PaneEnd:
-        # A pane hands lets go of unended is its exit, as InTmux's is.
-        self.exit.set_result(self.ends if isinstance(self.ends, Unkilled) else 0)
-        return self.ends
+    async def stop(self) -> None:
+        self.exit.set_result(self.ends)
 
     async def screen(self) -> str:
+        if self.unreadable is not None:
+            raise self.unreadable
         self.looked += 1
-        return self.claude_code.shown()
-
-    def shown(self) -> str:
-        """The last lines the terminal showed, which the brain's error messages carry."""
-        return self.claude_code.shown()
+        return f"{DRAWN}\n{self.claude_code.shown() if self.drawn is None else self.drawn}"
 
 
 def _keys(brain: Brain) -> _Keys:
@@ -1838,11 +2018,14 @@ async def _broken_reading(_reader: Reader) -> None:
 
 
 def _starting(
-    clock: VirtualClock, config_dir: Path, reading: Callable[[Reader], Awaitable[None]] = _unread
+    clock: VirtualClock,
+    config_dir: Path,
+    reading: Callable[[Reader], Awaitable[None]] = _unread,
+    record: Record = lambda _entry: None,
 ) -> tuple[asyncio.Future[None], Brain, "_Keys"]:
     """A brain built as its launch builds it, waiting on its own start for START_SECONDS from now on `clock`."""
-    brain, keys = _built(clock, config_dir=config_dir, reading=reading)
-    return asyncio.ensure_future(brain.started(clock.now() + process.START_SECONDS)), brain, keys
+    brain, keys = _built(clock, record, config_dir=config_dir, reading=reading)
+    return asyncio.ensure_future(brain.started(Bound(clock.now(), process.START_SECONDS))), brain, keys
 
 
 # Each ending but the deadline ends the wait with the clock where it stood, as nothing here moves it. hands failing to read
@@ -1868,28 +2051,35 @@ async def test_a_launch_whose_start_does_not_parse_fails_the_moment_it_is_posted
     assert len(taken(errors)) == 1
 
 
-async def test_a_launch_whose_claude_code_ends_before_its_start_fails_the_moment_it_ends(tmp_path: Path) -> None:
-    starting, _, keys = _starting(VirtualClock(), tmp_path)
-    keys.exit.set_result(1)
+async def test_a_launch_whose_claude_code_ends_before_its_start_fails_the_moment_it_ends_saying_how_when_and_what_its_launch_wrote(
+    tmp_path: Path,
+) -> None:
+    recorded: list[Entry] = []
+    clock = VirtualClock()
+    starting, _, keys = _starting(clock, tmp_path, record=recorded.append)
+    clock.advance_to(2.5)
+    keys.err = "fritter: hands' socket is gone"
+    keys.exit.set_result(HungUp(Signalled(signal.SIGHUP)))
     await until(starting.done)
-    with pytest.raises(
-        Unstartable,
-        match=f"{re.escape(process.exited(1))} while the brain's Claude Code had posted no start of its session;",
-    ):
+    with pytest.raises(Unstartable) as unstartable:
         starting.result()
+    assert (
+        str(unstartable.value)
+        == "the brain's tmux pane was closed under it, and the brain was ended by SIGHUP while the brain's Claude Code had posted no start of its session, 2.5s into its start; its stderr: fritter: hands' socket is gone"
+    )
+    assert _carrying(DRAWN, recorded, str(unstartable.value)) == []
 
 
 async def test_a_launch_that_fails_says_hands_reading_of_it_failed_too(tmp_path: Path) -> None:
     starting, _, keys = _starting(VirtualClock(), tmp_path, _broken_reading)
-    keys.exit.set_result(1)
+    keys.exit.set_result(Exited(1))
     await until(starting.done)
-    with pytest.raises(
-        Unstartable,
-        match=re.escape(
-            f"{process.exited(1)} while hands' reading of the brain had failed (OSError: [Errno 5] Input/output error), and the brain's Claude Code had posted no start of its session;"
-        ),
-    ) as unstartable:
+    with pytest.raises(Unstartable) as unstartable:
         starting.result()
+    assert (
+        str(unstartable.value)
+        == f"{brain_ended(Exited(1))} while hands' reading of the brain had failed (OSError: [Errno 5] Input/output error), and the brain's Claude Code had posted no start of its session, 0.0s into its start"
+    )
     # Its frames are the launch's to keep, with the reader's where it failed.
     assert isinstance(unstartable.value.__cause__, OSError)
 
@@ -1900,14 +2090,157 @@ async def test_a_brain_whose_reading_failed_raises_it_to_whoever_waits_on_it_whi
         await brain.exited()
 
 
-async def test_a_launch_that_hears_nothing_fails_at_its_deadline(tmp_path: Path) -> None:
+async def test_a_launch_that_hears_nothing_fails_at_its_deadline_saying_what_it_waited_for(tmp_path: Path) -> None:
+    recorded: list[Entry] = []
     clock = VirtualClock()
-    starting, _, _ = _starting(clock, tmp_path)
+    starting, _, _ = _starting(clock, tmp_path, record=recorded.append)
     await clock.sleeping(process.START_SECONDS)
     assert not starting.done()
     clock.advance_to(process.START_SECONDS)
-    with pytest.raises(Unstartable, match=f"posted no start of its session after {process.START_SECONDS:.0f}s"):
+    with pytest.raises(Unstartable) as unstartable:
         await starting
+    assert (
+        str(unstartable.value)
+        == f"the brain's Claude Code had posted no start of its session after {process.START_SECONDS:.0f}s"
+    )
+    assert _carrying(DRAWN, recorded, str(unstartable.value)) == []
+
+
+# What the brain's pane's shell wrote as fritter ended, what fritter wrote of how its Claude Code ended, whether that
+# shell ran, and whether hands killed its pane. Who hung the shell up is the shell's to say, as the hangup came: hands, as
+# it told the shell first, or anything else.
+@pytest.mark.parametrize(
+    ("written", "ended", "ran", "killed", "ending"),
+    [
+        ("0\n", "exited 0\n", True, False, Exited(0)),
+        # A Claude Code killed by a signal, and one that exited with the code fritter says that signal with, told apart.
+        ("137\n", "signalled 9\n", True, False, Signalled(signal.SIGKILL)),
+        ("137\n", "exited 137\n", True, False, Exited(137)),
+        ("129 hungup\n", "signalled 1\n", True, False, HungUp(Signalled(signal.SIGHUP))),
+        ("0 stopped\n", "exited 0\n", True, False, StoppedByHands(Exited(0))),
+        # The shell wrote fritter's status before the kill reached it.
+        ("129 stopped\n", "signalled 1\n", True, True, StoppedByHands(Signalled(signal.SIGHUP))),
+        ("3\n", "exited 3\n", True, True, Exited(3)),
+        # fritter wrote nothing of its Claude Code: its status is its own, its failure's code, or a signal that ended it.
+        ("125\n", None, True, False, FritterEnded(Exited(125))),
+        ("137 hungup\n", None, True, False, HungUp(FritterEnded(Signalled(signal.SIGKILL)))),
+        (None, None, True, False, NoStatus()),
+        (None, None, True, True, KilledByHands()),
+        (None, None, False, False, NeverRan()),
+    ],
+)
+def test_how_the_brain_ended_is_read_once_from_what_its_pane_and_fritter_wrote_and_whether_hands_killed_it(
+    written: str | None, ended: str | None, ran: bool, killed: bool, ending: BrainEnding
+) -> None:
+    assert brain_ending(written, ended, ran, killed) == ending
+
+
+@pytest.mark.parametrize("written", ["", "0", "hungup\n", "0 hungup extra\n", "1000\n", "0 stopping\n", "200\n"])
+def test_a_status_the_brains_pane_never_writes_is_read_as_unreadable(written: str) -> None:
+    # 200 is 128 and no signal there is.
+    assert brain_ending(written, None, True, False) == Unreadable("status", written)
+
+
+@pytest.mark.parametrize("ended", ["", "exited\n", "signalled 9", "killed 9\n", "signalled 200\n"])
+def test_an_ending_fritter_never_writes_is_read_as_unreadable(ended: str) -> None:
+    assert brain_ending("0\n", ended, True, False) == Unreadable("ended", ended)
+
+
+def test_a_file_of_the_brains_ending_that_cannot_be_read_is_unreadable_saying_why() -> None:
+    unread = Unread("[Errno 13] Permission denied")
+    assert (brain_ending(unread, None, True, False), brain_ending("0\n", unread, True, False)) == (
+        Unreadable("status", unread),
+        Unreadable("ended", unread),
+    )
+
+
+async def test_a_brain_whose_pane_wrote_a_status_hands_cannot_read_ends_its_turn_in_flight_and_fails_its_run() -> None:
+    recorded: list[Entry] = []
+    clock = VirtualClock()
+    brain, keys = _built(clock, recorded.append)
+    asking = asyncio.ensure_future(brain.ask("hello", unasked))
+    await passed(clock, SETTLE_SECONDS)
+    await until(lambda: keys.pressed == [" hello"])
+    keys.exit.set_result(Unreadable("status", "garbled\n"))
+    with pytest.raises(
+        BrainGone, match=re.escape("the brain's pane's status is one hands cannot read: 'garbled' before it answered")
+    ):
+        await asking
+    [ran] = events(recorded, "brain.run")
+    assert (ran.outcome, ran.error, ran.facts["ending"], ran.facts["status"]) == (
+        "failed",
+        "the brain's pane's status is one hands cannot read: 'garbled'",
+        "unreadable",
+        "garbled",
+    )
+
+
+@pytest.mark.parametrize(
+    ("ending", "said", "facts"),
+    [
+        (Exited(3), "the brain exited 3", {"ending": "exited", "exit_code": 3}),
+        (Exited(137), "the brain exited 137", {"ending": "exited", "exit_code": 137}),
+        (Signalled(signal.SIGKILL), "the brain was ended by SIGKILL", {"ending": "signalled", "signal": "SIGKILL"}),
+        (
+            FritterEnded(Exited(125)),
+            "fritter exited 125 without saying how the brain ended",
+            {"ending": "fritter_ended", "fritter_exit_code": 125},
+        ),
+        (
+            FritterEnded(Signalled(signal.SIGKILL)),
+            "fritter was ended by SIGKILL without saying how the brain ended",
+            {"ending": "fritter_ended", "fritter_signal": "SIGKILL"},
+        ),
+        (
+            StoppedByHands(Signalled(signal.SIGHUP)),
+            "the brain was stopped by hands",
+            {"ending": "stopped", "signal": "SIGHUP"},
+        ),
+        (
+            KilledByHands(),
+            f"the brain was killed by hands, not having ended {process.STOP_SECONDS:.0f}s after hands ended its session",
+            {"ending": "killed"},
+        ),
+        (
+            HungUp(Exited(0)),
+            "the brain's tmux pane was closed under it, and the brain exited 0",
+            {"ending": "hung_up", "exit_code": 0},
+        ),
+        (
+            HungUp(FritterEnded(Signalled(signal.SIGKILL))),
+            "the brain's tmux pane was closed under it, and fritter was ended by SIGKILL without saying how the brain ended",
+            {"ending": "hung_up", "fritter_signal": "SIGKILL"},
+        ),
+        (NoStatus(), "the brain's pane ended without a status from its shell", {"ending": "no_status"}),
+        (NeverRan(), "the brain's pane never ran", {"ending": "never_ran"}),
+        (
+            Unreadable("ended", Unread("[Errno 5] Input/output error")),
+            "the brain's fritter's record of how its Claude Code ended could not be read: [Errno 5] Input/output error",
+            {"ending": "unreadable", "ended_unread": "[Errno 5] Input/output error"},
+        ),
+    ],
+)
+async def test_the_brains_run_says_how_it_ended_and_what_its_launch_wrote_to_stderr(
+    ending: BrainEnding, said: str, facts: dict[str, object]
+) -> None:
+    recorded: list[Entry] = []
+    brain, keys = _built(VirtualClock(), recorded.append)
+    keys.err = "fritter: a warning of its own"
+    keys.exit.set_result(ending)
+    assert await brain.exited() == ending
+    assert brain_ended(ending) == said
+    [ran] = events(recorded, "brain.run")
+    assert ran.facts == {"pid": 4241, **facts, "err": "fritter: a warning of its own"}
+
+
+async def test_the_brains_run_says_its_stderr_could_not_be_read_and_still_ends_its_turns() -> None:
+    recorded: list[Entry] = []
+    brain, keys = _built(VirtualClock(), recorded.append)
+    keys.err = Unread("[Errno 5] Input/output error")
+    keys.exit.set_result(Exited(0))
+    assert await brain.exited() == Exited(0)
+    [ran] = events(recorded, "brain.run")
+    assert ran.facts == {"pid": 4241, "ending": "exited", "exit_code": 0, "err_unread": "[Errno 5] Input/output error"}
 
 
 def _report(**fields: object) -> bytes:
@@ -1922,7 +2255,7 @@ async def _reporting(
     starting, brain, keys = _starting(clock, config_dir)
     await brain.posted("SessionStart", _session_hook("SessionStart", SESSION, source="startup"))
     await starting
-    return asyncio.ensure_future(brain.reported(clock.now() + process.START_SECONDS)), brain, keys
+    return asyncio.ensure_future(brain.reported(Bound(clock.now(), process.START_SECONDS))), brain, keys
 
 
 # The count is the session's own, whatever window its model has, and a count of zero is a count.
@@ -1965,7 +2298,7 @@ async def test_a_brain_whose_claude_code_ends_before_it_reports_is_unstartable_a
     # A brain gone is no brain up, whatever its start had applied: the launch fails saying so, not its deadline.
     clock = VirtualClock()
     reporting, _, keys = await _reporting(clock, tmp_path)
-    keys.exit.set_result(1)
+    keys.exit.set_result(Exited(1))
     with pytest.raises(Unstartable, match=r"while hands' plugin had posted no session.start"):
         await reporting
     assert clock.now() == 0.0
@@ -2265,8 +2598,9 @@ async def test_a_brain_shutdown_cancelled_while_it_drains_as_a_loop_s_end_cancel
         False,
         True,
     )
-    [ended] = events(recorded, "brain.shutdown")
-    assert (ended.outcome, ended.facts["pane"]) == ("cancelled", "ended")
+    # The pane is ended all the same, as the brain's run says.
+    [ended], [ran] = events(recorded, "brain.shutdown"), events(recorded, "brain.run")
+    assert (ended.outcome, ran.facts["ending"]) == ("cancelled", "stopped")
 
 
 async def test_a_turn_in_flight_as_the_brain_stops_ends_stopped_before_its_terminal_is_ended(tmp_path: Path) -> None:
@@ -2283,7 +2617,7 @@ async def test_a_turn_in_flight_as_the_brain_stops_ends_stopped_before_its_termi
     await brain.stop()
     assert (await asking, ended) == (BrainStopped(), [False])
     # No turn is asked of a brain that has ended.
-    with pytest.raises(BrainGone, match="had ended"):
+    with pytest.raises(BrainGone, match=f"^{re.escape(brain_ended(StoppedByHands(Exited(0))))} before it was asked$"):
         await brain.ask("and now?", unasked)
     [turn] = events(recorded, "brain.turn")
     assert (turn.outcome, turn.facts["stopped"], turn.facts["taken"]) == ("ok", True, "p1")
@@ -2464,7 +2798,7 @@ async def test_a_halt_the_brains_end_cuts_short_ends_the_turn_it_halted_with_the
     recorded: list[Entry] = []
     brain, keys, notified, _clock = await _halting(recorded)
     # The brain's Claude Code exits while the stop waits for it to stop.
-    keys.exit.set_result(0)
+    keys.exit.set_result(Exited(0))
     await brain.drained()
     with pytest.raises(BrainGone):
         notified.ended.result()
@@ -2472,7 +2806,7 @@ async def test_a_halt_the_brains_end_cuts_short_ends_the_turn_it_halted_with_the
     [halt] = events(recorded, "brain.halt")
     assert (halt.outcome, halt.facts["prompts"]) == ("failed", ("n1",))
     assert halt.error is not None
-    assert "exited while hands stopped what it ran" in halt.error
+    assert f"{brain_ended(Exited(0))} while hands stopped what it ran" in halt.error
 
 
 async def test_a_late_stop_whose_key_fails_is_said_once_on_its_event_and_leaves_the_turn_to_its_telling(
@@ -2604,8 +2938,9 @@ async def test_a_halt_with_a_turn_in_flight_claude_code_does_not_carry_out_ends_
     # Claude Code runs on past the stop's time.
     await passed(clock, INTERRUPT_SECONDS)
     await brain.drained()
-    with pytest.raises(process.StopUnrecorded):
+    with pytest.raises(process.StopUnrecorded) as unstopped:
         turn.answered.result()
+    assert _carrying(DRAWN, recorded, str(unstopped.value)) == []
     # [LAW:one-source-of-truth] the halted turn runs on in Claude Code, so it ends only as the model reads it.
     assert (notified.ended.done(), errors) == (False, [])
     [halt] = events(recorded, "brain.halt")
@@ -2722,13 +3057,13 @@ async def test_a_late_stop_the_brains_end_cuts_short_is_said_on_its_event_and_is
     recorded: list[Entry] = []
     brain, keys, _clock = await _stopping_late(recorded)
     # The brain's Claude Code exits while the stop waits for it to stop.
-    keys.exit.set_result(0)
+    keys.exit.set_result(Exited(0))
     await brain.drained()
     assert errors == []
     [decided] = events(recorded, "brain.late")
     assert decided.outcome == "failed"
     assert decided.error is not None
-    assert "exited while hands stopped what it ran" in decided.error
+    assert f"{brain_ended(Exited(0))} while hands stopped what it ran" in decided.error
 
 
 async def test_a_turns_send_that_is_cancelled_leaves_the_turn_behind_it_to_the_model(errors: list[str]) -> None:

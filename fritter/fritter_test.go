@@ -144,11 +144,12 @@ func wrapOnto(t *testing.T, stdout io.Writer, env []string, argv ...string) (*Wr
 		// The child's output goes nowhere the test reads back into fritter's stdin: a
 		// real terminal does not hand back what was printed to it, and a harness that
 		// does would count the child's own output as the user typing.
-		code, err := wrapped.run(terminalSlave, stdout, make(chan os.Signal))
+		ended, err := wrapped.run(terminalSlave, stdout, make(chan os.Signal))
 		if err != nil {
 			t.Errorf("run: %v", err)
+			return
 		}
-		exited <- code
+		exited <- exitCode(ended)
 	}()
 
 	// Every request names the process it is for. A body that names none is given this
@@ -419,7 +420,7 @@ func TestTheProgramPrintsTheLastWordAndTakesItsSocketWithIt(t *testing.T) {
 	if !errors.As(err, &exit) {
 		t.Fatalf("fritter should have carried its child's exit code out; got %v", err)
 	}
-	if code := exitCode(exit); code != 3 {
+	if code := exitCode(exit.ProcessState); code != 3 {
 		t.Errorf("exit code %d, want the child's own 3", code)
 	}
 	if !strings.Contains(string(printed), "done") {
@@ -433,6 +434,105 @@ func TestTheProgramPrintsTheLastWordAndTakesItsSocketWithIt(t *testing.T) {
 	}
 	if len(left) != 0 {
 		t.Errorf("fritter left %d entries in %s behind it", len(left), dir)
+	}
+}
+
+// endedOnATerminal runs fritter's main on a terminal, with --ended FILE and its args, to
+// its end: what it wrote to FILE, absent where it wrote none, its own exit code, and what
+// the terminal was shown, its stderr among it.
+func endedOnATerminal(t *testing.T, file string, argv ...string) (string, bool, int, string) {
+	t.Helper()
+	fritter := as("fritter", append([]string{"--socket-dir", shortTempDir(t), "--ended", file, "--"}, argv...)...)
+	terminal, err := pty.Start(fritter)
+	if err != nil {
+		t.Fatalf("cannot start fritter on a terminal: %v", err)
+	}
+	defer terminal.Close()
+	shown, _ := io.ReadAll(terminal)
+	err = fritter.Wait()
+	code := 0
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		code = exit.ExitCode()
+	} else if err != nil {
+		t.Fatalf("fritter did not run to its end: %v", err)
+	}
+	written, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, code, string(shown)
+	}
+	if err != nil {
+		t.Fatalf("cannot read %s: %v", file, err)
+	}
+	return string(written), true, code, string(shown)
+}
+
+func TestEndedTellsAChildKilledByASignalFromOneThatExitedWithTheSameCode(t *testing.T) {
+	// Both exit fritter 137, as a shell says a child killed by SIGKILL; only FILE says
+	// which of the two the child did.
+	for _, each := range []struct {
+		argv  []string
+		ended string
+	}{
+		{[]string{"sh", "-c", "kill -KILL $$"}, fmt.Sprintf("signalled %d\n", int(syscall.SIGKILL))},
+		{[]string{"sh", "-c", "exit 137"}, "exited 137\n"},
+	} {
+		file := filepath.Join(shortTempDir(t), "ended")
+		written, wrote, code, _ := endedOnATerminal(t, file, each.argv...)
+		if !wrote || written != each.ended || code != 137 {
+			t.Errorf("%v: fritter wrote %q (written: %v) and exited %d, want %q and 137", each.argv, written, wrote, code, each.ended)
+		}
+		// Written whole, by a rename: nothing it was written as is left beside it.
+		if left, _ := filepath.Glob(file + ".*"); len(left) != 0 {
+			t.Errorf("%v: fritter left %v beside %s", each.argv, left, file)
+		}
+	}
+}
+
+func TestAnEndedThatCannotBeWrittenIsFrittersOwnFailure(t *testing.T) {
+	// A fritter that exited with its child's code and wrote no FILE would be read as
+	// having failed on its own, so it exits as failing, and says how its child ended.
+	file := filepath.Join(shortTempDir(t), "missing", "ended")
+	_, wrote, code, shown := endedOnATerminal(t, file, "sh", "-c", "exit 3")
+	if wrote || code != failed || !strings.Contains(shown, "it exited 3") {
+		t.Errorf("fritter wrote %s (%v), exited %d and said %q, want nothing written, %d, and that its child exited 3", file, wrote, code, shown, failed)
+	}
+}
+
+func TestAWarningReturnsToTheLeftMarginOnATerminalAndNotInAFile(t *testing.T) {
+	// The terminal fritter wraps is in raw mode, where a line feed alone drops a line
+	// without returning to the left margin. A file, which hands' brain gives fritter for
+	// its stderr, takes the line feed alone.
+	terminal, tty, err := pty.Open()
+	if err != nil {
+		t.Fatalf("cannot open a terminal: %v", err)
+	}
+	defer terminal.Close()
+	if _, err := term.MakeRaw(int(tty.Fd())); err != nil {
+		t.Fatalf("cannot put the terminal into raw mode: %v", err)
+	}
+	stderr := os.Stderr
+	t.Cleanup(func() { os.Stderr = stderr })
+	os.Stderr = tty
+	warn("the socket is lost")
+	// Read while the terminal is open, as closing it discards what it holds. The warning is
+	// there before the read begins, and what one write put there, one read takes.
+	shown := make([]byte, 64)
+	n, err := terminal.Read(shown)
+	if err != nil || string(shown[:n]) != "fritter: the socket is lost\r\n" {
+		t.Errorf("the terminal was shown %q, %v, want the warning back at the left margin", shown[:n], err)
+	}
+
+	path := filepath.Join(shortTempDir(t), "err")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("cannot make %s: %v", path, err)
+	}
+	os.Stderr = file
+	warn("the socket is lost")
+	file.Close()
+	if kept, _ := os.ReadFile(path); string(kept) != "fritter: the socket is lost\n" {
+		t.Errorf("the file kept %q, want the warning's line alone", kept)
 	}
 }
 

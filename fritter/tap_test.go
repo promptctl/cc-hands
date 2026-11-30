@@ -675,7 +675,7 @@ func TestADoorThatStoppedServingIsSaidToHaveStoppedTakingTheChildsRequests(t *te
 	t.Cleanup(func() { os.Stderr = stderr })
 	told(intercept.Stopped{Err: errors.New("the socket is lost")})
 	written.Close()
-	if warned, err := io.ReadAll(said); err != nil || string(warned) != "fritter: stopped taking the child's requests: the socket is lost\r\n" {
+	if warned, err := io.ReadAll(said); err != nil || string(warned) != "fritter: stopped taking the child's requests: the socket is lost\n" {
 		t.Errorf("fritter said %q, %v, want the door's stop", warned, err)
 	}
 }

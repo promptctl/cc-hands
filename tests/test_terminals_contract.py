@@ -1,5 +1,6 @@
 """The terminals contract (terminalscontract.py) held to the fake terminals and fritters: in `make check`."""
 
+import signal
 from collections.abc import Mapping, Sequence
 from itertools import count
 from pathlib import Path
@@ -7,10 +8,11 @@ from pathlib import Path
 import pytest
 from fakeprocesses import USER
 from faketerminals import Exited, FakeFritters, FakePane, FakeServer, FakeTerminals, Refusing, Wedged
-from terminalscontract import DRAWN, VALUE, VARIABLE, Ending, TerminalsContract
+from terminalscontract import DRAWN, EXITED, VALUE, VARIABLE, Ending, TerminalsContract
 
 from hands.core.effects import Fritter, Writer
 from hands.core.tmux import Pane
+from hands.sessions import child
 from hands.sessions.panes import socket_directory
 from hands.sessions.terminals import Opened
 
@@ -59,8 +61,10 @@ class Fake:
 
     async def end(self, window: Opened, ending: Ending) -> None:
         match ending:
-            case "dead":
-                self._pane(window).end()
+            case "killed":
+                self._pane(window).end(child.Signalled(signal.SIGKILL))
+            case "exited":
+                self._pane(window).end(child.Exited(EXITED))
             case "closed":
                 self._server.close(self._pane(window))
 

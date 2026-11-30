@@ -571,12 +571,14 @@ def test_a_child_s_event_is_written_and_its_caller_told_where_it_exited(
     ]
 
 
-def test_a_child_s_terminal_read_to_its_end_or_not_is_on_its_event() -> None:
+def test_a_child_s_terminal_read_to_its_end_or_not_is_on_its_event_with_the_error_that_ended_a_read_first() -> None:
     children = SpawnedChildren(VirtualClock(), lambda _: None)
-    closed: child.queue.SimpleQueue[None] = child.queue.SimpleQueue()
+    closed: child.queue.SimpleQueue[OSError | None] = child.queue.SimpleQueue()
     assert children._after(Terminal(0, closed)) == {"drained": False}
     closed.put(None)
     assert children._after(Terminal(0, closed)) == {"drained": True}
+    closed.put(OSError(errno.EBADF, "Bad file descriptor"))
+    assert children._after(Terminal(0, closed)) == {"drained": False, "drain_failed": "[Errno 9] Bad file descriptor"}
     assert children._after(Null()) == {}
 
 
