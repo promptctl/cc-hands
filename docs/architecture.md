@@ -410,7 +410,7 @@ becomes what the model is handed, under the session's name as it is when told, f
 to say in its own words. How that one summary reaches the user is its `Delivery`: as a turn of the brain's own,
 a `Narrated` frame, when finished turns are set to be told, briefly or in full, or when the session is
 watched (`Spoken`); otherwise it is held (`Withheld`, saying why) and `tell_turn` hands it
-to the model when the user asks. Each session's last summary is held in `Recounts` either
+to the model when the user asks. Each session's last summary is held in `HeldSummaries` either
 way, as its `News`, and its utterance names its delivery. Nothing of a turn is said as
 written past the model, and nothing is said of a session that sits at its prompt.
 A mode change is never said: the tail of the brain's next request says the mode. Each session has an overlay, `normal`, `watched`, or `muted`, one file per
@@ -1974,11 +1974,11 @@ is heard again unprompted, and the looped segments are recorded as dropped: "the
 canceller, read three times over prompted and once unprompted. `tests/test_whisper_takes.py` holds it on the twelve recorded takes
 of `tests/echoscore.py`, through the desk's canceller and the real Whisper: far-end single-talk, up to the person's first word, sends
 nothing on any of them, and each line a person says over hands, as its own clip from the 0.1 s before it, is sent every word
-and none of hands'. A reply's opening, heard uncancelled for 0.26 s, is too short for Whisper to write a word from. A quiet
-stretch longer than half a second, in the lead or in the middle of a clip, is cut to half a second before Whisper hears it
-(`Whisper._without_long_quiet`, by Silero's frames under the same 0.25 the segment gate drops by): prompted with the vocabulary,
-Whisper answers a long quiet lead with the vocabulary's own words, sure of them, and the person's are lost. The same takes are
-held whole, from their first sample, as the hold of a key the person speaks late into, and each sends every word the person said.
+and none of hands'. A reply's opening, heard uncancelled for 0.26 s, is too short for Whisper to write a word from. A silence
+longer than half a second, in the lead or in the middle of a clip, is cut to half a second before Whisper hears it
+(`Whisper._without_long_silence`, by Silero's frames under the same 0.25 the segment gate drops by): prompted with the vocabulary,
+Whisper answers a long leading silence with the vocabulary's own words, sure of them, and the person's are lost. The same takes are
+held whole, from their first sample, as a push-to-talk press the person speaks late into, and each sends every word the person said.
 
 hands knows which sentences, in which voice, it played under each 10 ms of what the microphone heard. Its TTS
 (`hands.voice.voices.SaidInTTS`) sends a `SpeakingIn` frame ahead of each synthesis's audio and a
@@ -2490,11 +2490,11 @@ thing that failed `[LAW:no-silent-failure]`:
    muted microphone, whose every turn comes back empty. The `Whisper` subclass resolves the clip as the transcription ends, so the
    turn closes then rather than after the user turn's 5-second stop timeout. The
    channel says a burst once: a fault is not said again until ten seconds have passed
-   since it last was. A fault that recurs recurs in bursts, and on 2026-09-22 a held
-   key queued hundreds of empty turns whose reports then went out every 0.43 s for as
+   since it last was. A fault that recurs recurs in bursts, and on 2026-09-22 push-to-talk held
+   down queued hundreds of empty turns whose reports then went out every 0.43 s for as
    long as they drained — which is not a loud failure but a
    jammed one, because nothing else could have been heard while it ran. What ends a
-   burst is a span of quiet and not some other announcement, because in the case this
+   burst is a span of silence and not some other announcement, because in the case this
    exists for there is never another one: with no microphone, staying quiet
    until something else was said would leave a user pressing push-to-talk at a daemon that
    has gone permanently silent. What a burst costs is the saying and never the
@@ -2755,7 +2755,7 @@ variant with a real alternative or it does not exist. The fields:
 | `[talk] personality` | how hands comes across, in the user's words: a section of the conversational model's instruction, last before its closing words, so it sets tone and never what hands does |
 | `[talk] wake_word` | what the `wake word` trigger listens for: one of openWakeWord's own (Hey Jarvis, the default, Hey Mycroft, Hey Rhasspy, Alexa), or with `wake_word_model` the phrase the user's model was trained on |
 | `[talk] wake_word_model` | the full path of an ONNX model the user trained with openWakeWord; checked as the trigger is switched to, as openWakeWord's own are fetched then |
-| `[audio] input_device` | the microphone the desk hears on: `auto`, the default, follows the system's default; a device's name, as the system gives it, keeps to that device whatever the default is, on the default while it is missing; `off` opens none, and a press of the talk key says so |
+| `[audio] input_device` | the microphone the desk hears on: `auto`, the default, follows the system's default; a device's name, as the system gives it, keeps to that device whatever the default is, on the default while it is missing; `off` opens none, and a push-to-talk press says so |
 | `[audio] output_device` | the speaker the desk plays on, chosen the same way; `off` plays nothing at the desk (`NoOutput`), and the phone still plays |
 
 The voice is not a setting: the user chooses it by voice while hands runs, and it is

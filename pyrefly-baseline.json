@@ -4523,7 +4523,7 @@
       "severity": "error"
     },
     {
-      "column": 36,
+      "column": 40,
       "path": "src/hands/daemon/run.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -38683,7 +38683,7 @@
       "severity": "error"
     },
     {
-      "column": 16,
+      "column": 18,
       "path": "tests/test_dtln.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `zeros` is partially unknown; it contains an implicit `Any`",
@@ -38732,7 +38732,7 @@
       "severity": "error"
     },
     {
-      "column": 16,
+      "column": 18,
       "path": "tests/test_dtln.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `zeros` is partially unknown; it contains an implicit `Any`",

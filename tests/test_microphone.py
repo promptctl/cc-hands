@@ -76,7 +76,7 @@ from hands.voice.system import AudioMoved, system_text
 from hands.voice.turnstop import TurnOpened
 
 LOUD = b"\x7f\x7f" * 320
-QUIET = bytes(len(LOUD))
+SILENCE = bytes(len(LOUD))
 CLEANED = b"\x01\x00" * 320  # what the room's canceller makes of anything the microphone hears
 REFERENCE = (
     Reference(b"\x02\x00" * 480, 48_000, 1, (Playhead(Synthesis("alba", "Hands here.", begun(SYSTEM)), 0.0),), True),
@@ -230,9 +230,9 @@ async def test_the_microphone_is_heard_through_the_canceller_and_only_while_the_
     await devices.capture(at=1.0)  # gate up
     devices.floor_control.move("start", "push-to-talk")
     await devices.capture(at=1.02)
-    assert devices.pushed == [QUIET, CLEANED]
+    assert devices.pushed == [SILENCE, CLEANED]
     # Each frame carries what the microphone captured too, muted by the same key: a clip's level before the canceller.
-    assert devices.captures == [QUIET, LOUD]
+    assert devices.captures == [SILENCE, LOUD]
     # And what the speaker played over it, the canceller's reference, which no gate mutes: what hands said over a clip.
     assert devices.references == [REFERENCE, REFERENCE]
     assert devices.room.captures == [LOUD, LOUD]  # gate up too: the canceller learns the room from every buffer
@@ -254,7 +254,7 @@ async def test_a_trigger_overhears_the_desk_cleaned_whatever_the_gate_says_and_o
         await devices.capture(at=1.02)  # hands at the phone: the room at the desk is silence to the trigger
         assert [await anext(heard), await anext(heard)] == [CLEANED, bytes(len(CLEANED))]
     await devices.capture(at=1.04)
-    assert devices.pushed == [QUIET]
+    assert devices.pushed == [SILENCE]
 
 
 async def test_a_turn_at_the_desk_and_one_at_the_phone_each_end_as_the_gate_writes_it_with_no_frame_after_it(
@@ -359,8 +359,8 @@ async def test_a_press_while_the_reply_plays_is_heard_at_once(devices: Rig) -> N
 
 
 async def test_silence_given_to_the_speaker_is_no_sound_for_the_heartbeat(devices: Rig) -> None:
-    await devices.play(QUIET, at=1.0)
-    assert devices.stream.written == [QUIET]
+    await devices.play(SILENCE, at=1.0)
+    assert devices.stream.written == [SILENCE]
     assert devices.speaker.sounded_at is None  # silence padding is no sound for the heartbeat
 
 
@@ -922,7 +922,7 @@ async def test_the_speaker_is_idle_while_neither_hands_nor_the_user_is_speaking(
     await devices.speaker.push_frame(BotStartedSpeakingFrame(), FrameDirection.UPSTREAM)
     await devices.speaker.push_frame(BotStoppedSpeakingFrame())
     assert devices.speaker.idle.is_set()
-    # The user's turn is speech too, from its first clip's opening, whether or not it has cut hands off: quiet waits for
+    # The user's turn is speech too, from its first clip's opening, whether or not it has cut hands off: `idle` waits for
     # both sides, whichever stops last.
     await devices.speaker.push_frame(TurnOpened(clip=Clip(1, "conversation mode")))
     await devices.speaker.push_frame(BotStartedSpeakingFrame())
@@ -976,7 +976,7 @@ def test_the_canceller_is_given_what_the_device_takes_as_it_takes_it_silence_inc
     taken = [device.take()]  # nothing written yet: the device plays silence, and the canceller is given it
     playout.write(LOUD[:400], None)  # a reading's first chunk, ending partway through the device's next buffer
     taken += [device.take(), device.take()]
-    assert [audio for audio, _ in taken] == [QUIET, LOUD[:400] + bytes(240), QUIET]
+    assert [audio for audio, _ in taken] == [SILENCE, LOUD[:400] + bytes(240), SILENCE]
     assert room.references == [(audio, 16000, 1, ()) for audio, _ in taken]
     # Three 20 ms buffers, two 10 ms frames each; the frames wholly of silence are the ones nothing was written for.
     assert playout.counts() == {"pulled": 6, "underrun": 4, "underflowed": 0}

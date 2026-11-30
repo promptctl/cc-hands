@@ -252,19 +252,19 @@ async def test_a_segment_is_heard_as_spoken_in_only_where_it_was_heard(
     assert (segment.text, segment.speech_probability < 0.1) == ("Thank you.", True)
 
 
-async def test_a_quiet_stretch_longer_than_half_a_second_is_cut_to_it_before_whisper_hears_the_clip(
+async def test_a_silence_longer_than_half_a_second_is_cut_to_it_before_whisper_hears_the_clip(
     model: Model,
 ) -> None:
-    """Prompted with the vocabulary, Whisper answers a long quiet lead with the vocabulary's own words, 0.0 to 30.0 s, and the
+    """Prompted with the vocabulary, Whisper answers a long leading silence with the vocabulary's own words, 0.0 to 30.0 s, and the
     person's words are lost (promptctl-voice-i15t.65f.qem): it is not given the lead, nor any pause that long."""
     whisper = Whisper(clock=SYSTEM, prompt=prompted("authMiddleware", "authMiddleware"), record=lambda _: None)
     spoken_in = np.frombuffer(SPOKEN, dtype=np.int16).astype(np.float32) / 32768.0
-    # Nine seconds of quiet ahead of the speech, and the same nine in the middle of it.
+    # Nine seconds of silence ahead of the speech, and the same nine in the middle of it.
     await whisper.transcribed(clip(1), as_heard(SILENCE * 9 + SPOKEN))
     await whisper.transcribed(clip(2), as_heard(SPOKEN + SILENCE * 9 + SPOKEN))
 
     [(lead, _), (pause, _)] = model.asked[1:]
-    # Each quiet stretch kept is at most half a second, with the half second heard after the clip: what is not speech is the
+    # Each silence kept is at most half a second, with the half second heard after the clip: what is not speech is the
     # little added.
     assert (len(lead) <= len(spoken_in) + 3 * 8_000, len(pause) <= 2 * len(spoken_in) + 3 * 8_000) == (True, True)
     # The speech is kept whole: only silence, which has no sample to lose, is cut.

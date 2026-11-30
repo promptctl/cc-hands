@@ -191,7 +191,7 @@ async def test_each_speakers_words_are_kept_apart_as_they_are_heard_and_as_the_c
     await rig.opened(CLIP, sound(0))
     await rig.heard(CLIP, sound(seconds(3 * STEPPED)))
     await rig.ended(CLIP, "sent")
-    # What cuts is every speaker's words; which speaker said them is on the event.
+    # What barges in is every speaker's words; which speaker said them is on the event.
     assert [
         (event.facts["heard"], event.facts.get("added", event.facts.get("words"))) for event in hearings(rig.recorded)
     ] == [
@@ -574,7 +574,7 @@ def test_a_clip_closed_short_of_a_step_fails_rather_than_carrying_its_samples_in
 # cut from the reading wherever it paused, so a clip can begin or end inside a phrase. One reader is one speaker, the
 # first the run heard.
 READER = "one_reader_quiet.flac"
-# What conversation mode's detector waits out before it closes a clip: the only clips whose cut waits on words.
+# What conversation mode's detector waits out before it closes a clip: the only clips whose barge-in waits on words.
 STOP = np.zeros(round(deskdriver.STOP_SECS * streaming.RATE), np.float32)
 
 
@@ -910,7 +910,7 @@ def test_a_person_over_hands_cuts_it_off_within_two_seconds_of_each_line_they_sa
                 assert asked - LEAD <= CUT_SECONDS, (fixture.name, line, overheard.barge_ins)
             case _:
                 # A short word the recognizer holds until the clip closes comes out as the clip closes, whole: the
-                # transcriber hears it too, and the clip owner cuts on its words.
+                # transcriber hears it too, and the clip owner barges in on its words.
                 assert said, (fixture.name, line)
 
 

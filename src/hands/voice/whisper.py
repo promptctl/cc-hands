@@ -5,7 +5,7 @@ heard by the streaming recognizer (`hands.voice.streaming`), whose words only ba
 What Whisper hears is sent whole: hands' own voice is taken out of the microphone's sound by the echo canceller
 (`hands.voice.echo`) before anything hears it, so every word Whisper writes is a person's, hands' own words said at the same
 moment included, and nothing here decides whose a word is by its text or its time. A segment is dropped only for being
-noise (`_heard`), and no quiet stretch longer than half a second is heard (`_without_long_quiet`).
+noise (`_heard`), and no silence longer than half a second is heard (`_without_long_silence`).
 """
 
 import re
@@ -56,13 +56,13 @@ _WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
 # garbled, so Whisper hears half a second of it past the end, as Pipecat padded every segment it gave a transcriber.
 _TRAILING_SILENCE = bytes(SECOND // 2)
 
-# The longest quiet stretch Whisper hears, in Silero frames: a longer one is cut to it. Prompted with the vocabulary, Whisper
-# answers a clip with a long quiet lead with the vocabulary's own words, sure of them (avg_logprob -0.9, so no gate drops
+# The longest silence Whisper hears, in Silero frames: a longer one is cut to it. Prompted with the vocabulary, Whisper
+# answers a clip with a long leading silence with the vocabulary's own words, sure of them (avg_logprob -0.9, so no gate drops
 # them), as one segment from 0.0 to 30.0 s, and the person's words are lost: the takes `hands_over_an_opening` (the person
 # speaks at 9.5 s) and `hands_no_echo_in_two_voices` (8.1 s); from 1 to 3 s before the person speaks it reads them too
 # (promptctl-voice-i15t.65f.qem). Cut to half a second, the same as is heard after the clip, all twelve recorded takes are
 # read whole, prompted, with every word the person said and none of the vocabulary's.
-_QUIET = (RATE // 2) // _FRAME
+_LONGEST_SILENCE = (RATE // 2) // _FRAME
 
 
 class Whisper:
@@ -131,7 +131,7 @@ class Whisper:
     def _scored(self, sound: Sound, prompt: str | None) -> list[tuple[transcription.Segment, float]]:
         """Each segment Whisper hears in a clip, heard with `_TRAILING_SILENCE` after it, prompted with `prompt`, and how sure
         Silero is that anyone spoke in the stretch it was heard in. It blocks while the model runs."""
-        samples = self._without_long_quiet(decoded(sound.cancelled + _TRAILING_SILENCE))
+        samples = self._without_long_silence(decoded(sound.cancelled + _TRAILING_SILENCE))
 
         def transcribe(prompted: str | None) -> list[transcription.Segment]:
             # [LAW:no-ambient-temporal-coupling] each decode is a piece of MLX work of its own, so what another model has
@@ -149,8 +149,8 @@ class Whisper:
             for segment in [*looping, *heard]
         ]
 
-    def _without_long_quiet(self, samples: np.ndarray) -> np.ndarray:
-        """`samples` with every stretch Silero is under `_MIN_SPEECH_PROBABILITY` sure of in each of its 32 ms frames cut to `_QUIET` frames,
+    def _without_long_silence(self, samples: np.ndarray) -> np.ndarray:
+        """`samples` with every stretch Silero is under `_MIN_SPEECH_PROBABILITY` sure of in each of its 32 ms frames cut to `_LONGEST_SILENCE` frames,
         half of it from either end of the stretch, so a voice keeps the lead and the trail it had. What Whisper writes of a
         clip is then timed in these samples, not the clip's."""
         speech = [confidence >= _MIN_SPEECH_PROBABILITY for confidence in self._confidences(samples)]
@@ -158,13 +158,13 @@ class Whisper:
         first = 0
         for is_speech, run in groupby(speech):
             end = first + len(list(run))
-            if is_speech or end - first <= _QUIET:
+            if is_speech or end - first <= _LONGEST_SILENCE:
                 kept.append(samples[first * _FRAME : end * _FRAME])
             else:
-                # A quiet stretch too long: its first and last frames, half of `_QUIET` from either end.
+                # A silence too long: its first and last frames, half of `_LONGEST_SILENCE` from either end.
                 kept += [
-                    samples[first * _FRAME : (first + _QUIET // 2) * _FRAME],
-                    samples[(end - (_QUIET - _QUIET // 2)) * _FRAME : end * _FRAME],
+                    samples[first * _FRAME : (first + _LONGEST_SILENCE // 2) * _FRAME],
+                    samples[(end - (_LONGEST_SILENCE - _LONGEST_SILENCE // 2)) * _FRAME : end * _FRAME],
                 ]
             first = end
         # The few samples after the last whole frame.

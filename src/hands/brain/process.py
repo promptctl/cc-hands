@@ -1218,7 +1218,7 @@ class ClaudeTurns:
         """The open turn words filed under `prompt` were filed into."""
         return next((running for running in self._open if prompt in running.ids), None)
 
-    def telling(self, told: Summarise) -> ClaudeTurn | None:
+    def summarised_by(self, told: Summarise) -> ClaudeTurn | None:
         """The open turn `told` is of, not yet ended (`end`): the one it shares an id with, or else the turn behind no
         telling has named yet, which this one names; None for a telling of no turn heard opening, or of one already over."""
         if not self._ended.isdisjoint(told.ids):
@@ -2377,7 +2377,7 @@ class Brain:
                 return
             case Summarise():
                 pass
-        running = self._claude_turns.telling(told)
+        running = self._claude_turns.summarised_by(told)
         turn = self._turn
         theirs = turn is not None and running is not None and turn.running is running and not turn.answered.done()
         ours = theirs and turn is not None and any(turn.typed_as(words) for words in told.waiting)

@@ -412,7 +412,7 @@ async def run(
         # and the brain's stage reads it.
         floor_control = FloorControl(clock, record)
         # [LAW:one-source-of-truth] one queue of the cues owed to silence: the tools, the relay, and the turn's receipt owe
-        # them, and the run plays them once its speaker is up and quiet.
+        # them, and the run plays them once its speaker is up and idle.
         idle_cues = IdleCues(clock)
         # [LAW:one-source-of-truth] the one environment the run was handed: the settings' secrets, git's, and the brain's alike.
         read = await start(
@@ -813,9 +813,9 @@ async def converse(
     cueing = asyncio.create_task(cue_silence_once_started(), name="the cues for silence")
     cueing.add_done_callback(stop_if_failed)
     background.append(cueing)
-    talk_key = asyncio.create_task(drive_desk_once_started(), name="the desk's trigger")
-    talk_key.add_done_callback(stop_if_failed)
-    background.append(talk_key)
+    desk_trigger = asyncio.create_task(drive_desk_once_started(), name="the desk's trigger")
+    desk_trigger.add_done_callback(stop_if_failed)
+    background.append(desk_trigger)
     phone = asyncio.create_task(answer_the_phone_once_started(), name="the phone")
     phone.add_done_callback(stop_if_failed)
     background.append(phone)
@@ -837,7 +837,7 @@ async def converse(
     try:
         await asyncio.wait({pipeline_run, quitting}, return_when=asyncio.FIRST_COMPLETED)
         # A run told to stop takes no more turns: push-to-talk stops being watched before the pipeline tears down, not after.
-        await cancel_and_wait(talk_key)
+        await cancel_and_wait(desk_trigger)
         await cancel_and_wait(phone)
         # [LAW:no-ambient-temporal-coupling] the follower holds the streams while it reopens them, and Pipecat's
         # cleanup closes them; the follower is done before the cleanup starts, so the two never hold them at once.

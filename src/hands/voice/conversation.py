@@ -98,7 +98,7 @@ class AssistantTurns(LLMAssistantAggregator):
     [LAW:single-enforcer] the one place such a line's turn is ended, so whoever says a line sends the line alone.
     Pipecat's TTS service ends it only while it takes no reply as under way, and one that pushes its own text frames, as
     pocket-tts does, takes a reply as under way from its start frame to the next barge-in (1.10.0, `tts_service.py:858`):
-    the line stayed an open turn, written at the next key press as cut off. After a barge-in it takes none as under way
+    the line stayed an open turn, written at the next push-to-talk press as cut off. After a barge-in it takes none as under way
     whatever the brain's reply, so the end it sends is not taken inside one.
 
     [LAW:no-ambient-temporal-coupling] the extent of the brain's reply is held here, where its turn is written: open
@@ -106,7 +106,7 @@ class AssistantTurns(LLMAssistantAggregator):
     """
 
     _replying = False
-    # How much of what is said and unwritten was said before the reply under way started: the lines it answers behind.
+    # How much of what is said and not yet written was said before the reply under way started: the lines it answers behind.
     _ahead = 0
 
     @override

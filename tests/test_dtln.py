@@ -68,11 +68,11 @@ def test_with_no_delay_the_microphone_is_heard_as_it_was_and_the_model_is_not_ru
 def test_the_model_restarts_where_the_delay_moves_further_than_it_settles_and_not_before() -> None:
     seen: list[np.ndarray] = []
     dtln = Dtln(recording(seen))
-    quiet = np.zeros(SHIFT * 4, np.float32)
+    silence = np.zeros(SHIFT * 4, np.float32)
     began: list[int] = []
     for delay in (1000, 1000 + _SETTLED, 1000 + _SETTLED + 1, 1000 + _SETTLED + 1 + _SETTLED + 1):
         before = len(seen)
-        dtln.cancel(quiet, quiet, delay)
+        dtln.cancel(silence, silence, delay)
         began.append(int(seen[before][0]))
     # The state each call began from: counted up from the last call's, or zero where the delay moved too far.
     assert began == [0, 4, 0, 0]
@@ -89,13 +89,13 @@ def test_the_model_restarted_reads_the_last_of_the_microphone_again_before_the_f
         return masked / 4, state
 
     dtln = Dtln(Stages(counting, refine, (1,), (1,)))
-    quiet = np.zeros(SHIFT * 4, np.float32)
+    silence = np.zeros(SHIFT * 4, np.float32)
     for _ in range(40):
-        dtln.cancel(quiet, quiet, None)
+        dtln.cancel(silence, silence, None)
     assert not calls
-    dtln.cancel(quiet, quiet, 1000)
+    dtln.cancel(silence, silence, 1000)
     assert len(calls) == _REPLAYED + 4
-    dtln.cancel(quiet, quiet, 1000 + _SETTLED)
+    dtln.cancel(silence, silence, 1000 + _SETTLED)
     assert len(calls) == _REPLAYED + 4 + 4
 
 

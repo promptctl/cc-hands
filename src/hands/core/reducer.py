@@ -689,13 +689,13 @@ def _ending(
             # Compared before the turn is handed over to be summarised, never after: see Compare. A turn queued behind it
             # is baselined by its Stop (see _behind), however the turn was told. Read against its prompt's baseline even when the
             # Stop is one again: a first Stop hands never heard told nothing, so no reading left off anywhere for this turn.
-            return _telling(
+            return _summarised(
                 id, Told(opened.turn, opened.others, opened.waiting), prompt, ToldByStop(closing, failure), again=False
             )
         case Untold(turn=turn, others=others, waiting=waiting) as untold if _names(untold, prompt):
             # Its Stop fired after Claude Code set idle, as an Escape's can: told with the reply it carries, under the id
             # it names.
-            return _telling(id, Told(turn, others, waiting), prompt, ToldByStop(closing, failure), again=False)
+            return _summarised(id, Told(turn, others, waiting), prompt, ToldByStop(closing, failure), again=False)
         case Told() as told if again and _names(told, prompt):
             # The last turn stopping again after another Stop hook blocked its Stop: its telling holds only what was not
             # told before. Any other ending of a turn told ends nothing.
@@ -709,16 +709,16 @@ def _alone(
 ) -> tuple[Turn, list[Effect]]:
     """The ending told as a turn that goes by its id alone. The words waiting behind the session's last turn still wait,
     behind this one: no queue record has taken them out."""
-    return _telling(
+    return _summarised(
         was.membership.id, Told(prompt, frozenset(), was.turn.waiting), prompt, ToldByStop(closing, failure), again
     )
 
 
-def _telling(
+def _summarised(
     session: SessionId, told: Told, prompt: PromptId | None, ending: TurnEnding, again: bool
 ) -> tuple[Turn, list[Effect]]:
     """The turn told: compared before it is handed over to be summarised, never after (see Compare), and said with how
-    its end was heard and what still waits behind it as it is told. [LAW:single-enforcer] every telling is made here."""
+    its end was heard and what still waits behind it as it is told. [LAW:single-enforcer] every Summarise is made here."""
     return told, [Compare(session, again), Summarise(session, prompt, ending, told.waiting, ids(told))]
 
 
@@ -799,14 +799,16 @@ def _told(session: SessionId, turn: Turn) -> tuple[Turn, list[Effect]]:
     """The turn once one Claude Code ended and hands has not told yet is told, as the record that says it is over tells it."""
     match turn:
         case Untold(turn=prompt, others=others, waiting=waiting):
-            return _telling(session, Told(prompt, others, waiting), prompt, ToldByRecord(), again=False)
+            return _summarised(session, Told(prompt, others, waiting), prompt, ToldByRecord(), again=False)
         case Opened() | Told():
             return turn, []
 
 
 def _over(session: SessionId, opened: Opened) -> tuple[Turn, list[Effect]]:
     """The open turn over before Claude Code's idle was read, told now as it stands."""
-    return _telling(session, Told(opened.turn, opened.others, opened.waiting), opened.turn, ToldByRecord(), again=False)
+    return _summarised(
+        session, Told(opened.turn, opened.others, opened.waiting), opened.turn, ToldByRecord(), again=False
+    )
 
 
 def _names(turn: Turn, prompt: PromptId) -> bool:

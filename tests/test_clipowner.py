@@ -658,7 +658,7 @@ async def test_a_clip_the_voice_opened_that_the_transcriber_heard_nobody_in_cuts
 async def test_a_clip_the_voice_opened_whose_transcription_does_not_return_is_given_up_on_at_the_bound_and_cuts_nothing() -> (
     None
 ):
-    # Nothing was heard while the clip was open, so hands talks on until its transcription returns: `_closing` cuts on the
+    # Nothing was heard while the clip was open, so hands talks on until its transcription returns: `_closing` barges in on the
     # words of one that does. One that does not is given up on at the bound, the most hands talks on.
     clock, bound, transcriber = VirtualClock(), clipowner.TRANSCRIBING_SECONDS, Scripted([asyncio.Event()])
     async with rigged(transcriber, (Heeding("streaming", hearings=hands_words),), clock) as rig:
