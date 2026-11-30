@@ -157,10 +157,10 @@ class Processes(Protocol):
         the kernel refused it."""
         ...
 
-    def exited(self, pid: int) -> "asyncio.Future[None]":
+    def exited(self, pid: Pid) -> "asyncio.Future[None]":
         """The process `pid` names, watched from this call on the running loop: done once it has exited, and at once where
-        none has the pid, as one exited is gone. Raises Rejected as `signal` does, and OSError where the kernel refused the
-        watch; cancelled, it watches no more."""
+        none has the pid, as one exited is gone. Raises OSError where the kernel refused the watch; cancelled, it watches
+        no more."""
         ...
 
 

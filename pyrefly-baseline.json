@@ -5727,20 +5727,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "src/hands/sessions/child.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `list[kevent]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "src/hands/sessions/child.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `list[kevent]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
       "column": 5,
       "path": "src/hands/sessions/child.py",
       "name": "unused-call-result",
@@ -17207,6 +17193,69 @@
       "severity": "error"
     },
     {
+      "column": 27,
+      "path": "tests/processescontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `running` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "tests/processescontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/processescontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ended` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "tests/processescontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `running` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "tests/processescontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "tests/processescontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `group` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 30,
+      "path": "tests/processescontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `running` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/processescontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ended` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 61,
+      "path": "tests/processescontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `exited_unreaped` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 39,
       "path": "tests/pseudoterminalcontract.py",
       "name": "partially-unknown-type",
@@ -26006,10 +26055,10 @@
       "severity": "error"
     },
     {
-      "column": 1,
+      "column": 24,
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `posted` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -26023,11 +26072,25 @@
       "column": 24,
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `posted` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 30,
+      "column": 24,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `posted` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `posted` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `posted` is partially unknown; it contains an implicit `Any`",
@@ -26230,24 +26293,31 @@
       "severity": "error"
     },
     {
-      "column": 1,
+      "column": 17,
+      "path": "tests/test_brain_turns.py",
+      "name": "protected-access",
+      "concise_description": "Protected attribute `_apply` cannot be accessed outside of its defining class or a subclass",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_brain_turns.py",
+      "name": "protected-access",
+      "concise_description": "Protected attribute `_apply` cannot be accessed outside of its defining class or a subclass",
+      "severity": "error"
+    },
+    {
+      "column": 24,
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `posted` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 17,
+      "column": 24,
       "path": "tests/test_brain_turns.py",
-      "name": "protected-access",
-      "concise_description": "Protected attribute `_apply` cannot be accessed outside of its defining class or a subclass",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_brain_turns.py",
-      "name": "protected-access",
-      "concise_description": "Protected attribute `_apply` cannot be accessed outside of its defining class or a subclass",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `posted` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -40734,83 +40804,6 @@
       "severity": "error"
     },
     {
-      "column": 29,
-      "path": "tests/test_kernel_processes.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `create_subprocess_exec` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_kernel_processes.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_kernel_processes.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "tests/test_kernel_processes.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `create_subprocess_exec` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/test_kernel_processes.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/test_kernel_processes.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/test_kernel_processes.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `create_subprocess_exec` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 38,
-      "path": "tests/test_kernel_processes.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `readline` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 18,
-      "path": "tests/test_kernel_processes.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "tests/test_kernel_processes.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `create_subprocess_exec` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_kernel_processes.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 28,
       "path": "tests/test_latency.py",
       "name": "partially-unknown-type",
@@ -44423,6 +44416,13 @@
       "severity": "error"
     },
     {
+      "column": 26,
+      "path": "tests/test_pages.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `open` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 54,
       "path": "tests/test_pages.py",
       "name": "partially-unknown-type",
@@ -44511,6 +44511,13 @@
       "path": "tests/test_pages.py",
       "name": "explicit-any-use",
       "concise_description": "The type of `seen` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "tests/test_pages.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `evaluate` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -51063,6 +51070,76 @@
       "path": "tests/test_processes_boundary.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "tests/test_processes_contract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `running` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "tests/test_processes_contract_kernel.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `create_subprocess_exec` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "tests/test_processes_contract_kernel.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_start` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 29,
+      "path": "tests/test_processes_contract_kernel.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_start` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 73,
+      "path": "tests/test_processes_contract_kernel.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `readline` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "tests/test_processes_contract_kernel.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 29,
+      "path": "tests/test_processes_contract_kernel.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_start` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 50,
+      "path": "tests/test_processes_contract_kernel.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `readline` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "tests/test_processes_contract_kernel.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "tests/test_processes_contract_kernel.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

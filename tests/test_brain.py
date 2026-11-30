@@ -126,7 +126,7 @@ from hands.sessions.home import Home
 from hands.sessions.hookconfig import BRAIN_HOOKS, PERMISSION_HOOK_TIMEOUT_SECONDS, POST_TIMEOUT_SECONDS, relayed
 from hands.sessions.kernel import KERNEL
 from hands.sessions.payload import Payload, Rejected
-from hands.sessions.processes import Processes
+from hands.sessions.processes import Processes, parse_pid
 from hands.sessions.proxy import Wire
 from hands.sessions.pseudoterminal import STOP_SECONDS, Pseudoterminals
 from hands.sessions.startsession import SESSION_GIVEN
@@ -2368,7 +2368,7 @@ async def test_a_pane_tmux_makes_after_hands_took_the_claim_ends_never_having_st
         )
         assert made.returncode == 0, made.stderr
         async with asyncio.timeout(OPEN_SECONDS):
-            await KERNEL.exited(int(made.stdout))
+            await KERNEL.exited(parse_pid(int(made.stdout)))
         assert (
             started.exists(),
             (workspace / pane.FRITTER).exists(),

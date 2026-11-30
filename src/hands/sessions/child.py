@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import IO, Literal, Protocol
 
 from hands.clock import Clock, wait_all
+from hands.darwin import exit_watched
 from hands.sessions import wide
 from hands.threads import tell
 
@@ -844,17 +845,10 @@ def _supervise[T](
 
 
 def _exited(watch: select.kqueue, pid: int) -> None:
-    """Return once the leader `pid` has exited, without reaping it.
-
-    macOS attaches no `NOTE_EXIT` to a process that has exited and is not yet reaped: it answers ESRCH, as for a process
-    that is gone. hands alone reaps its children, so its child answering so is one that has exited already."""
-    try:
-        watch.control(
-            [select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT, select.KQ_NOTE_EXIT)], 0
-        )
-    except ProcessLookupError:
-        return
-    watch.control(None, 1)
+    """Return once the leader `pid` has exited, without reaping it: hands alone reaps its children, so its child the
+    kernel says has exited already is one waiting to be reaped."""
+    if exit_watched(watch, pid):
+        _ = watch.control(None, 1)
 
 
 def _streams(stdio: Stdio) -> tuple[int, int, int]:

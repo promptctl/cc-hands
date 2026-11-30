@@ -170,8 +170,7 @@ class FakeProcesses:
             raise OSError(refusal, os.strerror(refusal))
         return self._sent(pid, [sent] if (sent := self.running.get(pid)) is not None else [], signum)
 
-    def exited(self, pid: int) -> asyncio.Future[None]:
-        pid = parse_pid(pid)
+    def exited(self, pid: Pid) -> asyncio.Future[None]:
         if (refusal := self._refusal(pid, WATCH)) is not None:
             raise OSError(refusal, os.strerror(refusal))
         watch: asyncio.Future[None] = asyncio.get_running_loop().create_future()
