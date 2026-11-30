@@ -923,8 +923,9 @@ def _watched(processes: Processes, pid: Pid) -> tuple[asyncio.Future[None], floa
     except OSError as error:
         raise Unstartable(f"hands could not watch the brain's pane's process: {error}") from error
     try:
-        # [LAW:one-source-of-truth] its start, read from the kernel that says every later one: within the moment since
-        # tmux answered, no other process has taken its pid (START_SLACK_SECONDS).
+        # [LAW:one-source-of-truth] its start, read from the kernel that says every later one. The process under its pid
+        # is the one tmux made, or none: macOS gives a pid to no other process within a second (as START_SLACK_SECONDS
+        # notes), and tmux answered a moment ago.
         starts = processes.starts([pid])
     except OSError as error:
         _ = exited.cancel()
