@@ -29,7 +29,7 @@ def test_the_trainer_is_told_the_word_and_where_the_corpus_is(tmp_path: Path) ->
     assert config["background_paths"] == [str(corpus.at(BACKGROUND))]
     assert config["false_positive_validation_data_path"] == str(corpus.at(VALIDATION_FEATURES))
     assert config["feature_data_files"] == {"ACAV100M_sample": str(corpus.at(TRAINING_FEATURES))}
-    assert set(config["batch_n_per_class"]) == {"ACAV100M_sample", "adversarial_negative", "positive"}  # type: ignore[arg-type]
+    assert set(config["batch_n_per_class"]) == {"ACAV100M_sample", "adversarial_negative", "positive"}
 
 
 def test_a_run_is_named_for_what_its_clips_are_made_from(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

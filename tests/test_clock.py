@@ -121,7 +121,7 @@ async def test_a_virtual_timeout_left_before_its_due_cancel_runs_leaves_no_cance
         # Due here, its cancel runs on the loop's next step, after the block has ended.
         clock.advance(1.0)
     await asyncio.sleep(0)
-    assert asyncio.current_task().cancelling() == 0  # type: ignore[union-attr]
+    assert asyncio.current_task().cancelling() == 0
 
 
 async def test_a_virtual_timeout_that_expired_takes_its_cancel_back_however_the_block_ended() -> None:
@@ -130,7 +130,7 @@ async def test_a_virtual_timeout_that_expired_takes_its_cancel_back_however_the_
         clock.advance(1.0)
         with contextlib.suppress(asyncio.CancelledError):
             await asyncio.sleep(0)
-    assert asyncio.current_task().cancelling() == 0  # type: ignore[union-attr]
+    assert asyncio.current_task().cancelling() == 0
 
 
 async def test_a_virtual_timeout_inside_a_task_already_cancelling_expires_as_asyncio_s_own_does() -> None:

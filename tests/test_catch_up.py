@@ -307,6 +307,6 @@ async def test_a_hundred_sessions_finishing_are_each_named_and_share_the_words(t
 
     result = await catch_up(await sessions_of(VirtualClock(epoch=BACK), *names), home)
 
-    assert [(done["session"], done["closing"]) for done in result["finished"]] == [  # type: ignore[index]
+    assert [(done["session"], done["closing"]) for done in result["finished"]] == [
         (name, cut(long, max(CATCH_UP_LEAST, CATCH_UP_CLOSINGS // 100))) for name in names
     ]

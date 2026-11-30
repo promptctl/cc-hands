@@ -485,11 +485,11 @@ def test_every_turn_the_gate_opens_is_ended_once_before_the_next_opens_whatever_
         key.watch(told.append)
         for move, by in sequence:
             if move == "go":
-                key.go(by)  # type: ignore[arg-type]
+                key.go(by)
             elif move in get_args(Ending):
-                key.end(key.gate.turn, move, by)  # type: ignore[arg-type]
+                key.end(key.gate.turn, move, by)
             else:
-                key.move(move, by)  # type: ignore[arg-type]
+                key.move(move, by)
         # Openings and endings alternate, numbered as the gate numbers them, and the open one is the last told.
         expected = 0
         open_now = False
