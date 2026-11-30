@@ -42,7 +42,7 @@ from hands.voice.trigger import PhoneLevel, Trigger, by_hand, place_of
 from hands.voice.voiceturn import TurnId
 
 # [LAW:types-are-the-program] the key is up; listening, the desk heard between turns at the wake word or engaged, or off
-# in the answer window, so a turn the voice
+# in the follow-up window, so a turn the voice
 # opens keeps the words said before the detector was sure of them; arming, pressed but not yet meaning talk, which hears
 # so the words said before it does are kept; or down, a clip. The edges decide every move, so the gate never sees one
 # that is not a transition.
@@ -127,7 +127,7 @@ class Gate:
     """The pure push-to-talk state: who has the key pressed or a clip open, the place hands is at, which places listen
     between turns, and how each turn it has ended ended."""
 
-    position: Position = Resting("shortcut")
+    position: Position = Resting("push-to-talk")
     place: Place = "desk"
     # [LAW:one-source-of-truth] the places that listen between turns: the desk at its wake word or engaged level, the phone
     # at its wake word level, which its page tells for the call and no longer. Each place's own, so the desk's level and the

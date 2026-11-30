@@ -82,7 +82,7 @@ def loudness(samples: np.ndarray) -> float:
 
 
 def clip(number: int) -> Clip:
-    return Clip(number, "shortcut")
+    return Clip(number, "push-to-talk")
 
 
 def as_heard(audio: bytes, played: ReferenceFrames = None) -> Sound:

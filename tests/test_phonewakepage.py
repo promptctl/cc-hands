@@ -277,7 +277,7 @@ async def test_turned_off_the_choice_survives_a_reload_and_a_page_off_before_con
 async def holds_and_opens(page: Page, hands: Hands) -> None:
     """The button held opens a turn at the phone, which hands says it has, and let go ends it."""
     await button_down(page)
-    await hands.until(lambda: hands.gate.gate.turn_open and hands.gate.gate.opened == "phone button")
+    await hands.until(lambda: hands.gate.gate.turn_open and hands.gate.gate.opened == "phone push-to-talk")
     await page.mouse.up()
     await hands.until(lambda: not hands.gate.gate.turn_open)
 
@@ -364,7 +364,7 @@ async def test_holding_the_button_during_a_wakes_turn_sends_it_and_opens_the_but
         await speak(page, spoken(PHRASE))
         await hands.until(lambda: hands.gate.gate.turn_open and hands.gate.gate.opened == PHONE_WAKE)
         await button_down(page)
-        await hands.until(lambda: hands.gate.gate.opened == "phone button")
+        await hands.until(lambda: hands.gate.gate.opened == "phone push-to-talk")
         assert hands.gate.gate.ended == ("sent",)
         assert hands.gate.gate.turn_open
         await page.mouse.up()
@@ -429,8 +429,8 @@ async def test_a_wake_hands_answers_unopened_at_the_desk_says_so_and_leaves_the_
     page = await listening(browser, hands)
     await hands.until(lambda: hands.gate.gate.phone_level == "wake word")
     # A hand at the desk takes hands there; the call and the phone's listening stay as they were.
-    hands.gate.move("start", "shortcut")
-    hands.gate.end(hands.gate.gate.turn, "stop", "shortcut")
+    hands.gate.move("start", "push-to-talk")
+    hands.gate.end(hands.gate.gate.turn, "stop", "push-to-talk")
     assert hands.gate.gate.place == "desk"
     await speak(page, spoken(PHRASE))
     await expect(page.locator("#state")).to_have_text("hands is at the desk. Hold the button to bring it here.")

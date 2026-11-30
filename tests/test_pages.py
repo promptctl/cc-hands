@@ -248,7 +248,7 @@ async def test_the_page_says_it_heard_nothing_from_a_press_hands_opened_no_clip_
     # The second press opened turn 1 and a clip of its own, which hands then threw away.
     await page.mouse.down()
     await until_moved(3)
-    thrown = Clip(9, "phone button")
+    thrown = Clip(9, "phone push-to-talk")
     hands.phone.tell(ClipOpened(thrown, 1))
     await expect(page.locator("#state")).to_have_text("Listening…")
     hands.phone.tell(ClipDiscarded(thrown))

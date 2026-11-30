@@ -547,7 +547,10 @@ async def test_the_clip_owner_is_done_with_every_clip_and_says_nothing_of_one_it
         # Three turns sent, one for each transcription.
         gate = Gate()
         for _ in range(3):
-            options = (gate.after("start", "shortcut"), gate.after("start", "shortcut").after("stop", "shortcut"))
+            options = (
+                gate.after("start", "push-to-talk"),
+                gate.after("start", "push-to-talk").after("stop", "push-to-talk"),
+            )
             for gate in options:
                 await run.worker.queue_frames(
                     [GateWritten(gate=gate), gate.framed(b"\x00\x00", b"\x00\x00", None, 16000, 1)]

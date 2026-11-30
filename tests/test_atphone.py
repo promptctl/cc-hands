@@ -193,7 +193,7 @@ async def test_a_verdict_that_comes_back_after_a_press_took_the_turn_ends_nothin
     assert rig.turn_detector.judging.is_set()
     # The page's button is pressed while Smart Turn is still thinking: the gate sends the wake's turn and opens the button's.
     rig.page.says("start")
-    assert (rig.key.gate.ended, rig.key.gate.opened) == (("sent",), "phone button")
+    assert (rig.key.gate.ended, rig.key.gate.opened) == (("sent",), "phone push-to-talk")
     rig.turn_detector.thinking.set()
     await settled()
     await rig.stop()
@@ -202,7 +202,7 @@ async def test_a_verdict_that_comes_back_after_a_press_took_the_turn_ends_nothin
     assert rig.page.cued() == ["listen", "arm", "start", "stop", "start"]
     # The turn the verdict was for was told ended by the button, and the driver followed it to that end.
     assert [event.facts for event in rig.events("phone.turn")] == [
-        {"how": "sent", "move": "stop", "ended_by": "phone button"}
+        {"how": "sent", "move": "stop", "ended_by": "phone push-to-talk"}
     ]
 
 
@@ -233,12 +233,12 @@ def level_goes_off(rig: Rig) -> None:
 
 
 def hand_at_the_desk(rig: Rig) -> None:
-    rig.key.move("start", "shortcut")
+    rig.key.move("start", "push-to-talk")
 
 
 @pytest.mark.parametrize(
     ("ends", "by"),
-    [(call_ends, "call"), (level_goes_off, "level"), (hand_at_the_desk, "shortcut")],
+    [(call_ends, "call"), (level_goes_off, "level"), (hand_at_the_desk, "push-to-talk")],
     ids=["the call ends", "the level goes off", "a hand at the desk takes hands there"],
 )
 async def test_whatever_ends_a_wakes_turn_ends_the_drivers_following_of_it_and_the_next_wake_opens_a_turn(

@@ -126,7 +126,7 @@ TAIL = "[hands] The Claude Code sessions running now: none of note."
 APART = Span("", "", None)
 UNREAD = FrontUnread("not read in this test")
 # A user's turn as the rig records it: the screen left unread, read in no time on the rig's clock.
-ASKED = UserAsked("screen", "shortcut", UNREAD, 0.0)
+ASKED = UserAsked("screen", "push-to-talk", UNREAD, 0.0)
 
 
 def heard(words: str) -> str:
@@ -440,7 +440,7 @@ async def rig() -> AsyncGenerator[Rig, None]:
         return fronts[-1]
 
     modalities: list[Modality] = ["screen"]
-    triggers: list[Trigger] = ["shortcut"]
+    triggers: list[Trigger] = ["push-to-talk"]
     call_spans = CallSpans()
 
     out = Spoken()
@@ -755,7 +755,7 @@ async def test_a_users_turn_carries_what_was_in_front_as_it_was_submitted_and_it
         "The docs session.",
         (),
         False,
-        UserAsked("screen", "shortcut", front, 0.0),
+        UserAsked("screen", "push-to-talk", front, 0.0),
         0.0,
         None,
     ) in spoke(rig.recorded)
@@ -789,7 +789,7 @@ async def test_words_that_wait_behind_a_turn_carry_what_was_in_front_as_they_arr
         "Writing docs.",
         (),
         False,
-        UserAsked("screen", "shortcut", spoken_at, 0.0),
+        UserAsked("screen", "push-to-talk", spoken_at, 0.0),
         2500.0,
         None,
     ) in spoke(rig.recorded)
@@ -812,9 +812,15 @@ async def test_a_users_turn_carries_whether_they_could_see_a_screen_as_their_wor
     rig.stream(exchange, "Nothing.")
     rig.brain.end()
     await rig.turned(3)
-    assert ((exchange,), "Nothing.", (), False, UserAsked("audio-only", "shortcut", UNREAD, 0.0), 0.0, None) in spoke(
-        rig.recorded
-    )
+    assert (
+        (exchange,),
+        "Nothing.",
+        (),
+        False,
+        UserAsked("audio-only", "push-to-talk", UNREAD, 0.0),
+        0.0,
+        None,
+    ) in spoke(rig.recorded)
 
 
 async def test_a_users_turn_carries_the_trigger_that_opened_it_though_another_opens_before_its_words_arrive(
@@ -822,13 +828,13 @@ async def test_a_users_turn_carries_the_trigger_that_opened_it_though_another_op
 ) -> None:
     await rig.release()
     # The phone's button pressed while the desk's words are still transcribed.
-    rig.triggers.append("phone button")
+    rig.triggers.append("phone push-to-talk")
     await rig.say("what is running?")
     exchange, _ = rig.request()
     rig.stream(exchange, "Nothing.")
     rig.brain.end()
     await rig.turned()
-    assert spoke(rig.recorded)[0][4] == UserAsked("screen", "shortcut", UNREAD, 0.0)
+    assert spoke(rig.recorded)[0][4] == UserAsked("screen", "push-to-talk", UNREAD, 0.0)
 
 
 async def test_a_turn_hands_narrates_is_not_read_against_the_screen(rig: Rig) -> None:
@@ -970,7 +976,7 @@ async def test_a_clip_thrown_away_is_no_release_to_time_a_wait_from(rig: Rig) ->
     rig.at(1000.0)
     await rig.release()
     rig.at(1003.0)
-    await rig.release(ClipDiscarded(clip=Clip(2, "shortcut")))
+    await rig.release(ClipDiscarded(clip=Clip(2, "push-to-talk")))
     rig.at(1003.5)
     await rig.say("hello")
     exchange, _ = rig.request()

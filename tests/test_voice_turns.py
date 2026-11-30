@@ -250,7 +250,7 @@ class Rig:
         self,
         keys: Sequence[Captured],
         sound: bytes = b"\x00\x00" * 320,
-        by: Trigger = "shortcut",
+        by: Trigger = "push-to-talk",
         capture: bytes | None = None,
         voices: tuple[str, ...] | None = None,
     ) -> None:
@@ -515,7 +515,7 @@ async def test_a_clip_of_digital_silence_has_no_level_and_a_clip_at_the_phone_ha
     await rig.texts.put("")
     await rig.until(lambda: len(clips_told(rig)) == 1)
     quiet = struct.pack("<h", 3277) * 320  # a tenth of full scale
-    await rig.clip(["down", "up"], sound=quiet, by="phone button")
+    await rig.clip(["down", "up"], sound=quiet, by="phone push-to-talk")
     await rig.texts.put("hello")
     await rig.until(lambda: len(clips_told(rig)) == 2)
     assert [told.facts["levels"] for told in clips_told(rig)] == [Levels(None, None), Levels(-20.0, -20.0)]
@@ -603,7 +603,7 @@ async def test_a_phone_turn_opened_while_the_desk_listens_hears_nothing_the_desk
     room, said = (bytes([n, n]) * 320 for n in (1, 3))
     listening: list[Key] = ["listening"]
     await rig.clip(listening * 20, sound=room)
-    await rig.clip(["down", "down", "up"], sound=said, by="phone button")
+    await rig.clip(["down", "down", "up"], sound=said, by="phone push-to-talk")
     await rig.texts.put("what time is it")
     assert await rig.everything_sent(clips=1) == ["what time is it"]
     assert room not in rig.heard[0]
@@ -614,13 +614,13 @@ async def test_a_turn_ended_and_the_next_armed_between_two_frames_is_sent(rig: R
     said, more = (bytes([n, n]) * 320 for n in (3, 5))
     turn = (
         Gate()
-        .after("listen", "engaged conversation")
-        .after("arm", "engaged conversation")
-        .after("start", "engaged conversation")
+        .after("listen", "conversation mode")
+        .after("arm", "conversation mode")
+        .after("start", "conversation mode")
     )
     for _ in range(3):
         await rig.capture(turn, said)
-    await rig.capture(turn.after("stop", "engaged conversation").after("arm", "engaged conversation"), more)
+    await rig.capture(turn.after("stop", "conversation mode").after("arm", "conversation mode"), more)
     await rig.texts.put("what time is it")
     assert await rig.everything_sent(clips=1) == ["what time is it"]
     assert rig.heard[0].startswith(said * 3)
@@ -680,7 +680,7 @@ async def test_a_clip_the_voice_opened_that_heard_no_words_cuts_nothing_off_and_
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     async with reading(monkeypatch, tmp_path) as (rig, cut, line):
-        await rig.clip(OPENED_BY_THE_VOICE, by="engaged conversation")
+        await rig.clip(OPENED_BY_THE_VOICE, by="conversation mode")
         await rig.texts.put("")
         # The line is recorded as Pipecat stops the turn, ahead of the stop reaching the end of the pipeline.
         await rig.until(lambda: user_turns(rig) == [("on a person", False)] and rig.out.stopped == 1)
@@ -696,7 +696,7 @@ async def test_a_clip_the_voice_opened_cuts_hands_off_once_whisper_hears_words_i
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     async with reading(monkeypatch, tmp_path) as (rig, cut, line):
-        await rig.clip(OPENED_BY_THE_VOICE, by="engaged conversation")
+        await rig.clip(OPENED_BY_THE_VOICE, by="conversation mode")
         await rig.until(lambda: rig.out.released == 1)
         # The turn is the user's from the clip's opening, but it takes nothing over until its words are heard.
         assert (rig.out.started, rig.out.interrupted, cut, line.done()) == (0, 0, [], False)
@@ -745,13 +745,13 @@ async def test_words_said_over_hands_in_a_clip_the_voice_opened_cut_it_off_while
     # it for seconds; hands was cut off only once end-of-turn detection closed the clip and Whisper heard it whole.
     async with reading(monkeypatch, tmp_path) as (rig, cut, line):
         rig.streamed.said.put("wait, not")
-        await rig.clip(["listening", "arming", *SPEAKING], by="engaged conversation")
+        await rig.clip(["listening", "arming", *SPEAKING], by="conversation mode")
         await rig.until(line.done)
         # Cut while the clip is still open: the user has not stopped speaking.
         assert (line.result(), rig.out.released) == (False, 0)
         assert cut == [BargeIn("The parser is fixed.", 1)]
         assert (rig.out.started, rig.out.interrupted) == (1, 1)
-        await rig.clip([*SPEAKING, "listening"], by="engaged conversation")
+        await rig.clip([*SPEAKING, "listening"], by="conversation mode")
         await rig.texts.put("wait, not yet, read me the diff first")
         # What was heard while the clip was open only cut; the clip heard whole by the transcriber is what is sent.
         assert await rig.everything_sent(clips=1) == ["wait, not yet, read me the diff first"]
@@ -772,7 +772,7 @@ async def test_a_clip_the_voice_opened_cuts_nothing_off_where_no_words_are_heard
 ) -> None:
     # Hands' own reply heard back through the canceller as no word, or a cough, for as long as a user's sentence.
     async with reading(monkeypatch, tmp_path) as (rig, cut, line):
-        await rig.clip(["listening", "arming", *SPEAKING, "listening"], by="engaged conversation")
+        await rig.clip(["listening", "arming", *SPEAKING, "listening"], by="conversation mode")
         await rig.texts.put("")
         await rig.until(lambda: user_turns(rig) == [("on a person", False)])
         await rig.until(lambda: bool(end_of(rig, 1)))
@@ -786,7 +786,7 @@ async def test_a_clip_the_voice_opened_dropped_before_its_words_are_heard_cuts_n
     async with reading(monkeypatch, tmp_path) as (rig, cut, line):
         # The model is behind: what was said in the clip is decoded only once it has been thrown away.
         rig.streamed.flowing.clear()
-        await rig.clip(["listening", "arming", *SPEAKING, "dropped"], by="engaged conversation")
+        await rig.clip(["listening", "arming", *SPEAKING, "dropped"], by="conversation mode")
         await rig.until(lambda: rig.out.released == 1)
         rig.streamed.said.put("stop")
         rig.streamed.flowing.set()
@@ -803,7 +803,7 @@ async def test_a_clip_the_voice_opened_is_heard_open_and_only_its_transcription_
 ) -> None:
     # Hands' echo, or a cough, keeping a clip open: it is heard at every chunk the model decodes, which no vocabulary prompts.
     async with reading(monkeypatch, tmp_path) as (rig, cut, line):
-        await rig.clip(["listening", "arming", *SPEAKING, "listening"], by="engaged conversation")
+        await rig.clip(["listening", "arming", *SPEAKING, "listening"], by="conversation mode")
         await rig.texts.put("")
         await rig.until(lambda: user_turns(rig) == [("on a person", False)])
         await rig.until(lambda: len(hearings(rig)) == 4)
@@ -819,12 +819,12 @@ async def test_a_clip_the_voice_opened_not_heard_while_open_cuts_on_the_words_it
 ) -> None:
     async with reading(monkeypatch, tmp_path) as (rig, cut, line):
         rig.streamed.said.put(RuntimeError("Metal ran out of memory"))
-        await rig.clip(["listening", "arming", *SPEAKING], by="engaged conversation")
+        await rig.clip(["listening", "arming", *SPEAKING], by="conversation mode")
         await rig.until(lambda: len(hearings(rig)) == 3)
         # Its words are not known, so nothing heard while it is open cuts.
         assert (set(overheard(rig)), line.done()) == ({"nothing"}, False)
         # Heard whole as it closes, and cut on its words then; its end says why it was not heard open.
-        await rig.clip([*SPEAKING, "listening"], by="engaged conversation")
+        await rig.clip([*SPEAKING, "listening"], by="conversation mode")
         await rig.texts.put("wait, not yet")
         await rig.until(line.done)
         assert line.result() is False
@@ -852,7 +852,7 @@ def turn_lines(rig: Rig) -> list[UserTurn]:
     return [entry for entry in rig.recorded if isinstance(entry, UserTurn)]
 
 
-@pytest.mark.parametrize("by", ["engaged conversation", "wake word"])
+@pytest.mark.parametrize("by", ["conversation mode", "wake word"])
 async def test_a_person_over_hands_in_a_clip_the_voice_opened_cuts_it_off_while_they_speak_and_the_turn_says_how_soon(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, by: Trigger
 ) -> None:
@@ -879,8 +879,8 @@ async def test_a_person_over_hands_in_a_clip_the_voice_opened_cuts_it_off_while_
 async def test_a_turn_the_voice_opened_cuts_once_for_all_its_clips_words_and_ends_once_every_clip_resolves(
     rig: Rig,
 ) -> None:
-    await rig.clip(OPENED_BY_THE_VOICE, by="engaged conversation")
-    await rig.clip(OPENED_BY_THE_VOICE, by="engaged conversation")
+    await rig.clip(OPENED_BY_THE_VOICE, by="conversation mode")
+    await rig.clip(OPENED_BY_THE_VOICE, by="conversation mode")
     await rig.until(lambda: rig.out.released == 2)
     await rig.texts.put("turn it off")
     await rig.texts.put("and the lights")
@@ -891,7 +891,7 @@ async def test_a_turn_the_voice_opened_cuts_once_for_all_its_clips_words_and_end
 
 
 async def test_a_shortcut_pressed_in_a_turn_the_voice_opened_cuts_at_once(rig: Rig) -> None:
-    await rig.clip(OPENED_BY_THE_VOICE, by="engaged conversation")
+    await rig.clip(OPENED_BY_THE_VOICE, by="conversation mode")
     await rig.until(lambda: rig.out.released == 1)
     await rig.clip(["down", "down", "up"])
     await rig.until(lambda: rig.out.interrupted == 1)
@@ -902,7 +902,7 @@ async def test_a_shortcut_pressed_in_a_turn_the_voice_opened_cuts_at_once(rig: R
 
 
 @pytest.mark.parametrize(
-    ("by", "keys"), [("shortcut", ["down", "down", "up"]), ("engaged conversation", OPENED_BY_THE_VOICE)]
+    ("by", "keys"), [("push-to-talk", ["down", "down", "up"]), ("conversation mode", OPENED_BY_THE_VOICE)]
 )
 async def test_the_reply_a_turn_cut_off_is_written_ahead_of_the_words_that_cut_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, by: Trigger, keys: list[Captured]
@@ -922,7 +922,7 @@ async def test_the_reply_a_turn_cut_off_is_written_ahead_of_the_words_that_cut_i
         assert written == [Replied("The parser is fixed.", interrupted=True), Transcribed("wait, not yet")]
 
 
-@pytest.mark.parametrize("by", ["shortcut", "phone button"])
+@pytest.mark.parametrize("by", ["push-to-talk", "phone push-to-talk"])
 async def test_a_clip_the_user_opened_on_purpose_cuts_hands_off_at_once_with_or_without_words(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, by: Trigger
 ) -> None:
@@ -1045,9 +1045,9 @@ def play_out[S, E](
                     case (
                         voiceturn.Judging()
                         | desk.Leveled()
-                        | desk.AnswerWindowOpened()
-                        | desk.AnswerWindowClosed()
-                        | desk.NoAnswerWindow()
+                        | desk.FollowUpWindowOpened()
+                        | desk.FollowUpWindowClosed()
+                        | desk.NoFollowUpWindow()
                     ):
                         pass
                     case desk.Made(move=move, by=trigger):
@@ -1064,7 +1064,9 @@ def play_out[S, E](
 
 def shortcut_timeline(told: Sequence[tuple[float, KeyEvent]], seconds: float) -> Timeline:
     """The talk key's shortcut, told `told`, with its press's LongPressed and TimedOut told as `keys.tapped` tells them."""
-    return play_out(shortcut.step, Idle(), lambda _was, event, _now: shortcut.asked(event), told, seconds, "shortcut")
+    return play_out(
+        shortcut.step, Idle(), lambda _was, event, _now: shortcut.asked(event), told, seconds, "push-to-talk"
+    )
 
 
 def engaged_conversation(told: Sequence[tuple[float, desk.Event]], seconds: float) -> Timeline:
@@ -1077,9 +1079,7 @@ def engaged_conversation(told: Sequence[tuple[float, desk.Event]], seconds: floa
             *voiceturn.asked(desk.turn_of(was.phase), desk.turn_of(now.phase)),
         )
 
-    return play_out(
-        desk.step, desk.Desk(desk.Loaded(desk.Resting("off"))), asked, told, seconds, "engaged conversation"
-    )
+    return play_out(desk.step, desk.Desk(desk.Loaded(desk.Resting("off"))), asked, told, seconds, "conversation mode")
 
 
 async def test_a_shortcut_turn_of_three_minutes_of_speech_reaches_the_brain_whole_as_one_turn(rig: Rig) -> None:
@@ -1174,7 +1174,7 @@ async def by_hand(rig: Rig, clip: int) -> None:
 
 def by_the_key(number: int) -> list[Told]:
     """What the page is told of a clip of the talk key's, numbered `number`, as it opens and as it is sent."""
-    return [ClipOpened(Clip(number, "shortcut"), number - 1), ClipReleased(Clip(number, "shortcut"))]
+    return [ClipOpened(Clip(number, "push-to-talk"), number - 1), ClipReleased(Clip(number, "push-to-talk"))]
 
 
 async def test_a_turn_with_no_words_is_told_as_that_once_it_ends(rig: Rig) -> None:
@@ -1196,9 +1196,9 @@ async def test_a_silent_clip_in_a_turn_that_has_words_is_not_told_as_no_words(ri
     await rig.until(lambda: rig.out.sent == ["what time is it"])
     assert rig.told == [
         *by_the_key(1),
-        ClipOpened(Clip(2, "shortcut"), 1),
+        ClipOpened(Clip(2, "push-to-talk"), 1),
         "transcript",
-        ClipReleased(Clip(2, "shortcut")),
+        ClipReleased(Clip(2, "push-to-talk")),
     ]
 
 
@@ -1274,8 +1274,8 @@ def let_go(unprompted: Unprompted) -> dict[str, Fact]:
 
 # A clip the shortcut opens and lets go of, and one the voice opens and its end of turn closes.
 CLIPS: list[tuple[Trigger, list[Captured], list[Captured]]] = [
-    ("shortcut", ["down", "down"], ["up"]),
-    ("engaged conversation", ["listening", "arming", "down", "down"], ["listening"]),
+    ("push-to-talk", ["down", "down"], ["up"]),
+    ("conversation mode", ["listening", "arming", "down", "down"], ["listening"]),
 ]
 
 
@@ -1312,7 +1312,7 @@ async def test_a_press_that_passes_the_floor_ahead_of_the_last_turns_stop_keeps_
     """The stop comes back up from the user aggregator while a press goes down past the floor, so the press can arrive
     first: the floor stays the user's through the turn that press opened."""
     out = Recorded()
-    one, two = Clip(1, "shortcut"), Clip(2, "engaged conversation")
+    one, two = Clip(1, "push-to-talk"), Clip(2, "conversation mode")
     async with running([Floor(lambda id: id, dict, SYSTEM), out], []) as run:
         await run.worker.queue_frames([TurnOpened(clip=one), TurnResolved(clip=one)])
         await until(out, lambda: out.resolved == [1])

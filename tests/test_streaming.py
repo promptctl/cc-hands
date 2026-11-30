@@ -155,7 +155,7 @@ def sound(seconds: float, level: float = 0.1) -> Samples:
     return np.full(round(seconds * streaming.RATE), level, np.float32)
 
 
-CLIP = Clip(1, "engaged conversation")
+CLIP = Clip(1, "conversation mode")
 
 
 def seconds(samples: int) -> float:
@@ -219,7 +219,7 @@ def test_the_silence_after_a_clip_runs_until_the_chunk_holding_its_last_sample_i
 async def test_each_clip_is_heard_from_what_it_kept_before_it_opened_to_the_silence_after_it() -> None:
     session = Scripted([(), said("turn it"), said("."), said(" and the"), (), ()])
     rig = rigged(session)
-    first, second = Clip(1, "engaged conversation"), Clip(2, "shortcut")
+    first, second = Clip(1, "conversation mode"), Clip(2, "push-to-talk")
     await rig.opened(first, sound(0.5, 0.25))
     await rig.heard(first, sound(0.2, 0.25))
     await rig.ended(first, "sent")
@@ -273,7 +273,7 @@ async def test_a_clips_close_ends_it_with_its_last_words_and_none_of_them_come_o
             closing=[Closed(frozenset({0, 1}), said(" done", (1, "yes")))],
         )
     )
-    for clip in (Clip(1, "engaged conversation"), Clip(2, "engaged conversation")):
+    for clip in (Clip(1, "conversation mode"), Clip(2, "conversation mode")):
         await rig.opened(clip, sound(0))
         await rig.heard(clip, sound(seconds(2 * STEPPED)))
         await rig.ended(clip, "sent")
@@ -309,9 +309,9 @@ async def test_decoding_that_fails_breaks_the_runs_stream_and_each_clip_from_it_
     sink = logger.add(lambda message: logged.append(message.record), level="ERROR")
     try:
         for number in (1, 2):
-            await rig.opened(Clip(number, "engaged conversation"), sound(0))
-            await rig.heard(Clip(number, "engaged conversation"), sound(seconds(2 * STEPPED)))
-            await rig.ended(Clip(number, "engaged conversation"), "sent")
+            await rig.opened(Clip(number, "conversation mode"), sound(0))
+            await rig.heard(Clip(number, "conversation mode"), sound(seconds(2 * STEPPED)))
+            await rig.ended(Clip(number, "conversation mode"), "sent")
     finally:
         logger.remove(sink)
     # Where in the pair it broke is said once, with what was raised there.
@@ -411,9 +411,9 @@ async def test_models_that_fail_to_load_fail_each_clip_once_saying_why() -> None
     listener = StreamingRecognizer(SYSTEM, unreachable, recorded.append)
     rig = Rig(listener, ClipOwner(SYSTEM, Unused(), (listener,), recorded.append), recorded)
     for number in (1, 2):
-        await rig.opened(Clip(number, "engaged conversation"), sound(0))
-        await rig.heard(Clip(number, "engaged conversation"), sound(seconds(2 * STEPPED)))
-        await rig.ended(Clip(number, "engaged conversation"), "sent")
+        await rig.opened(Clip(number, "conversation mode"), sound(0))
+        await rig.heard(Clip(number, "conversation mode"), sound(seconds(2 * STEPPED)))
+        await rig.ended(Clip(number, "conversation mode"), "sent")
     failed = ("failed", "RuntimeError: the models did not load: OSError: the hub is unreachable")
     assert [(event.outcome, event.error) for event in hearings(recorded)] == [
         ("ok", None),

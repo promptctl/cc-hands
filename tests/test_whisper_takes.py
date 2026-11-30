@@ -92,7 +92,7 @@ async def sent(sound: Sound) -> list[str]:
         return VOCABULARY
 
     said = await Whisper(clock=VirtualClock(), prompt=prompted, record=lambda _: None).transcribed(
-        Clip(1, "shortcut"), sound
+        Clip(1, "push-to-talk"), sound
     )
     return normal(said or "")
 

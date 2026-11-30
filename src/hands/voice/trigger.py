@@ -16,9 +16,9 @@ from hands.voice.wakeword import Word
 def place_of(trigger: Trigger) -> Place:
     """Where the user is when `trigger` moves the gate."""
     match trigger:
-        case "shortcut" | "engaged conversation" | "wake word" | "answer window":
+        case "push-to-talk" | "conversation mode" | "wake word" | "follow-up window":
             return "desk"
-        case "phone button" | "phone wake word":
+        case "phone push-to-talk" | "phone wake word":
             return "phone"
 
 
@@ -26,9 +26,9 @@ def by_hand(trigger: Trigger) -> bool:
     """Whether `trigger` is the user's hand on a key or a button, which only the user moves, rather than a voice the desk
     heard, which can be anyone's or nobody's."""
     match trigger:
-        case "shortcut" | "phone button":
+        case "push-to-talk" | "phone push-to-talk":
             return True
-        case "engaged conversation" | "wake word" | "answer window" | "phone wake word":
+        case "conversation mode" | "wake word" | "follow-up window" | "phone wake word":
             return False
 
 

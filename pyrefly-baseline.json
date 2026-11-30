@@ -8114,7 +8114,7 @@
       "severity": "error"
     },
     {
-      "column": 50,
+      "column": 53,
       "path": "src/hands/voice/atdesk.py",
       "name": "implicit-reexport",
       "concise_description": "`Played` is not exported from module `hands.voice.cues`",
@@ -9475,21 +9475,21 @@
       "column": 20,
       "path": "src/hands/voice/desk.py",
       "name": "bad-return",
-      "concise_description": "Returned type `Literal['engaged'] | Answer | AnswerWindow` is not assignable to declared return type `AnswerWindow | None`",
+      "concise_description": "Returned type `Literal['engaged'] | FollowUp | FollowUpWindow` is not assignable to declared return type `FollowUpWindow | None`",
       "severity": "error"
     },
     {
-      "column": 75,
+      "column": 77,
       "path": "src/hands/voice/desk.py",
       "name": "bad-argument-type",
-      "concise_description": "Argument `Literal['engaged'] | Answer | AnswerWindow` is not assignable to parameter `window` with type `AnswerWindow` in function `_closes`",
+      "concise_description": "Argument `Literal['engaged'] | FollowUp | FollowUpWindow` is not assignable to parameter `window` with type `FollowUpWindow` in function `_closes`",
       "severity": "error"
     },
     {
       "column": 32,
       "path": "src/hands/voice/desk.py",
       "name": "bad-argument-type",
-      "concise_description": "Argument `Literal['engaged'] | Answer | AnswerWindow` is not assignable to parameter `window` with type `AnswerWindow` in function `_shut`",
+      "concise_description": "Argument `Literal['engaged'] | FollowUp | FollowUpWindow` is not assignable to parameter `window` with type `FollowUpWindow` in function `_shut`",
       "severity": "error"
     },
     {
@@ -53099,7 +53099,7 @@
       "column": 24,
       "path": "tests/test_ptt.py",
       "name": "bad-argument-type",
-      "concise_description": "Argument `Literal['answer window', 'desk', 'engaged conversation', 'phone', 'phone button', 'phone wake word', 'shortcut', 'wake word']` is not assignable to parameter `to` with type `Literal['desk', 'phone']` in function `hands.voice.ptt.PushToTalk.go`",
+      "concise_description": "Argument `Literal['conversation mode', 'desk', 'follow-up window', 'phone', 'phone push-to-talk', 'phone wake word', 'push-to-talk', 'wake word']` is not assignable to parameter `to` with type `Literal['desk', 'phone']` in function `hands.voice.ptt.PushToTalk.go`",
       "severity": "error"
     },
     {
@@ -53120,7 +53120,7 @@
       "column": 46,
       "path": "tests/test_ptt.py",
       "name": "bad-argument-type",
-      "concise_description": "Argument `Literal['answer window', 'desk', 'engaged conversation', 'phone', 'phone button', 'phone wake word', 'shortcut', 'wake word']` is not assignable to parameter `by` with type `Literal['answer window', 'engaged conversation', 'phone button', 'phone wake word', 'shortcut', 'wake word']` in function `hands.voice.ptt.PushToTalk.end`",
+      "concise_description": "Argument `Literal['conversation mode', 'desk', 'follow-up window', 'phone', 'phone push-to-talk', 'phone wake word', 'push-to-talk', 'wake word']` is not assignable to parameter `by` with type `Literal['conversation mode', 'follow-up window', 'phone push-to-talk', 'phone wake word', 'push-to-talk', 'wake word']` in function `hands.voice.ptt.PushToTalk.end`",
       "severity": "error"
     },
     {
@@ -53141,7 +53141,7 @@
       "column": 32,
       "path": "tests/test_ptt.py",
       "name": "bad-argument-type",
-      "concise_description": "Argument `Literal['answer window', 'desk', 'engaged conversation', 'phone', 'phone button', 'phone wake word', 'shortcut', 'wake word']` is not assignable to parameter `by` with type `Literal['answer window', 'engaged conversation', 'phone button', 'phone wake word', 'shortcut', 'wake word']` in function `hands.voice.ptt.PushToTalk.move`",
+      "concise_description": "Argument `Literal['conversation mode', 'desk', 'follow-up window', 'phone', 'phone push-to-talk', 'phone wake word', 'push-to-talk', 'wake word']` is not assignable to parameter `by` with type `Literal['conversation mode', 'follow-up window', 'phone push-to-talk', 'phone wake word', 'push-to-talk', 'wake word']` in function `hands.voice.ptt.PushToTalk.move`",
       "severity": "error"
     },
     {

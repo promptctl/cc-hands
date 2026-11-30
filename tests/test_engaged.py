@@ -14,7 +14,15 @@ from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice import engaged, voiceturn
 from hands.voice.clips import Trigger
-from hands.voice.desk import ANSWER_WINDOW_SECONDS, AnswerWindowOpened, AnswerWindowOver, Leveled, Made, Served, Woken
+from hands.voice.desk import (
+    FOLLOW_UP_WINDOW_SECONDS,
+    FollowUpWindowOpened,
+    FollowUpWindowOver,
+    Leveled,
+    Made,
+    Served,
+    Woken,
+)
 from hands.voice.engaged import WakeWordDetector, drive
 from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice
 from hands.voice.listening import Level, Levels
@@ -51,7 +59,7 @@ class Rig:
         # Hands' voice, as the speaker tells it, and set once the driver listens to it.
         self.speech: Fanout[HandsVoice] = Fanout()
         self.telling = asyncio.Event()
-        self.windows: list[AnswerWindowOpened] = []
+        self.windows: list[FollowUpWindowOpened] = []
 
     async def _told(self) -> None:
         async with self.changed:
@@ -84,7 +92,7 @@ class Rig:
                 self.made.append(act.move)
             case Leveled():
                 self.levels.append(act)
-            case AnswerWindowOpened():
+            case FollowUpWindowOpened():
                 self.windows.append(act)
         await self._told()
 
@@ -208,7 +216,7 @@ async def test_three_turns_with_no_key_between_them_then_a_disengage() -> None:
             "stop",
             "held_open",
             "ended_on_silence",
-            "by_engaged_conversation",
+            "by_conversation_mode",
             "to_engaged",
             "to_off",
         )
@@ -217,7 +225,7 @@ async def test_three_turns_with_no_key_between_them_then_a_disengage() -> None:
         "stop": 3,
         "held_open": 2,
         "ended_on_silence": 1,
-        "by_engaged_conversation": 10,
+        "by_conversation_mode": 10,
         "to_engaged": 0,
         "to_off": 1,
     }
@@ -240,7 +248,7 @@ async def test_off_the_room_opens_nothing_and_the_held_key_still_talks() -> None
         rig.keys[0](event)
     await rig.settle(3)
     await stopped(driving)
-    assert rig.made_by == [Made("arm", "shortcut"), Made("start", "shortcut"), Made("stop", "shortcut")]
+    assert rig.made_by == [Made("arm", "push-to-talk"), Made("start", "push-to-talk"), Made("stop", "push-to-talk")]
 
 
 async def test_a_level_the_tool_chose_is_stepped_as_a_tap_is() -> None:
@@ -261,7 +269,7 @@ async def test_a_level_the_tool_chose_is_stepped_as_a_tap_is() -> None:
     ]
 
 
-@pytest.mark.parametrize(("level", "voice"), [("engaged", "engaged conversation"), ("wake word", "wake word")])
+@pytest.mark.parametrize(("level", "voice"), [("engaged", "conversation mode"), ("wake word", "wake word")])
 async def test_a_restart_listens_at_the_level_it_carried_as_a_tap_to_it_would_once_its_models_are_loaded(
     level: Level, voice: Trigger
 ) -> None:
@@ -352,11 +360,11 @@ async def test_the_key_talks_while_the_models_load_and_a_level_chosen_then_is_li
     # Chosen while nothing hears the room: the desk listens at off, and its listen move and cue wait for the models.
     assert await rig.choose("engaged") == "off"
     assert (rig.owner.level, rig.owner.last_chosen) == ("off", "engaged")
-    assert rig.made_by == [Made("arm", "shortcut"), Made("start", "shortcut"), Made("stop", "shortcut")]
+    assert rig.made_by == [Made("arm", "push-to-talk"), Made("start", "push-to-talk"), Made("stop", "push-to-talk")]
     rig.loaded.set()
     await rig.settle(4)
     await stopped(driving)
-    assert rig.made_by[3:] == [Made("listen", "engaged conversation")]
+    assert rig.made_by[3:] == [Made("listen", "conversation mode")]
     assert [(leveled.was, leveled.now, leveled.by) for leveled in rig.levels] == [("off", "engaged", "tool")]
 
 
@@ -501,15 +509,15 @@ async def test_an_engaged_turn_open_to_the_limit_is_sent_as_it_stands(monkeypatc
     await rig.settle(4)
     await stopped(driving)
     assert rig.made_by == [
-        Made("listen", "engaged conversation"),
-        Made("arm", "engaged conversation"),
-        Made("start", "engaged conversation"),
-        Made("timeout", "engaged conversation"),
+        Made("listen", "conversation mode"),
+        Made("arm", "conversation mode"),
+        Made("start", "conversation mode"),
+        Made("timeout", "conversation mode"),
     ]
     assert rig.turn_detector.cleared == 1
 
 
-WINDOWED = [Made(move, "answer window") for move in ("listen", "arm", "start", "stop", "deafen")]
+WINDOWED = [Made(move, "follow-up window") for move in ("listen", "arm", "start", "stop", "deafen")]
 QUIET = HandsStoppedSpeaking(0.0, "desk")
 
 
@@ -526,21 +534,21 @@ async def test_off_the_room_is_heard_only_in_the_window_after_hands_spoke_from_i
     await rig.hear(b"s", b"S", b"q")
     await rig.settle(len(WINDOWED))
     await stopped(driving)
-    assert rig.windows == [AnswerWindowOpened(AnswerWindowOver(ANSWER_WINDOW_SECONDS))]
+    assert rig.windows == [FollowUpWindowOpened(FollowUpWindowOver(FOLLOW_UP_WINDOW_SECONDS))]
     assert rig.made_by == WINDOWED
     # Heard from the window's start, with nothing of the room before it.
     assert rig.turn_detector.resets == 1
     (desk,) = (event for event in rig.events if event.event == "desk")
     assert {
         name: desk.counts[name]
-        for name in ("hands_stopped_speaking", "windows", "closed_answered", "by_answer_window", "heard")
-    } == {"hands_stopped_speaking": 1, "windows": 1, "closed_answered": 1, "by_answer_window": 5, "heard": 3}
+        for name in ("hands_stopped_speaking", "windows", "closed_answered", "by_follow_up_window", "heard")
+    } == {"hands_stopped_speaking": 1, "windows": 1, "closed_answered": 1, "by_follow_up_window": 5, "heard": 3}
 
 
-async def test_under_the_wake_word_an_answer_begun_over_hands_last_words_opens_the_turn_as_the_window_opens() -> None:
+async def test_under_the_wake_word_a_follow_up_begun_over_hands_last_words_opens_the_turn_as_the_window_opens() -> None:
     rig = Rig(verdicts=[True], level="wake word")
     driving = rig.start()
-    # The user starts to answer before hands has fallen quiet: the desk, between turns, opens nothing on it.
+    # The user starts a follow-up before hands has stopped speaking: the desk, between turns, opens nothing on it.
     await rig.hear(b"s", b"S")
     await rig.drained()
     await rig.say(QUIET)
@@ -550,7 +558,7 @@ async def test_under_the_wake_word_an_answer_begun_over_hands_last_words_opens_t
     await stopped(driving)
     assert rig.made_by == [
         Made("listen", "wake word"),
-        *(Made(move, "answer window") for move in ("arm", "start", "stop")),
+        *(Made(move, "follow-up window") for move in ("arm", "start", "stop")),
     ]
 
 
@@ -558,11 +566,11 @@ async def test_a_window_nothing_was_said_in_closes_when_it_is_due_and_is_counted
     rig = Rig(verdicts=[])
     driving = rig.start()
     await rig.say(QUIET)
-    await rig.clock.scheduled(ANSWER_WINDOW_SECONDS)
-    rig.clock.advance_to(ANSWER_WINDOW_SECONDS)
+    await rig.clock.scheduled(FOLLOW_UP_WINDOW_SECONDS)
+    rig.clock.advance_to(FOLLOW_UP_WINDOW_SECONDS)
     await rig.settle(2)
     await stopped(driving)
-    assert rig.made_by == [Made("listen", "answer window"), Made("deafen", "answer window")]
+    assert rig.made_by == [Made("listen", "follow-up window"), Made("deafen", "follow-up window")]
     (desk,) = (event for event in rig.events if event.event == "desk")
     assert {name: desk.counts[name] for name in ("windows", "closed_time", "closed_hands", "closed_answered")} == {
         "windows": 1,

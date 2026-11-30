@@ -271,7 +271,7 @@ async def test_a_turn_holds_what_was_said_while_the_button_was_down_and_nothing_
 async def test_the_desk_cannot_end_a_turn_held_at_the_phone(call: Call) -> None:
     call.page.send("press")
     await call.until(lambda: call.key.gate.key == "down")
-    assert call.key.move("disarm", "shortcut") == ()  # a Shift typed at the desk
+    assert call.key.move("disarm", "push-to-talk") == ()  # a Shift typed at the desk
     assert (call.key.gate.key, call.key.gate.place) == ("down", "phone")
 
 
@@ -292,7 +292,7 @@ LINES: list[Line] = [
 ]
 # All a turn answered from the phone tells the page, in its order: the clip its press opened, as the gate's first turn,
 # released, and the turn's milestones.
-PRESSED = Clip(3, "phone button")
+PRESSED = Clip(3, "phone push-to-talk")
 TOLD: list[Told] = [ClipOpened(PRESSED, 0), ClipReleased(PRESSED), ClipDiscarded(PRESSED), *get_args(Milestone)]
 
 
@@ -332,9 +332,9 @@ async def test_each_press_is_told_the_clip_of_the_turn_it_opened_whenever_that_c
         call.page.send(said)
     await call.until(lambda: call.key.gate.turn == 1 and call.key.gate.key == "down")
     for told in [
-        ClipOpened(Clip(8, "shortcut"), 7),
-        ClipOpened(Clip(5, "phone button"), 1),
-        ClipOpened(Clip(4, "phone button"), 0),
+        ClipOpened(Clip(8, "push-to-talk"), 7),
+        ClipOpened(Clip(5, "phone push-to-talk"), 1),
+        ClipOpened(Clip(4, "phone push-to-talk"), 0),
     ]:
         call.phone.tell(told)
     await call.until(lambda: len(call.page.told) == 2)
@@ -353,8 +353,8 @@ async def test_each_press_is_answered_once_under_its_own_number_as_opened_or_as_
     for told in [
         unopened,
         unopened,
-        ClipOpened(Clip(5, "phone button"), 1),
-        ClipOpened(Clip(5, "phone button"), 1),
+        ClipOpened(Clip(5, "phone push-to-talk"), 1),
+        ClipOpened(Clip(5, "phone push-to-talk"), 1),
         TurnUnopened(1),
     ]:
         call.phone.tell(told)
@@ -419,7 +419,7 @@ async def test_a_clip_thrown_away_is_told_discarded_naming_it_and_never_released
         for said in [silence_message(960), "press", LOUD]:
             call.page.send(said)
         await call.until(lambda: any(gate.key == "down" and any(frame.audio) for gate, frame in captured_under(given)))
-        call.key.end(call.key.gate.turn, "drop", "phone button")
+        call.key.end(call.key.gate.turn, "drop", "phone push-to-talk")
         call.page.send(silence_message(960))
         await call.until(lambda: len(call.page.told) == 2)
     assert [json.loads(cast(str, told)) for told in call.page.told] == [
@@ -438,11 +438,11 @@ async def test_a_milestone_with_no_call_up_is_told_to_nobody() -> None:
         record=lambda _: None,
         speaking=lambda: False,
     )
-    phone.tell(ClipReleased(Clip(1, "shortcut")))
+    phone.tell(ClipReleased(Clip(1, "push-to-talk")))
 
 
 def test_a_press_is_answered_with_the_clip_its_turn_opened_or_with_why_it_opened_none() -> None:
-    assert answer(2, ClipOpened(Clip(5, "phone button"), 1)) == Opened(2, 5)
+    assert answer(2, ClipOpened(Clip(5, "phone push-to-talk"), 1)) == Opened(2, 5)
     assert answer(1, TurnUnopened(0)) == Unopened(1, "unheard")
 
 
@@ -1083,7 +1083,7 @@ async def test_while_hands_is_at_the_phone_the_desk_is_neither_heard_nor_played_
 ) -> None:
     transport, desk = a_transport
     echo = cast(Output, transport.output().opened).echo  # the canceller the desk streams were attached with
-    call.key.move("start", "shortcut")  # a turn opened at the desk takes hands there...
+    call.key.move("start", "push-to-talk")  # a turn opened at the desk takes hands there...
     assert call.key.gate.place == "desk"
     call.page.send("press")  # ...and one opened at the phone takes it back
     await call.until(lambda: call.key.gate.place == "phone")

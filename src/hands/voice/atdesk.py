@@ -11,8 +11,8 @@ from loguru import logger
 from hands.clock import Clock
 from hands.sessions.wide import WideEvent, annotate, begun, unit
 from hands.voice import wake
-from hands.voice.cues import ANSWER_WINDOW, Cue, Played, level_cue
-from hands.voice.desk import AnswerWindowOpened, Leveled, Made, Served
+from hands.voice.cues import FOLLOW_UP_WINDOW, Cue, Played, level_cue
+from hands.voice.desk import FollowUpWindowOpened, Leveled, Made, Served
 from hands.voice.engaged import WakeWordDetector, drive, loaded
 from hands.voice.handsvoice import HandsVoice
 from hands.voice.listening import Driving
@@ -85,8 +85,8 @@ async def serve_desk(
             case Leveled():
                 cued(level_cue(act))
                 beat()
-            case AnswerWindowOpened():
-                cued(ANSWER_WINDOW)
+            case FollowUpWindowOpened():
+                cued(FOLLOW_UP_WINDOW)
 
     @asynccontextmanager
     async def hearing() -> AsyncGenerator[tuple[TurnDetector, WakeWordDetector]]:

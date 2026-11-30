@@ -32,7 +32,7 @@ from hands.sessions.audit import Entry
 from hands.voice import engaged, streaming
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import RATE, Clip, Fate, Hearings, Sound
-from hands.voice.desk import AnswerWindowOpened, Leveled, Made, Served, Woken
+from hands.voice.desk import FollowUpWindowOpened, Leveled, Made, Served, Woken
 from hands.voice.handsvoice import HandsVoice
 from hands.voice.listening import Levels
 from hands.voice.ptt import PushToTalk
@@ -276,8 +276,8 @@ async def test_talking_over_hands_cuts_at_the_first_words_heard_and_a_cough_or_t
                             gate.move(beginning, by)
                 case Leveled():
                     pass
-                case AnswerWindowOpened():
-                    raise AssertionError(f"an answer window opened though hands never spoke: {act}")
+                case FollowUpWindowOpened():
+                    raise AssertionError(f"an follow-up window opened though hands never spoke: {act}")
 
         driving = asyncio.create_task(
             engaged.drive(

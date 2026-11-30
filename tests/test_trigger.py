@@ -120,13 +120,17 @@ def test_a_wake_heard_on_the_phone_is_a_trigger_of_the_phone_made_by_no_hand_tha
     )
     # Beside the button, whose turn cuts hands off at once, and the desk's own triggers.
     assert [
-        (trigger, place_of(trigger), by_hand(trigger), turn_start(trigger)) for trigger in ("phone button", "wake word")
+        (trigger, place_of(trigger), by_hand(trigger), turn_start(trigger))
+        for trigger in ("phone push-to-talk", "wake word")
     ] == [
-        ("phone button", "phone", True, "on the clip"),
+        ("phone push-to-talk", "phone", True, "on the clip"),
         ("wake word", "desk", False, "on a person"),
     ]
     triggers: tuple[Trigger, ...] = get_args(Trigger)
-    assert {trigger for trigger in triggers if place_of(trigger) == "phone"} == {"phone button", "phone wake word"}
+    assert {trigger for trigger in triggers if place_of(trigger) == "phone"} == {
+        "phone push-to-talk",
+        "phone wake word",
+    }
 
 
 @pytest.mark.parametrize(("level", "listens"), [("off", False), ("wake word", True)])

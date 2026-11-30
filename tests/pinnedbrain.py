@@ -350,7 +350,7 @@ async def hands(tmp_path: Path, mock_api: MockApi, mock_binary: Path, claude_cod
                 lambda: "",
                 unread,
                 lambda: "screen",
-                lambda: "shortcut",
+                lambda: "push-to-talk",
                 refocus,
                 proxy.through,
                 wire,

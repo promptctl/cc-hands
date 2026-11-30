@@ -284,12 +284,12 @@ Need 2.
 
 Need 8. Where the microphone is.
 
-- **Gate triggers as values of one type.** `shortcut | engaged conversation | wake word | answer window | phone button`
+- **Gate triggers as values of one type.** `push-to-talk | conversation mode | wake word | follow-up window | phone push-to-talk`
   as `Trigger` (`hands.voice.clips`); the desk's level says which of its triggers open turns
-  besides the shortcut. The `shortcut` trigger is a macOS event tap that reports real key-down and
+  besides the shortcut. The `push-to-talk` trigger is a macOS event tap that reports real key-down and
   key-up. Done when holding the key in another app drives a turn and releasing ends it.
 - **One desk mode, off by default.** Right Shift held alone talks at every level.
-  The microphone is off between turns, but for the answer window after each reply, until a
+  The microphone is off between turns, but for the follow-up window after each reply, until a
   triple tap of Right Command turns on
   the wake word, or one of Right Shift turns on engaged conversation; the same tap
   turns it off again, and the other switches across. Each change is cued, and the
@@ -306,10 +306,10 @@ Need 8. Where the microphone is.
   as while it is quiet, except on the Mac's own microphone and speakers, where said over hands it wakes nothing. Done when, with speakers on, a turn completes with no key and
   none of hands' own words in its transcript, and room talk without the wake word
   opens no turn.
-- **The answer window.** Off and under the wake word, once hands has finished a reply at the
-  desk, a short cue, a falling tone and a rising one, says the user may answer for the next few
+- **The follow-up window.** Off and under the wake word, once hands has finished a reply at the
+  desk, a short cue, a falling tone and a rising one, says the user may follow up for the next few
   seconds with no key and no wake word: speech started in that time opens a turn, its trigger
-  `answer window`, and end-of-turn detection closes it as in an engaged conversation. An answer
+  `follow-up window`, and end-of-turn detection closes it as in an engaged conversation. A follow-up
   begun just before the window closes, or over hands' last words, still counts. Nothing said,
   the window closes and the desk is back at its level; hands speaking again closes it too, and
   each reply opens one. Under the wake word, saying it in the window opens its own turn. The

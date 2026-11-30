@@ -701,10 +701,10 @@ class Phone:
                     # [LAW:dataflow-not-control-flow] silence is the audio it stands for: it takes the path audio takes.
                     self._heard(call, Pcm(bytes(2 * samples)))
                 case "start":
-                    self._open(call, self._press(call), "phone button")
+                    self._open(call, self._press(call), "phone push-to-talk")
                 case "stop":
                     # The button ends only the clip it opened: the gate refuses a release over any other trigger's.
-                    self.took(self._key.end(self._key.gate.turn, "stop", "phone button"))
+                    self.took(self._key.end(self._key.gate.turn, "stop", "phone push-to-talk"))
                 case Wake() | Unreadable():
                     self._wake(call, said)
                 case Level(level=level):

@@ -65,7 +65,7 @@ async def test_a_clip_at_the_desk_is_kept_after_the_canceller_with_its_reference
     clock = VirtualClock()
     recorded: list[Entry] = []
     directory = tmp_path / "clips" / "run"
-    clip = Clip(7, "engaged conversation")
+    clip = Clip(7, "conversation mode")
     references = (Reference(tone(-1), RATE, 1, (ALBA,), True), Reference(tone(-2), RATE, 1, (ALBA, MARY), False), None)
     event = await kept(
         clock,
@@ -82,7 +82,7 @@ async def test_a_clip_at_the_desk_is_kept_after_the_canceller_with_its_reference
     assert read(directory / "7.reference.wav")[2][-320:] == tone(0)
     assert json.loads((directory / "7.json").read_text()) == {
         "clip": 7,
-        "opener": "engaged conversation",
+        "opener": "conversation mode",
         "fate": "sent",
         "seconds": 0.03,
         "reference": True,
@@ -129,7 +129,7 @@ async def test_a_clip_at_the_phone_is_kept_with_nothing_said_to_have_played_over
     event = await kept(
         clock,
         Recorder(clock, tmp_path, "run", recorded.append),
-        Clip(1, "phone button"),
+        Clip(1, "phone push-to-talk"),
         Sound(tone(3), tone(3), None),
         recorded,
     )
@@ -146,7 +146,7 @@ async def test_two_runs_named_alike_keep_their_clips_apart(tmp_path: Path) -> No
         await kept(
             clock,
             Recorder(clock, tmp_path, "2026-10-30T10-00-00Z", recorded.append),
-            Clip(1, "shortcut"),
+            Clip(1, "push-to-talk"),
             Sound(tone(level), tone(level), ()),
             recorded,
         )
@@ -162,7 +162,7 @@ async def test_a_clip_that_cannot_be_written_fails_its_hearing_saying_why(tmp_pa
     event = await kept(
         clock,
         Recorder(clock, blocked / "clips", "run", recorded.append),
-        Clip(1, "shortcut"),
+        Clip(1, "push-to-talk"),
         Sound(tone(3), tone(3), ()),
         recorded,
     )
@@ -195,7 +195,7 @@ async def test_a_store_taken_over_its_cap_deletes_whole_runs_oldest_first_and_ne
     older(tmp_path, "2026-10-02T00-00-00Z", 10_000)
     # This run's clip is about 3.3 KB: with both older runs the store is over 21 KB, under 14 KB without the oldest.
     recorder = Recorder(clock, tmp_path, "2026-10-03T00-00-00Z", recorded.append, cap=14_000)
-    await kept(clock, recorder, Clip(1, "shortcut"), Sound(tone(1, 10), tone(1, 10), ()), recorded)
+    await kept(clock, recorder, Clip(1, "push-to-talk"), Sound(tone(1, 10), tone(1, 10), ()), recorded)
     [pruned] = events(recorded, "clips.pruned")
     assert sorted(await asyncio.to_thread(_names, tmp_path)) == ["2026-10-02T00-00-00Z", "2026-10-03T00-00-00Z"]
     kept_bytes = await asyncio.to_thread(_size, tmp_path)
@@ -207,7 +207,7 @@ async def test_a_store_taken_over_its_cap_deletes_whole_runs_oldest_first_and_ne
     )
     # A cap this run alone is over deletes every other run, and keeps this one whole.
     recorder = Recorder(clock, tmp_path, "2026-10-04T00-00-00Z", recorded.append, cap=100)
-    await kept(clock, recorder, Clip(1, "shortcut"), Sound(tone(1, 10), tone(1, 10), ()), recorded)
+    await kept(clock, recorder, Clip(1, "push-to-talk"), Sound(tone(1, 10), tone(1, 10), ()), recorded)
     assert await asyncio.to_thread(_names, tmp_path) == ["2026-10-04T00-00-00Z"]
     assert (tmp_path / "2026-10-04T00-00-00Z" / "1.cancelled.wav").exists()
 
@@ -219,7 +219,7 @@ async def test_a_store_under_its_cap_deletes_nothing(tmp_path: Path) -> None:
     await kept(
         clock,
         Recorder(clock, tmp_path, "2026-10-03T00-00-00Z", recorded.append, cap=14_000),
-        Clip(1, "shortcut"),
+        Clip(1, "push-to-talk"),
         Sound(tone(1), tone(1), ()),
         recorded,
     )
@@ -242,7 +242,7 @@ async def test_a_run_alone_over_the_cap_prunes_nothing_and_never_walks_the_store
     monkeypatch.setattr(recorders, "size", size)
     recorder = Recorder(clock, tmp_path, "run", recorded.append, cap=100)
     for number in (1, 2, 3):
-        await kept(clock, recorder, Clip(number, "shortcut"), Sound(tone(1, 10), tone(1, 10), ()), recorded)
+        await kept(clock, recorder, Clip(number, "push-to-talk"), Sound(tone(1, 10), tone(1, 10), ()), recorded)
     assert events(recorded, "clips.pruned") == []
     assert walked == []
     assert len(list((tmp_path / "run").glob("*.cancelled.wav"))) == 3

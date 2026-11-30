@@ -51,7 +51,7 @@ async def logged(*frames: Frame) -> list[str]:
 
 
 def clip(number: int) -> Clip:
-    return Clip(number, "shortcut")
+    return Clip(number, "push-to-talk")
 
 
 def opened(number: int) -> KeyOpened:
@@ -108,7 +108,7 @@ async def test_a_release_still_crossing_boundaries_as_the_next_clip_opens_is_one
 
 
 async def test_a_release_names_the_clip_it_sent() -> None:
-    phone = Clip(1, "phone button")
+    phone = Clip(1, "phone push-to-talk")
     assert await told(KeyOpened(clip=phone, turn=4), ClipSent(clip=phone)) == [
         ClipOpened(phone, 4),
         ClipReleased(phone),

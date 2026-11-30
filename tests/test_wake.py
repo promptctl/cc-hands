@@ -17,7 +17,7 @@ from speech import quiet, spoken
 from hands.clock import SYSTEM
 from hands.fanout import Fanout
 from hands.sessions.wide import WideEvent, begun, unit
-from hands.voice.desk import AnswerWindowOpened, Leveled, Made, Served, Woken
+from hands.voice.desk import FollowUpWindowOpened, Leveled, Made, Served, Woken
 from hands.voice.engaged import drive
 from hands.voice.engaged import loaded as ears_loaded
 from hands.voice.handsvoice import HandsVoice
@@ -59,7 +59,7 @@ async def wake_word_level() -> Levels:
 
 class Serving:
     """What the desk does, served: each move it makes, and each level it arrives at, the audio heard once it is at the
-    wake word's. Hands never speaks here, so no answer window opens."""
+    wake word's. Hands never speaks here, so no follow-up window opens."""
 
     def __init__(self) -> None:
         self.reached = asyncio.Event()
@@ -71,8 +71,8 @@ class Serving:
                 self.made.append(move)
             case Leveled():
                 self.reached.set()
-            case AnswerWindowOpened():
-                raise AssertionError(f"an answer window opened though hands never spoke: {act}")
+            case FollowUpWindowOpened():
+                raise AssertionError(f"an follow-up window opened though hands never spoke: {act}")
 
 
 async def test_the_wake_word_opens_turns_with_no_key_and_off_stops_the_desk_listening() -> None:

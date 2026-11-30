@@ -189,8 +189,8 @@ async def test_a_wake_while_hands_is_at_the_desk_opens_nothing_and_the_next_one_
         call.page.send(level_message("wake word"))
         await call.until(lambda: call.key.gate.phone_level == "wake word")
         # A hand at the desk takes hands there: the call is up, and hands is not at it.
-        call.key.move("start", "shortcut")
-        call.key.end(call.key.gate.turn, "stop", "shortcut")
+        call.key.move("start", "push-to-talk")
+        call.key.end(call.key.gate.turn, "stop", "push-to-talk")
         call.page.send(wake_message())
         await call.until(lambda: len(call.page.told) == 1)
         assert told(call) == [{"kind": "unopened", "press": 1, "reason": "elsewhere", "why": "hands is at the desk"}]
@@ -220,7 +220,7 @@ async def test_a_wake_at_off_or_over_an_open_turn_opens_nothing_and_is_the_pages
         await call.until(lambda: call.key.gate.key == "down")
         call.page.send(wake_message())
         await call.until(lambda: len(wakes(call)) == 2)
-        assert call.key.gate.opened == "phone button"
+        assert call.key.gate.opened == "phone push-to-talk"
         assert call.key.gate.ended == ()
         assert [(event.outcome, event.facts["opened"]) for event in wakes(call)] == [
             ("failed", False),
@@ -245,7 +245,7 @@ async def test_a_wake_whose_score_is_unreadable_is_counted_answered_unopened_and
         assert (event.outcome, event.facts["score"], event.facts["opened"]) == ("failed", None, False)
         assert call.phone.moves.get_nowait() == "listen"
         # The press is the page's second: it is told under that number.
-        call.phone.tell(ClipOpened(Clip(1, "phone button"), call.key.gate.turn))
+        call.phone.tell(ClipOpened(Clip(1, "phone push-to-talk"), call.key.gate.turn))
         await call.until(lambda: len(call.page.told) == 2)
         assert told(call)[0]["press"] == 1
         assert told(call)[1] == {"kind": "opened", "press": 2, "clip": 1}
@@ -334,7 +334,7 @@ async def test_a_hand_at_the_desk_taking_hands_during_a_wakes_turn_sends_it_and_
         # takes a turn the owner has heard none of.
         await call.until(lambda: len(call.page.told) == 1)
         # The hand's move alone sends the wake's turn: no desk frame arrives after it.
-        call.key.move("start", "shortcut")
+        call.key.move("start", "push-to-talk")
         await call.until(lambda: len(call.page.told) == 2)
         assert told(call)[1] == {"kind": "milestone", "milestone": "released", "clip": 1}
         assert call.key.gate.place == "desk"

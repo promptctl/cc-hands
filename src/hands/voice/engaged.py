@@ -39,18 +39,18 @@ from hands.threads import off_loop
 from hands.voice import loads, mlxthread, voiceturn
 from hands.voice.clips import Trigger
 from hands.voice.desk import (
-    AnswerWindowClosed,
-    AnswerWindowOpened,
     ByHand,
     Chosen,
     Closer,
     Desk,
     Event,
+    FollowUpWindowClosed,
+    FollowUpWindowOpened,
     Leveled,
     Made,
     ModelReset,
     ModelsLoaded,
-    NoAnswerWindow,
+    NoFollowUpWindow,
     Served,
     Unopened,
     Woken,
@@ -228,11 +228,11 @@ async def _let_go(loading: asyncio.Future[Models]) -> None:
 
 def _named(counted: str, value: str) -> str:
     """The name `value` is counted under, beside the others `counted` the same way."""
-    return f"{counted}_{value.replace(' ', '_')}"
+    return f"{counted}_{value.replace(' ', '_').replace('-', '_')}"
 
 
 # [LAW:one-source-of-truth] each move the desk makes is counted on the desk's event, by the move's name and by the trigger
-# that made it, and each change of level by the level it went to; each time hands fell quiet, as an answer window opened
+# that made it, and each change of level by the level it went to; each time hands fell quiet, as an follow-up window opened
 # or by why none did, so the two add up to `hands_stopped_speaking`; and each window closed, by what closed it.
 _COUNTED: tuple[str, ...] = (
     *(name for literal in get_args(Move) for name in get_args(literal)),
@@ -389,14 +389,14 @@ async def drive(
                                 # Only speech the detector heard is judged, and it is heard with the models.
                                 if not await _models(life).judge(judged):
                                     count(held_open=1)
-                            case AnswerWindowClosed(by=closer):
+                            case FollowUpWindowClosed(by=closer):
                                 count(**{_named("closed", closer): 1})
-                            case NoAnswerWindow(why=why):
+                            case NoFollowUpWindow(why=why):
                                 count(**{_named("no_window", why): 1})
                             case Made(move=move, by=by):
                                 count(**{move: 1, _named("by", by): 1})
                                 await served(act)
-                            case AnswerWindowOpened(end=end):
+                            case FollowUpWindowOpened(end=end):
                                 count(windows=1)
                                 # [LAW:no-ambient-temporal-coupling] the end the desk asked for, told as it is due: it
                                 # names the window it is for, so it closes no window opened after it.

@@ -217,7 +217,7 @@ class SimpleStream:
 
 async def test_the_microphone_is_heard_through_the_canceller_and_only_while_the_key_is_down(devices: Rig) -> None:
     await devices.capture(at=1.0)  # key up
-    devices.key.move("start", "shortcut")
+    devices.key.move("start", "push-to-talk")
     await devices.capture(at=1.02)
     assert devices.pushed == [QUIET, CLEANED]
     # Each frame carries what the microphone captured too, muted by the same key: a clip's level before the canceller.
@@ -261,9 +261,9 @@ async def test_a_turn_at_the_desk_and_one_at_the_phone_each_end_as_the_gate_writ
 
         devices.microphone.push_frame = push_frame
         # At the desk: a press, a buffer captured while it is down, and its release.
-        devices.key.move("start", "shortcut")
+        devices.key.move("start", "push-to-talk")
         await devices.capture(at=1.0)
-        devices.key.end(devices.key.gate.turn, "stop", "shortcut")
+        devices.key.end(devices.key.gate.turn, "stop", "push-to-talk")
         # At the phone: its button takes hands there, a message of its audio, and the button's release.
         page.says("start")
         page.says(Pcm(LOUD))
@@ -333,7 +333,7 @@ async def test_what_the_pipeline_hears_that_cannot_be_handed_on_ends_the_pipelin
 
     devices.microphone.push_error = push_error
     devices.microphone.push_frame = push_frame
-    devices.key.move("start", "shortcut")
+    devices.key.move("start", "push-to-talk")
     await devices.capture(at=1.0)
     assert errors == ["the microphone stopped: its input could not be forwarded: the frame could not be forwarded"]
     assert pushed == [(GateWritten, FrameDirection.DOWNSTREAM), (EndWorkerFrame, FrameDirection.UPSTREAM)]
@@ -342,7 +342,7 @@ async def test_what_the_pipeline_hears_that_cannot_be_handed_on_ends_the_pipelin
 
 async def test_a_press_while_the_reply_plays_is_heard_at_once(devices: Rig) -> None:
     await devices.play(LOUD, at=1.0)
-    devices.key.move("start", "shortcut")
+    devices.key.move("start", "push-to-talk")
     await devices.capture(at=1.0)  # the reply still in the room, and a word over it
     assert devices.pushed == [CLEANED]
 
@@ -781,7 +781,7 @@ async def test_a_daemon_started_with_no_microphone_runs_rather_than_failing_its_
 
 async def test_a_turns_cue_is_played_at_once_and_a_word_over_it_is_heard(devices: Rig) -> None:
     devices.speaker._sample_rate = 16000  # as setup sets it
-    devices.key.move("start", "shortcut")
+    devices.key.move("start", "push-to-talk")
     devices.clock.at = 1.0
     devices.speaker.cue(OPENED)
     await devices.capture(at=1.0)  # a word said over the cue
@@ -913,7 +913,7 @@ async def test_the_speaker_is_quiet_while_neither_hands_nor_the_user_is_speaking
     assert devices.speaker.idle.is_set()
     # The user's turn is speech too, from its first clip's opening, whether or not it has cut hands off: quiet waits for
     # both sides, whichever stops last.
-    await devices.speaker.push_frame(TurnOpened(clip=Clip(1, "engaged conversation")))
+    await devices.speaker.push_frame(TurnOpened(clip=Clip(1, "conversation mode")))
     await devices.speaker.push_frame(BotStartedSpeakingFrame())
     await devices.speaker.push_frame(BotStoppedSpeakingFrame())
     assert not devices.speaker.idle.is_set()

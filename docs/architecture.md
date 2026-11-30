@@ -2053,12 +2053,12 @@ turn's `UserAsked` says it:
 
 | Trigger | Down | Up |
 |---|---|---|
-| `shortcut` | Right Shift held alone for 600 ms, in any app, at every level (`hands.voice.shortcut`) | released, or open five minutes; a key, click or scroll while it is held leaves the turn open |
-| `engaged conversation` | at the engaged level, Silero confirms speech on the desk microphone (`hands.voice.engaged`) | Smart Turn judges the speech complete, or the silence after it runs past its `stop_secs`, or it is open five minutes; leaving the level sends it |
+| `push-to-talk` | Right Shift held alone for 600 ms, in any app, at every level (`hands.voice.shortcut`) | released, or open five minutes; a key, click or scroll while it is held leaves the turn open |
+| `conversation mode` | at the engaged level, Silero confirms speech on the desk microphone (`hands.voice.engaged`) | Smart Turn judges the speech complete, or the silence after it runs past its `stop_secs`, or it is open five minutes; leaving the level sends it |
 | `button` | a HID button or headset button pressed | released |
-| `phone button` | the phone page's talk button pressed | released |
-| `wake word` | at the wake word level, openWakeWord hears the wake word, "Hey Jarvis" unless config.toml names another, on the desk microphone (`hands.voice.wake`) | as `engaged conversation`'s, once what is asked has started after the wake word |
-| `answer window` | off or at the wake word level, Silero hears speech start within `ANSWER_WINDOW_SECONDS` of hands falling quiet at the desk, with a microphone there (`hands.voice.desk`) | as `engaged conversation`'s |
+| `phone push-to-talk` | the phone page's talk button pressed | released |
+| `wake word` | at the wake word level, openWakeWord hears the wake word, "Hey Jarvis" unless config.toml names another, on the desk microphone (`hands.voice.wake`) | as `conversation mode`'s, once what is asked has started after the wake word |
+| `follow-up window` | off or at the wake word level, Silero hears speech start within `FOLLOW_UP_WINDOW_SECONDS` of hands falling quiet at the desk, with a microphone there (`hands.voice.desk`) | as `conversation mode`'s |
 | `phone wake word` | the phone page's detector heard the wake word and sent `wake`, while the phone's level is `wake word` and hands is at the phone (`hands.voice.phone`) | as `wake word`'s, by the same code, followed by the phone's driver (`hands.voice.atphone`) |
 
 The gate's transitions are one exhaustive match over (position, move, trigger), so who may
@@ -2071,7 +2071,7 @@ tells whoever follows a turn as it opens and ends one (`PushToTalk.watch`): the 
 opened it, and for an end its fate and what ended it, a trigger or a call, so a follower keeps
 no copy of the turn that could outlive the gate's.
 
-The wake-word trigger opens the mic without a hand, as `engaged conversation` does, and
+The wake-word trigger opens the mic without a hand, as `conversation mode` does, and
 hears what it hears: the room with hands' own voice taken out by the echo canceller,
 while hands speaks as much as while it is quiet, so the wake word said over a reply cuts
 it off, except on the Mac's own microphone and speakers, where a wake with hands' voice in the second the turn would keep
@@ -2126,7 +2126,7 @@ even one opened at the same instant, ends nothing. A verdict that ends a turn is
 
 **A listening desk listens between turns.** The levels move the gate with the
 shortcut's own moves, plus two of their own: `listen` as the desk leaves `off` and
-`deafen` as it returns. Off, the answer window makes the same two, `listen` as it opens and `deafen` once it and what
+`deafen` as it returns. Off, the follow-up window makes the same two, `listen` as it opens and `deafen` once it and what
 it opened are over. Both come from one rule in the desk's step, for every move of its phase: the gate is told the desk
 hears the room exactly while `hears` says it does, each move named for what it hears for: the level where that listens,
 off the window (`voice/desk.py`). The step also says what closed each window, and why hands falling quiet opened none;
