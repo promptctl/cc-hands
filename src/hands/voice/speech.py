@@ -1,4 +1,4 @@
-"""What sessions say to the user unasked: announcements spoken as written, moments the intermediary explains."""
+"""What sessions say to the user unasked: announcements spoken as written, moments the brain explains."""
 
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence

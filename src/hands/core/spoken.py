@@ -172,7 +172,7 @@ class Leak:
 
     Said as what it was and how big it was, because a developer who cannot see the screen still needs to
     know something was there. The daemon logs it: a leak means whatever wrote it, a summary or the
-    intermediary's own reply, wrote for the screen, and that is a fault upstream rather than here
+    brain's own reply, wrote for the screen, and that is a fault upstream rather than here
     [LAW:no-silent-failure].
     """
 

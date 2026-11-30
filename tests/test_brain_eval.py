@@ -1,4 +1,4 @@
-"""The intermediary is told which sessions run and never their history, can decline to answer, and its eval judges the tools the daemon gives it."""
+"""The brain is told which sessions run and never their history, can decline to answer, and its eval judges the tools the daemon gives it."""
 
 import json
 import re

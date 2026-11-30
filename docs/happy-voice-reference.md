@@ -12,14 +12,14 @@ anything below; see `failure-modes.md` §11.
 Everything below was read out of the source on 2026-09-08 and citations are `file:line`
 relative to `~/code/happy`. Line numbers drift; the function names won't.
 
-## It has no name for the intermediary
+## It has no name for the agent in the middle
 
 Worth stating first, because it explains a lot of what follows. Happy has no noun for the
 agent in the middle. Its code names things after the *transport* — `voice`, `realtime`,
 `VoiceSession`, `RealtimeSession`, `voiceHooks`, `realtimeClientTools`, `realtimeMode` —
 and never after the role. Comments call it "the voice assistant" (five times); the docs
 call it "the voice agent." To the user it introduces itself as "Happy," the app's own
-name, so the intermediary is not distinguishable from the product.
+name, so the agent in the middle is not distinguishable from the product.
 
 The consequence shows up everywhere: it's treated as a feature of the audio stack rather
 than an actor with a job. Nothing owns the question "what should this thing know, and

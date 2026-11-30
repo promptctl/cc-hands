@@ -5,7 +5,7 @@ Two kinds: ones observed in Happy (`~/code/happy`, read 2026-09-08, citations ar
 prevents it. The rules are the point — the catalogue exists to produce them.
 
 **Read this as a defect list, not a verdict.** Happy's core workflow works well in
-practice. Its approach — a conversational intermediary between you and running coding
+practice. Its approach — a conversational agent between you and running coding
 agents — is proven, which is exactly why it's worth studying. What it was, in real use,
 is unreliable and fiddly, and that is a different axis from most of what follows. See
 §11 for where the actual pain was.
@@ -195,7 +195,7 @@ silently: the hooks are always installed, so off must cost a session nothing.
 **Rule:** one audio owner, one queue. Utterances line up; they don't mix. Pipecat's
 output transport is that single owner.
 
-### 16. The intermediary does the work itself
+### 16. The brain does the work itself
 
 Give it `Edit` and eventually it will decide that editing the file is faster than routing
 your request.

@@ -141,7 +141,7 @@ class Prompted:
 
 @dataclass(frozen=True)
 class Replied:
-    """What the intermediary said in one turn."""
+    """What the brain said in one turn."""
 
     text: str
     interrupted: bool

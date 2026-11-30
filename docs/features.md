@@ -14,7 +14,7 @@ gracefully and a transport defect is a hard failure you feel on the first try
 the session, draft, and permission plumbing, comes first. **Narration** is the first
 epic after it: hearing a spoken summary of each Claude turn is the most important
 thing hands does, so the output path comes ahead of anything that types into a
-session. **Loud daemon** follows, ahead of every feature that makes the intermediary
+session. **Loud daemon** follows, ahead of every feature that makes the brain
 smarter. After that, the epics are ordered by how soon their absence
 sends you back to the keyboard: interrupt and questions first, then attention across
 sessions, then ending sessions, dictation, the phone, and the day-long memory.
@@ -105,7 +105,7 @@ what each has and what remains.
   and its unanswered `AskUserQuestion` calls for what it is waiting on, the question
   segment plays last at every length in the summariser's words or, where it left the
   question out, Claude's put in spoken form. Nine eval cases, four asking and five not, run with no miss and no false alarm.
-- **The intermediary's prompt.** The conversational model's own deliverable,
+- **The brain's prompt.** The conversational model's own deliverable,
   separate from the summariser's: titles for sessions and no ids aloud, replies in
   spoken form, "speak what changed" for readbacks, calling `expand`, `resume`,
   `skip`, and `repeat` instead of paraphrasing from memory, and `stay_silent` for
@@ -369,7 +369,7 @@ So that in conversation hands can tell the owner from another person.
 Need 9, the memory half.
 
 - **Context summarisation.** `LLMAutoContextSummarizationConfig` on the
-  intermediary's context, with the recent turns kept verbatim. Done when a
+  brain's context, with the recent turns kept verbatim. Done when a
   three-hour conversation stays under the configured token bound and the model
   still answers a question about its first ten minutes from the summary.
 - **Recall.** `recall(query, since)` searches the audit log for what was said,

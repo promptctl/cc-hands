@@ -70,7 +70,7 @@ spoken-form transform, the narration tree, and the playback bookmarks. Delivered
 
 ## 5. Nothing happens without you
 
-The intermediary sends only what you approved, approves only what you approved,
+The brain sends only what you approved, approves only what you approved,
 and can never edit a file. Every effect it performs is
 one line in an audit log, so "did it send something I didn't say" has a definite
 answer. The tool surface is small and fixed, and its boundary is names and records,
@@ -116,7 +116,7 @@ Carried by the transport variant and the gate-trigger variant. Delivered by
 
 ## 9. It lasts a whole day
 
-The intermediary's own context is the one thing in the system that grows. It must be
+The brain's own context is the one thing in the system that grows. It must be
 compacted without losing the ability to answer "what did we decide this morning," and
 a daemon restart must not forget which sessions exist. The long memory is the audit
 log; the working memory is the context window; membership is the session files.

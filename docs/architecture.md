@@ -251,20 +251,20 @@ reduce(state: Registry, event: Event) -> tuple[Registry, list[Effect]]
 ```
 
 `Event` is the union of parsed hook events, steps from the transcript tail, tool calls
-from the intermediary, ticks from the one clock, results of `Summarise` and `Snapshot`,
+from the brain, ticks from the one clock, results of `Summarise` and `Snapshot`,
 playback reports from the output transport, and liveness reports. The reducer is a
 pure function `[LAW:effects-at-boundaries]`: it never reads a file, checks a process,
 or looks at a clock. When it needs the time it has already been handed one in a
 `Tick`. When it needs a summary it emits `Summarise` and receives the segments back as
 an event. Today nothing comes back: `Summarise` is emitted for a live session's `Stop`,
 for an interrupt, and for a turn that a prompt naming another turn finds still running,
-and the narrator reads the turn and hands it to the intermediary to say, without returning
+and the narrator reads the turn and hands it to the brain to say, without returning
 to the reducer.
 
 The adapters live in `sessions` and `voice` and each performs one effect kind: `Reply`
 writes to the blocked shim's socket connection, `Speak` becomes a Pipecat `TTSSpeakFrame`,
 `Narrate` becomes a `Narrated` frame the brain's stage takes as a turn of its own, `Play` sends a segment to TTS
-through the player, `Summarise` hands the turn to the intermediary, `Snapshot` records or diffs the
+through the player, `Summarise` hands the turn to the brain, `Snapshot` records or diffs the
 target's git state, `Audit` appends one JSONL line. An
 adapter that fails raises; the supervisor logs it and the failure is spoken through
 the system channel. Nothing is retried silently and nothing falls back
@@ -778,7 +778,7 @@ for ever. The mark is the last record *every* happening of which is settled, bec
 record holds a text and the call it introduces, and marking it for the text would go on
 from after the whole record and lose the call's result with it. A reading answers two
 facts separately — `more` for history it did not reach, `working` for a call that has not
-come back — because told as one the intermediary cannot tell "read on" from "wait and ask
+come back — because told as one the brain cannot tell "read on" from "wait and ask
 again" `[LAW:types-are-the-program]`. A mark this transcript never held is said rather
 than read as a mark at the start, which would tell the whole session over again as though
 it were new.
@@ -1014,7 +1014,7 @@ and hashes cannot be heard as written, so every word that reaches the speaker is
 summarised or transformed first.
 
 **What runs today** is the top level of the tree: each finished turn is handed to the
-intermediary with what git says the turn did and the turn's question where it ended on
+brain with what git says the turn did and the turn's question where it ended on
 one, as described below. The sections are opened when the user asks for more (`expand`, below). When a live session's `Stop` arrives, the reducer emits
 `Summarise(session, closing)`, and `narrate` in `hands.voice.narrator` asks the tail what
 that session has not been told. A turn opens at the last user record that is
@@ -1069,15 +1069,15 @@ call was already told as having none. Every call was paired with its result at `
 in all twelve turns, so this is out of reach at a `Stop`. Progress does not reach it either:
 it says what a call sets out to do, never what came back.
 
-The narrator hands a finished turn to the intermediary as a turn of its own, and the
-intermediary says it in its own words, so what the user heard is in its history and it can
+The narrator hands a finished turn to the brain as a turn of its own, and the
+brain says it in its own words, so what the user heard is in its history and it can
 answer about it. A summariser beside it, asked with `/btw`, left the brain's history
 without it: on 2026-09-30 hands told Brandon a session asked about PR 68 and 69, and asked
 what those were, the brain said no session showed them. What is handed is the last thing
 the turn said — the session's own account, whose author knows what PR 68 is — bounded at
 `REPLY_SHOWN` characters, since every turn told grows the brain's history toward
 compaction; then what hands read of the turn that those words may not say, from the
-narration tree; then the question it is waiting on, which the intermediary is told to end
+narration tree; then the question it is waiting on, which the brain is told to end
 on. If the brain cannot take the turn, hands says as written that it could not tell it,
 and nothing more. Each working session is told at `SessionStart`, by the plugin's shim, to end every
 turn with a concise, speakable overview. A turn the user stopped before it did anything is handed
@@ -1238,9 +1238,9 @@ The rest of this section is planned: step summaries built as steps arrive, and s
 text, installed as the TTS service's one text filter `[LAW:single-enforcer]`. Pipecat
 applies a TTS service's filters to the text of a `TTSSpeakFrame` and to each aggregated
 sentence of a model's streamed reply alike, so summaries, announcements, system speech
-and the intermediary's own words all meet there, and text that has not been through it
+and the brain's own words all meet there, and text that has not been through it
 cannot reach the speaker at all. That last part is why the filter goes here rather than
-at each place a frame is built: there are five of those and the intermediary's own reply
+at each place a frame is built: there are five of those and the brain's own reply
 is not one of them, so four enforcers would still have left the largest source unpoliced.
 Asking a model for spoken form does not settle it either — that is a rule held as an
 instruction, obeyed or not, checked by nobody, and it had already been heard saying a
@@ -1274,7 +1274,7 @@ characters: its closing run must be its own character and at least as long, beca
 four-backtick block is how a model quotes a three-backtick one, and a length-blind
 closer ended the outer block at the inner opening and read the quoted code out loud.
 
-On the streaming path the filter sees a reply a piece at a time, so a list the intermediary streams
+On the streaming path the filter sees a reply a piece at a time, so a list the brain streams
 is seen an item at a time and is not counted aloud as a sequence, where the same list inside a summary
 is. A fenced block cannot survive that split — its continuation arrives carrying no fence and would be
 read out as the ordinary text it resembles — so the reply is never split inside one. Pipecat's
@@ -1312,7 +1312,7 @@ segment names are the records it holds, and the two cannot come apart
 `[LAW:one-source-of-truth]`.
 
 **More on that.** Each telling of a turn is held in `Recounts` with the tree's parts beside the
-words the intermediary was handed, and the handed words carry the session's id, so `expand(session,
+words the brain was handed, and the handed words carry the session's id, so `expand(session,
 part?)` needs no listing first. Asked with no part, it gives each part's line, "The tests: one test
 run.", however often it is asked: every part told deeper at once is more than one tool result can
 carry. Asked for one part, it opens a rung down a ladder of budgets (`hands.core.drilldown`), each
@@ -1320,7 +1320,7 @@ rung `opened` at a longer one, and the depth is how many times that part was ask
 the daemon rather than remembered by the model. A Stop that finds nothing new keeps the depth; a
 new telling of the turn starts it over. Whether there is more
 is measured, by whether the next rung tells any part differently, so a part told whole at a short
-rung says so. The deepest rung is still a rendering cut to its budget, for the intermediary to put
+rung says so. The deepest rung is still a rendering cut to its budget, for the brain to put
 in its own words: there is no verbatim rung, so asking for more never gets code or output read out.
 A test run keeps the lines its runner says why in (`Runner.why`: pytest's `E` lines, a Go test's
 `file.go:N:` lines, a Rust panic and its message, a vitest `FAIL` and its error), so "the tests"
@@ -1339,7 +1339,7 @@ carries no operation for a step to hold, and the delta names it anyway. So the n
 says it, from whichever saw it, in words that carry no hash: "It committed and left five
 files different." Asked for this instead, a summariser was measured both dropping the commit
 entirely and reading its hash out loud, in the same afternoon. It is handed to the
-intermediary beside the reply, which may say the same, and that redundancy is kept on
+brain beside the reply, which may say the same, and that redundancy is kept on
 purpose — dropping git's clause whenever the reply claims a commit would suppress it in
 exactly the case it exists for, a commit claimed that never landed
 `[LAW:no-silent-failure]`. A branch is said by `spoken_ref` rather than copied: this is the
@@ -1411,7 +1411,7 @@ the only real closing that asks itself and answers on the same line is a 794 KB 
 
 What the turn is waiting on is one question segment, last, in Claude's own words framed as
 "It is asking:" or "It said:", with "(Recommended)" dropped and put through `spoken`. It is
-handed to the intermediary to end on. An
+handed to the brain to end on. An
 `AskUserQuestion` the turn is no longer waiting on, answered or gone past, is its own
 segment in `settled`, there to be opened and never played. `tests/test_questions.py` holds
 `open_questions` to no miss and no false alarm over real turns lifted whole out of real
@@ -1498,11 +1498,11 @@ call in it was silent: one refused (`error`) or one that asks a reply puts the m
 
 ## Push pointers, pull content
 
-The intermediary's context window holds the conversation with you, not session
+The brain's context window holds the conversation with you, not session
 transcripts. Hook events and played segments are injected as small frames carrying the
 session title, the event kind, the spoken text, and the segment id. Steps, records, and
 unplayed segments stay in the daemon, and `expand`, `read_session`, and `recall` pull
-them. When the daemon starts or reconnects, the intermediary gets one note listing the
+them. When the daemon starts or reconnects, the brain gets one note listing the
 live sessions by title, state, and focus, and never their history; Happy's session
 directory at connect is the model for it. The brain gets no note: each request its turn
 makes carries the same listing, composed as the request leaves, as a last text block after
@@ -1705,7 +1705,7 @@ skips what was said after it was queued (`known`) and counts what it asked, said
 registry's to say, and only `Idle` or an ended session proves it: an `Unreported` one may
 be mid-turn.
 
-## The intermediary's tools
+## The brain's tools
 
 ```
 list_sessions()
@@ -1734,7 +1734,7 @@ git delta, because summarising results is the job; the summariser sees diffs so 
 can describe them. `find_path` returns paths from `git ls-files` in the
 target's `cwd` so that a spoken "the auth middleware file" can be resolved to a real
 path in the draft; it returns names, never contents. `catch_up` and `recall`
-read the daemon's own audit log. Give the intermediary an edit tool and it will
+read the daemon's own audit log. Give the brain an edit tool and it will
 eventually decide that editing the file is faster than routing your request; the
 surface above is the whole surface `[LAW:no-mode-explosion]`.
 
@@ -2701,7 +2701,7 @@ and took the daemon from 6.4 GB to 19 GB in eleven minutes.
 
 ## Endurance
 
-The intermediary talks with you for hours, and the brain's own context is the one thing in
+The brain talks with you for hours, and its own context is the one thing in
 the system that grows. hands keeps no copy of the conversation beside it: Pipecat's aggregators
 are built for a model service that re-reads a whole message list every turn, and the brain is
 none, so the list they write to keeps nothing (`hands.voice.conversation.Unkept`) and the
@@ -2716,7 +2716,7 @@ said, what hands said, what was typed into a session, and how a session's permis
 answered, keeping the newest that hold every word; hands adds no tool for it. Each recall
 is a `memory.recall` event on the log, with how many lines it read and moments it matched. The log is the long memory; the context
 window is the working memory; the same pull-not-push rule that governs session
-transcripts governs the intermediary's own past.
+transcripts governs the brain's own past.
 
 ## Configuration: one file, parsed once
 

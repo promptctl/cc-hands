@@ -25586,6 +25586,27 @@
       "severity": "error"
     },
     {
+      "column": 9,
+      "path": "tests/test_brain_eval.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_brain_eval.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_brain_eval.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of `line` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 5,
       "path": "tests/test_brain_pane.py",
       "name": "unused-call-result",
@@ -40339,27 +40360,6 @@
       "path": "tests/test_input_tools.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/test_intermediary.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_intermediary.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_intermediary.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `line` is an explicit `Any`",
       "severity": "error"
     },
     {

@@ -1,4 +1,4 @@
-"""hands' MCP server: the intermediary's tools, served over MCP's streamable HTTP transport to the brain.
+"""hands' MCP server: the brain's tools, served over MCP's streamable HTTP transport to the brain.
 
     claude --mcp-config '{"mcpServers": {"hands": {"type": "http", "url": "<the server's url>"}}}'
 

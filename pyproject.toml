@@ -1,7 +1,7 @@
 [project]
 name = "hands"
 dynamic = ["version"]
-description = "Hands-free control of Claude Code: a voice intermediary in one daemon"
+description = "Hands-free control of Claude Code: a voice assistant in one daemon"
 requires-python = ">=3.12"
 dependencies = [
     "pipecat-ai[local,pocket-tts]>=1.9.0,<2",

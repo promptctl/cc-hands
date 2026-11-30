@@ -132,8 +132,8 @@ def acts(
     in, and Spotify plays. Every tool reads time on `sessions.clock`, the run's one clock, and runs a child through
     `children`. `environment` is the run's, which says where tmux keeps its sockets.
 
-    [LAW:one-source-of-truth] the daemon serves the brain these through its `BrainDoor`, and the intermediary's eval
-    (tests/test_intermediary.py) judges the prompt against them served the same way, so a tool added here is one the
+    [LAW:one-source-of-truth] the daemon serves the brain these through its `BrainDoor`, and the brain's eval
+    (tests/test_brain_eval.py) judges the prompt against them served the same way, so a tool added here is one the
     eval's model is offered too.
     """
     overlays = Overlays(home)
@@ -271,7 +271,7 @@ async def _overlay(overlays: Overlays, session: SessionId) -> str:
         return f"unknown, its setting cannot be read: {error}"
 
 
-# How much of one step the intermediary is shown when it reads a session back: enough to say what happened,
+# How much of one step the brain is shown when it reads a session back: enough to say what happened,
 # and short enough that a screenful of them still leaves room for the conversation they are read into.
 # A reading is of the transcript alone, so it shows no repository delta and budgets none: what a turn changed
 # in git is told when the turn stops, to the summariser, and is not a session's to be read back out of.
@@ -377,7 +377,7 @@ def session_tools(sessions: Sessions, store: SummaryStore) -> list[Tool[Result]]
         # it lands rather than falling into the gap between one reading and the next.
         # [LAW:one-source-of-truth] whether a session can still answer a call is the registry's to say, not the
         # file's. One that has ended will never write the result of the call it was killed inside, and a mark
-        # held behind that call would leave the intermediary saying a dead session is still running something.
+        # held behind that call would leave the brain saying a dead session is still running something.
         ended = sessions.live_session(member.id) is None
         settled = shown if ended else shown[: max(0, min(reading.settled - start, len(shown)))]
         # [LAW:one-source-of-truth] the mark names a record, and one record can carry both a settled happening
