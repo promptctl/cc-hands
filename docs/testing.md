@@ -59,6 +59,9 @@ The daemon, its sessions and the brain's pane read and signal other processes th
 (hands.sessions.processes), whose one real adapter, hands.sessions.kernel's `KERNEL`, only a composition root imports (tests/test_processes_boundary.py). A test of
 what hands makes of the process table gives its code a fake table, tests/fakeprocesses.py, whose rows hold the facts the
 kernel answers from: which file each process has open as its stdin and stdout, and which call the kernel refuses about it.
+What hands relies on of a process's exit and a signal to its group is a contract, tests/processescontract.py, run
+against the fake in `make check` (test_processes_contract.py) and against `KERNEL` `outside`
+(test_processes_contract_kernel.py).
 The `hands check` diagnostic uses this host's terminal processes to find Claude runs that may have missed registration.
 Registered sessions are identified by the session ID reported by their hooks. In `tests/test_process_discovery.py` the
 process host supplies the executable for a relative invocation, and a process can exit between listing and inspection.
