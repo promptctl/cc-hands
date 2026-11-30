@@ -10,7 +10,7 @@ them (`hands.voice.wake`). What is done with the two models for a turn the voice
 the desk runs and anything else that hears a person speak can; this module is the desk's own part, its key, its taps and
 its listening mode.
 
-The desk moves the gate with the shortcut's own moves, so the gate, the clip owner, and the cues take a turn the voice
+The desk moves the gate with push-to-talk's own moves, so the gate, the clip owner, and the cues take a turn the voice
 opened as they take a held one: speech starting arms the microphone, speech confirmed opens the turn, a start that was
 only a noise disarms it, and the end of the turn sends it. Listening, the desk keeps the second before each turn opens, so
 the words said while the detector made sure of them are in it.
@@ -62,7 +62,7 @@ from hands.voice.desk import (
 from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice
 from hands.voice.listening import LISTENING_MODES, Choice, Driving
 from hands.voice.mlxthread import OnMLX
-from hands.voice.shortcut import KeyEvent, Move
+from hands.voice.pushtotalk import KeyEvent, Move
 from hands.voice.turnlife import Life, TurnDetector
 from hands.voice.voiceturn import Judging, TurnEnded
 
@@ -285,9 +285,9 @@ async def drive(
     mode `modes` says the run starts in, and `modes` told the desk after every step. `spoken` says each time hands starts
     and stops speaking.
 
-    One task steps the desk, in the order things were heard, so the speech, the key, the taps, the wake word, the
+    One task steps the desk, in the order things were heard, so the speech, push-to-talk, the taps, the wake word, the
     tools' choices, and Smart Turn's verdicts never race each other: a verdict is stepped as it is given, before any
-    audio heard while the model thought, so it ends the turn it judged and no other. The key is read from the start;
+    audio heard while the model thought, so it ends the turn it judged and no other. Push-to-talk is read from the start;
     the room is heard once `hearing` has loaded the models it is heard with, and one that cannot be loaded fails the
     drive. A listening mode chosen before then, by the start or anyone, is listened in, with its cue, from then.
     """
@@ -297,7 +297,7 @@ async def drive(
 
     async def overhearing() -> None:
         # [LAW:no-ambient-temporal-coupling] each buffer carries the life of the models it is heard with, so none is heard
-        # before they are loaded, and the key never waits on them.
+        # before they are loaded, and push-to-talk never waits on them.
         async with hearing() as (turn_detector, woken), overheard() as room:
             # Ahead of the first buffer, so the listening mode chosen while the models loaded is heard from it on.
             events.put_nowait(ModelsLoaded())
@@ -349,7 +349,7 @@ async def drive(
                                     case None:
                                         pass
                                 begun, pending_reset = pending_reset == "full", None
-                                # Smart Turn hears speech only with no key down, so the room it hears otherwise is
+                                # Smart Turn hears speech only with no push-to-talk down, so the room it hears otherwise is
                                 # trimmed as silence is.
                                 detected = await life.hear(
                                     audio, not isinstance(desk.phase, ByHand), turn_of(desk.phase)

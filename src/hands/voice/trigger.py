@@ -1,7 +1,7 @@
 """The trigger: the way a turn of the user's is opened, at the desk or the phone, and the desk's listening
 mode.
 
-The desk's listening mode (`hands.voice.desk`, owned by `hands.voice.listening`) is the one choice: the talk key opens
+The desk's listening mode (`hands.voice.desk`, owned by `hands.voice.listening`) is the one choice: push-to-talk opens
 turns in every mode, and the wake word or the voice alone in their own.
 """
 

@@ -30,10 +30,10 @@ from hands.virtualclock import VirtualClock
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip, Sound
 from hands.voice.devicechoice import Instead, Missing, Off
+from hands.voice.floorcontrol import Gate, GateWritten
 from hands.voice.microphone import Devices
 from hands.voice.player import LineFrame, Lines, Player
-from hands.voice.ptt import Gate, GateWritten
-from hands.voice.shortcut import Move
+from hands.voice.pushtotalk import Move
 from hands.voice.system import (
     THROTTLE_SECONDS,
     AudioMoved,
@@ -349,7 +349,7 @@ def said(tts: Recorder) -> list[str | None]:
 
 
 async def test_a_fact_repeated_through_one_burst_is_said_once() -> None:
-    """A key held down on 2026-09-22 queued hundreds of empty turns, and this channel reported each one every 0.43 s
+    """Push-to-talk held down on 2026-09-22 queued hundreds of empty turns, and this channel reported each one every 0.43 s
     for as long as they drained. A fault that recurs recurs in bursts, and a burst that fills the only channel the
     daemon has is not a loud failure but a jammed one."""
     clock = VirtualClock()

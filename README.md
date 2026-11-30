@@ -239,7 +239,7 @@ line saved empty goes back to hands' own. A line is read each time a voice is he
 follows the system's default device as it changes. A device's name, as macOS shows it in Sound settings, keeps hands on
 that device whatever the default is, so music can play through AirPlay or headphones while hands listens and speaks on
 the Mac's own. While a named device is missing hands uses the default, says so, and goes back to the named one when it
-returns. `off` opens no device for that side at the Mac: with the microphone off, a press of the talk key makes hands say
+returns. `off` opens no device for that side at the Mac: with the microphone off, a press of push-to-talk makes hands say
 so (aloud, where the speaker is on), and nothing is heard at the Mac; with the speaker off, nothing is played there. The phone is unaffected by any of it.
 `hands devices` prints the names a side can be given, those hands can hear on and those it can play on, with the system's default marked: copy the name alone, without its indent or ` (default)`, and exactly, since a name that differs by a character, as a straight apostrophe for the curly one macOS puts in `Brandon’s AirPods`, is a device that is missing.
 
@@ -315,9 +315,9 @@ its own end unheard, and your next words reach the brain with a note of what you
 whether to go back to it. After `stay_silent`, hands answers the brain's next request itself, so the model is not asked
 to go on. A turn you asked that did something is not let end that way: hands sends it on once to say what it did, and
 if it still says nothing, the turn is said as a failure. A turn the brain ends in error is said as a failure of the model.
-The run's audit log says which backend, model, and account it reached. The gate is push-to-talk: the key is the voice activity detector and the microphone mute,
-so the turn boundary is the key and the pipeline can never transcribe itself. Measured
-on 2026-09-12, voice to voice with a local Qwen3-30B-A3B since retired: 1.4 s from key release to first
+The run's audit log says which backend, model, and account it reached. The gate is the voice activity detector and the microphone mute,
+so the turn boundary is the gate and the pipeline can never transcribe itself. Measured
+on 2026-09-12, voice to voice with a local Qwen3-30B-A3B since retired: 1.4 s from push-to-talk's release to first
 audio on a plain turn, 4.3 s on a turn with a tool call. Measured on 2026-10-04 with the brain, the same six
 spoken turns: Whisper on MLX in hands has the transcript 298 to 329 ms after the release, and first audio
 1.3 to 1.75 s on a plain turn; LowTalker's Whisper, the same large-v3-turbo on the Neural Engine, took 613 to

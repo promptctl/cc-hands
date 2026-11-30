@@ -496,7 +496,7 @@ def test_a_restarted_run_shows_itself_through_an_indicator_it_started(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The run before's indicator judged the heartbeat by the code that run had; this run's is started on the code it runs.
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
     previous = spawned("sleep", "60")
@@ -523,7 +523,7 @@ def test_a_restarted_run_shows_itself_through_an_indicator_it_started(
 
         return quits
 
-    monkeypatch.setattr(talkkey, "granted", lambda: True)
+    monkeypatch.setattr(eventtap, "granted", lambda: True)
     monkeypatch.setattr(cli, "loaded", loaded)
     assert main_on_fakes(["--home", str(home.root), "run", "--restarted", str(previous)], indicators=Watched()) == 0
     assert steps == ["retired", "started"]
@@ -536,7 +536,7 @@ def test_a_restarted_run_shows_itself_through_an_indicator_it_started(
 def test_a_start_says_the_indicator_it_showed_and_what_became_of_the_one_before(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
     # The run before showed the first indicator on this Mac, and handed it on to be retired.
@@ -550,7 +550,7 @@ def test_a_start_says_the_indicator_it_showed_and_what_became_of_the_one_before(
 
         return quits
 
-    monkeypatch.setattr(talkkey, "granted", lambda: True)
+    monkeypatch.setattr(eventtap, "granted", lambda: True)
     monkeypatch.setattr(cli, "loaded", loaded)
     assert main_on_fakes(["--home", str(home.root), "run", "--restarted", str(before)], indicators=indicators) == 0
     [start] = started(home)

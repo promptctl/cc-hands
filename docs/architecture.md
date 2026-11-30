@@ -23,7 +23,7 @@ once it is built - types into sessions, through the fritter that wrapped them.
  │  mic ─► gate ─► Whisper (MLX)       ─► LLM ─► pocket-tts ─► speakers          │
  │         ▲                        ▲  │        ▲                                │
  │   gate triggers           notes, │  │ tool   │ system speech                  │
- │   terminal · shortcut     narrate│  │ calls  │ (straight to TTS)              │
+ │   terminal · push-to-talk narrate│  │ calls  │ (straight to TTS)              │
  │   button · phone · wake word     │  ▼        │                                │
  │  ───────────────────────────────────────────────────────────────────────────  │
  │  sessions                  ┌──────────────────┐                               │
@@ -290,7 +290,7 @@ Each timing fact has one owner.
 
 | What must be ordered | Owner |
 |---|---|
-| When a user turn starts and ends | the gate, through the key position |
+| When a user turn starts and ends | the gate, through its state |
 | Which utterance plays next, and that two never overlap | Pipecat's output transport |
 | Where a narration resumes after you cut in | the player's bookmark stack, from the segment the output transport was playing |
 | That a session's end is heard after its last turn | the story queue: `Summarise` and `SessionGone` wait in one queue, and the narrator tells each in turn |
@@ -442,7 +442,7 @@ The per-session overlay is a second table over the first: a muted session's `pla
 becomes `note`, and its `narrate` stays, since a session that asks needs an answer. Adding a new event kind is a new row, and adding an overlay
 value is a new column `[LAW:one-type-per-behavior]`.
 
-Pending speech is ordered as the floor lets it go, and nothing starts while the key is
+Pending speech is ordered as the floor lets it go, and nothing starts while push-to-talk is
 down. `coalesce` (`core/pending.py`) is pure: it drops what is no longer so, read off the
 live sessions as the floor lets go: a request answered at the keyboard while you talked,
 by the held dialog's request id, and progress of a turn that
@@ -1090,7 +1090,7 @@ For the brain, a narration waits in a queue of `BrainStage`'s own, and the user'
 was answering is asked only once no words of the user's are waiting. What the narrator
 says as written waits in the same queue (`Aloud`), so a session's end is heard after its
 last turn. Each turn is one `voice.turn` wide event, and its `queued_ms` is how long it waited in its queue.
-Its `waited_ms` is how long the user waited from letting go of the key to the turn's first word on the wire,
+Its `waited_ms` is how long the user waited from the end of their clip to the turn's first word on the wire,
 `transcribed_ms` and `queued_ms` are where that wait went before the brain was written to; words that waited behind a
 turn together are timed from the last of them. Each call the brain's replies made (`tool.call`) is a child event under
 it, timed as the stage heard it on the wire. Each model round trip is the proxy's own `Exchanged` line, which carries a
@@ -1104,7 +1104,7 @@ The event also says what was typed into the brain (`asked`), whether the user ba
 many times they cut in on it and stopped nothing of it (`barge_ins`, counted with `round_trips`, `tools` and `refused`), and
 how many cuts its own note tells of and how long it waited on the speaker to say what they cut off (`cuts`, `told_ms`).
 What the user did not hear of a turn they spoke over is told in the next turn's note, after their words, so it is in that
-turn's `asked`. A barge-in presses no key and holds no request: the turn runs to its own end, said to nobody.
+turn's `asked`. A barge-in presses nothing and holds no request: the turn runs to its own end, said to nobody.
 The note quotes the last sentence the speaker played to its end, then the rest of the reading it was cut off in
 (`Player.next_barge_in`), the turn's words past the last of them the speaker played, a sentence still on its way to the speaker
 included, and its calls' readbacks. A turn spoken over that then fails adds only that it failed; a reply broken after the
@@ -1228,7 +1228,7 @@ several sessions under the terminals it shows) is left out of the turn, and the 
 
 **Screen or audio-only.** Built: the user's turn also tells the brain whether they can see a
 screen (`core/place.py`'s `Modality`), read as their words reach the stage and recorded on
-`UserAsked`. `PushToTalk` owns it with the place: a move to the desk makes it `screen`, a
+`UserAsked`. `FloorControl` owns it with the place: a move to the desk makes it `screen`, a
 move to the phone `audio-only`, and the brain's `set_modality` tool switches it until the
 next move. It is a hint the brain chooses by, never a limit on what hands does.
 
@@ -1794,20 +1794,20 @@ turn after the brain listed it is left alone, even before its busy status is rea
 ## The audio side
 
 **The gate is the turn boundary and the mute.** Pipecat's turn strategies act on
-voice-activity frames, so the key is the VAD: every gate write reaches the pipeline in-band, as a
+voice-activity frames, so the gate is the VAD: every gate write reaches the pipeline in-band, as a
 `GateWritten` frame ahead of the audio frames captured under it, and the clip owner
-(`hands.voice.clipowner`) pushes the VAD frames where those writes move the key, numbering each clip, so
+(`hands.voice.clipowner`) pushes the VAD frames where those writes open and end a turn, numbering each clip, so
 the turn the strategies see and the audio every model hears are cut at the same point. The gate's sole
-writer and each input's capture enqueue their writes and frames under one lock (`PushToTalk.captured`),
+writer and each input's capture enqueue their writes and frames under one lock (`FloorControl.captured`),
 so a frame whose gate was read before a write is delivered ahead of it, whichever thread captured it.
-A turn's outcome is not a key position: the gate records, in order,
+A turn's outcome is not a gate state: the gate records, in order,
 the outcome of every turn it has ended, sent or discarded, and each write carries that record. The clip owner
 ends its clip at the write that extends the record, with the `fate` recorded for it: no turn waits on a frame
 to end, so a phone gone quiet or a call hung up still sends its clip. One write can end several
 turns: the open clip ends first, and each other turn ended with no frame captured while it was open,
 which the owner pushes as `TurnUnheard` and records as a `turn.unheard` event, so every turn the gate
-ends is either a clip or unheard. The key is also the mute: microphone bytes become silence
-of the same length unless the key is pressed. Frames flow at full rate either way;
+ends is either a clip or unheard. The gate is also the mute: microphone bytes become silence
+of the same length unless a turn is arming or open, or the place listens. Frames flow at full rate either way;
 only their content changes. The microphone opens on the press, and a clip's audio
 begins there, so words said before the press means talk are kept; they are thrown
 away if the press turns out to be Shift. The clip opens the turn, so the floor is the
@@ -1818,8 +1818,8 @@ as cut off. That is barge-in.
 
 When a turn cuts is the trigger's that opened its clip (`turn_start` in
 `hands.voice.trigger`, enforced by `TriggerTurnStart`), and each clip carries that trigger
-from the gate's write that opened its turn. A clip the user's hand opens, the shortcut or the
-phone's button, cuts as it opens, Pipecat's VAD start: holding one and letting go with
+from the gate's write that opened its turn. A clip the user's hand opens, by push-to-talk at the
+desk or the phone, cuts as it opens, Pipecat's VAD start: holding one and letting go with
 nothing said is how the user stops hands. A clip the voice opens, the wake word's or
 conversation mode's, cuts only once words are heard in it, because the desk hears through the
 echo canceller, and a cough or a door opens a clip too. The streaming model
@@ -1844,7 +1844,7 @@ cut off (`BargeInWritten`), so the audit log reads that reply ahead of the words
 off, and the brain's stage takes the cut ahead of them, however close behind the cut they come. Every turn is a `UserTurn` line on the audit: how its trigger had it cut, how
 long after it opened it did, or that it never did, and how long after the first word of the
 speaker who cut it. A turn ends once the clip owner is done with every
-clip it took in (`KeyTurnStop`): a press while the last clip is still being
+clip it took in (`ClipsResolvedTurnStop`): a press while the last clip is still being
 transcribed joins that turn, so no clip's words are left out of it. Nothing else ends
 one: Pipecat's user aggregator would end a turn itself after 5 s with no speech and no
 transcript, which a slow or queued transcription outlasts, so that timeout is set to
@@ -1869,10 +1869,10 @@ was written and then silence, and the canceller is given exactly that, on the de
 clock. Told what was written as it was written instead, the reference moved against its
 echo after every silence by where a reading's first write fell between the two devices'
 callbacks, and the echo path had a new delay to read at the start of each. A write fills at most 140 ms of
-waiting sound as the device makes room, as a blocking stream's write fills its buffer. The `KeyedMicrophone` hears every buffer through the
-canceller in PortAudio's capture callback, key up or down and at either place, so the
+waiting sound as the device makes room, as a blocking stream's write fills its buffer. The `GatedMicrophone` hears every buffer through the
+canceller in PortAudio's capture callback, whatever the gate says and at either place, so the
 canceller keeps learning the room. The callback then lets the buffer through only while
-the key is down. If the canceller raises there, the pipeline is ended and the run with it,
+the gate is open to it. If the canceller raises there, the pipeline is ended and the run with it,
 instead of PyAudio aborting the stream and leaving hands deaf. The canceller
 wants one frame of reference for every frame of microphone, as a device that plays and
 records at once gives them. The two devices keep clocks of their own, so the canceller
@@ -1906,7 +1906,7 @@ inside it; and how its making ended, `made` with its `rtf` (how long the TTS too
 long it plays), or `stopped` before the TTS was done. A sentence made whole and cut by a barge-in as it
 played is `made`, with less of it played than made; one the TTS said it failed is a failed event. An underrun under an rtf above 1 is a TTS that fell behind; an underrun under a low one is
 delivery. Every frame the microphone pushes carries the same sound as it
-was captured, before the canceller (`KeyedAudio.capture`), and the clip owner keeps it for the
+was captured, before the canceller (`GatedAudio.capture`), and the clip owner keeps it for the
 frames a clip is made of, so each clip's `clip` event says its mean power in dBFS
 on both sides (`levels.captured_dbfs`, `levels.heard_dbfs`): a transcript made of the
 reply's echo left over reads loud captured and quiet heard, one of the room with nobody
@@ -1927,7 +1927,7 @@ listener's own lane, so a slow listener holds up only itself, under a bound of a
 from when the listener returned it.
 Each hearing is one `hearing` event: the listener, the clip, what it heard, and whether it
 cut hands off, which only words that clear their speaker, heard while their clip is still open, do. The
-transcriber is given each spoken clip the key sent, whole, in the order the clips ended;
+transcriber is given each spoken clip the gate sent, whole, in the order the clips ended;
 each clip, spoken or typed, is one `clip` event, from its end to its resolution: what opened
 it, what the gate did with it, how long and loud it was, and what its transcription came to.
 
@@ -1944,7 +1944,7 @@ AMI turns that end in silence): stepped on past them, on frames masked to zero, 
 on words nobody said. At the clip's end the session is fed silence until the diarizer has
 committed the clip's last chunk, and every speaker's stream is closed on one chunk of silence as
 the model hears it, so a clip's last words are decoded in it and none in the next. Each
-clip the key sent or dropped settles as one of the listener's `hearing` events: its fate, and
+clip the gate sent or dropped settles as one of the listener's `hearing` events: its fate, and
 each speaker's words in it. The pair is fetched and loads as the stream line's first work
 (`streaming.loaded`), so the voice can start while the pair loads and clips spoken meanwhile are
 heard behind it. Models that fail to load, or decoding that fails, fail the end of that
@@ -2037,23 +2037,23 @@ which is opened, started, stopped, and closed like any other. The move is said a
 `No microphone: hands cannot hear you. Speaking on …`. A daemon that starts that way
 says `hands is up, but there is no microphone, so it cannot hear you.` instead of
 failing its setup and stopping. With no stream, no frame reaches
-Whisper and no turn starts, so the key edge answers a press itself:
+Whisper and no turn starts, so the gate's edge answers a press itself:
 `There is no microphone, so hands cannot hear you.` A microphone plugged in later
 changes the default input, so the follower opens it like any other move. This is
 tested against a PortAudio that lists no default input. A MacBook cannot be put in
 that state, since macOS always falls back to the built-in microphone.
 
-**The gate has one owner and several triggers.** `PushToTalk` holds the gate, and the gate's
+**The gate has one owner and several triggers.** `FloorControl` holds the gate, and the gate's
 position names who has a press or a clip: `Resting`, `Arming(by)` or `Open(by)`
-(`hands.voice.ptt`). Whatever reads the physical world calls `PushToTalk.move`, naming
-itself, and a clip is ended only by `PushToTalk.end`, which the gate lets only the trigger that opened the clip do. The
+(`hands.voice.floorcontrol`). Whatever reads the physical world calls `FloorControl.move`, naming
+itself, and a clip is ended only by `FloorControl.end`, which the gate lets only the trigger that opened the clip do. The
 triggers are values of one type, `Trigger` (`hands.voice.trigger`), not modes of the gate
 `[LAW:one-type-per-behavior]`; the gate keeps the one that opened the last turn, and each
 turn's `UserAsked` says it:
 
 | Trigger | Down | Up |
 |---|---|---|
-| `push-to-talk` | Right Shift held alone for 600 ms, in any app, in every listening mode (`hands.voice.shortcut`) | released, or open five minutes; a key, click or scroll while it is held leaves the turn open |
+| `push-to-talk` | Right Shift held alone for 600 ms, in any app, in every listening mode (`hands.voice.pushtotalk`) | released, or open five minutes; a key, click or scroll while it is held leaves the turn open |
 | `conversation mode` | in conversation mode, Silero confirms speech on the desk microphone (`hands.voice.deskdriver`) | Smart Turn judges the speech complete, or the silence after it runs past its `stop_secs`, or it is open five minutes; leaving the mode sends it |
 | `button` | a HID button or headset button pressed | released |
 | `phone push-to-talk` | the phone page's talk button pressed | released |
@@ -2067,7 +2067,7 @@ where hands is, at a place that listens, with nothing pressed or open, and start
 armed; it ends only its own clip. A hand's arm or start over another trigger's clip sends
 that clip first, and a place going deaf sends the clip its voice has open; `move` and `end`
 return the moves the gate made, in order, for the tones and words that follow each. The gate
-tells whoever follows a turn as it opens and ends one (`PushToTalk.watch`): the number, who
+tells whoever follows a turn as it opens and ends one (`FloorControl.watch`): the number, who
 opened it, and for an end its fate and what ended it, a trigger or a call, so a follower keeps
 no copy of the turn that could outlive the gate's.
 
@@ -2106,9 +2106,9 @@ A triple tap of Right Command toggles `wake word`, and one of Right Shift toggle
 with no other key between. Either switches straight from the other. The brain's
 `listening_mode` says the mode, and `set_listening_mode` chooses one, as a page's
 mode button does, through the same queue the taps step in. Each change of mode plays its own cue. A voice turn open
-as the mode changes is sent, and a key turn goes on. The desk is one value whose
-variants carry the mode, so a key turn and a voice turn are never open together, and
-the voice opens nothing while the key is down. Every model the modes hear with, Silero,
+as the mode changes is sent, and a push-to-talk turn goes on. The desk is one value whose
+variants carry the mode, so a push-to-talk turn and a voice turn are never open together, and
+the voice opens nothing while push-to-talk is down. Every model the modes hear with, Silero,
 Smart Turn, and the wake word's, is fetched and loaded as the desk starts, and one
 that cannot be fails the run with what could not be loaded.
 
@@ -2124,8 +2124,8 @@ holds no turn, so each end, verdict, limit and ask names the number its owner mi
 opened, and the owner applies it only to that turn; one for a turn that has since been replaced,
 even one opened at the same instant, ends nothing. A verdict that ends a turn is given to its owner first, ahead of whatever was told while Smart Turn thought, by `Life` for every owner alike. The models take one use at a time, and `Life` refuses a use begun beside another.
 
-**A listening desk listens between turns.** The listening modes move the gate with the
-shortcut's own moves, plus two of their own: `listen` as the desk leaves `off` and
+**A listening desk listens between turns.** The listening modes move the gate with
+push-to-talk's own moves, plus two of their own: `listen` as the desk leaves `off` and
 `deafen` as it returns. Off, the follow-up window makes the same two, `listen` as it opens and `deafen` once it and what
 it opened are over. Both come from one rule in the desk's step, for every move of its phase: the gate is told the desk
 hears the room exactly while `hears` says it does, each move named for what it hears for: the mode where that listens,
@@ -2135,13 +2135,13 @@ carries out what the desk decides. Hands stopping speaking is the speaker's news
 speaking, with where hands spoke, so a reply played on the phone, or to a desk with no microphone, opens no window
 there. For a TTS's audio, Pipecat says hands stopped
 only on the stop frame the TTS sends behind a response's last audio, so the window follows a reply played to its end,
-not a pause between its sentences. While the desk listens, the key rests at `listening`
+not a pause between its sentences. While the desk listens, the gate rests at `listening`
 between turns rather than `up`: the microphone's bytes reach Whisper, which keeps the last
 second of them as Pipecat keeps audio nobody is speaking in, so the turn the voice opens
 starts with the words said while Silero made sure of them (about 0.2 s). Listening is each
 place's own: the gate holds the set of places that listen, the desk's listening mode and the phone's
-never move each other, and the key rests at `listening` only where hands is at a place that
-listens. At the phone while the desk listens, the key rests at `up`, what the desk hears opens
+never move each other, and the gate rests at `listening` only where hands is at a place that
+listens. At the phone while the desk listens, the gate rests at `up`, what the desk hears opens
 no turn there, and the desk listens again once hands is back; the reverse holds for the phone. Both models hear the desk through the echo canceller; measured on MacBook speakers, a
 canceller that has heard one reply lets none of the next trip Silero, where the raw
 microphone tripped it at every phrase, and only the first two seconds of a fresh
@@ -2154,14 +2154,14 @@ run, with no setting to choose between them: the gate holds the place the last t
 was opened at, and that place is where hands is. The pipeline hears only that place's
 microphone, so Whisper gets one stream of frames, and the speaker plays to that place,
 so a reply, a session's news, and a turn's tone go where the user is
-(`hands.voice.ptt`, `hands.voice.microphone`). A call connecting moves hands to the
-phone, unless the talk key is pressed or a clip is open at the desk: a page can call
+(`hands.voice.floorcontrol`, `hands.voice.microphone`). A call connecting moves hands to the
+phone, unless push-to-talk is pressed or a clip is open at the desk: a page can call
 again by itself, so hands stays for them, and the phone's first press takes it there.
 The call ending moves hands back to the desk in the same step, sending the phone's
 clip, so nothing is played to a phone that has gone. An offer answered but not yet connected moves
 nothing, so a page that cannot reach hands never holds its speech; the newest offer
 lets go of any older one not yet up, and replaces the call that is up once it
-connects. Only the user's hand, the talk key or the phone's button, opening a turn
+connects. Only the user's hand, by push-to-talk at the desk or the phone, opening a turn
 at the other place moves hands, or a call: a voice the desk hears, which can be
 anyone's or nobody's, opens turns only where hands is, and a Shift typed at the desk
 while the user talks on the phone arms nothing. A hand's move sends the clip open
@@ -2192,8 +2192,8 @@ between the places is one `place.moved` event: from where to where, what made it
 call), and whether a clip open at the place it left was sent. A move
 a call made is part of that call's trace.
 
-**Cues say what hands is doing while it is silent** (`hands.voice.cues`). The talk
-key's edges are cued as the key moves, whether or not anything downstream takes the
+**Cues say what hands is doing while it is silent** (`hands.voice.cues`). A
+turn's edges are cued as the gate moves, whether or not anything downstream takes the
 turn. Two more cues are for silence: a high rising pair when a turn's words go
 to the brain, which a clip that heard nothing or was dropped never reaches,
 and one steady tone when hands acts: at each call of one of its tools but `stay_silent`,
@@ -2210,8 +2210,8 @@ hands' speech goes to the phone on an audio track. The phone's microphone does n
 the page sends it as plain 16-bit audio over the call's ordered data channel, in
 order with its button's presses and releases, and holds a release back until every
 block its microphone captured before it has been sent. A release that overtook the
-words said before it would cut the end of the turn; on one ordered channel the key
-travels with the audio, as `PushToTalk` enqueues the gate writes in order with the desk's frames. Earbuds keep
+words said before it would cut the end of the turn; on one ordered channel the button
+travels with the audio, as `FloorControl` enqueues the gate writes in order with the desk's frames. Earbuds keep
 hands' voice out of the phone's microphone, so the phone's audio is gated by its
 button alone.
 
@@ -2328,13 +2328,13 @@ seen and waits up to 25 s for another, so it is answered once something is said,
 send seen to fail later, or a session named after it, is redrawn where it was. Words
 typed are queued into the voice's pipeline as `Typed`, which no interruption drops, and
 Whisper takes them as a clip of their own with the `typed` opener: opened and ended at
-once, and heard in line behind the clips of the key's still being transcribed. That is not a trigger: it moves no gate and
+once, and heard in line behind the gate's clips still being transcribed. That is not a trigger: it moves no gate and
 leaves hands where it is. A typed clip cuts hands off as it opens, as a press does,
-and joins a turn a clip of the key's has open. From there the words reach the model,
+and joins a turn a clip of the gate's has open. From there the words reach the model,
 and come back to the page through the log, as words said do. Each read is one
 `conversation.read` event, with what it had seen, how long it waited, and how many
 moments it gave. Each send is one `conversation.typed` event, with how many characters
-were typed. A request without the key or with no words is refused, and its event says why.
+were typed. A request without the token or with no words is refused, and its event says why.
 
 **The backlog page is a project's lit backlog, ordered by dragging** (`hands.voice.backlogpage`).
 It is served beside the conversation page, at `/backlog?project=<directory>`, under the same token.
@@ -2452,7 +2452,7 @@ keeps the phone and this one stops calling until Connect is pressed. So two page
 open never take the phone back and forth, and a page whose old call hands has not yet
 hung up replaces it. Each call is one
 `phone.call` event, the root of a trace of its own, from its offer to its end, written
-as it ends: refused at the page, for no key or no offer; declined, as a resume; let go
+as it ends: refused at the page, for no token or no offer; declined, as a resume; let go
 before it connected; or left after hands was at it, with how long after its offer it
 arrived; and why. Each one read names the page and what it asked (`asked`). One whose
 body could not be read, or that hands could not answer, is failed with what raised.
@@ -2498,7 +2498,7 @@ thing that failed `[LAW:no-silent-failure]`:
    jammed one, because nothing else could have been heard while it ran. What ends a
    burst is a span of quiet and not some other announcement, because in the case this
    exists for there is never another one: with no microphone, staying quiet
-   until something else was said would leave a user pressing the key at a daemon that
+   until something else was said would leave a user pressing push-to-talk at a daemon that
    has gone permanently silent. What a burst costs is the saying and never the
    knowing — every occurrence is still a log line. `Announced` is written where the
    sentence was taken, handed to a working TTS or accepted by the screen, so a
@@ -2513,7 +2513,7 @@ thing that failed `[LAW:no-silent-failure]`:
    `SystemFact`'s own sentence, or that fault — is ever a key. The LLM clients do not
    retry: against inferno, the SDK's two retries stretched a refused connection into
    4.6 s of silence. Measured against a refused port on inferno, the failure is heard
-   1.75 s after the key release. The pipeline's start is spoken too: "hands is up",
+   1.75 s after push-to-talk is released. The pipeline's start is spoken too: "hands is up",
    or "hands is back after a crash" when the last heartbeat names a pid that is gone
    without having said `stopped`.
    A run that goes `watchdog.HUNG` (a minute) without a heartbeat ends itself: a `faulthandler` watchdog timer
@@ -2636,7 +2636,7 @@ rather than held open as a unit over the run: held open, every server and task t
 makes would be inside it, and every unit they ran part of the start's trace. A start told
 to stop first is cancelled. A start that cannot be made is failed, with the reason, and
 says why on its terminal too; one that anything else ends first is failed with what raised. Refused at
-the door (the talk key's grant, `config.toml`), a run holds no heartbeat yet and writes
+the door (the event tap's grant, `config.toml`), a run holds no heartbeat yet and writes
 none, so the one there, a running hands' or a crash's, stands; a restart's run holds the
 heartbeat from the outset, its predecessor having beat starting under the same pid.
 Refused once it holds the heartbeat (the brain's login, the voice, the brain's start), its last
@@ -2785,8 +2785,8 @@ pocket-tts is MIT, 100M parameters, CPU-only by design, reports no word timings,
 streams: measured on this
 Mac, first audio 87 ms after the text arrives and about 5.6x real time. Whisper is
 large-v3-turbo on MLX, in hands' own process (`hands.voice.transcription`), loaded as the
-pipeline is built (the `whisper.loaded` event): the transcript lands about 0.3 s after the
-key's release. LowTalker (~/code/low-talker) serves the same weights from the Neural
+pipeline is built (the `whisper.loaded` event): the transcript lands about 0.3 s after
+push-to-talk is released. LowTalker (~/code/low-talker) serves the same weights from the Neural
 Engine, and took 0.6 to 0.7 s for the same clips, by upload and by its Realtime socket
 alike (2026-10-04, hands-dictation-2bs.kpm), so hands keeps its own. The words of a clip
 still open come from NVIDIA's Nemotron Speech Streaming on MLX (`hands.voice.streaming`), at
@@ -2802,7 +2802,7 @@ gives leaves out what only the GPU wrote, most of an MLX model) and how much the
 show, and the last load's footprint is the process with every model it then holds loaded. The
 model is the brain: Claude Code of hands' own, through hands' proxy. Measured on 2026-09-12, full
 voice-to-voice with Qwen3-30B-A3B on inferno, since retired: a turn with a tool call had
-first audio 4.3 s after key release; a plain turn 1.4 s.
+first audio 4.3 s after push-to-talk was released; a plain turn 1.4 s.
 
 Python, `uv`, pyrefly strict. State types are discriminated unions: frozen dataclasses
 with a `Literal` kind or a union of frozen dataclasses.

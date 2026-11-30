@@ -1,6 +1,6 @@
 """Cues: earcons, the short tones that say what hands is doing without a word, each with the terminal line it shows.
 
-The talk key's edges are cued as the key moves: the tone goes to the speaker ahead of anything else and is short and
+A turn's edges are cued as the gate moves: the tone goes to the speaker ahead of anything else and is short and
 soft enough to leave the microphone open, so a word said over it reaches Whisper whole. The rest are cues for silence:
 hands has received a turn, and hands is acting. They are owed as it happens and played once neither hands nor the user
 is speaking, so none is ever heard over a voice.
@@ -18,7 +18,7 @@ from loguru import logger
 from hands.clock import Clock
 from hands.sessions.audit import Cued, Played, Record
 from hands.voice.desk import ModeChanged
-from hands.voice.shortcut import MAX_SPEECH_SECONDS, Move
+from hands.voice.pushtotalk import MAX_SPEECH_SECONDS, Move
 
 CUE_SECONDS = 0.06
 # About -16 dBFS against replies that peak near full scale: heard over the room, never louder than the voice.
@@ -37,7 +37,7 @@ class Cue:
 OPENED = Cue("turn: started", ((660.0, 990.0),))
 SENT = Cue("turn: ended", ((990.0, 660.0),))
 DROPPED = Cue("turn: dropped", ((330.0, 330.0), (330.0, 330.0)))
-# Sent, as a release sends: the line alone says the limit ended it, with the key perhaps still down.
+# Sent, as a release sends: the line alone says the limit ended it, with push-to-talk perhaps still held.
 TIMED_OUT = Cue(f"turn: ended, open {MAX_SPEECH_SECONDS:.0f}s", SENT.glides)
 # The desk's listening mode changing (`hands.voice.desk`): two falling tones as the microphone goes off between turns, but for the
 # follow-up window, two rising as it listens for the wake word, and three rising in conversation mode. Two tones or more, so none
@@ -45,7 +45,7 @@ TIMED_OUT = Cue(f"turn: ended, open {MAX_SPEECH_SECONDS:.0f}s", SENT.glides)
 OFF = Cue("desk: microphone off", ((990.0, 660.0), (990.0, 660.0)))
 WAKE_WORD = Cue("desk: listening for the wake word", ((660.0, 990.0), (660.0, 990.0)))
 CONVERSATION = Cue("desk: conversation mode", ((660.0, 990.0), (660.0, 990.0), (660.0, 990.0)))
-# The follow-up window opening (`hands.voice.desk`): a dip, one tone falling and one rising, above the key's pitches, so it
+# The follow-up window opening (`hands.voice.desk`): a dip, one tone falling and one rising, above a turn edge's pitches, so it
 # is taken neither for a turn's edge, one tone, nor for a listening mode, whose tones all go one way.
 FOLLOW_UP_WINDOW = Cue("desk: the follow-up window is open", ((1175.0, 880.0), (880.0, 1175.0)))
 
@@ -59,9 +59,9 @@ class IdleCue:
     spacing: float
 
 
-# Above the key's pitches: a high pair stepping up says the words reached the model, which is heard once per turn; a
+# Above a turn edge's pitches: a high pair stepping up says the words reached the model, which is heard once per turn; a
 # single mid tone says hands, or the session in focus, did something, and is heard at most every two seconds however
-# much it does, since a tone for every act is a rattle he stops hearing.
+# much it does, since a tone for every act is a rattle the user stops hearing.
 RECEIVED = IdleCue(Cue("turn: received", ((1320.0, 1320.0), (1760.0, 1760.0))), 0.0)
 WORKING = IdleCue(Cue("working", ((880.0, 880.0),)), 2.0)
 

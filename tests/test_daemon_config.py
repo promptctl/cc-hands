@@ -345,12 +345,12 @@ def test_a_model_flag_hands_does_not_offer_refuses_the_start_on_its_event_naming
 ) -> None:
     # A restart carries the run's --model onto the release an update brings, which may not offer it: the refusal is the
     # start's own, on record for a launcher nobody watches.
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
     laid_out(home)
     home.config.write_text('[llm]\nbackend = "claude"\n')
-    monkeypatch.setattr(talkkey, "granted", lambda: True)
+    monkeypatch.setattr(eventtap, "granted", lambda: True)
 
     def logged_in(*_: object) -> Account:
         return Account("claude.ai", "brain@example.com")
@@ -370,11 +370,11 @@ def test_a_model_flag_hands_does_not_offer_refuses_the_start_on_its_event_naming
 def test_a_start_says_the_model_flag_it_was_given_though_refused_before_the_settings_are_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
-    monkeypatch.setattr(talkkey, "granted", lambda: False)
-    monkeypatch.setattr(talkkey, "ask", lambda: None)
+    monkeypatch.setattr(eventtap, "granted", lambda: False)
+    monkeypatch.setattr(eventtap, "ask", lambda: None)
     for given in ((), ("--model", "claude-opus-5-5")):
         assert main_on_fakes(["--home", str(home.root), "run", *given]) == 1
     capsys.readouterr()
@@ -862,11 +862,11 @@ def test_a_start_refused_says_why_in_the_audit_log_and_in_hands_status(
 ) -> None:
     # Started from a launcher whose terminal nobody watches, the reason is still on record: the run's first read of its
     # configuration, through the CLI's start, refusing a setting left in the environment.
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
     laid_out(home)
-    monkeypatch.setattr(talkkey, "granted", lambda: True)
+    monkeypatch.setattr(eventtap, "granted", lambda: True)
 
     # The brain is logged in, so the setting is the one refusal: the login is asked beside every refusal of the start.
     def logged_in(*_: object) -> Account:
@@ -928,10 +928,10 @@ def test_a_start_refused_says_why_in_the_audit_log_and_in_hands_status(
 def test_a_start_refused_as_a_task_fails_is_still_said_and_the_failure_raised(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
-    monkeypatch.setattr(talkkey, "granted", lambda: True)
+    monkeypatch.setattr(eventtap, "granted", lambda: True)
 
     def loaded(*_: object) -> cli.Run:
         async def refused(stop: Stop) -> Ended:
@@ -952,10 +952,10 @@ def test_a_start_that_fails_before_its_launch_is_still_one_event(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Past the door, before the run's launch: the indicator cannot be started.
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
-    monkeypatch.setattr(talkkey, "granted", lambda: True)
+    monkeypatch.setattr(eventtap, "granted", lambda: True)
 
     with pytest.raises(OSError, match="no indicator"):
         main_on_fakes(["--home", str(home.root), "run"], indicators=FakeIndicators(OSError("no indicator")))
@@ -968,11 +968,11 @@ def test_a_settings_file_it_cannot_read_refuses_the_start_at_the_door_and_a_rest
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # Before its first heartbeat a run holds none: the one there, here a crash's, is left for the next run to read.
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
     home.config.write_text('[llm]\nbackend = "nonesuch"\n')
-    monkeypatch.setattr(talkkey, "granted", lambda: True)
+    monkeypatch.setattr(eventtap, "granted", lambda: True)
     # The crashed run's pid, which no process holds now.
     gone, table = 4343, processes()
     crashed = heartbeat.Heart(

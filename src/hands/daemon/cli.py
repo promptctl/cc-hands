@@ -649,9 +649,9 @@ def dispatch(
         case "status":
             return report(clock, processes, home)
         case "check":
-            from hands.voice import talkkey
+            from hands.voice import eventtap
 
-            return check(children, processes, home, pin, machine, talkkey.granted(), arguments.verbose)
+            return check(children, processes, home, pin, machine, eventtap.granted(), arguments.verbose)
         case "log":
             return tail_log(clock, home, arguments.lines)
         case "file-tickets":
@@ -697,19 +697,19 @@ def door(
     model: str | None,
     run_start: Start,
 ) -> Settings:
-    """What a run that holds its home checks before its first heartbeat, each in a moment: the talk key's grant and the
+    """What a run that holds its home checks before its first heartbeat, each in a moment: the event tap's grant and the
     settings it starts on. CannotStart where either is missing. What the home's files and the environment refuse is the start's
     preflight's to say, a step of its own once the run has its heartbeat (hands.daemon.preflight), and said here beside settings
     that do not parse, since a run whose settings choose where it is recorded never reaches that step: what that
     preflight found reaches `run_start`'s event as the step's would."""
     # Imported here, like AppKit for the indicator, so that no other command loads Quartz.
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
-    # [LAW:no-silent-failure] no run without its talk key: a missing grant is named at the door, and macOS is asked to
+    # [LAW:no-silent-failure] no run without its event tap: a missing grant is named at the door, and macOS is asked to
     # show the prompt that adds the terminal to the list.
-    granted = talkkey.granted()
+    granted = eventtap.granted()
     if not granted:
-        talkkey.ask()
+        eventtap.ask()
         raise CannotStart(f"{readiness.grant(granted).said}, then run hands again.")
     # [LAW:single-enforcer] the one read of the settings a run starts on: the export edge, the run, and the watch for
     # an edit to them all take these.

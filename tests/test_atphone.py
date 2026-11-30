@@ -18,9 +18,9 @@ from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.atphone import drive
+from hands.voice.floorcontrol import FloorControl, Framed
 from hands.voice.phone import Asked, Call, ModeSet, Outbound, Phone, Said, Wake
-from hands.voice.ptt import Framed, PushToTalk
-from hands.voice.shortcut import MAX_SPEECH_SECONDS, Move
+from hands.voice.pushtotalk import MAX_SPEECH_SECONDS, Move
 from hands.voice.trigger import PHONE_WAKE
 from hands.voice.voiceturn import NO_INPUT_SECONDS
 
@@ -28,8 +28,8 @@ from hands.voice.voiceturn import NO_INPUT_SECONDS
 class Page(Phone):
     """The phone, with the call of a page the test plays."""
 
-    def __init__(self, clock: VirtualClock, key: PushToTalk, record: Callable[[Entry], None]) -> None:
-        super().__init__(clock, key, 16000, 24000, record, speaking=lambda: False)
+    def __init__(self, clock: VirtualClock, floor_control: FloorControl, record: Callable[[Entry], None]) -> None:
+        super().__init__(clock, floor_control, 16000, 24000, record, speaking=lambda: False)
         # The connection and the speech out are doubles: the page's messages touch neither, and building either mints ids.
         self.call = Call(
             Mock(spec=RTCPeerConnection),
@@ -50,7 +50,7 @@ class Page(Phone):
     def sounds(self, sound: bytes) -> None:
         """A frame of the page's audio, captured under the gate as it stands and delivered to the pipeline and to the phone's
         subscribers."""
-        match self._key.captured("phone", sound, sound, None, 16000, 1):
+        match self._floor_control.captured("phone", sound, sound, None, 16000, 1):
             case Framed() as framed:
                 self.hands(framed)
             case None:
@@ -88,15 +88,15 @@ class Rig:
         self.clock = VirtualClock()
         self.recorded: list[Entry] = []
         self.turn_detector = Listening([] if verdicts is None else verdicts)
-        self.key = PushToTalk(self.clock, self.recorded.append)
-        self.page = Page(self.clock, self.key, self.recorded.append)
-        self.key.go("phone")
+        self.floor_control = FloorControl(self.clock, self.recorded.append)
+        self.page = Page(self.clock, self.floor_control, self.recorded.append)
+        self.floor_control.go("phone")
         self.page.says(ModeSet("wake word"))
         self.driving: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
         self.driving = asyncio.create_task(
-            drive(self.clock, self.key, self.page, self.turn_detector, self.recorded.append)
+            drive(self.clock, self.floor_control, self.page, self.turn_detector, self.recorded.append)
         )
         await settled()
 
@@ -130,7 +130,7 @@ async def test_a_wakes_turn_hears_only_from_the_wake_on_and_is_sent_by_smart_tur
     await rig.hear(b"q", b"s", b"S", b"q")
     await rig.stop()
     assert rig.turn_detector.detected == [b"q", b"s", b"S", b"q"]
-    assert (rig.key.gate.ended, rig.key.gate.turn_open) == (("sent",), False)
+    assert (rig.floor_control.gate.ended, rig.floor_control.gate.turn_open) == (("sent",), False)
     assert rig.page.cued() == ["listen", "arm", "start", "stop"]
     [followed] = rig.events("phone.turn")
     assert (followed.outcome, followed.facts) == ("ok", {"how": "sent", "move": "stop", "ended_by": PHONE_WAKE})
@@ -139,11 +139,11 @@ async def test_a_wakes_turn_hears_only_from_the_wake_on_and_is_sent_by_smart_tur
 
 
 async def test_a_frame_captured_before_the_wake_is_not_the_wakes_however_late_it_reaches_the_driver() -> None:
-    """[LAW:one-source-of-truth] the gate a frame was captured under decides whose it is: one captured with the key at rest,
+    """[LAW:one-source-of-truth] the gate a frame was captured under decides whose it is: one captured with the gate at rest,
     which reaches the driver only once the wake has opened its turn, belongs to the clip, never to Smart Turn."""
     rig = Rig([True])
     await rig.start()
-    resting = rig.key.gate
+    resting = rig.floor_control.gate
     rig.page.says(Wake(0.9))
     await settled()
     rig.page.hands(Framed(resting, resting.framed(b"S", b"S", None, 16000, 1)))
@@ -159,11 +159,11 @@ async def test_a_wake_nothing_was_asked_after_is_thrown_away_once_ask_seconds_ha
     await rig.hear(b"q", b"q")
     rig.clock.advance(NO_INPUT_SECONDS - 0.5)
     await settled()
-    assert rig.key.gate.turn_open
+    assert rig.floor_control.gate.turn_open
     rig.clock.advance(0.5)
     await settled()
     await rig.stop()
-    assert (rig.key.gate.ended, rig.page.cued()[-1]) == (("dropped",), "drop")
+    assert (rig.floor_control.gate.ended, rig.page.cued()[-1]) == (("dropped",), "drop")
     assert [event.facts for event in rig.events("phone.turn")] == [
         {"how": "dropped", "move": "drop", "ended_by": PHONE_WAKE}
     ]
@@ -177,7 +177,7 @@ async def test_a_wakes_turn_that_runs_to_the_limit_is_sent_as_it_stands_there() 
     rig.clock.advance(MAX_SPEECH_SECONDS)
     await settled()
     await rig.stop()
-    assert (rig.key.gate.ended, rig.page.cued()[-1]) == (("sent",), "timeout")
+    assert (rig.floor_control.gate.ended, rig.page.cued()[-1]) == (("sent",), "timeout")
     assert [event.facts for event in rig.events("phone.turn")] == [
         {"how": "sent", "move": "timeout", "ended_by": PHONE_WAKE}
     ]
@@ -193,12 +193,12 @@ async def test_a_verdict_that_comes_back_after_a_press_took_the_turn_ends_nothin
     assert rig.turn_detector.judging.is_set()
     # The page's button is pressed while Smart Turn is still thinking: the gate sends the wake's turn and opens the button's.
     rig.page.says("start")
-    assert (rig.key.gate.ended, rig.key.gate.opened) == (("sent",), "phone push-to-talk")
+    assert (rig.floor_control.gate.ended, rig.floor_control.gate.opened) == (("sent",), "phone push-to-talk")
     rig.turn_detector.thinking.set()
     await settled()
     await rig.stop()
-    assert rig.key.gate.turn_open
-    assert rig.key.gate.ended == ("sent",)
+    assert rig.floor_control.gate.turn_open
+    assert rig.floor_control.gate.ended == ("sent",)
     assert rig.page.cued() == ["listen", "arm", "start", "stop", "start"]
     # The turn the verdict was for was told ended by the button, and the driver followed it to that end.
     assert [event.facts for event in rig.events("phone.turn")] == [
@@ -225,7 +225,7 @@ async def test_a_verdict_ends_the_turn_for_the_driver_at_once_so_the_audio_queue
 
 
 def call_ends(rig: Rig) -> None:
-    rig.key.go("desk")
+    rig.floor_control.go("desk")
 
 
 def listening_mode_goes_off(rig: Rig) -> None:
@@ -233,7 +233,7 @@ def listening_mode_goes_off(rig: Rig) -> None:
 
 
 def hand_at_the_desk(rig: Rig) -> None:
-    rig.key.move("start", "push-to-talk")
+    rig.floor_control.move("start", "push-to-talk")
 
 
 @pytest.mark.parametrize(
@@ -257,7 +257,7 @@ async def test_whatever_ends_a_wakes_turn_ends_the_drivers_following_of_it_and_t
     await rig.hear(b"S", b"q")
     assert rig.turn_detector.detected == heard
     # Hands at the phone again, listening: the next wake is a turn of its own, and is heard from its start.
-    rig.key.go("phone")
+    rig.floor_control.go("phone")
     rig.page.says(ModeSet("wake word"))
     rig.page.says("start")
     rig.page.says("stop")
@@ -265,23 +265,23 @@ async def test_whatever_ends_a_wakes_turn_ends_the_drivers_following_of_it_and_t
     await rig.hear(b"s", b"S", b"q")
     await rig.stop()
     assert (rig.turn_detector.detected[len(heard) :], rig.turn_detector.resets) == ([b"s", b"S", b"q"], 2)
-    assert rig.key.gate.ended[-1:] == ("sent",)
-    assert not rig.key.gate.turn_open
+    assert rig.floor_control.gate.ended[-1:] == ("sent",)
+    assert not rig.floor_control.gate.turn_open
 
 
 async def test_a_wake_the_gate_refused_leaves_the_driver_with_no_turn() -> None:
     rig = Rig()
     await rig.start()
     # Hands is at the desk: the gate refuses, so no turn opens and the driver hears nothing.
-    rig.key.go("desk")
-    rig.key.move("listen", PHONE_WAKE)
-    assert rig.key.gate.refusal(PHONE_WAKE) == "elsewhere"
+    rig.floor_control.go("desk")
+    rig.floor_control.move("listen", PHONE_WAKE)
+    assert rig.floor_control.gate.refusal(PHONE_WAKE) == "elsewhere"
     rig.page.says(Wake(0.9))
     await rig.hear(b"s", b"S", b"q")
     await rig.stop()
     assert rig.turn_detector.detected == []
     assert rig.events("phone.turn") == []
-    assert rig.key.gate.ended == ()
+    assert rig.floor_control.gate.ended == ()
     assert [(event.facts["opened"], event.facts["press"]) for event in rig.events("phone.wake")] == [(False, 1)]
     assert rig.page.call.pressing == {}
 

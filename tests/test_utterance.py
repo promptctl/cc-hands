@@ -24,9 +24,9 @@ from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.devicechoice import DefaultDevices, Hardware
+from hands.voice.floorcontrol import FloorControl
 from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice
-from hands.voice.microphone import KeyedAudioTransport, Pull
-from hands.voice.ptt import PushToTalk
+from hands.voice.microphone import GatedAudioTransport, Pull
 from hands.voice.synthesis import Made, SpeakingIn, Synthesis
 from hands.voice.utterance import Audible, Resumed, Utterance, Utterances, Uttered, Uttering, uttering
 
@@ -243,10 +243,10 @@ async def test_the_output_transport_passes_what_reads_an_utterance_in_order_with
     written: the fate read off its pushes is what the speaker played, with hands' own transport on a fake device."""
     speakers = Speakers()
     params = LocalAudioTransportParams(audio_out_enabled=True, audio_out_sample_rate=16_000)
-    speaker = KeyedAudioTransport(
+    speaker = GatedAudioTransport(
         SYSTEM,
         params,
-        PushToTalk(SYSTEM, lambda _: None),
+        FloorControl(SYSTEM, lambda _: None),
         _phone(),
         lambda _: None,
         portaudio=lambda: speakers,
@@ -278,10 +278,10 @@ async def test_the_speaker_says_hands_started_speaking_and_once_its_audio_has_pl
 ):
     speakers = Speakers()
     params = LocalAudioTransportParams(audio_out_enabled=True, audio_out_sample_rate=16_000)
-    speaker = KeyedAudioTransport(
+    speaker = GatedAudioTransport(
         SYSTEM,
         params,
-        PushToTalk(SYSTEM, lambda _: None),
+        FloorControl(SYSTEM, lambda _: None),
         _phone(),
         lambda _: None,
         portaudio=lambda: speakers,
@@ -309,10 +309,10 @@ async def test_a_barge_in_while_the_output_transport_still_holds_an_utterance_s_
 ):
     speakers = Speakers()
     params = LocalAudioTransportParams(audio_out_enabled=True, audio_out_sample_rate=16_000)
-    speaker = KeyedAudioTransport(
+    speaker = GatedAudioTransport(
         SYSTEM,
         params,
-        PushToTalk(SYSTEM, lambda _: None),
+        FloorControl(SYSTEM, lambda _: None),
         _phone(),
         lambda _: None,
         portaudio=lambda: speakers,
@@ -349,10 +349,10 @@ async def test_what_a_turn_says_after_a_barge_in_it_went_on_through_is_still_its
     """Led on again right behind the barge-in, through the output transport's flush of what it held."""
     speakers = Speakers()
     params = LocalAudioTransportParams(audio_out_enabled=True, audio_out_sample_rate=16_000)
-    speaker = KeyedAudioTransport(
+    speaker = GatedAudioTransport(
         SYSTEM,
         params,
-        PushToTalk(SYSTEM, lambda _: None),
+        FloorControl(SYSTEM, lambda _: None),
         _phone(),
         lambda _: None,
         portaudio=lambda: speakers,
@@ -384,12 +384,12 @@ async def test_what_a_turn_says_after_a_barge_in_it_went_on_through_is_still_its
     assert event.facts["fate"] == "played"
 
 
-def _speaker(speakers: Speakers, recorded: list[Entry]) -> KeyedAudioTransport:
+def _speaker(speakers: Speakers, recorded: list[Entry]) -> GatedAudioTransport:
     params = LocalAudioTransportParams(audio_out_enabled=True, audio_out_sample_rate=16_000)
-    return KeyedAudioTransport(
+    return GatedAudioTransport(
         SYSTEM,
         params,
-        PushToTalk(SYSTEM, lambda _: None),
+        FloorControl(SYSTEM, lambda _: None),
         _phone(),
         recorded.append,
         portaudio=lambda: speakers,

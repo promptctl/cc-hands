@@ -31,12 +31,12 @@ from hands.clock import SYSTEM
 from hands.sessions.audit import Replied, Transcribed
 from hands.voice.bearerroute import NO_TOKEN
 from hands.voice.clips import PRE_ROLL_SECONDS, Clip
+from hands.voice.floorcontrol import GatedAudio, GateWritten
 from hands.voice.milestone import ClipDiscarded, ClipOpened, TurnUnopened
 from hands.voice.phone import CallLeft
 from hands.voice.phoneaddress import address_with_token
 from hands.voice.phonepage import APP_PATHS, ROW
 from hands.voice.pinnedfile import Fetch, Kept, Mismatch, Pin
-from hands.voice.ptt import GateWritten, KeyedAudio
 from hands.voice.tool import audited, tool
 from hands.voice.transcript import Heard
 from hands.voice.voicechoice import VOICES, Voice
@@ -207,11 +207,11 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
                 pytest.fail(f"the page sent what this test does not know: {unknown}")
     assert [each["button"] for each in timeline if "button" in each] == ["press", "release"] * 2
     # What the pipeline received: the tone inside the turns, and the second clip ended by the silence that follows it.
-    received: list[GateWritten | KeyedAudio] = []
+    received: list[GateWritten | GatedAudio] = []
     async with asyncio.timeout(10):
         while not any(isinstance(each, GateWritten) and len(each.gate.ended) == 2 for each in received):
             received.append(await hands.received.get())
-    assert any(any(frame.audio) for gate, frame in captured_under(received) if gate.key == "down")
+    assert any(any(frame.audio) for gate, frame in captured_under(received) if gate.state == "down")
     # And hands could read every message the page sent: it counted what the page held back and rejected nothing.
     await hands.phone.stop()
     [event] = events(hands.recorded, "phone.call")
@@ -501,7 +501,7 @@ async def test_a_rate_that_is_not_a_rate_is_refused_by_the_detector_in_words(bro
     ]
 
 
-async def test_a_page_opened_without_the_phones_key_is_told_so_by_hands_and_says_it_cannot_listen(
+async def test_a_page_opened_without_the_phones_token_is_told_so_by_hands_and_says_it_cannot_listen(
     browser: Opened, hands: Hands
 ) -> None:
     page = await browser.open(address_with_token(str(hands.server.make_url("/")), "not-the-phones-token"))
@@ -587,7 +587,7 @@ async def test_a_tap_on_a_view_and_the_back_gesture_move_between_the_views_with_
     await expect(page.locator("#transcript")).to_contain_text("said at the end")
 
 
-async def test_a_page_not_yet_moved_into_the_app_opens_in_a_tab_with_the_key_and_the_call_goes_on(
+async def test_a_page_not_yet_moved_into_the_app_opens_in_a_tab_with_the_token_and_the_call_goes_on(
     browser: Opened, hands: Hands
 ) -> None:
     page = await on_the_call(browser, hands)

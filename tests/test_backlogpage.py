@@ -987,7 +987,7 @@ def titled(items: list[dict[str, Any]]) -> list[tuple[str, list[str]]]:
 
 
 @pytest.mark.outside
-async def test_the_page_is_served_to_anyone_and_its_backlog_to_the_phones_key_alone(page: Page) -> None:
+async def test_the_page_is_served_to_anyone_and_its_backlog_to_the_phones_token_alone(page: Page) -> None:
     shown_page = await page.client.get("/backlog")
     assert shown_page.status == 200
     assert "drag its card up or down" in await shown_page.text()

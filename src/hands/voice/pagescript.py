@@ -7,7 +7,7 @@ from aiohttp import web
 
 def script_route(name: str) -> web.RouteDef:
     """The script `name` of this package, served at `/{name}` as a module a page imports, to anyone: it is the page's own
-    code, and the key it asks hands with is in the page's address.
+    code, and the token it asks hands with is in the page's address.
 
     [LAW:single-enforcer] the one place a script of this package is served. Never kept by the browser, as no page is: a
     page and the scripts it runs are always one run's.

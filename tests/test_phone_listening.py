@@ -20,6 +20,7 @@ from hands.sessions.payload import Rejected
 from hands.sessions.wide import WideEvent
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip, Sound
+from hands.voice.floorcontrol import GatedAudio, GateWritten
 from hands.voice.latency import LatencyObserver
 from hands.voice.milestone import ClipOpened
 from hands.voice.phone import (
@@ -35,7 +36,6 @@ from hands.voice.phone import (
     Wake,
     parse_said,
 )
-from hands.voice.ptt import GateWritten, KeyedAudio
 from hands.voice.trigger import PHONE_WAKE
 from hands.voice.wakeword import THRESHOLD
 
@@ -124,7 +124,7 @@ class Heard:
     """The pipeline's input from the call, fed to a clip owner whose observer tells the page, with a listener that keeps what
     each clip opened with."""
 
-    given: list[GateWritten | KeyedAudio]
+    given: list[GateWritten | GatedAudio]
     heeding: Heeding
     run: Running
 
@@ -133,7 +133,7 @@ class Heard:
 async def hearing(call: Call) -> AsyncGenerator[Heard]:
     heeding = Heeding("kept")
     owner = ClipOwner(SYSTEM, Scripted([None, None, None]), (heeding,), call.recorded.append)
-    given: list[GateWritten | KeyedAudio] = []
+    given: list[GateWritten | GatedAudio] = []
     async with running([owner], [LatencyObserver(SYSTEM, owner, call.phone.tell)]) as run:
 
         async def feed() -> None:
@@ -161,19 +161,23 @@ async def test_a_wake_opens_a_turn_at_the_phone_made_by_no_hand_that_starts_with
     async with calling() as call, hearing(call) as heard:
         for said in [mode_message("wake word"), SILENCE, *PRE_ROLL, SILENCE]:
             call.page.send(said)
-        await call.until(lambda: call.key.gate.key == "listening")
+        await call.until(lambda: call.floor_control.gate.state == "listening")
         for said in [wake_message(), LOUD, LOUD]:
             call.page.send(said)
         await call.until(lambda: len(call.page.told) == 1)
         assert told(call) == [{"kind": "opened", "press": 1, "clip": 1}]
-        assert (call.key.gate.key, call.key.gate.opened, call.key.gate.place) == ("down", PHONE_WAKE, "phone")
+        assert (call.floor_control.gate.state, call.floor_control.gate.opened, call.floor_control.gate.place) == (
+            "down",
+            PHONE_WAKE,
+            "phone",
+        )
         # The tones follow the moves the gate made, as the button's do: the press arms, and the turn starts.
         assert [call.phone.moves.get_nowait() for _ in range(3)] == ["listen", "arm", "start"]
         # The clip was opened with what the phone sent while it listened: the pre-roll, before the wake.
         match heard.heeding.given[0]:
             case ("opened", (Clip() as clip, Sound() as before)):
                 assert clip == Clip(1, PHONE_WAKE)
-                assert any(before.heard)
+                assert any(before.cancelled)
             case other:
                 pytest.fail(f"the listener was not first told of an opened clip: {other}")
         [event] = wakes(call)
@@ -187,24 +191,28 @@ async def test_a_wake_opens_a_turn_at_the_phone_made_by_no_hand_that_starts_with
 async def test_a_wake_while_hands_is_at_the_desk_opens_nothing_and_the_next_one_at_the_phone_does() -> None:
     async with calling() as call:
         call.page.send(mode_message("wake word"))
-        await call.until(lambda: call.key.gate.phone_mode == "wake word")
+        await call.until(lambda: call.floor_control.gate.phone_mode == "wake word")
         # A hand at the desk takes hands there: the call is up, and hands is not at it.
-        call.key.move("start", "push-to-talk")
-        call.key.end(call.key.gate.turn, "stop", "push-to-talk")
+        call.floor_control.move("start", "push-to-talk")
+        call.floor_control.end(call.floor_control.gate.turn, "stop", "push-to-talk")
         call.page.send(wake_message())
         await call.until(lambda: len(call.page.told) == 1)
         assert told(call) == [{"kind": "unopened", "press": 1, "reason": "elsewhere", "why": "hands is at the desk"}]
-        assert (call.key.gate.place, call.key.gate.turn_open, call.key.gate.ended) == ("desk", False, ("sent",))
+        assert (call.floor_control.gate.place, call.floor_control.gate.turn_open, call.floor_control.gate.ended) == (
+            "desk",
+            False,
+            ("sent",),
+        )
         # Hands being at the desk is no mistake of the page's, for the page cannot know it.
         [refused] = wakes(call)
         assert (refused.outcome, refused.facts["opened"]) == ("ok", False)
         # The button brings hands back, and the next wake is a turn and no mistake.
         for said in ["press", "release"]:
             call.page.send(said)
-        await call.until(lambda: call.key.gate.place == "phone" and call.key.gate.turn == 2)
+        await call.until(lambda: call.floor_control.gate.place == "phone" and call.floor_control.gate.turn == 2)
         call.page.send(wake_message())
-        await call.until(lambda: call.key.gate.turn_open)
-        assert (call.key.gate.opened, [event.outcome for event in wakes(call)]) == (PHONE_WAKE, ["ok", "ok"])
+        await call.until(lambda: call.floor_control.gate.turn_open)
+        assert (call.floor_control.gate.opened, [event.outcome for event in wakes(call)]) == (PHONE_WAKE, ["ok", "ok"])
 
 
 @pytest.mark.outside
@@ -217,11 +225,11 @@ async def test_a_wake_at_off_or_over_an_open_turn_opens_nothing_and_is_the_pages
         ]
         call.page.send(mode_message("wake word"))
         call.page.send("press")
-        await call.until(lambda: call.key.gate.key == "down")
+        await call.until(lambda: call.floor_control.gate.state == "down")
         call.page.send(wake_message())
         await call.until(lambda: len(wakes(call)) == 2)
-        assert call.key.gate.opened == "phone push-to-talk"
-        assert call.key.gate.ended == ()
+        assert call.floor_control.gate.opened == "phone push-to-talk"
+        assert call.floor_control.gate.ended == ()
         assert [(event.outcome, event.facts["opened"]) for event in wakes(call)] == [
             ("failed", False),
             ("failed", False),
@@ -240,12 +248,12 @@ async def test_a_wake_whose_score_is_unreadable_is_counted_answered_unopened_and
         call.page.send(mode_message("wake word"))
         call.page.send(wake_message("loud"))
         call.page.send("press")
-        await call.until(lambda: call.key.gate.key == "down")
+        await call.until(lambda: call.floor_control.gate.state == "down")
         [event] = wakes(call)
         assert (event.outcome, event.facts["score"], event.facts["opened"]) == ("failed", None, False)
         assert call.phone.moves.get_nowait() == "listen"
         # The press is the page's second: it is told under that number.
-        call.phone.tell(ClipOpened(Clip(1, "phone push-to-talk"), call.key.gate.turn))
+        call.phone.tell(ClipOpened(Clip(1, "phone push-to-talk"), call.floor_control.gate.turn))
         await call.until(lambda: len(call.page.told) == 2)
         assert told(call)[0]["press"] == 1
         assert told(call)[1] == {"kind": "opened", "press": 2, "clip": 1}
@@ -254,7 +262,7 @@ async def test_a_wake_whose_score_is_unreadable_is_counted_answered_unopened_and
 @pytest.mark.outside
 async def test_the_phone_listens_where_its_page_says_and_each_change_is_an_event_and_a_call_starts_at_off() -> None:
     async with calling() as call:
-        assert call.key.gate.at_phone == "off"
+        assert call.floor_control.gate.at_phone == "off"
         for said in [
             mode_message("wake word"),
             mode_message("wake word"),
@@ -263,7 +271,7 @@ async def test_the_phone_listens_where_its_page_says_and_each_change_is_an_event
         ]:
             call.page.send(said)
         await call.until(lambda: len(events(call.recorded, "phone.mode_changed")) == 3)
-        assert (call.key.gate.key, call.key.gate.at_phone) == ("listening", "wake word")
+        assert (call.floor_control.gate.state, call.floor_control.gate.at_phone) == ("listening", "wake word")
         assert [event.facts for event in events(call.recorded, "phone.mode_changed")] == [
             {"was": "off", "now": "wake word", "by": "listening mode"},
             {"was": "wake word", "now": "off", "by": "listening mode"},
@@ -271,22 +279,22 @@ async def test_the_phone_listens_where_its_page_says_and_each_change_is_an_event
         ]
         # The call ending takes the listening with it, and a call that comes starts at off.
         await call.phone.hang_up("hung up")
-        assert call.key.gate.phone_mode == "off"
+        assert call.floor_control.gate.phone_mode == "off"
 
 
 @pytest.mark.outside
 async def test_the_desks_level_and_the_phones_do_not_move_each_other() -> None:
     async with calling() as call:
-        # The desk at its wake word, the phone at off: the key rests at up while hands is at the phone.
-        call.key.move("listen", "wake word")
-        assert (call.key.gate.key, call.key.gate.phone_mode) == ("up", "off")
+        # The desk at its wake word, the phone at off: the gate rests at up while hands is at the phone.
+        call.floor_control.move("listen", "wake word")
+        assert (call.floor_control.gate.state, call.floor_control.gate.phone_mode) == ("up", "off")
         call.page.send(mode_message("wake word"))
-        await call.until(lambda: call.key.gate.key == "listening")
+        await call.until(lambda: call.floor_control.gate.state == "listening")
         call.page.send(mode_message("off"))
-        await call.until(lambda: call.key.gate.key == "up")
+        await call.until(lambda: call.floor_control.gate.state == "up")
         # Hands is back at the desk and the desk is listening again.
         await call.phone.hang_up("hung up")
-        assert call.key.gate.key == "listening"
+        assert call.floor_control.gate.state == "listening"
 
 
 @pytest.mark.outside
@@ -295,7 +303,7 @@ async def test_the_level_going_off_during_a_wakes_turn_sends_it_and_the_page_is_
         call.page.send(mode_message("wake word"))
         for said in [SILENCE, wake_message(), LOUD, LOUD]:
             call.page.send(said)
-        await call.until(lambda: call.key.gate.key == "down")
+        await call.until(lambda: call.floor_control.gate.state == "down")
         call.page.send(mode_message("off"))
         call.page.send(SILENCE)
         await call.until(lambda: len(call.page.told) == 2)
@@ -303,7 +311,7 @@ async def test_the_level_going_off_during_a_wakes_turn_sends_it_and_the_page_is_
             {"kind": "opened", "press": 1, "clip": 1},
             {"kind": "milestone", "milestone": "released", "clip": 1},
         ]
-        assert (call.key.gate.key, call.key.gate.ended) == ("up", ("sent",))
+        assert (call.floor_control.gate.state, call.floor_control.gate.ended) == ("up", ("sent",))
 
 
 @pytest.mark.outside
@@ -321,7 +329,7 @@ async def test_a_press_over_a_wakes_turn_sends_it_and_opens_the_buttons_own_each
             {"kind": "opened", "press": 2, "clip": 2},
             {"kind": "milestone", "milestone": "released", "clip": 2},
         ]
-        assert call.key.gate.ended == ("sent", "sent")
+        assert call.floor_control.gate.ended == ("sent", "sent")
 
 
 @pytest.mark.outside
@@ -334,10 +342,10 @@ async def test_a_hand_at_the_desk_taking_hands_during_a_wakes_turn_sends_it_and_
         # takes a turn the owner has heard none of.
         await call.until(lambda: len(call.page.told) == 1)
         # The hand's move alone sends the wake's turn: no desk frame arrives after it.
-        call.key.move("start", "push-to-talk")
+        call.floor_control.move("start", "push-to-talk")
         await call.until(lambda: len(call.page.told) == 2)
         assert told(call)[1] == {"kind": "milestone", "milestone": "released", "clip": 1}
-        assert call.key.gate.place == "desk"
+        assert call.floor_control.gate.place == "desk"
 
 
 @pytest.mark.outside
@@ -346,9 +354,9 @@ async def test_the_call_ending_during_a_wakes_turn_sends_it_and_tells_the_page_n
         call.page.send(mode_message("wake word"))
         for said in [SILENCE, wake_message(), LOUD]:
             call.page.send(said)
-        await call.until(lambda: call.key.gate.key == "down")
+        await call.until(lambda: call.floor_control.gate.state == "down")
         await call.phone.hang_up("hung up")
-        assert (call.key.gate.place, call.key.gate.ended) == ("desk", ("sent",))
+        assert (call.floor_control.gate.place, call.floor_control.gate.ended) == ("desk", ("sent",))
         assert told(call) == []
 
 

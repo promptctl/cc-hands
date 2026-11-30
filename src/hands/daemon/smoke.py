@@ -1,7 +1,7 @@
 """`hands smoke`: three spoken turns through the hands that is running, each part of the pipeline shown to have done its
 share, and the first part that did not named.
 
-The test calls hands as the phone's page does, so no microphone, talk key, or key event of the machine's is touched, and
+The test calls hands as the phone's page does, so no microphone, push-to-talk, or keyboard event of the machine's is touched, and
 says its turns in a voice macOS synthesizes. Its working session is a `claude` started as a person at a terminal starts
 one, from whatever `claude` is first on the PATH, in a folder of the home's own that holds one file, named for a word
 picked at random. The user asks hands to have that session say the file's name, sends the draft hands reads back, and

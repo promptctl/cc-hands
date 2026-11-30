@@ -164,7 +164,7 @@ async def test_the_conversation_is_read_on_across_the_segments_the_log_rolls_to(
 
 @pytest.mark.outside
 @pytest.mark.parametrize("path", ["/conversation/moments", "/conversation/typed"])
-async def test_a_request_without_the_phones_key_is_refused_and_says_why(page: Page, path: str) -> None:
+async def test_a_request_without_the_phones_token_is_refused_and_says_why(page: Page, path: str) -> None:
     page.log.record(Transcribed("the secret plan"))
     refused = await page.client.request(
         "GET" if path.endswith("moments") else "POST",

@@ -1,6 +1,6 @@
-"""The desk served as the daemon serves it: the talk key's events through the tap's own handling, the gate, the listening mode's
+"""The desk served as the daemon serves it: push-to-talk's events through the tap's own handling, the gate, the listening mode's
 owner and the brain's tools, the speaker's cues, and Silero, Smart Turn, and the wake word's model, real, on macOS's own
-voice. macOS's key tap, the microphone's device, and the speaker's device are stood in for."""
+voice. macOS's event tap, the microphone's device, and the speaker's device are stood in for."""
 
 import asyncio
 import threading
@@ -20,11 +20,11 @@ from hands.sessions.audit import Entry, Played
 from hands.sessions.wide import WideEvent
 from hands.voice.atdesk import serve_desk
 from hands.voice.cues import CONVERSATION, FOLLOW_UP_WINDOW, OFF, WAKE_WORD, Cue
+from hands.voice.floorcontrol import FloorControl
 from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice
 from hands.voice.keys import tapped
 from hands.voice.listening import ListeningModes
-from hands.voice.ptt import PushToTalk
-from hands.voice.shortcut import (
+from hands.voice.pushtotalk import (
     LONG_PRESS_SECONDS,
     CommandPressed,
     CommandReleased,
@@ -85,7 +85,7 @@ class Microphone:
 
 
 class Keyboard:
-    """macOS's key tap, stood in for: each key the test presses is heard on a thread of its own, as the tap hears it."""
+    """macOS's event tap, stood in for: each key the test presses is heard on a thread of its own, as the tap hears it."""
 
     def __init__(self) -> None:
         self._heard: Callable[[KeyEvent], None] | None = None
@@ -103,7 +103,7 @@ class Keyboard:
 
     def press(self, *events: KeyEvent) -> None:
         heard = self._heard
-        assert heard is not None, "the desk reads the key from the start"
+        assert heard is not None, "the desk reads the floor_control from the start"
         for event in events:
             thread = threading.Thread(target=heard, args=(event,))
             thread.start()
@@ -120,13 +120,13 @@ class Keyboard:
             )
 
 
-async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_hears_in_each_listening_mode(
+async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_and_hears_in_each_listening_mode(
     models: Path,
 ) -> None:
     events: list[WideEvent] = []
     entries: list[Entry] = []
-    key, modes, speaker, microphone, keyboard = (
-        PushToTalk(SYSTEM, entries.append),
+    floor_control, modes, speaker, microphone, keyboard = (
+        FloorControl(SYSTEM, entries.append),
         ListeningModes("off"),
         Speaker(),
         Microphone(),
@@ -154,7 +154,7 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
     echoed = [False]
     serving = asyncio.create_task(
         serve_desk(
-            key=key,
+            floor_control=floor_control,
             modes=modes,
             tapped=keyboard.tapped,
             microphone=microphone,
@@ -205,7 +205,7 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
     assert taken == ["arm", "start", "stop"]
     await settled()
     assert taken == ["arm", "start", "stop"]
-    assert key.gate.key == "up"
+    assert floor_control.gate.state == "up"
 
     # Right Shift typing a capital opens nothing.
     keyboard.press(Pressed(time.monotonic()), OtherInput())
@@ -221,7 +221,7 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
     keyboard.triple_tap(command=True)
     await until(lambda: modes.mode == "wake word")
     assert speaker.cues == [WAKE_WORD]
-    assert key.gate.key == "listening"
+    assert floor_control.gate.state == "listening"
     assert str((await said.body())["readback"]).startswith("The wake word: say Hey Jarvis")
     await settled()
     del taken[:]
@@ -267,7 +267,7 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
     keyboard.triple_tap(command=False)
     await until(lambda: modes.mode == "off")
     assert speaker.cues == [WAKE_WORD, CONVERSATION, OFF]
-    assert key.gate.key == "up"
+    assert floor_control.gate.state == "up"
     await settled()
     del taken[:]
     microphone.say(deaf + quiet(3.0))

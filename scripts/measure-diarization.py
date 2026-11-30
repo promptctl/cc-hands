@@ -47,7 +47,7 @@ def pauses(audio: np.ndarray) -> list[tuple[int, int]]:
 
 def one_person(directory: Path) -> None:
     audio = np.concatenate([mono(fetched(directory, LIBRIVOX.format(n))) for n in (1, 2, 3)])
-    # A clip is speech between pauses of a quarter second or more, as a person holding the key would cut it.
+    # A clip is speech between pauses of a quarter second or more, as a person holding push-to-talk would cut it.
     clips: list[tuple[int, int]] = []
     for start, end in pauses(audio):
         if clips and start - clips[-1][1] < RATE // 4:

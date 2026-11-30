@@ -1,4 +1,4 @@
-"""The desk: the talk key opens turns in every listening mode, triple taps set the mode, and the voice opens turns in two."""
+"""The desk: push-to-talk opens turns in every listening mode, triple taps set the mode, and the voice opens turns in two."""
 
 from collections.abc import Sequence
 from typing import Literal
@@ -39,7 +39,7 @@ from hands.voice.desk import (
 )
 from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking
 from hands.voice.listening import ListeningMode
-from hands.voice.shortcut import CommandPressed, CommandReleased, LongPressed, OtherInput, Pressed, Released, Typing
+from hands.voice.pushtotalk import CommandPressed, CommandReleased, LongPressed, OtherInput, Pressed, Released, Typing
 from hands.voice.voiceturn import (
     NO_INPUT_SECONDS,
     Judging,
@@ -92,14 +92,14 @@ def moves(acts: list[Act]) -> list[Act]:
     return [act for act in acts if isinstance(act, Made)]
 
 
-def test_the_desk_starts_off_and_deaf_and_the_held_key_talks() -> None:
+def test_the_desk_starts_off_and_deaf_and_push_to_talk_talks() -> None:
     assert Desk.starting("off").mode == "off"
     assert run(held(1.0), Desk.starting("off"))[1] == KEY_TURN
 
 
 def test_a_level_chosen_while_the_models_load_is_listened_at_once_they_are_and_not_before() -> None:
     loading, made = run(held(1.0), Desk.starting("conversation"))
-    # Nothing hears the room yet: the desk's listening is off, holding the mode chosen, and only the key moves the gate.
+    # Nothing hears the room yet: the desk's listening is off, holding the mode chosen, and only push-to-talk moves the gate.
     assert (loading.mode, loading.chosen, made) == ("off", "conversation", KEY_TURN)
     loaded, made = run([ModelsLoaded()], loading)
     assert (loaded.mode, made) == (
@@ -124,7 +124,7 @@ def test_the_last_level_chosen_while_the_models_load_is_the_one_listened_at_and_
 
 
 @pytest.mark.parametrize("mode", ["off", "wake word", "conversation"])
-def test_the_held_key_opens_a_turn_in_every_listening_mode(mode: ListeningMode) -> None:
+def test_push_to_talk_opens_a_turn_in_every_listening_mode(mode: ListeningMode) -> None:
     desk, made = run(held(1.0), at(mode))
     assert made == KEY_TURN
     assert desk.mode == mode
@@ -263,10 +263,10 @@ def test_conversation_mode_speech_opens_a_turn_and_a_noise_disarms() -> None:
         ("conversation", [SpeechStarting()]),
     ],
 )
-def test_a_shortcut_over_what_the_voice_has_open_talks_and_leaves_the_gate_to_send_or_take_what_the_voice_had(
+def test_push_to_talk_over_what_the_voice_has_open_talks_and_leaves_the_gate_to_send_or_take_what_the_voice_had(
     mode: ListeningMode, opening: list[Event]
 ) -> None:
-    # [LAW:single-enforcer] the desk ends nothing of the voice's here: the gate sends its turn, or takes its arming, as the shortcut arms.
+    # [LAW:single-enforcer] the desk ends nothing of the voice's here: the gate sends its turn, or takes its arming, as push-to-talk arms.
     _, made = run([*opening, Pressed(2.0), LongPressed(2.0), Released()], at(mode))
     assert moves(made)[-3:] == [
         Made("arm", "push-to-talk"),
@@ -298,7 +298,7 @@ def test_shift_typed_over_a_voice_turn_leaves_it_open(mode: ListeningMode, openi
     assert desk.mode == mode
 
 
-def test_a_shortcut_begun_under_a_voice_turn_that_ends_opens_its_own() -> None:
+def test_push_to_talk_begun_under_a_voice_turn_that_ends_opens_its_own() -> None:
     _, made = run(
         [SpeechStarted(1.0), Pressed(2.0), SpeechStopped(), TurnEnded("verdict", T1), LongPressed(2.0), Released()],
         at("conversation"),
@@ -315,7 +315,7 @@ def test_shift_typing_under_a_voice_turn_that_ends_opens_nothing() -> None:
 
 
 @pytest.mark.parametrize("mode", ["wake word", "conversation"])
-def test_the_voice_opens_nothing_while_the_key_is_down(mode: ListeningMode) -> None:
+def test_the_voice_opens_nothing_while_push_to_talk_is_down(mode: ListeningMode) -> None:
     _, made = run(
         [
             Pressed(1.0),
@@ -348,7 +348,7 @@ def test_a_level_left_with_a_voice_turn_open_sends_it_and_the_gate_stops_hearing
     assert desk.mode == "off"
 
 
-def test_a_key_turn_goes_on_across_a_change_of_listening_mode() -> None:
+def test_a_push_to_talk_turn_goes_on_across_a_change_of_listening_mode() -> None:
     _, made = run([Pressed(1.0), LongPressed(1.0), Chosen("conversation", "tool"), Released()])
     assert made == [
         Made("arm", "push-to-talk"),
@@ -565,7 +565,7 @@ def test_the_wake_word_said_in_the_window_opens_its_own_turn_unless_hands_may_ha
     assert desk.phase == InWindow(FollowUpWindow("wake word", UNTIL))
 
 
-def test_the_key_held_in_the_window_takes_the_desk_and_the_gate_stops_hearing_it_off() -> None:
+def test_push_to_talk_held_in_the_window_takes_the_desk_and_the_gate_stops_hearing_it_off() -> None:
     desk, made = run([STOPPED_SPEAKING, SpeechStarting(), Pressed(2.0), LongPressed(2.0)], at("off"))
     assert made == [
         LISTEN,
@@ -574,12 +574,12 @@ def test_the_key_held_in_the_window_takes_the_desk_and_the_gate_stops_hearing_it
         Made("arm", "push-to-talk"),
         Made("start", "push-to-talk"),
         DEAFEN,
-        closed("key"),
+        closed("push-to-talk"),
     ]
     assert run([Released()], desk)[1] == [Made("stop", "push-to-talk")]
 
 
-def test_a_turn_the_window_opened_and_the_key_took_over_leaves_the_gate_deaf_off_once_it_is_sent() -> None:
+def test_a_turn_the_window_opened_and_push_to_talk_took_over_leaves_the_gate_deaf_off_once_it_is_sent() -> None:
     desk, made = run([STOPPED_SPEAKING, SpeechStarted(2.0), *held(3.0)], at("off"))
     assert made == [
         LISTEN,
@@ -620,7 +620,7 @@ WINDOW = FollowUpWindow("wake word", UNTIL)
         (Resting("off"), Resting("wake word"), "full"),
         (Resting("wake word"), Resting("conversation"), "full"),
         (Resting("off"), InWindow(FollowUpWindow("off", UNTIL)), "full"),
-        # Heeding speech the desk ignored: the key come up, or the window opened, in a listening mode that listens.
+        # Heeding speech the desk ignored: push-to-talk come up, or the window opened, in a listening mode that listens.
         (ByHand("wake word", Typing()), Resting("wake word"), "speech_state"),
         (Resting("wake word"), InWindow(WINDOW), "speech_state"),
         # Hearing on for the same, or deaf.

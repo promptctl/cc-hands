@@ -79,7 +79,7 @@ def test_every_channel_carries_the_tone() -> None:
 def test_receiving_is_high_and_rising_in_steps_and_working_is_one_steady_tone() -> None:
     n = round(RATE * CUE_SECONDS)
     received, working = samples(RECEIVED.cue), samples(WORKING.cue)
-    # Each of its tones steady, which none of the key's glides is, and above all of them.
+    # Each of its tones steady, which none of a turn edge's glides is, and above all of them.
     first, second = received[:n], received[2 * n : 3 * n]
     assert abs(pitch(first[: n // 2]) - pitch(first[n // 2 :])) < 100
     assert 1000 < pitch(first) < pitch(second)
@@ -92,13 +92,13 @@ def test_receiving_is_high_and_rising_in_steps_and_working_is_one_steady_tone() 
     ] == [False, False, False, False, True]
 
 
-def test_the_window_after_hands_spoke_dips_and_rises_above_the_keys_pitches_in_a_shape_no_other_cue_has() -> None:
+def test_the_window_after_hands_spoke_dips_and_rises_above_the_turn_edges_pitches_in_a_shape_no_other_cue_has() -> None:
     n = round(RATE * CUE_SECONDS)
     follow_up = samples(FOLLOW_UP_WINDOW)
     falling, rising = follow_up[:n], follow_up[2 * n : 3 * n]
     assert pitch(falling[: n // 2]) > pitch(falling[n // 2 :])
     assert pitch(rising[: n // 2]) < pitch(rising[n // 2 :])
-    # Above the key's 660 to 990 Hz, so it is taken for none of a turn's edges.
+    # Above a turn edge's 660 to 990 Hz, so it is taken for none of a turn's edges.
     assert min(pitch(falling), pitch(rising)) > 990
 
     # Each other cue's tones all go one way, or none: one falling and one rising is the window's alone.

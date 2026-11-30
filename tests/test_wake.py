@@ -1,4 +1,4 @@
-"""The wake word: saying it opens a turn with no key, end-of-turn detection closes it, and the detector hears the
+"""The wake word: saying it opens a turn with no push-to-talk, end-of-turn detection closes it, and the detector hears the
 room while hands speaks as while it is quiet."""
 
 import ast
@@ -22,7 +22,7 @@ from hands.voice.deskdriver import drive
 from hands.voice.deskdriver import loaded as models_loaded
 from hands.voice.handsvoice import HandsVoice
 from hands.voice.listening import ListeningModes
-from hands.voice.shortcut import KeyEvent, Move
+from hands.voice.pushtotalk import KeyEvent, Move
 from hands.voice.wake import SAMPLE_RATE, WakeWord, listening, loaded
 from hands.voice.wakemodels import PRETRAINED, Files, WakeModels
 from hands.voice.wakeword import THRESHOLD, Pretrained, Trained, Word
@@ -75,7 +75,7 @@ class Serving:
                 raise AssertionError(f"an follow-up window opened though hands never spoke: {act}")
 
 
-async def test_the_wake_word_opens_turns_with_no_key_and_off_stops_the_desk_listening() -> None:
+async def test_the_wake_word_opens_turns_with_no_push_to_talk_and_off_stops_the_desk_listening() -> None:
     audio: asyncio.Queue[bytes] = asyncio.Queue()
     served = Serving()
     events: list[WideEvent] = []

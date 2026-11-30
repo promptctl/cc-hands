@@ -1,5 +1,5 @@
 """Whisper as hands runs it, on speech recorded once and committed (tests/speech.py): the real model at its pinned weights,
-prompted with a vocabulary of the shape hands prompts with, given each clip a held key sends."""
+prompted with a vocabulary of the shape hands prompts with, given each clip push-to-talk sends."""
 
 import re
 from difflib import SequenceMatcher
@@ -53,6 +53,7 @@ VOCABULARY = vocabulary.prompt(
         *[
             "deskdriver",
             "devicechoice",
+            "eventtap",
             "floor",
             "gallerypage",
             "longpoll",
@@ -68,7 +69,6 @@ VOCABULARY = vocabulary.prompt(
             "refocus",
             "summarising",
             "synthesis",
-            "talkkey",
             "taps",
             "transcript",
             "turnstart",
@@ -119,7 +119,7 @@ def whisper(prompt: str | None) -> Whisper:
 
 
 def held(clip: bytes) -> Sound:
-    """A held key's clip hands played nothing over: nothing of it is hands' own."""
+    """A push-to-talk clip hands played nothing over: nothing of it is hands' own."""
     return Sound(clip, clip, (None,) * (len(clip) // 320))
 
 
@@ -146,12 +146,12 @@ async def test_a_name_dictated_comes_back_spelled_as_the_vocabulary_spells_it(te
     "audio", [quiet(3), quiet(10), room(3, -60)], ids=["3 s of silence", "10 s of silence", "3 s of a quiet room"]
 )
 @pytest.mark.parametrize("prompt", [None, VOCABULARY], ids=["unprompted", "prompted"])
-async def test_a_hold_nobody_spoke_in_sends_nothing(audio: bytes, prompt: str | None) -> None:
+async def test_a_push_to_talk_clip_nobody_spoke_in_sends_nothing(audio: bytes, prompt: str | None) -> None:
     # Whisper heard "Thank you." in each unprompted, and prompted, read back the vocabulary's last words.
     assert await whisper(prompt).transcribed(Clip(1, "push-to-talk"), held(audio)) is None
 
 
-async def test_a_hold_held_on_after_the_words_sends_only_the_words() -> None:
+async def test_a_push_to_talk_clip_held_on_after_the_words_sends_only_the_words() -> None:
     # Whisper heard "Thank you." in the silent window after the sentence, from 30 s to 60 s.
     text = "Switch to macklebox and run the tests again."
 

@@ -11,8 +11,8 @@ one only to that turn. The work around the models that goes with the step is `ha
 from dataclasses import dataclass
 from typing import Literal, NewType
 
-from hands.voice import shortcut
-from hands.voice.shortcut import Instant
+from hands.voice import pushtotalk
+from hands.voice.pushtotalk import Instant
 
 # The no-input timeout (VoiceXML's noinput): how long after the wake word what is asked may take to start. Past it, the
 # wake is taken for a word misheard.
@@ -52,7 +52,7 @@ class TurnEnded:
 
 @dataclass(frozen=True)
 class MaxSpeechTimeout:
-    """The max-speech timeout (VoiceXML's maxspeechtimeout): `shortcut.MAX_SPEECH_SECONDS` have passed since turn `of`
+    """The max-speech timeout (VoiceXML's maxspeechtimeout): `pushtotalk.MAX_SPEECH_SECONDS` have passed since turn `of`
     opened."""
 
     of: TurnId
@@ -154,9 +154,9 @@ def closed(was: Turn | None, now: Turn | None) -> Turn | None:
 def deadlines(turn: Turn) -> tuple[tuple[Instant, MaxSpeechTimeout | NoInputTimeout], ...]:
     """What a turn that has just opened asks to be told later: once it has been open `MAX_SPEECH_SECONDS`, and a wake's
     once `NO_INPUT_SECONDS` have passed with nothing asked."""
-    # [LAW:one-source-of-truth] the limit is read from the shortcut's own name at each use, the one number a held key's
+    # [LAW:one-source-of-truth] the limit is read from push-to-talk's own name at each use, the one number a push-to-talk
     # turn and a voice turn share.
-    limit = (turn.since + shortcut.MAX_SPEECH_SECONDS, MaxSpeechTimeout(turn.id))
+    limit = (turn.since + pushtotalk.MAX_SPEECH_SECONDS, MaxSpeechTimeout(turn.id))
     match turn:
         case Waiting(id=id, since=since):
             return limit, (since + NO_INPUT_SECONDS, NoInputTimeout(id))

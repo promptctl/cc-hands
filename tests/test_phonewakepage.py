@@ -23,8 +23,8 @@ from test_pages import IN_PASSING, PHRASE, not_pinned
 from hands.clock import SYSTEM
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import PRE_ROLL_SECONDS, Clip, Sound
+from hands.voice.floorcontrol import Ending
 from hands.voice.latency import LatencyObserver
-from hands.voice.ptt import Ending
 from hands.voice.trigger import PHONE_WAKE
 
 pytestmark = [pytest.mark.outside, pytest.mark.quarantined("promptctl-phone-app-9d9y.e58", until="2026-12-06")]

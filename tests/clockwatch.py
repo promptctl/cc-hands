@@ -102,7 +102,7 @@ TO_MOVE = frozenset({
     "test_restart.py",
     "test_sentences.py",
     "test_shim.py",
-    "test_shortcut.py",
+    "test_pushtotalk.py",
     "test_smoke.py",
     "test_spoken.py",
     "test_spotify.py",

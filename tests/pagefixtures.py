@@ -23,13 +23,13 @@ from hands.sessions.home import Home
 from hands.sessions.summaries import Summaries
 from hands.virtualclock import VirtualClock
 from hands.voice.bearerroute import Handler
+from hands.voice.floorcontrol import FloorControl, GatedAudio, GateWritten
 from hands.voice.gallerypage import Gallery
 from hands.voice.modelswitch import Switches
 from hands.voice.phone import Phone
 from hands.voice.phoneaddress import address_with_token, phone_token
 from hands.voice.phonepage import phone_pages
 from hands.voice.pinnedfile import Fetch, PinnedCache
-from hands.voice.ptt import GateWritten, KeyedAudio, PushToTalk
 from hands.voice.summaries import SummaryStore
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Pretrained
@@ -60,9 +60,9 @@ class Hands:
     # records one.
     recorded: list[Entry]
     # The gate the phone moves, which a test moves as the desk's key or the pipeline would.
-    gate: PushToTalk
+    gate: FloorControl
     # The pipeline's input, from the gate's first write on: each write and each frame, in order.
-    received: asyncio.Queue[GateWritten | KeyedAudio]
+    received: asyncio.Queue[GateWritten | GatedAudio]
     # Rung by everything a test waits on: what hands records and types, and what the pipeline receives.
     bell: Doorbell
 
@@ -90,7 +90,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> 
     token = phone_token(SYSTEM, home)
     bell, recorded = Doorbell(), list[Entry]()
     record = bell.after(recorded.append)
-    gate = PushToTalk(SYSTEM, lambda _: None)
+    gate = FloorControl(SYSTEM, lambda _: None)
     phone = Phone(SYSTEM, gate, heard_rate=16000, played_rate=24000, record=record, speaking=lambda: False)
     brain, typed, voices = Brain(), list[str](), Voicing()
 
@@ -130,9 +130,9 @@ async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> 
         return await handler(request)
 
     pages.middlewares.append(taken)
-    received: asyncio.Queue[GateWritten | KeyedAudio] = asyncio.Queue()
+    received: asyncio.Queue[GateWritten | GatedAudio] = asyncio.Queue()
 
-    async def kept(item: GateWritten | KeyedAudio) -> None:
+    async def kept(item: GateWritten | GatedAudio) -> None:
         await received.put(item)
         bell.ring()
 

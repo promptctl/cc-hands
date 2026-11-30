@@ -27,7 +27,7 @@ from hands.voice.deskdriver import WakeWordDetector, drive
 from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice
 from hands.voice.listening import ListeningMode, ListeningModes
 from hands.voice.mlxthread import OnMLX
-from hands.voice.shortcut import KeyEvent, LongPressed, Move, Pressed, Released
+from hands.voice.pushtotalk import KeyEvent, LongPressed, Move, Pressed, Released
 from hands.voice.turnlife import TurnDetector
 
 # Right Shift's triple tap: what turns conversation mode on, and what turns it off.
@@ -37,12 +37,12 @@ TAPPED: list[Move] = ["arm", "disarm", "arm", "disarm", "arm"]
 
 
 class Rig:
-    """The desk's driver with a fake talk key and a fake microphone."""
+    """The desk's driver with a fake event tap and a fake microphone."""
 
     def __init__(self, verdicts: Sequence[bool], mode: ListeningMode = "off") -> None:
         self.turn_detector = ScriptedEars(verdicts)
         self.keys: list[Callable[[KeyEvent], None]] = []
-        # Set once the talk key is tapped, so a test waits on the tap rather than on time passing.
+        # Set once the event tap is tapped, so a test waits on the tap rather than on time passing.
         self.key_tapped = asyncio.Event()
         self.audio: asyncio.Queue[bytes] = asyncio.Queue()
         self.made: list[Move] = []
@@ -178,7 +178,7 @@ async def stopped(driving: asyncio.Task[None]) -> None:
         await driving
 
 
-async def test_three_turns_with_no_key_between_them_then_conversation_mode_turned_off() -> None:
+async def test_three_turns_with_no_push_to_talk_between_them_then_conversation_mode_turned_off() -> None:
     rig = Rig(verdicts=[False, True, True, False])
     driving = rig.start()
     await rig.tap()
@@ -239,7 +239,7 @@ async def test_three_turns_with_no_key_between_them_then_conversation_mode_turne
     ]
 
 
-async def test_off_the_room_opens_nothing_and_the_held_key_still_talks() -> None:
+async def test_off_the_room_opens_nothing_and_push_to_talk_still_talks() -> None:
     rig = Rig(verdicts=[])
     driving = rig.start()
     await rig.hear(b"s", b"S", b"q", b"x")
@@ -350,7 +350,7 @@ async def test_a_drive_cancelled_while_a_move_is_handed_on_leaves_the_owner_at_t
     assert (rig.owner.mode, rig.owner.last_chosen) == ("conversation", "conversation")
 
 
-async def test_the_key_talks_while_the_models_load_and_a_level_chosen_then_is_listened_at_once_they_are() -> None:
+async def test_push_to_talk_talks_while_the_models_load_and_a_mode_chosen_then_is_listened_in_once_they_are() -> None:
     rig = Rig(verdicts=[])
     driving = await rig.start_loading()
     await rig.key_tapped.wait()
@@ -427,7 +427,7 @@ async def test_each_level_hears_from_where_it_started() -> None:
     assert resets == [True, False, True, False]
 
 
-async def test_speech_begun_under_a_tap_of_shift_opens_a_turn_once_the_key_is_up() -> None:
+async def test_speech_begun_under_a_tap_of_shift_opens_a_turn_once_shift_is_up() -> None:
     rig = Rig(verdicts=[True])
     driving = rig.start()
     await rig.choose("conversation")
@@ -499,7 +499,7 @@ async def test_a_wake_nothing_is_asked_after_is_dropped_when_the_ask_runs_out(mo
 
 
 async def test_a_conversation_mode_turn_open_to_the_limit_is_sent_as_it_stands(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("hands.voice.shortcut.MAX_SPEECH_SECONDS", 3.0)
+    monkeypatch.setattr("hands.voice.pushtotalk.MAX_SPEECH_SECONDS", 3.0)
     rig = Rig(verdicts=[])
     driving = rig.start()
     await rig.choose("conversation")

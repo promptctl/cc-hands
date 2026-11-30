@@ -1243,7 +1243,7 @@ def set_up(root: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, plugins: 
     hands_printing(root, f"hands {version('hands')}")
     executable(root / "tools" / "tmux", "#!/bin/sh\n")
     monkeypatch.setenv("PATH", f"{home.bin}:{root / 'tools'}:{claude_listing(root, plugins)}")
-    monkeypatch.setattr("hands.voice.talkkey.granted", lambda: True)
+    monkeypatch.setattr("hands.voice.eventtap.granted", lambda: True)
 
     # The fake claude is a script, whose sessions cannot be told; take it for a native one that runs nowhere.
     def native(_claude: Path | None) -> Path:
@@ -1306,7 +1306,7 @@ def unpinned(_root: Path, home: Home, _monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def ungranted(_root: Path, _home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("hands.voice.talkkey.granted", lambda: False)
+    monkeypatch.setattr("hands.voice.eventtap.granted", lambda: False)
 
 
 def not_running(_root: Path, home: Home, _monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1369,7 +1369,7 @@ def test_a_step_that_cannot_be_looked_at_exits_2_and_one_missing_outranks_it(
         == 2
     )
     assert marks(capsys) == {**dict.fromkeys(STEPS, "✓"), "plugin": "?"}
-    monkeypatch.setattr("hands.voice.talkkey.granted", lambda: False)
+    monkeypatch.setattr("hands.voice.eventtap.granted", lambda: False)
     assert (
         main_on_fakes(
             ["--home", str(home.root), "check"], pin=LAID_OUT, processes=hands_running(), children_on=SpawnedChildren

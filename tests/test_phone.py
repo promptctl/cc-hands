@@ -45,9 +45,10 @@ from hands.voice import phonepage
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip
 from hands.voice.echo import EchoCanceller
+from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.gallerypage import Gallery
 from hands.voice.latency import LatencyObserver
-from hands.voice.microphone import KeyedAudioTransport, Output, PortAudio
+from hands.voice.microphone import GatedAudioTransport, Output, PortAudio
 from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipOpened, ClipReleased, Milestone, Told, TurnUnopened
 from hands.voice.phone import (
     Asked,
@@ -77,7 +78,6 @@ from hands.voice.phoneaddress import (
 )
 from hands.voice.phonepage import APP_PATHS, APP_SCRIPTS, ROW, InApp, app_page, phone_pages
 from hands.voice.pinnedfile import PinnedCache
-from hands.voice.ptt import Gate, GateWritten, KeyedAudio, PushToTalk
 from hands.voice.summaries import SummaryStore
 from hands.voice.synthesis import Ended, Synthesis
 from hands.voice.transcript import BargeIn, Heard, Line, Saying, Spoken
@@ -169,11 +169,11 @@ def left(event: WideEvent) -> CallLeft:
 @dataclass
 class Call:
     phone: Phone
-    key: PushToTalk
+    floor_control: FloorControl
     page: Page
     recorded: list[Entry]
     # The pipeline's input, from the gate's first write on: each write and each frame, in order.
-    received: asyncio.Queue[GateWritten | KeyedAudio]
+    received: asyncio.Queue[GateWritten | GatedAudio]
     # Rung by everything a test waits on: what hands records, what the pipeline receives, what the page is told and plays.
     bell: Doorbell
 
@@ -181,9 +181,9 @@ class Call:
         async with asyncio.timeout(5):
             await self.bell.until(done)
 
-    def drain(self) -> list[GateWritten | KeyedAudio]:
+    def drain(self) -> list[GateWritten | GatedAudio]:
         """What the pipeline has received and the test has not yet drained."""
-        drained: list[GateWritten | KeyedAudio] = []
+        drained: list[GateWritten | GatedAudio] = []
         while not self.received.empty():
             drained.append(self.received.get_nowait())
         return drained
@@ -195,18 +195,18 @@ async def calling(clock: Clock = SYSTEM) -> AsyncGenerator[Call, None]:
     bell, recorded = Doorbell(), list[Entry]()
     # [LAW:one-source-of-truth] the gate and the phone write one record, as the daemon runs them.
     record = bell.after(recorded.append)
-    key = PushToTalk(SYSTEM, record)
-    phone = Phone(clock, key, heard_rate=16000, played_rate=24000, record=record, speaking=lambda: False)
-    received: asyncio.Queue[GateWritten | KeyedAudio] = asyncio.Queue()
+    floor_control = FloorControl(SYSTEM, record)
+    phone = Phone(clock, floor_control, heard_rate=16000, played_rate=24000, record=record, speaking=lambda: False)
+    received: asyncio.Queue[GateWritten | GatedAudio] = asyncio.Queue()
 
-    async def kept(item: GateWritten | KeyedAudio) -> None:
+    async def kept(item: GateWritten | GatedAudio) -> None:
         await received.put(item)
         bell.ring()
 
-    async with consuming(key, kept):
+    async with consuming(floor_control, kept):
         page = await connected(phone, FIRST, bell, "192.168.7.20")
         try:
-            yield Call(phone, key, page, recorded, received, bell)
+            yield Call(phone, floor_control, page, recorded, received, bell)
         finally:
             await page.peer.close()
             await phone.stop()
@@ -220,7 +220,7 @@ async def call() -> AsyncGenerator[Call, None]:
 
 @pytest.mark.outside
 async def test_a_call_puts_hands_at_the_phone(call: Call) -> None:
-    assert call.key.gate.place == "phone"
+    assert call.floor_control.gate.place == "phone"
     # A call's one event is written as it ends.
     assert calls(call.recorded) == []
 
@@ -228,12 +228,14 @@ async def test_a_call_puts_hands_at_the_phone(call: Call) -> None:
 @pytest.mark.outside
 async def test_the_moves_a_call_makes_are_part_of_its_trace() -> None:
     recorded: list[Entry] = []
-    key = PushToTalk(SYSTEM, recorded.append)
-    phone = Phone(SYSTEM, key, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
+    floor_control = FloorControl(SYSTEM, recorded.append)
+    phone = Phone(
+        SYSTEM, floor_control, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False
+    )
     page, offer = await a_page(FIRST, Doorbell())
     await page.peer.setRemoteDescription(await answered(phone, offer, "192.168.7.20"))
     async with asyncio.timeout(10):
-        await patiently(lambda: key.gate.place == "phone", lambda: key.gate.place)
+        await patiently(lambda: floor_control.gate.place == "phone", lambda: floor_control.gate.place)
     await phone.hang_up("hung up")
     [made] = calls(recorded)
     moves = [(move.facts["after"], move.trace_id, move.parent_id) for move in events(recorded, "place.moved")]
@@ -251,28 +253,28 @@ async def test_a_turn_holds_what_was_said_while_the_button_was_down_and_nothing_
     frames = captured_under(call.drain())
     # Each message is resampled to the pipeline's rate and delivered behind the button's write as it stood when the
     # message arrived: the order of the pipeline's input is the order the page sent it in.
-    keyed = [(gate.key, any(frame.audio)) for gate, frame in frames]
-    down = [loud for key, loud in keyed if key == "down"]
+    states = [(gate.state, any(frame.audio)) for gate, frame in frames]
+    down = [loud for state, loud in states if state == "down"]
     assert down
     assert all(down)
-    assert all(not loud for key, loud in keyed if key == "up")
+    assert all(not loud for state, loud in states if state == "up")
     first_down, last_down = (
-        [key for key, _ in keyed].index("down"),
-        len(keyed) - 1 - [key for key, _ in keyed][::-1].index("down"),
+        [state for state, _ in states].index("down"),
+        len(states) - 1 - [state for state, _ in states][::-1].index("down"),
     )
-    assert all(key == "up" for key, _ in keyed[:first_down])
-    assert all(key == "up" for key, _ in keyed[last_down + 1 :])
+    assert all(state == "up" for state, _ in states[:first_down])
+    assert all(state == "up" for state, _ in states[last_down + 1 :])
     assert all(frame.sample_rate == 16000 for _, frame in frames)
     assert [call.phone.moves.get_nowait(), call.phone.moves.get_nowait()] == ["start", "stop"]
-    assert call.key.gate.key == "up"
+    assert call.floor_control.gate.state == "up"
 
 
 @pytest.mark.outside
 async def test_the_desk_cannot_end_a_turn_held_at_the_phone(call: Call) -> None:
     call.page.send("press")
-    await call.until(lambda: call.key.gate.key == "down")
-    assert call.key.move("disarm", "push-to-talk") == ()  # a Shift typed at the desk
-    assert (call.key.gate.key, call.key.gate.place) == ("down", "phone")
+    await call.until(lambda: call.floor_control.gate.state == "down")
+    assert call.floor_control.move("disarm", "push-to-talk") == ()  # a Shift typed at the desk
+    assert (call.floor_control.gate.state, call.floor_control.gate.place) == ("down", "phone")
 
 
 @pytest.mark.outside
@@ -301,7 +303,7 @@ async def test_the_page_is_told_each_milestone_of_its_turn_and_each_line_of_the_
     call: Call,
 ) -> None:
     call.page.send("press")
-    await call.until(lambda: call.key.gate.key == "down")
+    await call.until(lambda: call.floor_control.gate.state == "down")
     for told in TOLD:
         call.phone.tell(told)
     for line in LINES:
@@ -330,7 +332,7 @@ async def test_each_press_is_told_the_clip_of_the_turn_it_opened_whenever_that_c
     """A tap, and a press made before the tap's clip is told: each is bound to the gate's turn it opened as it arrived."""
     for said in ["press", "release", "press"]:
         call.page.send(said)
-    await call.until(lambda: call.key.gate.turn == 1 and call.key.gate.key == "down")
+    await call.until(lambda: call.floor_control.gate.turn == 1 and call.floor_control.gate.state == "down")
     for told in [
         ClipOpened(Clip(8, "push-to-talk"), 7),
         ClipOpened(Clip(5, "phone push-to-talk"), 1),
@@ -348,7 +350,7 @@ async def test_each_press_is_told_the_clip_of_the_turn_it_opened_whenever_that_c
 async def test_each_press_is_answered_once_under_its_own_number_as_opened_or_as_unopened_with_why(call: Call) -> None:
     for said in ["press", "release", "press"]:
         call.page.send(said)
-    await call.until(lambda: call.key.gate.turn == 1 and call.key.gate.key == "down")
+    await call.until(lambda: call.floor_control.gate.turn == 1 and call.floor_control.gate.state == "down")
     unopened = TurnUnopened(0)
     for told in [
         unopened,
@@ -369,11 +371,11 @@ async def test_each_press_is_answered_once_under_its_own_number_as_opened_or_as_
 
 
 @asynccontextmanager
-async def hearing(call: Call) -> AsyncGenerator[list[GateWritten | KeyedAudio]]:
+async def hearing(call: Call) -> AsyncGenerator[list[GateWritten | GatedAudio]]:
     """The pipeline's input from the call, fed to a clip owner whose observer tells the call's page, as hands' pipeline is
     wired: what it was given, in order. A clip it sends is transcribed to nothing."""
     owner = ClipOwner(SYSTEM, Scripted([None]), (), call.recorded.append)
-    given: list[GateWritten | KeyedAudio] = []
+    given: list[GateWritten | GatedAudio] = []
     async with running([owner], [LatencyObserver(SYSTEM, owner, call.phone.tell)]) as run:
 
         async def feed() -> None:
@@ -418,8 +420,10 @@ async def test_a_clip_thrown_away_is_told_discarded_naming_it_and_never_released
     async with hearing(call) as given:
         for said in [silence_message(960), "press", LOUD]:
             call.page.send(said)
-        await call.until(lambda: any(gate.key == "down" and any(frame.audio) for gate, frame in captured_under(given)))
-        call.key.end(call.key.gate.turn, "drop", "phone push-to-talk")
+        await call.until(
+            lambda: any(gate.state == "down" and any(frame.audio) for gate, frame in captured_under(given))
+        )
+        call.floor_control.end(call.floor_control.gate.turn, "drop", "phone push-to-talk")
         call.page.send(silence_message(960))
         await call.until(lambda: len(call.page.told) == 2)
     assert [json.loads(cast(str, told)) for told in call.page.told] == [
@@ -432,7 +436,7 @@ async def test_a_milestone_with_no_call_up_is_told_to_nobody() -> None:
     """A turn taken at the desk passes the same milestones, and no page is waiting on it."""
     phone = Phone(
         SYSTEM,
-        PushToTalk(SYSTEM, lambda _: None),
+        FloorControl(SYSTEM, lambda _: None),
         heard_rate=16000,
         played_rate=24000,
         record=lambda _: None,
@@ -472,12 +476,12 @@ def test_the_page_knows_every_line_of_the_transcript_hands_tells_it() -> None:
 @pytest.mark.outside
 async def test_the_page_hanging_up_puts_hands_back_at_the_desk_and_ends_what_was_playing(call: Call) -> None:
     call.page.send("press")
-    await call.until(lambda: call.key.gate.key == "down")
+    await call.until(lambda: call.floor_control.gate.state == "down")
     playing = call.phone.play(bytes(24000 * 2 * 60))  # a minute that will never be heard
     call.page.channel.close()
-    await call.until(lambda: call.key.gate.place == "desk")
+    await call.until(lambda: call.floor_control.gate.place == "desk")
     # The clip open at the phone is sent as it stands.
-    assert (call.key.gate.key, call.key.gate.ended) == ("up", ("sent",))
+    assert (call.floor_control.gate.state, call.floor_control.gate.ended) == ("up", ("sent",))
     await asyncio.wait_for(playing, 1)
     [event] = calls(call.recorded)
     assert (event.outcome, event.parent_id, event.facts["remote"]) == ("ok", None, "192.168.7.20")
@@ -498,16 +502,18 @@ async def test_a_newer_call_replaces_the_one_before_it_once_it_connects(call: Ca
     await call.until(lambda: bool(calls(call.recorded)))
     [replaced] = calls(call.recorded)
     assert (replaced.outcome, replaced.facts["remote"], left(replaced).reason) == ("ok", "192.168.7.20", "replaced")
-    assert call.key.gate.place == "phone"
+    assert call.floor_control.gate.place == "phone"
     await page.peer.close()
 
 
 async def test_an_offer_that_never_connects_moves_nothing_and_is_let_go_of_by_the_next() -> None:
-    key, recorded = PushToTalk(SYSTEM, lambda _: None), list[Entry]()
-    phone = Phone(SYSTEM, key, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
+    floor_control, recorded = FloorControl(SYSTEM, lambda _: None), list[Entry]()
+    phone = Phone(
+        SYSTEM, floor_control, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False
+    )
     unheard, offer = await a_page(FIRST, Doorbell())
     await phone.answer(offer, "192.168.7.21", begun(SYSTEM))  # its page never takes the answer
-    assert key.gate.place == "desk"
+    assert floor_control.gate.place == "desk"
     assert recorded == []
     page, offer = await a_page(FIRST, Doorbell())
     await phone.answer(offer, "192.168.7.22", begun(SYSTEM))
@@ -544,7 +550,7 @@ async def test_a_page_resuming_its_own_dropped_call_is_answered_and_takes_its_pl
     page = await connected(call.phone, Asked(FIRST.page, "resume"), call.bell)
     [stale] = calls(call.recorded)
     assert (stale.facts["asked"], left(stale).reason) == (FIRST, "replaced")
-    assert call.key.gate.place == "phone"
+    assert call.floor_control.gate.place == "phone"
     await page.peer.close()
 
 
@@ -559,15 +565,17 @@ async def test_a_page_resuming_while_another_page_has_the_call_is_declined_and_m
         {"remote": "192.168.7.31", "asked": other, "ended": CallDeclined()},
     )
     # The page that had the call still has it, and still speaks for it.
-    assert call.key.gate.place == "phone"
+    assert call.floor_control.gate.place == "phone"
     call.page.send("press")
-    await call.until(lambda: call.key.gate.key == "down")
+    await call.until(lambda: call.floor_control.gate.state == "down")
 
 
 async def test_a_page_resuming_while_another_page_has_an_offer_in_is_declined() -> None:
     """The user just pressed Connect on the other page: a page calling again on its own never takes that from them."""
-    key, recorded = PushToTalk(SYSTEM, lambda _: None), list[Entry]()
-    phone = Phone(SYSTEM, key, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
+    floor_control, recorded = FloorControl(SYSTEM, lambda _: None), list[Entry]()
+    phone = Phone(
+        SYSTEM, floor_control, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False
+    )
     pressed, offer = await a_page(FIRST, Doorbell())
     await phone.answer(offer, "192.168.7.32", begun(SYSTEM))
     _, resumed = await a_page(Asked("another page", "resume"), Doorbell())
@@ -581,8 +589,10 @@ async def test_a_page_resuming_while_another_page_has_an_offer_in_is_declined() 
 
 async def test_a_resume_answered_alongside_a_press_never_takes_the_phone_from_it() -> None:
     """A press put in while a resume is still being answered is the page in the user's hand, whichever finishes first."""
-    key, recorded = PushToTalk(SYSTEM, lambda _: None), list[Entry]()
-    phone = Phone(SYSTEM, key, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
+    floor_control, recorded = FloorControl(SYSTEM, lambda _: None), list[Entry]()
+    phone = Phone(
+        SYSTEM, floor_control, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False
+    )
     resumed, resume = await a_page(Asked("another page", "resume"), Doorbell())
     pressed, take = await a_page(FIRST, Doorbell())
     # The resume finishes answering after the press is put in.
@@ -600,8 +610,10 @@ async def test_a_resume_answered_alongside_a_press_never_takes_the_phone_from_it
 
 @pytest.mark.outside
 async def test_a_page_resuming_with_no_call_up_is_answered() -> None:
-    key, recorded = PushToTalk(SYSTEM, lambda _: None), list[Entry]()
-    phone = Phone(SYSTEM, key, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
+    floor_control, recorded = FloorControl(SYSTEM, lambda _: None), list[Entry]()
+    phone = Phone(
+        SYSTEM, floor_control, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False
+    )
     asked = Asked("a page hands restarted under", "resume")
     page = await connected(phone, asked, Doorbell())
     await phone.hang_up("stopped")
@@ -628,7 +640,7 @@ async def test_a_message_that_is_neither_audio_nor_the_button_is_said_and_moves_
     finally:
         logger.remove(sink)
     assert "'wave'" in errors[0]
-    assert call.key.gate.key == "up"
+    assert call.floor_control.gate.state == "up"
 
 
 # What a page that is never silent sends around one press: its first messages are held back (960 samples is 20 ms at 48 kHz,
@@ -654,7 +666,7 @@ async def heard_from(script: Sequence[bytes | str]) -> list[tuple[str, int, int,
         # The last press is the script's end: the channel is ordered, so everything before it has been heard.
         await up.until(lambda: up.phone.moves.qsize() == script.count("press") + script.count("release") + 1)
         return [
-            (gate.key, gate.ended.count("sent"), gate.turn, frame.sample_rate, frame.audio)
+            (gate.state, gate.ended.count("sent"), gate.turn, frame.sample_rate, frame.audio)
             for gate, frame in captured_under(up.drain())
         ]
 
@@ -664,14 +676,14 @@ async def test_a_silence_is_heard_as_the_zero_audio_it_counts_and_a_turn_around_
     held = await heard_from(around_a_press(silence_message))
     zeros = await heard_from(around_a_press(zero_audio))
     assert held == zeros
-    keys = [key for key, *_ in held]
+    states = [state for state, *_ in held]
     # Silence before the turn, the turn's own audio, and silence after it that closes it.
-    assert keys[0] == "up"
-    assert "down" in keys
-    assert keys[-1] == "up"
+    assert states[0] == "up"
+    assert "down" in states
+    assert states[-1] == "up"
     assert {rate for _, _, _, rate, _ in held} == {16000}
-    assert all(any(audio) for key, _, _, _, audio in held if key == "down")
-    assert all(not any(audio) for key, _, _, _, audio in held if key == "up")
+    assert all(any(audio) for state, _, _, _, audio in held if state == "down")
+    assert all(not any(audio) for state, _, _, _, audio in held if state == "up")
     assert [sent for _, sent, _, _, _ in held][-1] == 1
 
 
@@ -687,11 +699,11 @@ async def test_a_call_that_sends_only_silence_messages_is_not_hung_up_for_sendin
             up.page.send(silence_message(1024))
             due = clock.now() + phone_module.IDLE_TIMEOUT_SECONDS
             await clock.scheduled(due)
-        assert up.key.gate.place == "phone"
+        assert up.floor_control.gate.place == "phone"
         assert calls(up.recorded) == []
         # And the same call, sent nothing for the span, is let go: the watch above was running.
         clock.advance(phone_module.IDLE_TIMEOUT_SECONDS)
-        await up.until(lambda: up.key.gate.place == "desk")
+        await up.until(lambda: up.floor_control.gate.place == "desk")
         assert left(calls(up.recorded)[0]).reason == "idle timeout"
 
 
@@ -755,7 +767,7 @@ async def test_what_hands_cannot_read_is_said_makes_no_silence_and_is_counted_on
     finally:
         logger.remove(sink)
     assert captured_under(call.drain()) == []
-    assert call.key.gate.place == "phone"
+    assert call.floor_control.gate.place == "phone"
     await call.phone.stop()
     [event] = calls(call.recorded)
     assert (left(event).rejected, left(event).held_back) == (1, 0)
@@ -775,7 +787,7 @@ async def test_a_page_that_sends_only_what_hands_cannot_read_is_hung_up_as_one_t
         finally:
             logger.remove(sink)
         clock.advance(phone_module.IDLE_TIMEOUT_SECONDS)
-        await up.until(lambda: up.key.gate.place == "desk")
+        await up.until(lambda: up.floor_control.gate.place == "desk")
         assert left(calls(up.recorded)[0]).rejected == 1
 
 
@@ -810,7 +822,7 @@ def test_an_offer_at_any_other_rate_is_not_read(rate: object) -> None:
         phonepage.parse_offer(an_offer(rate))
 
 
-Served = tuple[TestClient[web.Request, web.Application], Phone, PushToTalk, list[Entry]]
+Served = tuple[TestClient[web.Request, web.Application], Phone, FloorControl, list[Entry]]
 
 
 def offered(offer: Offer) -> str:
@@ -822,8 +834,10 @@ def offered(offer: Offer) -> str:
 
 @pytest.fixture
 async def page_server(tmp_path: Path) -> AsyncGenerator[Served, None]:
-    key, recorded, home = PushToTalk(SYSTEM, lambda _: None), list[Entry](), Home(tmp_path)
-    phone = Phone(SYSTEM, key, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
+    floor_control, recorded, home = FloorControl(SYSTEM, lambda _: None), list[Entry](), Home(tmp_path)
+    phone = Phone(
+        SYSTEM, floor_control, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False
+    )
     client = TestClient(
         TestServer(
             phone_pages(
@@ -843,7 +857,7 @@ async def page_server(tmp_path: Path) -> AsyncGenerator[Served, None]:
         )
     )
     await client.start_server()
-    yield client, phone, key, recorded
+    yield client, phone, floor_control, recorded
     await phone.stop()
     await client.close()
 
@@ -926,7 +940,7 @@ async def test_the_script_the_pages_ask_hands_through_is_served_to_anyone_and_ne
 
 @pytest.mark.outside
 async def test_an_offer_without_the_phone_token_is_refused_and_recorded(page_server: Served) -> None:
-    client, phone, key, recorded = page_server
+    client, phone, floor_control, recorded = page_server
     page, offer = await a_page(FIRST, Doorbell())
     body = offered(offer)
     refused = await client.post("/offer", data=body, headers={"Authorization": "Bearer guessed"})
@@ -936,12 +950,12 @@ async def test_an_offer_without_the_phone_token_is_refused_and_recorded(page_ser
     assert dict(event.facts) == {"remote": "127.0.0.1", "ended": CallRefused("offered without the phone's token")}
     # Nothing from the phone moved the gate or was received: with no call, hands is at the desk, and the gate as it began.
     assert phone.moves.empty()
-    assert key.gate == Gate()
+    assert floor_control.gate == Gate()
     taken = await client.post("/offer", data=body, headers={"Authorization": f"Bearer {TOKEN}"})
     assert taken.status == 200
     await page.peer.setRemoteDescription(RTCSessionDescription(**await taken.json()))
     async with asyncio.timeout(10):
-        await patiently(lambda: key.gate.place == "phone", lambda: key.gate.place)
+        await patiently(lambda: floor_control.gate.place == "phone", lambda: floor_control.gate.place)
     await phone.hang_up("hung up")
     [_, up] = calls(recorded)
     assert (up.facts["remote"], left(up).reason) == ("127.0.0.1", "hung up")
@@ -983,12 +997,12 @@ async def test_an_offer_that_does_not_say_which_page_asks_what_is_refused(
 
 @pytest.mark.outside
 async def test_a_resume_the_page_server_declines_is_a_conflict_the_page_can_tell_apart(page_server: Served) -> None:
-    client, _, key, recorded = page_server
+    client, _, floor_control, recorded = page_server
     taker, offer = await a_page(FIRST, Doorbell())
     taken = await client.post("/offer", data=offered(offer), headers={"Authorization": f"Bearer {TOKEN}"})
     await taker.peer.setRemoteDescription(RTCSessionDescription(**await taken.json()))
     async with asyncio.timeout(10):
-        await patiently(lambda: key.gate.place == "phone", lambda: key.gate.place)
+        await patiently(lambda: floor_control.gate.place == "phone", lambda: floor_control.gate.place)
     _, resumed = await a_page(Asked("another page", "resume"), Doorbell())
     declined = await client.post("/offer", data=offered(resumed), headers={"Authorization": f"Bearer {TOKEN}"})
     assert declined.status == 409
@@ -1016,7 +1030,7 @@ async def test_an_offer_hands_cannot_answer_is_one_failed_event_and_raises() -> 
     recorded: list[Entry] = []
     phone = Phone(
         SYSTEM,
-        PushToTalk(SYSTEM, lambda _: None),
+        FloorControl(SYSTEM, lambda _: None),
         heard_rate=16000,
         played_rate=24000,
         record=recorded.append,
@@ -1055,14 +1069,14 @@ class Desk:
 
 
 @pytest.fixture
-async def a_transport(call: Call) -> AsyncGenerator[tuple[KeyedAudioTransport, Desk], None]:
-    """The keyed transport on the call's gate and phone, its desk stream kept, and cleaned up as the test ends, which ends
+async def a_transport(call: Call) -> AsyncGenerator[tuple[GatedAudioTransport, Desk], None]:
+    """The gated transport on the call's gate and phone, its desk stream kept, and cleaned up as the test ends, which ends
     its stream's writer."""
     echo = EchoCanceller(pass_through())
-    transport = KeyedAudioTransport(
+    transport = GatedAudioTransport(
         SYSTEM,
         LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True),
-        call.key,
+        call.floor_control,
         call.phone,
         lambda _: None,
         echo=echo,
@@ -1079,14 +1093,14 @@ async def a_transport(call: Call) -> AsyncGenerator[tuple[KeyedAudioTransport, D
 
 @pytest.mark.outside
 async def test_while_hands_is_at_the_phone_the_desk_is_neither_heard_nor_played_to(
-    call: Call, a_transport: tuple[KeyedAudioTransport, Desk]
+    call: Call, a_transport: tuple[GatedAudioTransport, Desk]
 ) -> None:
     transport, desk = a_transport
     echo = cast(Output, transport.output().opened).echo  # the canceller the desk streams were attached with
-    call.key.move("start", "push-to-talk")  # a turn opened at the desk takes hands there...
-    assert call.key.gate.place == "desk"
+    call.floor_control.move("start", "push-to-talk")  # a turn opened at the desk takes hands there...
+    assert call.floor_control.gate.place == "desk"
     call.page.send("press")  # ...and one opened at the phone takes it back
-    await call.until(lambda: call.key.gate.place == "phone")
+    await call.until(lambda: call.floor_control.gate.place == "phone")
     transport.input()._captured(echo, b"\x7f\x7f" * 320, 320, None, 0)
     await asyncio.sleep(0.05)
     # The page sent no audio, so any frame received would be the desk's.
@@ -1106,7 +1120,7 @@ async def test_a_page_that_goes_idle_is_hung_up_and_hands_is_at_the_desk_again(
     # A browser closed outright says nothing; its microphone simply stops arriving.
     monkeypatch.setattr(phone_module, "IDLE_TIMEOUT_SECONDS", 0.2)
     call.page.send(LOUD)
-    await call.until(lambda: call.key.gate.place == "desk")
+    await call.until(lambda: call.floor_control.gate.place == "desk")
     [event] = calls(call.recorded)
     assert left(event).reason == "idle timeout"
 
@@ -1183,7 +1197,7 @@ async def _served(
     recorded: list[Entry] = []
     phone = Phone(
         SYSTEM,
-        PushToTalk(SYSTEM, lambda _: None),
+        FloorControl(SYSTEM, lambda _: None),
         heard_rate=16000,
         played_rate=24000,
         record=recorded.append,
@@ -1252,7 +1266,7 @@ async def test_the_page_served_under_the_tailnet_name_is_one_event_naming_it_and
     }
     assert isinstance(port, int)
     assert port > 0
-    assert shown == {TAILNET: _der(issued), None: _der((home.phone / "own.crt", home.phone / "own.key"))}
+    assert shown == {TAILNET: _der(issued), None: _der((home.phone / "own.crt", home.phone / "own.floor_control"))}
 
 
 @pytest.mark.outside
@@ -1338,7 +1352,7 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
     recorded: list[Entry] = []
     phone = Phone(
         SYSTEM,
-        PushToTalk(SYSTEM, lambda _: None),
+        FloorControl(SYSTEM, lambda _: None),
         heard_rate=16000,
         played_rate=24000,
         record=recorded.append,
@@ -1350,7 +1364,7 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
         typed.append(text)
 
     home = Home(tmp_path)
-    key = phone_token(SYSTEM, home)
+    token = phone_token(SYSTEM, home)
     serving = asyncio.create_task(
         phonepage.serve_phone(
             SYSTEM,
@@ -1362,7 +1376,7 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
                 typing,
                 SummaryStore(Summaries(home.summaries)),
                 home.audit,
-                key,
+                token,
                 recorded.append,
                 {},
                 unused_gallery(),
@@ -1384,7 +1398,7 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
         session.post(f"https://127.0.0.1:{served.facts['port']}/offer", data="{}", ssl=unverified) as refused,
     ):
         assert refused.status == 401
-    # The gallery is mounted on the phone's server: its read is refused for want of the key, not unrouted.
+    # The gallery is mounted on the phone's server: its read is refused for want of the token, not unrouted.
     async with (
         ClientSession() as session,
         session.get(f"https://127.0.0.1:{served.facts['port']}/gallery/state", ssl=unverified) as gallery,
@@ -1393,13 +1407,13 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
     [event] = calls(recorded)
     assert event.parent_id is None
     assert event.trace_id != served.trace_id
-    keyed = {"Authorization": bearer(key)}
+    authorized = {"Authorization": bearer(token)}
     async with (
         ClientSession() as session,
         session.post(
             f"https://127.0.0.1:{served.facts['port']}/conversation/typed",
             json={"text": "hello"},
-            headers=keyed,
+            headers=authorized,
             ssl=unverified,
         ) as sent,
     ):
@@ -1408,14 +1422,14 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
     async with (
         ClientSession() as session,
         session.get(
-            f"https://127.0.0.1:{served.facts['port']}/backlog/tickets", headers=keyed, ssl=unverified
+            f"https://127.0.0.1:{served.facts['port']}/backlog/tickets", headers=authorized, ssl=unverified
         ) as unnamed,
     ):
         assert unnamed.status == 400
         assert "project" in await unnamed.text()
     async with (
         ClientSession() as session,
-        session.get(f"https://127.0.0.1:{served.facts['port']}/brain", headers=keyed, ssl=unverified) as read,
+        session.get(f"https://127.0.0.1:{served.facts['port']}/brain", headers=authorized, ssl=unverified) as read,
     ):
         assert read.status == 200
         assert (await read.json())["shown"] == {"doing": "idle", "calls": []}
@@ -1423,7 +1437,7 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
     async with (
         ClientSession() as session,
         session.post(
-            f"https://127.0.0.1:{served.facts['port']}/sessions/s1/interrupt", headers=keyed, ssl=unverified
+            f"https://127.0.0.1:{served.facts['port']}/sessions/s1/interrupt", headers=authorized, ssl=unverified
         ) as gone,
     ):
         assert gone.status == 404
@@ -1445,14 +1459,14 @@ async def test_a_read_the_page_leaves_waiting_at_hands_ends_there_saying_the_pag
     recorded: list[Entry] = []
     phone = Phone(
         SYSTEM,
-        PushToTalk(SYSTEM, lambda _: None),
+        FloorControl(SYSTEM, lambda _: None),
         heard_rate=16000,
         played_rate=24000,
         record=recorded.append,
         speaking=lambda: False,
     )
     home = Home(tmp_path)
-    key = phone_token(SYSTEM, home)
+    token = phone_token(SYSTEM, home)
     brain = IdleBrain()
     serving = asyncio.create_task(
         phonepage.serve_phone(
@@ -1465,7 +1479,7 @@ async def test_a_read_the_page_leaves_waiting_at_hands_ends_there_saying_the_pag
                 nobody_types,
                 SummaryStore(Summaries(home.summaries)),
                 home.audit,
-                key,
+                token,
                 recorded.append,
                 {},
                 unused_gallery(),
@@ -1480,14 +1494,14 @@ async def test_a_read_the_page_leaves_waiting_at_hands_ends_there_saying_the_pag
     [served] = events(recorded, "phone.served")
     unverified = ssl.create_default_context()
     unverified.check_hostname, unverified.verify_mode = False, ssl.CERT_NONE
-    keyed = {"Authorization": bearer(key)}
+    authorized = {"Authorization": bearer(token)}
     address = f"https://127.0.0.1:{served.facts['port']}/brain"
     async with ClientSession() as session:
-        async with session.get(address, headers=keyed, ssl=unverified) as first:
+        async with session.get(address, headers=authorized, ssl=unverified) as first:
             seen = (await first.json())["seen"]
 
         async def second() -> None:
-            async with session.get(f"{address}?seen={seen}", headers=keyed, ssl=unverified) as read:
+            async with session.get(f"{address}?seen={seen}", headers=authorized, ssl=unverified) as read:
                 await read.read()
 
         # The second read waits at hands for the brain to change: it has looked twice, the first look and one more. The
@@ -1522,7 +1536,7 @@ async def test_a_deed_whose_phone_goes_away_before_it_is_answered_runs_to_its_en
     recorded: list[Entry] = []
     phone = Phone(
         SYSTEM,
-        PushToTalk(SYSTEM, lambda _: None),
+        FloorControl(SYSTEM, lambda _: None),
         heard_rate=16000,
         played_rate=24000,
         record=recorded.append,
@@ -1537,7 +1551,7 @@ async def test_a_deed_whose_phone_goes_away_before_it_is_answered_runs_to_its_en
         typed.append(text)
 
     home = Home(tmp_path)
-    key = phone_token(SYSTEM, home)
+    token = phone_token(SYSTEM, home)
     serving = asyncio.create_task(
         phonepage.serve_phone(
             SYSTEM,
@@ -1549,7 +1563,7 @@ async def test_a_deed_whose_phone_goes_away_before_it_is_answered_runs_to_its_en
                 typing,
                 SummaryStore(Summaries(home.summaries)),
                 home.audit,
-                key,
+                token,
                 recorded.append,
                 {},
                 unused_gallery(),
@@ -1570,7 +1584,7 @@ async def test_a_deed_whose_phone_goes_away_before_it_is_answered_runs_to_its_en
             async with session.post(
                 f"https://127.0.0.1:{served.facts['port']}/conversation/typed",
                 json={"text": "hello"},
-                headers={"Authorization": bearer(key)},
+                headers={"Authorization": bearer(token)},
                 ssl=unverified,
             ):
                 pass

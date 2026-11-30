@@ -28,16 +28,16 @@ from hands.voice.clipowner import ClipOwner
 from hands.voice.devicechoice import Choices
 from hands.voice.echo import EchoCanceller
 from hands.voice.floor import Floor
+from hands.voice.floorcontrol import FloorControl
 from hands.voice.latency import LatencyObserver
-from hands.voice.microphone import KeyedAudioTransport
+from hands.voice.microphone import GatedAudioTransport
 from hands.voice.phone import Phone
 from hands.voice.player import Lines, Markers, Player
-from hands.voice.ptt import PushToTalk
 from hands.voice.recorder import Recorder
 from hands.voice.spoken import FenceAggregator
 from hands.voice.transcript import TranscriptObserver
 from hands.voice.turnstart import TriggerTurnStart, interrupting
-from hands.voice.turnstop import KeyTurnStop
+from hands.voice.turnstop import ClipsResolvedTurnStop
 from hands.voice.utterance import Audible
 from hands.voice.voices import SaidInTTS
 from hands.voice.wakeword import Pretrained, Word
@@ -60,11 +60,11 @@ class VoiceConfig:
 
 @dataclass(frozen=True)
 class Voice:
-    """The assembled pipeline plus the handles its edges need: the key, the audio devices, the phone, the three stages that report failures (the clip owner for the user's words, the model's stage, pocket-tts), and the two sides of the conversation."""
+    """The assembled pipeline plus the handles its edges need: floor control, the audio devices, the phone, the three stages that report failures (the clip owner for the user's words, the model's stage, pocket-tts), and the two sides of the conversation."""
 
     worker: PipelineWorker
-    key: PushToTalk
-    audio: KeyedAudioTransport
+    floor_control: FloorControl
+    audio: GatedAudioTransport
     phone: Phone
     stt: ClipOwner
     llm: FrameProcessor
@@ -79,7 +79,7 @@ def build_voice(
     clock: Clock,
     config: VoiceConfig,
     llm: FrameProcessor,
-    key: PushToTalk,
+    floor_control: FloorControl,
     player: Player,
     floor: Floor,
     prompt: Callable[[], Awaitable[str | None]],
@@ -91,7 +91,7 @@ def build_voice(
     listening, the model's stage, pocket-tts, speakers, and the phone beside the mic and speakers; each clip the recorder
     hears is kept under `clips`, in a directory of this build's own. The echo canceller runs the model `echo_model` loads
     (`hands.voice.dtln.pretrained` at the desk)."""
-    # [LAW:one-source-of-truth] the key is the only voice activity signal:
+    # [LAW:one-source-of-truth] the gate is the only voice activity signal:
     # it mutes the microphone at the transport, and the clip owner reads it off
     # each frame to push the VAD frames the turn strategies act on, so the user
     # aggregator runs no VAD of its own. The turn opens on the press, and cuts
@@ -102,7 +102,7 @@ def build_voice(
     # [LAW:one-source-of-truth] the phone's audio is at the pipeline's own rates, as the desk's devices are opened at.
     phone = Phone(
         clock,
-        key,
+        floor_control,
         heard_rate=params.audio_in_sample_rate,
         played_rate=params.audio_out_sample_rate,
         record=record,
@@ -116,10 +116,10 @@ def build_voice(
         model = echo_model()
         annotate(**pinnedfile.facts(model.how))
         echo = EchoCanceller(model.stages())
-    transport = KeyedAudioTransport(
+    transport = GatedAudioTransport(
         clock,
         LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True),
-        key,
+        floor_control,
         phone,
         record,
         echo,
@@ -146,10 +146,10 @@ def build_voice(
     start = TriggerTurnStart(clock, record)
     turns = UserTurnStrategies(
         start=[start],
-        stop=[KeyTurnStop()],
+        stop=[ClipsResolvedTurnStop()],
     )
     user_aggregator, assistant_aggregator = conversation.turns(
-        # [LAW:single-enforcer] the key's clips alone end a user turn. Pipecat's aggregator also ends one itself after
+        # [LAW:single-enforcer] the gate's clips alone end a user turn. Pipecat's aggregator also ends one itself after
         # this long with no speech and no transcript, which a slow or queued transcription outlasts: the turn would end
         # empty and the clip's words go out with the next one. The clip owner resolves every clip it opens, heard or not
         # or failed, and fails one it cannot transcribe within a minute or as long as it ran, so every turn ends.
@@ -192,7 +192,7 @@ def build_voice(
     )
     return Voice(
         worker=worker,
-        key=key,
+        floor_control=floor_control,
         audio=transport,
         phone=phone,
         stt=stt,

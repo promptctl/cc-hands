@@ -1,25 +1,21 @@
-"""Push-to-talk: the key is the voice activity detector and the microphone mute.
+"""Floor control: the gate is the voice activity detector and the microphone mute.
 
-Pipecat's turn machinery, and the clip owner that cuts the clips every model
-hears, both run off the key. So the key *is* the VAD: every gate write reaches
-the pipeline in-band, as a `GateWritten` frame ahead of the audio frames captured
-under it, and the clip owner (`hands.voice.clipowner`) pushes the user's start
-and stop of speech where those writes move the key. The key is also the mute: the microphone bytes are silence unless
-the key is pressed (applied where they are captured, in
-`hands.voice.microphone`), and a clip's audio begins at its press, so what was
-said before the key meant talk is kept. Audio frames always flow; only their
-content and their key follow the key. The turn strategies open and close the
-user turn on those frames (`hands.voice.turnstart`, `hands.voice.turnstop`),
-and its cut broadcasts the interruption that flushes queued speech on
-barge-in. While the key is up, whatever the microphone hears,
-including the pipeline's own speech, is silence to the pipeline.
+Pipecat's turn machinery, and the clip owner that cuts the clips every model hears, both run off the gate. So the gate
+*is* the VAD: every gate write reaches the pipeline in-band, as a `GateWritten` frame ahead of the audio frames captured
+under it, and the clip owner (`hands.voice.clipowner`) pushes the user's start and stop of speech where those writes
+open and end a turn. The gate is also the mute: the microphone bytes are silence unless a turn is arming or open, or
+the place listens (applied where they are captured, in `hands.voice.microphone`), and a clip's audio begins at its
+press, so what was said before the press meant talk is kept. Audio frames always flow; only their content follows the
+gate. The turn strategies open and close the user turn on those frames (`hands.voice.turnstart`,
+`hands.voice.turnstop`), and turnstart's barge-in broadcasts the interruption that flushes queued speech. While the
+gate is `up`, whatever the microphone hears, including the pipeline's own speech, is silence to the pipeline.
 
-The key is pressed at a place: the desk, by the talk key, or the phone, by its page's button. The gate holds where
+Push-to-talk is pressed at a place: the desk, by Right Shift, or the phone, by its page's button. The gate holds where
 hands is: the pipeline hears that place's microphone and answers on its speaker. Only the user's hand opening a turn at
 the other place moves it, or a call; the hand's move sends the clip open where hands was.
 
-The gate is the one place that says who may open a turn, press over one and end one: its position names who has the key
-pressed and who has a clip open, so a rule about whose a turn is is a transition of that position, and what follows a turn
+The gate is the one place that says who may open a turn, press over one and end one: its position names who has a turn
+arming and who has a clip open, so a rule about whose a turn is is a transition of that position, and what follows a turn
 is told by the gate as it opens and ends one.
 """
 
@@ -37,16 +33,16 @@ from hands.sessions.audit import Record
 from hands.sessions.wide import begun, ended
 from hands.threads import ThreadsafeQueue
 from hands.voice.clips import Fate, ReferenceFrames
-from hands.voice.shortcut import Beginning, Ending, Instant, Move
+from hands.voice.pushtotalk import Beginning, Ending, Instant, Move
 from hands.voice.trigger import PhoneListeningMode, Trigger, by_hand, place_of
 from hands.voice.voiceturn import TurnId
 
-# [LAW:types-are-the-program] the key is up; listening, the desk heard between turns in wake word or conversation mode, or off
+# [LAW:types-are-the-program] the gate is up, and the pipeline hears silence; listening, the desk heard between turns in wake word or conversation mode, or off
 # in the follow-up window, so a turn the voice
 # opens keeps the words said before the detector was sure of them; arming, pressed but not yet meaning talk, which hears
 # so the words said before it does are kept; or down, a clip. The edges decide every move, so the gate never sees one
 # that is not a transition.
-Key = Literal["up", "listening", "arming", "down"]
+GateState = Literal["up", "listening", "arming", "down"]
 
 # Why a voice may not open a turn: hands is at the other place; the place it is at does not listen; or a turn is open or being
 # opened there.
@@ -59,7 +55,7 @@ Cause = Trigger | Literal["call", "listening mode"]
 
 @dataclass(frozen=True)
 class Resting:
-    """No key pressed and no clip open. `last` is the trigger that opened the last turn."""
+    """No turn arming and no clip open. `last` is the trigger that opened the last turn."""
 
     last: Trigger
 
@@ -108,13 +104,13 @@ class GateEnded:
 
 
 @dataclass(kw_only=True)
-class KeyedAudio(InputAudioRawFrame):
+class GatedAudio(InputAudioRawFrame):
     """Microphone audio as the pipeline receives it, muted by the gate state it was captured under.
 
     [LAW:one-source-of-truth] it carries no copy of that state: the gate it was captured under is the last `GateWritten`
     ahead of it in the pipeline's input, so no frame can contradict the gate writes."""
 
-    # The same sound as the microphone captured it, before the echo canceller and as long as `audio`, muted by the key
+    # The same sound as the microphone captured it, before the echo canceller and as long as `audio`, muted by the gate
     # as it is; the phone is heard through no canceller, so there it is `audio` itself.
     capture: bytes
     # What the desk's speaker was playing as it was captured, the echo canceller's reference for each 10 ms of `audio`;
@@ -124,7 +120,7 @@ class KeyedAudio(InputAudioRawFrame):
 
 @dataclass(frozen=True)
 class Gate:
-    """The pure push-to-talk state: who has the key pressed or a clip open, the place hands is at, which places listen
+    """The pure floor control state: who has a turn arming or a clip open, the place hands is at, which places listen
     between turns, and how each turn it has ended ended."""
 
     position: Position = Resting("push-to-talk")
@@ -133,13 +129,13 @@ class Gate:
     # phone in wake word mode, which its page tells for the call and no longer. Each place's own, so the desk's listening
     # mode and the phone's never move each other.
     listening: frozenset[Place] = frozenset()
-    # [LAW:no-ambient-temporal-coupling] each turn's outcome is recorded in order, not left in a key position: one move
+    # [LAW:no-ambient-temporal-coupling] each turn's outcome is recorded in order, not left in a gate state: one move
     # can end a turn and open the next, so the clip owner reads each turn's end and outcome off this record as it grows.
     ended: tuple[Fate, ...] = ()
 
     @property
-    def key(self) -> Key:
-        """The key position the pipeline reads. At rest it follows what listens, so it cannot say a place listens that does not."""
+    def state(self) -> GateState:
+        """The gate state the pipeline reads. At rest it follows what listens, so it cannot say a place listens that does not."""
         match self.position:
             case Resting():
                 return "listening" if self.place in self.listening else "up"
@@ -273,7 +269,7 @@ class Gate:
 
     @property
     def turn_open(self) -> bool:
-        """The key has been held long enough to mean talk: what the microphone hears now is the user's turn."""
+        """A turn is open: what the microphone hears now is the user's turn."""
         return isinstance(self.position, Open)
 
     @property
@@ -287,20 +283,20 @@ class Gate:
         return self.phone_mode if self.place == "phone" else None
 
     def audible(self, audio: bytes) -> bytes:
-        """The microphone bytes as the pipeline hears them: intact while the key is pressed or hands is at a place that listens,
+        """The microphone bytes as the pipeline hears them: intact while a turn is arming or open, or hands is at a place that listens,
         silence otherwise."""
         # [LAW:dataflow-not-control-flow] a frame of the same length always
-        # goes out, so the clip owner sees an unbroken stream; the key
+        # goes out, so the clip owner sees an unbroken stream; the gate
         # only decides its content.
-        return audio if self.key in ("listening", "arming", "down") else bytes(len(audio))
+        return audio if self.state in ("listening", "arming", "down") else bytes(len(audio))
 
     def framed(
         self, audio: bytes, capture: bytes, reference: ReferenceFrames, sample_rate: int, num_channels: int
-    ) -> KeyedAudio:
+    ) -> GatedAudio:
         """A frame of audio captured at the active input, muted as this gate mutes it: `audio` as the pipeline receives
-        it, `capture` as the microphone captured it, and the speaker's `reference` over it, which the key never
+        it, `capture` as the microphone captured it, and the speaker's `reference` over it, which the gate never
         mutes."""
-        return KeyedAudio(
+        return GatedAudio(
             audio=self.audible(audio),
             capture=self.audible(capture),
             reference=reference,
@@ -325,11 +321,11 @@ class Framed:
     """A captured buffer as the frame the pipeline receives, and the gate state it was captured under."""
 
     gate: Gate
-    frame: KeyedAudio
+    frame: GatedAudio
 
 
-class PushToTalk:
-    """The sole owner of the key position and of where the user is: the talk key's edges write the gate, each input's
+class FloorControl:
+    """The sole owner of the gate and of where the user is: the triggers' moves write the gate, each input's
     capture is framed under it, and the pipeline receives the writes and the frames in one order; and whether the user
     can see a screen there, which the place they talk from sets and they can switch by voice."""
 
@@ -349,7 +345,7 @@ class PushToTalk:
         # [LAW:no-ambient-temporal-coupling] the pipeline's input, in the order the gate was written and read: each
         # write as it is made, and each frame behind every write made before its gate was read, on whichever thread.
         self._lock = lock()
-        self._frames: ThreadsafeQueue[GateWritten | KeyedAudio] = ThreadsafeQueue()
+        self._frames: ThreadsafeQueue[GateWritten | GatedAudio] = ThreadsafeQueue()
 
     def captured(
         self,
@@ -375,7 +371,7 @@ class PushToTalk:
                 case False:
                     return None
 
-    def frames(self) -> AsyncGenerator[GateWritten | KeyedAudio]:
+    def frames(self) -> AsyncGenerator[GateWritten | GatedAudio]:
         """The pipeline's input, in order: each gate write, followed by the frames captured under it, from the first
         write and the first frame on. Consumed once."""
         return self._frames.consume()

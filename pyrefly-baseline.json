@@ -3410,14 +3410,14 @@
       "severity": "error"
     },
     {
-      "column": 86,
+      "column": 87,
       "path": "src/hands/daemon/cli.py",
       "name": "explicit-any-use",
       "concise_description": "The type of this argument is an explicit `Any`",
       "severity": "error"
     },
     {
-      "column": 96,
+      "column": 97,
       "path": "src/hands/daemon/cli.py",
       "name": "explicit-any-use",
       "concise_description": "The type of attribute `verbose` is an explicit `Any`",
@@ -10340,6 +10340,293 @@
       "severity": "error"
     },
     {
+      "column": 22,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGEventFlagsChanged` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 7,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGEventFlagMaskControl` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 7,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGEventFlagMaskAlternate` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 7,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGEventFlagMaskCommand` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 7,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGEventFlagMaskSecondaryFn` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 42,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGEventFlagMaskCommand` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGEventKeyDown` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGEventFlagsChanged` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGEventLeftMouseDown` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGEventRightMouseDown` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGEventOtherMouseDown` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGEventScrollWheel` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGEventTapDisabledByTimeout` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 54,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGEventTapDisabledByUserInput` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `CGPreflightListenEventAccess` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `CGRequestListenEventAccess` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "unannotated-return",
+      "concise_description": "`callback` is missing a return annotation",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "implicit-any-parameter",
+      "concise_description": "`callback` is missing an annotation for parameter `kind`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "implicit-any-parameter",
+      "concise_description": "`callback` is missing an annotation for parameter `event`",
+      "severity": "error"
+    },
+    {
+      "column": 12,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "unknown-argument-type",
+      "concise_description": "The type of this argument is unknown",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `CGEventTapEnable` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `CGEventGetIntegerValueField` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 65,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGKeyboardEventKeycode` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "unknown-argument-type",
+      "concise_description": "The type of this argument is unknown",
+      "severity": "error"
+    },
+    {
+      "column": 43,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `CGEventGetFlags` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 16,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "unknown-return-type",
+      "concise_description": "The type of the returned value is unknown; it is inferred as an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `CGEventMaskBit` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 12,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `CGEventTapCreate` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGSessionEventTap` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGHeadInsertEventTap` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCGEventTapOptionListenOnly` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 14,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `CFMachPortCreateRunLoopSource` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `CFRunLoopGetCurrent` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `CFRunLoopAddSource` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 53,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCFRunLoopCommonModes` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `CFRunLoopRun` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `CFMachPortInvalidate` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `CFRunLoopPerformBlock` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 48,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `kCFRunLoopCommonModes` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 86,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `CFRunLoopStop` in module `Quartz`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/voice/eventtap.py",
+      "name": "missing-attribute",
+      "concise_description": "No attribute `CFRunLoopWakeUp` in module `Quartz`",
+      "severity": "error"
+    },
+    {
       "column": 17,
       "path": "src/hands/voice/floor.py",
       "name": "partially-unknown-type",
@@ -10414,6 +10701,20 @@
       "path": "src/hands/voice/floor.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `push_frame` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 53,
+      "path": "src/hands/voice/floorcontrol.py",
+      "name": "implicit-reexport",
+      "concise_description": "`Trigger` is not exported from module `hands.voice.trigger`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/voice/floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -11064,7 +11365,7 @@
       "column": 9,
       "path": "src/hands/voice/microphone.py",
       "name": "missing-super-call",
-      "concise_description": "Method `KeyedAudioTransport.__init__` does not call the method of the same name in a parent class",
+      "concise_description": "Method `GatedAudioTransport.__init__` does not call the method of the same name in a parent class",
       "severity": "error"
     },
     {
@@ -11828,20 +12129,6 @@
       "path": "src/hands/voice/portaudio.py",
       "name": "not-callable",
       "concise_description": "Expected `__getitem__` to be a callable, got `Never`",
-      "severity": "error"
-    },
-    {
-      "column": 53,
-      "path": "src/hands/voice/ptt.py",
-      "name": "implicit-reexport",
-      "concise_description": "`Trigger` is not exported from module `hands.voice.trigger`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/hands/voice/ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -13137,293 +13424,6 @@
       "path": "src/hands/voice/system.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `sound` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGEventFlagsChanged` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 7,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGEventFlagMaskControl` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 7,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGEventFlagMaskAlternate` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 7,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGEventFlagMaskCommand` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 7,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGEventFlagMaskSecondaryFn` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 42,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGEventFlagMaskCommand` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGEventKeyDown` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGEventFlagsChanged` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGEventLeftMouseDown` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGEventRightMouseDown` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGEventOtherMouseDown` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGEventScrollWheel` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGEventTapDisabledByTimeout` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 54,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGEventTapDisabledByUserInput` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `CGPreflightListenEventAccess` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `CGRequestListenEventAccess` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "unannotated-return",
-      "concise_description": "`callback` is missing a return annotation",
-      "severity": "error"
-    },
-    {
-      "column": 26,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "implicit-any-parameter",
-      "concise_description": "`callback` is missing an annotation for parameter `kind`",
-      "severity": "error"
-    },
-    {
-      "column": 32,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "implicit-any-parameter",
-      "concise_description": "`callback` is missing an annotation for parameter `event`",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "unknown-argument-type",
-      "concise_description": "The type of this argument is unknown",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `CGEventTapEnable` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `CGEventGetIntegerValueField` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 65,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGKeyboardEventKeycode` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "unknown-argument-type",
-      "concise_description": "The type of this argument is unknown",
-      "severity": "error"
-    },
-    {
-      "column": 43,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `CGEventGetFlags` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 16,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "unknown-return-type",
-      "concise_description": "The type of the returned value is unknown; it is inferred as an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `CGEventMaskBit` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `CGEventTapCreate` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGSessionEventTap` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGHeadInsertEventTap` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCGEventTapOptionListenOnly` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 14,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `CFMachPortCreateRunLoopSource` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `CFRunLoopGetCurrent` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `CFRunLoopAddSource` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 53,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCFRunLoopCommonModes` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `CFRunLoopRun` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `CFMachPortInvalidate` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `CFRunLoopPerformBlock` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 48,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `kCFRunLoopCommonModes` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 86,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `CFRunLoopStop` in module `Quartz`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/hands/voice/talkkey.py",
-      "name": "missing-attribute",
-      "concise_description": "No attribute `CFRunLoopWakeUp` in module `Quartz`",
       "severity": "error"
     },
     {
@@ -39523,6 +39523,328 @@
       "severity": "error"
     },
     {
+      "column": 33,
+      "path": "tests/test_floorcontrol.py",
+      "name": "implicit-reexport",
+      "concise_description": "`Trigger` is not exported from module `hands.voice.trigger`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "tests/test_floorcontrol.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of `how` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "tests/test_floorcontrol.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of this argument is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 34,
+      "path": "tests/test_floorcontrol.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `Literal['conversation mode', 'desk', 'follow-up window', 'phone', 'phone push-to-talk', 'phone wake word', 'push-to-talk', 'wake word']` is not assignable to parameter `to` with type `Literal['desk', 'phone']` in function `hands.voice.floorcontrol.FloorControl.go`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 60,
+      "path": "tests/test_floorcontrol.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `str` is not assignable to parameter `how` with type `Literal['drop', 'stop', 'timeout']` in function `hands.voice.floorcontrol.FloorControl.end`",
+      "severity": "error"
+    },
+    {
+      "column": 66,
+      "path": "tests/test_floorcontrol.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `Literal['conversation mode', 'desk', 'follow-up window', 'phone', 'phone push-to-talk', 'phone wake word', 'push-to-talk', 'wake word']` is not assignable to parameter `by` with type `Literal['conversation mode', 'follow-up window', 'phone push-to-talk', 'phone wake word', 'push-to-talk', 'wake word']` in function `hands.voice.floorcontrol.FloorControl.end`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "tests/test_floorcontrol.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `str` is not assignable to parameter `move` with type `Literal['arm', 'deafen', 'disarm', 'listen', 'start']` in function `hands.voice.floorcontrol.FloorControl.move`",
+      "severity": "error"
+    },
+    {
+      "column": 42,
+      "path": "tests/test_floorcontrol.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `Literal['conversation mode', 'desk', 'follow-up window', 'phone', 'phone push-to-talk', 'phone wake word', 'push-to-talk', 'wake word']` is not assignable to parameter `by` with type `Literal['conversation mode', 'follow-up window', 'phone push-to-talk', 'phone wake word', 'push-to-talk', 'wake word']` in function `hands.voice.floorcontrol.FloorControl.move`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/test_floorcontrol.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
       "column": 43,
       "path": "tests/test_focus.py",
       "name": "partially-unknown-type",
@@ -41829,7 +42151,7 @@
       "column": 9,
       "path": "tests/test_microphone.py",
       "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `KeyedAudioTransport` and is not used; assign to `_` if this is intentional",
+      "concise_description": "Result of call expression is of type `GatedAudioTransport` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -45963,7 +46285,7 @@
       "severity": "error"
     },
     {
-      "column": 31,
+      "column": 41,
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -47951,10 +48273,10 @@
       "severity": "error"
     },
     {
-      "column": 29,
+      "column": 38,
       "path": "tests/test_phonewakepage.py",
       "name": "implicit-reexport",
-      "concise_description": "`Ending` is not exported from module `hands.voice.ptt`",
+      "concise_description": "`Ending` is not exported from module `hands.voice.floorcontrol`",
       "severity": "error"
     },
     {
@@ -52956,325 +53278,115 @@
       "severity": "error"
     },
     {
-      "column": 33,
-      "path": "tests/test_ptt.py",
-      "name": "implicit-reexport",
-      "concise_description": "`Trigger` is not exported from module `hands.voice.trigger`",
+      "column": 66,
+      "path": "tests/test_pushtotalk.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `get` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/test_ptt.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `how` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 31,
-      "path": "tests/test_ptt.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "tests/test_ptt.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Literal['conversation mode', 'desk', 'follow-up window', 'phone', 'phone push-to-talk', 'phone wake word', 'push-to-talk', 'wake word']` is not assignable to parameter `to` with type `Literal['desk', 'phone']` in function `hands.voice.ptt.PushToTalk.go`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "column": 35,
+      "path": "tests/test_pushtotalk.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
       "column": 40,
-      "path": "tests/test_ptt.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `how` with type `Literal['drop', 'stop', 'timeout']` in function `hands.voice.ptt.PushToTalk.end`",
+      "path": "tests/test_pushtotalk.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 46,
-      "path": "tests/test_ptt.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Literal['conversation mode', 'desk', 'follow-up window', 'phone', 'phone push-to-talk', 'phone wake word', 'push-to-talk', 'wake word']` is not assignable to parameter `by` with type `Literal['conversation mode', 'follow-up window', 'phone push-to-talk', 'phone wake word', 'push-to-talk', 'wake word']` in function `hands.voice.ptt.PushToTalk.end`",
+      "column": 19,
+      "path": "tests/test_pushtotalk.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait_for` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "column": 28,
+      "path": "tests/test_pushtotalk.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 26,
-      "path": "tests/test_ptt.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `str` is not assignable to parameter `move` with type `Literal['arm', 'deafen', 'disarm', 'listen', 'start']` in function `hands.voice.ptt.PushToTalk.move`",
-      "severity": "error"
-    },
-    {
-      "column": 32,
-      "path": "tests/test_ptt.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Literal['conversation mode', 'desk', 'follow-up window', 'phone', 'phone push-to-talk', 'phone wake word', 'push-to-talk', 'wake word']` is not assignable to parameter `by` with type `Literal['conversation mode', 'follow-up window', 'phone push-to-talk', 'phone wake word', 'push-to-talk', 'wake word']` in function `hands.voice.ptt.PushToTalk.move`",
+      "column": 36,
+      "path": "tests/test_pushtotalk.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
       "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_ptt.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/test_ptt.py",
+      "path": "tests/test_pushtotalk.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "tests/test_ptt.py",
+      "column": 35,
+      "path": "tests/test_pushtotalk.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 40,
+      "path": "tests/test_pushtotalk.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_pushtotalk.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
+      "column": 6,
+      "path": "tests/test_pushtotalk.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of `took` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 12,
+      "path": "tests/test_pushtotalk.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of `refused` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 10,
+      "path": "tests/test_pushtotalk.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of `answered` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 9,
-      "path": "tests/test_ptt.py",
+      "path": "tests/test_pushtotalk.py",
       "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[Move, ...]` and is not used; assign to `_` if this is intentional",
+      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/test_pushtotalk.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/test_pushtotalk.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -56243,118 +56355,6 @@
       "path": "tests/test_shim.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `cleanup` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 58,
-      "path": "tests/test_shortcut.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `get` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 35,
-      "path": "tests/test_shortcut.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 40,
-      "path": "tests/test_shortcut.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_shortcut.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait_for` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/test_shortcut.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 36,
-      "path": "tests/test_shortcut.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_shortcut.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 35,
-      "path": "tests/test_shortcut.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 40,
-      "path": "tests/test_shortcut.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_shortcut.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 6,
-      "path": "tests/test_shortcut.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `took` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/test_shortcut.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `refused` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 10,
-      "path": "tests/test_shortcut.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `answered` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/test_shortcut.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/test_shortcut.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/test_shortcut.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {

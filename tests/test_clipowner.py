@@ -35,8 +35,8 @@ from hands.voice.clips import (
     Transcriber,
     voices,
 )
+from hands.voice.floorcontrol import Gate, GateWritten
 from hands.voice.mlxthread import OnMLX
-from hands.voice.ptt import Gate, GateWritten
 from hands.voice.trigger import Trigger, by_hand
 from hands.voice.turnstop import (
     ClipDiscarded,
@@ -457,11 +457,11 @@ def at_48k(gate: Gate) -> Frame:
     return gate.framed(frame_of(3), frame_of(3), None, 48_000, 1)
 
 
-def unkeyed(_gate: Gate) -> Frame:
+def ungated(_gate: Gate) -> Frame:
     return InputAudioRawFrame(audio=frame_of(3), sample_rate=16_000, num_channels=1)
 
 
-@pytest.mark.parametrize(("framed", "why"), [(at_48k, "at 48000 Hz"), (unkeyed, "is not the keyed microphone's")])
+@pytest.mark.parametrize(("framed", "why"), [(at_48k, "at 48000 Hz"), (ungated, "is not the gated microphone's")])
 async def test_a_frame_no_clip_can_be_cut_from_fails_as_it_arrives_and_no_listener_hears_it(
     framed: Callable[[Gate], Frame], why: str
 ) -> None:
@@ -779,8 +779,8 @@ async def test_a_clip_ends_as_the_gate_writes_its_end_and_no_frame_after_it_is_w
         ]
 
 
-async def test_a_turn_opened_and_pressed_over_with_no_frame_between_keeps_nothing_the_key_heard_while_up() -> None:
-    """A clip's audio begins at its press: what the key heard while up, hands' voice played over it among it, is no clip's,
+async def test_a_turn_opened_and_pressed_over_with_no_frame_between_keeps_nothing_the_gate_heard_while_up() -> None:
+    """A clip's audio begins at its press: what the gate heard while up, hands' voice played over it among it, is no clip's,
     whatever writes came between it and the press with no frame under them."""
     listener = Heeding("given")
     async with rigged(Scripted([None]), (listener,)) as rig:

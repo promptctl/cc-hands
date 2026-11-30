@@ -1,4 +1,4 @@
-"""The recorder: each clip of the key's kept on disk as hands heard it, after the echo canceller, beside what hands was
+"""The recorder: each clip the gate opens kept on disk as hands heard it, after the echo canceller, beside what hands was
 playing over it, so real use is kept to replay; nothing here loads Pipecat, and nothing here plays a sound.
 
 It is one listener on the clip owner (`hands.voice.clipowner`), given each clip whole as it ends, and writes it off the
@@ -147,7 +147,7 @@ def pruned(runs: dict[Path, int], current: int, cap: int) -> dict[Path, int]:
 
 
 class Recorder:
-    """Keeps every clip of the key's in a directory of the run's own under `root`, named `named`, and the store under `cap`.
+    """Keeps every clip the gate opens in a directory of the run's own under `root`, named `named`, and the store under `cap`.
 
     [LAW:no-silent-failure] a clip that cannot be written fails its hearing, the unit it is written in, with why, and a
     prune that fails its own `clips.pruned` unit; the next is written as if none had.

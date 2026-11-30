@@ -35,7 +35,7 @@ from hands.voice.devicechoice import HeardOn, Instead, Missing, Off, PlayedOn
 from hands.voice.microphone import Devices
 from hands.voice.pipeline import Voice
 from hands.voice.player import Lines, line_frame
-from hands.voice.shortcut import MAX_SPEECH_SECONDS, Move
+from hands.voice.pushtotalk import MAX_SPEECH_SECONDS, Move
 
 
 @dataclass(frozen=True)
@@ -55,18 +55,18 @@ class TranscriptionFailed:
 
 @dataclass(frozen=True)
 class NoMicrophone:
-    """The key was pressed to talk, and there is no microphone to hear it."""
+    """A turn was opened, and there is no microphone to hear it."""
 
 
 @dataclass(frozen=True)
 class MicrophoneOff:
-    """The key was pressed to talk, and config.toml gives the microphone no device."""
+    """A turn was opened, and config.toml gives the microphone no device."""
 
 
 @dataclass(frozen=True)
 class TurnTimedOut:
-    """A turn was open `MAX_SPEECH_SECONDS`, and was sent as it stood: the microphone closed on it, the key perhaps still
-    down and the user still talking."""
+    """A turn was open `MAX_SPEECH_SECONDS`, and was sent as it stood: the microphone closed on it, push-to-talk perhaps
+    still down and the user still talking."""
 
 
 @dataclass(frozen=True)
@@ -303,10 +303,10 @@ Notify = Callable[[str], Awaitable[bool]]
 THROTTLE_SECONDS = 10.0
 """How long a fault stays said, counted from the last time it was said and not from its last occurrence.
 
-A fault that recurs recurs in bursts: a key held down on 2026-09-22 queued hundreds of empty turns whose reports
+A fault that recurs recurs in bursts: push-to-talk held down on 2026-09-22 queued hundreds of empty turns whose reports
 then went out every 0.43 s for as long as they drained, which is not a loud failure but a jammed one, because nothing
 else could have been heard while it ran. Ten seconds is twenty-odd times quieter than that cadence and still
-answers a user who pressed the key again. It is a span of quiet rather than "until something else was said"
+answers a user who pressed push-to-talk again. It is a span of quiet rather than "until something else was said"
 because in the case this exists for — no microphone, a model that is down — nothing else ever is.
 """
 
@@ -390,7 +390,7 @@ class SystemChannel:
 
 
 def told(move: Move, devices: Devices) -> tuple[NoMicrophone | MicrophoneOff | TurnTimedOut, ...]:
-    """What a move of the key says aloud, beyond its tone: a press to talk, or the desk starting to listen, with no microphone, which no
+    """What a move of the gate says aloud, beyond its tone: a press to talk, or the desk starting to listen, with no microphone, which no
     turn will answer since no frame reaches the clip owner, and a turn sent for being open too long, since the user may still be
     talking into a microphone that has closed; with no microphone it recorded nothing, and nobody was heard to be cut off."""
     match move, devices:

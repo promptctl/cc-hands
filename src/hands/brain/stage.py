@@ -493,7 +493,7 @@ class BrainStage(FrameProcessor):
         self._words: deque[tuple[str, Seconds, Seconds | None, asyncio.Task[UserAsked]]] = deque()
         self._hands: deque[tuple[Narrated | Aloud, Seconds]] = deque()
         # When the user last let go of the key on words not yet handed to the brain: what their wait is timed from. One, not
-        # one per clip: a clip let go of while an earlier one is still transcribed joins that clip's turn (KeyTurnStop), and
+        # one per clip: a clip let go of while an earlier one is still transcribed joins that clip's turn (ClipsResolvedTurnStop), and
         # the turn's words follow the last release of the clips it took in. Kept with the trigger that opened that
         # clip, read from the gate as it is let go of, before any later clip can open.
         self._released: tuple[Seconds, Trigger] | None = None

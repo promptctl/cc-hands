@@ -33,10 +33,10 @@ from hands.voice import deskdriver, streaming
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import RATE, Clip, Fate, Hearings, Sound
 from hands.voice.desk import FollowUpWindowOpened, Made, ModeChanged, Served, Woken
+from hands.voice.floorcontrol import FloorControl
 from hands.voice.handsvoice import HandsVoice
 from hands.voice.listening import ListeningModes
-from hands.voice.ptt import PushToTalk
-from hands.voice.shortcut import KeyEvent, Move
+from hands.voice.pushtotalk import KeyEvent, Move
 from hands.voice.turnlife import TurnDetector
 from hands.voice.turnstop import SpeechHeard
 
@@ -226,7 +226,7 @@ async def test_talking_over_hands_cuts_at_the_first_words_heard_and_a_cough_or_t
     monkeypatch.setattr(silero, "time", clock)
     monkeypatch.setattr(base_smart_turn, "time", clock)
     recognizer, record = recognizing
-    gate = PushToTalk(SYSTEM, record)
+    gate = FloorControl(SYSTEM, record)
     captured = 0
     moves: list[tuple[int, Move]] = []
     [load] = events(record.entries, "streaming.loaded")

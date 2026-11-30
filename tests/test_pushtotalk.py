@@ -1,4 +1,4 @@
-"""The talk key: Right Shift held alone opens a turn, its release sends it, and any other key is typing."""
+"""Push-to-talk: Right Shift held alone opens a turn, its release sends it, and any other key is typing."""
 
 import asyncio
 import json
@@ -18,8 +18,8 @@ from hands.clock import SYSTEM, Clock
 from hands.daemon import cli
 from hands.sessions import audit
 from hands.sessions.home import Home
-from hands.voice import keys, talkkey
-from hands.voice.shortcut import (
+from hands.voice import eventtap, keys
+from hands.voice.pushtotalk import (
     CommandPressed,
     CommandReleased,
     Idle,
@@ -28,18 +28,18 @@ from hands.voice.shortcut import (
     Move,
     OtherInput,
     Pressed,
+    PushToTalk,
     Released,
-    Shortcut,
     TimedOut,
     step,
 )
 
 
 def moves(events: Sequence[KeyEvent]) -> list[Move]:
-    shortcut: Shortcut = Idle()
+    push_to_talk: PushToTalk = Idle()
     made: list[Move] = []
     for event in events:
-        shortcut, now = step(shortcut, event)
+        push_to_talk, now = step(push_to_talk, event)
         made.extend(now)
     return made
 
@@ -84,18 +84,18 @@ def moves(events: Sequence[KeyEvent]) -> list[Move]:
             ["arm", "disarm", "arm", "start", "stop"],
         ),
         ([Pressed(1.0), LongPressed(1.0), Released(), TimedOut(1.0)], ["arm", "start", "stop"]),
-        # After a turn typed through, the key works again from the next press.
+        # After a turn typed through, push-to-talk works again from the next press.
         (
             [Pressed(1.0), LongPressed(1.0), OtherInput(), Released(), Pressed(2.0), LongPressed(2.0), Released()],
             ["arm", "start", "stop", "arm", "start", "stop"],
         ),
     ],
 )
-def test_the_shortcut_moves_the_turn(events: list[KeyEvent], made: list[Move]) -> None:
+def test_push_to_talk_moves_the_turn(events: list[KeyEvent], made: list[Move]) -> None:
     assert moves(events) == made
 
 
-KEY_DOWN = talkkey.WATCHED_KINDS[0]
+KEY_DOWN = eventtap.WATCHED_KINDS[0]
 SHIFT = 0x20000  # kCGEventFlagMaskShift, set by either Shift
 LEFT_SHIFT_ONLY = SHIFT | 0x2  # NX_DEVICELSHIFTKEYMASK
 COMMAND = 0x100000  # kCGEventFlagMaskCommand, set by either Command
@@ -104,63 +104,63 @@ COMMAND = 0x100000  # kCGEventFlagMaskCommand, set by either Command
 @pytest.mark.parametrize(
     ("kind", "keycode", "flags", "event"),
     [
-        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_SHIFT, SHIFT | talkkey.RIGHT_SHIFT_DOWN, Pressed(5.0)),
+        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, SHIFT | eventtap.RIGHT_SHIFT_DOWN, Pressed(5.0)),
         # Right Shift let go while Left Shift is still held: the Shift flag stays, Right Shift's own bit goes.
-        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_SHIFT, LEFT_SHIFT_ONLY, Released()),
-        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_SHIFT, 0, Released()),
-        (talkkey.FLAGS_CHANGED, 56, LEFT_SHIFT_ONLY, OtherInput()),  # Left Shift
-        (KEY_DOWN, 0, talkkey.RIGHT_SHIFT_DOWN, OtherInput()),  # A, as Shift+A
+        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, LEFT_SHIFT_ONLY, Released()),
+        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, 0, Released()),
+        (eventtap.FLAGS_CHANGED, 56, LEFT_SHIFT_ONLY, OtherInput()),  # Left Shift
+        (KEY_DOWN, 0, eventtap.RIGHT_SHIFT_DOWN, OtherInput()),  # A, as Shift+A
         # Right Shift pressed inside a chord, Cmd already down (Cmd+Shift+4), is Shift, not talk.
-        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_SHIFT, SHIFT | talkkey.RIGHT_SHIFT_DOWN | 0x100000, OtherInput()),
-        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_SHIFT, SHIFT | talkkey.RIGHT_SHIFT_DOWN | 0x2, OtherInput()),
+        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, SHIFT | eventtap.RIGHT_SHIFT_DOWN | 0x100000, OtherInput()),
+        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_SHIFT, SHIFT | eventtap.RIGHT_SHIFT_DOWN | 0x2, OtherInput()),
         # A shift-click and a shift-scroll are Shift too.
-        *((kind, 0, SHIFT | talkkey.RIGHT_SHIFT_DOWN, OtherInput()) for kind in talkkey.WATCHED_KINDS[2:]),
+        *((kind, 0, SHIFT | eventtap.RIGHT_SHIFT_DOWN, OtherInput()) for kind in eventtap.WATCHED_KINDS[2:]),
         # Right Command alone, down and up: its own bit and the Command mask, then neither.
-        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_COMMAND, COMMAND | talkkey.RIGHT_COMMAND_DOWN, CommandPressed(5.0)),
-        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_COMMAND, 0, CommandReleased()),
+        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_COMMAND, COMMAND | eventtap.RIGHT_COMMAND_DOWN, CommandPressed(5.0)),
+        (eventtap.FLAGS_CHANGED, eventtap.RIGHT_COMMAND, 0, CommandReleased()),
         # Right Command in a chord, with Left Command or Shift already down, is a shortcut's, not a tap.
         (
-            talkkey.FLAGS_CHANGED,
-            talkkey.RIGHT_COMMAND,
-            COMMAND | talkkey.RIGHT_COMMAND_DOWN | talkkey.LEFT_COMMAND_DOWN,
+            eventtap.FLAGS_CHANGED,
+            eventtap.RIGHT_COMMAND,
+            COMMAND | eventtap.RIGHT_COMMAND_DOWN | eventtap.LEFT_COMMAND_DOWN,
             OtherInput(),
         ),
         (
-            talkkey.FLAGS_CHANGED,
-            talkkey.RIGHT_COMMAND,
-            COMMAND | talkkey.RIGHT_COMMAND_DOWN | LEFT_SHIFT_ONLY,
+            eventtap.FLAGS_CHANGED,
+            eventtap.RIGHT_COMMAND,
+            COMMAND | eventtap.RIGHT_COMMAND_DOWN | LEFT_SHIFT_ONLY,
             OtherInput(),
         ),
         (
-            talkkey.FLAGS_CHANGED,
-            talkkey.RIGHT_COMMAND,
-            COMMAND | talkkey.RIGHT_COMMAND_DOWN | SHIFT | talkkey.RIGHT_SHIFT_DOWN,
+            eventtap.FLAGS_CHANGED,
+            eventtap.RIGHT_COMMAND,
+            COMMAND | eventtap.RIGHT_COMMAND_DOWN | SHIFT | eventtap.RIGHT_SHIFT_DOWN,
             OtherInput(),
         ),
         # A key typed with Right Command held, as Cmd+C, is typing.
-        (KEY_DOWN, 8, COMMAND | talkkey.RIGHT_COMMAND_DOWN, OtherInput()),
+        (KEY_DOWN, 8, COMMAND | eventtap.RIGHT_COMMAND_DOWN, OtherInput()),
     ],
 )
-def test_each_tapped_event_is_what_it_means_to_the_shortcut(
+def test_each_tapped_event_is_what_it_means_to_push_to_talk(
     kind: int, keycode: int, flags: int, event: KeyEvent
 ) -> None:
-    assert talkkey.event_of(kind, keycode, flags, 5.0) == event
+    assert eventtap.event_of(kind, keycode, flags, 5.0) == event
 
 
 async def held(
     on_move: Callable[[Move], Awaitable[None]], tap: Callable[[Clock, Callable[[KeyEvent], None]], Callable[[], None]]
 ) -> None:
-    """The shortcut stepped over what the talk key's tap hands on, each press's LongPressed and TimedOut among it, as the desk steps it."""
+    """Push-to-talk stepped over what the event tap hands on, each press's LongPressed and TimedOut among it, as the desk steps it."""
     heard: asyncio.Queue[KeyEvent] = asyncio.Queue()
-    shortcut: Shortcut = Idle()
+    push_to_talk: PushToTalk = Idle()
     async with keys.tapped(SYSTEM, heard.put_nowait, tap):
         while True:
-            shortcut, moves = step(shortcut, await heard.get())
+            push_to_talk, moves = step(push_to_talk, await heard.get())
             for move in moves:
                 await on_move(move)
 
 
-async def test_the_talk_key_opens_a_turn_once_held_and_sends_it_on_release(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_push_to_talk_opens_a_turn_once_held_and_sends_it_on_release(monkeypatch: pytest.MonkeyPatch) -> None:
     taps: list[Callable[[KeyEvent], None]] = []
     stopped: list[None] = []
 
@@ -168,7 +168,7 @@ async def test_the_talk_key_opens_a_turn_once_held_and_sends_it_on_release(monke
         taps.append(heard)
         return lambda: stopped.append(None)
 
-    monkeypatch.setattr("hands.voice.shortcut.LONG_PRESS_SECONDS", 0.05)
+    monkeypatch.setattr("hands.voice.pushtotalk.LONG_PRESS_SECONDS", 0.05)
     made: list[Move] = []
     started = asyncio.Event()
 
@@ -197,8 +197,8 @@ async def test_a_turn_held_past_the_limit_is_sent_without_a_release(monkeypatch:
         taps.append(heard)
         return lambda: None
 
-    monkeypatch.setattr("hands.voice.shortcut.LONG_PRESS_SECONDS", 0.05)
-    monkeypatch.setattr("hands.voice.shortcut.MAX_SPEECH_SECONDS", 0.1)
+    monkeypatch.setattr("hands.voice.pushtotalk.LONG_PRESS_SECONDS", 0.05)
+    monkeypatch.setattr("hands.voice.pushtotalk.MAX_SPEECH_SECONDS", 0.1)
     made: list[Move] = []
 
     async def on_move(move: Move) -> None:
@@ -219,8 +219,8 @@ def test_a_run_without_the_input_monitoring_grant_is_refused_at_the_door(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     asked: list[None] = []
-    monkeypatch.setattr(talkkey, "granted", lambda: False)
-    monkeypatch.setattr(talkkey, "ask", lambda: asked.append(None))
+    monkeypatch.setattr(eventtap, "granted", lambda: False)
+    monkeypatch.setattr(eventtap, "ask", lambda: asked.append(None))
     assert main_on_fakes(["--home", str(tmp_path), "run"]) == 1
     assert "has no Input Monitoring grant" in capsys.readouterr().err
     assert asked == [None]
@@ -287,8 +287,8 @@ def test_a_second_run_on_a_home_a_daemon_holds_is_refused_and_leaves_its_heartbe
         # The ticket's repro: the second run is in a terminal without the grant, and is told the daemon runs, not
         # asked for a grant it does not need.
         asked: list[None] = []
-        monkeypatch.setattr(talkkey, "granted", lambda: False)
-        monkeypatch.setattr(talkkey, "ask", lambda: asked.append(None))
+        monkeypatch.setattr(eventtap, "granted", lambda: False)
+        monkeypatch.setattr(eventtap, "ask", lambda: asked.append(None))
         assert main_on_fakes(["--home", str(root), *run]) == 1
         assert f"hands is already running on {root}, as pid {holder.pid}" in capsys.readouterr().err
         assert asked == []

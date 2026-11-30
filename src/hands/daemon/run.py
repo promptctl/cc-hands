@@ -7,11 +7,11 @@ HANDS_HOME when that is set). A Claude Code session is registered when the hands
 plugin is installed and enabled; its hooks are plugin/hooks/hooks.json.
 
 Every heartbeat rewrites ~/.hands/status.json, which `hands status` and the
-menu-bar indicator read. Right Shift held by itself, in any app, is the talk
-key: held for a moment it opens a turn, released it sends it, and any other key
+menu-bar indicator read. Right Shift held by itself, in any app, is
+push-to-talk: held for a moment it opens a turn, released it sends it, and any other key
 or click once the turn is open leaves it open; one before then was typing. It needs the Input Monitoring
 grant, checked before the run starts. `q` in hands' own terminal quits.
-Latency from key release to the first audio out is logged for every turn.
+Latency from a turn's end to the first audio out is logged for every turn.
 """
 
 import asyncio
@@ -92,6 +92,7 @@ from hands.voice.cues import RECEIVED, WORKING, IdleCues, cues
 from hands.voice.deskdriver import loaded
 from hands.voice.devices import follow_devices
 from hands.voice.floor import Floor
+from hands.voice.floorcontrol import FloorControl
 from hands.voice.gallerypage import Gallery
 from hands.voice.keys import drive_quit, tapped
 from hands.voice.library import Library
@@ -105,10 +106,9 @@ from hands.voice.pinnedfile import PinnedCache
 from hands.voice.pipeline import Voice, VoiceConfig, build_voice
 from hands.voice.player import Player
 from hands.voice.progress_instruction import EXPLAIN_INSTRUCTION, EXPLAIN_TIMEOUT_SECONDS
-from hands.voice.ptt import PushToTalk
+from hands.voice.pushtotalk import Move
 from hands.voice.readback import identifier, spoken_name
 from hands.voice.refocus import Refocus
-from hands.voice.shortcut import Move
 from hands.voice.speech import relay
 from hands.voice.summaries import SummaryStore
 from hands.voice.summarising import SUMMARIES_TIMEOUT_SECONDS, keep_summarising
@@ -411,7 +411,7 @@ async def run(
         refocus = Refocus(sessions, home, record)
         # [LAW:one-source-of-truth] one owner of where the user is: the voice's triggers move it, set_modality switches it,
         # and the brain's stage reads it.
-        key = PushToTalk(clock, record)
+        floor_control = FloorControl(clock, record)
         # [LAW:one-source-of-truth] one queue of the cues owed to silence: the tools, the relay, and the turn's receipt owe
         # them, and the run plays them once its speaker is up and quiet.
         idle_cues = IdleCues(clock)
@@ -439,9 +439,9 @@ async def run(
                 store,
                 home,
                 held_summaries,
-                key.switch,
+                floor_control.switch,
                 listening,
-                lambda: key.gate.at_phone,
+                lambda: floor_control.gate.at_phone,
                 config.wake,
                 own,
                 voice_choices,
@@ -453,7 +453,7 @@ async def run(
             # [LAW:single-enforcer] one owner of a switch under way, whether the user asks by voice or on the page.
             switches = Switches(player)
             gallery = Gallery(
-                voices=voice_choices, modes=listening, desk=key, own=own, switches=switches, wake=config.wake
+                voices=voice_choices, modes=listening, desk=floor_control, own=own, switches=switches, wake=config.wake
             )
             # [LAW:no-ambient-temporal-coupling] the model is up before the voice is built around its stage.
             async with mind(
@@ -464,8 +464,8 @@ async def run(
                 brain_door(sessions, home, player, refocus, lambda: idle_cues.owe(WORKING), switches),
                 lambda: as_sent(sessions, home),
                 lambda: front_now(screen, terminals, processes, sessions, environment),
-                lambda: key.modality,
-                lambda: key.opened,
+                lambda: floor_control.modality,
+                lambda: floor_control.opened,
                 refocus,
                 proxy.through,
                 wire,
@@ -491,7 +491,7 @@ async def run(
                             clock,
                             config,
                             minded.llm,
-                            key,
+                            floor_control,
                             player,
                             floor,
                             vocabulary,
@@ -637,7 +637,7 @@ async def converse(
             pipeline.state,
             _wall(clock, voice.audio.output().sounded_at),
             sessions.live_count(),
-            listening=voice.key.gate.turn_open and not deaf,
+            listening=voice.floor_control.gate.turn_open and not deaf,
             degraded=(*((heartbeat.NO_MICROPHONE,) if voice.audio.microphone_lost else ()), *degraded()),
         )
 
@@ -720,7 +720,7 @@ async def converse(
         for cue in cues(taken):
             logger.info(cue.line)
             voice.audio.output().cue(cue)
-        # The indicator reads the key from the heartbeat, so the edge is written now rather than at the next beat.
+        # The indicator reads the gate from the heartbeat, so the edge is written now rather than at the next beat.
         beat()
 
     async def taken_at_desk(taken: Move) -> None:
@@ -733,7 +733,7 @@ async def converse(
         # its streams; the desk is driven from then on.
         await pipeline.started.wait()
         await serve_desk(
-            key=voice.key,
+            floor_control=voice.floor_control,
             modes=modes,
             tapped=tapped,
             microphone=voice.audio.input(),
@@ -749,7 +749,7 @@ async def converse(
         )
 
     async def answer_the_phone_once_started() -> None:
-        # As for the talk key: a call is taken once the pipeline is up to hear it.
+        # As for push-to-talk: a call is taken once the pipeline is up to hear it.
         await pipeline.started.wait()
 
         async def cue_the_phone() -> None:
@@ -768,7 +768,8 @@ async def converse(
                 asyncio.TaskGroup() as phone_tasks,
             ):
                 phone_tasks.create_task(
-                    follow_the_phone(clock, voice.key, voice.phone, turn_detector, record), name="the phone's turns"
+                    follow_the_phone(clock, voice.floor_control, voice.phone, turn_detector, record),
+                    name="the phone's turns",
                 )
                 phone_tasks.create_task(
                     serve_phone(
@@ -799,7 +800,7 @@ async def converse(
             await voice.phone.stop()
 
     async def cue_silence_once_started() -> None:
-        # As for the talk key: a cue is played on a stream the pipeline has opened, so what is owed before then waits.
+        # As for push-to-talk: a cue is played on a stream the pipeline has opened, so what is owed before then waits.
         await pipeline.started.wait()
         await idle_cues.keep_playing(voice.audio.output(), record)
 
@@ -823,7 +824,7 @@ async def converse(
         "hold Right Shift to talk, release to send. Triple tap Right Command for the wake word, Right Shift for conversation mode."
     )
     if sys.stdin.isatty():
-        quit_key = asyncio.create_task(drive_quit(lambda: stop.tell(QuitKey())), name="the terminal quit key")
+        quit_key = asyncio.create_task(drive_quit(lambda: stop.tell(QuitKey())), name="the terminal quit floor_control")
         quit_key.add_done_callback(stop_if_failed)
         background.append(quit_key)
         logger.info("q: quit.")
@@ -836,7 +837,7 @@ async def converse(
     quitting = asyncio.create_task(stop.wait())
     try:
         await asyncio.wait({pipeline_run, quitting}, return_when=asyncio.FIRST_COMPLETED)
-        # A run told to stop takes no more turns: the key stops being watched before the pipeline tears down, not after.
+        # A run told to stop takes no more turns: push-to-talk stops being watched before the pipeline tears down, not after.
         await cancel_and_wait(talk_key)
         await cancel_and_wait(phone)
         # [LAW:no-ambient-temporal-coupling] the follower holds the streams while it reopens them, and Pipecat's

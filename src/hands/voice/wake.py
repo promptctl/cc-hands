@@ -1,4 +1,4 @@
-"""The wake word: in the desk's wake word mode (`hands.voice.desk`), saying it opens a turn with no hand on the key,
+"""The wake word: in the desk's wake word mode (`hands.voice.desk`), saying it opens a turn with no hand on push-to-talk,
 and end-of-turn detection closes it, with the models conversation mode hears with (`hands.voice.deskdriver`).
 
 The word is config.toml's (`hands.daemon.config`): one of openWakeWord's own, "Hey Jarvis" unless another is named, or
@@ -14,7 +14,7 @@ of it, are in the turn.
 On the Mac's own microphone and speakers, hands' voice left over from the canceller can say the wake word as the user
 would, and a turn opened over it would cut the reply off on hands' own word and send the brain hands' voice as the
 user's. There, a wake with hands' voice in what the turn would keep opens nothing (`hands.voice.desk`): hands said it, or
-the user said it over hands, and the talk key still cuts in.
+the user said it over hands, and push-to-talk still cuts in.
 """
 
 import asyncio

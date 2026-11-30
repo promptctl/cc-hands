@@ -3,8 +3,8 @@ and hands' own options, the
 listening mode, the modality, and the model it runs on, set from the same page.
 
 Served beside the phone's page, on its port and under its token (`hands.voice.phonepage`, `hands.voice.bearerroute`). Each choice
-is the one its by-voice tool makes: the voices are `hands.voice.voices`', the listening mode is the desk's, the modality is the
-push-to-talk key's, and the model is switched as `hands.voice.modelswitch` switches it, so a choice on the page and one
+is the one its by-voice tool makes: the voices are `hands.voice.voices`', the listening mode is the desk's, the modality is
+floor control's, and the model is switched as `hands.voice.modelswitch` switches it, so a choice on the page and one
 by voice are the same change.
 """
 

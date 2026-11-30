@@ -184,7 +184,7 @@ async def page() -> AsyncGenerator[Page]:
 
 
 @pytest.mark.outside
-async def test_the_page_is_served_and_its_reads_and_choices_need_the_phones_key(page: Page) -> None:
+async def test_the_page_is_served_and_its_reads_and_choices_need_the_phones_token(page: Page) -> None:
     shown = await page.client.get("/gallery")
     body = await shown.text()
     assert shown.status == 200

@@ -261,7 +261,7 @@ call and the notification's `<summary>` always name the job.
 Speakers and microphone share a room. An open mic during playback feeds the pipeline's
 own speech back in as your next utterance.
 
-**Rule:** the push-to-talk gate closes the mic unless the key is held; VAD is off.
+**Rule:** the gate closes the mic unless push-to-talk is held; VAD is off.
 
 ### 23. "That part" can't be resolved
 
