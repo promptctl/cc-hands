@@ -202,8 +202,8 @@ Need 1. The acts a keyboard performs that the foundation does not yet cover.
 - **One turn summary.** Every finished turn is summarised once, and that summary is
   what the user hears of it: as the turn finishes for every session with finished
   turns told, briefly or in full, or for a watched session with them off, and when the
-  user asks for it (`tell_turn`) otherwise; a muted session's, or any while hands is
-  quiet, only when asked. A session is watched,
+  user asks for it (`tell_turn`) otherwise; a muted session's, or any under do not
+  disturb, only when asked. A session is watched,
   normal, or muted by `set_overlay`. Both settings are set by voice and hold
   across restarts. Nothing is said of a session that sits at its prompt
   (hands-narration-2mc.d52).
@@ -237,7 +237,7 @@ Need 3. How several sessions share one ear.
   happened, whether or not hands said it.
 - **What hands says unprompted.** One control, `attention`: finished turns, the
   focused session's progress, and a session ending, each on or off and at a level, and
-  quiet, under which only what blocks speaks and everything else waits to be asked
+  do not disturb, under which only what blocks speaks and everything else waits to be asked
   for. Set in one short utterance, from the next thing hands would say, across
   restarts. Built: tests/test_attention.py, tests/test_progress.py,
   tests/test_narrator.py; not verified live.

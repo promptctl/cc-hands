@@ -5240,7 +5240,7 @@
       "column": 33,
       "path": "src/hands/sessions/attention.py",
       "name": "bad-argument-type",
-      "concise_description": "Unpacked keyword argument `Literal['brief', 'full', 'off', 'on']` is not assignable to parameter `quiet` with type `Literal['off', 'on']` in function `hands.core.attention.Attention.__replace__`",
+      "concise_description": "Unpacked keyword argument `Literal['brief', 'full', 'off', 'on']` is not assignable to parameter `do_not_disturb` with type `Literal['off', 'on']` in function `hands.core.attention.Attention.__replace__`",
       "severity": "error"
     },
     {
@@ -5324,7 +5324,7 @@
       "column": 31,
       "path": "src/hands/sessions/attention.py",
       "name": "bad-argument-type",
-      "concise_description": "Unpacked keyword argument `Literal['brief', 'full', 'off', 'on']` is not assignable to parameter `quiet` with type `Literal['off', 'on']` in function `hands.core.attention.Attention.__replace__`",
+      "concise_description": "Unpacked keyword argument `Literal['brief', 'full', 'off', 'on']` is not assignable to parameter `do_not_disturb` with type `Literal['off', 'on']` in function `hands.core.attention.Attention.__replace__`",
       "severity": "error"
     },
     {
@@ -5408,7 +5408,7 @@
       "column": 33,
       "path": "src/hands/sessions/attention.py",
       "name": "bad-argument-type",
-      "concise_description": "Unpacked keyword argument `Literal['brief', 'full', 'off', 'on']` is not assignable to parameter `quiet` with type `Literal['off', 'on']` in function `hands.core.attention.Attention.__replace__`",
+      "concise_description": "Unpacked keyword argument `Literal['brief', 'full', 'off', 'on']` is not assignable to parameter `do_not_disturb` with type `Literal['off', 'on']` in function `hands.core.attention.Attention.__replace__`",
       "severity": "error"
     },
     {
@@ -20354,6 +20354,13 @@
       "path": "tests/test_attention.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_attention.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {

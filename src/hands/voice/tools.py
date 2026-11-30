@@ -796,8 +796,8 @@ def attention_tool(home: Home) -> Tool[Result]:
           set: permission_denied, auto mode refusing a call; subagent_start and subagent_stop, a subagent the session
           started starting and finishing; task_completed, a task on its list marked done; config_change, its settings
           or skills changing; pre_compact, its context about to be compacted; clear, a /clear.
-        - quiet: on holds everything above, whatever its level, until it is off again, and leaves the levels as they
-          were. "Be quiet for a while" is quiet on; "you can talk again" is quiet off.
+        - do_not_disturb: on holds everything above, whatever its level, until it is off again, and leaves the levels
+          as they were. "Be quiet for a while" is do_not_disturb on; "you can talk again" is do_not_disturb off.
         What a session asks, a permission, a question, or a plan, is said whatever is set: it needs an answer.
 
         Call this as soon as the user says what they want to hear more or less of, mapping their words to the nearest
@@ -1229,9 +1229,9 @@ def _overlay_readback(name: str, attention: Attention, overlay: Overlay) -> str:
                 "watched": f"I'll tell you each turn {name} finishes.",
                 "finished": f"I'll tell you each turn {name} finishes, as I tell every session's.",
             }[why]
-        case Withheld(why="quiet"):
-            # What quiet holds is told as it is set once hands talks again, so that is said too.
-            return f"For now I'm keeping quiet and holding {name}'s turns. After that, {_overlay_readback(name, replace(attention, quiet='off'), overlay)}"
+        case Withheld(why="do_not_disturb"):
+            # What do not disturb holds is told as it is set once it is off, so that is said too.
+            return f"Do not disturb is on, so I'm holding {name}'s turns. Once it is off, {_overlay_readback(name, replace(attention, do_not_disturb='off'), overlay)}"
         case Withheld(why=why):
             return {
                 "off": f"I'll hold {name}'s turns until you ask for one.",

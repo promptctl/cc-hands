@@ -419,7 +419,7 @@ every finished turn. What hands says unprompted is one control, `Attention`
 (`hands/core/attention.py`), kept in `~/.hands/attention.json` as only the kinds the user set,
 so a kind never set follows its default: a level for each kind it
 says unasked — finished turns, the focused session's progress, a session ending — and
-quiet, which holds all of them without touching their levels. `delivery`, `progress_route`,
+do not disturb, which holds all of them without touching their levels. `delivery`, `progress_route`,
 and `ended_route` are the tables over it and the overlay; a muted session's turn is held
 whatever is set, until the user asks for it through `tell_turn`. The user sets the overlay
 by voice with `set_overlay`, and what is said unprompted with `attention` or
@@ -1166,7 +1166,7 @@ stage both read. Every words a prompt hook takes that are not filed under a turn
 its own: hands' typed words, or a kind `OPENERS` knows (`notified`, a background task's result), or any other. The hook
 holds Claude Code until hands has applied it, so a turn's id is known before its first request leaves, and the stage
 opens its own turn for it from `Brain.current()`: the user's turn where hands' words opened it, else a turn nobody waits
-on, spoken unless hands is quiet, which keeps what it withheld on its event. A telling ends the open turn it shares an id
+on, spoken unless do not disturb is on, which keeps what it withheld on its event. A telling ends the open turn it shares an id
 with, by the ids it carries (`Summarise.ids`, the told turn's every id as it was decided), however it was told: under a
 flushed id, or naming none. Words still waiting in Claude Code's queue at a telling, hands' or a task's result, run as
 the turn behind it, which no hook opens; it is named by the first telling no open turn shares an id with. hands' words
@@ -1177,7 +1177,7 @@ so a turn typed behind one Claude Code opened itself never speaks over it. The w
 anyone waited on it (`origin`), what opened it (`opener`), and how its end was matched (`matched`). A turn is typed at once,
 even while a turn Claude Code opened itself runs: Claude Code queues the words behind it, and they run in it or as the
 turn behind it, so the typed turn's take is bounded from its typing. hands' words filed into a turn nobody waited on
-are spoken while hands is quiet (`ClaudeTurn.awaited`), and so is that turn's failure; otherwise quiet holds both. A
+are spoken under do not disturb (`ClaudeTurn.awaited`), and so is that turn's failure; otherwise do not disturb holds both. A
 stop that clears Claude Code's queue ends every turn of `ClaudeTurns` still open as `Unran`, since no telling will. A typed
 turn rides the turn of `ClaudeTurns` that answers it (`Brain._ride`), and whatever ends that one ends the typed turn with it; stopping a turn
 Claude Code opened itself stops the typed turn queued in it. A telling of a turn already over ends nothing, and the turn
@@ -2198,7 +2198,7 @@ turn. Two more cues are for silence: a high rising pair when a turn's words go
 to the brain, which a clip that heard nothing or was dropped never reaches,
 and one steady tone when hands acts: at each call of one of its tools but `stay_silent`,
 and at each burst of progress that is heard, so never another session's, a muted one's,
-or any while hands is quiet. They are owed into one queue and played once nobody is
+or any under do not disturb. They are owed into one queue and played once nobody is
 speaking, as Pipecat's started and stopped speaking frames say for hands and for the
 user, and once the cue's spacing since it last played is up: the working tone sounds at
 most every two seconds, the receipt is never held behind it, and what is owed meanwhile
@@ -2430,8 +2430,8 @@ address's fragment, which a browser never sends with the page request. `hands ph
 prints the addresses with the token, the first as a QR code. aiortc never notices a
 browser closed outright, so a page that sends nothing for `IDLE_TIMEOUT_SECONDS` is hung up:
 it sends a message every 20 ms for as long as it is open. Those messages are the pipeline's clock, each one a frame, and
-what is in one depends on whether a turn is open: inside a turn, the microphone as 16-bit audio; outside one, a `quiet`,
-`{"kind": "quiet", "samples": N}`, which counts the samples the page held back and carries none of them, and which `Phone`
+what is in one depends on whether a turn is open: inside a turn, the microphone as 16-bit audio; outside one, a `silence`,
+`{"kind": "silence", "samples": N}`, which counts the samples the page held back and carries none of them, and which `Phone`
 hears as that much silence at the call's rate, through the path audio takes. No microphone sample leaves the phone outside
 a turn: a press and a release each wait for the tap's mark to come back, which ends the message being gathered, so what
 was gathered before a press goes as a count and what was gathered before a release goes as audio, ahead of `release`. A

@@ -272,7 +272,7 @@ class _Turn:
     # The turn of the stage's that said what this one asked, where hands' words were filed into a turn Claude Code
     # opened itself: this one hears no request of its own, and ends as that one does.
     joined: "_Turn | None" = None
-    # What the brain said in a turn nobody waited on while hands was quiet: kept on its event, never spoken.
+    # What the brain said in a turn nobody waited on under do not disturb: kept on its event, never spoken.
     withheld: list[str] = field(default_factory=list[str])
     # The requests on the wire that are this turn's own, in the order they left.
     exchanges: list[str] = field(default_factory=list[str])
@@ -341,14 +341,14 @@ class _Turn:
     voicing: tuple[str, int] | None = None
     # Whether what the turn says is withheld now: then nothing of it is to be heard, however it streams.
     withholding: bool = False
-    # Whether hands was quiet as the turn first said something, read once for a turn nobody asked.
-    quiet: bool | None = None
+    # Whether do not disturb was on as the turn first said something, read once for a turn nobody asked.
+    do_not_disturb: bool | None = None
     # How many points the turn has put to the user, and how many of them the speaker has played: its cursor through
     # what the brain said and asked.
     marked: int = 0
     reached: int = 0
     # What the speaker has taken off `said` and not yet spoken or withheld, whether it waits on the floor or on the read of
-    # the quiet setting: a cut cancels the speaker there, so it was neither spoken nor left on `said`, and no note of the
+    # the do not disturb setting: a barge-in cancels the speaker there, so it was neither spoken nor left on `said`, and no note of the
     # unheard found it. Set only by `_take`.
     in_hand: str | _Point | _Aside | None = None
     # Hands' lines given while a text block streams, which follow it once it ends, never through the middle of it.
@@ -793,7 +793,7 @@ class BrainStage(FrameProcessor):
                 self._untold.insert(0, note)
             await self._say_fallback(fallback)
             # [LAW:single-enforcer] a failure is spoken as the turn's words are (`_heard`): never for a turn nobody asked
-            # while hands is quiet. It is the turn's event's either way.
+            # under do not disturb. It is the turn's event's either way.
             if await self._heard(turn):
                 await self.push_error(failed)  # (untyped in Pipecat)
             return failed
@@ -932,7 +932,7 @@ class BrainStage(FrameProcessor):
                     # Nothing of it is played, so it is reached as it is taken: no barge-in finds it still to hear.
                     turn.reach(point)
                 case _Aside(line=line, since=since):
-                    # Hands' answer to the user's own words, which quiet holds nothing of: said, alone.
+                    # Hands' answer to the user's own words, which do not disturb holds nothing of: said, alone.
                     turn.asides.append((line, _ms(self._clock.now() - since)))
                     await self._floor.wait()
                     await self.push_frame(line_frame(hands_says(line), append_to_context=False))
@@ -965,7 +965,7 @@ class BrainStage(FrameProcessor):
 
     async def _heard(self, turn: _Turn) -> bool:
         """Whether what a turn says is spoken: always for a turn someone asked, and for one nobody asked once hands' words
-        are filed into it (`ClaudeTurn.awaited`); else unless hands is quiet, which holds everything it would say unprompted."""
+        are filed into it (`ClaudeTurn.awaited`); else unless do not disturb is on, which holds everything it would say unprompted."""
         match turn.asker:
             case UserAsked() | HandsAsked():
                 return True
@@ -973,9 +973,9 @@ class BrainStage(FrameProcessor):
                 if turn.running is not None and turn.running.awaited:
                     return True
                 # Read once a turn: the setting as the turn began to speak holds for all it says.
-                if turn.quiet is None:
-                    turn.quiet = (await set_to(self._aloud)).quiet != "off"
-                return not turn.quiet
+                if turn.do_not_disturb is None:
+                    turn.do_not_disturb = (await set_to(self._aloud)).do_not_disturb != "off"
+                return not turn.do_not_disturb
 
     async def _take(self, turn: _Turn) -> str | _Point | _Aside | None:
         """What the turn says next, off `said` and into `in_hand` in one step: a cut that cancels the speaker anywhere before

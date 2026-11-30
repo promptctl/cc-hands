@@ -396,7 +396,7 @@ def test_skipping_the_last_sentence_says_so() -> None:
     assert said(skip(played("A.", "B.", "done", "cut"))[1]) == (hands_says("That was the last of it."),)
 
 
-async def test_a_barge_in_on_a_quiet_speaker_is_a_line_that_cut_nothing_off() -> None:
+async def test_a_barge_in_on_an_idle_speaker_is_a_line_that_cut_nothing_off() -> None:
     recorded: list[Entry] = []
     async with stood(Player(recorded.append)) as (run, heard):
         await run.worker.queue_frame(InterruptionFrame())

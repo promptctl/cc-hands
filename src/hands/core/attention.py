@@ -1,8 +1,8 @@
 """What reaches the ear unasked: what the user set hands to say of its own accord, each session's overlay, and the
 tables that route a finished turn, a session's progress, and a session ending by them.
 
-[LAW:one-source-of-truth] one control: every kind of thing hands says unprompted has its level here, and quiet is one
-setting of the same value, never a switch beside it. What a session asks (a permission, a question, a plan) is no kind
+[LAW:one-source-of-truth] one control: every kind of thing hands says unprompted has its level here, and do not disturb
+is one setting of the same value, never a switch beside it. What a session asks (a permission, a question, a plan) is no kind
 here: it needs an answer, and the session waits on it until one comes, so it is spoken whatever is set.
 """
 
@@ -32,8 +32,8 @@ Switch = Literal["on", "off"]
 class Attention:
     """What hands says unprompted, by kind: each turn a session finishes, the focused session's progress as it works,
     a session ending, and each Claude Code hook hands only passes on (hands.core.occurrences), named after its hook.
-    Quiet holds all of it, whatever its level, until the user lets hands talk again, and leaves the levels as they were
-    set, so talking again is back to them.
+    Do not disturb holds all of it, whatever its level, until the user turns it off, and leaves the levels as they were
+    set, so turning it off is back to them.
 
     Every finished turn told was too much to sit through with several sessions (the user's decision, 2026-09-26), and
     the focused session's steps, said as it took them, told them nothing they could use (2026-10-05). A hook is heard
@@ -43,7 +43,7 @@ class Attention:
     finished: Level = "off"
     progress: Level = "off"
     ended: Switch = "on"
-    quiet: Switch = "off"
+    do_not_disturb: Switch = "off"
     permission_denied: Level = "off"
     subagent_start: Level = "off"
     subagent_stop: Level = "off"
@@ -58,7 +58,7 @@ Kind = Literal[
     "finished",
     "progress",
     "ended",
-    "quiet",
+    "do_not_disturb",
     "permission_denied",
     "subagent_start",
     "subagent_stop",
@@ -71,7 +71,7 @@ Kind = Literal[
 
 # What decided how a finished turn reaches the user. Told as it finishes, how much of it, and why: finished turns are
 # set to be told, or the session is watched. Withheld until the user asks for it (tell_turn, catch_up), and why: finished
-# turns are off, the session is muted, or hands is quiet. One summary is made whichever it is; only who hears it when differs.
+# turns are off, the session is muted, or do not disturb is on. One summary is made whichever it is; only who hears it when differs.
 @dataclass(frozen=True)
 class Spoken:
     amount: Amount
@@ -80,21 +80,21 @@ class Spoken:
 
 @dataclass(frozen=True)
 class Withheld:
-    why: Literal["off", "muted", "quiet"]
+    why: Literal["off", "muted", "do_not_disturb"]
 
 
 Delivery = Spoken | Withheld
 
 
 def delivery(attention: Attention, overlay: Overlay) -> Delivery:
-    """How a finished turn reaches the user: never unasked from a muted session or while quiet; a watched session's as
+    """How a finished turn reaches the user: never unasked from a muted session or under do not disturb; a watched session's as
     finished turns are set to be told, and all of it when they are off; any other's as they are set."""
     # [LAW:dataflow-not-control-flow] a table over the settings, every combination a row the type checker holds to.
-    match attention.quiet, overlay, attention.finished:
+    match attention.do_not_disturb, overlay, attention.finished:
         case _, "muted", _:
             return Withheld("muted")
         case "on", _, _:
-            return Withheld("quiet")
+            return Withheld("do_not_disturb")
         case "off", "watched", "off":
             return Spoken("full", "watched")
         case "off", "watched", ("brief" | "full") as amount:
@@ -112,9 +112,9 @@ Route = Amount | Literal["note"]
 
 def progress_route(attention: Attention, focused: bool, overlay: Overlay) -> Route:
     """The focused session is heard working, as its progress is set to be; any other is noted, and a muted one is noted
-    even when focused, as all of it is while quiet."""
+    even when focused, as all of it is under do not disturb."""
     # [LAW:dataflow-not-control-flow] a table over the settings, the focus and the overlay, every row type-checked.
-    match attention.quiet, overlay, focused, attention.progress:
+    match attention.do_not_disturb, overlay, focused, attention.progress:
         case "on", _, _, _:
             return "note"
         case "off", "muted", _, _:
@@ -132,8 +132,8 @@ EndedRoute = Literal["said", "note"]
 
 
 def ended_route(attention: Attention) -> EndedRoute:
-    """A session ending is said, unless that is off or hands is quiet; it is in the audit log either way, for catch_up."""
-    match attention.quiet, attention.ended:
+    """A session ending is said, unless that is off or do not disturb is on; it is in the audit log either way, for catch_up."""
+    match attention.do_not_disturb, attention.ended:
         case "off", "on":
             return "said"
         case "on", _:
@@ -144,9 +144,9 @@ def ended_route(attention: Attention) -> EndedRoute:
 
 def occurrence_route(attention: Attention, overlay: Overlay, level: Level) -> Route:
     """How something a session's hook said reaches the user, `level` being how its kind is set: said for any session,
-    focused or not, unless it is muted or hands is quiet."""
+    focused or not, unless it is muted or do not disturb is on."""
     # [LAW:dataflow-not-control-flow] a table over the settings and the overlay, every row type-checked.
-    match attention.quiet, overlay, level:
+    match attention.do_not_disturb, overlay, level:
         case "on", _, _:
             return "note"
         case "off", "muted", _:

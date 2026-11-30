@@ -906,7 +906,7 @@ async def test_a_chunk_queued_behind_a_cue_is_played_after_the_cue(devices: Rig)
     ]  # the order the room hears them, and the canceller with it
 
 
-async def test_the_speaker_is_quiet_while_neither_hands_nor_the_user_is_speaking(
+async def test_the_speaker_is_idle_while_neither_hands_nor_the_user_is_speaking(
     monkeypatch: pytest.MonkeyPatch, devices: Rig
 ) -> None:
     pushed: list[Frame] = []
