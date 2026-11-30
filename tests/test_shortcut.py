@@ -17,7 +17,7 @@ from hands.daemon import cli
 from hands.sessions import audit
 from hands.sessions.home import Home
 from hands.voice import keys, talkkey
-from hands.voice.shortcut import CommandPressed, CommandReleased, Idle, KeyEvent, Move, Overlong, Pressed, Released, Ripe, Shortcut, Typed, step
+from hands.voice.shortcut import CommandPressed, CommandReleased, Idle, KeyEvent, LongPressed, Move, OtherInput, Pressed, Released, Shortcut, TimedOut, step
 
 
 def moves(events: Sequence[KeyEvent]) -> list[Move]:
@@ -33,32 +33,32 @@ def moves(events: Sequence[KeyEvent]) -> list[Move]:
     ("events", "made"),
     [
         # Held alone long enough to mean talk, then released: a whole turn, sent.
-        ([Pressed(1.0), Ripe(1.0), Released()], ["arm", "start", "stop"]),
+        ([Pressed(1.0), LongPressed(1.0), Released()], ["arm", "start", "stop"]),
         # A quick tap opens the microphone and closes it again: no turn.
-        ([Pressed(1.0), Released(), Ripe(1.0)], ["arm", "disarm"]),
+        ([Pressed(1.0), Released(), LongPressed(1.0)], ["arm", "disarm"]),
         # A capital typed with Right Shift never starts a turn, however long the key is then held.
-        ([Pressed(1.0), Typed(), Ripe(1.0), Released()], ["arm", "disarm"]),
+        ([Pressed(1.0), OtherInput(), LongPressed(1.0), Released()], ["arm", "disarm"]),
         # A key, a click or a scroll during a started turn leaves it open: its release sends it, or the limit does.
-        ([Pressed(1.0), Ripe(1.0), Typed(), Typed(), Released()], ["arm", "start", "stop"]),
-        ([Pressed(1.0), Ripe(1.0), Typed(), Overlong(1.0), Released()], ["arm", "start", "timeout"]),
-        # A Ripe left over from an earlier press does not open the press after it; its own Ripe does.
-        ([Pressed(1.0), Released(), Pressed(1.1), Ripe(1.0), Released()], ["arm", "disarm", "arm", "disarm"]),
-        ([Pressed(1.0), Released(), Pressed(1.1), Ripe(1.0), Ripe(1.1), Released()], ["arm", "disarm", "arm", "start", "stop"]),
+        ([Pressed(1.0), LongPressed(1.0), OtherInput(), OtherInput(), Released()], ["arm", "start", "stop"]),
+        ([Pressed(1.0), LongPressed(1.0), OtherInput(), TimedOut(1.0), Released()], ["arm", "start", "timeout"]),
+        # A LongPressed left over from an earlier press does not open the press after it; its own LongPressed does.
+        ([Pressed(1.0), Released(), Pressed(1.1), LongPressed(1.0), Released()], ["arm", "disarm", "arm", "disarm"]),
+        ([Pressed(1.0), Released(), Pressed(1.1), LongPressed(1.0), LongPressed(1.1), Released()], ["arm", "disarm", "arm", "start", "stop"]),
         # Right Command pressed while Right Shift is held makes it Shift, as any modifier does; its release is nothing.
         ([CommandPressed(1.0), CommandReleased()], []),
         # Typing with Right Shift up is nothing to the turn.
-        ([Typed(), Typed()], []),
+        ([OtherInput(), OtherInput()], []),
         # A press that finds the key already down proves a release went by unseen: an open turn is sent, as that
         # release would have sent it, and the press starts afresh, from Typing too.
-        ([Pressed(1.0), Ripe(1.0), Pressed(2.0), Ripe(2.0), Released()], ["arm", "start", "stop", "arm", "start", "stop"]),
-        ([Pressed(1.0), Typed(), Pressed(2.0), Ripe(2.0), Released()], ["arm", "disarm", "arm", "start", "stop"]),
+        ([Pressed(1.0), LongPressed(1.0), Pressed(2.0), LongPressed(2.0), Released()], ["arm", "start", "stop", "arm", "start", "stop"]),
+        ([Pressed(1.0), OtherInput(), Pressed(2.0), LongPressed(2.0), Released()], ["arm", "disarm", "arm", "start", "stop"]),
         # A turn open past the limit is sent as it stands, and the release after it, whenever it comes, sends nothing more.
-        ([Pressed(1.0), Ripe(1.0), Overlong(1.0), Released()], ["arm", "start", "timeout"]),
+        ([Pressed(1.0), LongPressed(1.0), TimedOut(1.0), Released()], ["arm", "start", "timeout"]),
         # The limit counts only for the press it was scheduled for, and a turn already sent has nothing left to send.
-        ([Pressed(1.0), Released(), Pressed(2.0), Ripe(2.0), Overlong(1.0), Released()], ["arm", "disarm", "arm", "start", "stop"]),
-        ([Pressed(1.0), Ripe(1.0), Released(), Overlong(1.0)], ["arm", "start", "stop"]),
+        ([Pressed(1.0), Released(), Pressed(2.0), LongPressed(2.0), TimedOut(1.0), Released()], ["arm", "disarm", "arm", "start", "stop"]),
+        ([Pressed(1.0), LongPressed(1.0), Released(), TimedOut(1.0)], ["arm", "start", "stop"]),
         # After a turn typed through, the key works again from the next press.
-        ([Pressed(1.0), Ripe(1.0), Typed(), Released(), Pressed(2.0), Ripe(2.0), Released()], ["arm", "start", "stop", "arm", "start", "stop"]),
+        ([Pressed(1.0), LongPressed(1.0), OtherInput(), Released(), Pressed(2.0), LongPressed(2.0), Released()], ["arm", "start", "stop", "arm", "start", "stop"]),
     ],
 )
 def test_the_shortcut_moves_the_turn(events: list[KeyEvent], made: list[Move]) -> None:
@@ -78,22 +78,22 @@ COMMAND = 0x100000  # kCGEventFlagMaskCommand, set by either Command
         # Right Shift let go while Left Shift is still held: the Shift flag stays, Right Shift's own bit goes.
         (talkkey.FLAGS_CHANGED, talkkey.RIGHT_SHIFT, LEFT_SHIFT_ONLY, Released()),
         (talkkey.FLAGS_CHANGED, talkkey.RIGHT_SHIFT, 0, Released()),
-        (talkkey.FLAGS_CHANGED, 56, LEFT_SHIFT_ONLY, Typed()),  # Left Shift
-        (KEY_DOWN, 0, talkkey.RIGHT_SHIFT_DOWN, Typed()),  # A, as Shift+A
+        (talkkey.FLAGS_CHANGED, 56, LEFT_SHIFT_ONLY, OtherInput()),  # Left Shift
+        (KEY_DOWN, 0, talkkey.RIGHT_SHIFT_DOWN, OtherInput()),  # A, as Shift+A
         # Right Shift pressed inside a chord, Cmd already down (Cmd+Shift+4), is Shift, not talk.
-        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_SHIFT, SHIFT | talkkey.RIGHT_SHIFT_DOWN | 0x100000, Typed()),
-        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_SHIFT, SHIFT | talkkey.RIGHT_SHIFT_DOWN | 0x2, Typed()),
+        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_SHIFT, SHIFT | talkkey.RIGHT_SHIFT_DOWN | 0x100000, OtherInput()),
+        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_SHIFT, SHIFT | talkkey.RIGHT_SHIFT_DOWN | 0x2, OtherInput()),
         # A shift-click and a shift-scroll are Shift too.
-        *((kind, 0, SHIFT | talkkey.RIGHT_SHIFT_DOWN, Typed()) for kind in talkkey.WATCHED_KINDS[2:]),
+        *((kind, 0, SHIFT | talkkey.RIGHT_SHIFT_DOWN, OtherInput()) for kind in talkkey.WATCHED_KINDS[2:]),
         # Right Command alone, down and up: its own bit and the Command mask, then neither.
         (talkkey.FLAGS_CHANGED, talkkey.RIGHT_COMMAND, COMMAND | talkkey.RIGHT_COMMAND_DOWN, CommandPressed(5.0)),
         (talkkey.FLAGS_CHANGED, talkkey.RIGHT_COMMAND, 0, CommandReleased()),
         # Right Command in a chord, with Left Command or Shift already down, is a shortcut's, not a tap.
-        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_COMMAND, COMMAND | talkkey.RIGHT_COMMAND_DOWN | talkkey.LEFT_COMMAND_DOWN, Typed()),
-        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_COMMAND, COMMAND | talkkey.RIGHT_COMMAND_DOWN | LEFT_SHIFT_ONLY, Typed()),
-        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_COMMAND, COMMAND | talkkey.RIGHT_COMMAND_DOWN | SHIFT | talkkey.RIGHT_SHIFT_DOWN, Typed()),
+        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_COMMAND, COMMAND | talkkey.RIGHT_COMMAND_DOWN | talkkey.LEFT_COMMAND_DOWN, OtherInput()),
+        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_COMMAND, COMMAND | talkkey.RIGHT_COMMAND_DOWN | LEFT_SHIFT_ONLY, OtherInput()),
+        (talkkey.FLAGS_CHANGED, talkkey.RIGHT_COMMAND, COMMAND | talkkey.RIGHT_COMMAND_DOWN | SHIFT | talkkey.RIGHT_SHIFT_DOWN, OtherInput()),
         # A key typed with Right Command held, as Cmd+C, is typing.
-        (KEY_DOWN, 8, COMMAND | talkkey.RIGHT_COMMAND_DOWN, Typed()),
+        (KEY_DOWN, 8, COMMAND | talkkey.RIGHT_COMMAND_DOWN, OtherInput()),
     ],
 )
 def test_each_tapped_event_is_what_it_means_to_the_shortcut(kind: int, keycode: int, flags: int, event: KeyEvent) -> None:
@@ -101,7 +101,7 @@ def test_each_tapped_event_is_what_it_means_to_the_shortcut(kind: int, keycode: 
 
 
 async def held(on_move: Callable[[Move], Awaitable[None]], tap: Callable[[Clock, Callable[[KeyEvent], None]], Callable[[], None]]) -> None:
-    """The shortcut stepped over what the talk key's tap hands on, each press's Ripe and Overlong among it, as the desk steps it."""
+    """The shortcut stepped over what the talk key's tap hands on, each press's LongPressed and TimedOut among it, as the desk steps it."""
     heard: asyncio.Queue[KeyEvent] = asyncio.Queue()
     shortcut: Shortcut = Idle()
     async with keys.tapped(SYSTEM, heard.put_nowait, tap):
@@ -119,7 +119,7 @@ async def test_the_talk_key_opens_a_turn_once_held_and_sends_it_on_release(monke
         taps.append(heard)
         return lambda: stopped.append(None)
 
-    monkeypatch.setattr("hands.voice.shortcut.SHORTCUT_SECONDS", 0.05)
+    monkeypatch.setattr("hands.voice.shortcut.LONG_PRESS_SECONDS", 0.05)
     made: list[Move] = []
     started = asyncio.Event()
 
@@ -150,8 +150,8 @@ async def test_a_turn_held_past_the_limit_is_sent_without_a_release(monkeypatch:
         taps.append(heard)
         return lambda: None
 
-    monkeypatch.setattr("hands.voice.shortcut.SHORTCUT_SECONDS", 0.05)
-    monkeypatch.setattr("hands.voice.shortcut.TURN_LIMIT_SECONDS", 0.1)
+    monkeypatch.setattr("hands.voice.shortcut.LONG_PRESS_SECONDS", 0.05)
+    monkeypatch.setattr("hands.voice.shortcut.MAX_SPEECH_SECONDS", 0.1)
     made: list[Move] = []
 
     async def on_move(move: Move) -> None:

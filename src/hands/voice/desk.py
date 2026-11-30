@@ -30,7 +30,7 @@ from hands.voice.handsvoice import HandsQuiet, HandsSpeaking, HandsVoice
 from hands.voice.listening import Asker, Level, Listens
 from hands.voice.shortcut import Arming as KeyArming, Idle, Instant, KeyEvent, Move, Shortcut, Talking as KeyTalking, Typing, step as shortcut_step
 from hands.voice.taps import TapKey, Taps, counted
-from hands.voice.voiceturn import Ended, Going, Judging, NothingAsked, SpeechStarted, SpeechStarting, SpeechStopped, Speaking, Told, Turn, TurnEnded, TurnId, TurnTooLong, Waiting
+from hands.voice.voiceturn import Ended, Going, Judging, MaxSpeechTimeout, NoInputTimeout, Speaking, SpeechStarted, SpeechStarting, SpeechStopped, Told, Turn, TurnEnded, TurnId, Waiting
 
 # Who chose a level: the start, the level the run starts at; a triple tap, toggling it; or whoever asked for it by name.
 Chooser = Literal["start", "tap"] | Asker
@@ -596,7 +596,7 @@ def _heard(phase: Phase, heard: Heard, next_turn: TurnId) -> tuple[Phase, tuple[
             return InWindow(window, key), (Made("disarm", "answer window"),)
         case Starting(by="engaged" | Answer() as by, key=key) as starting, SpeechStopped():
             return _rest(_level(by), key, *_left(starting))
-        case Woke() | Voiced(), SpeechStarting() | SpeechStarted() | SpeechStopped() | TurnEnded() | TurnTooLong() | NothingAsked():
+        case Woke() | Voiced(), SpeechStarting() | SpeechStarted() | SpeechStopped() | TurnEnded() | MaxSpeechTimeout() | NoInputTimeout():
             return _in_turn(phase, heard)
         case _:
             return phase, ()

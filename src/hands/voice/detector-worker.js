@@ -17,13 +17,13 @@ const onHands = value => typeof value === "string" && /^\/(?![/\\])/.test(value)
 
 // [LAW:parse-dont-validate] hands' answer as the settings it is, or thrown.
 function settingsOf(body) {
-  const { phrase, threshold, kept_seconds, runtime, models } = body ?? {};
-  const ok = typeof phrase === "string" && typeof threshold === "number" && typeof kept_seconds === "number" && onHands(runtime);
+  const { phrase, threshold, pre_roll_seconds, runtime, models } = body ?? {};
+  const ok = typeof phrase === "string" && typeof threshold === "number" && typeof pre_roll_seconds === "number" && onHands(runtime);
   if (!ok) throw new Error("hands' answer is not the wake word's settings");
   for (const role of ROLES) {
     if (!onHands(models?.[role])) throw new Error(`hands' answer for the wake word's settings names no model for the ${role}`);
   }
-  return { phrase, threshold, keptSeconds: kept_seconds, runtime, models };
+  return { phrase, threshold, preRollSeconds: pre_roll_seconds, runtime, models };
 }
 
 // What may pass is waited for and never given up on (`patiently`), for as long as the worker lives: it asks on PAGE_OPEN,
@@ -107,7 +107,7 @@ async function run() {
   const { value: { rate } } = await messages.next();
   const resample = resampler(rate);
   const { settings, stream } = await load();
-  postMessage({ kind: "ready", phrase: settings.phrase, threshold: settings.threshold, keptSeconds: settings.keptSeconds });
+  postMessage({ kind: "ready", phrase: settings.phrase, threshold: settings.threshold, preRollSeconds: settings.preRollSeconds });
   let samples = 0;
   for await (const { audio } of messages) {
     const heard16k = resample.push(audio);

@@ -12,7 +12,7 @@ from hands.clock import Clock
 from hands.sessions.audit import Record
 from hands.sessions.wide import annotate, begun, fail, unit
 from hands.voice import ortweb
-from hands.voice.clips import KEPT_SECONDS
+from hands.voice.clips import PRE_ROLL_SECONDS
 from hands.voice.keyed import keyed
 from hands.voice.ortweb import File
 from hands.voice.pagescript import script_route
@@ -76,7 +76,7 @@ def wake_routes(clock: Clock, word: Word, models: WakeModels, runtime: Release, 
             {
                 "phrase": word.phrase,
                 "threshold": THRESHOLD,
-                "kept_seconds": KEPT_SECONDS,
+                "pre_roll_seconds": PRE_ROLL_SECONDS,
                 "runtime": f"{ortweb.PREFIX}{ortweb.SCRIPT.pin.name}",
                 "models": {role: f"{MODEL_PREFIX}{role}" for role in ROLES},
             },

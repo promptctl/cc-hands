@@ -23,7 +23,7 @@ from hands.sessions.home import Home
 from hands.sessions.summaries import Summaries
 from hands.virtualclock import VirtualClock
 from hands.voice.modelswitch import Switches
-from hands.voice.clips import KEPT_SECONDS, Clip
+from hands.voice.clips import PRE_ROLL_SECONDS, Clip
 from hands.voice.gallerypage import Gallery
 from hands.voice.keyed import UNKEYED, Handler
 from hands.voice.milestone import ClipDiscarded, ClipOpened, TurnUnopened
@@ -515,7 +515,7 @@ async def test_the_phone_hears_the_wake_word_where_the_mac_does_and_asks_nothing
     await page.evaluate(FEED, {"encoded": at_the_phones_rate(before + said), "piece": PIECE})
     await page.wait_for_function("events.some(each => each.kind === 'heard')")
     [ready, *_, heard] = await page.evaluate("events")
-    assert ready == {"kind": "ready", "phrase": "Hey Jarvis", "threshold": THRESHOLD, "keptSeconds": KEPT_SECONDS}
+    assert ready == {"kind": "ready", "phrase": "Hey Jarvis", "threshold": THRESHOLD, "preRollSeconds": PRE_ROLL_SECONDS}
     assert heard["kind"] == "heard" and heard["score"] >= THRESHOLD
     # Not in the sentence that names Jarvis in passing, but in the one that says the word: and where the Mac hears it, to
     # within what the phone's chunks and its own resampling move it by.

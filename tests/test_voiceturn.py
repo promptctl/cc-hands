@@ -12,7 +12,7 @@ from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice import voiceturn
 from hands.voice.turnlife import Life
-from hands.voice.voiceturn import Ended, Going, Judging, NothingAsked, Speaking, SpeechStarted, SpeechStarting, SpeechStopped, Told, Turn, TurnEnded, TurnId, TurnTooLong, Waiting, asked, closed, deadlines, opened, step
+from hands.voice.voiceturn import Ended, Going, Judging, MaxSpeechTimeout, NoInputTimeout, Speaking, SpeechStarted, SpeechStarting, SpeechStopped, Told, Turn, TurnEnded, TurnId, Waiting, asked, closed, deadlines, opened, step
 
 # Turn 1, opened at 1.0, and the turn the owner opened after it, which names itself apart from it.
 FIRST = TurnId(1)
@@ -32,10 +32,10 @@ SPEAKING = Speaking(FIRST, 1.0)
         (WAITING, TurnEnded("silence", FIRST), Going(WAITING)),
         (WAITING, TurnEnded("verdict", FIRST), Going(WAITING)),
         # A wake that nothing asked after is thrown away, for the wake it was set for alone.
-        (WAITING, NothingAsked(FIRST), Ended("drop", FIRST)),
-        (WAITING, NothingAsked(NEXT), Going(WAITING)),
-        (WAITING, TurnTooLong(FIRST), Ended("timeout", FIRST)),
-        (WAITING, TurnTooLong(NEXT), Going(WAITING)),
+        (WAITING, NoInputTimeout(FIRST), Ended("drop", FIRST)),
+        (WAITING, NoInputTimeout(NEXT), Going(WAITING)),
+        (WAITING, MaxSpeechTimeout(FIRST), Ended("timeout", FIRST)),
+        (WAITING, MaxSpeechTimeout(NEXT), Going(WAITING)),
         # Speech that stops is judged; a verdict or silence ends the turn it names and no other.
         (SPEAKING, SpeechStopped(), Judging(SPEAKING)),
         (SPEAKING, SpeechStarting(), Going(SPEAKING)),
@@ -45,12 +45,12 @@ SPEAKING = Speaking(FIRST, 1.0)
         (SPEAKING, TurnEnded("verdict", NEXT), Going(SPEAKING)),
         (SPEAKING, TurnEnded("silence", NEXT), Going(SPEAKING)),
         # What is asked past it is no part of a wake's ask, and a limit counts for its own turn alone.
-        (SPEAKING, NothingAsked(FIRST), Going(SPEAKING)),
-        (SPEAKING, TurnTooLong(FIRST), Ended("timeout", FIRST)),
-        (SPEAKING, TurnTooLong(NEXT), Going(SPEAKING)),
+        (SPEAKING, NoInputTimeout(FIRST), Going(SPEAKING)),
+        (SPEAKING, MaxSpeechTimeout(FIRST), Ended("timeout", FIRST)),
+        (SPEAKING, MaxSpeechTimeout(NEXT), Going(SPEAKING)),
         # A turn opened at the same instant as the one before it is not that turn: only its number tells them apart.
         (Speaking(NEXT, 1.0), TurnEnded("verdict", FIRST), Going(Speaking(NEXT, 1.0))),
-        (Speaking(NEXT, 1.0), TurnTooLong(FIRST), Going(Speaking(NEXT, 1.0))),
+        (Speaking(NEXT, 1.0), MaxSpeechTimeout(FIRST), Going(Speaking(NEXT, 1.0))),
     ],
 )
 def test_a_turn_told_something_goes_on_or_ends_by_the_one_table(turn: Turn, told: Told, after: Going | Judging | Ended) -> None:
@@ -79,10 +79,10 @@ def test_a_turn_is_closed_by_the_step_that_leaves_it_gone_or_replaced_and_by_no_
 
 def test_a_turn_asks_for_its_limit_and_a_wake_for_its_ask_too(monkeypatch: pytest.MonkeyPatch) -> None:
     # Each number is moved once, in its one place.
-    monkeypatch.setattr("hands.voice.shortcut.TURN_LIMIT_SECONDS", 30.0)
-    monkeypatch.setattr("hands.voice.voiceturn.ASK_SECONDS", 2.0)
-    assert deadlines(WAITING) == ((31.0, TurnTooLong(FIRST)), (3.0, NothingAsked(FIRST)))
-    assert deadlines(SPEAKING) == ((31.0, TurnTooLong(FIRST)),)
+    monkeypatch.setattr("hands.voice.shortcut.MAX_SPEECH_SECONDS", 30.0)
+    monkeypatch.setattr("hands.voice.voiceturn.NO_INPUT_SECONDS", 2.0)
+    assert deadlines(WAITING) == ((31.0, MaxSpeechTimeout(FIRST)), (3.0, NoInputTimeout(FIRST)))
+    assert deadlines(SPEAKING) == ((31.0, MaxSpeechTimeout(FIRST)),)
 
 
 def test_a_move_of_the_turn_asks_for_what_the_turn_it_opened_asks_for() -> None:
@@ -170,20 +170,20 @@ async def test_a_silence_with_no_turn_open_says_nothing() -> None:
 
 
 async def test_a_wake_nothing_is_asked_after_is_dropped_when_the_ask_runs_out(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("hands.voice.voiceturn.ASK_SECONDS", 3.0)
+    monkeypatch.setattr("hands.voice.voiceturn.NO_INPUT_SECONDS", 3.0)
     clock = VirtualClock()
     owner = Owner(clock, ScriptedEars([]))
     owner.move(WAITING)
     # The wake word's own speech is no part of what is asked: the turn is heard afresh from where it opened.
     assert owner.ears.afreshed == 1
-    await clock.scheduled(1.0 + voiceturn.ASK_SECONDS)
-    clock.advance_to(1.0 + voiceturn.ASK_SECONDS)
+    await clock.scheduled(1.0 + voiceturn.NO_INPUT_SECONDS)
+    clock.advance_to(1.0 + voiceturn.NO_INPUT_SECONDS)
     await owner.due()
     assert owner.ended == [Ended("drop", FIRST)] and owner.ears.cleared == 1
 
 
 async def test_a_turn_open_to_the_limit_is_sent_as_it_stands(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("hands.voice.shortcut.TURN_LIMIT_SECONDS", 3.0)
+    monkeypatch.setattr("hands.voice.shortcut.MAX_SPEECH_SECONDS", 3.0)
     clock = VirtualClock()
     owner = Owner(clock, ScriptedEars([]))
     await owner.hear(b"S")
@@ -200,8 +200,8 @@ async def test_a_wake_that_was_asked_after_is_not_dropped_when_the_ask_runs_out(
     owner = Owner(clock, ScriptedEars([]))
     owner.move(WAITING)
     await owner.hear(b"S")
-    await clock.scheduled(1.0 + voiceturn.ASK_SECONDS)
-    clock.advance_to(1.0 + voiceturn.ASK_SECONDS)
+    await clock.scheduled(1.0 + voiceturn.NO_INPUT_SECONDS)
+    clock.advance_to(1.0 + voiceturn.NO_INPUT_SECONDS)
     await owner.due()
     assert owner.ended == [] and owner.turn == SPEAKING
 

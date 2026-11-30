@@ -27,7 +27,7 @@ from hands.voice.player import Lines, line_frame
 from hands.core.wire import Seconds, UsageLimitReached
 from hands.core.stopfailure import LOGIN_EXPIRED_SAID, LoginExpired, StopFailed
 from hands.sessions.model_facts import ModelActedUntold, ModelFact, ModelFailed, ModelFault, ModelReplyEmpty, ModelUnanswered, ModelUnreachable
-from hands.voice.shortcut import TURN_LIMIT_SECONDS, Move
+from hands.voice.shortcut import MAX_SPEECH_SECONDS, Move
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,7 @@ class MicrophoneOff:
 
 @dataclass(frozen=True)
 class TurnTimedOut:
-    """A turn was open `TURN_LIMIT_SECONDS`, and was sent as it stood: the microphone closed on it, the key perhaps still
+    """A turn was open `MAX_SPEECH_SECONDS`, and was sent as it stood: the microphone closed on it, the key perhaps still
     down and the user still talking."""
 
 
@@ -105,7 +105,7 @@ def system_text(fact: SystemFact) -> str:
         case MicrophoneOff():
             return "The microphone is off in config.toml, so hands cannot hear you."
         case TurnTimedOut():
-            return f"That turn ran {TURN_LIMIT_SECONDS / 60:.0f} minutes, so hands sent it and stopped recording."
+            return f"That turn ran {MAX_SPEECH_SECONDS / 60:.0f} minutes, so hands sent it and stopped recording."
         case AudioMoved(devices=Devices(input=heard, output=played)):
             return _moved(heard, played)
 

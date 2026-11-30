@@ -19,9 +19,9 @@ from hands.virtualclock import VirtualClock
 from hands.voice.atphone import drive
 from hands.voice.phone import Asked, Call, Level, Outbound, Phone, Said, Wake
 from hands.voice.ptt import Framed, PushToTalk
-from hands.voice.shortcut import TURN_LIMIT_SECONDS, Move
+from hands.voice.shortcut import MAX_SPEECH_SECONDS, Move
 from hands.voice.trigger import PHONE_WAKE
-from hands.voice.voiceturn import ASK_SECONDS
+from hands.voice.voiceturn import NO_INPUT_SECONDS
 
 
 class Page(Phone):
@@ -143,7 +143,7 @@ async def test_a_wake_nothing_was_asked_after_is_thrown_away_once_ask_seconds_ha
     await rig.start()
     rig.page.says(Wake(0.9))
     await rig.hear(b"q", b"q")
-    rig.clock.advance(ASK_SECONDS - 0.5)
+    rig.clock.advance(NO_INPUT_SECONDS - 0.5)
     await settled()
     assert rig.key.gate.turn_open
     rig.clock.advance(0.5)
@@ -158,7 +158,7 @@ async def test_a_wakes_turn_that_runs_to_the_limit_is_sent_as_it_stands_there() 
     await rig.start()
     rig.page.says(Wake(0.9))
     await rig.hear(b"s", b"S")
-    rig.clock.advance(TURN_LIMIT_SECONDS)
+    rig.clock.advance(MAX_SPEECH_SECONDS)
     await settled()
     await rig.stop()
     assert (rig.key.gate.ended, rig.page.cued()[-1]) == (("sent",), "timeout")

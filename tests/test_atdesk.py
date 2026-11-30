@@ -23,7 +23,7 @@ from hands.voice.cues import ENGAGED, OFF, ANSWER_WINDOW, WAKE_WORD, Cue
 from hands.voice.handsvoice import HandsQuiet, HandsVoice
 from hands.voice.keys import tapped
 from hands.voice.ptt import PushToTalk
-from hands.voice.shortcut import SHORTCUT_SECONDS, CommandPressed, CommandReleased, KeyEvent, Move, Pressed, Released, Typed
+from hands.voice.shortcut import LONG_PRESS_SECONDS, CommandPressed, CommandReleased, KeyEvent, Move, OtherInput, Pressed, Released
 from hands.voice.tools import listening_tools
 from hands.voice.listening import Levels
 from hands.voice.wake import SAMPLE_RATE
@@ -169,9 +169,9 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
     assert taken == ["arm", "start", "stop"] and key.gate.key == "up"
 
     # Right Shift typing a capital opens nothing.
-    keyboard.press(Pressed(time.monotonic()), Typed())
-    # Held past SHORTCUT_SECONDS, so its Ripe has been told: still nothing opens.
-    await asyncio.sleep(SHORTCUT_SECONDS * 2)
+    keyboard.press(Pressed(time.monotonic()), OtherInput())
+    # Held past LONG_PRESS_SECONDS, so its LongPressed has been told: still nothing opens.
+    await asyncio.sleep(LONG_PRESS_SECONDS * 2)
     await settled()
     assert taken[3:] == ["arm", "disarm"]
     keyboard.press(Released())

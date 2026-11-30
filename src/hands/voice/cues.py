@@ -19,7 +19,7 @@ from loguru import logger
 from hands.clock import Clock
 from hands.sessions.audit import Cued, Played, Record
 from hands.voice.desk import Leveled
-from hands.voice.shortcut import TURN_LIMIT_SECONDS, Move
+from hands.voice.shortcut import MAX_SPEECH_SECONDS, Move
 
 CUE_SECONDS = 0.06
 # About -16 dBFS against replies that peak near full scale: heard over the room, never louder than the voice.
@@ -39,7 +39,7 @@ OPENED = Cue("turn: started", ((660.0, 990.0),))
 SENT = Cue("turn: ended", ((990.0, 660.0),))
 DROPPED = Cue("turn: dropped", ((330.0, 330.0), (330.0, 330.0)))
 # Sent, as a release sends: the line alone says the limit ended it, with the key perhaps still down.
-TIMED_OUT = Cue(f"turn: ended, open {TURN_LIMIT_SECONDS:.0f}s", SENT.glides)
+TIMED_OUT = Cue(f"turn: ended, open {MAX_SPEECH_SECONDS:.0f}s", SENT.glides)
 # The desk's level changing (`hands.voice.desk`): two falling tones as the microphone goes off between turns, but for the
 # answer window, two rising as it listens for the wake word, and three rising as it is engaged. Two tones or more, so none
 # is taken for a turn opening or ending, and the wake word's and engagement's told apart by count.
