@@ -751,15 +751,15 @@ async def converse(
         try:
             # The key every page and `hands phone` share, made once here if no run has made it.
             key = phone_key(clock, home)
-            # [LAW:no-silent-failure] the phone's ears are loaded before its page is answered, as the desk's are before it hears:
-            # ears that cannot be are the run's failure, and never a wake that fails as it is heard.
+            # [LAW:no-silent-failure] the phone's turn detector is loaded before its page is answered, as the desk's is before it hears:
+            # one that cannot be is the run's failure, and never a wake that fails as it is heard.
             # Any of them failing ends the others, and the phone task with them.
             async with (
-                loaded(clock, voice.phone.heard_rate, record, "phone.loaded") as ears,
+                loaded(clock, voice.phone.heard_rate, record, "phone.loaded") as turn_detector,
                 asyncio.TaskGroup() as phone_tasks,
             ):
                 phone_tasks.create_task(
-                    follow_the_phone(clock, voice.key, voice.phone, ears, record), name="the phone's turns"
+                    follow_the_phone(clock, voice.key, voice.phone, turn_detector, record), name="the phone's turns"
                 )
                 phone_tasks.create_task(
                     serve_phone(

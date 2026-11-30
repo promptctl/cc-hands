@@ -112,13 +112,15 @@ def ports(monkeypatch: pytest.MonkeyPatch) -> Ports:
 
 
 @asynccontextmanager
-async def ears(name: Literal["desk.loaded", "phone.loaded"], events: list[WideEvent]) -> AsyncGenerator[Models]:
+async def turn_detector(
+    name: Literal["desk.loaded", "phone.loaded"], events: list[WideEvent]
+) -> AsyncGenerator[Models]:
     async with engaged.loaded(VirtualClock(), RATE, events.append, name) as models:
         yield models
 
 
 async def loaded(name: Literal["desk.loaded", "phone.loaded"], events: list[WideEvent]) -> None:
-    async with ears(name, events):
+    async with turn_detector(name, events):
         pass
 
 
@@ -160,7 +162,7 @@ async def test_a_verdict_asked_while_the_other_analyzers_is_inside_mlx_waits_for
     events, clock = list[WideEvent](), VirtualClock()
     # Pipecat's analyzer keeps the speech it judges, and times its verdict, by the `time` module's clocks.
     monkeypatch.setattr(base_smart_turn, "time", SimpleNamespace(monotonic=clock.now, perf_counter=clock.now))
-    async with ears("desk.loaded", events) as desk, ears("phone.loaded", events) as phone:
+    async with turn_detector("desk.loaded", events) as desk, turn_detector("phone.loaded", events) as phone:
         warmed, handed = len(ports.seen), given(monkeypatch)
         # Pipecat asks each analyzer's verdict on the executor the analyzer gives it.
         held = ports.hold(0)

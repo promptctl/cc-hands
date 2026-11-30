@@ -43,7 +43,7 @@ class ScriptedEars:
     def clear(self) -> None:
         pass
 
-    def afresh(self) -> None:
+    def reset(self) -> None:
         pass
 
 
@@ -279,7 +279,7 @@ async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_
         yield buffers()
 
     async with (
-        ears_loaded(SYSTEM, SAMPLE_RATE, events.append, "desk.loaded") as ears,
+        ears_loaded(SYSTEM, SAMPLE_RATE, events.append, "desk.loaded") as turn_detector,
         loaded(SYSTEM, SAMPLE_RATE, await files_of(models, Pretrained()), Pretrained(), events.append) as word,
     ):
         driving = asyncio.create_task(
@@ -287,7 +287,7 @@ async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_
                 SYSTEM,
                 untapped,
                 overheard,
-                hearing_with(ears, listening(SYSTEM, word, lambda: False, lambda: False, events.append)),
+                hearing_with(turn_detector, listening(SYSTEM, word, lambda: False, lambda: False, events.append)),
                 Fanout[HandsVoice]().subscribed,
                 await wake_word_level(),
                 served,

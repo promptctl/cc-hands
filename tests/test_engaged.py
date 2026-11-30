@@ -15,12 +15,12 @@ from hands.virtualclock import VirtualClock
 from hands.voice import engaged, voiceturn
 from hands.voice.clips import Trigger
 from hands.voice.desk import ANSWER_WINDOW_SECONDS, AnswerWindowOpened, AnswerWindowOver, Leveled, Made, Served, Woken
-from hands.voice.engaged import Hears, drive
+from hands.voice.engaged import WakeWordDetector, drive
 from hands.voice.handsvoice import HandsQuiet, HandsSpeaking, HandsVoice
 from hands.voice.listening import Level, Levels
 from hands.voice.mlxthread import OnMLX
 from hands.voice.shortcut import KeyEvent, LongPressed, Move, Pressed, Released
-from hands.voice.turnlife import Ears
+from hands.voice.turnlife import TurnDetector
 
 # Right Shift's triple tap: what engages, and what disengages.
 TAP: tuple[KeyEvent, ...] = tuple(e for i in range(3) for e in (Pressed(1.0 + i / 10), Released()))
@@ -32,7 +32,7 @@ class Rig:
     """The desk's driver with a fake talk key and a fake microphone."""
 
     def __init__(self, verdicts: Sequence[bool], level: Level = "off") -> None:
-        self.ears = ScriptedEars(verdicts)
+        self.turn_detector = ScriptedEars(verdicts)
         self.keys: list[Callable[[KeyEvent], None]] = []
         # Set once the talk key is tapped, so a test waits on the tap rather than on time passing.
         self.key_tapped = asyncio.Event()
@@ -100,19 +100,19 @@ class Rig:
         self.speech.publish(edge)
 
     @asynccontextmanager
-    async def held(self) -> AsyncGenerator[tuple[Ears, Hears]]:
+    async def held(self) -> AsyncGenerator[tuple[TurnDetector, WakeWordDetector]]:
         """The models, loaded once the test sets `loaded`."""
         self.loading.set()
         await self.loaded.wait()
-        yield self.ears, unwoken
+        yield self.turn_detector, unwoken
 
-    def start(self, ears: Ears | None = None) -> asyncio.Task[None]:
+    def start(self, turn_detector: TurnDetector | None = None) -> asyncio.Task[None]:
         return asyncio.create_task(
             drive(
                 self.clock,
                 self.tapped,
                 self.overheard,
-                hearing_with(ears or self.ears, unwoken),
+                hearing_with(turn_detector or self.turn_detector, unwoken),
                 self.spoken,
                 self.owner,
                 self.served,
@@ -326,7 +326,7 @@ async def test_a_drive_cancelled_while_a_move_is_handed_on_leaves_the_owner_at_t
             rig.clock,
             rig.tapped,
             rig.overheard,
-            hearing_with(rig.ears, unwoken),
+            hearing_with(rig.turn_detector, unwoken),
             rig.spoken,
             rig.owner,
             held,
@@ -364,9 +364,9 @@ async def test_a_model_that_cannot_be_loaded_fails_the_drive() -> None:
     rig = Rig(verdicts=[])
 
     @asynccontextmanager
-    async def unloadable() -> AsyncGenerator[tuple[Ears, Hears]]:
+    async def unloadable() -> AsyncGenerator[tuple[TurnDetector, WakeWordDetector]]:
         raise OSError("no Smart Turn in the hub's cache, and no network")
-        yield rig.ears, unwoken
+        yield rig.turn_detector, unwoken
 
     with pytest.raises(ExceptionGroup) as failed:
         await drive(
@@ -400,7 +400,7 @@ async def test_each_level_hears_from_where_it_started() -> None:
             rig.clock,
             rig.tapped,
             rig.overheard,
-            hearing_with(rig.ears, woken),
+            hearing_with(rig.turn_detector, woken),
             rig.spoken,
             rig.owner,
             rig.served,
@@ -435,7 +435,7 @@ async def test_speech_begun_under_a_tap_of_shift_opens_a_turn_once_the_key_is_up
 
 async def test_a_verdict_ends_the_turn_it_judged_however_long_smart_turn_thinks() -> None:
     rig = Rig(verdicts=[True, True])
-    rig.ears.thinking = asyncio.Event()
+    rig.turn_detector.thinking = asyncio.Event()
     driving = rig.start()
     await rig.choose("engaged")
     # A pause is judged; while Smart Turn thinks, the user speaks again, and the silence after that runs on.
@@ -444,7 +444,7 @@ async def test_a_verdict_ends_the_turn_it_judged_however_long_smart_turn_thinks(
     await rig.hear(b"s", b"S", b"q", b"x")
     for _ in range(20):
         await asyncio.sleep(0)
-    rig.ears.thinking.set()
+    rig.turn_detector.thinking.set()
     await rig.settle(6)
     await stopped(driving)
     # The first verdict sends the first turn; the speech heard while it was given opens the next, which is judged too.
@@ -466,7 +466,7 @@ async def test_a_wake_nothing_is_asked_after_is_dropped_when_the_ask_runs_out(mo
             rig.clock,
             rig.tapped,
             rig.overheard,
-            hearing_with(rig.ears, woken),
+            hearing_with(rig.turn_detector, woken),
             rig.spoken,
             rig.owner,
             rig.served,
@@ -487,7 +487,7 @@ async def test_a_wake_nothing_is_asked_after_is_dropped_when_the_ask_runs_out(mo
         Made("drop", "wake word"),
     ]
     # Smart Turn starts the next turn with none of this one's audio in it.
-    assert rig.ears.cleared == 1
+    assert rig.turn_detector.cleared == 1
 
 
 async def test_an_engaged_turn_open_to_the_limit_is_sent_as_it_stands(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -506,7 +506,7 @@ async def test_an_engaged_turn_open_to_the_limit_is_sent_as_it_stands(monkeypatc
         Made("start", "engaged conversation"),
         Made("timeout", "engaged conversation"),
     ]
-    assert rig.ears.cleared == 1
+    assert rig.turn_detector.cleared == 1
 
 
 WINDOWED = [Made(move, "answer window") for move in ("listen", "arm", "start", "stop", "deafen")]
@@ -529,7 +529,7 @@ async def test_off_the_room_is_heard_only_in_the_window_after_hands_spoke_from_i
     assert rig.windows == [AnswerWindowOpened(AnswerWindowOver(ANSWER_WINDOW_SECONDS))]
     assert rig.made_by == WINDOWED
     # Heard from the window's start, with nothing of the room before it.
-    assert rig.ears.afreshed == 1
+    assert rig.turn_detector.resets == 1
     (desk,) = (event for event in rig.events if event.event == "desk")
     assert {
         name: desk.counts[name] for name in ("hands_quiet", "windows", "closed_answered", "by_answer_window", "heard")
@@ -590,7 +590,7 @@ async def test_off_a_window_closed_and_opened_again_between_two_buffers_is_heard
     await rig.settle(4)
     await stopped(driving)
     # Heard afresh from where the desk began to hear the room again.
-    assert rig.ears.afreshed == 2
+    assert rig.turn_detector.resets == 2
     (desk,) = (event for event in rig.events if event.event == "desk")
     assert {name: desk.counts[name] for name in ("hands_quiet", "windows", "no_window_phone", "closed_hands")} == {
         "hands_quiet": 3,
@@ -619,7 +619,7 @@ class Unloadable:
 async def test_ears_that_cannot_be_loaded_fail_as_the_unit_they_were_loaded_for_whoever_hears_with_them(
     patched: Mapping[str, object], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The phone's ears are loaded as the daemon starts and before its page is answered, so a load that fails is the start's failure,
+    """The phone's turn detector is loaded as the daemon starts and before its page is answered, so a load that fails is the start's failure,
     named `phone.loaded`; the desk's is `desk.loaded`: their port fetched off the MLX thread or loaded on it."""
     for attribute, value in patched.items():
         monkeypatch.setattr(engaged, attribute, value)
@@ -627,6 +627,6 @@ async def test_ears_that_cannot_be_loaded_fail_as_the_unit_they_were_loaded_for_
         events: list[WideEvent] = []
         with pytest.raises(OSError, match="no Smart Turn"):
             async with engaged.loaded(VirtualClock(), 16000, events.append, name):
-                pytest.fail("ears that could not be loaded were given to what hears with them")
+                pytest.fail("turn_detector that could not be loaded were given to what hears with them")
         [failed] = events
         assert (failed.event, failed.outcome) == (name, "failed")

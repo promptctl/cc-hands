@@ -13,12 +13,12 @@ from hands.sessions.wide import WideEvent, annotate, begun, unit
 from hands.voice import wake
 from hands.voice.cues import ANSWER_WINDOW, Cue, Played, level_cue
 from hands.voice.desk import AnswerWindowOpened, Leveled, Made, Served
-from hands.voice.engaged import Hears, drive, loaded
+from hands.voice.engaged import WakeWordDetector, drive, loaded
 from hands.voice.handsvoice import HandsVoice
 from hands.voice.listening import Driving
 from hands.voice.ptt import PushToTalk
 from hands.voice.shortcut import KeyEvent, Move
-from hands.voice.turnlife import Ears
+from hands.voice.turnlife import TurnDetector
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Word
 
@@ -89,7 +89,7 @@ async def serve_desk(
                 cued(ANSWER_WINDOW)
 
     @asynccontextmanager
-    async def hearing() -> AsyncGenerator[tuple[Ears, Hears]]:
+    async def hearing() -> AsyncGenerator[tuple[TurnDetector, WakeWordDetector]]:
         rate = microphone.sample_rate
         # [LAW:no-silent-failure] the models every level hears with are fetched and loaded once, beside the talk key as
         # the desk starts: one that cannot be is the run's failure, said with what could not be loaded, never a level
@@ -101,10 +101,10 @@ async def serve_desk(
             files = ensured.files
             annotate(**ensured.facts())
         async with (
-            loaded(clock, rate, record, "desk.loaded") as ears,
+            loaded(clock, rate, record, "desk.loaded") as turn_detector,
             wake.loaded(clock, rate, files, word, record) as heard,
         ):
-            yield ears, wake.listening(clock, heard, over_hands, built_in, record)
+            yield turn_detector, wake.listening(clock, heard, over_hands, built_in, record)
 
     await drive(
         clock, partial(tapped, clock), microphone.overheard, hearing, lambda: speaker().spoken(), levels, served, record

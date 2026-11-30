@@ -1,4 +1,4 @@
-"""The phone served: the driver that follows each turn the page's wake word opens, with ears of its own.
+"""The phone served: the driver that follows each turn the page's wake word opens, with a turn detector of its own.
 
 A wake the page heard opens a turn made by no hand (`hands.voice.phone`), and the gate says so (`PushToTalk.watch`). The
 turn then ends by the rules of any turn the voice opened (`hands.voice.voiceturn`, the work around the models being
@@ -21,7 +21,7 @@ from hands.sessions.wide import Begun, WideEvent, begun, ended
 from hands.voice.ptt import Cause, Framed, GateEnded, GateOpened, PushToTalk, fate_of
 from hands.voice.shortcut import Ending, Move
 from hands.voice.trigger import PHONE_WAKE
-from hands.voice.turnlife import Ears, Life
+from hands.voice.turnlife import Life, TurnDetector
 from hands.voice.voiceturn import Ended, Going, Judging, Told, Turn, Waiting, step
 
 
@@ -35,7 +35,7 @@ class Phoned(Protocol):
 
 
 def drive(
-    clock: Clock, key: PushToTalk, phone: Phoned, ears: Ears, emit: Callable[[WideEvent], None]
+    clock: Clock, key: PushToTalk, phone: Phoned, turn_detector: TurnDetector, emit: Callable[[WideEvent], None]
 ) -> Coroutine[None, None, None]:
     """Follow every turn a wake opens on the phone until cancelled, in the order things happen: the gate's word of a turn
     opening and ending, the phone's audio, and what the turn's life tells of the turn, so a verdict is stepped as it is given,
@@ -46,20 +46,20 @@ def drive(
     events: asyncio.Queue[Framed | GateOpened | GateEnded | Told] = asyncio.Queue()
     key.watch(events.put_nowait)
     phone.follow(events.put_nowait)
-    return _follow(clock, key, phone, ears, emit, events)
+    return _follow(clock, key, phone, turn_detector, emit, events)
 
 
 async def _follow(
     clock: Clock,
     key: PushToTalk,
     phone: Phoned,
-    ears: Ears,
+    turn_detector: TurnDetector,
     emit: Callable[[WideEvent], None],
     events: asyncio.Queue[Framed | GateOpened | GateEnded | Told],
 ) -> None:
     # What has been told and is yet to be stepped, in the order it is stepped.
     heard: deque[Told] = deque()
-    life = Life(clock, ears, events.put_nowait, heard.appendleft, emit, "phone")
+    life = Life(clock, turn_detector, events.put_nowait, heard.appendleft, emit, "phone")
     # The turn a wake opened, while it is open, and when it opened, for its event.
     turn: Turn | None = None
     opened: Begun = begun(clock)

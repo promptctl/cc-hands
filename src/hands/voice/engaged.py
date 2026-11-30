@@ -1,4 +1,4 @@
-"""The desk's ears and its driver: the models that hear the room between turns, and the one task that steps the desk
+"""The desk's turn detector and its driver: the models that hear the room between turns, and the one task that steps the desk
 (`hands.voice.desk`) with everything it hears.
 
 Two models listen to the desk's microphone, heard through the echo canceller as every buffer is: Silero's voice
@@ -63,7 +63,7 @@ from hands.voice.handsvoice import HandsQuiet, HandsVoice
 from hands.voice.listening import LEVELS, Choice, Driving
 from hands.voice.mlxthread import OnMLX
 from hands.voice.shortcut import KeyEvent, Move
-from hands.voice.turnlife import Ears, Life
+from hands.voice.turnlife import Life, TurnDetector
 from hands.voice.voiceturn import Judging, TurnEnded
 
 # The silence that ends speech: a pause between words is shorter, so it is inside the speech. At Pipecat's 0.2 s, tuned
@@ -186,7 +186,7 @@ class Models:
     def clear(self) -> None:
         self._turn.clear()
 
-    def afresh(self) -> None:
+    def reset(self) -> None:
         """Hear on as if nothing came before: Silero is quiet until sure of speech again, and Smart Turn holds none."""
         # Setting the detector's parameters puts it back to quiet, with no speech counted toward starting or stopping.
         self._vad.set_params(self._vad.params)
@@ -248,9 +248,9 @@ _COUNTED: tuple[str, ...] = (
     "windows",
 )
 
-# The wake word a buffer of the desk's microphone ends with, if it does (`hands.voice.wake`), heard afresh from it when
-# its level has just started.
-Hears = Callable[[bytes, bool], Awaitable[Woken | None]]
+# The wake word detector (`hands.voice.wake`): the wake word a buffer of the desk's microphone ends with, if it does, heard
+# from a reset when its level has just started.
+WakeWordDetector = Callable[[bytes, bool], Awaitable[Woken | None]]
 
 
 @dataclass(frozen=True)
@@ -259,7 +259,7 @@ class Overheard:
 
     audio: bytes
     life: Life
-    woken: Hears
+    woken: WakeWordDetector
 
 
 def _models(life: Life | None) -> Life:
@@ -275,7 +275,7 @@ async def drive(
     clock: Clock,
     tapped: Callable[[Callable[[KeyEvent], None]], AbstractAsyncContextManager[None]],
     overheard: Callable[[], AbstractAsyncContextManager[AsyncIterator[bytes]]],
-    hearing: Callable[[], AbstractAsyncContextManager[tuple[Ears, Hears]]],
+    hearing: Callable[[], AbstractAsyncContextManager[tuple[TurnDetector, WakeWordDetector]]],
     spoken: Callable[[], AbstractAsyncContextManager[AsyncIterator[HandsVoice]]],
     levels: Driving,
     served: Callable[[Served], Awaitable[None]],
@@ -298,10 +298,10 @@ async def drive(
     async def overhearing() -> None:
         # [LAW:no-ambient-temporal-coupling] each buffer carries the life of the models it is heard with, so none is heard
         # before they are loaded, and the key never waits on them.
-        async with hearing() as (ears, woken), overheard() as room:
+        async with hearing() as (turn_detector, woken), overheard() as room:
             # Ahead of the first buffer, so the level chosen while the models loaded is heard from it on.
             events.put_nowait(ModelsLoaded())
-            life = Life(clock, ears, events.put_nowait, heard.appendleft, emit, "desk")
+            life = Life(clock, turn_detector, events.put_nowait, heard.appendleft, emit, "desk")
             async for audio in room:
                 events.put_nowait(Overheard(audio, life, woken))
 
@@ -343,7 +343,7 @@ async def drive(
                                 count(heard=1)
                                 match heard_anew:
                                     case "afresh":
-                                        life.afresh()
+                                        life.reset()
                                     case "under way":
                                         life.quiet()
                                     case None:

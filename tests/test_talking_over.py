@@ -37,7 +37,7 @@ from hands.voice.handsvoice import HandsVoice
 from hands.voice.listening import Levels
 from hands.voice.ptt import PushToTalk
 from hands.voice.shortcut import KeyEvent, Move
-from hands.voice.turnlife import Ears
+from hands.voice.turnlife import TurnDetector
 from hands.voice.turnstop import SpeechHeard
 
 pytestmark = pytest.mark.outside
@@ -162,14 +162,14 @@ class Unheard:
 
 
 class Microphone:
-    """The desk's ears, as the microphone hands them each frame: captured first, tagged with the gate as the desk's moves
+    """The desk's turn detector, as the microphone hands it each frame: captured first, tagged with the gate as the desk's moves
     left it and into the clip owner, the way the capture thread tags it, then heard by the models.
 
     [LAW:no-ambient-temporal-coupling] `drive` asks of frame n only once it has stepped every move frame n - 1 made, so
     each frame carries the gate those moves left; and a frame returns only once the owner has passed it on and every
     hearing returned so far has its event, so where a clip's words cut is the same on every machine."""
 
-    def __init__(self, models: Ears, capture: Callable[[bytes], Any], clock: Heard) -> None:
+    def __init__(self, models: TurnDetector, capture: Callable[[bytes], Any], clock: Heard) -> None:
         self._models = models
         self._capture = capture
         self._clock = clock
@@ -188,8 +188,8 @@ class Microphone:
     def clear(self) -> None:
         self._models.clear()
 
-    def afresh(self) -> None:
-        self._models.afresh()
+    def reset(self) -> None:
+        self._models.reset()
 
 
 async def unwoken(audio: bytes, begun: bool) -> Woken | None:
