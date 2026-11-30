@@ -68,7 +68,7 @@ class Turn:
 
     said: bool = False
     failed: bool = False
-    took_over: bool = False
+    barged_in: bool = False
     released: Window | None = None
     found: Window | None = None
     # The id of the stop that ended the turn before: Pipecat numbers every frame from one count, so a cut of this turn's
@@ -151,10 +151,10 @@ class LatencyObserver(BaseObserver):
                 # failure included, is not timed as its answer.
                 self._take(self._window, "failed" if turn.failed else "no words", now)
                 # A turn that never took over cut nothing off, so the reply it found on its way is still coming.
-                self._window = None if turn.took_over else turn.found
+                self._window = None if turn.barged_in else turn.found
             return
         if isinstance(frame, UserStartedSpeakingFrame):
-            self._turn.took_over |= frame.id > self._turn.since
+            self._turn.barged_in |= frame.id > self._turn.since
             return
         if isinstance(frame, ErrorFrame):
             # One error is one failure, however many boundaries its frame crosses: taken by the frame's identity, since

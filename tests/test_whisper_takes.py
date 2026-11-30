@@ -111,7 +111,7 @@ def judged(line: Line, said: list[str]) -> tuple[list[str], list[str]]:
 @pytest.mark.parametrize("fixture", TAKES, ids=lambda fixture: fixture.name)
 async def test_hands_alone_sends_nothing_on_any_recorded_take(fixture: Path) -> None:
     take = recorded(fixture)
-    assert await sent(desk(take, 0.0, take.cut_in)) == []
+    assert await sent(desk(take, 0.0, take.double_talk_onset)) == []
 
 
 @pytest.mark.parametrize(

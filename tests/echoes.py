@@ -80,12 +80,12 @@ PERSON_ALONE = Path(__file__).parent / "fixtures" / "hands_then_a_person_alone"
 OVER_CANCELLED = ("No, the build is broken.", "Say the next step again.")
 
 
-def cut_in(fixture: Path) -> float:
+def double_talk_onset(fixture: Path) -> float:
     """When the second voice first speaks on a take of scripts/record-double-talk.py, in seconds."""
     return json.loads(fixture.with_suffix(".json").read_text())["other"][0]["start"]
 
 
-CANCELLED_ALONE = cut_in(CANCELLED)
+CANCELLED_ALONE = double_talk_onset(CANCELLED)
 
 
 def take(fixture: Path) -> tuple[np.ndarray, np.ndarray, tuple[tuple[Playhead, ...], ...]]:

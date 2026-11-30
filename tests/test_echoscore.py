@@ -172,7 +172,7 @@ def test_each_take_recorded_has_what_a_chain_is_run_over(fixture: Path) -> None:
     take = recorded(fixture)
     assert take.person or fixture == echoes.LONG_AND_SLOW, "a person speaks, but in the one take of hands alone"
     assert all(line.start > 0 and normal(line.text) for line in take.person)
-    before = take.playheads[: round(take.cut_in * RATE / SLOT)] if take.person else take.playheads
+    before = take.playheads[: round(take.double_talk_onset * RATE / SLOT)] if take.person else take.playheads
     assert any(before), "hands plays before the person speaks"
 
 

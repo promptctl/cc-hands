@@ -4,7 +4,7 @@ the model."""
 
 import numpy as np
 import pytest
-from echoes import CANCELLED, NO_ECHO, OPENING, cut_in, replayed, take
+from echoes import CANCELLED, NO_ECHO, OPENING, double_talk_onset, replayed, take
 from fakedtln import passing, silencing
 
 from hands.sessions.wide import begun
@@ -289,7 +289,7 @@ def test_a_reply_at_the_desk_after_a_pause_is_cancelled_within_its_opening() -> 
     # Unread again over the 4 s pause, the path is read there 0.46 s into the next reply, at 9.54 s, a person over it: their
     # voice peaks at -133 ms 0.21 s in, higher than the echo, and says nothing of the path.
     sound = replayed(silencing(), *take(OPENING))
-    assert _uncancelled_from(sound, cut_in(OPENING), len(sound.heard) / 2 / RATE) <= 0.5
+    assert _uncancelled_from(sound, double_talk_onset(OPENING), len(sound.heard) / 2 / RATE) <= 0.5
 
 
 def _uncancelled_from(sound: Sound, onset: float, end: float) -> float:

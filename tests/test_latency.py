@@ -147,9 +147,9 @@ async def test_a_turn_with_no_words_in_it_is_told_and_what_hands_says_next_is_no
     assert lines[-1] == "latency: first audio, answering no user turn"
 
 
-@pytest.mark.parametrize(("took_over", "answered"), [(False, True), (True, False)])
+@pytest.mark.parametrize(("barged_in", "answered"), [(False, True), (True, False)])
 async def test_a_wordless_turn_that_took_nothing_over_leaves_the_reply_on_its_way_timed_from_its_own_release(
-    took_over: bool, answered: bool
+    barged_in: bool, answered: bool
 ) -> None:
     """A turn the voice opened that heard no words cut nothing off, so the reply still coming answers the turn before;
     one that took over cut that reply off, so what hands says next answers nothing."""
@@ -163,7 +163,7 @@ async def test_a_wordless_turn_that_took_nothing_over_leaves_the_reply_on_its_wa
     ]
     noise: list[Frame] = [
         opened(2),
-        *([UserStartedSpeakingFrame()] if took_over else []),
+        *([UserStartedSpeakingFrame()] if barged_in else []),
         sent(2),
         resolved(2),
         UserStoppedSpeakingFrame(),

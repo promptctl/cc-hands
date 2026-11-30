@@ -10697,7 +10697,7 @@
       "severity": "error"
     },
     {
-      "column": 96,
+      "column": 97,
       "path": "src/hands/voice/microphone.py",
       "name": "implicit-reexport",
       "concise_description": "`Synthesis` is not exported from module `hands.voice.synthesis`",
@@ -11726,7 +11726,7 @@
       "severity": "error"
     },
     {
-      "column": 57,
+      "column": 77,
       "path": "src/hands/voice/player.py",
       "name": "implicit-any-empty-container",
       "concise_description": "Cannot infer type of empty container; it will be treated as containing `Any`",
@@ -63344,7 +63344,7 @@
       "severity": "error"
     },
     {
-      "column": 89,
+      "column": 90,
       "path": "tests/test_synthesis.py",
       "name": "implicit-reexport",
       "concise_description": "`Synthesis` is not exported from module `hands.voice.synthesis`",

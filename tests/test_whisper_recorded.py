@@ -6,7 +6,17 @@ from difflib import SequenceMatcher
 
 import numpy as np
 import pytest
-from echoes import CANCELLED, CANCELLED_ALONE, NO_ECHO, OPENING, OVER_CANCELLED, cut_in, played, replayed, take
+from echoes import (
+    CANCELLED,
+    CANCELLED_ALONE,
+    NO_ECHO,
+    OPENING,
+    OVER_CANCELLED,
+    double_talk_onset,
+    played,
+    replayed,
+    take,
+)
 from speech import RATE, quiet, spoken
 
 from hands.virtualclock import VirtualClock
@@ -205,7 +215,7 @@ async def test_a_person_saying_hands_words_over_hands_in_headphones_is_sent_ever
 async def test_hands_heard_alone_over_each_replys_opening_on_the_desks_speaker_sends_nothing() -> None:
     # Up to where the second voice first speaks: each reply's opening is heard as the microphone captured it until a
     # stretch reads the echo path there, 0.26 s of it, too short for Whisper to write a word from.
-    sound, slots = replayed(pretrained().stages(), *take(OPENING)), round(cut_in(OPENING) * 100)
+    sound, slots = replayed(pretrained().stages(), *take(OPENING)), round(double_talk_onset(OPENING) * 100)
     alone = Sound(sound.heard[: 2 * SLOT * slots], sound.captured[: 2 * SLOT * slots], (sound.played or ())[:slots])
 
     assert await whisper(VOCABULARY).transcribed(Clip(1, "shortcut"), alone) is None

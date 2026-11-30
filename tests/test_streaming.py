@@ -882,10 +882,10 @@ def test_hands_alone_cuts_nothing_on_any_recorded_take_heard_whole_as_one_clip(
     recorded, heard = desk_heard(fixture)
     overheard.held(heard)
     # A cut asked for before the person's first word is hands' own voice or the room cutting hands off.
-    assert [cut for cut in overheard.barge_ins if cut[0] < recorded.cut_in] == [], (
+    assert [cut for cut in overheard.barge_ins if cut[0] < recorded.double_talk_onset] == [], (
         fixture.name,
         overheard.barge_ins,
-        recorded.cut_in,
+        recorded.double_talk_onset,
     )
 
 
@@ -925,7 +925,7 @@ def test_the_real_pair_hears_a_take_with_each_word_dated_by_its_own_token_inside
     assert heard, f"{take.name}: the pair decoded nothing"
     # Dated by its own token and not all at the close, and heard on into where the person speaks, or past the middle of a take with no one.
     assert len({word.start for word in heard}) > len(heard) // 2
-    assert heard[-1].start > (take.cut_in if take.person else len(take.reference) / echoscore.RATE / 2)
+    assert heard[-1].start > (take.double_talk_onset if take.person else len(take.reference) / echoscore.RATE / 2)
 
 
 @pytest.mark.outside

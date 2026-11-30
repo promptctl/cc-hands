@@ -88,7 +88,7 @@ class Player:
         # passing the marker on, or by the next barge-in, whichever the output pushes first.
         self._hearing: dict[asyncio.Future[bool], Marker] = {}
         # [LAW:no-shared-mutable-globals] each `next_barge_in` waiting on the next barge-in to reach the output, which settles it.
-        self._cutting: list[asyncio.Future[Bookmark]] = []
+        self._barge_ins_waiting: list[asyncio.Future[Bookmark]] = []
 
     @property
     def waiting(self) -> int:
@@ -128,10 +128,10 @@ class Player:
                 for hearing in self._hearing:
                     _settle(hearing, False)
                 was = self._playback
-                cutting, self._cutting = self._cutting, []
-                for cut in cutting:
-                    if not cut.done():
-                        cut.set_result(Bookmark((*was.reading, *was.coming), was.played))
+                waiting, self._barge_ins_waiting = self._barge_ins_waiting, []
+                for barge_in in waiting:
+                    if not barge_in.done():
+                        barge_in.set_result(Bookmark((*was.reading, *was.coming), was.played))
                 self._playback = playback.barge_in(was)
                 # [LAW:nothing-unseen] every barge-in is a line, one that cut nothing off included.
                 self._record(
@@ -155,9 +155,9 @@ class Player:
     def next_barge_in(self) -> asyncio.Future[Bookmark]:
         """The reading on the speaker when the next barge-in reaches it, and how many of its sentences had played to their
         end: all of them when it was cut off in none. Asked for before that barge-in is passed down, so it is the one."""
-        cut = asyncio.get_running_loop().create_future()
-        self._cutting.append(cut)
-        return cut
+        barge_in = asyncio.get_running_loop().create_future()
+        self._barge_ins_waiting.append(barge_in)
+        return barge_in
 
     async def act(self, act: Act) -> tuple[Line, ...]:
         """Moves playback by `act`, and says what it says, which is always something: a reading said again, each line still

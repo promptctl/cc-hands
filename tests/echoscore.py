@@ -72,7 +72,7 @@ class Take:
         return any(slots)
 
     @property
-    def cut_in(self) -> float:
+    def double_talk_onset(self) -> float:
         """When the person first speaks, in seconds: infinity for a take where they never do."""
         return min((line.start for line in self.person), default=float("inf"))
 
@@ -188,7 +188,7 @@ def erle(take: Take, cleaned: np.ndarray) -> float | None:
     """The echo return loss enhancement, in dB, over the 10 ms slots before the person first speaks where hands played: the
     captured sound's energy over the cleaned sound's, 0 where both are silent. None where hands played nowhere there to be
     measured over."""
-    before = int(min(take.cut_in * RATE / SLOT, len(take.playheads), len(cleaned) / SLOT))
+    before = int(min(take.double_talk_onset * RATE / SLOT, len(take.playheads), len(cleaned) / SLOT))
     playing = np.array([bool(heads) for heads in take.playheads[:before]], dtype=bool)
     if not playing.any():
         return None
@@ -204,9 +204,9 @@ def erle(take: Take, cleaned: np.ndarray) -> float | None:
 
 def judged(take: Take, heard: tuple[Word, ...]) -> tuple[tuple[str, ...], tuple[Word, ...], tuple[Word, ...]]:
     """What `heard` of a take leaves of the person's words lost, hands' leaked, and the room's stray."""
-    mine = [word for word in heard if word.start >= take.cut_in]
+    mine = [word for word in heard if word.start >= take.double_talk_onset]
     said = [word for line in take.person for word in normal(line.text)]
-    lost, others = list[str](), [word for word in heard if word.start < take.cut_in]
+    lost, others = list[str](), [word for word in heard if word.start < take.double_talk_onset]
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
         None, said, [word.text for word in mine], autojunk=False
     ).get_opcodes():
