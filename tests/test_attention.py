@@ -15,7 +15,7 @@ import pytest
 from conftest import PLUGIN_PATH, new_sessions, patiently, skill_command
 from loguru import logger
 from pipecat.frames.frames import Frame
-from served import voiced
+from served import served_tools
 from test_narrator import heard, rendered
 
 from hands.clock import SYSTEM
@@ -278,7 +278,7 @@ async def test_a_turn_asked_for_moves_the_focus_to_its_session_as_a_turn_told_as
     held_summaries = HeldSummaries()
     held_summaries.put(member.id, PromptId("p1"), News(None, "Told.", "", "", (), frozenset()))
     recorded: list[Entry] = []
-    told = voiced(
+    told = served_tools(
         brain_door(
             sessions,
             home,
@@ -314,7 +314,7 @@ async def test_a_refused_telling_in_a_voice_turn_moves_no_focus(tmp_path: Path) 
     set_focus(home, SessionId("other"))
     sessions = new_sessions(clock=SYSTEM)
     recorded: list[Entry] = []
-    told = voiced(
+    told = served_tools(
         brain_door(
             sessions,
             home,

@@ -99,7 +99,7 @@ from hands.sessions.model_facts import (
     ModelUnreachable,
 )
 from hands.sessions.wide import Begun, annotate, begun, child, continuing, count, fail, here, root, unit, within
-from hands.voice.braindoor import Voiced, silent, whole
+from hands.voice.braindoor import ServedTool, silent, whole
 from hands.voice.conversation import UserWords
 from hands.voice.narrator import set_to
 from hands.voice.player import LineFrame, Marker, line_frame
@@ -414,7 +414,7 @@ class _Turn:
             and not self.barge_ins
         )
 
-    def owes_word(self, tools: Mapping[str, Voiced]) -> bool:
+    def owes_word(self, tools: Mapping[str, ServedTool]) -> bool:
         """The user is owed a word of what the turn did: they asked it and did not speak over it, it acted, and its latest
         reply closes it on nothing, no words and no call but stay_silent, with no readback of hands' to follow. That reply's
         words would follow every act before it, since a reply's words come ahead of its calls' runs, and a readback follows
@@ -448,7 +448,7 @@ class BrainStage(FrameProcessor):
     def __init__(
         self,
         brain: Asking,
-        tools: Sequence[Voiced],
+        tools: Sequence[ServedTool],
         tail: Callable[[], str],
         refocus: Callable[[SessionId], Awaitable[None]],
         front: Callable[[], Awaitable[InFront]],
@@ -483,7 +483,7 @@ class BrainStage(FrameProcessor):
         self._clock = clock
         self._acknowledgements = cycle(ACKNOWLEDGEMENTS)
         self._answers = cycle(ANSWERS)
-        self._tools = {wire_name(voiced.tool): voiced for voiced in tools}
+        self._tools = {wire_name(served_tool.tool): served_tool for served_tool in tools}
         # [LAW:no-ambient-temporal-coupling] the turn is the brain's, from its write to its result line, not the pipeline's:
         # it runs beside the frames passing through, a barge-in ends what is said of it but not it, and the next is written only
         # once the brain has ended it. What waits is in two queues, the user's and hands', and the user's goes first.
@@ -1310,7 +1310,7 @@ class _Failure:
     note: str
 
 
-def _failed(turn: _Turn, ended: BrainEnded, tools: Mapping[str, Voiced]) -> _Failure | None:
+def _failed(turn: _Turn, ended: BrainEnded, tools: Mapping[str, ServedTool]) -> _Failure | None:
     """What a turn the brain finished failed of; None for one that did not, or one the user stopped, which ends as they asked."""
     match ended:
         case BrainStopped():

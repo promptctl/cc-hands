@@ -103,7 +103,7 @@ class DroppedSegment:
     text: str
     compression_ratio: float
     avg_logprob: float
-    voiced: float
+    speech_probability: float
 
 
 @dataclass(frozen=True)

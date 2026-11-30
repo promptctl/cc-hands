@@ -35,7 +35,7 @@ Then = Literal["reply", "silence", "nothing"]
 
 
 @dataclass(frozen=True)
-class Voiced:
+class ServedTool:
     """A tool as the brain is served it, and what a call of it means to the turn."""
 
     tool: Tool[Answer]
@@ -47,9 +47,9 @@ def whole(silences: Sequence[bool]) -> bool:
     return bool(silences) and all(silences)
 
 
-def silent(voiced: Voiced, result: Result) -> bool:
+def silent(served_tool: ServedTool, result: Result) -> bool:
     """Whether the call is the whole reply: a silence or nothing tool's, unless it was refused."""
-    return voiced.then != "reply" and "error" not in result
+    return served_tool.then != "reply" and "error" not in result
 
 
 def _plain(body: Body[Answer]) -> Body[Answer]:
@@ -73,14 +73,14 @@ class BrainDoor:
     voice's own tools."""
 
     parts: Mapping[str, Part]
-    own: Sequence[Voiced]
+    own: Sequence[ServedTool]
     home: Home
     # Says that hands is acting, each time the model calls an act.
     acting: Callable[[], None]
     # Says a switch of model, one under way at a time.
     switches: Switches
 
-    def serve(self, acts: Sequence[Tool[Answer]]) -> list[Voiced]:
+    def serve(self, acts: Sequence[Tool[Answer]]) -> list[ServedTool]:
         """The acts as the brain is served them, then the voice's own tools. [LAW:single-enforcer] every act is served
         the same way: a session left unnamed taken for the focus, its own part around it, and any switch of model it
         answers heard first; and every tool served is cued but the one whose call is no act. Raises ValueError for a part that names none of the acts, which a renamed
@@ -88,7 +88,7 @@ class BrainDoor:
         unserved = self.parts.keys() - {act.name for act in acts}
         if unserved:
             raise ValueError(f"the voice turn has parts for tools it is not served: {', '.join(sorted(unserved))}")
-        served = [*(self._voiced(act, self.parts.get(act.name, Part())) for act in acts), *self.own]
+        served = [*(self._served_tool(act, self.parts.get(act.name, Part())) for act in acts), *self.own]
         names = [each.tool.name for each in served]
         if len(set(names)) != len(names):
             # [LAW:no-silent-failure] the doors take tools by name, so a second of one name would hide the first.
@@ -100,13 +100,13 @@ class BrainDoor:
             each if each.then == "nothing" else replace(each, tool=_cued(each.tool, self.acting)) for each in served
         ]
 
-    def _voiced(self, act: Tool[Answer], part: Part) -> Voiced:
+    def _served_tool(self, act: Tool[Answer], part: Part) -> ServedTool:
         told = replace(
             act,
             description="\n\n".join((act.description, *part.says)),
             body=part.around(_heard_first(self.switches, act.body)),
         )
-        return Voiced(defaulting_to_focus(told, self.home), part.then)
+        return ServedTool(defaulting_to_focus(told, self.home), part.then)
 
 
 def brain_door(
@@ -155,8 +155,8 @@ def brain_door(
         ),
     }
     own = [
-        Voiced(focus_session_tool(sessions, home), "reply"),
-        *(Voiced(each, "silence") for each in playback_tools(player)),
+        ServedTool(focus_session_tool(sessions, home), "reply"),
+        *(ServedTool(each, "silence") for each in playback_tools(player)),
         stay_silent_tool(),
     ]
     return BrainDoor(parts, own, home, acting, switches)
@@ -316,7 +316,7 @@ def playback_tools(player: Player) -> list[Tool[Result]]:
     return [tool(resume), tool(skip), tool(repeat)]
 
 
-def stay_silent_tool() -> Voiced:
+def stay_silent_tool() -> ServedTool:
     async def stay_silent() -> Result:
         """End your turn with nothing said, because what was just heard was not said to you.
 
@@ -328,4 +328,4 @@ def stay_silent_tool() -> Voiced:
         return {"silent": True}
 
     # [LAW:types-are-the-program] the one whole reply nothing is said for: the stage refuses it to a turn that acted.
-    return Voiced(tool(stay_silent), "nothing")
+    return ServedTool(tool(stay_silent), "nothing")

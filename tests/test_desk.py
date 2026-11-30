@@ -16,12 +16,13 @@ from hands.voice.desk import (
     AnswerWindowClosed,
     AnswerWindowOpened,
     AnswerWindowOver,
+    ByHand,
+    ByVoice,
     Chosen,
     Closer,
     Desk,
     Event,
     InWindow,
-    Keyed,
     Leveled,
     Loaded,
     Made,
@@ -31,7 +32,6 @@ from hands.voice.desk import (
     Resting,
     Starting,
     Unopened,
-    Voiced,
     Woke,
     Woken,
     anew,
@@ -513,7 +513,7 @@ def test_speech_that_started_in_the_window_goes_on_once_it_closes_to_the_turn_it
 ) -> None:
     desk, made = run([QUIET, SpeechStarting(), close, SpeechStarted(2.0)], at("off"))
     assert made == [LISTEN, OPENED, ARM, closed(by), START]
-    assert desk.phase == Voiced(Answer("off"), Speaking(T1, 2.0))
+    assert desk.phase == ByVoice(Answer("off"), Speaking(T1, 2.0))
     desk, made = run([QUIET, SpeechStarting(), close, SpeechStopped()], at("off"))
     assert made == [LISTEN, OPENED, ARM, closed(by), DISARM, DEAFEN]
     assert desk.phase == Resting("off")
@@ -596,14 +596,14 @@ WINDOW = AnswerWindow("wake word", UNTIL)
         (Resting("wake word"), Resting("engaged"), "afresh"),
         (Resting("off"), InWindow(AnswerWindow("off", UNTIL)), "afresh"),
         # Heeding speech the desk ignored: the key come up, or the window opened, at a level that listens.
-        (Keyed("wake word", Typing()), Resting("wake word"), "under way"),
+        (ByHand("wake word", Typing()), Resting("wake word"), "under way"),
         (Resting("wake word"), InWindow(WINDOW), "under way"),
         # Hearing on for the same, or deaf.
         (InWindow(WINDOW), Starting(WINDOW), None),
         (Starting(WINDOW), InWindow(WINDOW), None),
         (InWindow(WINDOW), Resting("wake word"), None),
         (Resting("wake word"), Resting("off"), None),
-        (Keyed("off", Typing()), Resting("off"), None),
+        (ByHand("off", Typing()), Resting("off"), None),
     ],
 )
 def test_the_room_is_heard_anew_where_what_the_desk_hears_it_for_changed(

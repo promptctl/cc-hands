@@ -110,7 +110,7 @@ from hands.sessions.model_facts import (
 from hands.sessions.registry import Sessions
 from hands.sessions.wide import WideEvent, root
 from hands.virtualclock import VirtualClock
-from hands.voice.braindoor import Voiced, stay_silent_tool
+from hands.voice.braindoor import ServedTool, stay_silent_tool
 from hands.voice.clips import Clip
 from hands.voice.conversation import UserWords
 from hands.voice.player import line_frame
@@ -154,12 +154,12 @@ async def read_session(session: str) -> Result:
     return {"steps": []}
 
 
-TOOLS: Sequence[Voiced] = (
-    Voiced(tool(stage_draft), "reply"),
-    Voiced(tool(amend_draft), "silence"),
+TOOLS: Sequence[ServedTool] = (
+    ServedTool(tool(stage_draft), "reply"),
+    ServedTool(tool(amend_draft), "silence"),
     # hands' own: whether a turn may close on it is read off its `then`, so the rig's must be the real one's.
     stay_silent_tool(),
-    Voiced(tool(read_session), "reply"),
+    ServedTool(tool(read_session), "reply"),
 )
 
 

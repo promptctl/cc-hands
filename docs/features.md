@@ -267,7 +267,7 @@ Need 2.
   nobody spoke ("Thank you." in every silent hold, and in the silent window of a hold
   held on after its words), so a segment is dropped too where Silero is less than
   0.25 sure anyone spoke in the stretch it was heard in; each dropped segment on the
-  `ClipHeard` line carries that `voiced` score beside Whisper's two. Measured
+  `ClipHeard` line carries that `speech_probability` score beside Whisper's two. Measured
   2026-10-03 through that code, ten sentences said by `say` in a repository with
   `authMiddleware.ts` among thirty files: `authMiddleware` 8/10 prompted, 0/10
   unprompted; both misses were a voice saying "middle way". Built:

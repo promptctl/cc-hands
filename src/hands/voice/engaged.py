@@ -42,11 +42,11 @@ from hands.voice.desk import (
     Anew,
     AnswerWindowClosed,
     AnswerWindowOpened,
+    ByHand,
     Chosen,
     Closer,
     Desk,
     Event,
-    Keyed,
     Leveled,
     Made,
     ModelsLoaded,
@@ -352,7 +352,7 @@ async def drive(
                                 # Smart Turn hears speech only with no key down, so the room it hears otherwise is
                                 # trimmed as silence is.
                                 detected = await life.hear(
-                                    audio, not isinstance(desk.phase, Keyed), turn_of(desk.phase)
+                                    audio, not isinstance(desk.phase, ByHand), turn_of(desk.phase)
                                 )
                                 # The wake word's model is run only where it can open a turn.
                                 wake = await woken(audio, begun) if desk.level == "wake word" else None

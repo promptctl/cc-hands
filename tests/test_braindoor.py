@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from conftest import new_sessions
-from served import every_act, voiced
+from served import every_act, served_tools
 
 from hands.brain.usage import Usage
 from hands.clock import SYSTEM
@@ -32,7 +32,7 @@ def test_the_acts_are_the_brains_tools_but_the_voices_own_and_none_says_what_onl
         lambda: None,
         Switches(Player(lambda _entry: None)),
     )
-    served = {voiced.tool.name: voiced for voiced in turn.serve(acts)}
+    served = {served_tool.tool.name: served_tool for served_tool in turn.serve(acts)}
     assert set(served) - {act.name for act in acts} == {"focus_session", "resume", "skip", "repeat", "stay_silent"}
     for act in acts:
         # With no voice turn there is no focus to stand in for a session, so an act that takes one requires it.
@@ -64,7 +64,9 @@ async def test_every_tool_a_voice_turn_serves_plays_the_working_cue_as_it_is_cal
         lambda: cued.append("working"),
         Switches(Player(lambda _entry: None)),
     )
-    served = {name: each.tool for name, each in voiced(turn, [usage_tool(Usage(lambda: SessionId("brain")))]).items()}
+    served = {
+        name: each.tool for name, each in served_tools(turn, [usage_tool(Usage(lambda: SessionId("brain")))]).items()
+    }
     # context_usage was the one act left uncued, and is cued like every other now.
     for name, arguments in (("context_usage", {}), ("repeat", {}), ("stay_silent", {})):
         cued.clear()
@@ -99,7 +101,7 @@ def test_a_voice_turn_refuses_an_act_named_as_one_of_its_own_tools(tmp_path: Pat
         Switches(Player(lambda _entry: None)),
     )
     with pytest.raises(ValueError, match="two tools of one name: repeat"):
-        voiced(turn, [tool(repeat)])
+        served_tools(turn, [tool(repeat)])
 
 
 class Hearing:

@@ -166,7 +166,7 @@ async def test_a_segment_whisper_repeated_itself_in_or_only_guessed_at_is_not_sa
         (4, None, [(("and turnstop, " * 12).strip(), 17.1, -0.24)]),
         (5, "Okay.", []),
     ]
-    assert all(segment.voiced >= 0.25 for entry in heard for segment in entry.dropped)
+    assert all(segment.speech_probability >= 0.25 for entry in heard for segment in entry.dropped)
 
 
 async def test_a_clip_whisper_looped_in_primed_is_heard_again_unprimed_and_what_it_hears_then_is_said(
@@ -227,7 +227,7 @@ async def test_what_whisper_hears_where_nobody_spoke_is_not_said(model: Model) -
     ] == [None, "Thank you."]
     # Recorded with how sure Silero was that anyone spoke, so a turn that sent nothing says why.
     [[segment], []] = [entry.dropped for entry in recorded if isinstance(entry, ClipHeard)]
-    assert (segment.text, segment.voiced < 0.1) == ("Thank you.", True)
+    assert (segment.text, segment.speech_probability < 0.1) == ("Thank you.", True)
 
 
 async def test_a_segment_is_heard_as_spoken_in_only_where_it_was_heard(
@@ -249,7 +249,7 @@ async def test_a_segment_is_heard_as_spoken_in_only_where_it_was_heard(
 
     assert await whisper.transcribed(clip(1), as_heard(SPOKEN + SILENCE * 40)) == "Create a ticket."
     [[segment]] = [entry.dropped for entry in recorded if isinstance(entry, ClipHeard)]
-    assert (segment.text, segment.voiced < 0.1) == ("Thank you.", True)
+    assert (segment.text, segment.speech_probability < 0.1) == ("Thank you.", True)
 
 
 async def test_a_quiet_stretch_longer_than_half_a_second_is_cut_to_it_before_whisper_hears_the_clip(
