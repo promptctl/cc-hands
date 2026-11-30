@@ -7,7 +7,7 @@ the microphone's magnitude spectrum given the reference's, the second refines th
 block. Held to the harness's twelve takes of a person and hands at the desk (scripts/measure-echo.py), through
 `hands.voice.echo.EchoCanceller`: none of hands' words leaked and 1 of 101 of a person's lost, the one every chain loses,
 "wait" in hands_no_echo_in_two_voices.flac; WebRTC's AEC3 leaked none and lost 7. The 128- and 256-unit models, at a fixed
-lag, leaked 9 and 6 words and lost 4 and 2, where the 512 leaked none and lost 1: so the 512 is the one used.
+delay, leaked 9 and 6 words and lost 4 and 2, where the 512 leaked none and lost 1: so the 512 is the one used.
 
 The model is not told the room, only the reference, so how it is lined up with its echo is the one thing it depends on
 (`_EARLY`), and what it learned over one alignment is wrong for another (`_SETTLED`).
@@ -35,8 +35,8 @@ MAX_DELAY = SAMPLE_RATE
 
 # How much sooner than its echo the reference is read, in samples: 15 ms. Read late, where the echo is already in the
 # block before the reference that made it, DTLN-aec cancels none of it (34 of hands' words leaked over the twelve takes with
-# the lag 12 ms late, where none did at 69 ms, the echo's own on one take); read early, it keeps finding it. Over those
-# takes, with the echo path's lag read as `hands.voice.echo` reads it, 10 to 20 ms early leaked none of hands' words and
+# the delay 12 ms late, where none did at 69 ms, the echo's own on one take); read early, it keeps finding it. Over those
+# takes, with the echo path's delay read as `hands.voice.echo` reads it, 10 to 20 ms early leaked none of hands' words and
 # 5 ms early leaked one.
 _EARLY = 240
 
@@ -49,7 +49,7 @@ _SETTLED = 16
 # How much of the microphone just heard the model reads again, in hops of `SHIFT`, when it begins afresh: 128 ms, some 8 ms
 # of the capture thread's time. Begun on the middle of a word with nothing of it learned, it took out 17 dB of hands'
 # first word where, having read the 128 ms before, it took out 40 dB (hands_cancelled_and_another.flac, the 0.25 s after
-# its echo path was read), and Whisper heard "hey" of the first 8 s of hands alone (tests/test_whisper_recorded.py).
+# its echo path was read), and Whisper heard "hey" of the first 8 s of far-end single-talk (tests/test_whisper_recorded.py).
 _REPLAYED = 16
 
 REPOSITORY = "breizhn/DTLN-aec"

@@ -36,7 +36,7 @@ from hands.core.place import Modality, Place, modality_at
 from hands.sessions.audit import Record
 from hands.sessions.wide import begun, ended
 from hands.threads import ThreadsafeQueue
-from hands.voice.clips import Fate, Played
+from hands.voice.clips import Fate, ReferenceFrames
 from hands.voice.shortcut import Beginning, Ending, Instant, Move
 from hands.voice.trigger import PhoneLevel, Trigger, by_hand, place_of
 from hands.voice.voiceturn import TurnId
@@ -116,10 +116,10 @@ class KeyedAudio(InputAudioRawFrame):
 
     # The same sound as the microphone captured it, before the echo canceller and as long as `audio`, muted by the key
     # as it is; the phone is heard through no canceller, so there it is `audio` itself.
-    captured: bytes
+    capture: bytes
     # What the desk's speaker was playing as it was captured, the echo canceller's reference for each 10 ms of `audio`;
     # None at the phone, whose own canceller is told what it plays, and hands is not.
-    played: Played
+    reference: ReferenceFrames
 
 
 @dataclass(frozen=True)
@@ -294,14 +294,16 @@ class Gate:
         # only decides its content.
         return audio if self.key in ("listening", "arming", "down") else bytes(len(audio))
 
-    def framed(self, audio: bytes, captured: bytes, played: Played, sample_rate: int, num_channels: int) -> KeyedAudio:
+    def framed(
+        self, audio: bytes, capture: bytes, reference: ReferenceFrames, sample_rate: int, num_channels: int
+    ) -> KeyedAudio:
         """A frame of audio captured at the active input, muted as this gate mutes it: `audio` as the pipeline receives
-        it, `captured` as the microphone captured it, and what the speaker `played` over it, which the key never
+        it, `capture` as the microphone captured it, and the speaker's `reference` over it, which the key never
         mutes."""
         return KeyedAudio(
             audio=self.audible(audio),
-            captured=self.audible(captured),
-            played=played,
+            capture=self.audible(capture),
+            reference=reference,
             sample_rate=sample_rate,
             num_channels=num_channels,
         )
@@ -350,7 +352,13 @@ class PushToTalk:
         self._frames: ThreadsafeQueue[GateWritten | KeyedAudio] = ThreadsafeQueue()
 
     def captured(
-        self, place: Place, audio: bytes, captured: bytes, played: Played, sample_rate: int, num_channels: int
+        self,
+        place: Place,
+        audio: bytes,
+        capture: bytes,
+        reference: ReferenceFrames,
+        sample_rate: int,
+        num_channels: int,
     ) -> Framed | None:
         """Report that `place`'s microphone captured a buffer. Where hands is at `place`, the buffer is framed under the
         current gate and enqueued behind every gate write before it, and the frame comes back with that gate; elsewhere,
@@ -361,7 +369,7 @@ class PushToTalk:
             gate = self._gate
             match gate.hears(place):
                 case True:
-                    framed = Framed(gate, gate.framed(audio, captured, played, sample_rate, num_channels))
+                    framed = Framed(gate, gate.framed(audio, capture, reference, sample_rate, num_channels))
                     self._frames.put(framed.frame)
                     return framed
                 case False:

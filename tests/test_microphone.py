@@ -38,7 +38,7 @@ from hands.sessions.audit import Entry, Record
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.clipowner import ClipOwner
-from hands.voice.clips import Clip, Played, Playhead, Reference
+from hands.voice.clips import Clip, Playhead, Reference, ReferenceFrames
 from hands.voice.cues import OPENED, sound
 from hands.voice.devicechoice import (
     Auto,
@@ -78,7 +78,7 @@ from hands.voice.turnstop import TurnOpened
 LOUD = b"\x7f\x7f" * 320
 QUIET = bytes(len(LOUD))
 CLEANED = b"\x01\x00" * 320  # what the room's canceller makes of anything the microphone hears
-PLAYED = (
+REFERENCE = (
     Reference(b"\x02\x00" * 480, 48_000, 1, (Playhead(Synthesis("alba", "Hands here.", begun(SYSTEM)), 0.0),), True),
 ) * 2  # what it matched each buffer's two frames with
 
@@ -95,21 +95,21 @@ def _phone() -> Phone:
 
 
 class Room:
-    """An echo canceller that keeps what the speaker played and cleans every microphone buffer to CLEANED."""
+    """An echo canceller that keeps the reference the speaker played and cancels every microphone buffer to CLEANED."""
 
     def __init__(self) -> None:
-        self.plays: list[tuple[bytes, int, int, tuple[Playhead, ...]]] = []
-        self.hears: list[bytes] = []
+        self.references: list[tuple[bytes, int, int, tuple[Playhead, ...]]] = []
+        self.captures: list[bytes] = []
 
-    def played(self, audio: bytes, sample_rate: int, channels: int, playheads: tuple[Playhead, ...]) -> None:
-        self.plays.append((audio, sample_rate, channels, playheads))
+    def add_reference(self, audio: bytes, sample_rate: int, channels: int, playheads: tuple[Playhead, ...]) -> None:
+        self.references.append((audio, sample_rate, channels, playheads))
 
-    def heard(self, audio: bytes, sample_rate: int, channels: int) -> Cancelled:
-        self.hears.append(audio)
-        return Cancelled(CLEANED, PLAYED)
+    def cancel(self, audio: bytes, sample_rate: int, channels: int) -> Cancelled:
+        self.captures.append(audio)
+        return Cancelled(CLEANED, REFERENCE)
 
     def counts(self) -> dict[str, int]:
-        return {"heard": len(self.hears), "unplayed": 0, "dropped": 0}
+        return {"frames": len(self.captures), "reference_underruns": 0, "dropped": 0}
 
 
 class Rig:
@@ -124,8 +124,8 @@ class Rig:
         )
         self.pushed: list[bytes] = []
         # Each pushed frame's sound as the microphone captured it, before the canceller, and what was played over it.
-        self.captured: list[bytes] = []
-        self.played: list[Played] = []
+        self.captures: list[bytes] = []
+        self.references: list[ReferenceFrames] = []
         self.room = Room()
         params = LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True)
         self.transport = KeyedAudioTransport(
@@ -143,8 +143,8 @@ class Rig:
             match frame:
                 case KeyedAudio():
                     self.pushed.append(frame.audio)
-                    self.captured.append(frame.captured)
-                    self.played.append(frame.played)
+                    self.captures.append(frame.capture)
+                    self.references.append(frame.reference)
                 case _:
                     pass
 
@@ -221,17 +221,17 @@ async def test_the_microphone_is_heard_through_the_canceller_and_only_while_the_
     await devices.capture(at=1.02)
     assert devices.pushed == [QUIET, CLEANED]
     # Each frame carries what the microphone captured too, muted by the same key: a clip's level before the canceller.
-    assert devices.captured == [QUIET, LOUD]
+    assert devices.captures == [QUIET, LOUD]
     # And what the speaker played over it, the canceller's reference, which no key mutes: what hands said over a clip.
-    assert devices.played == [PLAYED, PLAYED]
-    assert devices.room.hears == [LOUD, LOUD]  # key up too: the canceller learns the room from every buffer
+    assert devices.references == [REFERENCE, REFERENCE]
+    assert devices.room.captures == [LOUD, LOUD]  # key up too: the canceller learns the room from every buffer
 
 
 async def test_the_canceller_hears_the_desk_microphone_while_hands_is_at_the_phone(devices: Rig) -> None:
     devices.key.go("phone")
     await devices.capture(at=1.0)
     assert devices.pushed == []  # the phone's microphone is the pipeline's
-    assert devices.room.hears == [LOUD]  # and the canceller takes the speaker's sound in step all the same
+    assert devices.room.captures == [LOUD]  # and the canceller takes the speaker's sound in step all the same
 
 
 async def test_a_trigger_overhears_the_desk_cleaned_whatever_the_key_says_and_only_while_it_listens(
@@ -273,12 +273,12 @@ async def test_a_turn_at_the_desk_and_one_at_the_phone_each_end_as_the_gate_writ
     # Each sent, and resolved, once, each transcribed over the audio captured before its end and nothing after it.
     assert seen.ends == [("sent", 1), ("sent", 2)]
     assert [each for each in seen.seen if each[0] == "resolved"] == [("resolved", 1), ("resolved", 2)]
-    assert [sound.heard for sound in transcriber.given] == [CLEANED, LOUD]
+    assert [sound.cancelled for sound in transcriber.given] == [CLEANED, LOUD]
 
 
 class Refusing(Room):
     @override
-    def heard(self, audio: bytes, sample_rate: int, channels: int) -> Cancelled:
+    def cancel(self, audio: bytes, sample_rate: int, channels: int) -> Cancelled:
         raise RuntimeError("the audio processing module refused the frame")
 
 
@@ -535,7 +535,7 @@ async def test_a_reopen_opens_both_streams_on_one_new_canceller_and_reports_the_
     transport = lost(log, events)
     old = transport.input().opened
     assert old is not None
-    old.echo.heard(LOUD, 16000, 1)  # a buffer heard on the old devices
+    old.echo.cancel(LOUD, 16000, 1)  # a buffer heard on the old devices
 
     await transport.reopen()
 
@@ -552,7 +552,7 @@ async def test_a_reopen_opens_both_streams_on_one_new_canceller_and_reports_the_
             "microphone.let_go",
             "ok",
             {"device": "headset"},
-            {"heard": 1, "unplayed": 0, "dropped": 0, "slipped": 0, "unreached": 0, "unread": 0},
+            {"frames": 1, "reference_underruns": 0, "dropped": 0, "slipped": 0, "unreached": 0, "unread": 0},
         ),
     ]
 
@@ -872,7 +872,7 @@ def test_the_canceller_is_given_the_syntheses_in_each_buffer_the_device_takes_an
     device.take()  # 640 bytes: all of alba's, and 240 of mary's
     device.take()  # the rest of mary's, then silence
     device.take()  # silence
-    assert [playheads for *_, playheads in room.plays] == [
+    assert [playheads for *_, playheads in room.references] == [
         (Playhead(alba, 0.0), Playhead(mary, 0.0)),
         (Playhead(mary, 0.0075),),
         (),
@@ -966,7 +966,7 @@ def test_the_canceller_is_given_what_the_device_takes_as_it_takes_it_silence_inc
     playout.write(LOUD[:400], None)  # a reading's first chunk, ending partway through the device's next buffer
     taken += [device.take(), device.take()]
     assert [audio for audio, _ in taken] == [QUIET, LOUD[:400] + bytes(240), QUIET]
-    assert room.plays == [(audio, 16000, 1, ()) for audio, _ in taken]
+    assert room.references == [(audio, 16000, 1, ()) for audio, _ in taken]
     # Three 20 ms buffers, two 10 ms frames each; the frames wholly of silence are the ones nothing was written for.
     assert playout.counts() == {"pulled": 6, "unwritten": 4, "underflowed": 0}
 
@@ -1043,7 +1043,7 @@ def test_writes_to_no_output_run_no_further_ahead_of_the_sound_than_a_device_let
 
 class Deafened(Room):
     @override
-    def played(self, audio: bytes, sample_rate: int, channels: int, playheads: tuple[Playhead, ...]) -> None:
+    def add_reference(self, audio: bytes, sample_rate: int, channels: int, playheads: tuple[Playhead, ...]) -> None:
         raise RuntimeError("the audio processing module refused the frame")
 
 

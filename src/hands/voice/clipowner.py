@@ -334,7 +334,7 @@ class ClipOwner(FrameProcessor):
                 self._tell(clip, lambda listener: listener.opened(clip, before))
             case _:
                 pass
-        sound = Sound(frame.audio, frame.captured, frame.played)
+        sound = Sound(frame.audio, frame.capture, frame.reference)
         # [LAW:no-ambient-temporal-coupling] a press is heard as speech from the start: nothing it hears is trimmed while
         # LONG_PRESS_SECONDS runs, however long.
         self._recording.add(sound, gathering=self._gate.key in ("arming", "down"))

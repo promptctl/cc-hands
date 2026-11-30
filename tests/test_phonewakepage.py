@@ -220,7 +220,7 @@ async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_
         await hands.until(lambda: bool(opened(heard)))
         [(clip, before)] = opened(heard)
         assert clip == Clip(1, PHONE_WAKE)
-        assert any(before.heard)
+        assert any(before.cancelled)
         await expect(page.locator("#state")).to_have_text("Listening…")
         assert all(each.get("kind") != "quiet" for each in (await sent(page))[wake + 1 :])
         # hands says the turn is over: the page sends only a count again, and the next saying is a turn of its own.

@@ -1829,7 +1829,7 @@ words (`tests/test_streaming.py`), and the canceller (`hands.voice.echo`) takes 
 out of the sound before the clip owner hears it, so the words it decodes are a person's: the first of them
 cuts, while the clip is open (`SpeechHeard`, pushed by the clip owner alone, and only for the clip
 still open); one the recognizer holds until the clip closes, a short "no", cuts as it closes, on the
-words the transcriber heard in it. On the recorded takes (`tests/echoscore.py`) hands alone cuts nothing,
+words the transcriber heard in it. On the recorded takes (`tests/echoscore.py`) far-end single-talk cuts nothing,
 and a person's line cuts within two seconds of its first word, or is heard whole as the clip closes
 (`tests/test_streaming.py`). Such a turn
 cuts nothing, so nothing has to be
@@ -1868,7 +1868,7 @@ still calling back after a reopen reaches only the canceller it was opened on. T
 was written and then silence, and the canceller is given exactly that, on the device's
 clock. Told what was written as it was written instead, the reference moved against its
 echo after every silence by where a reading's first write fell between the two devices'
-callbacks, and the echo path had a new lag to read at the start of each. A write fills at most 140 ms of
+callbacks, and the echo path had a new delay to read at the start of each. A write fills at most 140 ms of
 waiting sound as the device makes room, as a blocking stream's write fills its buffer. The `KeyedMicrophone` hears every buffer through the
 canceller in PortAudio's capture callback, key up or down and at either place, so the
 canceller keeps learning the room. The callback then lets the buffer through only while
@@ -1877,7 +1877,7 @@ instead of PyAudio aborting the stream and leaving hands deaf. The canceller
 wants one frame of reference for every frame of microphone, as a device that plays and
 records at once gives them. The two devices keep clocks of their own, so the canceller
 holds what the speaker's device took, and each 10 ms of microphone takes the next 10 ms
-of it, or silence when there is none. How much is held is how far the reference lags its
+of it, or silence when there is none. How much is held is how far the reference is delayed against its
 echo: the speaker starts before the microphone at a reopen, and its clock may run fast,
 and reference held through a whole second that no microphone frame needed, but for one
 spare buffer, is slipped. Whether hands' voice reaches the microphone at all is the
@@ -1885,9 +1885,9 @@ canceller's to read too (`EchoPath`), off the last 2 s of capture against refere
 times a second: in headphones, or with the speaker muted, nothing does, and a canceller told of an echo that is not there still
 takes out what it takes for one. A reading is evidence about the stretch
 it read, so the path is unread as a canceller starts and again after 3 s of hands playing
-nothing, there once a stretch carries hands' echo, and none once a whole stretch of hands
-alone, the microphone quiet, reads none: under a person's voice, an echo well down reads
-like none, and says nothing. Only a path read there has the canceller's output heard, and the lag it read is the delay DTLN-aec reads the reference at; unread or
+nothing, there once a stretch carries hands' echo, and none once a whole stretch of far-end
+single-talk, the microphone quiet, reads none: under a person's voice, an echo well down reads
+like none, and says nothing. Only a path read there has the canceller's output heard, and the delay it read is the one DTLN-aec reads the reference at; unread or
 none, every buffer is passed on as captured, so a person cutting into a reply's opening in
 headphones is heard unducked, and at the desk a reply's first half second is heard
 uncancelled, a second or more where the microphone or speaker opened mid-reply. Each reference says whether hands' voice may be in it (`Reference.reached`),
@@ -1972,7 +1972,7 @@ moment included, and no rule compares them with what hands played. A segment is 
 decoder looped in, one it only guessed at, one Silero heard nobody speak in. A decode prompted with hands' vocabulary that loops
 is heard again unprompted, and the looped segments are recorded as dropped: "the build is green", 1.2 s of it through the
 canceller, read three times over prompted and once unprompted. `tests/test_whisper_takes.py` holds it on the twelve recorded takes
-of `tests/echoscore.py`, through the desk's canceller and the real Whisper: hands alone, up to the person's first word, sends
+of `tests/echoscore.py`, through the desk's canceller and the real Whisper: far-end single-talk, up to the person's first word, sends
 nothing on any of them, and each line a person says over hands, as its own clip from the 0.1 s before it, is sent every word
 and none of hands'. A reply's opening, heard uncancelled for 0.26 s, is too short for Whisper to write a word from. A quiet
 stretch longer than half a second, in the lead or in the middle of a clip, is cut to half a second before Whisper hears it

@@ -2,8 +2,8 @@
 playing over it, so real use is kept to replay; nothing here loads Pipecat, and nothing here plays a sound.
 
 It is one listener on the clip owner (`hands.voice.clipowner`), given each clip whole as it ends, and writes it off the
-event loop into its run's own directory: `<clip>.heard.wav`, mono 16-bit at RATE; `<clip>.played.wav`, what the desk's
-speaker played over it, the echo canceller's reference, put in the clip's format so the two line up sample for sample,
+event loop into its run's own directory: `<clip>.cancelled.wav`, mono 16-bit at RATE; `<clip>.reference.wav`, what the
+desk's speaker played over it, the echo canceller's reference, put in the clip's format so the two line up sample for sample,
 which the phone has none of; and `<clip>.json`, what opened it, what the gate did with it, and every voice of hands'
 own TTS that may be in it: played over it, its echo path not read none.
 """
@@ -25,25 +25,25 @@ from hands.sessions.audit import Record
 from hands.sessions.wide import annotate, begun, unit
 from hands.voice.clips import RATE, SLOT, Clip, Fate, Heard, Hearings, Reference, Sound, plays, voices
 
-# The most the clips store keeps, about nine hours of clips at 64 KB a second, heard and played, kept as the most recent
+# The most the clips store keeps, about nine hours of clips at 64 KB a second, cancelled and reference, kept as the most recent
 # real use to replay: past this, whole runs go, oldest first.
 CLIPS_BYTES = 2 * 1024**3
 
 
-def track(played: tuple[Reference | None, ...]) -> bytes:
+def track(references: tuple[Reference | None, ...]) -> bytes:
     """What the speaker played, one 10 ms slot for each reference, in a recording's format: each run of references of
     one format joined, mixed down to mono and resampled once, and silence where it played no TTS."""
     out = list[bytes]()
     for form, run in groupby(
-        played, lambda reference: None if reference is None else (reference.rate, reference.channels)
+        references, lambda reference: None if reference is None else (reference.rate, reference.channels)
     ):
-        references = list(run)
-        wanted = len(references) * SLOT
+        frames = list(run)
+        wanted = len(frames) * SLOT
         match form:
             case None:
                 out.append(bytes(2 * wanted))
             case (rate, channels):
-                joined = b"".join(reference.audio for reference in references if reference is not None)
+                joined = b"".join(reference.audio for reference in frames if reference is not None)
                 samples = np.frombuffer(joined, np.int16).reshape(-1, channels).mean(axis=1).astype(np.float32)
                 # The resampler's length is the run's to a sample or two: fitted to it, so every slot lines up.
                 fitted = np.zeros(wanted, np.float32)
@@ -64,25 +64,27 @@ def written(path: Path, audio: bytes) -> int:
 
 
 def recording(directory: Path, name: str, sound: Sound, facts: dict[str, object]) -> int:
-    """[LAW:single-enforcer] one recording, a clip's, in its run's `directory`: `<name>.heard.wav`,
-    `<name>.played.wav` where what the speaker played is known, and `<name>.json`, `facts` with how long it was, every
+    """[LAW:single-enforcer] one recording, a clip's, in its run's `directory`: `<name>.cancelled.wav`,
+    `<name>.reference.wav` where what the speaker played is known, and `<name>.json`, `facts` with how long it was, every
     voice of hands' TTS that may be in it, each sentence it said over it, with when, so whose words were whose can be told from
     the recording alone, and how much of hands' TTS over it, in seconds, played with no echo path to the microphone; how
     many bytes they are."""
-    size = written(directory / f"{name}.heard.wav", sound.heard)
-    match sound.played:
-        case tuple() as played:
-            size += written(directory / f"{name}.played.wav", track(played))
+    size = written(directory / f"{name}.cancelled.wav", sound.cancelled)
+    match sound.reference:
+        case tuple() as references:
+            size += written(directory / f"{name}.reference.wav", track(references))
         case None:
             pass
     described = directory / f"{name}.json"
-    unreached = sum(reference is not None and not reference.reached for reference in sound.played or ()) * SLOT / RATE
+    unreached = (
+        sum(reference is not None and not reference.reached for reference in sound.reference or ()) * SLOT / RATE
+    )
     described.write_text(
         json.dumps(
             {
                 **facts,
                 "seconds": round(sound.seconds, 3),
-                "played": sound.played is not None,
+                "reference": sound.reference is not None,
                 "voices": voices(sound),
                 "said": said(sound),
                 "unreached": unreached,
@@ -176,10 +178,10 @@ class Recorder:
     def ended(self, clip: Clip, fate: Fate, sound: Sound) -> Hearings:
         async def keep() -> Heard:
             # [LAW:nothing-unseen] how long the clip was, whether what hands played over it went with it, and in which voices.
-            annotate(seconds=round(sound.seconds, 3), played=sound.played is not None, voices=voices(sound))
+            annotate(seconds=round(sound.seconds, 3), reference=sound.reference is not None, voices=voices(sound))
             facts: dict[str, object] = {"clip": clip.number, "opener": clip.opener, "fate": fate}
             directory = await asyncio.to_thread(self._written, str(clip.number), sound, facts)
-            annotate(kept=directory / f"{clip.number}.heard.wav")
+            annotate(kept=directory / f"{clip.number}.cancelled.wav")
             return Heard(None, None)
 
         return (keep,)

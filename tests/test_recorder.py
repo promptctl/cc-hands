@@ -1,4 +1,4 @@
-"""The recorder: each clip kept on disk as hands heard it, beside what hands was playing over it and in which voices, in
+"""The recorder: each clip kept on disk after the echo canceller, beside what hands was playing over it and in which voices, in
 the clip's own format, in a directory of the run's own, written off the event loop once it ends; the store kept under its
 cap by whole runs, oldest first; and anything that cannot be written failing its own unit with why."""
 
@@ -59,33 +59,33 @@ async def kept(clock: VirtualClock, recorder: Recorder, clip: Clip, sound: Sound
     return events(recorded, "hearing")[-1]
 
 
-async def test_a_clip_at_the_desk_is_kept_as_heard_with_what_hands_played_over_it_and_in_which_voices(
+async def test_a_clip_at_the_desk_is_kept_after_the_canceller_with_its_reference_and_voices(
     tmp_path: Path,
 ) -> None:
     clock = VirtualClock()
     recorded: list[Entry] = []
     directory = tmp_path / "clips" / "run"
     clip = Clip(7, "engaged conversation")
-    played = (Reference(tone(-1), RATE, 1, (ALBA,), True), Reference(tone(-2), RATE, 1, (ALBA, MARY), False), None)
+    references = (Reference(tone(-1), RATE, 1, (ALBA,), True), Reference(tone(-2), RATE, 1, (ALBA, MARY), False), None)
     event = await kept(
         clock,
         Recorder(clock, tmp_path / "clips", "run", recorded.append),
         clip,
-        Sound(tone(1) + tone(2, 2), tone(9, 3), played),
+        Sound(tone(1) + tone(2, 2), tone(9, 3), references),
         recorded,
     )
     assert event.outcome == "ok"
-    # What it heard, and what the speaker played against each 10 ms of it, sample for sample: silence where no TTS.
-    assert read(directory / "7.heard.wav") == (1, RATE, tone(1) + tone(2, 2))
-    assert read(directory / "7.played.wav")[:2] == (1, RATE)
-    assert len(read(directory / "7.played.wav")[2]) == len(tone(1, 3))
-    assert read(directory / "7.played.wav")[2][-320:] == tone(0)
+    # The clip after the canceller, and what the speaker played against each 10 ms of it, sample for sample: silence where no TTS.
+    assert read(directory / "7.cancelled.wav") == (1, RATE, tone(1) + tone(2, 2))
+    assert read(directory / "7.reference.wav")[:2] == (1, RATE)
+    assert len(read(directory / "7.reference.wav")[2]) == len(tone(1, 3))
+    assert read(directory / "7.reference.wav")[2][-320:] == tone(0)
     assert json.loads((directory / "7.json").read_text()) == {
         "clip": 7,
         "opener": "engaged conversation",
         "fate": "sent",
         "seconds": 0.03,
-        "played": True,
+        "reference": True,
         "voices": ["alba"],
         "unreached": 0.01,
         # Each sentence hands said over it, from the 10 ms it began playing in, as far into it as it was, to the end of
@@ -97,8 +97,8 @@ async def test_a_clip_at_the_desk_is_kept_as_heard_with_what_hands_played_over_i
     }
     # [LAW:nothing-unseen] where it went, how long, whether what was played went with it, and the voices of hands' that
     # may be in it: not mary's, which reached nothing.
-    assert (event.facts["kept"], event.facts["seconds"], event.facts["played"], event.facts["voices"]) == (
-        directory / "7.heard.wav",
+    assert (event.facts["kept"], event.facts["seconds"], event.facts["reference"], event.facts["voices"]) == (
+        directory / "7.cancelled.wav",
         0.03,
         True,
         ("alba",),
@@ -106,21 +106,21 @@ async def test_a_clip_at_the_desk_is_kept_as_heard_with_what_hands_played_over_i
 
 
 def test_what_the_speaker_played_is_put_in_the_clips_format_a_run_at_a_time_slot_for_slot() -> None:
-    played_rate = 24_000
+    reference_rate = 24_000
     # Half a second of a 440 Hz tone, in stereo at the speaker's rate, in 10 ms references, then 10 ms of no TTS.
-    wave_ = (8000 * np.sin(2 * np.pi * 440 * np.arange(played_rate // 2) / played_rate)).astype(np.int16)
+    wave_ = (8000 * np.sin(2 * np.pi * 440 * np.arange(reference_rate // 2) / reference_rate)).astype(np.int16)
     stereo = np.repeat(wave_, 2).tobytes()
-    size = 4 * played_rate // 100
+    size = 4 * reference_rate // 100
     references = tuple(
-        Reference(stereo[at : at + size], played_rate, 2, (ALBA,), True) for at in range(0, len(stereo), size)
+        Reference(stereo[at : at + size], reference_rate, 2, (ALBA,), True) for at in range(0, len(stereo), size)
     )
-    played = np.frombuffer(track((*references, None)), np.int16).astype(np.float64)
+    reference = np.frombuffer(track((*references, None)), np.int16).astype(np.float64)
     # One slot for each reference, the last silent; and the same tone at the clip's rate, past the resampler's edges.
-    assert len(played) == (len(references) + 1) * RATE // 100
-    assert not played[-RATE // 100 :].any()
-    expected = 8000 * np.sin(2 * np.pi * 440 * np.arange(len(played)) / RATE)
+    assert len(reference) == (len(references) + 1) * RATE // 100
+    assert not reference[-RATE // 100 :].any()
+    expected = 8000 * np.sin(2 * np.pi * 440 * np.arange(len(reference)) / RATE)
     middle = slice(RATE // 20, RATE // 2 - RATE // 20)
-    assert np.max(np.abs(played[middle] - expected[middle])) < 100
+    assert np.max(np.abs(reference[middle] - expected[middle])) < 100
 
 
 async def test_a_clip_at_the_phone_is_kept_with_nothing_said_to_have_played_over_it(tmp_path: Path) -> None:
@@ -134,9 +134,9 @@ async def test_a_clip_at_the_phone_is_kept_with_nothing_said_to_have_played_over
         recorded,
     )
     assert event.outcome == "ok"
-    assert event.facts["played"] is False
-    assert read(tmp_path / "run" / "1.heard.wav") == (1, RATE, tone(3))
-    assert not (tmp_path / "run" / "1.played.wav").exists()
+    assert event.facts["reference"] is False
+    assert read(tmp_path / "run" / "1.cancelled.wav") == (1, RATE, tone(3))
+    assert not (tmp_path / "run" / "1.reference.wav").exists()
 
 
 async def test_two_runs_named_alike_keep_their_clips_apart(tmp_path: Path) -> None:
@@ -150,8 +150,8 @@ async def test_two_runs_named_alike_keep_their_clips_apart(tmp_path: Path) -> No
             Sound(tone(level), tone(level), ()),
             recorded,
         )
-    assert read(tmp_path / "2026-10-30T10-00-00Z" / "1.heard.wav")[2] == tone(1)
-    assert read(tmp_path / "2026-10-30T10-00-00Z-2" / "1.heard.wav")[2] == tone(2)
+    assert read(tmp_path / "2026-10-30T10-00-00Z" / "1.cancelled.wav")[2] == tone(1)
+    assert read(tmp_path / "2026-10-30T10-00-00Z-2" / "1.cancelled.wav")[2] == tone(2)
 
 
 async def test_a_clip_that_cannot_be_written_fails_its_hearing_saying_why(tmp_path: Path) -> None:
@@ -175,7 +175,7 @@ async def test_a_clip_that_cannot_be_written_fails_its_hearing_saying_why(tmp_pa
 def older(root: Path, name: str, size: int) -> None:
     """A run before this one, of `size` bytes of clips."""
     (root / name).mkdir(parents=True)
-    (root / name / "1.heard.wav").write_bytes(bytes(size))
+    (root / name / "1.cancelled.wav").write_bytes(bytes(size))
 
 
 def _names(directory: Path) -> list[str]:
@@ -209,7 +209,7 @@ async def test_a_store_taken_over_its_cap_deletes_whole_runs_oldest_first_and_ne
     recorder = Recorder(clock, tmp_path, "2026-10-04T00-00-00Z", recorded.append, cap=100)
     await kept(clock, recorder, Clip(1, "shortcut"), Sound(tone(1, 10), tone(1, 10), ()), recorded)
     assert await asyncio.to_thread(_names, tmp_path) == ["2026-10-04T00-00-00Z"]
-    assert (tmp_path / "2026-10-04T00-00-00Z" / "1.heard.wav").exists()
+    assert (tmp_path / "2026-10-04T00-00-00Z" / "1.cancelled.wav").exists()
 
 
 async def test_a_store_under_its_cap_deletes_nothing(tmp_path: Path) -> None:
@@ -245,4 +245,4 @@ async def test_a_run_alone_over_the_cap_prunes_nothing_and_never_walks_the_store
         await kept(clock, recorder, Clip(number, "shortcut"), Sound(tone(1, 10), tone(1, 10), ()), recorded)
     assert events(recorded, "clips.pruned") == []
     assert walked == []
-    assert len(list((tmp_path / "run").glob("*.heard.wav"))) == 3
+    assert len(list((tmp_path / "run").glob("*.cancelled.wav"))) == 3

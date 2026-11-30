@@ -124,7 +124,7 @@ class Reference:
 
 # What the desk's speaker played over each 10 ms of a sound: hands' TTS, or None where it played no TTS, silence or a
 # cue; and None for the whole at the phone, whose own canceller is told what it plays, and hands is not.
-type Played = tuple[Reference | None, ...] | None
+type ReferenceFrames = tuple[Reference | None, ...] | None
 
 
 @dataclass(frozen=True)
@@ -133,18 +133,18 @@ class Sound:
     captured it, before; the two the same length, and the same at the phone, which is heard through no canceller. And
     what the desk's speaker was playing as it was captured, the canceller's reference, one for each 10 ms of it."""
 
-    heard: bytes
-    captured: bytes
-    played: Played
+    cancelled: bytes
+    capture: bytes
+    reference: ReferenceFrames
 
     @property
     def seconds(self) -> float:
-        return len(self.heard) / SECOND
+        return len(self.cancelled) / SECOND
 
     @property
     def levels(self) -> Levels:
         """How loud it was on both sides of the echo canceller."""
-        return Levels(dbfs(self.captured), dbfs(self.heard))
+        return Levels(dbfs(self.capture), dbfs(self.cancelled))
 
 
 def voices(sound: Sound) -> tuple[str, ...]:
@@ -154,7 +154,7 @@ def voices(sound: Sound) -> tuple[str, ...]:
     return tuple(
         dict.fromkeys(
             voice
-            for reference in sound.played or ()
+            for reference in sound.reference or ()
             if reference is not None and reference.reached
             for voice in reference.voices
         )
@@ -178,7 +178,7 @@ def plays(sound: Sound) -> tuple[Play, ...]:
     # stopped is moved on, and nothing more is made per slot.
     began: dict[Synthesis, tuple[int, float]] = {}
     last: dict[Synthesis, int] = {}
-    for at, reference in enumerate(sound.played or ()):
+    for at, reference in enumerate(sound.reference or ()):
         for playhead in () if reference is None else reference.playheads:
             began.setdefault(playhead.synthesis, (at, playhead.into))
             last[playhead.synthesis] = at
@@ -191,40 +191,42 @@ class Recording:
     of the canceller over the very audio it is made of, and lines up with what hands was saying."""
 
     def __init__(self) -> None:
-        self._heard = bytearray()
-        self._captured = bytearray()
+        self._cancelled = bytearray()
+        self._capture = bytearray()
         # None once a frame with no reference is added: a recording is of one place, cleared as the place moves.
-        self._played: list[Reference | None] | None = []
+        self._reference: list[Reference | None] | None = []
 
     def add(self, sound: Sound, gathering: bool) -> None:
         """A frame more; while nothing is `gathering` it, only the last second is kept, the second a clip the desk was
         listening for opens with."""
-        self._heard += sound.heard
-        self._captured += sound.captured
-        match self._played, sound.played:
-            case list() as played, tuple() as more:
-                played += more
+        self._cancelled += sound.cancelled
+        self._capture += sound.capture
+        match self._reference, sound.reference:
+            case list() as references, tuple() as more:
+                references += more
             case _:
-                self._played = None
+                self._reference = None
         # [LAW:dataflow-not-control-flow] every frame trims; gathering, it trims nothing.
-        cut = 0 if gathering else max(0, len(self._heard) - PRE_ROLL)
-        del self._heard[:cut]
-        del self._captured[:cut]
-        match self._played:
-            case list() as played:
+        cut = 0 if gathering else max(0, len(self._cancelled) - PRE_ROLL)
+        del self._cancelled[:cut]
+        del self._capture[:cut]
+        match self._reference:
+            case list() as references:
                 # One reference for each 10 ms cut.
-                del played[: cut // (SLOT * 2)]
+                del references[: cut // (SLOT * 2)]
             case None:
                 pass
 
     def clear(self) -> None:
-        self._heard.clear()
-        self._captured.clear()
-        self._played = []
+        self._cancelled.clear()
+        self._capture.clear()
+        self._reference = []
 
     @property
     def sound(self) -> Sound:
-        return Sound(bytes(self._heard), bytes(self._captured), None if self._played is None else tuple(self._played))
+        return Sound(
+            bytes(self._cancelled), bytes(self._capture), None if self._reference is None else tuple(self._reference)
+        )
 
 
 @dataclass(frozen=True)

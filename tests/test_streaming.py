@@ -870,8 +870,8 @@ def overheard(paired: Session) -> Overheard:
 def desk_heard(fixture: Path) -> tuple[echoscore.Take, Samples]:
     """A take as the desk hears it: through the echo canceller."""
     recorded = echoscore.recorded(fixture)
-    sound = replayed(pretrained().stages(), recorded.captured, recorded.reference, recorded.playheads)
-    return recorded, decoded(sound.heard)
+    sound = replayed(pretrained().stages(), recorded.capture, recorded.reference, recorded.playheads)
+    return recorded, decoded(sound.cancelled)
 
 
 @pytest.mark.outside

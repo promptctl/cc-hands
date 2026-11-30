@@ -477,7 +477,7 @@
       "severity": "error"
     },
     {
-      "column": 57,
+      "column": 70,
       "path": "scripts/record-double-talk.py",
       "name": "implicit-any-empty-container",
       "concise_description": "Cannot infer type of empty container; it will be treated as containing `Any`",
@@ -519,14 +519,14 @@
       "severity": "error"
     },
     {
-      "column": 16,
+      "column": 20,
       "path": "scripts/record-double-talk.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `extend` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 22,
+      "column": 26,
       "path": "scripts/record-double-talk.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -561,7 +561,7 @@
       "severity": "error"
     },
     {
-      "column": 84,
+      "column": 93,
       "path": "scripts/record-double-talk.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -582,14 +582,14 @@
       "severity": "error"
     },
     {
-      "column": 16,
+      "column": 20,
       "path": "scripts/record-double-talk.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `index` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 21,
+      "column": 25,
       "path": "scripts/record-double-talk.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -9934,7 +9934,7 @@
       "severity": "error"
     },
     {
-      "column": 23,
+      "column": 22,
       "path": "src/hands/voice/echo.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `concatenate` is partially unknown; it contains an implicit `Any`",
@@ -9955,14 +9955,14 @@
       "severity": "error"
     },
     {
-      "column": 21,
+      "column": 24,
       "path": "src/hands/voice/echo.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `concatenate` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 51,
+      "column": 50,
       "path": "src/hands/voice/echo.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `astype` is partially unknown; it contains an implicit `Any`",
@@ -15709,21 +15709,21 @@
       "severity": "error"
     },
     {
-      "column": 66,
+      "column": 73,
       "path": "tests/echoscore.py",
       "name": "explicit-any-use",
       "concise_description": "The type of this argument is an explicit `Any`",
       "severity": "error"
     },
     {
-      "column": 80,
+      "column": 87,
       "path": "tests/echoscore.py",
       "name": "explicit-any-use",
       "concise_description": "The type of this argument is an explicit `Any`",
       "severity": "error"
     },
     {
-      "column": 99,
+      "column": 106,
       "path": "tests/echoscore.py",
       "name": "explicit-any-use",
       "concise_description": "The type of `line` is an explicit `Any`",
@@ -37857,14 +37857,14 @@
       "severity": "error"
     },
     {
-      "column": 34,
+      "column": 22,
       "path": "tests/test_echo.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `arange` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 87,
+      "column": 83,
       "path": "tests/test_echo.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `arange` is partially unknown; it contains an implicit `Any`",
@@ -37885,7 +37885,7 @@
       "severity": "error"
     },
     {
-      "column": 100,
+      "column": 102,
       "path": "tests/test_echo.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `astype` is partially unknown; it contains an implicit `Any`",
@@ -37948,21 +37948,21 @@
       "severity": "error"
     },
     {
-      "column": 93,
+      "column": 10,
       "path": "tests/test_echo.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `astype` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 34,
+      "column": 12,
       "path": "tests/test_echo.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `arange` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 87,
+      "column": 73,
       "path": "tests/test_echo.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `arange` is partially unknown; it contains an implicit `Any`",
@@ -37990,7 +37990,7 @@
       "severity": "error"
     },
     {
-      "column": 47,
+      "column": 49,
       "path": "tests/test_echo.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `astype` is partially unknown; it contains an implicit `Any`",
@@ -38011,49 +38011,21 @@
       "severity": "error"
     },
     {
-      "column": 47,
+      "column": 53,
       "path": "tests/test_echo.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `astype` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 47,
+      "column": 53,
       "path": "tests/test_echo.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `astype` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 47,
-      "path": "tests/test_echo.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `astype` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_echo.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `list[Reading]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_echo.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `list[Reading]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 47,
-      "path": "tests/test_echo.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `astype` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 47,
+      "column": 53,
       "path": "tests/test_echo.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `astype` is partially unknown; it contains an implicit `Any`",
@@ -38067,7 +38039,21 @@
       "severity": "error"
     },
     {
-      "column": 47,
+      "column": 5,
+      "path": "tests/test_echo.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `list[Reading]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 53,
+      "path": "tests/test_echo.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `astype` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 53,
       "path": "tests/test_echo.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `astype` is partially unknown; it contains an implicit `Any`",
@@ -38081,7 +38067,21 @@
       "severity": "error"
     },
     {
-      "column": 47,
+      "column": 53,
+      "path": "tests/test_echo.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `astype` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_echo.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `list[Reading]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 53,
       "path": "tests/test_echo.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `astype` is partially unknown; it contains an implicit `Any`",
@@ -38102,7 +38102,7 @@
       "severity": "error"
     },
     {
-      "column": 47,
+      "column": 53,
       "path": "tests/test_echo.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `astype` is partially unknown; it contains an implicit `Any`",
@@ -41224,14 +41224,14 @@
       "severity": "error"
     },
     {
-      "column": 35,
+      "column": 36,
       "path": "tests/test_microphone.py",
       "name": "unused-parameter",
       "concise_description": "Parameter `sample_rate` is unused",
       "severity": "error"
     },
     {
-      "column": 53,
+      "column": 54,
       "path": "tests/test_microphone.py",
       "name": "unused-parameter",
       "concise_description": "Parameter `channels` is unused",
@@ -54846,21 +54846,21 @@
       "severity": "error"
     },
     {
-      "column": 90,
+      "column": 96,
       "path": "tests/test_recorder.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `astype` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 17,
+      "column": 20,
       "path": "tests/test_recorder.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `frombuffer` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 66,
+      "column": 69,
       "path": "tests/test_recorder.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `astype` is partially unknown; it contains an implicit `Any`",

@@ -50,20 +50,20 @@ class Line:
 
 @dataclass(frozen=True)
 class Take:
-    """One recording: `captured` and `reference` mono 16-bit samples, as the canceller is handed them, the playheads of
+    """One recording: `capture` and `reference` mono 16-bit samples, as the canceller is handed them, the playheads of
     hands' sentences over each 10 ms of them, and the person's lines in the order said."""
 
     name: str
-    captured: np.ndarray
+    capture: np.ndarray
     reference: np.ndarray
     playheads: tuple[tuple[Playhead, ...], ...]
     person: tuple[Line, ...]
 
     def __post_init__(self) -> None:
         # [LAW:types-are-the-program] a take is the same stretch of time three ways: samples captured, samples played, and 10 ms slots.
-        if not len(self.captured) == len(self.reference) == len(self.playheads) * SLOT:
+        if not len(self.capture) == len(self.reference) == len(self.playheads) * SLOT:
             raise ValueError(
-                f"{self.name}: {len(self.captured)} samples captured, {len(self.reference)} played and {len(self.playheads)} slots of {SLOT} are not one stretch"
+                f"{self.name}: {len(self.capture)} samples captured, {len(self.reference)} played and {len(self.playheads)} slots of {SLOT} are not one stretch"
             )
 
     def played(self, first: float, last: float) -> bool:
@@ -79,11 +79,9 @@ class Take:
 
 def recorded(fixture: Path) -> Take:
     """The take of scripts/record-double-talk.py at `fixture`, as it was recorded."""
-    captured, reference, playheads = echoes.take(fixture)
+    capture, reference, playheads = echoes.take(fixture)
     lines = json.loads(fixture.with_suffix(".json").read_text())["other"]
-    return Take(
-        fixture.name, captured, reference, playheads, tuple(Line(line["text"], line["start"]) for line in lines)
-    )
+    return Take(fixture.name, capture, reference, playheads, tuple(Line(line["text"], line["start"]) for line in lines))
 
 
 # The takes recorded so far, each with hands out of the speaker as at the desk and out of none as in headphones.
@@ -108,12 +106,12 @@ type Chain = Callable[[Take], np.ndarray]
 
 def desk(take: Take) -> np.ndarray:
     """hands' own canceller (hands.voice.echo), as the desk runs it."""
-    return decoded(echoes.replayed(pretrained().stages(), take.captured, take.reference, take.playheads).heard)
+    return decoded(echoes.replayed(pretrained().stages(), take.capture, take.reference, take.playheads).cancelled)
 
 
 def raw(take: Take) -> np.ndarray:
     """No canceller: the microphone as it captured, the control a chain's leak is read against."""
-    return decoded(take.captured.tobytes())
+    return decoded(take.capture.tobytes())
 
 
 CHAINS: dict[str, Chain] = {"desk": desk, "raw": raw}
@@ -199,7 +197,7 @@ def erle(take: Take, cleaned: np.ndarray) -> float | None:
             float(np.square(samples[: before * SLOT].reshape(before, SLOT)[playing], dtype=np.float64).sum()), 1e-20
         )
 
-    return float(10 * np.log10(energy(decoded(take.captured.tobytes())) / energy(cleaned)))
+    return float(10 * np.log10(energy(decoded(take.capture.tobytes())) / energy(cleaned)))
 
 
 def judged(take: Take, heard: tuple[Word, ...]) -> tuple[tuple[str, ...], tuple[Word, ...], tuple[Word, ...]]:

@@ -92,7 +92,7 @@ from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, H
 from hands.voice.phone import Phone
 from hands.voice.portaudio import Channels, Lists, default_input, device_index, name_of
 from hands.voice.ptt import Framed, PushToTalk
-from hands.voice.synthesis import Chunking, Chunker, Ended, Made, Piece, SpeakingIn, Syntheses, Synthesis, Taken
+from hands.voice.synthesis import Chunker, Chunking, Ended, Made, Piece, SpeakingIn, Syntheses, Synthesis, Taken
 from hands.voice.turnstop import TurnOpened
 
 Instant = float  # seconds on the clock's `now`
@@ -145,7 +145,7 @@ class Playout:
     [LAW:one-source-of-truth] the canceller's reference is taken where the device takes it. Given to the canceller as it
     was written to a blocking stream instead, measured 2026-10-06 on MacBook Pro speakers and microphone, the reference
     moved 20 ms against its echo at the start of a reading after a silence, by where the first write fell between the
-    device's buffers and the microphone's; the canceller met each move as a new lag to read, and let the reading's opening through.
+    device's buffers and the microphone's; the canceller met each move as a new delay to read, and let the reading's opening through.
 
     A write fills WRITE_AHEAD_SECS of waiting sound as the device makes room in it, as a blocking stream's write fills
     its buffer.
@@ -238,9 +238,9 @@ class Playout:
             del self._waiting[:size]
             pieces, ends = self._taken(len(taken))
             self._room.notify_all()
-        played = taken + bytes(size - len(taken))
+        output = taken + bytes(size - len(taken))
         try:
-            self._echo.played(played, self._rate, self._channels, self._playheads(pieces, ends))
+            self._echo.add_reference(output, self._rate, self._channels, self._playheads(pieces, ends))
             # [LAW:dataflow-not-control-flow] a gap is before the sound it delays: what went missing and late since the
             # device last took any of hands' speech is reported with the next of it taken, and a callback that takes
             # none of it, and lets out no end, reports nothing.
@@ -253,11 +253,11 @@ class Playout:
         except Exception as error:
             # [LAW:no-silent-failure] PyAudio would abort the stream and say so only on stderr, leaving hands mute.
             self._failed(error)
-            return played, pyaudio.paAbort
+            return output, pyaudio.paAbort
         self._counts["pulled"] += size // self._frame_bytes
         self._counts["unwritten"] += (size - len(taken)) // self._frame_bytes
         self._counts["underflowed"] += bool(status & pyaudio.paOutputUnderflow)
-        return played, pyaudio.paContinue
+        return output, pyaudio.paContinue
 
     def _playheads(self, pieces: tuple[Piece, ...], ends: tuple[Ended, ...]) -> tuple[Playhead, ...]:
         """Each synthesis one callback took `pieces` of, where in it the first began, the ones that `ends` let go of."""
@@ -892,7 +892,7 @@ class KeyedMicrophone(LocalAudioInputTransport):
         # [LAW:dataflow-not-control-flow] every buffer goes through the canceller, key up or down and at either place:
         # it keeps learning the room, and takes the speaker's sound in step with it.
         try:
-            cancelled = echo.heard(in_data, self._sample_rate, self._params.audio_in_channels)
+            cancelled = echo.cancel(in_data, self._sample_rate, self._params.audio_in_channels)
         except Exception as error:
             # [LAW:no-silent-failure] PyAudio would abort the stream on a raise and say so only on stderr, leaving
             # hands running deaf; the pipeline is ended instead, and the run with it.
@@ -902,12 +902,12 @@ class KeyedMicrophone(LocalAudioInputTransport):
         # while hands is at the phone, no desk frame enters the pipeline, so its input is the phone's unbroken, and the
         # trigger receives silence of the same length, so sound in the room opens nothing.
         match self._key.captured(
-            "desk", cancelled.heard, in_data, cancelled.played, self._sample_rate, self._params.audio_in_channels
+            "desk", cancelled.audio, in_data, cancelled.reference, self._sample_rate, self._params.audio_in_channels
         ):
             case Framed():
-                overheard = cancelled.heard
+                overheard = cancelled.audio
             case None:
-                overheard = bytes(len(cancelled.heard))
+                overheard = bytes(len(cancelled.audio))
         tell(self.get_event_loop(), self._overheard.publish, overheard)
         return None, pyaudio.paContinue
 

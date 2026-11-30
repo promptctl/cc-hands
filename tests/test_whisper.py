@@ -14,7 +14,7 @@ from speech import spoken
 from hands.clock import SYSTEM
 from hands.sessions.audit import ClipHeard, Entry
 from hands.voice import transcription
-from hands.voice.clips import Clip, Played, Sound
+from hands.voice.clips import Clip, ReferenceFrames, Sound
 from hands.voice.mlxthread import OnMLX
 from hands.voice.whisper import Whisper
 
@@ -85,7 +85,7 @@ def clip(number: int) -> Clip:
     return Clip(number, "shortcut")
 
 
-def as_heard(audio: bytes, played: Played = None) -> Sound:
+def as_heard(audio: bytes, played: ReferenceFrames = None) -> Sound:
     """A clip's sound as it was heard, and what hands played over it: nothing known of it for None."""
     return Sound(audio, audio, played)
 

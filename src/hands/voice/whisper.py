@@ -131,7 +131,7 @@ class Whisper:
     def _scored(self, sound: Sound, prompt: str | None) -> list[tuple[transcription.Segment, float]]:
         """Each segment Whisper hears in a clip, heard with `_TRAILING_SILENCE` after it, prompted with `prompt`, and how sure
         Silero is that anyone spoke in the stretch it was heard in. It blocks while the model runs."""
-        samples = self._without_long_quiet(decoded(sound.heard + _TRAILING_SILENCE))
+        samples = self._without_long_quiet(decoded(sound.cancelled + _TRAILING_SILENCE))
 
         def transcribe(prompted: str | None) -> list[transcription.Segment]:
             # [LAW:no-ambient-temporal-coupling] each decode is a piece of MLX work of its own, so what another model has

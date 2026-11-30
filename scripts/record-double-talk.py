@@ -1,7 +1,7 @@
 """Record a person speaking over hands, through hands' echo canceller: a fixture's .flac and .json under tests/fixtures,
 each take of one of the scripts in `TAKES`, for what a person and hands actually do at the desk: a person saying hands' own
 words over the middle of its sentences, over the opening of a reply that follows a pause, a short "yes", "no" or "stop"
-over it, over a reply in a second of its voices, and alone after it; and hands alone, in long sentences. Each with hands out
+over it, over a reply in a second of its voices, and alone after it; and hands with no one speaking (far-end single-talk), in long sentences. Each with hands out
 of the speaker, as at the desk (`hands_<what>`), and where a person speaks over hands, out of no speaker, as in headphones
 (`hands_no_echo_<what>`).
 
@@ -266,7 +266,7 @@ def main(fixture: Path, script: Script, gain: float) -> None:
     reference = np.clip(hands * 32767, -32768, 32767).astype(np.int16).tobytes()
 
     echo = EchoCanceller(pretrained().stages())
-    heard, captured, played = bytearray(), bytearray(), []
+    cancelled_audio, capture, references = bytearray(), bytearray(), []
     position = 0
     done = threading.Event()
 
@@ -282,17 +282,17 @@ def main(fixture: Path, script: Script, gain: float) -> None:
             for at in dict.fromkeys(sentence[start:stop].tolist())
             if at >= 0
         )
-        echo.played(reference[2 * start : 2 * stop].ljust(2 * frames, b"\0"), RATE, 1, playheads)
+        echo.add_reference(reference[2 * start : 2 * stop].ljust(2 * frames, b"\0"), RATE, 1, playheads)
         if stop >= length:
             done.set()
         return chunk, pyaudio.paContinue if stop < length else pyaudio.paComplete
 
     def microphone(in_data: bytes | None, _frames: int, _time: object, _status: int) -> tuple[None, int]:
         assert in_data is not None, "an input stream's callback is handed what the microphone heard"
-        cancelled = echo.heard(in_data, RATE, 1)
-        captured.extend(in_data)
-        heard.extend(cancelled.heard)
-        played.extend(cancelled.played)
+        cancelled = echo.cancel(in_data, RATE, 1)
+        capture.extend(in_data)
+        cancelled_audio.extend(cancelled.audio)
+        references.extend(cancelled.reference)
         return None, pyaudio.paContinue
 
     with speaker_up(was_muted):
@@ -323,14 +323,14 @@ def main(fixture: Path, script: Script, gain: float) -> None:
     def as_float(raw: bytes | bytearray) -> np.ndarray:
         return np.frombuffer(bytes(raw), np.int16).astype(np.float32) / 32768
 
-    channels = np.stack([as_float(heard), as_float(captured), as_float(track(tuple(played)))], axis=1)
+    channels = np.stack([as_float(cancelled_audio), as_float(capture), as_float(track(tuple(references)))], axis=1)
     soundfile.write(f"{fixture}.flac", channels, RATE, subtype="PCM_16")
     # Where the speaker's timeline falls on the recording's, which began as the microphone opened: the first slot the
     # canceller matched with hands' speech, less how far into its sentence that was and when the sentence began: to
     # within a 20 ms buffer, and early by it, not late, as the buffer a sentence begins in is placed at its start.
-    first = next(reference for reference in played if reference is not None)
+    first = next(reference for reference in references if reference is not None)
     offset = (
-        played.index(first) * SLOT / RATE
+        references.index(first) * SLOT / RATE
         - first.playheads[0].into
         - onsets[syntheses.index(first.playheads[0].synthesis)]
     )
@@ -338,7 +338,7 @@ def main(fixture: Path, script: Script, gain: float) -> None:
         None
         if reference is None
         else [syntheses.index(reference.playheads[0].synthesis), round(reference.playheads[0].into, 3)]
-        for reference in played
+        for reference in references
     ]
     described = {
         "hands": [reply.text for reply in script.hands],
@@ -347,10 +347,10 @@ def main(fixture: Path, script: Script, gain: float) -> None:
             {"text": line.text, "start": round(start + offset, 3)}
             for (line, _), start in zip(lines, starts, strict=True)
         ],
-        "played": slots,
+        "reference": slots,
     }
     fixture.with_suffix(".json").write_text(json.dumps(described) + "\n")
-    print(f"{fixture}.flac: {len(heard) / 2 / RATE:.2f} s, canceller {echo.counts()}")
+    print(f"{fixture}.flac: {len(cancelled_audio) / 2 / RATE:.2f} s, canceller {echo.counts()}")
 
 
 if __name__ == "__main__":
