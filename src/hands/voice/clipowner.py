@@ -165,8 +165,8 @@ class ClipOwner(FrameProcessor):
         # What is to be pushed, oldest first; the clips ended and not yet resolved; and each listener's hearings, with the
         # clip open as it returned them and when it did. None ends a queue, as the pipeline ends.
         self._out: asyncio.Queue[Frame | None] = asyncio.Queue()
-        # The clips that cut hands off while they were open, until each is resolved: their close has no cut to wait for.
-        self._cut = set[Clip]()
+        # The clips that barged in while they were open, until each is resolved: their close has no barge-in to wait for.
+        self._barged_in = set[Clip]()
         self._ended: asyncio.Queue[_Spoken | _Written | None] = asyncio.Queue()
         self._hearings: tuple[asyncio.Queue[tuple[Clip, Hearing, Begun]], ...] = tuple(
             asyncio.Queue() for _ in self._listeners
@@ -367,7 +367,7 @@ class ClipOwner(FrameProcessor):
         """The clip open ends: every listener is told, and it goes in line to be resolved, transcribed where it was sent."""
         clip, sound = ending.clip, self._recording.sound
         # [LAW:no-ambient-temporal-coupling] closed before anything is awaited: words a hearing returns while the clip's
-        # end is pushed find it closed, and cut nothing.
+        # end is pushed find it closed, and cut nothing off.
         self._open = None
         self._recording.clear()
         self._tell(clip, lambda listener: listener.ended(clip, fate, sound))
@@ -381,13 +381,13 @@ class ClipOwner(FrameProcessor):
     def _clear(self, clip: Clip, first: float) -> bool:
         """Whether speech first heard `first` seconds into `clip` cut hands off.
 
-        [LAW:single-enforcer] the one cut while a clip is open, checked and queued in one step, with nothing awaited between.
-        Speech heard once the clip closed cuts nothing, so a late hearing never cuts the turn after it, and the clip's close
+        [LAW:single-enforcer] the one barge-in while a clip is open, checked and queued in one step, with nothing awaited between.
+        Speech heard once the clip closed cuts nothing off, so a late hearing never barges in on the turn after it, and the clip's close
         says what it held."""
         match self._open:
             case _OpenClip(clip=held) if held == clip:
                 self._out.put_nowait(SpeechHeard(clip=clip, first=first))
-                self._cut.add(clip)
+                self._barged_in.add(clip)
                 return True
             case _:
                 return False
@@ -420,18 +420,18 @@ class ClipOwner(FrameProcessor):
                             pass
                         case "sent":
                             transcription = await self._transcribed(clip, sound, facts)
-                            # The cut lands ahead of the words it came with, as one while the clip was open would have.
+                            # The barge-in lands ahead of the words it came with, as one while the clip was open would have.
                             match self._closing(clip, transcription):
                                 case None:
                                     pass
                                 case first:
-                                    # [LAW:nothing-unseen] the clip's event says it was cut at its close, as `hearing` says one cut while open.
-                                    facts["cut"] = "at close"
+                                    # [LAW:nothing-unseen] the clip's event says it barged in at its close, as `hearing` says one that barged in while open.
+                                    facts["barge_in"] = "at close"
                                     self._out.put_nowait(SpeechHeard(clip=clip, first=first))
                             for each in transcription:
                                 self._out.put_nowait(each)
             # [LAW:dataflow-not-control-flow] heard, heard nothing, failed, or thrown away, the owner is done with the clip.
-            self._cut.discard(ending.clip)
+            self._barged_in.discard(ending.clip)
             self._out.put_nowait(TurnResolved(clip=ending.clip))
         except asyncio.CancelledError as cancelled:
             ended("clip", self._record, ending.began, cancelled, **facts)
@@ -439,11 +439,11 @@ class ClipOwner(FrameProcessor):
         ended("clip", self._record, ending.began, None, **facts)
 
     def _closing(self, clip: Clip, transcription: tuple[Words, ...]) -> float | None:
-        """When the speaker who cuts hands off as `clip` closes was first heard, None for no cut: a turn the voice opened
-        is cut here where nothing cut it while the clip was open, on the words the transcriber heard in it, which are a
-        person's, heard from its opening. A clip the user's hand opened cut as it opened, and one that cut while it was
-        open has no cut left to make."""
-        match turn_start(clip.opener), clip in self._cut, transcription:
+        """When the speaker who cuts hands off as `clip` closes was first heard, None for no barge-in: a turn the voice
+        opened barges in here where it did not while the clip was open, on the words the transcriber heard in it, which
+        are a person's, heard from its opening. A clip the user's hand opened barged in as it opened, and one that barged
+        in while it was open has none left to make."""
+        match turn_start(clip.opener), clip in self._barged_in, transcription:
             case "on a person", False, (Words(), *_):
                 return 0.0
             case _:
@@ -471,7 +471,7 @@ class ClipOwner(FrameProcessor):
             return ()
         match said:
             case None:
-                # Not said: Brandon does not need to hear it (2026-09-27).
+                # Not said, only logged: a clip with no words asks nothing, and a muted microphone's every clip has none.
                 facts["transcript"] = "none"
                 return ()
             case words:
@@ -504,8 +504,8 @@ class ClipOwner(FrameProcessor):
                     raise TimeoutError(f"nothing after {HEARING_SECONDS:g} s") from error
                 raise
             annotate(heard="nothing" if heard.words is None else "words")
-            # A speaker a listener hears say words cuts while their clip is still open. Heard once it has closed, they cut
-            # nothing, and the clip's close says what it held.
+            # A speaker a listener hears say words barges in while their clip is still open. Heard once it has closed, they
+            # cut nothing off, and the clip's close says what it held.
             match heard.barge_in_at:
                 case None:
                     annotate(barge_in=False)

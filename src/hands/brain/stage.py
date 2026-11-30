@@ -9,7 +9,7 @@ Claude Code sends every tool result back for another response, so a turn that ca
 answered by hands with a line that records why: nothing more is said, and the model is not asked to go on. Not so for
 the user's turn that acted and has said nothing since: it is asked on once, told to say what it did, and a turn that still
 closes on nothing is said as failed, never left to silence the user takes for nothing done. A barge-in,
-the user cutting in while something the brain said or asked is still to be heard, stops the turn being said, and nothing
+the user speaking while something the brain said or asked is still to be heard, stops the turn being said, and nothing
 of the brain's: its turn runs to its own end unheard, and what the user did not hear of it is told the brain with their
 words, so the brain judges whether to go back to it. Words said while the brain works in silence stop nothing: they are
 the next turn, and hands answers them in the turn's own voice.
@@ -191,7 +191,7 @@ class _Close:
     """The end of one of the turn's text blocks: every word of it is handed on."""
 
 
-# What the brain said or asked: each is counted until the speaker has played it, and only these make a cut a barge-in.
+# What the brain said or asked: each is counted until the speaker has played it, and only these make an interruption a barge-in.
 _Point = _Close | Asked
 
 
@@ -303,9 +303,9 @@ class _Turn:
     calls: dict[str, str] = field(default_factory=dict[str, str])
     # What hands says for the turn's calls once its own words are said: what each handed hands to say, and its label.
     readbacks: list[Labelled] = field(default_factory=list[Labelled])
-    # The user barged in on the turn, which is said to nobody from then on: the cut that stopped it tells the brain so.
+    # The user barged in on the turn, which is said to nobody from then on: the barge-in that stopped it tells the brain so.
     interrupted: bool = False
-    # How many times the user cut in on the turn and stopped nothing of it: nothing it said or asked was still to be
+    # How many times the user interrupted the turn and stopped nothing of it: nothing it said or asked was still to be
     # heard, or what they said answers the question they heard.
     barge_ins: int = 0
     # A reply of the turn's is under way for whatever hears it: started, and not yet ended.
@@ -389,7 +389,7 @@ class _Turn:
 
     def over(self) -> None:
         """Ends the turn on `said`. A text block left open, by a reply broken past its retry or a brain that failed, ends
-        with it, unmarked, since nothing cuts in on a turn that is over, and the lines waiting behind it are said first."""
+        with it, unmarked, since nothing barges in on a turn that is over, and the lines waiting behind it are said first."""
         self.voicing = None
         self._let_through()
         self.said.put_nowait(None)
@@ -497,11 +497,11 @@ class BrainStage(FrameProcessor):
         # the turn's words follow the last release of the clips it took in. Kept with the trigger that opened that
         # clip, read from the gate as it is let go of, before any later clip can open.
         self._released: tuple[Seconds, Trigger] | None = None
-        # [LAW:one-source-of-truth] the question the user's next words answer, read once at the cut they open with: one
-        # asked while they are still being transcribed is not what they were answering. Every turn that carries words is
-        # cut first (`hands.voice.turnstart`).
+        # [LAW:one-source-of-truth] the question the user's next words answer, read once at the interruption they open
+        # with: one asked while they are still being transcribed is not what they were answering. Every turn that carries
+        # words opens with one (`hands.voice.turnstart`).
         self._answering: Asked | None = None
-        # [LAW:no-ambient-temporal-coupling] set while hands has the floor: taken by every cut, as it says the user started
+        # [LAW:no-ambient-temporal-coupling] set while hands has the floor: taken by every interruption, as it says the user started
         # speaking, and given back as the user's turn stops, which Pipecat says of every turn, words or none: the pair
         # Pipecat's turn brackets, so no interruption of any other kind holds it. Nothing of a turn is handed on while the user
         # speaks: what it says meanwhile waits for them, as what hands tells of the sessions does (`hands.voice.floor`).
@@ -557,7 +557,7 @@ class BrainStage(FrameProcessor):
             case ClipDiscarded():
                 await self.push_frame(frame, direction)
             case UserStartedSpeakingFrame():
-                # Broadcast by the cut alone, just ahead of its interruption (`hands.voice.turnstart.interrupting`).
+                # Broadcast only as an interruption begins, just ahead of its InterruptionFrame (`hands.voice.turnstart.interrupting`).
                 self._floor.clear()
                 await self.push_frame(frame, direction)
             case UserStoppedSpeakingFrame():
@@ -693,13 +693,15 @@ class BrainStage(FrameProcessor):
         taken: Seconds,
     ) -> str | None:
         untold, self._untold = self._untold, []
-        # Left again, whole, by a turn the brain never took. A turn a cut stopped is told what it has said so far: one
+        # Left again, whole, by a turn the brain never took. A turn a barge-in stopped is told what it has said so far: one
         # Claude Code opened itself may run on long after the user's words, which are typed at once.
         telling = self._clock.now()
         note = _notes(*[await _told(item) for item in untold])
-        # [LAW:nothing-unseen] how long the cuts' bookmarks took to settle, as each barge-in reached the output, which the
+        # [LAW:nothing-unseen] how long the barge-ins' bookmarks took to settle, as each barge-in reached the output, which the
         # user waits through.
-        annotate(barge_ins=sum(isinstance(item, _BargeIn) for item in untold), told_ms=_ms(self._clock.now() - telling))
+        annotate(
+            barge_ins_told=sum(isinstance(item, _BargeIn) for item in untold), told_ms=_ms(self._clock.now() - telling)
+        )
         # After the words, so a turn of the user's never opens with [hands], which marks a message as hands' own.
         typed = _notes(text, _seen(asker), note)
         # What is typed into the brain for the turn, as it is typed.
@@ -768,7 +770,7 @@ class BrainStage(FrameProcessor):
             refusals = tuple(brain_refused(permission) for permission in turn.unacknowledged)
             annotate(refusals=refusals)
             await self._say_fallback(refusals)
-            # Said by hands, as each call handed it to say; to nobody once the user spoke over the turn, which the cut
+            # Said by hands, as each call handed it to say; to nobody once the user spoke over the turn, which the barge-in
             # that stopped it tells the brain.
             for readback in () if turn.interrupted else turn.readbacks:
                 await self._say(line_frame(readback))
@@ -890,8 +892,8 @@ class BrainStage(FrameProcessor):
             await self._say(line_frame(hands_says(line), append_to_context=False))
 
     async def _say(self, line: LineFrame) -> None:
-        """Says a line of hands' own after a turn, once hands has the floor: never over the user. A cut after it is
-        handed on flushes it with everything else on its way to the speaker."""
+        """Says a line of hands' own after a turn, once hands has the floor: never over the user. An interruption after it
+        is handed on flushes it with everything else on its way to the speaker."""
         await self._floor.wait()
         await self.push_frame(line)
 
@@ -978,7 +980,7 @@ class BrainStage(FrameProcessor):
                 return not turn.do_not_disturb
 
     async def _take(self, turn: _Turn) -> str | _Point | _Aside | None:
-        """What the turn says next, off `said` and into `in_hand` in one step: a cut that cancels the speaker anywhere before
+        """What the turn says next, off `said` and into `in_hand` in one step: an interruption that cancels the speaker anywhere before
         the word is spoken or withheld still finds it there."""
         turn.in_hand = await turn.said.get()
         return turn.in_hand
@@ -1027,8 +1029,8 @@ class BrainStage(FrameProcessor):
         await self.push_frame(line)
 
     def _barge_in(self, answering: Asked | None) -> "_Turn | None":
-        """Stops the turn in flight being spoken, if the user cut in while something the brain said or asked was still to
-        be heard, and nothing of the brain's: its turn runs on to its own end, said to nobody. Returns the turn the cut
+        """Stops the turn in flight being spoken, if the user barged in while something the brain said or asked was still
+        to be heard, and nothing of the brain's: its turn runs on to its own end, said to nobody. Returns the turn the barge-in
         stopped, None where it stopped none."""
         turn = self._facing()
         # A turn with nothing of the brain's still to be heard is not spoken over: the user's words follow it as the next
@@ -1384,7 +1386,7 @@ def _cut_note(bookmark: Bookmark) -> str:
 
 
 async def _told(untold: "_BargeIn | str") -> str:
-    """What the brain is told of a note left for it, or of a cut once the speaker says what it cut off: of the turn it
+    """What the brain is told of a note left for it, or of a barge-in once the speaker says what it cut off: of the turn it
     stopped, as far as that turn has gone, or else of what it cut off alone."""
     match untold:
         case str() as note:

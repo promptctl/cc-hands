@@ -45,7 +45,7 @@ def wake_routes(
     clock: Clock, word: Word, models: WakeModels, runtime: PinnedCache, token: str, record: Record
 ) -> list[web.RouteDef]:
     """The detector's scripts and the runtime it runs on, open as the phone's page is; and the word's settings and its
-    models, under the phone's `token`, because the phone's own models are its owner's.
+    models, under the phone's `token`, because the phone's own models are the user's.
 
     [LAW:one-source-of-truth] the word is the one `phone_pages` is given for the gallery, so the phrase the page is told
     and the phrase the gallery shows are one.

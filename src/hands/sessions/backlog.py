@@ -66,7 +66,7 @@ _STATE = re.compile(r"(?P<status>[a-z_]+)(?::(?P<resolution>[a-z_]+))?(?:\+(?P<r
 BACKLOG = "backlog"
 
 # [LAW:one-source-of-truth] the levels a ticket is put at, highest first: each topic has an epic for each, and the
-# order Brandon ranks those epics in is the order their tickets are pulled in. lit's own priority is not touched.
+# order the user ranks those epics in is the order their tickets are pulled in. lit's own priority is not touched.
 Level = Literal["high", "normal", "low"]
 LEVELS: tuple[Level, ...] = get_args(Level)
 

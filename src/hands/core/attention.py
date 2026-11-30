@@ -35,7 +35,7 @@ class Attention:
     Do not disturb holds all of it, whatever its level, until the user turns it off, and leaves the levels as they were
     set, so turning it off is back to them.
 
-    Every finished turn told was too much to sit through with several sessions (the user's decision, 2026-09-26), and
+    Every finished turn told was too much to sit through with several sessions (2026-09-26), and
     the focused session's steps, said as it took them, told them nothing they could use (2026-10-05). A hook is heard
     only once the user sets it to be: `clear` is the SessionStart a /clear fires, never a session's first.
     """

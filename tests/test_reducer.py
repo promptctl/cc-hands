@@ -496,7 +496,7 @@ def test_ending_a_session_never_heard_changes_nothing() -> None:
 
 
 def test_a_held_request_is_never_denied_warned_of_or_let_go_on_the_clock() -> None:
-    """The user, 2026-10-19: no answer is timed. However long the request waits, a tick says nothing of it and moves
+    """No answer is timed. However long the request waits, a tick says nothing of it and moves
     nothing: it waits on the user, as its dialog on the screen does."""
     state, asked = reduce(
         holding(BUSY), PermissionRequested(ONE.id, at=0.0, request=RequestId("r"), on=BASH, mode=None)

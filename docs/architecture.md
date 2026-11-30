@@ -219,7 +219,7 @@ class SummaryTree:
     top: Sequence[SegmentId]        # headline, then questions, then sections
     segments: Mapping[SegmentId, Segment]
 
-# Where playback is, and where it was when you cut in. Resume pops the stack.
+# Where playback is, and where it was when the user barged in. Resume pops the stack.
 @dataclass(frozen=True)
 class Bookmark: narration: SummaryTreeId; segment: SegmentId
 @dataclass(frozen=True)
@@ -292,11 +292,11 @@ Each timing fact has one owner.
 |---|---|
 | When a user turn starts and ends | the gate, through its state |
 | Which utterance plays next, and that two never overlap | Pipecat's output transport |
-| Where a narration resumes after you cut in | the player's bookmark stack, from the segment the output transport was playing |
+| Where a narration resumes after the user barges in | the player's bookmark stack, from the segment the output transport was playing |
 | That a session's end is heard after its last turn | the story queue: `Summarise` and `SessionGone` wait in one queue, and the narrator tells each in turn |
 | When a burst of a session's progress has settled | the reducer, driven by one `Tick` source |
 | Whether text typed mid-turn is queued or lost | Claude Code's own input queue, measured to queue it |
-| When the daemon is up, and restarting it | you, with `hands run` in a terminal |
+| When the daemon is up, and restarting it | the user, with `hands run` in a terminal |
 
 Time is data. A single ticker sends `Tick(now)` once a second, and the reducer compares
 it with when a burst of progress settles; the ticker's period only bounds how late that
@@ -444,12 +444,12 @@ value is a new column `[LAW:one-type-per-behavior]`.
 
 Pending speech is ordered as the floor lets it go, and nothing starts while push-to-talk is
 down. `coalesce` (`core/pending.py`) is pure: it drops what is no longer so, read off the
-live sessions as the floor lets go: a request answered at the keyboard while you talked,
+live sessions as the floor lets go: a request answered at the keyboard while the user talked,
 by the held dialog's request id, and progress of a turn that
 ended meanwhile, whether or not its ending was told; it folds one session's
 finished turns into one `Finished` where the first stood, whose headline covers them all
 ("finished 3 turns") and whose tellings keep their narration parts and so their record ids,
-so three `Stop`s that arrived while you were talking start with one sentence, not three, and
+so three `Stop`s that arrived while the user was talking start with one sentence, not three, and
 a turn that could not be read stays between the turns it came between, and a turn told again as it
 went on past its `Stop` is still one turn; and it orders the
 rest `known` (notes and the briefing, never spoken) before `blocking` (what a session asks)
@@ -1072,7 +1072,7 @@ it says what a call sets out to do, never what came back.
 The narrator hands a finished turn to the brain as a turn of its own, and the
 brain says it in its own words, so what the user heard is in its history and it can
 answer about it. A summariser beside it, asked with `/btw`, left the brain's history
-without it: on 2026-09-30 hands told Brandon a session asked about PR 68 and 69, and asked
+without it: on 2026-09-30 hands told the user a session asked about PR 68 and 69, and asked
 what those were, the brain said no session showed them. What is handed is the last thing
 the turn said — the session's own account, whose author knows what PR 68 is — bounded at
 `REPLY_SHOWN` characters, since every turn told grows the brain's history toward
@@ -1101,8 +1101,8 @@ and an exchange made for no unit of work, a wrapped session's through the tap or
 `proxy.exchange` span at the root of a trace of its own, saying its session, kind and path. A turn hands stopped mid-way
 still emits its event, cancelled, with what it had done.
 The event also says what was typed into the brain (`asked`), whether the user barged in on the turn (`interrupted`), how
-many times they cut in on it and stopped nothing of it (`barge_ins`, counted with `round_trips`, `tools` and `refused`), and
-how many cuts its own note tells of and how long it waited on the speaker to say what they cut off (`cuts`, `told_ms`).
+many times they interrupted it and stopped nothing of it (`barge_ins`, counted with `round_trips`, `tools` and `refused`), and
+how many barge-ins its own note tells of and how long it waited on the speaker to say what they cut off (`barge_ins_told`, `told_ms`).
 What the user did not hear of a turn they spoke over is told in the next turn's note, after their words, so it is in that
 turn's `asked`. A barge-in presses nothing and holds no request: the turn runs to its own end, said to nobody.
 The note quotes the last sentence the speaker played to its end, then the rest of the reading it was cut off in
@@ -1125,8 +1125,8 @@ just ahead of its interruption, and the stage gives it back as the user's turn s
 `UserStoppedSpeakingFrame` says of every turn, words or none. Pipecat pairs the two, so no interruption of any other
 kind holds the floor. Nothing of the brain's turn is handed on while the user speaks: its text, its permission
 questions and the readbacks after it wait for them to stop, then play, as what hands tells of the sessions waits at the
-floor, never said over them. What the user's words answer is read once, at the cut they open with, so a permission
-question asked after the cut is not what they answer.
+floor, never said over them. What the user's words answer is read once, at the interruption they open with, so a
+permission question asked after it is not what they answer.
 
 A user's turn whose tool work is still running `ACKNOWLEDGE_SECONDS` (2 s) after its first call is acknowledged, however
 many calls the work takes, unless the user has already heard something of the turn: a word, a permission question,
@@ -1463,7 +1463,7 @@ does not report it leaves it news.
 
 ## Playback: bookmarks and resume
 
-You will cut the reading off often, to ask which file or to answer something else, and
+The user barges in on the reading often, to ask which file or to answer something else, and
 every interrupted reading must be resumable. So where playback is lives in the daemon,
 not in the model's memory (failure modes 8 and 25). The player holds a `Playback`: the
 segment on the speaker, and a stack of bookmarks where earlier readings were cut off.
@@ -1481,7 +1481,7 @@ the model's reply or lines said as written. An observer reads it off two process
 pushes: each sentence as the TTS service makes it, and each sentence's `TTSTextFrame` and
 each barge-in as the output transport lets them go; a processor standing in the pipeline
 instead takes a barge-in ahead of a sentence's end still in its queue. "Go back" goes back
-past the reading the user just cut in on, which is the side answer they are leaving, to
+past the reading the user just barged in on, which is the side answer they are leaving, to
 the one cut off before it. Measured live on 2026-10-03 with pocket-tts into
 BlackHole: all three sentences of a reply were made by 2.6 s, the first one's text frame
 left the transport at 4.2 s as its audio ended, and a barge-in one second into the second
@@ -1498,7 +1498,7 @@ call in it was silent: one refused (`error`) or one that asks a reply puts the m
 
 ## Push pointers, pull content
 
-The brain's context window holds the conversation with you, not session
+The brain's context window holds the conversation with the user, not session
 transcripts. Hook events and played segments are injected as small frames carrying the
 session title, the event kind, the spoken text, and the segment id. Steps, records, and
 unplayed segments stay in the daemon, and `expand`, `read_session`, and `recall` pull
@@ -1735,7 +1735,7 @@ can describe them. `find_path` returns paths from `git ls-files` in the
 target's `cwd` so that a spoken "the auth middleware file" can be resolved to a real
 path in the draft; it returns names, never contents. `catch_up` and `recall`
 read the daemon's own audit log. Give the brain an edit tool and it will
-eventually decide that editing the file is faster than routing your request; the
+eventually decide that editing the file is faster than routing the user's request; the
 surface above is the whole surface `[LAW:no-mode-explosion]`.
 
 `stay_silent` is how the model declines to answer words that were not addressed to
@@ -1816,34 +1816,34 @@ interruption that flushes queued audio, cancels the reply still streaming from t
 model and its calls in flight, and settles a line said through the player's `heard()`
 as cut off. That is barge-in.
 
-When a turn cuts is the trigger's that opened its clip (`turn_start` in
+When a turn barges in is the trigger's that opened its clip (`turn_start` in
 `hands.voice.trigger`, enforced by `TriggerTurnStart`), and each clip carries that trigger
 from the gate's write that opened its turn. A clip the user's hand opens, by push-to-talk at the
-desk or the phone, cuts as it opens, Pipecat's VAD start: holding one and letting go with
+desk or the phone, barges in as it opens, Pipecat's VAD start: holding one and letting go with
 nothing said is how the user stops hands. A clip the voice opens, the wake word's or
-conversation mode's, cuts only once words are heard in it, because the desk hears through the
+conversation mode's, barges in only once words are heard in it, because the desk hears through the
 echo canceller, and a cough or a door opens a clip too. The streaming model
 (`hands.voice.streaming`, NVIDIA's Nemotron Speech Streaming paired with Nemotron 3 Diarization
 on MLX, one session for the run, fed only the clips) decodes silence, hiss and clicks to no
 words (`tests/test_streaming.py`), and the canceller (`hands.voice.echo`) takes hands' own voice
 out of the sound before the clip owner hears it, so the words it decodes are a person's: the first of them
-cuts, while the clip is open (`SpeechHeard`, pushed by the clip owner alone, and only for the clip
-still open); one the recognizer holds until the clip closes, a short "no", cuts as it closes, on the
-words the transcriber heard in it. On the recorded takes (`tests/echoscore.py`) far-end single-talk cuts nothing,
-and a person's line cuts within two seconds of its first word, or is heard whole as the clip closes
+barges in, while the clip is open (`SpeechHeard`, pushed by the clip owner alone, and only for the clip
+still open); one the recognizer holds until the clip closes, a short "no", barges in as it closes, on the
+words the transcriber heard in it. On the recorded takes (`tests/echoscore.py`) far-end single-talk cuts nothing off,
+and a person's line barges in within two seconds of its first word, or is heard whole as the clip closes
 (`tests/test_streaming.py`). Such a turn
-cuts nothing, so nothing has to be
-undone: until it cuts, nothing behind the user aggregator hears that the user started
+cuts nothing off, so nothing has to be
+undone: until it barges in, nothing behind the user aggregator hears that the user started
 speaking, so the reply on its way plays on and runs on a tool's result as if no turn
 had opened, while Floor holds what hands tells of the sessions from the clip's opening.
-A cut can land while the turn's words are still on
+A barge-in can land while the turn's words are still on
 their way to the model, so they are uninterruptible: an interruption stops hands, never
 the user. And the user aggregator takes none of them in until the assistant aggregator,
-at the end of the pipeline, says the reply the cut stopped is written as
+at the end of the pipeline, says the reply the barge-in stopped is written as
 cut off (`BargeInWritten`), so the audit log reads that reply ahead of the words that cut it
-off, and the brain's stage takes the cut ahead of them, however close behind the cut they come. Every turn is a `UserTurn` line on the audit: how its trigger had it cut, how
+off, and the brain's stage takes the barge-in ahead of them, however close behind it they come. Every turn is a `UserTurn` line on the audit: how its trigger had it barge in, how
 long after it opened it did, or that it never did, and how long after the first word of the
-speaker who cut it. A turn ends once the clip owner is done with every
+speaker who barged in. A turn ends once the clip owner is done with every
 clip it took in (`ClipsResolvedTurnStop`): a press while the last clip is still being
 transcribed joins that turn, so no clip's words are left out of it. Nothing else ends
 one: Pipecat's user aggregator would end a turn itself after 5 s with no speech and no
@@ -1888,11 +1888,11 @@ it read, so the path is unread as a canceller starts and again after 3 s of hand
 nothing, there once a stretch carries hands' echo, and none once a whole stretch of far-end
 single-talk, the microphone quiet, reads none: under a person's voice, an echo well down reads
 like none, and says nothing. Only a path read there has the canceller's output heard, and the delay it read is the one DTLN-aec reads the reference at; unread or
-none, every buffer is passed on as captured, so a person cutting into a reply's opening in
+none, every buffer is passed on as captured, so a person barging in on a reply's opening in
 headphones is heard unducked, and at the desk a reply's first half second is heard
 uncancelled, a second or more where the microphone or speaker opened mid-reply. Each reference says whether hands' voice may be in it (`Reference.reached`),
-false only where the path read none, which the cut
-(`clips.slots`) reads. Each
+false only where the path read none, which
+`clips.voices` reads. Each
 microphone stream let go of is one `microphone.let_go` wide event, carrying how many frames
 its canceller heard, how many of those had nothing playing, how many it dropped unheard
 because the microphone had stopped taking them, how many it slipped, and how many it
@@ -2486,9 +2486,8 @@ thing that failed `[LAW:no-silent-failure]`:
    model gave no answer to that turn" (`ModelUnanswered`), since the stage cannot tell a request that was never sent from one
    sent for another turn. An Anthropic request that times out, which Pipecat
    drops with only an event, is said as unreachable. A turn Whisper
-   transcribed to nothing is not said (Brandon, 2026-09-27: "I do not need to hear
-   it"), only logged, and so neither is a muted microphone, whose every turn comes back
-   empty. The `Whisper` subclass resolves the clip as the transcription ends, so the
+   transcribed to nothing asks nothing, so it is not said, only logged, and neither is a
+   muted microphone, whose every turn comes back empty. The `Whisper` subclass resolves the clip as the transcription ends, so the
    turn closes then rather than after the user turn's 5-second stop timeout. The
    channel says a burst once: a fault is not said again until ten seconds have passed
    since it last was. A fault that recurs recurs in bursts, and on 2026-09-22 a held
@@ -2700,7 +2699,7 @@ and took the daemon from 6.4 GB to 19 GB in eleven minutes.
 
 ## Endurance
 
-The brain talks with you for hours, and its own context is the one thing in
+The brain talks with the user for hours, and its own context is the one thing in
 the system that grows. hands keeps no copy of the conversation beside it: Pipecat's aggregators
 are built for a model service that re-reads a whole message list every turn, and the brain is
 none, so the list they write to keeps nothing (`hands.voice.conversation.Unkept`) and the
@@ -2708,9 +2707,9 @@ brain's stage is handed only the words of each turn as it ends (`UserWords`). Th
 context is bounded by its history kept small on the way out and by its compaction
 (`hands.brain.context`, above). And because every narration, every tool
 call, and every user transcript is also a line in the audit log, nothing that was
-evicted is lost: `catch_up(minutes)` replays what was said while you were away, and
+evicted is lost: `catch_up(minutes)` replays what was said while the user was away, and
 the brain recalls the rest with its own Bash and its `hands:recall` skill, running
-`hands recall WORDS...` (`hands.sessions.recall`). That prints, one line each, what you
+`hands recall WORDS...` (`hands.sessions.recall`). That prints, one line each, what the user
 said, what hands said, what was typed into a session, and how a session's permission was
 answered, keeping the newest that hold every word; hands adds no tool for it. Each recall
 is a `memory.recall` event on the log, with how many lines it read and moments it matched. The log is the long memory; the context

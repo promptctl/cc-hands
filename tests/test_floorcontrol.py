@@ -124,7 +124,7 @@ def test_a_place_going_deaf_sends_the_clip_its_voice_has_open_and_lets_go_of_the
     assert armed.after("deafen", voice) == Gate(Resting("push-to-talk"), place, frozenset())
 
 
-def test_each_place_listens_by_its_own_level_and_neither_moves_the_other() -> None:
+def test_each_place_listens_by_its_own_listening_mode_and_neither_moves_the_other() -> None:
     desk_listens = Gate().after("listen", "wake word")
     # The desk at its wake word and the phone at off: the gate rests at up while hands is at the phone, at listening back at the desk.
     at_the_phone = desk_listens.moved("phone")
@@ -468,7 +468,7 @@ def test_the_gate_tells_those_who_watch_each_turn_it_opens_and_ends_in_order_and
     assert len(told) == 8
 
 
-def test_a_place_going_deaf_ends_the_turn_its_voice_has_open_as_the_level_and_the_level_is_recorded_whoever_changed_it() -> (
+def test_a_place_going_deaf_ends_the_turn_its_voice_has_open_as_the_listening_mode_and_the_mode_is_recorded_whoever_changed_it() -> (
     None
 ):
     recorded: list[Entry] = []

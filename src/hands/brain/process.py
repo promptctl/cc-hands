@@ -133,7 +133,7 @@ SLIM = {
     "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "false",
     # A scheduled prompt opens a turn of its own the same way when it fires (hands-brain-d8g.9d6 review).
     "CLAUDE_CODE_DISABLE_CRON": "1",
-    # The account's claude.ai connectors are Brandon's, never the brain's: loaded, they joined every request after the
+    # The account's claude.ai connectors are the user's, never the brain's: loaded, they joined every request after the
     # first (turn 2 grew from 8.7 KB to 112 KB; hands-wire-6ic.eph). The skills and plugins the account syncs
     # are turned off in the brain's settings.json, the only place Claude Code reads that switch from.
     "ENABLE_CLAUDEAI_MCP_SERVERS": "false",

@@ -596,7 +596,7 @@ def test_each_clip_opens_on_its_own_first_word_not_the_last_of_the_clip_before(
     # Clips 3 to 10 of the reading, each followed by the stop, as conversation mode closes them. Their source text:
     # "...and found the bottle as he had been directed. But returning with the bottle, he noticed that the bolts of the
     # front door had been shot back, that the door was in fact simply on the latch. And with a flash of inspiration he
-    # connected this with the stranger's room upstairs..." Clip 5 is heard and not asserted: its cut falls inside "he
+    # connected this with the stranger's room upstairs..." Clip 5 is heard and not asserted: its barge-in falls inside "he
     # noticed that", so the text does not say which word opens it.
     live = Live(session("reader-3-10"))
     first = {
@@ -856,7 +856,7 @@ class Overheard:
 # 20 ms, as the microphone hands the clip owner each frame.
 FRAME_SAMPLES = 320
 
-# The longest from a person's first word over hands to the cut, while the clip is open: the recognizer's first words of
+# The longest from a person's first word over hands to the barge-in, while the clip is open: the recognizer's first words of
 # them, a chunk and a step of the diarizer's after they are said. Measured on the recorded takes through the desk's
 # canceller: 1.68 s over a reply's opening, 1.44 s over its middle, 0.7 to 1.2 s elsewhere.
 CUT_SECONDS = 2.0
@@ -881,8 +881,8 @@ def test_hands_alone_cuts_nothing_on_any_recorded_take_heard_whole_as_one_clip(
 ) -> None:
     recorded, heard = desk_heard(fixture)
     overheard.held(heard)
-    # A cut asked for before the person's first word is hands' own voice or the room cutting hands off.
-    assert [cut for cut in overheard.barge_ins if cut[0] < recorded.double_talk_onset] == [], (
+    # A barge-in asked for before the person's first word is hands' own voice or the room cutting hands off.
+    assert [barge_in for barge_in in overheard.barge_ins if barge_in[0] < recorded.double_talk_onset] == [], (
         fixture.name,
         overheard.barge_ins,
         recorded.double_talk_onset,

@@ -319,7 +319,7 @@ async def test_a_voice_deny_carries_its_message_to_the_agent(
 async def test_a_request_nobody_answers_waits_past_any_clock_and_a_voice_answer_still_reaches_it(
     home: Home, sessions: Sessions, clock: VirtualClock
 ) -> None:
-    """The user, 2026-10-19: no answer is timed. Ticks well past where the old deadline stood, and past a day of them,
+    """No answer is timed. Ticks well past where the old deadline stood, and past a day of them,
     neither deny it nor say anything of it, and the user's answer then is the one the hook prints."""
     shim, moment = await asked(home, sessions)
     for clock.at in (85.0, 90.0, 3600.0, LATE):

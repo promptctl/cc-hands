@@ -332,7 +332,7 @@ class EchoCanceller:
             self._path.observe(mono(capture, channels), None if tts is None else sixteen)
             references.append(tts)
             # Only an echo path read there has anything to take out: a canceller told of an echo that is not there takes out
-            # what it takes for one, and a person cutting in over a reply's opening in headphones keeps the path unread.
+            # what it takes for one, and a person barging in over a reply's opening in headphones keeps the path unread.
             # What the microphone captured is heard as it was.
             microphone = mono(capture, channels).astype(np.float32)
             without = self._dtln.cancel(microphone, sixteen, delay)

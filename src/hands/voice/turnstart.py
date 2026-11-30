@@ -1,15 +1,16 @@
-"""The start of a user turn, and the cut: the moment it cuts off what hands is saying, which the trigger that opened it decides.
+"""The start of a user turn, and its barge-in: the moment it cuts off what hands is saying, which the trigger that opened it
+decides.
 
 Every turn starts as the clip that opens it opens, so its words gather from the first clip and the floor is the user's
-from the moment they speak (`hands.voice.floor`). Starting is not cutting. The cut is the user taking over: Pipecat's
+from the moment they speak (`hands.voice.floor`). Starting is not barging in. The barge-in is the user taking over: Pipecat's
 start of a turn, which the user aggregator broadcasts as `UserStartedSpeakingFrame` and then the interruption that stops
 the speaker, cancels the reply still streaming from the model and its calls in flight, and settles a line waiting to be
-heard as cut off. A turn the user's hand opened cuts as it opens; one the voice opened cuts once the clip owner says
+heard as cut off. A turn the user's hand opened barges in as it opens; one the voice opened barges in once the clip owner says
 speech was heard in it (`SpeechHeard`): while the clip is open, or as it closes, where it heard none before. A turn that
-ends uncut has taken nothing over: nothing is cut off, so nothing has to be undone, and the reply it found on its way goes on as if no turn had opened, a tool's result included. The cut can
-land while the turn's own words are on their way, so they are uninterruptible on both sides of the user aggregator
+ends with no barge-in has taken nothing over: nothing is cut off, so nothing has to be undone, and the reply it found on
+its way goes on as if no turn had opened, a tool's result included. The barge-in can land while the turn's own words are on their way, so they are uninterruptible on both sides of the user aggregator
 (`hands.voice.turnstop.Words`, `hands.voice.conversation.UserWords`): an interruption stops hands, never the user. And it lands just
-ahead of them, so the user aggregator takes none of them in until the reply the cut stopped is written as cut off
+ahead of them, so the user aggregator takes none of them in until the reply the barge-in stopped is written as cut off
 (`BargeInWritten`): the audit log reads the reply, then the words that cut it off.
 """
 
@@ -30,15 +31,15 @@ from hands.voice.turnstop import SpeechHeard, TurnOpened
 
 
 class BargeInWritten(SystemFrame):
-    """A cut reached the end of the pipeline, and the reply it stopped is written as cut off: sent back up
+    """A barge-in reached the end of the pipeline, and the reply it stopped is written as cut off: sent back up
     by the assistant aggregator (`hands.voice.conversation.AssistantTurns`), the last thing every interruption reaches."""
 
 
 @dataclass
 class _Open:
-    """The turn open: when the trigger that opened it has it cut, when it opened, when each of its clips did; how long
-    after the turn opened it cut, None until it has, and how long after the speaker who cut it was first heard, None
-    where no speaker did."""
+    """The turn open: when the trigger that opened it has it barge in, when it opened, when each of its clips did; how
+    long after the turn opened it barged in, None until it has, and how long after the speaker who barged in was first
+    heard, None where no speaker did."""
 
     start: TurnStart
     opened: float
@@ -51,7 +52,7 @@ class TriggerTurnStart(BaseUserTurnStartStrategy):
     """Starts the user turn as its first clip opens, and cuts hands off when the trigger that opened each clip says
     (`hands.voice.trigger.turn_start`).
 
-    [LAW:single-enforcer] the one place a turn's start and its cut are decided: the pipeline runs no other start strategy,
+    [LAW:single-enforcer] the one place a turn's start and its barge-in are decided: the pipeline runs no other start strategy,
     and Pipecat says nothing of its own as the turn starts, neither that the user started speaking nor an interruption.
     """
 
@@ -61,7 +62,7 @@ class TriggerTurnStart(BaseUserTurnStartStrategy):
         self._now = clock.now
         # Between turns, None: Pipecat ends a turn, and this is told so (`handle_user_turn_stopped`).
         self._turn: _Open | None = None
-        # Each cut, for the user aggregator to broadcast, and each written, for it to go on behind (`interrupting`).
+        # Each barge-in, for the user aggregator to broadcast, and each written, for it to go on behind (`interrupting`).
         self._register_event_handler("on_barge_in", sync=True)
         self._register_event_handler("on_barge_in_written", sync=True)
 
@@ -74,16 +75,16 @@ class TriggerTurnStart(BaseUserTurnStartStrategy):
                 await self.trigger_user_turn_started(enable_user_speaking_frames=False)
                 await self._barge_in_where(start, self._turn)
             case TurnOpened(clip=clip), _Open() as turn:
-                # A clip opened while the clip owner is still on the last joins its turn, and cuts as its own trigger says.
+                # A clip opened while the clip owner is still on the last joins its turn, and barges in as its own trigger says.
                 turn.clips[clip] = self._now()
                 await self._barge_in_where(turn_start(clip.opener), turn)
             case SpeechHeard(clip=clip, first=first), _Open() as turn:
                 # Speech, in whichever clip of the turn, heard while it was open or as it closed. [LAW:nothing-unseen]
-                # the cut's delay from their first voice, which the clip that opened before them may have kept.
+                # the barge-in's delay from their first voice, which the clip that opened before them may have kept.
                 await self._barge_in(turn, self._now() - (turn.clips[clip] + first))
             case SpeechHeard(), None:
-                # [LAW:no-silent-failure] a turn ends only once the clip owner is done with every clip, behind each one's cut.
-                raise RuntimeError("the clip owner cut outside any user turn")
+                # [LAW:no-silent-failure] a turn ends only once the clip owner is done with every clip, behind each one's barge-in.
+                raise RuntimeError("the clip owner barged in outside any user turn")
             case BargeInWritten(), _:
                 await self._call_event_handler("on_barge_in_written")  # (Pipecat's *args is untyped)
             case _:
@@ -94,7 +95,7 @@ class TriggerTurnStart(BaseUserTurnStartStrategy):
     async def handle_user_turn_stopped(self) -> None:
         match self._turn:
             case _Open(start=start, barge_in_after=barge_in_after, barge_in_after_speech=after_speech):
-                # [LAW:nothing-unseen] every turn is a line: how its trigger had it cut, and when, or that it cut nothing.
+                # [LAW:nothing-unseen] every turn is a line: how its trigger had it barge in, and when, or that it cut nothing off.
                 self._record(UserTurn(start, barge_in_after, after_speech))
                 self._turn = None
             case None:
@@ -109,7 +110,7 @@ class TriggerTurnStart(BaseUserTurnStartStrategy):
                 pass
 
     async def _barge_in(self, turn: _Open, after_speech: float | None) -> None:
-        """Cut hands off, once a turn, `after_speech` seconds after the speaker who cut it was first heard."""
+        """Cut hands off, once a turn, `after_speech` seconds after the speaker who barged in was first heard."""
         match turn.barge_in_after:
             case None:
                 turn.barge_in_after, turn.barge_in_after_speech = self._now() - turn.opened, after_speech
@@ -119,8 +120,8 @@ class TriggerTurnStart(BaseUserTurnStartStrategy):
 
 
 def interrupting(start: TriggerTurnStart, turns: LLMUserAggregator) -> None:
-    """Have `turns`, the user aggregator `start` is the start strategy of, broadcast each cut `start` makes, and go on
-    with the turn only once the cut is written.
+    """Have `turns`, the user aggregator `start` is the start strategy of, broadcast each barge-in `start` makes, and go
+    on with the turn only once the barge-in is written.
 
     The aggregator broadcasts it as it broadcasts the start of a turn Pipecat starts, in the same order: that the user
     started speaking, which the assistant side reads as the user having taken over, so it runs the model on no tool's
@@ -128,9 +129,9 @@ def interrupting(start: TriggerTurnStart, turns: LLMUserAggregator) -> None:
     are pushed ahead of anything behind that frame. Queued as frames of their own, the turn's words could leave for the
     model ahead of them, and the interruption would then cancel the reply to the very words that made it.
     """
-    # [LAW:no-ambient-temporal-coupling] the reply a cut stops is written as cut off where the interruption reaches
-    # the end of the pipeline, and the words that cut it where they reach this aggregator, a few hops apart. What orders
-    # the two is state: no frame behind the cut is taken in until the end of the pipeline says the reply is written.
+    # [LAW:no-ambient-temporal-coupling] the reply a barge-in stops is written as cut off where the interruption reaches
+    # the end of the pipeline, and the words that cut it off where they reach this aggregator, a few hops apart. What orders
+    # the two is state: no frame behind the barge-in is taken in until the end of the pipeline says the reply is written.
     written = asyncio.Event()
 
     @start.event_handler("on_barge_in")

@@ -393,7 +393,7 @@ async def rigged(
     received: list[None] = []
     cue_receipt(voice.user_turns, lambda: received.append(None))
     told: list[Told] = []
-    # The assistant aggregator ends the pipeline, as build_voice puts it: a cut goes on once it has written what it cut off.
+    # The assistant aggregator ends the pipeline, as build_voice puts it: a barge-in goes on once it has written what it cut off.
     stages = [
         voice.stt,
         Floor(lambda id: id, lambda: live, clock),
@@ -816,7 +816,7 @@ async def test_a_clip_the_voice_opened_is_heard_open_and_only_its_transcription_
         assert (rig.out.started, rig.out.interrupted, cut, line.done()) == (0, 0, [], False)
 
 
-async def test_a_clip_the_voice_opened_not_heard_while_open_cuts_on_the_words_it_is_heard_whole_with(
+async def test_a_clip_the_voice_opened_not_heard_while_open_barges_in_on_the_words_it_is_heard_whole_with(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     async with reading(monkeypatch, tmp_path) as (rig, cut, line):
@@ -840,7 +840,7 @@ async def test_a_clip_the_voice_opened_not_heard_while_open_cuts_on_the_words_it
             1,
         )
         assert [
-            (event.facts["clip"], event.facts.get("cut"))
+            (event.facts["clip"], event.facts.get("barge_in"))
             for event in rig.recorded
             if isinstance(event, WideEvent) and event.event == "clip"
         ] == [(1, "at close")]
@@ -871,14 +871,14 @@ async def test_a_person_over_hands_in_a_clip_the_voice_opened_cuts_it_off_while_
         await rig.texts.put("wait, not yet")
         await rig.until(lambda: len(turn_lines(rig)) == 1)
         [turn] = turn_lines(rig)
-        # [LAW:nothing-unseen] how long after their first word the cut came.
+        # [LAW:nothing-unseen] how long after their first word the barge-in came.
         assert turn.start == "on a person"
         assert turn.barge_in_after is not None
         assert turn.barge_in_after_speech is not None
         assert turn.barge_in_after_speech > 0
 
 
-async def test_a_turn_the_voice_opened_cuts_once_for_all_its_clips_words_and_ends_once_every_clip_resolves(
+async def test_a_turn_the_voice_opened_barges_in_once_for_all_its_clips_words_and_ends_once_every_clip_resolves(
     rig: Rig,
 ) -> None:
     await rig.clip(OPENED_BY_THE_VOICE, by="conversation mode")
@@ -892,7 +892,7 @@ async def test_a_turn_the_voice_opened_cuts_once_for_all_its_clips_words_and_end
     assert user_turns(rig)[0] == ("on a person", True)
 
 
-async def test_push_to_talk_pressed_in_a_turn_the_voice_opened_cuts_at_once(rig: Rig) -> None:
+async def test_push_to_talk_pressed_in_a_turn_the_voice_opened_barges_in_at_once(rig: Rig) -> None:
     await rig.clip(OPENED_BY_THE_VOICE, by="conversation mode")
     await rig.until(lambda: rig.out.released == 1)
     await rig.clip(["down", "down", "up"])

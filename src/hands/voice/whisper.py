@@ -1,6 +1,6 @@
 """Whisper, the transcriber on the clip owner (`hands.voice.clipowner`): it transcribes each clip the gate sent, whole, as it
 ends (hands.voice.transcription), and those are the words a turn sends, none of them hands' own. A clip still open is
-heard by the streaming recognizer (`hands.voice.streaming`), whose words only cut.
+heard by the streaming recognizer (`hands.voice.streaming`), whose words only barge in.
 
 What Whisper hears is sent whole: hands' own voice is taken out of the microphone's sound by the echo canceller
 (`hands.voice.echo`) before anything hears it, so every word Whisper writes is a person's, hands' own words said at the same

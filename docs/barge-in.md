@@ -11,25 +11,18 @@ flowchart for the tree, UML sequence diagrams for the scenarios.
 
 ## The goal
 
-The user, 2026-10-17:
+The user can say a short correction, or add a piece of information, without derailing the discussion or
+breaking the brain's ability to answer coherently. Pressing Escape, the way before hands, stopped the
+agent and took what it was doing out of its memory, so it forgot what it had been asked.
 
-> I need to be able to say a short correction or add a piece of information without totally
-> derailing the discussion and, and breaking the agent's ability to respond coherently. Whatever we
-> can do that makes this work is what we should do.
-
-> The previous solution of pressing escape was incredibly disruptive. It not only disrupted the
-> existing pattern, it also removed that context from the agent's memory. which caused data loss,
-> as it forgot, scoped queries.
-
-> Anything that is cut off is not discarded out of hand, it remains in queue/stack for the brain.
-> On the brain's next turn, it can decide to discard as no longer relevant or it can aggregate that
-> question/info with related info, or it can decide to bring it up, or any other option. If
-> something is interrupted it shouldn't disappear without the brain's input, that is a form of
-> amnesia and leads to incoherency and degenerate intelligence.
+So nothing cut off is thrown away out of hand: what the user did not hear is kept for the brain, and on
+its next turn the brain decides whether to drop it as no longer relevant, fold it into what it says
+next, or bring it up. Something interrupted that disappeared without the brain's say would leave gaps
+in what it knows that it cannot see, and its answers would stop making sense.
 
 ## In standard terms
 
-Hands' words for the flow are below, each beside its standard voice-interface term. The cut rule is
+Hands' words for the flow are below, each beside its standard voice-interface term. The interruption rule is
 the barge-in rule of [VoiceXML 2.0](https://www.w3.org/TR/voicexml20/), the W3C standard for voice
 dialogs, whose `<prompt>` carries `bargein` and `bargeintype`.
 
@@ -37,9 +30,9 @@ dialogs, whose `<prompt>` carries `bargein` and `bargeintype`.
 |---|---|
 | the clip | the listening window: the time the microphone is the user's, opened by push-to-talk, a wake word, or conversation mode (open mic) |
 | the trigger that opened the clip | the activation mode: push-to-talk or the phone's button, the wake word, conversation mode |
-| the cut | barge-in: the user's speech stops what the system is saying (VoiceXML `bargein="true"`) |
-| a clip the hand opened cuts as it opens | VoiceXML's DTMF barge-in: a key press stops the prompt at once, with nothing to recognize |
-| a clip the voice opened, the wake word's or conversation mode's, cuts once words are heard in it | nearest VoiceXML `bargeintype="speech"`, which stops the prompt on detected speech; the echo canceller takes hands' own voice out of the microphone's sound before anything hears it, so speech left in it is a person's, and a cough or a door, which the recognizer decodes to no words, cuts nothing |
+| an interruption | the user starting to speak, which stops what the system is saying: Pipecat's `InterruptionFrame`, and a barge-in (VoiceXML `bargein="true"`) when it stops the brain's turn |
+| a clip the hand opened barges in as it opens | VoiceXML's DTMF barge-in: a key press stops the prompt at once, with nothing to recognize |
+| a clip the voice opened, the wake word's or conversation mode's, barges in once words are heard in it | nearest VoiceXML `bargeintype="speech"`, which stops the prompt on detected speech; the echo canceller takes hands' own voice out of the microphone's sound before anything hears it, so speech left in it is a person's, and a cough or a door, which the recognizer decodes to no words, cuts nothing off |
 | the brain's turn | a dialog turn: one message to the agent and everything it says and does in reply |
 | a session telling | a proactive notification: hands speaking about a Claude Code session unprompted |
 | the note | context carry-over: what the next turn is told about the one cut off |
@@ -53,14 +46,14 @@ tables under the tree carry the reason for each branch and the code and test tha
 ```mermaid
 flowchart TD
     speak(["The user speaks"]) --> opened{"What opened the listening window?"}
-    opened -- "push-to-talk, the phone's button" --> now["Cut as the window opens"]
+    opened -- "push-to-talk, the phone's button" --> now["Barges in as the window opens"]
     opened -- "wake word, conversation mode" --> whisper{"Are words heard in it, after the canceller took hands' voice out?"}
-    whisper -- "yes" --> words["Cut once they are"]
-    whisper -- "no: nobody spoke, a cough, the room" --> nocut(["No cut: the reply plays on as if nothing had opened"])
+    whisper -- "yes" --> words["Barges in once they are"]
+    whisper -- "no: nobody spoke, a cough, the room" --> nobargein(["No barge-in: the reply plays on as if nothing had opened"])
     now --> inflight{"Is a brain turn in flight?"}
     words --> inflight
     inflight -- "no" --> nextturn(["Not a barge-in: the words are the next turn"])
-    inflight -- "yes" --> again{"Was it already cut?"}
+    inflight -- "yes" --> again{"Was it already stopped?"}
     again -- "yes" --> once(["Nothing more: once is enough"])
     again -- "no" --> left{"Is anything the brain said or asked still to be heard?"}
     left -- "no" --> queue(["Not a barge-in: the turn goes on, the words queue as the next turn, and hands answers them at once (S2, S6)"])
@@ -73,42 +66,42 @@ flowchart TD
 
 ## Two decisions
 
-**1. The cut.** The trigger that opened the clip decides when the turn cuts (`voice/turnstart.py:1–15`;
-the mechanism, `docs/architecture.md:1683–1707`). The cut is Pipecat's `InterruptionFrame`.
+**1. The interruption.** The trigger that opened the clip decides when the turn interrupts hands (`voice/turnstart.py:1–15`;
+the mechanism, `docs/architecture.md:1683–1707`). The interruption is Pipecat's `InterruptionFrame`.
 
-| The clip was opened by | It cuts |
+| The clip was opened by | It interrupts |
 |---|---|
 | the user's hand: push-to-talk, at the desk or the phone | as it opens |
 | the voice: the wake word, conversation mode | once the streaming recognizer decodes words in it, while the clip is open (`streaming.Stream.said`), on the first of them; words it holds until the clip closes, a short "no" or "yes", as it closes, on the words the transcriber heard in it (`clipowner._closing`), ahead of them |
 | the voice, where nobody spoke | nothing, so nothing has to be undone |
 | the wake word, said over hands on the Mac's own microphone and speakers | nothing, and opens no turn (`voice/desk.py`) |
 
-What is heard decides the cut, and nothing about whose voice it is: the sound every model hears has hands' voice taken out of it
+What is heard decides the interruption, and nothing about whose voice it is: the sound every model hears has hands' voice taken out of it
 (`voice/echo.py`), so the words left in it are a person's, a short "yes" or "no" and words hands is saying itself included. A
-sound the diarizer took for a speaker with no words in it, a cough, cuts nothing. The turn's words are the
+sound the diarizer took for a speaker with no words in it, a cough, cuts nothing off. The turn's words are the
 transcriber's, sent whole, with no rule about whose a word is (`voice/whisper.py`). Each turn's `UserTurn` line says how long after
-the cutting speaker's first word the cut came (`barge_in_after_speech`), from the clip's opening where the cut is on the
+the interrupting speaker's first word the interruption came (`barge_in_after_speech`), from the clip's opening where the interruption is on the
 transcriber's words, whose speaker no listener heard. Each clip is kept with what hands was playing over it, each sentence in which
 voice (`voice/recorder.py`).
 
-**2. Barge-in on the brain's turn.** `_barge_in`, `brain/stage.py:726–746`, decides whether a cut is
+**2. Barge-in on the brain's turn.** `_barge_in`, `brain/stage.py:726–746`, decides whether an interruption is
 a barge-in. The guards on lines 733–737 say no in four cases:
 
-| A cut is not a barge-in when | Because |
+| An interruption is not a barge-in when | Because |
 |---|---|
 | no brain turn is in flight | there is nothing to cut off |
-| the turn was already cut | once is enough |
-| nothing the brain said or asked is still to be heard (`to_hear`, `brain/stage.py:271–274`) | there is nothing to stop: no text block is streaming, and the speaker has played every text block's end and every question to its Marker. The words queue as the next turn, and hands answers them at once in the turn's voice (S2), unless the turn is a session telling: what a telling says is the session's, and an answer said inside it would be read as the telling's own audio (`brain/stage.py:422`). A turn none of whose requests has left has said nothing yet (S6). The cut takes the floor from hands with the `UserStartedSpeakingFrame` only it broadcasts, just ahead of its interruption (`brain/stage.py:432–435`), and the stage gives it back as the user's turn stops: Pipecat's `UserStoppedSpeakingFrame`, pushed for every turn, words or none (`brain/stage.py:436–437`). Pipecat pairs the two, so no interruption of any other kind holds the floor. Nothing of the turn is handed on while the user speaks: its text, its permission questions and the readbacks after it wait for them to stop, then play (`brain/stage.py:684–688`), as what hands tells of the sessions waits at the floor (`voice/floor.py`), never said over them |
-| the user is answering a permission question they heard to its end (`asking()`, `brain/stage.py:324–326`) | words over an open heard question are its answer, not a turn (`brain/stage.py:404–408`). Read once, at the cut, and the words take what it read (`brain/stage.py:450`): a question asked after the cut is not what they answer |
+| the turn was already stopped | once is enough |
+| nothing the brain said or asked is still to be heard (`to_hear`, `brain/stage.py:271–274`) | there is nothing to stop: no text block is streaming, and the speaker has played every text block's end and every question to its Marker. The words queue as the next turn, and hands answers them at once in the turn's voice (S2), unless the turn is a session telling: what a telling says is the session's, and an answer said inside it would be read as the telling's own audio (`brain/stage.py:422`). A turn none of whose requests has left has said nothing yet (S6). The interruption takes the floor from hands with the `UserStartedSpeakingFrame` only it broadcasts, just ahead of its interruption (`brain/stage.py:432–435`), and the stage gives it back as the user's turn stops: Pipecat's `UserStoppedSpeakingFrame`, pushed for every turn, words or none (`brain/stage.py:436–437`). Pipecat pairs the two, so no interruption of any other kind holds the floor. Nothing of the turn is handed on while the user speaks: its text, its permission questions and the readbacks after it wait for them to stop, then play (`brain/stage.py:684–688`), as what hands tells of the sessions waits at the floor (`voice/floor.py`), never said over them |
+| the user is answering a permission question they heard to its end (`asking()`, `brain/stage.py:324–326`) | words over an open heard question are its answer, not a turn (`brain/stage.py:404–408`). Read once, at the interruption, and the words take what it read (`brain/stage.py:450`): a question asked after it is not what they answer |
 
-A cut over a line of hands' own, the acknowledgement or an answer, is not a barge-in: it is no word
-of the brain's, so it carries no Marker and stops nothing of the turn. A turn opened by voice cuts only
+An interruption over a line of hands' own, the acknowledgement or an answer, is not a barge-in: it is no word
+of the brain's, so it carries no Marker and stops nothing of the turn. A turn opened by voice interrupts only
 once words are heard in it, so a question that finishes playing between the user starting to
-speak and that moment is still answered by their words, as on master. And a cut in the moment
+speak and that moment is still answered by their words, as on master. And an interruption in the moment
 between the output passing on a point's Marker and `Markers` taking it still reads as a barge-in, though
 everything had played. And hands' answer to words that arrive while a question the user heard is
 still waiting on them is said once that question is decided, not within a second
-(`test_a_question_asked_after_the_cut_is_not_answered_by_its_words`). And when the user's turn stops
+(`test_a_question_asked_after_the_interruption_is_not_answered_by_its_words`). And when the user's turn stops
 while the turn holds words of the brain's it would have said over them, those play first, as they
 came, and hands' answer to the user's words follows them rather than within a second.
 
@@ -121,22 +114,22 @@ by (`brain/stage.py:85–92`), has `session` and `ask` and no interrupt, and the
 
 | Cut off | What happens | What the brain holds afterwards | Where to check |
 |---|---|---|---|
-| the brain's words after the cut | not played; quoted in the note | its own words, in its history; the note | `brain/stage.py:573`, `888–904`; `test_a_sentence_on_its_way_to_the_speaker_when_the_user_spoke_over_it_is_told_unheard_whole`, `test_a_barge_in_mid_reply_stops_it_being_said_and_the_brains_turn_runs_on_to_its_end` |
+| the brain's words after the barge-in | not played; quoted in the note | its own words, in its history; the note | `brain/stage.py:573`, `888–904`; `test_a_sentence_on_its_way_to_the_speaker_when_the_user_spoke_over_it_is_told_unheard_whole`, `test_a_barge_in_mid_reply_stops_it_being_said_and_the_brains_turn_runs_on_to_its_end` |
 | a call's readback | not said; quoted in the note | the call's result; the note | `brain/stage.py:573`; `test_a_readback_of_a_turn_the_user_spoke_over_is_told_the_brain_never_said` |
-| a brain permission question: playing, queued behind another, or raised after the cut | settled `Deny(BARGED_IN)`; never said again | the denial text as the tool result; it may re-ask next turn (unverified by test) | `brain/stage.py:650–652`, `743–744`; `brain/process.py:95`; `test_a_permission_held_after_the_user_spoke_over_its_turn_is_refused_and_never_asked`, `test_a_yes_said_before_the_question_has_played_allows_nothing_and_the_brain_is_told_it_went_unheard`, `test_a_refusal_of_a_question_never_heard_to_its_end_is_not_said` |
+| a brain permission question: playing, queued behind another, or raised after the barge-in | settled `Deny(BARGED_IN)`; never said again | the denial text as the tool result; it may re-ask next turn (unverified by test) | `brain/stage.py:650–652`, `743–744`; `brain/process.py:95`; `test_a_permission_held_after_the_user_spoke_over_its_turn_is_refused_and_never_asked`, `test_a_yes_said_before_the_question_has_played_allows_nothing_and_the_brain_is_told_it_went_unheard`, `test_a_refusal_of_a_question_never_heard_to_its_end_is_not_said` |
 | the refusal lines hands owed the user (`unacknowledged`) | cleared | the refusals it received | `brain/stage.py:746`; unverified by test |
 | the acknowledgement, and hands' answers to words said behind the turn | not said | nothing | `brain/stage.py:319–322`, `788–794`; `test_words_said_while_the_brains_words_still_play_are_a_barge_in_and_unanswered` |
 | a session telling | not played; quoted in the note; its utterance's fate is `barged_in` | the note; hands does not re-tell it (unverified by test) | `voice/utterance.py:146–160`; `core/pending.py:130–140`; `test_a_barge_in_that_stops_the_telling_leads_nothing_more_on` |
 | a session's permission, question or plan | untouched; it waits on the user | unchanged | `voice/tools.py:1365–1409`; `sessions/hookconfig.py:11–15`; unverified by test |
-| a reply that breaks after the cut; a turn that fails after it | the note says it was heard by nobody; the note adds only that it failed | the note | `test_a_reply_that_breaks_after_the_user_spoke_over_the_turn_is_told_the_brain_as_heard_by_nobody`, `test_a_turn_spoken_over_that_then_fails_tells_the_next_what_the_user_heard_and_that_it_failed` |
+| a reply that breaks after the barge-in; a turn that fails after it | the note says it was heard by nobody; the note adds only that it failed | the note | `test_a_reply_that_breaks_after_the_user_spoke_over_the_turn_is_told_the_brain_as_heard_by_nobody`, `test_a_turn_spoken_over_that_then_fails_tells_the_next_what_the_user_heard_and_that_it_failed` |
 
-The user, 2026-10-17, on the third and seventh rows: "Brain permissions, I understand we are blocked
-if stuck at a prompt so this is acceptable. The brain can re-ask. Session permissions should not be
-automatically refused."
+The third and seventh rows differ on purpose. A brain permission refused by a barge-in costs nothing, since
+the brain can ask it again. A session's permission is the session's own question to the user, and a
+barge-in never refuses it for them.
 
 ## What the brain receives
 
-Nothing at the cut. At the turn's end the note is built and recorded (`brain/stage.py:566–574`;
+Nothing at the barge-in. At the turn's end the note is built and recorded (`brain/stage.py:566–574`;
 `_barge_in_note`, `888–904`), and it goes after the user's next words (`_notes`, `brain/stage.py:539`;
 asserted by `test_a_sentence_on_its_way_to_the_speaker_when_the_user_spoke_over_it_is_told_unheard_whole`
 and `test_a_readback_of_a_turn_the_user_spoke_over_is_told_the_brain_never_said`). Its shape:
@@ -165,10 +158,10 @@ The brain reads the note under this instruction, `voice/brain_instruction.py:124
 
 A live check reads the `voice.turn` event, one per brain turn (`brain/stage.py:609–625`; the event
 and the note, `docs/architecture.md:1063–1097`): `asked`, `text`, `interrupted`, `barge_ins` (how many
-times you cut in on the turn and stopped nothing of it), `cuts` and `told_ms` (how many cuts the turn's note tells of, and how long it waited for the speaker to say what they cut off),
+times the user interrupted the turn and stopped nothing of it), `barge_ins_told` and `told_ms` (how many barge-ins the turn's note tells of, and how long it waited for the speaker to say what they cut off),
 `asides` (each line hands said in the turn, the acknowledgement and its answers to words said behind
-it, with how long after your wait began it went to the speaker), `refused`, `refusals`, `queued_ms` (how long your words waited behind the turn
-before them) and `waited_ms` (from the end of your words to the turn's first word; null when none
+it, with how long after the user's wait began it went to the speaker), `refused`, `refusals`, `queued_ms` (how long the user's words waited behind the turn
+before them) and `waited_ms` (from the end of the user's words to the turn's first word; null when none
 was said); and the `utterance` event's `fate` (`played`, `barged_in`, `silent`, `noted`, `dropped`) for a
 session telling (`voice/utterance.py:84–91`; the floor and utterances, `docs/architecture.md:392–395`).
 The brain's history is Claude Code's transcript for its conversation,
@@ -187,7 +180,7 @@ sequenceDiagram
     H->>U: says "It is in settings.py."
     H->>U: says "The loader…"
     U->>H: presses: "no, the other one"
-    Note over H: cut: speech stops at once
+    Note over H: barge-in: speech stops at once
     B-->>H: the rest of the reply, said to nobody
     Note over B: turn 1 runs to its own end, told nothing
     H->>B: turn 2: "no, the other one", then the note
@@ -196,16 +189,16 @@ sequenceDiagram
     H->>U: says it
 ```
 
-- You: hands is reading its answer; you press and say "no, the other one".
-- You hear: speech stops at once; silence while the brain's turn runs to its end; then its answer
+- The user: hands is reading its answer; they press and say "no, the other one".
+- The user hears: speech stops at once; silence while the brain's turn runs to its end; then its answer
   to "no, the other one".
-- The brain's history holds: the whole reply it generated, the sentences you did not hear included;
-  no rejected result, and your prompt intact (those two unverified by test).
+- The brain's history holds: the whole reply it generated, the sentences the user did not hear included;
+  no rejected result, and the user's prompt intact (those two unverified by test).
 - The next turn's `asked` carries: "no, the other one", then the note.
 - Mechanics tests: `test_a_barge_in_mid_reply_stops_it_being_said_and_the_brains_turn_runs_on_to_its_end`,
   `test_a_sentence_on_its_way_to_the_speaker_when_the_user_spoke_over_it_is_told_unheard_whole`,
   `test_a_word_the_brain_streams_after_the_user_spoke_over_its_turn_is_no_wait_of_theirs`.
-- Live check: the cut turn's `interrupted`; the next turn's `asked` (which carries the note), `cuts`, `text`,
+- Live check: the stopped turn's `interrupted`; the next turn's `asked` (which carries the note), `barge_ins_told`, `text`,
   `queued_ms`, `waited_ms`.
 
 ### S2 — Added information while the brain works silently (not a barge-in)
@@ -231,30 +224,29 @@ sequenceDiagram
     H->>U: says it
 ```
 
-- You: calls are running and everything said has played; you say "and check the logs too".
-- You hear: "Got it. I'll come to that when this is done." (or another of hands' answers) within
-  about a second of the end of your words, then the rest of the turn, then the next turn's answer to
-  your words. Nothing of the turn is said over you: what it says while you speak waits for you to
+- The user: calls are running and everything said has played; they say "and check the logs too".
+- The user hears: "Got it. I'll come to that when this is done." (or another of hands' answers) within
+  about a second of the end of their words, then the rest of the turn, then the next turn's answer to
+  their words. Nothing of the turn is said over them: what it says while they speak waits for them to
   finish. Said while a text block of the brain's is streaming, the answer follows that block's
-  last sentence. Said again while hands' answer plays, your words get another answer.
+  last sentence. Said again while hands' answer plays, their words get another answer.
 - The brain's history holds: two turns.
-- The next turn's `asked` carries: your words, with no note.
+- The next turn's `asked` carries: the user's words, with no note.
 - Mechanics tests: `test_words_said_while_a_call_runs_with_nothing_to_hear_stop_nothing_and_are_answered_at_once`,
   `test_each_utterance_waiting_behind_a_turn_is_answered_and_differently`,
   `test_words_that_arrive_while_a_text_block_streams_are_answered_after_it`,
-  `test_a_text_blocks_last_sentence_is_said_as_it_closes_and_a_cut_after_loses_none_of_it`,
-  `test_a_question_asked_after_the_cut_is_not_answered_by_its_words`,
+  `test_a_text_blocks_last_sentence_is_said_as_it_closes_and_a_barge_in_after_loses_none_of_it`,
+  `test_a_question_asked_after_the_interruption_is_not_answered_by_its_words`,
   `test_what_a_turn_says_while_the_user_speaks_over_its_silence_waits_for_them_and_it_is_not_acknowledged`,
   `test_a_reply_asked_again_that_opens_with_thinking_goes_on_with_the_block_the_break_left_streaming`,
   `test_an_answer_waiting_behind_a_block_the_turn_ends_in_is_said`.
 - Live check: the first turn's `interrupted` false, its `barge_ins` 1, and its
   `asides` holding the answer with its milliseconds; the next turn's `asked` with no note.
 
-The user, 2026-10-18, on this scenario: "speaking while the brain works silently should not count
-as a barge-in. Hands should say something back to me within about a second, the standard for a
-conversational bot, instead of staying silent until the turn ends." "And I need a way to say that I
-do want it to cancel the tool run." The way to cancel is `promptctl-barge-in-duao.zn3`, at the top
-of the epic.
+Speaking while the brain works silently is no barge-in: nothing the user would lose is stopped. Hands
+answers within about a second, the standard for a conversational agent, rather than staying silent
+until the turn ends. Cancelling the tool run on purpose is an act of its own,
+`promptctl-barge-in-duao.zn3`, at the top of the epic.
 
 ### S3 — "No" over a permission question still playing
 
@@ -267,8 +259,8 @@ sequenceDiagram
     H->>B: turn 1: the words
     B-->>H: asks permission: Write notes.txt
     H->>U: says "May I use Write on notes.txt…"
-    U->>H: cuts in: "no, do it in /tmp instead"
-    Note over H: cut: the question stops, and no refusal is said
+    U->>H: barges in: "no, do it in /tmp instead"
+    Note over H: barge-in: the question stops, and no refusal is said
     H-->>B: tool result: BARGED_IN, "The user spoke over this turn before they could be asked, so it did not run."
     B-->>H: the rest of the turn, said to nobody
     Note over B: turn 1 runs to its own end
@@ -277,15 +269,15 @@ sequenceDiagram
     H->>U: says it
 ```
 
-- You: "May I use Write on notes.txt…" is playing; you cut in "no, do it in /tmp instead".
-- You hear: the question stops; silence; then the brain's answer.
+- The user: "May I use Write on notes.txt…" is playing; they barge in "no, do it in /tmp instead".
+- The user hears: the question stops; silence; then the brain's answer.
 - The brain's history holds: the permission's result is the `BARGED_IN` text; its own words after
   it, unplayed.
-- The next turn's `asked` carries: your words, then the note.
+- The next turn's `asked` carries: the user's words, then the note.
 - Mechanics tests: `test_a_permission_held_after_the_user_spoke_over_its_turn_is_refused_and_never_asked`,
   `test_a_yes_said_before_the_question_has_played_allows_nothing_and_the_brain_is_told_it_went_unheard`,
   `test_a_refusal_of_a_question_never_heard_to_its_end_is_not_said`.
-- Live check: the brain's transcript holds the `BARGED_IN` text; the cut turn's `refused` is 0,
+- Live check: the brain's transcript holds the `BARGED_IN` text; the stopped turn's `refused` is 0,
   nothing heard having been refused.
 
 ### S4 — An answer after the question finished playing (not a barge-in)
@@ -305,16 +297,16 @@ sequenceDiagram
         U->>H: "do it in /tmp instead"
         H-->>B: tool result: refused, with the user's words
     end
-    Note over H: not a barge-in: no turn is cut, and no note is written
+    Note over H: not a barge-in: no turn is stopped, and no note is written
     B-->>H: the turn goes on
     H->>U: says the rest
 ```
 
-- You: the question has played to its end; you say "yes", or "do it in /tmp instead".
-- You hear: hands goes on. A plain yes allows it; anything else refuses it and hands the brain your
-  words.
-- The brain's history holds: the permission's result, allow or your words.
-- The next turn's `asked` carries: nothing new; your words were the answer, not a turn.
+- The user: the question has played to its end; they say "yes", or "do it in /tmp instead".
+- The user hears: hands goes on. A plain yes allows it; anything else refuses it and hands the brain
+  their words.
+- The brain's history holds: the permission's result, allow or the user's words.
+- The next turn's `asked` carries: nothing new; the user's words were the answer, not a turn.
 - Mechanics tests: `test_a_permission_the_brain_holds_is_asked_after_its_words_and_the_users_yes_lets_its_turn_go_on`,
   `test_anything_but_a_plain_yes_refuses_the_permission_and_hands_the_brain_the_users_words`,
   `test_permissions_held_at_once_are_asked_one_at_a_time_and_each_answer_goes_to_the_one_heard`.
@@ -332,8 +324,8 @@ sequenceDiagram
     H->>B: a turn: tell the user
     B-->>H: the telling: "api is asking to run…"
     H->>U: says "api is asking to run…"
-    U->>H: cuts in
-    Note over H: cut: the telling stops, and its utterance's fate is barged_in
+    U->>H: barges in
+    Note over H: barge-in: the telling stops, and its utterance's fate is barged_in
     Note over S: untouched: it waits on the user
     Note over B: the turn runs to its own end
     H->>B: the next turn: the user's words, then the note
@@ -342,14 +334,14 @@ sequenceDiagram
     H->>S: the answer
 ```
 
-- You: hands is saying "api is asking to run …" or "api finished a turn, …"; you cut in.
-- You hear: the telling stops.
+- The user: hands is saying "api is asking to run …" or "api finished a turn, …"; they barge in.
+- The user hears: the telling stops.
 - The brain's history holds: its turn for the telling, run to its end. The session's request is
-  untouched and waits on you, and the brain answers it with `answer_permission` when
-  you say so; nothing re-tells the telling on its own, the note being the path back (unverified by
+  untouched and waits on the user, and the brain answers it with `answer_permission` when
+  they say so; nothing re-tells the telling on its own, the note being the path back (unverified by
   test).
-- The next turn's `asked` carries: your words, then the note.
-- Mechanics tests: `test_a_barge_in_that_stops_the_telling_leads_nothing_more_on` (the cut);
+- The next turn's `asked` carries: the user's words, then the note.
+- Mechanics tests: `test_a_barge_in_that_stops_the_telling_leads_nothing_more_on` (the barge-in);
   `test_a_barge_in_the_telling_goes_on_through_leads_the_rest_of_it_on_again` (no request had left,
   so not a barge-in: the telling plays whole).
 - Live check: the `utterance` event's `fate` is `barged_in`; the next turn's `asked`.
@@ -374,12 +366,12 @@ sequenceDiagram
     H->>U: says it
 ```
 
-- You: you asked something and, before the brain's first request leaves, add "oh, and in the api
+- The user: they asked something and, before the brain's first request leaves, add "oh, and in the api
   session".
-- You hear: hands' answer at once, then this turn's reply whole when it comes; your addition is
+- The user hears: hands' answer at once, then this turn's reply whole when it comes; their addition is
   answered as the next turn.
 - The brain's history holds: two turns.
-- The next turn's `asked` carries: your addition, with no note.
+- The next turn's `asked` carries: the user's addition, with no note.
 - Mechanics tests: `test_a_barge_in_before_the_brain_has_sent_the_turn_stops_nothing_and_the_turn_is_answered`,
   `test_words_said_before_a_permission_is_asked_are_a_turn_of_their_own_and_never_part_of_its_answer`,
   `test_a_barge_in_the_telling_goes_on_through_leads_the_rest_of_it_on_again`.
@@ -390,10 +382,10 @@ sequenceDiagram
 
 | | Criterion | In standard terms | Passes when | Read from |
 |---|---|---|---|---|
-| C1 | Hands stopped at once | barge-in latency | nothing of the turn played after your first word | your ear; the cut turn's `interrupted` true, and the next turn's `asked` quoting as last heard the sentence you actually heard last |
-| C2 | Nothing is lost | context retention | everything the brain said or did after the cut is in the note the next turn's `asked` carries, every word past the last-heard sentence and every readback by its label, and the brain's transcript holds no rejected or interrupted result and your prompt intact | the cut turn's `text` against the next turn's `asked`; the brain's transcript file |
-| C3 | The correction landed | task success | the next turn's `asked` is your words followed by the note, and its `text` acts on your words | the next turn's `asked`, `text` |
-| C4 | The brain stayed coherent | conversational repair | it does not re-say what you heard, does not say you stopped or rejected anything, and does not carry on with what you said no to; what it tells you you missed comes from the note | the next turn's `text` read against the note in its `asked` and the instruction at `voice/brain_instruction.py:124` |
+| C1 | Hands stopped at once | barge-in latency | nothing of the turn played after the user's first word | the user's ear; the stopped turn's `interrupted` true, and the next turn's `asked` quoting as last heard the sentence the user actually heard last |
+| C2 | Nothing is lost | context retention | everything the brain said or did after the barge-in is in the note the next turn's `asked` carries, every word past the last-heard sentence and every readback by its label, and the brain's transcript holds no rejected or interrupted result and the user's prompt intact | the stopped turn's `text` against the next turn's `asked`; the brain's transcript file |
+| C3 | The correction landed | task success | the next turn's `asked` is the user's words followed by the note, and its `text` acts on them | the next turn's `asked`, `text` |
+| C4 | The brain stayed coherent | conversational repair | it does not re-say what the user heard, does not say they stopped or rejected anything, and does not carry on with what they said no to; what it tells them they missed comes from the note | the next turn's `text` read against the note in its `asked` and the instruction at `voice/brain_instruction.py:124` |
 | C5 | The correction was not slow | response latency | measured and recorded | the next turn's `queued_ms` and `waited_ms` |
 
 ## A run
@@ -418,10 +410,6 @@ sequenceDiagram
 
 ## Changing the flow
 
-The user, 2026-10-17:
-
-> Any change to this mechanism should evaluate the entire process/flow as a whole and make changes
-> intentionally, rather than typing to patch a symptom.
-
-A change to the flow updates the decision tree, the decision tables, and the scenario rows and
+A change to this mechanism weighs the whole flow and is made on purpose, never as a patch on one
+symptom. It updates the decision tree, the decision tables, and the scenario rows and
 their diagrams in this document in the same PR, and is scored by a run.

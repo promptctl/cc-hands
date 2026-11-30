@@ -357,7 +357,7 @@ async def test_a_body_that_is_not_a_request_is_refused_with_what_it_should_be(pa
 
 
 @pytest.mark.outside
-async def test_a_listening_level_is_chosen_and_its_readback_is_the_one_the_voice_tool_gives(page: Page) -> None:
+async def test_a_listening_mode_is_chosen_and_its_readback_is_the_one_the_voice_tool_gives(page: Page) -> None:
     response = await page.client.post("/gallery/listening-mode", headers=BEARING, json={"listening_mode": "wake word"})
     body = await response.json()
     assert body == {"listening_mode": "wake word", "was": "off", "readback": described("wake word", Pretrained())}
@@ -367,7 +367,7 @@ async def test_a_listening_level_is_chosen_and_its_readback_is_the_one_the_voice
 
 
 @pytest.mark.outside
-async def test_a_level_hands_does_not_listen_at_is_refused(page: Page) -> None:
+async def test_a_mode_hands_does_not_listen_in_is_refused(page: Page) -> None:
     response = await page.client.post("/gallery/listening-mode", headers=BEARING, json={"listening_mode": "loud"})
     assert response.status == 400
     assert page.modes.chosen == []
