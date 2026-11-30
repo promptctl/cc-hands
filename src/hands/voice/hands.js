@@ -27,12 +27,13 @@ export const PAGE_OPEN = new AbortController().signal;
 // its token, its path, what it sent), a cause hands said would not pass (a 500), and a failure no route stated (aiohttp's
 // 500 for an exception a route did not catch), which asked again would be raised again. An answer that never came may
 // pass; one the page cannot read would come again the same, and so would a request whose asker left. The browser's own
-// loads, a script's import and the runtime's fetch of its WebAssembly among them, carry no token and fail in the browser's
-// words. `readBody` reads an answer's body as the request wants it: its text, or its bytes.
+// loads, a script's import among them, carry no token and fail in the browser's words. `readBody` reads an answer's
+// response as the request wants it. `cache` is the request's (Request.cache): "reload" is answered by hands itself, past
+// any copy the browser kept.
 // `signal` is the lifetime of whoever asks, a view's or the page's: aborted, it ends the fetch in flight and the connection
 // to hands with it, and what came of the request is `left`, no failure of hands' nor of the way to it.
-async function crossed(signal, method, path, body, within, readBody) {
-  const init = { method, headers: { "Authorization": `Bearer ${token}` }, signal: AbortSignal.any([AbortSignal.timeout(within), signal]) };
+async function crossed(signal, method, path, body, within, cache, readBody) {
+  const init = { method, cache, headers: { "Authorization": `Bearer ${token}` }, signal: AbortSignal.any([AbortSignal.timeout(within), signal]) };
   if (body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);
@@ -57,12 +58,13 @@ async function crossed(signal, method, path, body, within, readBody) {
 }
 
 // [LAW:single-enforcer] the one place a failure of the crossing is told from the asker's leaving: whatever failed a fetch
-// whose signal has aborted, the asker is gone and nothing is lost to it.
-const lost = (signal, why) => signal.aborted ? { kind: "left", transient: false } : { kind: "lost", transient: true, why };
+// whose signal has aborted, the asker is gone and nothing is lost to it. A crossing that failed may pass, unless the asker
+// says otherwise.
+const lost = (signal, why, transient = true) => signal.aborted ? { kind: "left", transient: false } : { kind: "lost", transient, why };
 
 // A request whose answer is JSON, or nothing, for as long as `signal` is not aborted.
 export async function asked(signal, method, path, body, within = ANSWER_MS) {
-  const outcome = await crossed(signal, method, path, body, within, response => response.text());
+  const outcome = await crossed(signal, method, path, body, within, "default", response => response.text());
   if (outcome.kind !== "answered") return outcome;
   // A choice hands took with nothing to say back answers with no body at all.
   if (outcome.body === "") return { kind: "answered", body: null };
@@ -73,8 +75,45 @@ export async function asked(signal, method, path, body, within = ANSWER_MS) {
   }
 }
 
-// A request whose answer is a file: its bytes, as a Uint8Array.
-export const askedForBytes = (signal, path, within = ANSWER_MS) => crossed(signal, "GET", path, undefined, within, async response => new Uint8Array(await response.arrayBuffer()));
+// How many answers of a file's that do not hold to hands' sha-256 a page takes before they are what asking again would not
+// change: the first may be a copy the browser kept, the later ones are hands' own, and a run once had two of the runtime's
+// in a row arrive as other bytes (promptctl-testing-c3u.sm9).
+const FILE_ASKS = 3;
+
+// A request whose answer is a file: its bytes, as a Uint8Array, held to the sha-256 hands sent them with (Repr-Digest, RFC
+// 9530, hands.voice.phonewake), asked with `cache` as the browser's copy may answer it; or what arrived instead, `unheld`.
+// [LAW:no-silent-failure] bytes that do not hold are said with what arrived, the digests in hex as hands records them.
+async function askedForBytes(signal, cache, path, within) {
+  const outcome = await crossed(signal, "GET", path, undefined, within, cache, async response => ({ sent: digestOf(response.headers.get("Repr-Digest")), bytes: new Uint8Array(await response.arrayBuffer()) }));
+  if (outcome.kind !== "answered") return outcome;
+  const { sent, bytes } = outcome.body;
+  const arrived = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+  if (arrived === sent) return { kind: "answered", body: bytes };
+  return { kind: "unheld", why: sent === null ? `${path} arrived with no sha-256 to hold it to` : `${path} arrived as ${bytes.length} bytes of sha-256 ${arrived}, not the ${sent} hands sent` };
+}
+
+// The asks for the file at `path`, each given `within`, as `patiently` makes them: [LAW:one-source-of-truth] each answer
+// that did not hold is counted, and the count alone says both how the next is asked and whether it may pass. Once one has
+// not held, the next is asked of hands itself ("reload"), past any copy the browser kept, one from before hands sent its
+// digest among them; and answers that do not hold may pass until FILE_ASKS of them have arrived. An ask that failed on its
+// way brought no bytes, so it counts against none.
+export function fileAsks(path, within) {
+  let unheld = 0;
+  return async signal => {
+    const outcome = await askedForBytes(signal, unheld === 0 ? "default" : "reload", path, within);
+    if (outcome.kind !== "unheld") return outcome;
+    unheld += 1;
+    return lost(signal, outcome.why, unheld < FILE_ASKS);
+  };
+}
+
+const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+
+// [LAW:parse-dont-validate] the sha-256 a Repr-Digest names (`sha-256=:<base64>:`), in hex, or null if it names none.
+function digestOf(header) {
+  const named = /^sha-256=:([A-Za-z0-9+/]{43}=):$/.exec(header);
+  return named === null ? null : hex(Uint8Array.from(atob(named[1]), each => each.charCodeAt(0)));
+}
 
 // What a request hands did not answer says: its refusal, why no answer came, or that its asker was gone.
 export const unanswered = outcome => outcome.kind === "refused" ? outcome.text : outcome.kind === "left" ? "the view that asked was left" : outcome.why;

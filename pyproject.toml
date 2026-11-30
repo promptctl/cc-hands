@@ -80,12 +80,22 @@ line-length = 120
 extend-exclude = ["*.md"]
 
 # The lint set: the rule families strict configs commonly enable - pycodestyle, pyflakes, isort, bugbear, pyupgrade,
-# simplify, ruff's own, pytest style, comprehensions, and async. E501 is off: the formatter owns code's width, and the
-# comments and strings it does not wrap are the author's. RUF001 and RUF003 are off: the confusable characters they flag
-# are the ones the code means, such as the prompt glyph Claude Code draws, which screen matching compares by its exact code point.
+# simplify, ruff's own, pytest style, comprehensions, and async; and the APIs banned below. E501 is off: the formatter owns
+# code's width, and the comments and strings it does not wrap are the author's. RUF001 and RUF003 are off: the confusable
+# characters they flag are the ones the code means, such as the prompt glyph Claude Code draws, which screen matching
+# compares by its exact code point.
 [tool.ruff.lint]
-select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "PT", "C4", "ASYNC"]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "PT", "C4", "ASYNC", "TID251"]
 ignore = ["E501", "RUF001", "RUF003"]
+
+# A file the phone's detector runs, the runtime or a model, is sent with the sha-256 the page holds it to
+# (hands.voice.phonewake.file_response), which aiohttp's file serving does not send; and on macOS, CPython's os.sendfile
+# sends again the bytes a call a signal interrupted had sent.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"aiohttp.web.FileResponse".msg = "serve a file with hands.voice.phonewake.file_response, which sends its sha-256"
+"aiohttp.web.static".msg = "serve a file with hands.voice.phonewake.file_response, which sends its sha-256"
+"aiohttp.web_fileresponse".msg = "serve a file with hands.voice.phonewake.file_response, which sends its sha-256"
+"os.sendfile".msg = "write the bytes as a body; on macOS CPython's os.sendfile resends bytes an interrupted call sent"
 
 [tool.pyrefly]
 project-includes = ["src", "tests", "scripts"]

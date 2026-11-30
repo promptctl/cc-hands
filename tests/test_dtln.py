@@ -20,7 +20,7 @@ from hands.voice.dtln import (  # (the constants the plumbing is held to)
     fetched,
     pretrained,
 )
-from hands.voice.pinnedfile import Mismatch
+from hands.voice.pinnedfile import Unserved
 
 
 def streamed(dtln: Dtln, microphone: np.ndarray, reference: np.ndarray, delay: int | None, frame: int) -> np.ndarray:
@@ -132,7 +132,7 @@ def test_a_download_that_is_not_the_pinned_file_is_refused_by_name_and_leaves_no
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     Network(monkeypatch, b"not the model")
-    with pytest.raises(Mismatch, match=r"dtln_aec_512_1.tflite"):
+    with pytest.raises(Unserved, match=r"dtln_aec_512_1.tflite"):
         fetched(tmp_path)
     assert list(tmp_path.iterdir()) == []
 

@@ -8,7 +8,6 @@ import threading
 import urllib.request
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
-from http.client import IncompleteRead
 from pathlib import Path
 
 import pytest
@@ -68,7 +67,7 @@ async def test_a_file_is_fetched_from_a_server_whose_header_lines_are_far_longer
         return web.Response(body=BODY, headers={"Content-Security-Policy": "x" * (32 * 1024)})
 
     async with serving(answer) as pin:
-        kept = await asyncio.to_thread(fetched, tmp_path, pin)
+        kept = await asyncio.to_thread(fetched, tmp_path, pin, threading.Event())
     assert kept.path.read_bytes() == BODY
 
 
@@ -82,8 +81,10 @@ async def test_a_fetch_cut_short_leaves_no_file_to_be_taken_for_the_file(tmp_pat
         return response
 
     async with serving(cut) as pin:
-        with pytest.raises(IncompleteRead):
-            await asyncio.to_thread(fetched, tmp_path, pin)
+        with pytest.raises(Unserved, match=r"4 bytes read, 96 more expected") as unserved:
+            await asyncio.to_thread(fetched, tmp_path, pin, threading.Event())
+    # A download cut short may come whole the next time.
+    assert unserved.value.transient is True
     assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
 
 

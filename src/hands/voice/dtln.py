@@ -15,6 +15,7 @@ The model is not told the room, only the reference, so how it is lined up with i
 Cost, one thread: 0.38 ms of inference per 8 ms hop. Latency: `Dtln.LATENCY`, 32 ms.
 """
 
+import threading
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -89,8 +90,9 @@ def fetched(directory: Path) -> dict[str, Kept]:
     into `directory` unless they are there, each held to its digest, and how each was come by.
 
     [LAW:no-silent-failure] a canceller that cancels with other weights would leak hands' voice or eat a person's with
-    nothing to say why, so a file that is not the one pinned is refused by name (`hands.voice.pinnedfile`)."""
-    directory.mkdir(parents=True, exist_ok=True)
+    nothing to say why, so a file that is not the one pinned is refused by name (`hands.voice.pinnedfile`, Unserved)."""
+    # The desk's load is not given up on, so nothing sets this.
+    stop = threading.Event()
     return {
         name: pinnedfile.fetched(
             directory,
@@ -100,6 +102,7 @@ def fetched(directory: Path) -> dict[str, Kept]:
                 digest,
                 REVISION,
             ),
+            stop,
         )
         for name, digest in PARTS
     }

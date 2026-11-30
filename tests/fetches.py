@@ -17,7 +17,6 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
-from http.client import HTTPException
 from pathlib import Path
 
 import httpx
@@ -32,7 +31,7 @@ from sentences import INSTALL_FAILURES, PUNKT_TAB, install
 from hands.brain import pinned
 from hands.clock import SYSTEM
 from hands.voice import deskdriver, dtln, ortweb, streaming, transcription, voiceprints
-from hands.voice.pinnedfile import Mismatch, PinnedCache, Unserved
+from hands.voice.pinnedfile import PinnedCache, Unserved
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Pretrained
 
@@ -160,7 +159,7 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
     fetching(
         write,
         f"DTLN-aec's models at {dtln.REVISION[:12]}",
-        (OSError, HTTPException, Mismatch),
+        (Unserved,),
         partial(dtln.fetched, fetches.dtln),
     )
     for weights in WEIGHTS:
@@ -183,7 +182,7 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
         write,
         f"ONNX Runtime Web {ortweb.VERSION}",
         (Unserved,),
-        partial(asyncio.run, PinnedCache(fetches.runtime, SYSTEM).ensured(file.pin for file in ortweb.FILES)),
+        partial(asyncio.run, PinnedCache(fetches.runtime, SYSTEM).ensured(file.pin for file in ortweb.BUILD.files)),
     )
     fetching(
         write,
