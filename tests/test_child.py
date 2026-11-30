@@ -20,7 +20,7 @@ import pytest
 from conftest import BrokenClock, VirtualClock, events
 from doorbell import Watch
 from fixtures.clocks import Interrupting
-from imports import imported, qualified
+from imports import imported, package, qualified
 
 import hands
 from hands.clock import SYSTEM
@@ -919,7 +919,7 @@ def test_hands_starts_no_child_but_through_its_spawned_children_or_a_start_marke
     unowned = {
         path.relative_to(root).as_posix(): found
         for path in sorted(root.rglob("*.py"))
-        if (found := starts(path.read_text(), ".".join([root.name, *path.relative_to(root).parent.parts])))
+        if (found := starts(path.read_text(), package(root, path)))
     }
     assert unowned == {}
 

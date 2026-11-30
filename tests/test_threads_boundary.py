@@ -5,7 +5,7 @@ import ast
 from pathlib import Path
 
 import pytest
-from imports import imported, qualified
+from imports import imported, package, qualified
 
 import hands
 
@@ -55,5 +55,5 @@ def test_only_threads_hops_onto_the_loop_from_another_thread() -> None:
     assert {
         path.relative_to(root).as_posix(): found
         for path in sorted(root.rglob("*.py"))
-        if (found := hopped(path.read_text(), ".".join([root.name, *path.relative_to(root).parent.parts])))
+        if (found := hopped(path.read_text(), package(root, path)))
     } == {"threads.py": [METHOD]}

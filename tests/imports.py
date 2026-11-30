@@ -1,7 +1,13 @@
 """[LAW:one-source-of-truth] the names a module's code reads, with the imports that bound them written out: the one reading
-the clock's and the child runner's source scans share, so an alias or a relative import is resolved the same way by each."""
+every source scan of hands shares, so an alias or a relative import is resolved the same way by each."""
 
 import ast
+from pathlib import Path
+
+
+def package(root: Path, module: Path) -> str:
+    """The dotted name of the package `module` is in, `root` being the directory of the package it is under."""
+    return ".".join([root.name, *module.relative_to(root).parent.parts])
 
 
 def imported(tree: ast.Module, package: str) -> dict[str, str]:

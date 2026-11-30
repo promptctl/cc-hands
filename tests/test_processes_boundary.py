@@ -5,7 +5,7 @@ another process past it is in an adapter, or marked as the exception it is."""
 import ast
 from pathlib import Path
 
-from imports import imported, qualified
+from imports import imported, package, qualified
 from test_clock_boundary import ROOTS
 
 import hands
@@ -27,7 +27,7 @@ def importers(root: Path, adapter: str = KERNEL) -> list[str]:
 
     def reaches(path: Path) -> bool:
         tree = ast.parse(path.read_text())
-        named = imported(tree, ".".join([root.name, *path.relative_to(root).parent.parts]))
+        named = imported(tree, package(root, path))
         used = (qualified(node, named) for node in ast.walk(tree) if isinstance(node, ast.Attribute))
         return any(name == adapter or name.startswith(f"{adapter}.") for name in (*named.values(), *used))
 
@@ -42,7 +42,7 @@ def unmarked_reaches(root: Path) -> list[str]:
     def found(path: Path) -> list[str]:
         source = path.read_text()
         tree = ast.parse(source)
-        named = imported(tree, ".".join([root.name, *path.relative_to(root).parent.parts]))
+        named = imported(tree, package(root, path))
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         reaching = (
             node

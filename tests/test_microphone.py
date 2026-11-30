@@ -462,6 +462,8 @@ class LostStream:
         self.log = log
         self.name = name
         self.stopped = threading.Event()
+        # What closing it raises, as PortAudio may when the host gives up on a device: nothing, unless a test says.
+        self.closing: OSError | None = None
 
     def write(self, audio: bytes, synthesis: Synthesis | None) -> None:
         self.stopped.wait()
@@ -486,6 +488,8 @@ class LostStream:
 
     def close(self) -> None:
         self.log.append(f"close {self.name}")
+        if self.closing is not None:
+            raise self.closing
 
 
 # The devices PortAudio lists, by the fields of its device info hands reads.
@@ -669,13 +673,9 @@ async def test_a_reopen_whose_speaker_cannot_be_let_go_of_still_lets_go_of_the_m
     """A stream detached is held by nothing else: one the reopen did not let go of would be stopped and closed by nobody."""
     log: list[str] = []
     transport = lost(log)
-    stream = cast(LostStream, cast(Attached, transport.output().opened).stream)
-
-    def unclosable() -> None:
-        log.append("close old speaker")
-        raise OSError(-9999, "Unanticipated host error")
-
-    stream.close = unclosable
+    cast(LostStream, cast(Attached, transport.output().opened).stream).closing = OSError(
+        -9999, "Unanticipated host error"
+    )
     with pytest.raises(OSError, match="Unanticipated host error"):
         await transport.reopen()
     assert log == ["stop old speaker", "close old speaker", "stop old microphone", "close old microphone"]

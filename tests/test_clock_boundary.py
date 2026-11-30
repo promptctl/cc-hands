@@ -6,7 +6,7 @@ import textwrap
 from functools import cache
 from pathlib import Path
 
-from imports import imported, qualified
+from imports import imported, package, qualified
 
 import hands
 
@@ -165,12 +165,7 @@ def _last(node: ast.expr) -> str:
 def offenders(root: Path = Path(hands.__file__).parent, exempt: tuple[str, ...] = ADAPTERS) -> dict[str, set[str]]:
     modules = sorted(path for path in root.rglob("*.py") if path.relative_to(root).as_posix() not in exempt)
     assert modules
-    reaching = {
-        path.relative_to(root).as_posix(): reached(
-            path.read_text(), ".".join([root.name, *path.relative_to(root).parent.parts])
-        )
-        for path in modules
-    }
+    reaching = {path.relative_to(root).as_posix(): reached(path.read_text(), package(root, path)) for path in modules}
     return {name: found for name, found in reaching.items() if found}
 
 

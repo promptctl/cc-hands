@@ -41987,13 +41987,6 @@
       "severity": "error"
     },
     {
-      "column": 5,
-      "path": "tests/test_microphone.py",
-      "name": "method-assign",
-      "concise_description": "Cannot assign to method `close`",
-      "severity": "error"
-    },
-    {
       "column": 25,
       "path": "tests/test_microphone.py",
       "name": "partially-unknown-type",

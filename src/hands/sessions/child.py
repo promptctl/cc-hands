@@ -426,6 +426,18 @@ type _Step = _Wait | Sent
 type _Policy = Generator[_Step, bool, bool]
 
 
+def _settling[T](loop: asyncio.AbstractEventLoop, ended: asyncio.Future[T]) -> Callable[[T], None]:
+    """How a child's own thread hands its end to `ended`, on the loop of the coroutine that asked for it.
+
+    [LAW:single-enforcer] an end whose asker's loop has closed is let go of with the run: the child's event has said how it
+    ended."""
+
+    def settle(result: T) -> None:
+        _ = tell(loop, ended.set_result, result)
+
+    return settle
+
+
 def _bounded(why: Limit | Stop) -> _Policy:
     """[LAW:single-enforcer] the one policy every wait on a child follows, however it waits: up to the time `why` gives;
     past it, killed with its group for `why`; then up to KILL_GRACE_SECONDS for the reap. A wait that ends early,
@@ -607,11 +619,7 @@ class SpawnedChildren:
         ended: asyncio.Future[Ran | Lost] = loop.create_future()
         began, handed = _as(env, self.clock)
 
-        def settle(result: Ran | Lost) -> None:
-            # An answer whose asker's loop has closed is let go of with the run: the child's event has said how it ended.
-            _ = tell(loop, ended.set_result, result)
-
-        started = self._captured(began, Command(argv, cwd, handed), limit, settle, given)
+        started = self._captured(began, Command(argv, cwd, handed), limit, _settling(loop, ended), given)
         if isinstance(started, NeverStarted):
             return started
         return await _awaited(_bounded(bound), started, ended, self.clock)
@@ -634,17 +642,13 @@ class SpawnedChildren:
         def finish(ended_as: Ending) -> tuple[Ending, dict[str, wide.Fact]]:
             return ended_as, self._after(stdio)
 
-        def settle(result: Ending | Lost) -> None:
-            # As `run`'s: an end whose asker's loop has closed is let go of with the run, its event written.
-            _ = tell(loop, ended.set_result, result)
-
         started = self._spawned(
             Command(tuple(argv), cwd, env),
             _streams(stdio),
             wide.begun(self.clock),
             None,
             finish,
-            settle,
+            _settling(loop, ended),
         )
         return started if isinstance(started, NeverStarted) else Running(started.pid, ended, started, self.clock)
 

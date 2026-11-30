@@ -7,7 +7,7 @@ import ast
 from pathlib import Path
 
 import pytest
-from imports import imported, qualified
+from imports import imported, package, qualified
 from test_processes_boundary import EXCEPTION, marked
 
 import hands
@@ -26,7 +26,7 @@ def names(root: Path, adapter: str) -> dict[str, list[int]]:
     def found(path: Path) -> list[int]:
         source = path.read_text()
         tree = ast.parse(source)
-        named = imported(tree, ".".join([root.name, *path.relative_to(root).parent.parts]))
+        named = imported(tree, package(root, path))
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         # A type names what a value is, and makes nothing.
         typed = {id(node) for annotation in annotations(tree) for node in ast.walk(annotation)}
