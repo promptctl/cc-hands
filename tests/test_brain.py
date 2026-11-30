@@ -18,7 +18,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast, override
 
-import aiohttp
 import pytest
 import turns
 from brains import dialogs, permissions, unasked
@@ -39,6 +38,7 @@ from conftest import (
 from doorbell import Watch
 from fakeparties import main_on_fakes
 from fixtures.fakemachine import UNMANAGED, managed
+from posts import client_without_timeouts
 from tmuxevents import tmux_events, users_server
 from turns import RECORDINGS, prompts, stops
 
@@ -166,7 +166,7 @@ async def broken() -> Result:
 
 async def rpc(server: McpServer, message: dict[str, object]) -> tuple[int, object]:
     async with (
-        aiohttp.ClientSession() as client,
+        client_without_timeouts() as client,
         client.post(server.url, json=message, headers={"Authorization": f"Bearer {server.token}"}) as reply,
     ):
         return reply.status, (await reply.json() if reply.status == 200 else None)
@@ -456,7 +456,7 @@ async def test_a_call_the_tool_cannot_answer_is_told_to_the_model_and_one_the_se
             "error": {"code": -32601, "message": "no method server/discover"},
         }
         async with (
-            aiohttp.ClientSession() as client,
+            client_without_timeouts() as client,
             client.post(server.url, data=b"{not json", headers={"Authorization": f"Bearer {server.token}"}) as garbled,
         ):
             assert (await garbled.json())["error"]["code"] == -32700
@@ -483,7 +483,7 @@ async def test_a_call_the_tool_cannot_answer_is_told_to_the_model_and_one_the_se
             "error": {"code": -32600, "message": "a request's id is a string or an integer, never true"},
         }
         async with (
-            aiohttp.ClientSession() as client,
+            client_without_timeouts() as client,
             client.post(
                 server.url,
                 json=[{"jsonrpc": "2.0", "id": 7, "method": "ping"}],
@@ -492,7 +492,7 @@ async def test_a_call_the_tool_cannot_answer_is_told_to_the_model_and_one_the_se
         ):
             assert (await batched.json())["error"]["code"] == -32600
         async with (
-            aiohttp.ClientSession() as client,
+            client_without_timeouts() as client,
             client.get(server.url, headers={"Authorization": f"Bearer {server.token}"}) as stream,
         ):
             assert stream.status == 405
@@ -568,7 +568,7 @@ async def test_a_request_without_the_brains_token_reaches_no_tool() -> None:
     server = await serve_mcp(SYSTEM, [tool(echo)], recorded.append, CallSpans())
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "echo", "arguments": {"text": "hi"}}}
     try:
-        async with aiohttp.ClientSession() as client:
+        async with client_without_timeouts() as client:
             # What a web page can send with no preflight: a text/plain POST, with no token or the wrong one.
             for headers in ({"Content-Type": "text/plain"}, {"Authorization": "Bearer guessed"}):
                 async with client.post(server.url, data=json.dumps(call), headers=headers) as reply:

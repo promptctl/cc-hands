@@ -37,7 +37,7 @@ from typing import cast, override
 
 from hands.brain import pinned
 from hands.sessions.home import default_home
-from hands.sessions.hookconfig import BRAIN_HOOKS, brain_hook, plugin_hooks
+from hands.sessions.hookconfig import BRAIN_HOOKS, brain_hook, hook_url, plugin_hooks
 
 TESTS = Path(__file__).resolve().parent.parent / "tests"
 sys.path.insert(0, str(TESTS))
@@ -149,7 +149,7 @@ class Rig:
                         "hooks": [
                             brain_hook(event, url)
                             if event in BRAIN_HOOKS
-                            else {"type": "http", "url": f"{url}/{event}"}
+                            else {"type": "http", "url": hook_url(url, event)}
                         ]
                     }
                 ]
