@@ -22,7 +22,6 @@ from fakechildren import FakeChildren
 from fakelistener import FakeListener
 from fixtures.fakemachine import UNMANAGED
 from fixtures.pins import LAID_OUT
-from posts import hook_posted
 from terminalcontract import CHORD
 from turns import (
     RECORDINGS,
@@ -40,7 +39,6 @@ from turns import (
 
 from hands.brain import process
 from hands.brain.configdir import Unstartable
-from hands.brain.hooklistener import HookListener, Posting, listen_on_loopback
 from hands.brain.process import (
     BROKEN,
     EXIT_SECONDS,
@@ -440,50 +438,36 @@ def _built(
     return brain, keys
 
 
-@pytest.mark.outside
+# An MCP server's elicitation declined, as Claude Code is answered.
+DECLINE = {"hookSpecificOutput": {"hookEventName": "Elicitation", "action": "decline"}}
+
+
 async def test_a_dialog_between_turns_or_with_a_body_that_does_not_parse_is_answered_no_and_said() -> None:
     recorded: list[Entry] = []
     clock = VirtualClock()
     with unit("brain.launch", recorded.append, begun(clock)):
         launched = here()
     brain = _owning(clock, recorded.append, launched)
-    listener = await _serving(brain)
-
-    async def answered(event: str, body: bytes) -> dict[str, object]:
-        return cast(dict[str, object], (await hook_posted(listener.url, event, body))["hookSpecificOutput"])
-
-    try:
-        assert await answered("Elicitation", b"not json") == {"hookEventName": "Elicitation", "action": "decline"}
-        assert await answered("PermissionRequest", b"not json") == {
-            "hookEventName": "PermissionRequest",
-            "decision": {"behavior": "deny", "message": UNREAD},
-        }
-        # An MCP server asking while it connects, and a permission with no turn in flight to ask the user in: no prompt id.
-        elicited = {
-            "hook_event_name": "Elicitation",
-            "session_id": SESSION,
-            "mcp_server_name": "probe",
-            "message": "Which?",
-        }
-        assert (await answered("Elicitation", json.dumps(elicited).encode()))["action"] == "decline"
-        permission = {
-            "hook_event_name": "PermissionRequest",
-            **_envelope(),
-            "tool_name": "Write",
-            "tool_input": {"file_path": "/tmp/x"},
-        }
-        assert (await answered("PermissionRequest", json.dumps(permission).encode()))["decision"] == {
-            "behavior": "deny",
-            "message": NOBODY,
-        }
-        # A dialog of questions is never put to the user by voice, in a turn or not: the brain is told to ask in words.
-        questions: dict[str, object] = {**permission, "tool_name": "AskUserQuestion", "tool_input": {"questions": []}}
-        assert (await answered("PermissionRequest", json.dumps(questions).encode()))["decision"] == {
-            "behavior": "deny",
-            "message": UNVOICED,
-        }
-    finally:
-        await listener.close()
+    assert await brain.posted("Elicitation", b"not json") == DECLINE
+    assert await brain.posted("PermissionRequest", b"not json") == hook_output(Deny(UNREAD))
+    # An MCP server asking while it connects, and a permission with no turn in flight to ask the user in: no prompt id.
+    elicited = {
+        "hook_event_name": "Elicitation",
+        "session_id": SESSION,
+        "mcp_server_name": "probe",
+        "message": "Which?",
+    }
+    assert await brain.posted("Elicitation", json.dumps(elicited).encode()) == DECLINE
+    permission = {
+        "hook_event_name": "PermissionRequest",
+        **_envelope(),
+        "tool_name": "Write",
+        "tool_input": {"file_path": "/tmp/x"},
+    }
+    assert await brain.posted("PermissionRequest", json.dumps(permission).encode()) == hook_output(Deny(NOBODY))
+    # A dialog of questions is never put to the user by voice, in a turn or not: the brain is told to ask in words.
+    questions: dict[str, object] = {**permission, "tool_name": "AskUserQuestion", "tool_input": {"questions": []}}
+    assert await brain.posted("PermissionRequest", json.dumps(questions).encode()) == hook_output(Deny(UNVOICED))
     # Each is one event, a part of the brain's launch, the unreadable ones failed saying so.
     unread, elicited_event = events(recorded, "brain.elicitation")
     assert unread.outcome == "failed"
@@ -539,13 +523,6 @@ async def test_a_brain_turn_without_hands_tools_is_an_error(errors: list[str]) -
     ]
     # What a turn's requests offered is on its brain turn's event.
     assert recorded == []
-
-
-async def _serving(brain: Brain) -> HookListener:
-    """The listener a brain built of fakes has its hooks posted to, answered by its `posted` as `start` wires it."""
-    posting: asyncio.Future[Posting] = asyncio.get_running_loop().create_future()
-    posting.set_result(brain.posted)
-    return await listen_on_loopback(posting)
 
 
 def _hooked(event: str, id: str, **fields: object) -> bytes:
@@ -791,7 +768,6 @@ async def test_a_brain_whose_pane_could_not_be_ended_is_let_go_of_its_turns_fail
     )
 
 
-@pytest.mark.outside
 async def test_a_hook_whose_hearing_fails_unexpectedly_is_said_once_and_the_hooks_after_it_are_still_heard(
     errors: list[str],
 ) -> None:
@@ -813,31 +789,21 @@ async def test_a_hook_whose_hearing_fails_unexpectedly_is_said_once_and_the_hook
     # Claude Code's turn p1 in flight, as the model holds it: the turn taken.
     await brain._apply(Located(Membership(SessionId(SESSION), PID, Path(CWD), Path(TRANSCRIPT))))
     await brain._apply(Prompted(SessionId(SESSION), 0.0, "default", PromptId("p1"), "probe"))
-    listener = await _serving(brain)
-
-    async def answered(event: str, body: Mapping[str, object]) -> dict[str, object]:
-        return cast(
-            dict[str, object], (await hook_posted(listener.url, event, json.dumps(body).encode()))["hookSpecificOutput"]
-        )
-
-    try:
-        elicited = {
-            "hook_event_name": "Elicitation",
-            "session_id": SESSION,
-            "prompt_id": "p1",
-            "mcp_server_name": "probe",
-            "message": "Which?",
-        }
-        assert (await answered("Elicitation", elicited))["action"] == "decline"
-        permission = {
-            "hook_event_name": "PermissionRequest",
-            **_envelope(),
-            "tool_name": "Write",
-            "tool_input": {"file_path": "/tmp/x"},
-        }
-        assert (await answered("PermissionRequest", permission))["decision"] == {"behavior": "deny", "message": NOBODY}
-    finally:
-        await listener.close()
+    elicited = {
+        "hook_event_name": "Elicitation",
+        "session_id": SESSION,
+        "prompt_id": "p1",
+        "mcp_server_name": "probe",
+        "message": "Which?",
+    }
+    assert await brain.posted("Elicitation", json.dumps(elicited).encode()) == DECLINE
+    permission = {
+        "hook_event_name": "PermissionRequest",
+        **_envelope(),
+        "tool_name": "Write",
+        "tool_input": {"file_path": "/tmp/x"},
+    }
+    assert await brain.posted("PermissionRequest", json.dumps(permission).encode()) == hook_output(Deny(NOBODY))
     assert taken(errors) == ["the brain's own work failed: ValueError('the log is full')"]
     assert (turn.broken, turn.answered.done(), brain._turn) == (None, False, turn)
     assert [event.event for event in recorded if isinstance(event, WideEvent) and event.event != "applied"] == [

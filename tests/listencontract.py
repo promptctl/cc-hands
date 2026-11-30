@@ -22,7 +22,7 @@ class World(Protocol):
 
     async def post(self, listener: HookListener, event: str, body: bytes) -> Mapping[str, object]:
         """Post a hook of `event` with `body` to `listener`, as the brain's Claude Code posts one: what it is answered
-        with. Raises OSError where no listener is up to hear it."""
+        with. Raises ConnectionRefusedError where no listener is up to hear it."""
         ...
 
 
@@ -50,5 +50,5 @@ class ListenContract:
         posting: asyncio.Future[Posting] = asyncio.get_running_loop().create_future()
         listener = await world.listen(posting)
         await listener.close()
-        with pytest.raises(OSError, match=r"no listener is up|Cannot connect to host"):
+        with pytest.raises(ConnectionRefusedError):
             await world.post(listener, EVENT, BODY)

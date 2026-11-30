@@ -6,6 +6,8 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 
+from hands.sessions.hookconfig import HOOK_PATH
+
 
 @dataclass(frozen=True)
 class HookListener:
@@ -43,7 +45,7 @@ async def listen_on_loopback(posting: asyncio.Future[Posting]) -> HookListener:
         return web.json_response(await asyncio.shield(asyncio.ensure_future(posted(event, body))))
 
     app = web.Application()
-    app.router.add_post("/{event}", hook)
+    _ = app.router.add_post(HOOK_PATH, hook)
     runner = web.AppRunner(app, access_log=None)
     host, port = await on_loopback(runner)
     return HookListener(f"http://{host}:{port}", runner.cleanup)

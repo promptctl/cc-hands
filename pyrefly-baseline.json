@@ -1324,14 +1324,7 @@
       "severity": "error"
     },
     {
-      "column": 5,
-      "path": "src/hands/brain/hooklistener.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `AbstractRoute` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 37,
+      "column": 40,
       "path": "src/hands/brain/hooklistener.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -17197,20 +17190,6 @@
       "path": "tests/pinnedbrain.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 51,
-      "path": "tests/posts.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `text` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 56,
-      "path": "tests/posts.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `json` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -40958,6 +40937,13 @@
       "severity": "error"
     },
     {
+      "column": 37,
+      "path": "tests/test_listen_contract_loopback.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `read` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 1,
       "path": "tests/test_liveness.py",
       "name": "partially-unknown-type",
@@ -44269,13 +44255,6 @@
       "severity": "error"
     },
     {
-      "column": 26,
-      "path": "tests/test_pages.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `open` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 54,
       "path": "tests/test_pages.py",
       "name": "partially-unknown-type",
@@ -44364,13 +44343,6 @@
       "path": "tests/test_pages.py",
       "name": "explicit-any-use",
       "concise_description": "The type of `seen` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/test_pages.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `evaluate` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

@@ -1,13 +1,16 @@
 """The listen contract (listencontract.py) held to listen_on_loopback, posted to over HTTP as the brain's Claude Code
 posts its hooks: outside, since it binds a socket."""
 
+import json
 from collections.abc import Mapping
 
+import aiohttp
 import pytest
 from listencontract import ListenContract
-from posts import hook_posted
+from posts import client_without_timeouts
 
 from hands.brain.hooklistener import HookListener, Listen, listen_on_loopback
+from hands.sessions.hookconfig import hook_url
 
 pytestmark = pytest.mark.outside
 
@@ -20,7 +23,25 @@ class Loopback:
         return listen_on_loopback
 
     async def post(self, listener: HookListener, event: str, body: bytes) -> Mapping[str, object]:
-        return await hook_posted(listener.url, event, body)
+        try:
+            async with (
+                client_without_timeouts() as client,
+                client.post(
+                    hook_url(listener.url, event), data=body, headers={"Content-Type": "application/json"}
+                ) as answer,
+            ):
+                read = await answer.read()
+        except aiohttp.ClientConnectorError as unreached:
+            # The refusal of a closed listener, which aiohttp wraps: raised as the refusal it is.
+            raise unreached.os_error from unreached
+        assert answer.status == 200, read
+        # [LAW:parse-dont-validate] a hook is answered with a JSON object, which the brain's Claude Code reads its
+        # decision from: any other answer fails here, naming what was answered.
+        match json.loads(read):
+            case dict() as answered:
+                return answered
+            case other:
+                raise AssertionError(f"the listener answered {other!r}, which is no JSON object")
 
 
 @pytest.fixture

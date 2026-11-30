@@ -102,7 +102,7 @@ from hands.sessions.child import (
 )
 from hands.sessions.files import Unread, replace_whole
 from hands.sessions.heartbeat import LOGIN_EXPIRED, Degradation
-from hands.sessions.hookconfig import BRAIN_HOOKS, BRAIN_REPLY_BY_SECONDS, TAKE_SECONDS, brain_hook
+from hands.sessions.hookconfig import BRAIN_HOOKS, BRAIN_REPLY_BY_SECONDS, TAKE_SECONDS, brain_hook, hook_url
 from hands.sessions.hooks import Hook, PermissionHook, hook_output, parse_own_hook
 from hands.sessions.panes import socket_directory
 from hands.sessions.payload import Payload, Rejected
@@ -421,7 +421,7 @@ def command(launch: Launch, hooks: str) -> list[str]:
                 # prompt's and a Stop's as long as the order of the brain's turns rests on them (`ClaudeTurns`).
                 "hooks": {event: [{"hooks": [brain_hook(event, hooks)]}] for event in BRAIN_HOOKS},
                 # [LAW:one-source-of-truth] where the plugin posts its report, said beside where each hook posts.
-                "env": {**BRAIN_ENV, "HANDS_SESSION_START": f"{hooks}/{SESSION_START}"},
+                "env": {**BRAIN_ENV, "HANDS_SESSION_START": hook_url(hooks, SESSION_START)},
                 # The mode the brain's own settings name, said here too, so it is the same mode: Claude Code offers to make auto
                 # mode the default to a session whose mode its user settings alone name, once it is idle, and the first turn
                 # typed into the offer answers Yes (promptctl-brain-lq3.mcw).
