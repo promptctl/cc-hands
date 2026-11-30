@@ -4,7 +4,8 @@ dead hands leaves there, the brain's socket dir, goes with the test.
 
     python brain_dies.py < launch
 
-It prints the pids of the brain's pane shell, its fritter, and the claude that fritter started, then exits at once.
+It prints the pids of the brain's pane's process, its fritter, and the claude that fritter started, then dies once the
+test writes a line after the launch, as it does once it has attached a person to the brain where it means to.
 """
 
 import asyncio
@@ -30,7 +31,8 @@ async def main() -> None:
     parties = cli.parties_on(UNMANAGED)
     brain = (await cli.brain_start(parties)(launch, BrainSession(launch.session), SYSTEM, unrecorded)).brain
     # Its claude as the processes the brain was started on say, which the test waits to see gone.
-    print(brain.shell, brain.pid, _child_of(parties.processes.table(), brain.pid), flush=True)
+    print(brain.pane, brain.pid, _child_of(parties.processes.table(), brain.pid), flush=True)
+    _ = sys.stdin.buffer.readline()
     os._exit(0)
 
 

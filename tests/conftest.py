@@ -1027,7 +1027,7 @@ def faked(tmp: Path) -> Path:
 @pytest.fixture
 def fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A `claude` for the brain, at faked(tmp_path), the pinned claude of a brain `pin` lays it in, that reports its login from LOGGED_IN, or from an `auth login` or a first run (`--setting-sources user` alone, which also records its onboarding, the trust of the directory it ran in, and its approval of an API key its settings.json sets) it recorded, made by AUTH_METHOD (claude.ai unless named, api_key after an `auth login --console`, holding what Claude Code says of each) through API_PROVIDER (firstParty unless named), and as the brain is Claude Code at a keyboard: it
-    reads its terminal raw, STARTS_AFTER seconds in if named, in bursts, takes a prompt when a Return that ends a burst sends it, and says each turn as Claude Code does on each channel hands reads: the hooks its --settings name, as Claude Code fills them, the records of its transcript, and the status in its sessions/<pid>.json, idle as it starts. Everything it
+    reads its terminal raw, STARTS_AFTER seconds in if named, and once the file STARTS_ONCE names exists if named, in bursts, takes a prompt when a Return that ends a burst sends it, and says each turn as Claude Code does on each channel hands reads: the hooks its --settings name, as Claude Code fills them, the records of its transcript, and the status in its sessions/<pid>.json, idle as it starts. Everything it
     reads is written, one line each, to the file TYPED names, a side question with the session it was asked under, and
     each prompt a Return sent is a line in the file ANSWERED names once it is done with all it does with it at once; a side
     question it is started with, after `--`, is taken as if typed. A turn "wait" runs until Escape, "stuck" runs whatever is pressed, "fail" is failed by the API, "fail blank", "fail odd" and "fail unnamed" end in a StopFailure whose message is empty, is not text, or names no error, "deaf"
@@ -1107,6 +1107,9 @@ def stated(name):
     os.replace(status + ".tmp", status)
 # As a loaded machine starts it slowly.
 time.sleep(float(os.environ.get("STARTS_AFTER", "0")))
+# Held as it starts, where a test names a gate, until the test opens it.
+while os.environ.get("STARTS_ONCE") and not os.path.exists(os.environ["STARTS_ONCE"]):
+    time.sleep(0.02)
 # Raw without flushing: Claude Code keeps what was typed while it started (keys typed
 # 0.05s in).
 tty.setraw(0, termios.TCSANOW)

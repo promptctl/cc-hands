@@ -487,16 +487,18 @@ async def ran_at(
     arguments: Sequence[str],
     limit: float = ANSWER_SECONDS,
     given: bytes | None = None,
+    environment: Mapping[str, str] | None = None,
 ) -> TmuxExit | TmuxUnstarted | Unanswered:
     """How the tmux server at `socket` exited from `arguments`, `given` on tmux's stdin: or that tmux was not run, so did
-    nothing; or why it gave no answer within `limit`, so may have done any of it. tmux runs in the daemon's environment."""
+    nothing; or why it gave no answer within `limit`, so may have done any of it. tmux runs in `environment`, which a
+    server it starts gives every window, or the daemon's own."""
     return await _ran(
         children,
         tmux,
         ("-S", str(socket), *arguments),
         f"tmux at {socket} did not answer {arguments[0]}",
         limit,
-        None,
+        environment,
         given,
     )
 
@@ -510,8 +512,8 @@ async def _ran(
     environment: Mapping[str, str] | None,
     given: bytes | None = None,
 ) -> TmuxExit | TmuxUnstarted | Unanswered:
-    """[LAW:single-enforcer] the one run of tmux that hands waits on (the brain's pane runs one from its own shell,
-    src/hands/brain/process.py): its exit, or that it did nothing, or `unanswered` and why."""
+    """[LAW:single-enforcer] the one run of tmux that hands waits on (the brain's pane runs one of its own as it ends,
+    src/hands/brain/pane.py): its exit, or that it did nothing, or `unanswered` and why."""
     ran = await children.run(str(tmux), *arguments, limit=limit, env=environment, given=given)
     match ran:
         case child.Ran(ending=child.Exited(code=code), out=out, err=err):

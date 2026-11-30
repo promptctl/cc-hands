@@ -2067,9 +2067,9 @@ async def test_a_launch_that_hears_nothing_fails_at_its_deadline_saying_what_it_
     assert _carrying(DRAWN, recorded, str(unstartable.value)) == []
 
 
-# What the brain's pane's shell wrote as fritter ended, what fritter wrote of how its Claude Code ended, whether that
-# shell ran, and whether hands killed its pane. Who hung the shell up is the shell's to say, as the hangup came: hands, as
-# it told the shell first, or anything else.
+# What the brain's pane's process wrote as fritter ended, what fritter wrote of how its Claude Code ended, whether that
+# process ran, and whether hands killed its pane. Who hung the pane up is its process's to say, as the hangup came:
+# hands, as it told the process first, or anything else.
 @pytest.mark.parametrize(
     ("written", "ended", "ran", "killed", "ending"),
     [
@@ -2079,7 +2079,7 @@ async def test_a_launch_that_hears_nothing_fails_at_its_deadline_saying_what_it_
         ("137\n", "exited 137\n", True, False, Exited(137)),
         ("129 hungup\n", "signalled 1\n", True, False, HungUp(Signalled(signal.SIGHUP))),
         ("0 stopped\n", "exited 0\n", True, False, StoppedByHands(Exited(0))),
-        # The shell wrote fritter's status before the kill reached it.
+        # The pane's process wrote fritter's status before the kill reached it.
         ("129 stopped\n", "signalled 1\n", True, True, StoppedByHands(Signalled(signal.SIGHUP))),
         ("3\n", "exited 3\n", True, True, Exited(3)),
         # fritter wrote nothing of its Claude Code: its status is its own, its failure's code, or a signal that ended it.
@@ -2172,12 +2172,21 @@ async def test_a_brain_whose_pane_wrote_a_status_hands_cannot_read_ends_its_turn
             "the brain's tmux pane was closed under it, and fritter was ended by SIGKILL without saying how the brain ended",
             {"ending": "hung_up", "fritter_signal": "SIGKILL"},
         ),
-        (NoStatus(), "the brain's pane ended without a status from its shell", {"ending": "no_status"}),
+        (NoStatus(), "the brain's pane ended without a status from its process", {"ending": "no_status"}),
         (NeverRan(), "the brain's pane never ran", {"ending": "never_ran"}),
         (
             Unreadable("ended", Unread("[Errno 5] Input/output error")),
             "the brain's fritter's record of how its Claude Code ended could not be read: [Errno 5] Input/output error",
             {"ending": "unreadable", "ended_unread": "[Errno 5] Input/output error"},
+        ),
+        # A pane hands could not kill, let go of, with nothing said of the brain's own end.
+        (
+            Unkilled("its group (4242) could not be killed: [Errno 1] Operation not permitted"),
+            f"hands let go of the brain's pane, which had not ended {process.STOP_SECONDS:.0f}s after hands ended its session: its group (4242) could not be killed: [Errno 1] Operation not permitted",
+            {
+                "ending": "unkilled",
+                "unkilled": "its group (4242) could not be killed: [Errno 1] Operation not permitted",
+            },
         ),
     ],
 )
