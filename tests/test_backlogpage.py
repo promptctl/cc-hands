@@ -48,8 +48,8 @@ from hands.virtualclock import VirtualClock
 from hands.voice.backlogpage import backlog_routes, parse_asked, parse_leveling, parse_note, parse_project, shown
 from hands.voice.summaries import Sighted, SummaryStore, sighted
 
-KEY = "the-phones-key"
-KEYED = {"Authorization": f"Bearer {KEY}"}
+TOKEN = "the-phones-token"
+BEARING = {"Authorization": f"Bearer {TOKEN}"}
 LIT = shutil.which("lit")
 real_lit = pytest.mark.skipif(LIT is None, reason="the order is lit's, so it is lit that is driven")
 
@@ -403,14 +403,14 @@ class Routes:
         payload = StreamReader(BaseProtocol(asyncio.get_running_loop()), 2**16, loop=asyncio.get_running_loop())
         payload.feed_data(json.dumps({"project": str(self.project), **sent}).encode())
         payload.feed_eof()
-        request = make_mocked_request("POST", path, headers=KEYED, app=self.app, payload=payload)
+        request = make_mocked_request("POST", path, headers=BEARING, app=self.app, payload=payload)
         match = await self.app.router.resolve(request)
         response = await match.handler(request)
         assert isinstance(response, web.Response)
         return response.status, response.text or ""
 
     async def get(self, path: str) -> tuple[int, str]:
-        request = make_mocked_request("GET", f"{path}?project={self.project}", headers=KEYED, app=self.app)
+        request = make_mocked_request("GET", f"{path}?project={self.project}", headers=BEARING, app=self.app)
         match = await self.app.router.resolve(request)
         response = await match.handler(request)
         assert isinstance(response, web.Response)
@@ -439,7 +439,7 @@ def routed(tmp_path: Path, lit: FakeLit) -> Routes:
         backlog_routes(
             Lit(lit.children(VirtualClock()), os.environ),
             SummaryStore(Summaries(tmp_path / "summaries.db")),
-            KEY,
+            TOKEN,
             recorded.append,
         )
     )
@@ -887,7 +887,7 @@ async def page(tmp_path: Path, started_in: Mapping[str, str]) -> AsyncGenerator[
         backlog_routes(
             Lit(SpawnedChildren(clock, recorded.append), {**started_in, "PATH": f"{tmp_path / 'bin'}:{SYSTEM_PATH}"}),
             store,
-            KEY,
+            TOKEN,
             recorded.append,
         )
     )
@@ -961,14 +961,14 @@ def epic(workspace: Workspace, title: str, *children: str, topic: str = "page") 
 
 async def moved(page: Page, workspace: Workspace, ticket: str, **place: str) -> tuple[int, str]:
     response = await page.client.post(
-        "/backlog/rank", json={"project": str(workspace.root), "ticket": ticket, **place}, headers=KEYED
+        "/backlog/rank", json={"project": str(workspace.root), "ticket": ticket, **place}, headers=BEARING
     )
     return response.status, await response.text()
 
 
 async def leveled(page: Page, workspace: Workspace, ticket: str, level: str) -> tuple[int, str]:
     response = await page.client.post(
-        "/backlog/level", json={"project": str(workspace.root), "ticket": ticket, "level": level}, headers=KEYED
+        "/backlog/level", json={"project": str(workspace.root), "ticket": ticket, "level": level}, headers=BEARING
     )
     return response.status, await response.text()
 
@@ -977,7 +977,7 @@ async def level(page: Page, workspace: Workspace, ticket: str, level: str) -> li
     """The roots the page is given once `ticket` is put at `level`: the level is answered with nothing, since the page
     drew the press when it was made, and the backlog is read again."""
     assert await leveled(page, workspace, ticket, level) == (204, "")
-    response = await page.client.get("/backlog/tickets", params={"project": str(workspace.root)}, headers=KEYED)
+    response = await page.client.get("/backlog/tickets", params={"project": str(workspace.root)}, headers=BEARING)
     return (await response.json())["items"]
 
 
@@ -1001,7 +1001,7 @@ async def test_the_page_is_served_to_anyone_and_its_backlog_to_the_phones_key_al
         + page.events("backlog.leveled")
         + page.events("backlog.noted")
     )
-    assert [event.error for event in keyless] == ["asked without the phone's key"] * 4
+    assert [event.error for event in keyless] == ["asked without the phone's token"] * 4
 
 
 @pytest.mark.outside
@@ -1017,7 +1017,7 @@ async def test_the_page_is_served_to_anyone_and_its_backlog_to_the_phones_key_al
 async def test_a_read_that_names_no_directory_is_refused_rather_than_asking_lit(
     page: Page, query: str, why: str
 ) -> None:
-    response = await page.client.get(f"/backlog/tickets{query}", headers=KEYED)
+    response = await page.client.get(f"/backlog/tickets{query}", headers=BEARING)
     assert response.status == 400
     assert why in await response.text()
 
@@ -1026,7 +1026,7 @@ async def test_a_read_that_names_no_directory_is_refused_rather_than_asking_lit(
 @real_lit
 async def test_a_directory_lit_has_no_workspace_in_is_drawn_as_untracked(page: Page, tmp_path: Path) -> None:
     (await asyncio.to_thread(subprocess.run, ["git", "init", "-q"], cwd=tmp_path, check=True))
-    response = await page.client.get("/backlog/tickets", params={"project": str(tmp_path)}, headers=KEYED)
+    response = await page.client.get("/backlog/tickets", params={"project": str(tmp_path)}, headers=BEARING)
     assert response.status == 200
     assert await response.json() == {"tracked": False, "why": "lit has no workspace there"}
     [event] = page.events("backlog.read")
@@ -1044,7 +1044,7 @@ async def test_the_read_is_lits_backlog_with_hands_summaries_and_asks_for_the_re
     assert isinstance(read, Sighted)
     # The leaves are said first; the epic waits on them.
     page.store.keep({due.digest: f"Said of {due.id}." for due in page.store.reckon(read.described.thing()).due})
-    response = await page.client.get("/backlog/tickets", params={"project": str(workspace.root)}, headers=KEYED)
+    response = await page.client.get("/backlog/tickets", params={"project": str(workspace.root)}, headers=BEARING)
     assert response.status == 200
     [node] = (await response.json())["items"]
     assert node["id"] == voice
@@ -1185,7 +1185,7 @@ async def test_a_lit_that_does_not_answer_in_its_bound_fails_the_read(page: Page
     project = tmp_path / "project"
     project.mkdir()
     stub_lit(tmp_path, ls="exec sleep 600")
-    read = asyncio.create_task(page.client.get("/backlog/tickets", params={"project": str(project)}, headers=KEYED))
+    read = asyncio.create_task(page.client.get("/backlog/tickets", params={"project": str(project)}, headers=BEARING))
     # The bound is waited out on the page's clock, so it comes due as the test moves the clock to it and no sooner.
     waiting = asyncio.create_task(page.clock.sleeping(page.clock.at + LIT_TIMEOUT_SECONDS))
     await asyncio.wait({read, waiting}, return_when=asyncio.FIRST_COMPLETED)
@@ -1274,7 +1274,7 @@ async def test_a_read_lit_cannot_give_is_a_failure_on_the_page_and_its_event(
     page: Page, workspace: Workspace, tmp_path: Path, listing: str, why: str
 ) -> None:
     stub_lit(tmp_path, ls=listing)
-    response = await page.client.get("/backlog/tickets", params={"project": str(workspace.root)}, headers=KEYED)
+    response = await page.client.get("/backlog/tickets", params={"project": str(workspace.root)}, headers=BEARING)
     body = await response.text()
     assert response.status == 502
     assert body.startswith(f"the backlog in {workspace.root} could not be read")
@@ -1291,7 +1291,7 @@ async def test_a_read_lit_cannot_give_is_a_failure_on_the_page_and_its_event(
     [(b"{}", "one of above or below"), (b'{"project": "/", "ticket": "a", "above": "b", "below": "c"}', "never both")],
 )
 async def test_a_move_the_page_cannot_send_is_refused_and_its_event_says_why(page: Page, body: bytes, why: str) -> None:
-    response = await page.client.post("/backlog/rank", data=body, headers=KEYED)
+    response = await page.client.post("/backlog/rank", data=body, headers=BEARING)
     text = await response.text()
     assert response.status == 400
     assert text.startswith("not moved: ")
@@ -1551,7 +1551,7 @@ async def test_a_ticket_whose_epic_is_inside_an_archived_one_is_refused_before_l
     [event] = page.events("backlog.leveled")
     assert not {"created", "ranked", "moved", "placed"} & event.facts.keys()
     # The page is given no level for it, so it draws no buttons for it.
-    response = await page.client.get("/backlog/tickets", params={"project": str(workspace.root)}, headers=KEYED)
+    response = await page.client.get("/backlog/tickets", params={"project": str(workspace.root)}, headers=BEARING)
     [shelved] = [node for node in (await response.json())["items"] if node["id"] == wake]
     assert [(child["id"], child["standing"]) for child in shelved["children"]] == [(hey, None)]
 
@@ -1703,7 +1703,7 @@ async def test_a_project_lit_stops_tracking_once_the_epic_is_made_is_said_as_suc
 
 async def noted(page: Page, workspace: Workspace, ticket: str, text: str) -> tuple[int, str]:
     response = await page.client.post(
-        "/backlog/note", json={"project": str(workspace.root), "ticket": ticket, "text": text}, headers=KEYED
+        "/backlog/note", json={"project": str(workspace.root), "ticket": ticket, "text": text}, headers=BEARING
     )
     return response.status, await response.text()
 

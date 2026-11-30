@@ -12,8 +12,8 @@ from hands.clock import Clock
 from hands.sessions.audit import Record
 from hands.sessions.wide import annotate, begun, fail, unit
 from hands.voice import ortweb
+from hands.voice.bearerroute import bearer_only
 from hands.voice.clips import PRE_ROLL_SECONDS
-from hands.voice.keyed import keyed
 from hands.voice.ortweb import File
 from hands.voice.pagescript import script_route
 from hands.voice.pinnedfile import PinnedCache, Unserved
@@ -42,10 +42,10 @@ def unavailable(error: Unserved) -> web.Response:
 
 
 def wake_routes(
-    clock: Clock, word: Word, models: WakeModels, runtime: PinnedCache, key: str, record: Record
+    clock: Clock, word: Word, models: WakeModels, runtime: PinnedCache, token: str, record: Record
 ) -> list[web.RouteDef]:
     """The detector's scripts and the runtime it runs on, open as the phone's page is; and the word's settings and its
-    models, under the phone's `key`, because the phone's own models are its owner's.
+    models, under the phone's `token`, because the phone's own models are its owner's.
 
     [LAW:one-source-of-truth] the word is the one `phone_pages` is given for the gallery, so the phrase the page is told
     and the phrase the gallery shows are one.
@@ -66,7 +66,7 @@ def wake_routes(
 
         return web.get(f"{ortweb.PREFIX}{file.pin.name}", serve)
 
-    @keyed(clock, "phone.wake.settings", record, key)
+    @bearer_only(clock, "phone.wake.settings", record, token)
     async def settings(_request: web.Request) -> web.StreamResponse:
         try:
             ensured = await models.ensured(word)
@@ -86,7 +86,7 @@ def wake_routes(
         )
 
     def model(role: str) -> web.RouteDef:
-        @keyed(clock, "phone.wake.model", record, key)
+        @bearer_only(clock, "phone.wake.model", record, token)
         async def serve(_request: web.Request) -> web.StreamResponse:
             annotate(model=role)
             try:

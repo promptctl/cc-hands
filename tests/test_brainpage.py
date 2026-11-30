@@ -21,8 +21,8 @@ from hands.voice.brainpage import brain_routes
 
 pytestmark = pytest.mark.outside
 
-KEY = "the-phones-key"
-KEYED = {"Authorization": f"Bearer {KEY}"}
+TOKEN = "the-phones-token"
+BEARING = {"Authorization": f"Bearer {TOKEN}"}
 SLEEPING = Working(
     "turn-1", Epoch(1000.0), (Running("Bash", {"command": "sleep 30", "description": "Wait"}, Epoch(1002.0)),)
 )
@@ -65,14 +65,14 @@ async def page(monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[Page]:
     brain = Brain()
     recorded: list[Entry] = []
     app = web.Application()
-    app.add_routes(brain_routes(SYSTEM, brain, KEY, recorded.append))
+    app.add_routes(brain_routes(SYSTEM, brain, TOKEN, recorded.append))
     async with TestClient(TestServer(app)) as client:
         yield Page(client, brain, recorded)
 
 
 async def test_the_read_shows_the_call_the_brain_runs_with_its_input_and_the_macs_clock(page: Page) -> None:
     page.brain.work_now = SLEEPING
-    answered = await page.client.get("/brain", headers=KEYED)
+    answered = await page.client.get("/brain", headers=BEARING)
     body = await answered.json()
     assert body["shown"] == {
         "doing": "working",
@@ -90,7 +90,7 @@ async def test_an_input_that_could_not_be_read_is_shown_as_such(page: Page) -> N
     page.brain.work_now = Working(
         "turn-1", Epoch(1000.0), (Running("Bash", Unreadable("tool call Bash's input is not JSON"), Epoch(1002.0)),)
     )
-    body = await (await page.client.get("/brain", headers=KEYED)).json()
+    body = await (await page.client.get("/brain", headers=BEARING)).json()
     assert body["shown"]["calls"] == [
         {"tool": "Bash", "since": 1002.0, "unreadable": "tool call Bash's input is not JSON"}
     ]
@@ -98,8 +98,8 @@ async def test_an_input_that_could_not_be_read_is_shown_as_such(page: Page) -> N
 
 async def test_a_read_that_has_seen_the_work_answers_once_the_call_ends(page: Page) -> None:
     page.brain.work_now = SLEEPING
-    seen = (await (await page.client.get("/brain", headers=KEYED)).json())["seen"]
-    waiting = asyncio.ensure_future(page.client.get(f"/brain?seen={seen}", headers=KEYED))
+    seen = (await (await page.client.get("/brain", headers=BEARING)).json())["seen"]
+    waiting = asyncio.ensure_future(page.client.get(f"/brain?seen={seen}", headers=BEARING))
     await asyncio.sleep(0.05)
     assert not waiting.done()
     page.brain.work_now = Working("turn-1", Epoch(1000.0), ())
@@ -113,9 +113,9 @@ async def test_a_read_that_has_seen_the_work_answers_once_the_call_ends(page: Pa
 
 async def test_stop_names_the_turn_it_was_shown_and_says_what_came_of_it(page: Page) -> None:
     page.brain.work_now = SLEEPING
-    answered = await page.client.post("/brain/stop", json={"turn": "turn-1"}, headers=KEYED)
+    answered = await page.client.post("/brain/stop", json={"turn": "turn-1"}, headers=BEARING)
     assert (answered.status, await answered.json()) == (200, {"readback": "Stopping the brain's turn."})
-    late = await page.client.post("/brain/stop", json={"turn": "turn-0"}, headers=KEYED)
+    late = await page.client.post("/brain/stop", json={"turn": "turn-0"}, headers=BEARING)
     assert await late.json() == {"readback": "That turn had already ended."}
     assert page.brain.stopped == ["turn-1", "turn-0"]
     assert [(stop.outcome, stop.facts["turn"], stop.facts["outcome"]) for stop in page.events("brain.stop")] == [
@@ -126,7 +126,7 @@ async def test_stop_names_the_turn_it_was_shown_and_says_what_came_of_it(page: P
 
 async def test_a_stop_that_names_no_turn_is_refused_and_stops_nothing(page: Page) -> None:
     for body in ("not json", json.dumps({}), json.dumps({"turn": ""})):
-        refused = await page.client.post("/brain/stop", data=body, headers=KEYED)
+        refused = await page.client.post("/brain/stop", data=body, headers=BEARING)
         assert refused.status == 400
     assert page.brain.stopped == []
     assert [stop.outcome for stop in page.events("brain.stop")] == ["failed"] * 3

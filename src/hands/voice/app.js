@@ -36,8 +36,8 @@ function said(text, error) {
   throw error;
 }
 
-// A path of the app, carrying the phone's key, which is in the fragment.
-const keyed = path => `${path}${location.hash}`;
+// A path of the app, carrying the phone's token, which is in the fragment.
+const withToken = path => `${path}${location.hash}`;
 
 // The controller whose signal the view shown was mounted with; null before the first.
 let leaving = null;
@@ -63,15 +63,15 @@ function show() {
   }
 }
 
-// A move to a view of the app: the path changes and the key stays.
+// A move to a view of the app: the path changes and the token stays.
 function go(path) {
   if (location.pathname === path) return;
-  history.pushState(null, "", keyed(path));
+  history.pushState(null, "", withToken(path));
   show();
 }
 
 for (const link of links) {
-  link.href = keyed(link.getAttribute("href"));
+  link.href = withToken(link.getAttribute("href"));
   if (!mounts.has(link.pathname)) continue;
   link.addEventListener("click", event => {
     // A tap, not a request for the link in a tab of its own.

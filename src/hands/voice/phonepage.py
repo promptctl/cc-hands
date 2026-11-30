@@ -7,7 +7,7 @@ move of the call (design-docs/phone-sessions/design.md, "The one app"). `ROW` sa
 
 Where it is reached, and the certificate and key it is reached with, are `hands.voice.phoneaddress`'s.
 
-The page is open to anyone who can reach the port; a call is not. The page sends the phone's key with its offer, and
+The page is open to anyone who can reach the port; a call is not. The page sends the phone's token with its offer, and
 an offer without it is refused.
 """
 
@@ -118,7 +118,7 @@ def app_page() -> str:
     return f"{before}{links}{after}"
 
 
-def phone_routes(clock: Clock, phone: Phone, key: str, record: Record) -> list[web.RouteDef]:
+def phone_routes(clock: Clock, phone: Phone, token: str, record: Record) -> list[web.RouteDef]:
     """The app at every path of its views, the scripts it is made of, and the one route that takes its calls."""
     page = app_page()
 
@@ -128,10 +128,10 @@ def phone_routes(clock: Clock, phone: Phone, key: str, record: Record) -> list[w
     async def offered(request: web.Request) -> web.Response:
         remote = request.remote or "unknown"
         began = begun(clock)
-        if not bears(request.headers.get("Authorization", ""), key):
-            call_ended(record, began, remote, None, CallRefused("offered without the phone's key"))
+        if not bears(request.headers.get("Authorization", ""), token):
+            call_ended(record, began, remote, None, CallRefused("offered without the phone's token"))
             return web.Response(
-                status=401, text="this page's address is missing the phone's key; open it from `hands phone`"
+                status=401, text="this page's address is missing the phone's token; open it from `hands phone`"
             )
         try:
             offer = parse_offer(await request.json())
@@ -163,14 +163,14 @@ def phone_pages(
     typed: Callable[[str], Awaitable[None]],
     store: SummaryStore,
     audit: Path,
-    key: str,
+    token: str,
     record: Record,
     environment: Mapping[str, str],
     gallery: Gallery,
     models: WakeModels,
     runtime: PinnedCache,
 ) -> web.Application:
-    """Every page the phone opens, under the phone's `key`. The phone's page reads and stops `brain`. The conversation
+    """Every page the phone opens, under the phone's `token`. The phone's page reads and stops `brain`. The conversation
     page reads the audit log at `audit` and hands `typed` what is typed into it; the backlog page reads its summaries
     from `store` and runs its writes through `children` in `environment`, the one hands was started in; the gallery page sets hands'
     voices, listening mode, modality, and model through `gallery`; the wake word page's detector runs the word `gallery` names, on the
@@ -180,12 +180,12 @@ def phone_pages(
     route and of the pages in a browser.
     """
     app = web.Application()
-    app.add_routes(phone_routes(clock, phone, key, record))
-    app.add_routes(brain_routes(clock, brain, key, record))
-    app.add_routes(conversation_routes(clock, Conversation(audit), typed, key, record))
-    app.add_routes(backlog_routes(Lit(children, environment), store, key, record))
-    app.add_routes(gallery_routes(clock, gallery, key, record))
-    app.add_routes(wake_routes(clock, gallery.wake, models, runtime, key, record))
+    app.add_routes(phone_routes(clock, phone, token, record))
+    app.add_routes(brain_routes(clock, brain, token, record))
+    app.add_routes(conversation_routes(clock, Conversation(audit), typed, token, record))
+    app.add_routes(backlog_routes(Lit(children, environment), store, token, record))
+    app.add_routes(gallery_routes(clock, gallery, token, record))
+    app.add_routes(wake_routes(clock, gallery.wake, models, runtime, token, record))
     return app
 
 

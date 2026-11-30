@@ -99,7 +99,7 @@ from hands.voice.listening import Driving, Listening
 from hands.voice.modelswitch import Switches
 from hands.voice.naming import NAME_INSTRUCTION, NAME_TIMEOUT_SECONDS, keep_naming
 from hands.voice.narrator import HeldSummaries, attending, narrate
-from hands.voice.phoneaddress import phone_key, tailnet
+from hands.voice.phoneaddress import phone_token, tailnet
 from hands.voice.phonepage import phone_pages, serve_phone
 from hands.voice.pinnedfile import PinnedCache
 from hands.voice.pipeline import Voice, VoiceConfig, build_voice
@@ -758,8 +758,8 @@ async def converse(
                 after_move(await voice.phone.moves.get())
 
         try:
-            # The key every page and `hands phone` share, made once here if no run has made it.
-            key = phone_key(clock, home)
+            # The token every page and `hands phone` share, made once here if no run has made it.
+            token = phone_token(clock, home)
             # [LAW:no-silent-failure] the phone's turn detector is loaded before its page is answered, as the desk's is before it hears:
             # one that cannot be is the run's failure, and never a wake that fails as it is heard.
             # Any of them failing ends the others, and the phone task with them.
@@ -781,7 +781,7 @@ async def converse(
                             lambda text: voice.worker.queue_frame(Typed(text=text)),
                             store,
                             home.audit,
-                            key,
+                            token,
                             record,
                             environment,
                             gallery,

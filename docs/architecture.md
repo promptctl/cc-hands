@@ -2278,8 +2278,8 @@ brain's one stop (`Brain.interrupt`, Escape then Ctrl-C with its input held), wh
 `BrainStopped`: never said as a failure, and an `AlreadyEnded` for a turn the brain has moved on
 from. A turn stopped before any block of its reply ended is gone from the brain's history (Escape
 gives the prompt back to the input, and the Ctrl-C empties it), so what it asked is told the brain
-with its next turn. Both routes are served beside the phone's page under its key
-(`hands.voice.keyed`): `GET /brain?seen=<version>` and `POST /brain/stop`. A read that has seen the
+with its next turn. Both routes are served beside the phone's page under its token
+(`hands.voice.bearerroute`): `GET /brain?seen=<version>` and `POST /brain/stop`. A read that has seen the
 work waits until it changes, by the conversation page's loop in `hands.voice.longpoll`, a look being
 a digest of what the stage holds in memory. Each read is one `brain.read` event, with what the brain was doing, how many calls
 it ran, and the wait's facts; each Stop one `brain.stop`, with the turn it named and what came of it.
@@ -2291,7 +2291,7 @@ count, the wake word's button) is the document's, with a row of views under it: 
 top of its scroll, melting into a bar across the top as that view scrolls (`views/call.js`), and the bar on every other view; `hero.js` is the one writer of its shape. `ROW` in `hands.voice.phonepage` is the one place that says which
 views there are: hands draws the row from it into `app.html`, answers each path of an in-app view with the document
 (`no-store`), and serves the scripts the app is made of, so `app.js` mounts the module each link names. `app.js` mounts
-the view of `location.pathname` as `mount(root, route, signal)`; a tap on a view is `history.pushState` with the phone's key
+the view of `location.pathname` as `mount(root, route, signal)`; a tap on a view is `history.pushState` with the phone's token
 kept in the fragment, and the back gesture is `popstate`, so neither unloads the document or touches the call. A reload
 ends the call (`pagehide`) and comes back at the same view with Connect. A page the row does not yet hold as a view (at
 present the conversation and the gallery) is served at its own path and opened in a tab, as before. A view's reads run on its
@@ -2317,8 +2317,8 @@ way to it. `tests/test_handsjs.py` runs the module in QuickJS.
 
 **The conversation page is the log's conversation, with a box to type in**
 (`hands.voice.conversationpage`). It is served beside the phone's page, on its port and
-addresses, at `/conversation`, and asks for the phone's key the same way (`carries_key`
-in `hands.voice.phoneaddress`, the one check of it). It shows the newest 200 moments of
+addresses, at `/conversation`, and asks for the phone's token the same way (`bearer_only`
+in `hands.voice.bearerroute`, over `hands.core.bearer.bears`, the one check of it). It shows the newest 200 moments of
 the audit log as `hands recall` folds them (`hands.sessions.recall.Moments`): what the
 user said, what hands said, what was sent to a session and answered there, and each
 tool hands called (its `tool.run` event), whose arguments and result open on request.
@@ -2337,12 +2337,12 @@ moments it gave. Each send is one `conversation.typed` event, with how many char
 were typed. A request without the key or with no words is refused, and its event says why.
 
 **The backlog page is a project's lit backlog, ordered by dragging** (`hands.voice.backlogpage`).
-It is served beside the conversation page, at `/backlog?project=<directory>`, under the same key.
+It is served beside the conversation page, at `/backlog?project=<directory>`, under the same token.
 Every read is `sighted` (`hands.voice.summaries`), the one read of a backlog the `read_backlog`
 tool makes too: the backlog lit lists, read fresh, each ticket's summary from the summary store, and, while
 any ticket has no summary, the project is asked for to be summarised in the background, once however its path is
-spelled. Every keyed route of the pages beside the phone's checks the key in one place
-(`hands.voice.keyed`). The page draws the backlog's roots in the order lit lists them: lit's roots in rank order, and
+spelled. Every route of the pages beside the phone's checks the token in one place
+(`hands.voice.bearerroute`). The page draws the backlog's roots in the order lit lists them: lit's roots in rank order, and
 a ticket inside an epic lit closed or archived in that epic's place; each over its children, with the summary where one is said and never the description.
 lit ranks a ticket only among those inside the same parent (`Backlog.above`: a parent lit keeps,
 in the backlog, closed, or archived; one deleted frames nothing), and a rank across parents is not refused by lit: it
@@ -2425,9 +2425,9 @@ certificate would not load, fails in Tailscale's words or the certificate's and 
 one served. While a certificate is served, Tailscale is asked again daily; while none is, as
 at a login where Tailscale is still starting, it is asked again a minute on, the wait
 with exponential backoff on each refusal, up to a day. The page is open to anyone who reaches the port; a call is not: an
-offer must carry the phone's key, a secret in the home that travels in the page
+offer must carry the phone's token, a secret in the home that travels in the page
 address's fragment, which a browser never sends with the page request. `hands phone`
-prints the addresses with the key, the first as a QR code. aiortc never notices a
+prints the addresses with the token, the first as a QR code. aiortc never notices a
 browser closed outright, so a page that sends nothing for `IDLE_TIMEOUT_SECONDS` is hung up:
 it sends a message every 20 ms for as long as it is open. Those messages are the pipeline's clock, each one a frame, and
 what is in one depends on whether a turn is open: inside a turn, the microphone as 16-bit audio; outside one, a `quiet`,

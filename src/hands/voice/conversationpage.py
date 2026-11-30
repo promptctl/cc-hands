@@ -3,7 +3,7 @@ each tool hands called, with a box to type to hands in.
 
 It is served beside the phone's page, on its port and its addresses (`hands.voice.phonepage`), so a phone or the desk's
 browser opens it from the address `hands phone` prints with `conversation` on its path. The page is open to anyone who
-can reach the port; what it reads and sends is not: each request carries the phone's key, which the page takes from its
+can reach the port; what it reads and sends is not: each request carries the phone's token, which the page takes from its
 address's fragment as the phone's page does.
 
 [LAW:one-source-of-truth] the conversation is the log's, folded into moments as `hands recall` folds it
@@ -25,7 +25,7 @@ from hands.sessions.audit import Record, past
 from hands.sessions.payload import Rejected
 from hands.sessions.recall import Moment, Moments, Reading
 from hands.sessions.wide import annotate, count, fail
-from hands.voice.keyed import keyed
+from hands.voice.bearerroute import bearer_only
 from hands.voice.longpoll import page_left, waited
 
 # How many of the newest moments a page is given: an hour's talk and more, never the whole log.
@@ -95,7 +95,7 @@ def parse_typed(body: bytes) -> str:
 
 
 def conversation_routes(
-    clock: Clock, conversation: Conversation, typed: Callable[[str], Awaitable[None]], key: str, record: Record
+    clock: Clock, conversation: Conversation, typed: Callable[[str], Awaitable[None]], token: str, record: Record
 ) -> list[web.RouteDef]:
     """The page, the read of the conversation, and the words typed into it.
 
@@ -112,7 +112,7 @@ def conversation_routes(
     async def shown(_request: web.Request) -> web.Response:
         return web.Response(text=page, content_type="text/html", headers={"Cache-Control": "no-store"})
 
-    @keyed(clock, "conversation.read", record, key, counts=("moments",))
+    @bearer_only(clock, "conversation.read", record, token, counts=("moments",))
     async def read(request: web.Request) -> web.Response:
         try:
             seen = parse_seen(request.query.get("seen"))
@@ -124,7 +124,7 @@ def conversation_routes(
         count(moments=len(read["shown"]["moments"]))
         return web.json_response(read)
 
-    @keyed(clock, "conversation.typed", record, key)
+    @bearer_only(clock, "conversation.typed", record, token)
     async def sent(request: web.Request) -> web.Response:
         try:
             text = parse_typed(await request.read())

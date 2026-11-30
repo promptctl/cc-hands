@@ -17,8 +17,8 @@ from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice import ortweb
+from hands.voice.bearerroute import NO_TOKEN
 from hands.voice.clips import PRE_ROLL_SECONDS
-from hands.voice.keyed import UNKEYED
 from hands.voice.ortweb import FILES
 from hands.voice.phonewake import KEPT_A_YEAR, SCRIPTS, wake_routes
 from hands.voice.pinnedfile import Mismatch, PinnedCache
@@ -27,9 +27,9 @@ from hands.voice.wakeword import THRESHOLD, Pretrained, Trained, Word
 
 pytestmark = pytest.mark.outside
 
-KEY = "the-phones-key"
+TOKEN = "the-phones-token"
 JARVIS = PRETRAINED["Hey Jarvis"]
-AUTHORISED = {"Authorization": f"Bearer {KEY}"}
+AUTHORISED = {"Authorization": f"Bearer {TOKEN}"}
 # What each file is, as the stand-in fetch writes it: the bytes say which file it is.
 RUNTIME = {file.pin.name: f"the contents of {file.pin.name}".encode() for file in FILES}
 SCRIPT, WASM = (file.pin.name for file in FILES)
@@ -56,7 +56,7 @@ async def serving(tmp_path: Path, word: Word) -> AsyncGenerator[Served]:
             word,
             WakeModels(tmp_path / "models", VirtualClock(), models),
             PinnedCache(tmp_path / "runtime", VirtualClock(), runtime),
-            KEY,
+            TOKEN,
             recorded.append,
         )
     )
@@ -137,7 +137,7 @@ async def test_a_runtime_not_the_one_pinned_is_refused_in_hands_words_as_what_as
 async def test_the_settings_and_the_models_are_the_phones_alone(served: Served) -> None:
     for path in ("/wake/settings", *(f"/wake/models/{role}" for role in ROLES)):
         response = await served.client.get(path)
-        assert (response.status, await response.text()) == (401, UNKEYED)
+        assert (response.status, await response.text()) == (401, NO_TOKEN)
     assert [event.outcome for event in served.events("phone.wake.settings")] == ["failed"]
     assert [event.outcome for event in served.events("phone.wake.model")] == ["failed"] * 3
     assert (served.runtime.calls, served.models.calls) == ([], [])

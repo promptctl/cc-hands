@@ -29,11 +29,11 @@ from test_conversationpage import set_trigger
 
 from hands.clock import SYSTEM
 from hands.sessions.audit import Replied, Transcribed
+from hands.voice.bearerroute import NO_TOKEN
 from hands.voice.clips import PRE_ROLL_SECONDS, Clip
-from hands.voice.keyed import UNKEYED
 from hands.voice.milestone import ClipDiscarded, ClipOpened, TurnUnopened
 from hands.voice.phone import CallLeft
-from hands.voice.phoneaddress import keyed_address
+from hands.voice.phoneaddress import address_with_token
 from hands.voice.phonepage import APP_PATHS, ROW
 from hands.voice.pinnedfile import Fetch, Kept, Mismatch, Pin
 from hands.voice.ptt import GateWritten, KeyedAudio
@@ -504,9 +504,9 @@ async def test_a_rate_that_is_not_a_rate_is_refused_by_the_detector_in_words(bro
 async def test_a_page_opened_without_the_phones_key_is_told_so_by_hands_and_says_it_cannot_listen(
     browser: Opened, hands: Hands
 ) -> None:
-    page = await browser.open(keyed_address(str(hands.server.make_url("/")), "not-the-phones-key"))
+    page = await browser.open(address_with_token(str(hands.server.make_url("/")), "not-the-phones-token"))
     await detecting(page)
-    assert await page.evaluate("events") == [{"kind": "failed", "why": UNKEYED}]
+    assert await page.evaluate("events") == [{"kind": "failed", "why": NO_TOKEN}]
 
 
 # The phone as one app: a tap on a view, or the back gesture, moves between the app's views and never unloads the document

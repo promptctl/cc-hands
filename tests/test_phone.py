@@ -72,7 +72,7 @@ from hands.voice.phoneaddress import (
     Untailed,
     not_after,
     own_certificate,
-    phone_key,
+    phone_token,
     server_context,
 )
 from hands.voice.phonepage import APP_PATHS, APP_SCRIPTS, ROW, InApp, app_page, phone_pages
@@ -96,7 +96,7 @@ def unused_wake(home: Home) -> tuple[WakeModels, PinnedCache]:
     return WakeModels(home.wake_word, SYSTEM), PinnedCache(home.onnx_runtime, SYSTEM)
 
 
-KEY = "the-phone-key"
+TOKEN = "the-phones-token"
 PAGE_RATE = 48000
 # Twenty milliseconds of the page's microphone, as one message: loud, then the same length of silence.
 LOUD = (np.full(PAGE_RATE // 50, 8000, dtype=np.int16)).tobytes()
@@ -834,7 +834,7 @@ async def page_server(tmp_path: Path) -> AsyncGenerator[Served, None]:
                 nobody_types,
                 SummaryStore(Summaries(home.summaries)),
                 home.audit,
-                KEY,
+                TOKEN,
                 recorded.append,
                 {},
                 unused_gallery(),
@@ -925,19 +925,19 @@ async def test_the_script_the_pages_ask_hands_through_is_served_to_anyone_and_ne
 
 
 @pytest.mark.outside
-async def test_an_offer_without_the_phone_key_is_refused_and_recorded(page_server: Served) -> None:
+async def test_an_offer_without_the_phone_token_is_refused_and_recorded(page_server: Served) -> None:
     client, phone, key, recorded = page_server
     page, offer = await a_page(FIRST, Doorbell())
     body = offered(offer)
     refused = await client.post("/offer", data=body, headers={"Authorization": "Bearer guessed"})
     assert refused.status == 401
     [event] = calls(recorded)
-    assert (event.outcome, event.error, event.parent_id) == ("failed", "offered without the phone's key", None)
-    assert dict(event.facts) == {"remote": "127.0.0.1", "ended": CallRefused("offered without the phone's key")}
+    assert (event.outcome, event.error, event.parent_id) == ("failed", "offered without the phone's token", None)
+    assert dict(event.facts) == {"remote": "127.0.0.1", "ended": CallRefused("offered without the phone's token")}
     # Nothing from the phone moved the gate or was received: with no call, hands is at the desk, and the gate as it began.
     assert phone.moves.empty()
     assert key.gate == Gate()
-    taken = await client.post("/offer", data=body, headers={"Authorization": f"Bearer {KEY}"})
+    taken = await client.post("/offer", data=body, headers={"Authorization": f"Bearer {TOKEN}"})
     assert taken.status == 200
     await page.peer.setRemoteDescription(RTCSessionDescription(**await taken.json()))
     async with asyncio.timeout(10):
@@ -951,7 +951,7 @@ async def test_an_offer_without_the_phone_key_is_refused_and_recorded(page_serve
 @pytest.mark.outside
 async def test_an_offer_that_is_no_offer_is_refused_and_is_one_event_saying_why(page_server: Served) -> None:
     client, _, _, recorded = page_server
-    refused = await client.post("/offer", data="{}", headers={"Authorization": f"Bearer {KEY}"})
+    refused = await client.post("/offer", data="{}", headers={"Authorization": f"Bearer {TOKEN}"})
     assert refused.status == 400
     [event] = calls(recorded)
     assert (event.outcome, event.error, event.facts["ended"]) == (
@@ -975,7 +975,7 @@ async def test_an_offer_that_does_not_say_which_page_asks_what_is_refused(
     page_server: Served, body: dict[str, object]
 ) -> None:
     client, _, _, recorded = page_server
-    refused = await client.post("/offer", data=json.dumps(body), headers={"Authorization": f"Bearer {KEY}"})
+    refused = await client.post("/offer", data=json.dumps(body), headers={"Authorization": f"Bearer {TOKEN}"})
     assert refused.status == 400
     [event] = calls(recorded)
     assert event.facts["ended"] == CallRefused(await refused.text())
@@ -985,12 +985,12 @@ async def test_an_offer_that_does_not_say_which_page_asks_what_is_refused(
 async def test_a_resume_the_page_server_declines_is_a_conflict_the_page_can_tell_apart(page_server: Served) -> None:
     client, _, key, recorded = page_server
     taker, offer = await a_page(FIRST, Doorbell())
-    taken = await client.post("/offer", data=offered(offer), headers={"Authorization": f"Bearer {KEY}"})
+    taken = await client.post("/offer", data=offered(offer), headers={"Authorization": f"Bearer {TOKEN}"})
     await taker.peer.setRemoteDescription(RTCSessionDescription(**await taken.json()))
     async with asyncio.timeout(10):
         await patiently(lambda: key.gate.place == "phone", lambda: key.gate.place)
     _, resumed = await a_page(Asked("another page", "resume"), Doorbell())
-    declined = await client.post("/offer", data=offered(resumed), headers={"Authorization": f"Bearer {KEY}"})
+    declined = await client.post("/offer", data=offered(resumed), headers={"Authorization": f"Bearer {TOKEN}"})
     assert declined.status == 409
     assert calls(recorded)[-1].facts["ended"] == CallDeclined()
     await taker.peer.close()
@@ -1002,7 +1002,7 @@ async def test_an_offer_whose_body_cannot_be_read_is_one_failed_event_saying_wha
     unread = await client.post(
         "/offer",
         data=b"\xff\xfe",
-        headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json; charset=utf-8"},
+        headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json; charset=utf-8"},
     )
     assert unread.status == 500
     [event] = calls(recorded)
@@ -1197,7 +1197,7 @@ async def _served(
         nobody_types,
         SummaryStore(Summaries(home.summaries)),
         home.audit,
-        phone_key(SYSTEM, home),
+        phone_token(SYSTEM, home),
         recorded.append,
         {},
         unused_gallery(),
@@ -1350,7 +1350,7 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
         typed.append(text)
 
     home = Home(tmp_path)
-    key = phone_key(SYSTEM, home)
+    key = phone_token(SYSTEM, home)
     serving = asyncio.create_task(
         phonepage.serve_phone(
             SYSTEM,
@@ -1452,7 +1452,7 @@ async def test_a_read_the_page_leaves_waiting_at_hands_ends_there_saying_the_pag
         speaking=lambda: False,
     )
     home = Home(tmp_path)
-    key = phone_key(SYSTEM, home)
+    key = phone_token(SYSTEM, home)
     brain = IdleBrain()
     serving = asyncio.create_task(
         phonepage.serve_phone(
@@ -1537,7 +1537,7 @@ async def test_a_deed_whose_phone_goes_away_before_it_is_answered_runs_to_its_en
         typed.append(text)
 
     home = Home(tmp_path)
-    key = phone_key(SYSTEM, home)
+    key = phone_token(SYSTEM, home)
     serving = asyncio.create_task(
         phonepage.serve_phone(
             SYSTEM,
@@ -1591,22 +1591,36 @@ async def test_a_deed_whose_phone_goes_away_before_it_is_answered_runs_to_its_en
     await phone.stop()
 
 
-def test_the_phone_key_is_made_once_readable_by_the_user_alone(tmp_path: Path) -> None:
+def test_the_phone_token_is_made_once_readable_by_the_user_alone(tmp_path: Path) -> None:
     home = Home(tmp_path)
-    key = phone_key(SYSTEM, home)
-    assert key
-    assert phone_key(SYSTEM, home) == key
-    assert (home.phone / "key").stat().st_mode & 0o777 == 0o600
+    token = phone_token(SYSTEM, home)
+    assert token
+    assert phone_token(SYSTEM, home) == token
+    assert (home.phone / "token").stat().st_mode & 0o777 == 0o600
     # Nothing is left beside it from its making.
-    assert [path.name for path in home.phone.iterdir()] == ["key"]
+    assert [path.name for path in home.phone.iterdir()] == ["token"]
 
 
-def test_a_key_file_that_holds_no_key_lets_no_call_in(tmp_path: Path) -> None:
+def test_a_token_file_that_holds_no_token_lets_no_call_in(tmp_path: Path) -> None:
     home = Home(tmp_path)
     home.phone.mkdir(parents=True)
-    (home.phone / "key").write_text("\n")
-    with pytest.raises(Rejected, match="holds no key"):
-        phone_key(SYSTEM, home)
+    (home.phone / "token").write_text("\n")
+    with pytest.raises(Rejected, match="holds no token"):
+        phone_token(SYSTEM, home)
+
+
+def test_a_token_a_hands_from_before_kept_as_key_is_the_token_after_so_a_phone_paired_then_still_connects(
+    tmp_path: Path,
+) -> None:
+    home = Home(tmp_path)
+    home.phone.mkdir(parents=True)
+    (home.phone / "key").write_text("paired before the upgrade\n")
+    (home.phone / "key").chmod(0o600)
+    assert phone_token(SYSTEM, home) == "paired before the upgrade"
+    # Moved to its name once, readable by the user alone as it was, and read there from then on.
+    assert [path.name for path in home.phone.iterdir()] == ["token"]
+    assert (home.phone / "token").stat().st_mode & 0o777 == 0o600
+    assert phone_token(SYSTEM, home) == "paired before the upgrade"
 
 
 def test_hands_own_certificate_is_kept_until_near_its_end_and_made_again_then(tmp_path: Path) -> None:

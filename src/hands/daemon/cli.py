@@ -207,7 +207,7 @@ def show_phone(children: Children, home: Home) -> exits.Exit:
     """Print every address the phone's page opens at, and the first as a QR code a phone's camera opens."""
     import segno
 
-    from hands.voice.phoneaddress import Untailed, lan_addresses, page_urls, phone_key, tailnet_name
+    from hands.voice.phoneaddress import Untailed, lan_addresses, page_urls, phone_token, tailnet_name
 
     # The name alone: the certificate is the daemon's to ask Tailscale for, as it serves the page.
     name = asyncio.run(tailnet_name(children))
@@ -218,11 +218,11 @@ def show_phone(children: Children, home: Home) -> exits.Exit:
         case str():
             pass
     try:
-        key = phone_key(children.clock, home)
+        token = phone_token(children.clock, home)
     except Rejected as error:
-        wide.annotate(phone_key=str(error))
+        wide.annotate(phone_token=str(error))
         return refused("hands", 1, str(error))
-    urls = page_urls(name, lan_addresses(), key)
+    urls = page_urls(name, lan_addresses(), token)
     wide.annotate(addresses=len(urls))
     if not urls:
         return refused("hands", 1, "this machine has no address a phone can reach.")
@@ -397,7 +397,7 @@ def main(
     )
     commands.add_parser(
         "phone",
-        help="print the addresses a phone opens hands' talk page at, the tailnet's first as a QR code, each carrying the phone's key",
+        help="print the addresses a phone opens hands' talk page at, the tailnet's first as a QR code, each carrying the phone's token",
     )
     filing_tickets = commands.add_parser(
         "file-tickets",

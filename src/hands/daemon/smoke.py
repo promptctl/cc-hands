@@ -51,7 +51,7 @@ from hands.sessions.wrapper import EVERY_RUN
 from hands.threads import off_loop
 from hands.voice import clips, mlxthread, transcription
 from hands.voice.phone import silence_message
-from hands.voice.phoneaddress import PHONE_PORT, phone_key
+from hands.voice.phoneaddress import PHONE_PORT, phone_token
 
 # Each stage of the pipeline, in the order the turns reach it: hands running; a session started from the `claude` on
 # PATH joined to hands under fritter; the call up; the user's words heard as text; hands answering aloud about the
@@ -474,7 +474,7 @@ async def _joined(smoked: Run, folder: Path, claude: str, session: ClaudeCode) -
 
 
 async def _called(home: Home, caller: Caller) -> None:
-    """The call up, as the page puts it up: its offer answered with the phone's key, and its channel open."""
+    """The call up, as the page puts it up: its offer answered with the phone's token, and its channel open."""
     opened = asyncio.Event()
     caller.channel.on("open", opened.set)
     caller.peer.addTransceiver("audio", direction="recvonly")
@@ -498,7 +498,7 @@ async def _called(home: Home, caller: Caller) -> None:
                     "page": "the smoke test",
                     "claim": "take",
                 },
-                headers={"Authorization": bearer(phone_key(caller.clock, home))},
+                headers={"Authorization": bearer(phone_token(caller.clock, home))},
                 ssl=trusted,
             ) as answered,
         ):

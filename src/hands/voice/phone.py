@@ -80,7 +80,7 @@ class Asked:
 
 @dataclass(frozen=True)
 class CallRefused:
-    """The page's offer was not taken: it came without the phone's key, or was no offer."""
+    """The page's offer was not taken: it came without the phone's token, or was no offer."""
 
     why: str
 

@@ -22,11 +22,11 @@ from hands.sessions.audit import AuditLog, Entry
 from hands.sessions.home import Home
 from hands.sessions.summaries import Summaries
 from hands.virtualclock import VirtualClock
+from hands.voice.bearerroute import Handler
 from hands.voice.gallerypage import Gallery
-from hands.voice.keyed import Handler
 from hands.voice.modelswitch import Switches
 from hands.voice.phone import Phone
-from hands.voice.phoneaddress import keyed_address, phone_key
+from hands.voice.phoneaddress import address_with_token, phone_token
 from hands.voice.phonepage import phone_pages
 from hands.voice.pinnedfile import Fetch, PinnedCache
 from hands.voice.ptt import GateWritten, KeyedAudio, PushToTalk
@@ -48,7 +48,7 @@ class Hands:
     """hands as its pages reach it: the routes it serves the phone, on a port of the test's own, and the fakes behind them."""
 
     server: BaseTestServer
-    key: str
+    token: str
     phone: Phone
     brain: Brain
     typed: list[str]
@@ -72,8 +72,8 @@ class Hands:
             await self.bell.until(check)
 
     def address(self, path: str, **query: str) -> str:
-        """`path` on this server, carrying the phone's key as `hands phone` prints it."""
-        return keyed_address(str(self.server.make_url(path).with_query(query)), self.key)
+        """`path` on this server, carrying the phone's token as `hands phone` prints it."""
+        return address_with_token(str(self.server.make_url(path).with_query(query)), self.token)
 
 
 @pytest.fixture
@@ -87,7 +87,7 @@ def wake_models(request: pytest.FixtureRequest, models: Path, tmp_path: Path) ->
 @pytest.fixture
 async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> AsyncGenerator[Hands]:
     home = Home(tmp_path / "hands")
-    key = phone_key(SYSTEM, home)
+    token = phone_token(SYSTEM, home)
     bell, recorded = Doorbell(), list[Entry]()
     record = bell.after(recorded.append)
     gate = PushToTalk(SYSTEM, lambda _: None)
@@ -115,7 +115,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> 
         typing,
         SummaryStore(Summaries(home.summaries)),
         home.audit,
-        key,
+        token,
         record,
         dict(os.environ),
         gallery,
@@ -138,7 +138,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> 
 
     async with consuming(gate, kept), TestServer(pages) as server:
         yield Hands(
-            server, key, phone, brain, typed, a_log(home.audit), voices, requests, recorded, gate, received, bell
+            server, token, phone, brain, typed, a_log(home.audit), voices, requests, recorded, gate, received, bell
         )
         await phone.stop()
 
