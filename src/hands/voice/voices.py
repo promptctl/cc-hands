@@ -35,7 +35,7 @@ from hands.sessions.payload import Rejected
 from hands.sessions.wide import begun
 from hands.voice.echo import seconds
 from hands.voice.library import Found, Library, address
-from hands.voice.player import LineFrame, Lines, LineText, Unsaid, line_frame
+from hands.voice.player import LineFrame, Lines, LineText, SkippedLine, line_frame
 from hands.voice.spoken import SpokenForm
 from hands.voice.synthesis import Made, SpeakingIn, Synthesis
 from hands.voice.voicechoice import VOICES, Chosen, LibraryVoice, SampleLine, Saved, keep, spoken
@@ -218,7 +218,7 @@ class SaidInTTS(PocketTTSService):
     call, so no change falls between the two. Nothing reads the service's voice after the fact.
 
     It also hands each line of hands' on still whose it is, as the `LineText` Pipecat pushes ahead of its audio, and says
-    which it dropped (`Unsaid`).
+    which it skipped (`SkippedLine`).
     """
 
     # The line whose LineFrame is being made into speech, for the one call that makes it (`_push_tts_frames`): None while
@@ -245,7 +245,7 @@ class SaidInTTS(PocketTTSService):
     async def _push_tts_frames(self, src_frame: AggregatedTextFrame, *args: Any, **kwargs: Any) -> None:
         # [LAW:types-are-the-program] Pipecat makes a LineFrame's sentence afresh, of its text alone, and pushes on the very
         # frame it hands this, marked `will_be_spoken` once past its gates: so the line rides that frame, and whether the
-        # speaker dropped it is Pipecat's own answer, never a guess at its gates.
+        # speaker skipped it is Pipecat's own answer, never a guess at its gates.
         match self._making:
             case None:
                 await super()._push_tts_frames(src_frame, *args, **kwargs)
@@ -253,7 +253,7 @@ class SaidInTTS(PocketTTSService):
                 said = LineText(src_frame.text, src_frame.aggregated_by, raw_text=src_frame.raw_text, line=line)
                 await super()._push_tts_frames(said, *args, **kwargs)
                 if not said.will_be_spoken:
-                    await self.push_frame(Unsaid(line))
+                    await self.push_frame(SkippedLine(line))
 
     def __init__(self, clock: Clock, **settings: Any) -> None:
         super().__init__(**settings)  # (Pipecat leaves its kwargs untyped)

@@ -76,7 +76,7 @@ async def test_a_word_the_user_trained_whose_model_is_not_there_is_unserved_nami
     missing = tmp_path / "mine" / "hey_hands.onnx"
     with pytest.raises(Unserved, match=f"no wake word model at {missing}") as unserved:
         await WakeModels(tmp_path / "models", VirtualClock(), Fetching()).ensured(Trained("Hey Hands", missing))
-    assert not unserved.value.passing
+    assert not unserved.value.transient
 
 
 @pytest.mark.parametrize(

@@ -100,7 +100,7 @@ def topic_of(step: Sectioned) -> Topic:
 
 @dataclass(frozen=True)
 class Segment:
-    """One thing the narration can say, and everything it was made from.
+    """One thing the summary can say, and everything it was made from.
 
     `text` is what plays. `covers` and `delta` are what it was cut from, kept so a segment can be opened into a
     longer telling without going back to the transcript, and so that `refs` is derived rather than stored: the
@@ -128,8 +128,8 @@ def opened(segment: Segment, budget: Budget) -> str:
 
 
 @dataclass(frozen=True)
-class Narration:
-    """A turn's narration tree: what hands hands the model of it at Stop, and what is there to be opened afterwards.
+class SummaryTree:
+    """A turn's summary tree: what hands hands the model of it at Stop, and what is there to be opened afterwards.
 
     `repository` holds nothing at all for a turn that left the repository where it found it, rather than being a
     segment that may be absent, so the caller speaks it unconditionally [LAW:dataflow-not-control-flow]. So do
@@ -169,7 +169,7 @@ class Narration:
         return (*self.interrupted, *self.repository, *self.questions, *self.settled, *self.sections, *self.subagents)
 
 
-def narration(turn: Turn, delta: Delta, subagents: tuple[Subagent, ...]) -> Narration:
+def summary_tree(turn: Turn, delta: Delta, subagents: tuple[Subagent, ...]) -> SummaryTree:
     """The tree for one turn, all of it arithmetic over the turn's steps and what git says it came to.
 
     Whether the turn asked anything, and what, is the daemon's to find, from the turn's own closing text and its
@@ -180,7 +180,7 @@ def narration(turn: Turn, delta: Delta, subagents: tuple[Subagent, ...]) -> Narr
     waiting = open_questions(turn)
     sectioned = [step for step in turn.steps if not isinstance(step, Questioned | Interruption)]
     changes = tuple(change for step in turn.steps if isinstance(step, Ran) for change in step.git)
-    return Narration(
+    return SummaryTree(
         # Said by the types, for the reason the repository is: whether the turn was stopped is a fact its record holds,
         # and a model asked for it can drop it [LAW:one-source-of-truth]. Said of a turn that ends on one: a queued
         # message that cut a tool off mid-turn let the turn go on, and it is a step.

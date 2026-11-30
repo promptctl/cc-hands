@@ -44,7 +44,7 @@
   .title small { font-weight: 400; color: var(--muted); margin-left: 6px; font-size: 12px; }
   .title .status { font-weight: 500; font-size: 12px; margin-left: 6px; padding: 0 6px; border: 1px solid var(--ring); border-radius: 9px; }
   .summary { color: var(--fg); overflow-wrap: anywhere; }
-  .summary.unsaid { color: var(--muted); font-style: italic; }
+  .summary.missing { color: var(--muted); font-style: italic; }
   .title .held { font-weight: 400; color: var(--muted); margin-left: 6px; font-size: 12px; white-space: nowrap; }
   .title .held::before { content: "▸ "; }
   .open > .card .held::before { content: "▾ "; }
@@ -244,7 +244,7 @@ function item(ticket) {
   }
   // hands' summary for the ticket; one not said yet is said to be so, and the ticket's description is never shown here.
   const summary = document.createElement("div");
-  summary.className = ticket.summary === null ? "summary unsaid" : "summary";
+  summary.className = ticket.summary === null ? "summary missing" : "summary";
   summary.textContent = ticket.summary ?? "Not summarised yet.";
   const alarmed = document.createElement("div");
   alarmed.className = "alarm";

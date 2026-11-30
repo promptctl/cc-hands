@@ -274,7 +274,7 @@
       "severity": "error"
     },
     {
-      "column": 67,
+      "column": 76,
       "path": "scripts/measure-newcomers.py",
       "name": "explicit-any-use",
       "concise_description": "The type of attribute `session` is an explicit `Any`",
@@ -2594,7 +2594,7 @@
       "column": 24,
       "path": "src/hands/brain/stage.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_unsaid` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `_say_fallback` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -2608,7 +2608,7 @@
       "column": 24,
       "path": "src/hands/brain/stage.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_unsaid` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `_say_fallback` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -2629,7 +2629,7 @@
       "column": 24,
       "path": "src/hands/brain/stage.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_unsaid` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `_say_fallback` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -11134,7 +11134,7 @@
       "column": 9,
       "path": "src/hands/voice/narrator.py",
       "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Recount | None` and is not used; assign to `_` if this is intentional",
+      "concise_description": "Result of call expression is of type `TurnSummaries | None` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -13490,7 +13490,7 @@
       "severity": "error"
     },
     {
-      "column": 53,
+      "column": 64,
       "path": "src/hands/voice/tools.py",
       "name": "implicit-reexport",
       "concise_description": "`delivery` is not exported from module `hands.voice.narrator`",
@@ -14288,14 +14288,14 @@
       "severity": "error"
     },
     {
-      "column": 38,
+      "column": 47,
       "path": "src/hands/voice/turnlife.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `detect` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 50,
+      "column": 59,
       "path": "src/hands/voice/turnlife.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `judge` is partially unknown; it contains an implicit `Any`",
@@ -14904,7 +14904,14 @@
       "severity": "error"
     },
     {
-      "column": 46,
+      "column": 44,
+      "path": "src/hands/voice/wakemodels.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 39,
       "path": "src/hands/voice/wakemodels.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -14912,13 +14919,6 @@
     },
     {
       "column": 41,
-      "path": "src/hands/voice/wakemodels.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 43,
       "path": "src/hands/voice/wakemodels.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -16192,7 +16192,7 @@
       "severity": "error"
     },
     {
-      "column": 63,
+      "column": 67,
       "path": "tests/fetches.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
@@ -20210,7 +20210,7 @@
       "severity": "error"
     },
     {
-      "column": 53,
+      "column": 64,
       "path": "tests/test_attention.py",
       "name": "implicit-reexport",
       "concise_description": "`delivery` is not exported from module `hands.voice.narrator`",
@@ -20322,14 +20322,14 @@
       "severity": "error"
     },
     {
-      "column": 52,
+      "column": 13,
       "path": "tests/test_attention.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 75,
+      "column": 36,
       "path": "tests/test_attention.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `put` is partially unknown; it contains an implicit `Any`",
@@ -25583,6 +25583,27 @@
       "path": "tests/test_brain.py",
       "name": "unused-parameter",
       "concise_description": "Parameter `session` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/test_brain_eval.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_brain_eval.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_brain_eval.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of `line` is an explicit `Any`",
       "severity": "error"
     },
     {
@@ -38305,7 +38326,7 @@
       "severity": "error"
     },
     {
-      "column": 49,
+      "column": 67,
       "path": "tests/test_engaged.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -38620,7 +38641,7 @@
       "severity": "error"
     },
     {
-      "column": 36,
+      "column": 45,
       "path": "tests/test_engaged.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -38746,7 +38767,7 @@
       "severity": "error"
     },
     {
-      "column": 36,
+      "column": 45,
       "path": "tests/test_engaged.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -38900,7 +38921,7 @@
       "severity": "error"
     },
     {
-      "column": 36,
+      "column": 45,
       "path": "tests/test_engaged.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -39187,7 +39208,7 @@
       "severity": "error"
     },
     {
-      "column": 27,
+      "column": 36,
       "path": "tests/test_engaged_models.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `detect` is partially unknown; it contains an implicit `Any`",
@@ -40339,27 +40360,6 @@
       "path": "tests/test_input_tools.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/test_intermediary.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_intermediary.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/test_intermediary.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `line` is an explicit `Any`",
       "severity": "error"
     },
     {
@@ -42649,13 +42649,6 @@
       "path": "tests/test_naming.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `str` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 56,
-      "path": "tests/test_narration.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `tuple[object, ...]` is not assignable to parameter `steps` with type `tuple[Step, ...]` in function `hands.core.turn.Turn.__init__`",
       "severity": "error"
     },
     {
@@ -49526,35 +49519,35 @@
       "severity": "error"
     },
     {
-      "column": 27,
+      "column": 25,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 26,
+      "column": 24,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 55,
+      "column": 59,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 27,
+      "column": 25,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 27,
+      "column": 25,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -49568,14 +49561,14 @@
       "severity": "error"
     },
     {
-      "column": 23,
+      "column": 21,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 27,
+      "column": 25,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -49589,7 +49582,7 @@
       "severity": "error"
     },
     {
-      "column": 42,
+      "column": 40,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -49603,7 +49596,7 @@
       "severity": "error"
     },
     {
-      "column": 27,
+      "column": 25,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -49617,14 +49610,14 @@
       "severity": "error"
     },
     {
-      "column": 73,
+      "column": 77,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 59,
+      "column": 63,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -49638,7 +49631,7 @@
       "severity": "error"
     },
     {
-      "column": 41,
+      "column": 39,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -49659,7 +49652,7 @@
       "severity": "error"
     },
     {
-      "column": 43,
+      "column": 41,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -49778,7 +49771,7 @@
       "severity": "error"
     },
     {
-      "column": 49,
+      "column": 53,
       "path": "tests/test_pinnedfile_served.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -50128,7 +50121,7 @@
       "severity": "error"
     },
     {
-      "column": 32,
+      "column": 33,
       "path": "tests/test_playback.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
@@ -63344,6 +63337,13 @@
       "severity": "error"
     },
     {
+      "column": 59,
+      "path": "tests/test_summarytree.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `tuple[object, ...]` is not assignable to parameter `steps` with type `tuple[Step, ...]` in function `hands.core.turn.Turn.__init__`",
+      "severity": "error"
+    },
+    {
       "column": 89,
       "path": "tests/test_synthesis.py",
       "name": "implicit-reexport",
@@ -66410,7 +66410,7 @@
       "severity": "error"
     },
     {
-      "column": 65,
+      "column": 73,
       "path": "tests/test_talking_over.py",
       "name": "explicit-any",
       "concise_description": "Explicit `Any` is not allowed",
@@ -71387,7 +71387,7 @@
       "severity": "error"
     },
     {
-      "column": 24,
+      "column": 33,
       "path": "tests/test_voiceturn.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
@@ -71408,7 +71408,7 @@
       "severity": "error"
     },
     {
-      "column": 24,
+      "column": 33,
       "path": "tests/test_voiceturn.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
@@ -71786,7 +71786,7 @@
       "severity": "error"
     },
     {
-      "column": 89,
+      "column": 91,
       "path": "tests/test_whisper.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `transcribed` is partially unknown; it contains an implicit `Any`",
@@ -71989,7 +71989,7 @@
       "severity": "error"
     },
     {
-      "column": 86,
+      "column": 88,
       "path": "tests/test_whisper_takes.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `transcribed` is partially unknown; it contains an implicit `Any`",

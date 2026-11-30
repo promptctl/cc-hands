@@ -87,7 +87,7 @@ class Rig:
     def __init__(self, verdicts: list[bool] | None = None) -> None:
         self.clock = VirtualClock()
         self.recorded: list[Entry] = []
-        self.ears = Listening([] if verdicts is None else verdicts)
+        self.turn_detector = Listening([] if verdicts is None else verdicts)
         self.key = PushToTalk(self.clock, self.recorded.append)
         self.page = Page(self.clock, self.key, self.recorded.append)
         self.key.go("phone")
@@ -95,7 +95,9 @@ class Rig:
         self.driving: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
-        self.driving = asyncio.create_task(drive(self.clock, self.key, self.page, self.ears, self.recorded.append))
+        self.driving = asyncio.create_task(
+            drive(self.clock, self.key, self.page, self.turn_detector, self.recorded.append)
+        )
         await settled()
 
     async def stop(self) -> None:
@@ -121,19 +123,19 @@ async def test_a_wakes_turn_hears_only_from_the_wake_on_and_is_sent_by_smart_tur
     await rig.hear(b"S", b"q")
     rig.page.says(Wake(0.9))
     await settled()
-    assert rig.ears.detected == []
-    assert rig.ears.afreshed == 1
+    assert rig.turn_detector.detected == []
+    assert rig.turn_detector.resets == 1
     # The page's wake is the press the turn is the answer to.
     assert rig.page.call.pressing == {0: 1}
     await rig.hear(b"q", b"s", b"S", b"q")
     await rig.stop()
-    assert rig.ears.detected == [b"q", b"s", b"S", b"q"]
+    assert rig.turn_detector.detected == [b"q", b"s", b"S", b"q"]
     assert (rig.key.gate.ended, rig.key.gate.turn_open) == (("sent",), False)
     assert rig.page.cued() == ["listen", "arm", "start", "stop"]
     [followed] = rig.events("phone.turn")
     assert (followed.outcome, followed.facts) == ("ok", {"how": "sent", "move": "stop", "ended_by": PHONE_WAKE})
     assert [event.facts["complete"] for event in rig.events("phone.judged")] == [True]
-    assert rig.ears.cleared == 1
+    assert rig.turn_detector.cleared == 1
 
 
 async def test_a_frame_captured_before_the_wake_is_not_the_wakes_however_late_it_reaches_the_driver() -> None:
@@ -147,7 +149,7 @@ async def test_a_frame_captured_before_the_wake_is_not_the_wakes_however_late_it
     rig.page.hands(Framed(resting, resting.framed(b"S", b"S", None, 16000, 1)))
     await rig.hear(b"q")
     await rig.stop()
-    assert rig.ears.detected == [b"q"]
+    assert rig.turn_detector.detected == [b"q"]
 
 
 async def test_a_wake_nothing_was_asked_after_is_thrown_away_once_ask_seconds_have_passed() -> None:
@@ -185,14 +187,14 @@ async def test_a_verdict_that_comes_back_after_a_press_took_the_turn_ends_nothin
     rig = Rig([True])
     await rig.start()
     rig.page.says(Wake(0.9))
-    rig.ears.thinking = asyncio.Event()
+    rig.turn_detector.thinking = asyncio.Event()
     await rig.hear(b"s", b"S", b"q")
     await settled()
-    assert rig.ears.judging.is_set()
+    assert rig.turn_detector.judging.is_set()
     # The page's button is pressed while Smart Turn is still thinking: the gate sends the wake's turn and opens the button's.
     rig.page.says("start")
     assert (rig.key.gate.ended, rig.key.gate.opened) == (("sent",), "phone button")
-    rig.ears.thinking.set()
+    rig.turn_detector.thinking.set()
     await settled()
     await rig.stop()
     assert rig.key.gate.turn_open
@@ -210,15 +212,15 @@ async def test_a_verdict_ends_the_turn_for_the_driver_at_once_so_the_audio_queue
     rig = Rig([True])
     await rig.start()
     rig.page.says(Wake(0.9))
-    rig.ears.thinking = asyncio.Event()
+    rig.turn_detector.thinking = asyncio.Event()
     await rig.hear(b"s", b"S", b"q")
-    assert rig.ears.judging.is_set()
+    assert rig.turn_detector.judging.is_set()
     # Two frames of the turn reach the driver while Smart Turn thinks; the verdict ends the turn before either is stepped.
     await rig.hear(b"q", b"q")
-    rig.ears.thinking.set()
+    rig.turn_detector.thinking.set()
     await settled()
     await rig.stop()
-    assert rig.ears.detected == [b"s", b"S", b"q"]
+    assert rig.turn_detector.detected == [b"s", b"S", b"q"]
     assert [event.facts["ended_by"] for event in rig.events("phone.turn")] == [PHONE_WAKE]
 
 
@@ -249,11 +251,11 @@ async def test_whatever_ends_a_wakes_turn_ends_the_drivers_following_of_it_and_t
     ends(rig)
     await settled()
     assert [event.facts for event in rig.events("phone.turn")] == [{"how": "sent", "move": "stop", "ended_by": by}]
-    assert rig.ears.cleared == 1
+    assert rig.turn_detector.cleared == 1
     # Nothing the models hear after it belongs to it: the phone's audio under the gate as it stands now is no turn of the wake's.
-    heard = list(rig.ears.detected)
+    heard = list(rig.turn_detector.detected)
     await rig.hear(b"S", b"q")
-    assert rig.ears.detected == heard
+    assert rig.turn_detector.detected == heard
     # Hands at the phone again, listening: the next wake is a turn of its own, and is heard from its start.
     rig.key.go("phone")
     rig.page.says(Level("wake word"))
@@ -262,7 +264,7 @@ async def test_whatever_ends_a_wakes_turn_ends_the_drivers_following_of_it_and_t
     rig.page.says(Wake(0.9))
     await rig.hear(b"s", b"S", b"q")
     await rig.stop()
-    assert (rig.ears.detected[len(heard) :], rig.ears.afreshed) == ([b"s", b"S", b"q"], 2)
+    assert (rig.turn_detector.detected[len(heard) :], rig.turn_detector.resets) == ([b"s", b"S", b"q"], 2)
     assert rig.key.gate.ended[-1:] == ("sent",)
     assert not rig.key.gate.turn_open
 
@@ -277,7 +279,7 @@ async def test_a_wake_the_gate_refused_leaves_the_driver_with_no_turn() -> None:
     rig.page.says(Wake(0.9))
     await rig.hear(b"s", b"S", b"q")
     await rig.stop()
-    assert rig.ears.detected == []
+    assert rig.turn_detector.detected == []
     assert rig.events("phone.turn") == []
     assert rig.key.gate.ended == ()
     assert [(event.facts["opened"], event.facts["press"]) for event in rig.events("phone.wake")] == [(False, 1)]

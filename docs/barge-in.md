@@ -67,7 +67,7 @@ flowchart TD
     left -- "yes" --> heard{"Is the user answering a permission question they heard to its end?"}
     heard -- "yes" --> answer(["Not a barge-in: the words answer it (S4)"])
     heard -- "no" --> barge[["Barge-in (S1, S2, S3, S5)"]]
-    barge --> fates["Speech stops at once, and what went unsaid goes into the note (each thing cut off and its fate: the table below the two decisions)"]
+    barge --> fates["Speech stops at once, and what was not spoken goes into the note (each thing cut off and its fate: the table below the two decisions)"]
     fates --> note(["The next turn: the user's words, then the note"])
 ```
 
@@ -151,7 +151,7 @@ when nothing was unheard. A brain permission the turn held gets `BARGED_IN` as i
 
 > The user spoke over this turn before they could be asked, so it did not run.
 
-The brain reads the note under this instruction, `voice/intermediary_instruction.py:124`:
+The brain reads the note under this instruction, `voice/brain_instruction.py:124`:
 
 > The user cuts you off often. When they do, the [hands] note that comes with their next words says
 > what they last heard and what they did not hear, and what they did not hear is what they missed.
@@ -393,7 +393,7 @@ sequenceDiagram
 | C1 | Hands stopped at once | barge-in latency | nothing of the turn played after your first word | your ear; the cut turn's `interrupted` true, and the next turn's `asked` quoting as last heard the sentence you actually heard last |
 | C2 | Nothing is lost | context retention | everything the brain said or did after the cut is in the note the next turn's `asked` carries, every word past the last-heard sentence and every readback by its label, and the brain's transcript holds no rejected or interrupted result and your prompt intact | the cut turn's `text` against the next turn's `asked`; the brain's transcript file |
 | C3 | The correction landed | task success | the next turn's `asked` is your words followed by the note, and its `text` acts on your words | the next turn's `asked`, `text` |
-| C4 | The brain stayed coherent | conversational repair | it does not re-say what you heard, does not say you stopped or rejected anything, and does not carry on with what you said no to; what it tells you you missed comes from the note | the next turn's `text` read against the note in its `asked` and the instruction at `voice/intermediary_instruction.py:124` |
+| C4 | The brain stayed coherent | conversational repair | it does not re-say what you heard, does not say you stopped or rejected anything, and does not carry on with what you said no to; what it tells you you missed comes from the note | the next turn's `text` read against the note in its `asked` and the instruction at `voice/brain_instruction.py:124` |
 | C5 | The correction was not slow | response latency | measured and recorded | the next turn's `queued_ms` and `waited_ms` |
 
 ## A run

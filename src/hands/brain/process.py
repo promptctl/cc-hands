@@ -1299,7 +1299,7 @@ def model(clock: Clock, record: Record, told: Callable[[Story], None], took: Cal
     decided them.
 
     [LAW:one-type-per-behavior] the registry working sessions live in, another of it: its effects are the same, and of
-    them only the tellings are the brain's to hear. It works in an empty directory, so no repository is read; and what
+    them only the summaries are the brain's to hear. It works in an empty directory, so no repository is read; and what
     its turns say is the brain's stage's to say, from the wire, never what the model makes of its session.
     """
     # [LAW:one-source-of-truth] the brain's Stop held as long as its hook declares it is waited on (hookconfig).
@@ -1310,13 +1310,13 @@ def model(clock: Clock, record: Record, told: Callable[[Story], None], took: Cal
         typist=untyped,
         keyboards=unread,
         story_sink=told,
-        heard_sink=_unsaid,
+        heard_sink=_ignored,
         submitted_sink=took,
         stop_hold=TAKE_SECONDS,
     )
 
 
-def _unsaid(_heard: Heard) -> None:
+def _ignored(_heard: Heard) -> None:
     """What the brain's session would have said of its progress: the stage says the brain's turn from the wire instead."""
 
 
@@ -2402,7 +2402,7 @@ class Brain:
         """What the model applied has been heard: every telling it decided has reached `_told`, and a clear waiting on
         Claude Code to hold nothing of what it stopped reads the model again (`_told_out`).
 
-        [LAW:one-source-of-truth] the registry is read once it is drained, so the model and the tellings the brain heard
+        [LAW:one-source-of-truth] the registry is read once it is drained, so the model and the summaries the brain heard
         are one clock."""
         await self._sessions.drained(self._session.id())
         moved, self._moved = self._moved, asyncio.Event()

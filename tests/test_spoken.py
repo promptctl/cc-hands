@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from conftest import unprimed
+from conftest import unprompted
 from fakedtln import PASSING
 from loguru import logger
 from pipecat.frames.frames import (
@@ -387,7 +387,7 @@ def test_the_pipeline_puts_the_filter_where_every_utterance_crosses_it(
     monkeypatch.setattr(built, "LLMTextProcessor", Pieces)
     clock = VirtualClock()
     voice = voiced(
-        clock, tmp_path, voicechoice.Voice("cosette"), FrameProcessor(), unprimed, lambda _: None, lambda: PASSING
+        clock, tmp_path, voicechoice.Voice("cosette"), FrameProcessor(), unprompted, lambda _: None, lambda: PASSING
     )
     filters = given["text_filters"]
     assert isinstance(filters, list)

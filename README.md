@@ -1,6 +1,6 @@
 # cc-hands
 
-Hands-free control of Claude Code. You speak; an intermediary agent cleans up what you
+Hands-free control of Claude Code. You speak; an agent, the brain, cleans up what you
 said, types it into the right session, watches what comes back, and tells you about it.
 It's your hands when your own hands are otherwise occupied.
 
@@ -121,16 +121,16 @@ is not, what does it; it exits 0 only when every step is done.
    session is open in a folder named `smoke`, the run stops at `joined` and names it,
    since hands would call both sessions `smoke`.
 
-## The intermediary
+## The brain
 
-The intermediary makes the workflow eyes-free as well as hands-free: a full
+The brain makes the workflow eyes-free as well as hands-free: a full
 voice-to-voice loop that needs neither hands nor eyes. The workflow has been tested and
 works well in practice.
 
 A basic hands-free workflow involves proofreading STT output and re-reading the original
-when TTS output is garbled by special characters. The intermediary handles both. To
+when TTS output is garbled by special characters. The brain handles both. To
 proofread a message before it goes to Claude, have the agent read it back. Claude's
-output becomes an interactive surface you explore on demand. The intermediary is
+output becomes an interactive surface you explore on demand. The brain is
 designed to be fast.
 
 Follow-up works the same way: you hear a summary and ask "give me the details of that
@@ -506,7 +506,7 @@ no code name reached the ear, that what is spoken stays within its configured le
 that every number the model said is a number the turn showed. It exits 0 when every check held, 1 when one
 failed, and 2 when the model could not be reached at all.
 
-The intermediary's eval judges its next move at one moment of a conversation: the tool it
+The brain's eval judges its next move at one moment of a conversation: the tool it
 calls and with what, or what it says, held to the same spoken-form judge, or that it stays
 silent for words not meant for it. Its exit codes mean the same.
 

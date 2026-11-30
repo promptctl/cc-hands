@@ -55,7 +55,7 @@ from hands.sessions.child import SpawnedChildren
 from hands.sessions.delta import Deltas
 from hands.sessions.hooks import Hook
 from hands.sessions.reader import Reader
-from hands.sessions.tail import KEPT, StoodIn, Tails, Telling
+from hands.sessions.tail import KEPT, StoodIn, Tails, TurnSummary
 from hands.sessions.turning import Turning
 from hands.virtualclock import VirtualClock
 from hands.voice.tools import TURN_SUMMARY_BUDGET
@@ -127,8 +127,8 @@ async def followed_on(transcript: Path, *records: str) -> tuple[Tails, list[Tran
 
 
 async def turn_of(transcript: Path, closing: str | None = None) -> Turn | None:
-    telling = await (await following(transcript)).tell(SID, None, closing)
-    return None if telling is None else telling.turn
+    summary = await (await following(transcript)).tell(SID, None, closing)
+    return None if summary is None else summary.turn
 
 
 def heard(transcribed: list[Transcribed]) -> list[Transcribed]:
@@ -246,9 +246,9 @@ async def test_a_session_that_stops_before_the_catch_up_has_reached_it_is_still_
     """A turn takes seconds and the catch-up runs ten times a second, but a Stop never depends on having won that race."""
     transcript = tmp_path / "t.jsonl"
     transcript.write_text(lines(PROMPT, DONE))
-    telling = await Tails(Registry([member(transcript)])).tell(SID, None, None)
-    assert telling is not None
-    assert telling.turn == Turn(Asked(None, "first"), (Said(None, "Done."),))
+    summary = await Tails(Registry([member(transcript)])).tell(SID, None, None)
+    assert summary is not None
+    assert summary.turn == Turn(Asked(None, "first"), (Said(None, "Done."),))
 
 
 async def test_a_call_whose_result_never_came_is_shown_as_having_none(tmp_path: Path) -> None:
@@ -337,11 +337,11 @@ async def test_a_record_whose_message_is_not_an_object_is_skipped_and_the_rest_o
     try:
         # The catch-up reads it too, and the loop it runs in is what a raise here would stop.
         tails = await following(transcript)
-        telling = await tails.tell(SID, None, None)
+        summary = await tails.tell(SID, None, None)
     finally:
         logger.remove(sink)
-    assert telling is not None
-    assert telling.turn == Turn(Asked(None, "first"), (Said(None, "Done."),))
+    assert summary is not None
+    assert summary.turn == Turn(Asked(None, "first"), (Said(None, "Done."),))
     assert errors
     assert "should be an object" in errors[0]
 
@@ -352,7 +352,7 @@ async def test_a_reading_picks_up_after_the_steps_already_told(tmp_path: Path) -
     tails = await following(transcript)
     first = await tails.tell(SID, None, None)
     assert first is not None
-    assert first == Telling(
+    assert first == TurnSummary(
         SID,
         Turn(Asked(None, "first"), (Said(None, "Done."),)),
         number=1,
@@ -361,7 +361,7 @@ async def test_a_reading_picks_up_after_the_steps_already_told(tmp_path: Path) -
         transcript=transcript,
     )
     await tails.spoken(first)
-    assert (await tails.tell(SID, None, None)) == Telling(
+    assert (await tails.tell(SID, None, None)) == TurnSummary(
         SID, Turn(Asked(None, "first"), (), Continuing(1)), number=1, through=1, ends_on="Done.", transcript=transcript
     )
 
@@ -489,9 +489,9 @@ async def test_a_session_that_exits_before_its_turn_is_told_is_still_told_all_of
     await tails.catch_up()
     registry.members.clear()
     await tails.catch_up()
-    telling = await tails.tell(SID, None, None)
-    assert telling is not None
-    assert telling.turn == Turn(Asked(None, "first"), (RAN, Said(None, "Done.")))
+    summary = await tails.tell(SID, None, None)
+    assert summary is not None
+    assert summary.turn == Turn(Asked(None, "first"), (RAN, Said(None, "Done.")))
 
 
 async def test_a_record_carrying_results_for_several_calls_hands_its_own_record_to_none_of_them(tmp_path: Path) -> None:
@@ -529,7 +529,7 @@ async def test_what_a_turn_was_told_is_marked_only_while_nothing_else_is_reading
         await asyncio.sleep(0)
         assert not marking.done()
     await marking
-    assert (await tails.tell(SID, None, None)) == Telling(
+    assert (await tails.tell(SID, None, None)) == TurnSummary(
         SID, Turn(Asked(None, "first"), (), Continuing(1)), number=1, through=1, ends_on="Done.", transcript=transcript
     )
 
@@ -541,14 +541,14 @@ def call(id: str, output: str) -> tuple[str, str]:
     return used, answered
 
 
-async def marked(tails: Tails, telling: Telling) -> list[str]:
+async def marked(tails: Tails, summary: TurnSummary) -> list[str]:
     """What marking the telling spoken says of it."""
     said: list[str] = []
     sink = logger.add(
         lambda message: said.append(message.record["message"]), level="DEBUG", filter="hands.sessions.tail"
     )
     try:
-        await tails.spoken(telling)
+        await tails.spoken(summary)
     finally:
         logger.remove(sink)
     return said
@@ -639,9 +639,9 @@ async def test_a_session_registered_again_is_told_from_the_transcript_it_has_now
     registry.members[:] = [member(second)]
     registry.known[:] = [member(second)]
     await tails.catch_up()
-    telling = await tails.tell(SID, None, None)
-    assert telling is not None
-    assert telling.turn == Turn(Asked(None, "again"), (Said(None, "Done."),))
+    summary = await tails.tell(SID, None, None)
+    assert summary is not None
+    assert summary.turn == Turn(Asked(None, "again"), (Said(None, "Done."),))
 
 
 async def test_a_turn_whose_transcript_moved_into_a_worktree_is_told_from_where_it_is_as_if_it_never_moved(
@@ -651,7 +651,7 @@ async def test_a_turn_whose_transcript_moved_into_a_worktree_is_told_from_where_
     the Stop names it there. The turn is told from the moved file before any catch-up has read past the move, and told
     as it would have been had it stayed: the turn told before it is not told again."""
 
-    async def told_through(transcript: Path, moved: Path) -> Telling | None:
+    async def told_through(transcript: Path, moved: Path) -> TurnSummary | None:
         transcript.parent.mkdir()
         await asyncio.to_thread(transcript.write_text, lines(PROMPT, DONE))
         registry = Registry([member(transcript)])
@@ -672,11 +672,11 @@ async def test_a_turn_whose_transcript_moved_into_a_worktree_is_told_from_where_
 
     stayed = tmp_path / "stayed" / "t.jsonl"
     moved = tmp_path / "repo--claude-worktrees-lane" / "t.jsonl"
-    telling, control = await told_through(tmp_path / "repo" / "t.jsonl", moved), await told_through(stayed, stayed)
-    assert telling is not None
+    summary, control = await told_through(tmp_path / "repo" / "t.jsonl", moved), await told_through(stayed, stayed)
+    assert summary is not None
     assert control is not None
-    assert (telling.turn, telling.transcript) == (control.turn, moved)
-    assert telling.turn.opening == Asked(None, "again")
+    assert (summary.turn, summary.transcript) == (control.turn, moved)
+    assert summary.turn.opening == Asked(None, "again")
 
 
 class Relocating(Registry):
@@ -730,10 +730,10 @@ async def test_the_catch_up_and_a_stop_never_read_the_same_bytes_twice(tmp_path:
     await asyncio.gather(
         *(tails.catch_up() for _ in range(8)), tails.tell(SID, None, None), tails.tell(SID, None, None)
     )
-    telling = await tails.tell(SID, None, None)
+    summary = await tails.tell(SID, None, None)
     # Read twice, every step would be here twice over.
-    assert telling is not None
-    assert telling.turn == Turn(Asked(None, "first"), (Said(None, "Done."), RAN, Said(None, "Done.")))
+    assert summary is not None
+    assert summary.turn == Turn(Asked(None, "first"), (Said(None, "Done."), RAN, Said(None, "Done.")))
 
 
 # An interrupt fires no hook. Claude Code writes these records instead, as captured from a live session.
@@ -754,10 +754,10 @@ async def test_a_turn_cut_off_while_claude_wrote_is_heard_as_interrupted_and_tol
     transcript = tmp_path / "t.jsonl"
     tails, read = await followed_on(transcript, ASKED, WRITING, CUT_OFF)
     assert read == [Taken(SID, PromptId("p1"), None, 7.0), Interrupted(SID, PromptId("p1"), at=7.0)]
-    telling = await tails.tell(SID, None, None)
+    summary = await tails.tell(SID, None, None)
     # The record of the interrupt is written as a user's message, and is not read as the next thing asked.
-    assert telling is not None
-    assert telling.turn == Turn(
+    assert summary is not None
+    assert summary.turn == Turn(
         Asked(None, "Write an essay about rivers."), (Said(None, "# Rivers"), Interruption(Ref("u9")))
     )
 
@@ -769,9 +769,9 @@ async def test_a_turn_cut_off_while_a_tool_ran_is_heard_as_interrupted(tmp_path:
         Taken(SID, PromptId("p1"), None, 7.0),
         Interrupted(SID, PromptId("p1"), at=7.0),
     ]
-    telling = await tails.tell(SID, None, None)
-    assert telling is not None
-    assert telling.turn.steps[-1] == Interruption(Ref("u9"))
+    summary = await tails.tell(SID, None, None)
+    assert summary is not None
+    assert summary.turn.steps[-1] == Interruption(Ref("u9"))
 
 
 async def test_the_prompt_after_an_interrupt_opens_a_turn_of_its_own(tmp_path: Path) -> None:
@@ -794,9 +794,9 @@ async def test_a_prompt_that_only_mentions_an_interrupt_is_a_prompt(tmp_path: Pa
     transcript.write_text(lines(quoting))
     tails = Tails(Registry([member(transcript)]))
     assert heard(await tails.catch_up()) == [Taken(SID, PromptId("p1"), None, 7.0)]
-    telling = await tails.tell(SID, None, None)
-    assert telling is not None
-    assert telling.turn.opening == Asked(None, "Why did I see [Request interrupted by user] there?")
+    summary = await tails.tell(SID, None, None)
+    assert summary is not None
+    assert summary.turn.opening == Asked(None, "Why did I see [Request interrupted by user] there?")
 
 
 @pytest.mark.parametrize(("stamp", "written"), [('"2026-09-24T17:48:23.455Z"', Stamp(1790272103455)), (None, None)])
@@ -827,9 +827,9 @@ async def test_a_record_whose_time_cannot_be_read_is_said_read_as_having_none_an
         logger.remove(sink)
     assert len(errors) == 1
     assert "has a time that cannot be read" in errors[0]
-    telling = await tails.tell(SID, None, None)
-    assert telling is not None
-    assert telling.turn == Turn(Asked(None, "Write an essay about rivers."), (Said(None, "# Rivers"),))
+    summary = await tails.tell(SID, None, None)
+    assert summary is not None
+    assert summary.turn == Turn(Asked(None, "Write an essay about rivers."), (Said(None, "# Rivers"),))
 
 
 async def test_an_interrupt_the_stops_own_reading_found_is_still_handed_out_at_the_next_catch_up(
@@ -935,9 +935,9 @@ async def test_the_stand_in_claude_code_writes_after_a_question_it_stopped_is_no
     transcript = tmp_path / "t.jsonl"
     stand_in = '{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"No response requested."}]}}'
     transcript.write_text(lines(ASKED, WRITING, CUT_OFF, stand_in))
-    telling = await (await following(transcript)).tell(SID, None, None)
-    assert telling is not None
-    assert telling.turn.steps == (Said(None, "# Rivers"), Interruption(Ref("u9")))
+    summary = await (await following(transcript)).tell(SID, None, None)
+    assert summary is not None
+    assert summary.turn.steps == (Said(None, "# Rivers"), Interruption(Ref("u9")))
 
 
 async def test_a_record_that_names_no_prompt_does_not_lose_the_turn_claude_is_answering(tmp_path: Path) -> None:
@@ -1119,9 +1119,9 @@ async def test_a_stopped_turn_is_told_as_itself_after_the_next_prompt_was_read(t
     transcript = tmp_path / "t.jsonl"
     transcript.write_text(lines(ASKED, WRITING, NEXT_ASKED))
     tails = await following(transcript)
-    telling = await tails.tell(SID, PromptId("p1"), "# Rivers")
-    assert telling is not None
-    assert telling.turn == Turn(Asked(None, "Write an essay about rivers."), (Said(None, "# Rivers"),))
+    summary = await tails.tell(SID, PromptId("p1"), "# Rivers")
+    assert summary is not None
+    assert summary.turn == Turn(Asked(None, "Write an essay about rivers."), (Said(None, "# Rivers"),))
 
 
 async def test_a_turn_told_after_the_next_opened_is_marked_told_on_itself_and_let_go(tmp_path: Path) -> None:
@@ -1288,7 +1288,7 @@ async def test_a_turn_taken_and_ended_before_the_tail_read_any_of_it_is_told_as_
 
 
 async def test_a_telling_that_names_no_turn_lets_go_of_none_that_ended(tmp_path: Path) -> None:
-    """A Stop with no prompt_id says nothing of which turn ended, so the turns kept for their tellings stay kept."""
+    """A Stop with no prompt_id says nothing of which turn ended, so the turns kept for their summaries stay kept."""
     transcript = tmp_path / "t.jsonl"
     transcript.write_text(lines(ASKED, WRITING, CUT_OFF, NEXT_ASKED, DONE))
     tails = await following(transcript)
@@ -1327,7 +1327,7 @@ async def test_a_transcript_not_written_yet_is_read_through_all_there_is(tmp_pat
 
 
 async def test_a_transcript_that_cannot_be_read_is_waited_on_no_longer(tmp_path: Path) -> None:
-    """The turn is told, and its telling says why the transcript could not be read, rather than waiting forever unsaid."""
+    """The turn is told, and its telling says why the transcript could not be read, rather than never being told."""
     unreadable = tmp_path / "t.jsonl"
     unreadable.mkdir()
     tails = Tails(Registry([member(unreadable)]))

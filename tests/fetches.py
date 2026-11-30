@@ -32,7 +32,7 @@ from sentences import INSTALL_FAILURES, PUNKT_TAB, install
 from hands.brain import pinned
 from hands.clock import SYSTEM
 from hands.voice import dtln, engaged, ortweb, streaming, transcription, voiceprints
-from hands.voice.pinnedfile import Mismatch, Release, Unserved
+from hands.voice.pinnedfile import Mismatch, PinnedCache, Unserved
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Pretrained
 
@@ -183,7 +183,7 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
         write,
         f"ONNX Runtime Web {ortweb.VERSION}",
         (Unserved,),
-        partial(asyncio.run, Release(fetches.runtime, SYSTEM).ensured(file.pin for file in ortweb.FILES)),
+        partial(asyncio.run, PinnedCache(fetches.runtime, SYSTEM).ensured(file.pin for file in ortweb.FILES)),
     )
     fetching(
         write,

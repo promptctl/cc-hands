@@ -1,4 +1,4 @@
-"""The intermediary is told which sessions run and never their history, can decline to answer, and its eval judges the tools the daemon gives it."""
+"""The brain is told which sessions run and never their history, can decline to answer, and its eval judges the tools the daemon gives it."""
 
 import json
 import re
@@ -19,9 +19,9 @@ from hands.sessions.home import Home
 from hands.sessions.registry import Sessions
 from hands.sessions.wide import annotate, begun, fail, root, unit
 from hands.virtualclock import VirtualClock
+from hands.voice.brain_instruction import brain_instruction
 from hands.voice.braindoor import brain_door
 from hands.voice.briefing import tail
-from hands.voice.intermediary_instruction import brain_instruction
 from hands.voice.modelswitch import Switches
 from hands.voice.player import Player
 from hands.voice.refocus import Refocus
@@ -69,7 +69,7 @@ def test_the_tail_with_nothing_running_says_so() -> None:
 
 
 def test_the_prompt_names_no_tool_the_daemon_does_not_give() -> None:
-    # The rule in intermediary_instruction: a prompt that asks for a tool before it exists gets that tool paraphrased.
+    # The rule in brain_instruction: a prompt that asks for a tool before it exists gets that tool paraphrased.
     # Every tool is snake_case, so every snake_case name in the prompt is a tool, bar the code names it quotes as ones never to say.
     quoted_code_names = {"parse_date", "test_invoice_total"}
     given = set(names(new_sessions(clock=VirtualClock())))

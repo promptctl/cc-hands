@@ -65,10 +65,10 @@ from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
 from hands.virtualclock import VirtualClock
 from hands.voice import dtln, streaming, transcription
-from hands.voice.engaged import Hears
+from hands.voice.engaged import WakeWordDetector
 from hands.voice.mlxthread import OnMLX
 from hands.voice.ptt import Gate, GateWritten, KeyedAudio, PushToTalk
-from hands.voice.turnlife import Ears
+from hands.voice.turnlife import TurnDetector
 
 # The phone's pages' fixtures (tests/pagefixtures.py), found by every test module by their names.
 pytest_plugins = ["pagefixtures"]
@@ -527,9 +527,9 @@ class Pairs:
 
     _loaded: list[weakref.ref[streaming.Session]] = field(default_factory=list[weakref.ref[streaming.Session]])
 
-    def fetched(self, gating: int) -> Callable[[OnMLX], streaming.Session]:
-        """The real pair at `gating`, fetched now: what loads it on the MLX thread, once no pair loaded before is held."""
-        load = _FETCHED(gating)
+    def fetched(self, hangover_chunks: int) -> Callable[[OnMLX], streaming.Session]:
+        """The real pair with `hangover_chunks`, fetched now: what loads it on the MLX thread, once no pair loaded before is held."""
+        load = _FETCHED(hangover_chunks)
         return lambda on: self._loaded_from(lambda: load(on))
 
     def _loaded_from(self, load: Callable[[], streaming.Session]) -> streaming.Session:
@@ -566,8 +566,8 @@ def no_streaming_weights(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(streaming, "fetched", unspoken)
 
 
-async def unprimed() -> None:
-    """Whisper's prompt where no test is about its vocabulary: none, so it transcribes unprimed."""
+async def unprompted() -> None:
+    """Whisper's prompt where no test is about its vocabulary: none, so it transcribes unprompted."""
 
 
 def speaker_writers() -> set[threading.Thread]:
@@ -1379,12 +1379,14 @@ async def unedited() -> SettingsEdited:
     raise AssertionError("an event nothing sets was set")
 
 
-def hearing_with(ears: Ears, woken: Hears) -> Callable[[], AbstractAsyncContextManager[tuple[Ears, Hears]]]:
-    """The desk driver's models, already loaded: `ears` for Silero and Smart Turn, and `woken` for the wake word."""
+def hearing_with(
+    turn_detector: TurnDetector, woken: WakeWordDetector
+) -> Callable[[], AbstractAsyncContextManager[tuple[TurnDetector, WakeWordDetector]]]:
+    """The desk driver's models, already loaded: `turn_detector` for Silero and Smart Turn, and `woken` for the wake word."""
 
     @asynccontextmanager
-    async def hearing() -> AsyncGenerator[tuple[Ears, Hears]]:
-        yield ears, woken
+    async def hearing() -> AsyncGenerator[tuple[TurnDetector, WakeWordDetector]]:
+        yield turn_detector, woken
 
     return hearing
 
@@ -1395,7 +1397,7 @@ class ScriptedEars:
     def __init__(self, verdicts: Sequence[bool]) -> None:
         self._verdicts = list(verdicts)
         self.cleared = 0
-        self.afreshed = 0
+        self.resets = 0
         # Set to keep Smart Turn thinking until it is let go, as audio goes on being heard.
         self.thinking: asyncio.Event | None = None
         # Set once Smart Turn has been asked, so a test waits on that and not on time passing.
@@ -1420,5 +1422,5 @@ class ScriptedEars:
     def clear(self) -> None:
         self.cleared += 1
 
-    def afresh(self) -> None:
-        self.afreshed += 1
+    def reset(self) -> None:
+        self.resets += 1

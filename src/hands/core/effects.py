@@ -227,7 +227,7 @@ class Reply:
 
 @dataclass(frozen=True)
 class Asking:
-    """A session stopped to ask; the intermediary explains what it asks and puts it to the user."""
+    """A session stopped to ask; the brain explains what it asks and puts it to the user."""
 
     session: SessionId
     request: RequestId
@@ -236,7 +236,7 @@ class Asking:
 
 @dataclass(frozen=True)
 class Narrate:
-    """Handed to the intermediary to explain in its own words, and to act on what the user answers."""
+    """Handed to the brain to explain in its own words, and to act on what the user answers."""
 
     moment: Asking
 

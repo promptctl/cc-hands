@@ -3,7 +3,7 @@
 
 Two models listen to a microphone, heard through the echo canceller as every buffer is: Silero's voice activity detector
 says where speech starts and stops, and at each stop Smart Turn says whether it is the end of the turn or a pause inside
-it, from how the speech ended. `Life` is what is done with them for a turn the voice opened: hearing afresh from a wake,
+it, from how the speech ended. `Life` is what is done with them for a turn the voice opened: resetting them at a wake,
 feeding Smart Turn what it is fed, judging, clearing as a turn ends, and setting the deadlines a turn asks for. It holds
 no turn: which turn is open is its owner's, the desk's phase or the gate's, and each thing it is asked names the turn it is
 for. What it makes names the turn too, so its owner applies it only to that turn.
@@ -25,14 +25,14 @@ from hands.voice import voiceturn
 from hands.voice.voiceturn import Speaking, SpeechStarted, SpeechStarting, SpeechStopped, Told, Turn, TurnEnded
 
 
-class Ears(Protocol):
+class TurnDetector(Protocol):
     """What a turn's life asks of the models that listen: Silero's detector and Smart Turn, in one."""
 
     async def detect(self, audio: bytes) -> VADState: ...
     def heard(self, audio: bytes, speech: bool) -> bool: ...
     async def judge(self) -> tuple[bool, TurnMetricsData | None]: ...
     def clear(self) -> None: ...
-    def afresh(self) -> None: ...
+    def reset(self) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -62,14 +62,14 @@ class Life:
     def __init__(
         self,
         clock: Clock,
-        ears: Ears,
+        turn_detector: TurnDetector,
         later: Callable[[Told], None],
         first: Callable[[Told], None],
         emit: Callable[[WideEvent], None],
         name: str,
     ) -> None:
         self._clock = clock
-        self._ears = ears
+        self._turn_detector = turn_detector
         self._later = later
         self._first = first
         self._emit = emit
@@ -92,10 +92,10 @@ class Life:
         finally:
             self._in_use = None
 
-    def afresh(self) -> None:
+    def reset(self) -> None:
         """Hear on as if nothing came before: Silero is quiet until sure of speech again, and Smart Turn holds none."""
-        with self._using("hear afresh"):
-            self._ears.afresh()
+        with self._using("reset"):
+            self._turn_detector.reset()
         self._detected = VADState.QUIET
 
     def quiet(self) -> None:
@@ -106,14 +106,14 @@ class Life:
         """The owner's turn went from `was` to `now`, by its own rules or by something outside its life, a gate that took
         it. Smart Turn starts the next turn with no speech of the last in it: Pipecat clears it only as a verdict or the
         silence completes a turn, so a turn thrown away, sent at the limit or taken is cleared here. A turn that opened is
-        heard afresh if a wake opened it, and its deadlines are set."""
+        reset if a wake opened it, and its deadlines are set."""
         if voiceturn.closed(was, now) is not None:
             with self._using("clear"):
-                self._ears.clear()
-        # [LAW:types-are-the-program] the wake word's own speech is no part of what is asked: heard afresh from where it
-        # opened the turn, what is asked starts as any speech does, and Smart Turn judges it alone.
+                self._turn_detector.clear()
+        # [LAW:types-are-the-program] the models are reset where the wake word opened the turn, so the question starts
+        # like any speech and Smart Turn judges it without the wake word.
         if isinstance(voiceturn.opened(was, now), voiceturn.Waiting):
-            self.afresh()
+            self.reset()
         for at, told in voiceturn.asked(was, now):
             self._clock.call_at(at, partial(self._later, told))
 
@@ -122,8 +122,8 @@ class Life:
         feeds it, so the room heard otherwise is trimmed as silence is. `turn` is the one open as it is heard: the silence
         that runs out in it ends it, and in no turn it ends nothing."""
         with self._using("hear a buffer"):
-            state = await self._ears.detect(audio)
-            silent_too_long = self._ears.heard(audio, speech_allowed and state == VADState.SPEAKING)
+            state = await self._turn_detector.detect(audio)
+            silent_too_long = self._turn_detector.heard(audio, speech_allowed and state == VADState.SPEAKING)
         changes = _changed(self._detected, state, self._clock)
         self._detected = state
         return Detected(changes, TurnEnded("silence", turn.id) if silent_too_long and turn is not None else None)
@@ -132,7 +132,7 @@ class Life:
         """Ask Smart Turn whether the speech that just stopped ends `turn`: its own unit of work, with its verdict. Whether
         it was judged complete; the verdict that ends the turn names it, and is the owner's next to step."""
         with self._using("judge"), unit(f"{self._name}.judged", self._emit, wide.begun(self._clock)):
-            complete, metrics = await self._ears.judge()
+            complete, metrics = await self._turn_detector.judge()
             # [LAW:nothing-unseen] the verdict, and how sure of it the model was; no metrics is a segment with no audio in it.
             annotate(
                 complete=complete,

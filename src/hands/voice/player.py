@@ -12,7 +12,7 @@ still waiting in its queue.
 
 Every line hands says as written crosses `lines` as a `LineFrame`, which says whose it is, and is queued there: the
 brain's own words reach the speaker as the model's text, never as one. The speaker hands each line on as a `LineText`,
-still whose it is, or says it dropped it (`Unsaid`), so the bare text it hands is the brain's.
+still whose it is, or says it skipped it (`SkippedLine`), so the bare text it hands is the brain's.
 
 [LAW:single-enforcer] the one holder of `Playback`: its observer reports to it, `lines` queues to it, and the playback
 tools act on it.
@@ -65,7 +65,7 @@ class LineText(AggregatedTextFrame):
 
 
 @dataclass
-class Unsaid(DataFrame):
+class SkippedLine(DataFrame):
     """The speaker took up `line` and says it as nothing, so will never hand it on."""
 
     line: Line
@@ -107,8 +107,8 @@ class Player:
                 pass
             case LineText(line=line) if frame.will_be_spoken:
                 self._playback = playback.handed(self._playback, line)
-            case Unsaid(line=line):
-                self._playback = playback.dropped(self._playback, line)
+            case SkippedLine(line=line):
+                self._playback = playback.skipped(self._playback, line)
             case AggregatedTextFrame(text=text) if frame.will_be_spoken:
                 self._playback = playback.streamed(self._playback, text)
             case _:

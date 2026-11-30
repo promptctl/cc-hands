@@ -18,19 +18,19 @@ import numpy as np
 from pipecat.audio.vad.silero import SileroOnnxModel
 
 from hands.clock import Clock
-from hands.sessions.audit import ClipHeard, Record, Unsaid
+from hands.sessions.audit import ClipHeard, DroppedSegment, Record
 from hands.sessions.wide import annotate
 from hands.threads import SerialThread
 from hands.voice import loads, mlxthread, transcription
 from hands.voice.clips import RATE, SECOND, Clip, Sound, decoded
 
-# Whisper's own compression_ratio_threshold: above it, the decoder was repeating itself, as it does over noise primed
+# Whisper's own compression_ratio_threshold: above it, the decoder was repeating itself, as it does over noise prompted
 # with a vocabulary, sure of every word ("and turnstop, and turnstop, ..." read 17.1 to 23.8; speech no more than 0.92,
-# hands-dictation-2bs.1xq). Primed, it loops over speech too: "the build is green", 1.2 s of it through the desk's
-# canceller, read "the build is green" three times over 4.5 s at 20.8, and unprimed, "The build is green." at 0.7.
+# hands-dictation-2bs.1xq). Prompted, it loops over speech too: "the build is green", 1.2 s of it through the desk's
+# canceller, read "the build is green" three times over 4.5 s at 20.8, and unprompted, "The build is green." at 0.7.
 _REPEATING = 2.4
 
-# The average log probability below which a segment is Whisper guessing. Primed noise came back as "and slow-talking."
+# The average log probability below which a segment is Whisper guessing. Prompted noise came back as "and slow-talking."
 # at -2.8, which the compression ratio (0.68) does not catch; "okay" said quietly at -25 dBFS read
 # -0.89 to -1.11 (hands-dictation-d7i).
 _GUESSED = -1.5
@@ -40,8 +40,8 @@ _SILERO = files("pipecat.audio.vad.data") / "silero_vad.onnx"
 _FRAME = 512
 
 # The least confidence Silero has in its surest frame of a segment anyone spoke in. Whisper hears words where nobody spoke,
-# sure of them, whatever it is primed with: unprimed, each of the user's 26 silent holds came back "Thank you." at -0.21 to
-# -0.61, and primed with file names, the last of the names read back; a hold spoken in for 2 s and held silent for 35 s more
+# sure of them, whatever it is prompted with: unprompted, each of the user's 26 silent holds came back "Thank you." at -0.21 to
+# -0.61, and prompted with file names, the last of the names read back; a hold spoken in for 2 s and held silent for 35 s more
 # came back with "Thank you." heard from 30 s to 60 s, a stretch Silero was 0.024 sure of. Over the user's holds, every one
 # Silero was at most 0.23 sure of came back as a stock phrase ("Thank you.", "you", "Okay.", "I'm going to go ahead and do
 # it.") or nothing, and speech was 0.31 or more: distant voices 0.31 to 0.49, the quiet LibriVox reader 0.98, `say` 0.996
@@ -56,12 +56,12 @@ _WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
 # garbled, so Whisper hears half a second of it past the end, as Pipecat padded every segment it gave a transcriber.
 _TRAILING_SILENCE = bytes(SECOND // 2)
 
-# The longest quiet stretch Whisper hears, in Silero frames: a longer one is cut to it. Primed with the vocabulary, Whisper
+# The longest quiet stretch Whisper hears, in Silero frames: a longer one is cut to it. Prompted with the vocabulary, Whisper
 # answers a clip with a long quiet lead with the vocabulary's own words, sure of them (avg_logprob -0.9, so no gate drops
 # them), as one segment from 0.0 to 30.0 s, and the person's words are lost: the takes `hands_over_an_opening` (the person
 # speaks at 9.5 s) and `hands_no_echo_in_two_voices` (8.1 s); from 1 to 3 s before the person speaks it reads them too
 # (promptctl-voice-i15t.65f.qem). Cut to half a second, the same as is heard after the clip, all twelve recorded takes are
-# read whole, primed, with every word the person said and none of the vocabulary's.
+# read whole, prompted, with every word the person said and none of the vocabulary's.
 _QUIET = (RATE // 2) // _FRAME
 
 
@@ -86,18 +86,18 @@ class Whisper:
         self._line = SerialThread("Whisper")
 
     async def transcribed(self, clip: Clip, sound: Sound) -> str | None:
-        """The words a person said in a clip of the key's, primed with the vocabulary as it is now; recorded, so "I spoke
+        """The words a person said in a clip of the key's, prompted with the vocabulary as it is now; recorded, so "I spoke
         and nothing happened" can be looked into."""
         heard = await self._heard(clip.number, sound, await self._prompt())
         self._record(heard)
         return heard.said
 
     async def _heard(self, clip: int, sound: Sound, prompt: str | None) -> ClipHeard:
-        """What a person said in a clip's sound, heard with `_TRAILING_SILENCE` after it, primed with `prompt`, the
+        """What a person said in a clip's sound, heard with `_TRAILING_SILENCE` after it, prompted with `prompt`, the
         vocabulary.
 
         A segment with no word in it is dropped, as are one the decoder repeated itself in, one Whisper only guessed at,
-        and one heard where Silero heard nobody speak: that is what Whisper makes of silence and noise. The rest are said,
+        and one heard where Silero heard nobody speak: those are Whisper's hallucinations, what it makes of silence and noise. The rest are said,
         every word of them. A clip with nothing said in it comes back with no segment.
         """
         # Set once nobody waits for this clip's transcription any more: the model is not run on it if it has yet to be.
@@ -113,7 +113,7 @@ class Whisper:
         finally:
             given_up.set()
         kept: list[transcription.Segment] = []
-        dropped: list[Unsaid] = []
+        dropped: list[DroppedSegment] = []
         for segment, voiced in scored:
             if (
                 _words(segment.text)
@@ -123,22 +123,22 @@ class Whisper:
             ):
                 kept.append(segment)
             else:
-                dropped.append(Unsaid(segment.text, segment.compression_ratio, segment.avg_logprob, voiced))
+                dropped.append(DroppedSegment(segment.text, segment.compression_ratio, segment.avg_logprob, voiced))
         return ClipHeard(clip, " ".join(segment.text for segment in kept) or None, tuple(dropped))
 
     def _scored(self, sound: Sound, prompt: str | None) -> list[tuple[transcription.Segment, float]]:
-        """Each segment Whisper hears in a clip, heard with `_TRAILING_SILENCE` after it, primed with `prompt`, and how sure
+        """Each segment Whisper hears in a clip, heard with `_TRAILING_SILENCE` after it, prompted with `prompt`, and how sure
         Silero is that anyone spoke in the stretch it was heard in. It blocks while the model runs."""
         samples = self._without_long_quiet(decoded(sound.heard + _TRAILING_SILENCE))
 
-        def transcribe(primed: str | None) -> list[transcription.Segment]:
+        def transcribe(prompted: str | None) -> list[transcription.Segment]:
             # [LAW:no-ambient-temporal-coupling] each decode is a piece of MLX work of its own, so what another model has
             # waiting on the MLX thread, a verdict the desk is waiting for among it, waits behind one decode at most.
-            return mlxthread.call(lambda on: transcription.segments(on, self._weights, samples, primed))
+            return mlxthread.call(lambda on: transcription.segments(on, self._weights, samples, prompted))
 
         segments = transcribe(prompt)
-        # A decode primed with the vocabulary that loops is heard again unprimed (`_REPEATING`): the looped segments still go
-        # to the gates, which drop and record them, and the unprimed decode's take the clip's place. The whole clip is heard
+        # A decode prompted with the vocabulary that loops is heard again unprompted (`_REPEATING`): the looped segments still go
+        # to the gates, which drop and record them, and the unprompted decode's take the clip's place. The whole clip is heard
         # again, not the looped stretch: a loop's own times are not to be trusted (one ran 0.0 to 30.0 s, promptctl-voice-i15t.65f.qem).
         looping = [segment for segment in segments if segment.compression_ratio > _REPEATING]
         heard = transcribe(None) if looping else segments

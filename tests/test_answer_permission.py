@@ -276,7 +276,7 @@ def test_the_brain_takes_what_a_session_asks_as_a_turn_of_its_own_after_the_user
     assert isinstance(narrated, Narrated)
     assert "is waiting for permission to use Bash" in narrated.text
     # Said as written if the brain cannot take it, so a session waiting on the user is still heard waiting.
-    assert narrated.unsaid == f"{SID} is waiting on you about Bash."
+    assert narrated.fallback == f"{SID} is waiting on you about Bash."
     # Told the user once the brain takes it, so what they say next is taken as their answer to it.
     assert narrated.session == SID
 

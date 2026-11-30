@@ -3,11 +3,11 @@
 Pipecat applies a TTS service's text filters to everything it is about to synthesise — the text of a
 `TTSSpeakFrame`, and each aggregated sentence of a model's streamed reply alike. That is the seam this
 ticket asks for and the reason nothing else here has to be trusted: the narrator, the announcements, the
-system's own reports and the intermediary's own words all pass through this one function, and text that
+system's own reports and the brain's own words all pass through this one function, and text that
 never went through it cannot reach the speaker at all [LAW:single-enforcer].
 
 What arrives here is a whole utterance for a `TTSSpeakFrame` and one aggregated piece at a time for a
-streamed reply. A list the intermediary streams is therefore seen an item at a time and is not counted
+streamed reply. A list the brain streams is therefore seen an item at a time and is not counted
 aloud as a sequence, where the same list inside a summary is.
 
 A fenced block is the one shape that cannot survive being split: its continuation arrives carrying no
@@ -25,7 +25,7 @@ speaker.
 
 One path that crosses this seam wants every character heard: a draft readback (`voice/readback.py`), read
 out so the user can check what will be typed. It does not get a mode here [LAW:no-mode-explosion]. The
-readback says its text and resolutions with `spelled`, whose output carries no tell for this filter to act
+readback says its text and resolutions with `verbalized`, whose output carries no tell for this filter to act
 on, and its line breaks as words, so no rule here that reads the shape of a line reaches inside a draft.
 
 The filter is stateless, so a barge-in in the middle of a sentence leaves nothing in it to reset.

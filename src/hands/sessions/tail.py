@@ -63,7 +63,7 @@ type Ending = str | StoodIn | None
 
 
 @dataclass(frozen=True)
-class Telling:
+class TurnSummary:
     """What a session has not been told of the turn it just finished, and the mark that says so once it is spoken.
 
     `number` is which turn of that session this is, so a mark made after a slow summary lands on the turn it was
@@ -80,7 +80,7 @@ class Telling:
     transcript: Path
 
 
-# How many turns that ended are kept for their tellings: a narrator that many turns behind on one session is not behind,
+# How many turns that ended are kept for their summaries: a narrator that many turns behind on one session is not behind,
 # it is stuck.
 KEPT = 8
 
@@ -338,7 +338,7 @@ class Tails:
             transcribed, self._transcribed = self._transcribed, []
             return transcribed
 
-    async def tell(self, session: SessionId, turn: PromptId | None, closing: str | None) -> Telling | None:
+    async def tell(self, session: SessionId, turn: PromptId | None, closing: str | None) -> TurnSummary | None:
         """What the session has not been told of the turn `turn` names, or None before anything has opened one.
 
         `turn` is any prompt id the turn's records carry, and names it whatever has been read since it ended; None
@@ -385,7 +385,7 @@ class Tails:
             # report than a fresh one, and saying which it is here is what keeps the opening from being asked twice.
             standing = Answering() if heard == 0 else Continuing(heard)
             through = reading.turn.forgotten + len(untold)
-            return Telling(
+            return TurnSummary(
                 session,
                 Turn(reading.turn.opening, tuple(shown), standing),
                 reading.number,
@@ -394,7 +394,7 @@ class Tails:
                 transcript,
             )
 
-    async def spoken(self, telling: Telling) -> None:
+    async def spoken(self, summary: TurnSummary) -> None:
         """Mark what a telling held as told, on the turn it was made of, whatever has opened since, and let go of it.
 
         [LAW:carrying-cost] a turn's steps hold its whole output, and a session that goes quiet after a long turn would
@@ -405,20 +405,20 @@ class Tails:
         told are one step here, so a mark can never land on a turn it was not made of.
         """
         async with self._reading:
-            following = self._following.get(telling.session)
-            reading = None if following is None else following.numbered(telling.number)
+            following = self._following.get(summary.session)
+            reading = None if following is None else following.numbered(summary.number)
             if following is None or reading is None:
                 # Its transcript was read again from the start since, or the session is gone: there is nothing left to mark.
                 return
-            let_go = telling.through - reading.turn.forgotten
-            waiting = reading.turn.forget(telling.through)
+            let_go = summary.through - reading.turn.forgotten
+            waiting = reading.turn.forget(summary.through)
             # [LAW:nothing-unseen] what a told turn still holds, so a session that keeps output resident is seen to; a
             # result that lands for a call let go of is never told, and a reply stood in for gives way to its record.
-            stood_in = " on the hook's copy of its reply" if isinstance(telling.ends_on, StoodIn) else ""
+            stood_in = " on the hook's copy of its reply" if isinstance(summary.ends_on, StoodIn) else ""
             logger.debug(
-                f"session {telling.session} turn {telling.number} was told through step {telling.through}{stood_in}: let go of {let_go} steps, {waiting} of them calls with no result yet, {len(reading.turn.slots)} untold are held"
+                f"session {summary.session} turn {summary.number} was told through step {summary.through}{stood_in}: let go of {let_go} steps, {waiting} of them calls with no result yet, {len(reading.turn.slots)} untold are held"
             )
-            reading.ended_on = telling.ends_on
+            reading.ended_on = summary.ends_on
             # A turn that ended has no more records coming, so told is all of it.
             following.ended = [held for held in following.ended if held is not reading]
 

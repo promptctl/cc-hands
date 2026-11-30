@@ -102,8 +102,8 @@ class AnswerWindowOver:
 
 # What the desk hears and is told beside the key and the levels: the user's speech and the wake word, the deadlines a turn
 # the voice opened set itself, hands' own voice, and the answer window's end.
-Heard = Woken | Told | HandsVoice | AnswerWindowOver
-Event = KeyEvent | Heard | Chosen | ModelsLoaded
+VoiceEvent = Woken | Told | HandsVoice | AnswerWindowOver
+Event = KeyEvent | VoiceEvent | Chosen | ModelsLoaded
 
 
 @dataclass(frozen=True)
@@ -139,7 +139,7 @@ class Answer:
 
 
 # What lets the voice open a turn: the level's own listening, the answer window while it is open, and the answer begun in it.
-Opener = Listens | AnswerWindow | Answer
+VoiceOpener = Listens | AnswerWindow | Answer
 
 
 @dataclass(frozen=True)
@@ -265,7 +265,7 @@ def level_of(phase: Phase) -> Level:
             return _level(by)
 
 
-def _level(by: Opener) -> Level:
+def _level(by: VoiceOpener) -> Level:
     """The level what the voice has open `by` was opened at, and returns to."""
     match by:
         case AnswerWindow(level=level) | Answer(level=level):
@@ -274,7 +274,7 @@ def _level(by: Opener) -> Level:
             return level
 
 
-def _trigger(by: Opener) -> Trigger:
+def _trigger(by: VoiceOpener) -> Trigger:
     """The trigger what the voice has open `by` is opened by."""
     match by:
         case AnswerWindow() | Answer():
@@ -285,7 +285,7 @@ def _trigger(by: Opener) -> Trigger:
             return "engaged conversation"
 
 
-def listening(phase: Phase) -> Opener | None:
+def listening(phase: Phase) -> VoiceOpener | None:
     """What the desk hears the room for at `phase`, which the gate was told it listens by: its level, where that listens,
     whatever is open in it; off, the answer window or the answer begun in it; None where it is deaf."""
     match level_of(phase), phase:
@@ -437,7 +437,7 @@ def _closed(was: Phase, now: Phase, event: Event) -> tuple[AnswerWindowClosed, .
 
 
 def _stepped(desk: Desk, event: Event) -> tuple[Desk, tuple[Act, ...]]:
-    if isinstance(event, Heard):
+    if isinstance(event, VoiceEvent):
         return _told(desk, event)
     match event, desk.models:
         case Chosen(level=level, by=by), _:
@@ -469,7 +469,7 @@ def _stepped(desk: Desk, event: Event) -> tuple[Desk, tuple[Act, ...]]:
             return leveled, (*acts, *more)
 
 
-def _told(desk: Desk, heard: Heard) -> tuple[Desk, tuple[Act, ...]]:
+def _told(desk: Desk, heard: VoiceEvent) -> tuple[Desk, tuple[Act, ...]]:
     match desk.models:
         case Loading():
             # At off, as a desk whose models load is, the room opens nothing, and nothing hears an answer to hands.
@@ -578,7 +578,7 @@ def _shut(phase: InWindow | Starting, window: AnswerWindow) -> tuple[Phase, tupl
             return Starting(Answer(window.level), key), ()
 
 
-def _closes(window: AnswerWindow, heard: Heard) -> bool:
+def _closes(window: AnswerWindow, heard: VoiceEvent) -> bool:
     """Whether `heard` closes `window`: hands speaking again, or the window's own end, which no other window's is."""
     match heard:
         case HandsSpeaking():
@@ -589,7 +589,7 @@ def _closes(window: AnswerWindow, heard: Heard) -> bool:
             return False
 
 
-def _heard(phase: Phase, heard: Heard, next_turn: TurnId) -> tuple[Phase, tuple[Act, ...]]:
+def _heard(phase: Phase, heard: VoiceEvent, next_turn: TurnId) -> tuple[Phase, tuple[Act, ...]]:
     """The phase after `heard`, and what the desk does: a turn it opens is named `next_turn`."""
     match phase, heard:
         case _, Woken(over_hands=True, built_in=True):

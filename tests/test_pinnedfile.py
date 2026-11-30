@@ -14,7 +14,7 @@ from fakefetch import Fetching, Network
 
 from hands.virtualclock import VirtualClock
 from hands.voice import pinnedfile
-from hands.voice.pinnedfile import Kept, Mismatch, Pin, Release, Unserved, fetched
+from hands.voice.pinnedfile import Kept, Mismatch, Pin, PinnedCache, Unserved, fetched
 
 BODY = b"the pinned file"
 DIGEST = hashlib.sha256(BODY).hexdigest()
@@ -80,33 +80,33 @@ SECOND = Pin("second.bin", f"{URL}/second.bin", "digest of the second", "release
 
 async def test_a_pins_file_is_fetched_as_the_pin_says_on_the_first_ask_and_held_there_after(tmp_path: Path) -> None:
     fetching = Fetching()
-    release = Release(tmp_path, VirtualClock(), fetching)
-    first = await release.path(SECOND)
+    cache = PinnedCache(tmp_path, VirtualClock(), fetching)
+    first = await cache.path(SECOND)
     assert (first, fetching.calls) == (Kept(tmp_path / "second.bin", "fetched"), [(tmp_path, SECOND)])
     # What this ask came by is this ask's own: the run held the file already, and fetched nothing for it.
-    assert await release.path(SECOND) == Kept(first.path, "held")
+    assert await cache.path(SECOND) == Kept(first.path, "held")
     assert len(fetching.calls) == 1
 
 
 async def test_ensured_fetches_each_pin_for_itself(tmp_path: Path) -> None:
     fetching = Fetching()
-    await Release(tmp_path, VirtualClock(), fetching).ensured([FIRST, SECOND])
+    await PinnedCache(tmp_path, VirtualClock(), fetching).ensured([FIRST, SECOND])
     assert fetching.names == ["first.bin", "second.bin"]
 
 
 async def test_a_held_file_that_has_gone_from_the_directory_is_fetched_again(tmp_path: Path) -> None:
     fetching = Fetching()
-    release = Release(tmp_path, VirtualClock(), fetching)
-    path = (await release.path(FIRST)).path
+    cache = PinnedCache(tmp_path, VirtualClock(), fetching)
+    path = (await cache.path(FIRST)).path
     path.unlink()
-    assert (await release.path(FIRST), path.is_file()) == (Kept(path, "fetched"), True)
+    assert (await cache.path(FIRST), path.is_file()) == (Kept(path, "fetched"), True)
     assert len(fetching.calls) == 2
 
 
 # Bytes that are not the pinned ones, an address the server refuses, and a directory hands may not write would be the
 # same fetched again; the network's failures, a read cut short, one that took too long, and the server's own may pass.
 @pytest.mark.parametrize(
-    ("failure", "passing"),
+    ("failure", "transient"),
     [
         (Mismatch("second.bin at release 2 is aaa, not the bbb pinned"), False),
         (urllib.error.HTTPError("https://example.invalid/second.bin", 404, "Not Found", Message(), None), False),
@@ -122,20 +122,20 @@ async def test_a_held_file_that_has_gone_from_the_directory_is_fetched_again(tmp
     ],
 )
 async def test_a_fetch_that_fails_is_unserved_with_the_reason_and_whether_it_may_pass_and_the_next_ask_fetches_again(
-    tmp_path: Path, failure: Exception, passing: bool
+    tmp_path: Path, failure: Exception, transient: bool
 ) -> None:
     fetching = Fetching()
-    release = Release(tmp_path, VirtualClock(), fetching)
+    cache = PinnedCache(tmp_path, VirtualClock(), fetching)
     fetching.failure = failure
     with pytest.raises(Unserved) as unserved:
-        await release.path(SECOND)
+        await cache.path(SECOND)
     assert (
         str(unserved.value).startswith("hands cannot get release 2's second.bin: "),
         str(failure) in str(unserved.value),
     ) == (True, True)
-    assert unserved.value.passing is passing
+    assert unserved.value.transient is transient
     fetching.failure = None
-    assert (await release.path(SECOND)).path == tmp_path / "second.bin"
+    assert (await cache.path(SECOND)).path == tmp_path / "second.bin"
     assert len(fetching.calls) == 2
 
 
@@ -145,8 +145,8 @@ async def test_a_fetch_that_outlasts_its_deadline_is_unserved_naming_the_deadlin
     clock = VirtualClock()
     fetching = Fetching()
     fetching.release.clear()
-    release = Release(tmp_path, clock, fetching)
-    asking = asyncio.create_task(release.path(FIRST))
+    cache = PinnedCache(tmp_path, clock, fetching)
+    asking = asyncio.create_task(cache.path(FIRST))
     await fetching.begun.wait()
     clock.advance(pinnedfile.FETCH_DEADLINE + 1)
     with pytest.raises(
@@ -156,31 +156,31 @@ async def test_a_fetch_that_outlasts_its_deadline_is_unserved_naming_the_deadlin
     # The fetch is told to give up, and the lock is let go, so an ask after it is not held behind it.
     assert fetching.stops[0].is_set()
     fetching.release.set()
-    assert (await release.path(FIRST)).path == tmp_path / "first.bin"
+    assert (await cache.path(FIRST)).path == tmp_path / "first.bin"
 
 
 async def test_a_directory_that_cannot_be_made_is_unserved_naming_why(tmp_path: Path) -> None:
     blocked = tmp_path / "a file"
     blocked.write_bytes(b"in the way")
     with pytest.raises(Unserved, match=r"hands cannot get release 2's first\.bin: "):
-        await Release(blocked / "under it", VirtualClock(), Fetching()).path(FIRST)
+        await PinnedCache(blocked / "under it", VirtualClock(), Fetching()).path(FIRST)
 
 
 async def test_a_defect_in_a_fetch_is_raised_as_itself(tmp_path: Path) -> None:
     fetching = Fetching()
     fetching.failure = ValueError("unknown url type: 'htps'")
     with pytest.raises(ValueError, match="unknown url type"):
-        await Release(tmp_path, VirtualClock(), fetching).path(FIRST)
+        await PinnedCache(tmp_path, VirtualClock(), fetching).path(FIRST)
 
 
 async def test_asks_that_arrive_while_a_file_is_being_fetched_wait_for_that_fetch(tmp_path: Path) -> None:
     fetching = Fetching()
     fetching.release.clear()
-    release = Release(tmp_path, VirtualClock(), fetching)
-    first = asyncio.create_task(release.path(FIRST))
+    cache = PinnedCache(tmp_path, VirtualClock(), fetching)
+    first = asyncio.create_task(cache.path(FIRST))
     # The fetch is under way, held open by the test; the other asks arrive in it.
     await fetching.begun.wait()
-    others = [asyncio.create_task(release.path(FIRST)) for _ in range(3)]
+    others = [asyncio.create_task(cache.path(FIRST)) for _ in range(3)]
     await asyncio.sleep(0)
     assert not any(ask.done() for ask in others)
     fetching.release.set()

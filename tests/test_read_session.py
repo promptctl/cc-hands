@@ -1,4 +1,4 @@
-"""read_session hands the intermediary a summary per turn a session finished; read_turn, one turn's steps in order from the point it last read to."""
+"""read_session hands the brain a summary per turn a session finished; read_turn, one turn's steps in order from the point it last read to."""
 
 import shutil
 import tempfile
@@ -267,7 +267,7 @@ async def test_a_session_that_has_ended_is_never_said_to_be_in_the_middle_of_som
     """A session killed inside a call will never write its result [LAW:one-source-of-truth].
 
     Whether one can still answer is the registry's to say, not the file's: held to the file alone, the mark
-    would sit behind that call for ever and the intermediary would keep calling a dead session busy.
+    would sit behind that call for ever and the brain would keep calling a dead session busy.
     """
     transcript = tmp_path / "s1.jsonl"
     transcript.write_text(

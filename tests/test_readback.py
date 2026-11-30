@@ -4,7 +4,7 @@ import pytest
 
 from hands.core.drafts import DraftAmended, DraftStaged
 from hands.core.session import PromptText, Resolution, SessionId, Staged
-from hands.core.spoken import spelled, spoken
+from hands.core.spoken import spoken, verbalized
 from hands.voice.readback import readback
 
 HELPER = Resolution("token helper", "tokenHelper.ts")
@@ -156,7 +156,7 @@ def test_an_amended_path_is_heard_whole() -> None:
     )
 
 
-# Each one is something `spoken` rewrites when it is not spelled: a path, a name, a flag, a sha, an id, a
+# Each one is something `spoken` rewrites when it is not verbalized: a path, a name, a flag, a sha, an id, a
 # uuid, an id after the word that names it, a URL.
 @pytest.mark.parametrize(
     "token",
@@ -187,4 +187,4 @@ def test_an_amended_path_is_heard_whole() -> None:
     ],
 )
 def test_the_speaker_filter_leaves_a_spelled_token_as_written(token: str) -> None:
-    assert spoken(spelled(token)).text == spelled(token)
+    assert spoken(verbalized(token)).text == verbalized(token)

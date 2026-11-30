@@ -1,4 +1,4 @@
-"""The desk's end-of-turn detection on the real models; test_engaged.py drives the desk on scripted ears."""
+"""The desk's end-of-turn detection on the real models; test_engaged.py drives the desk on a scripted turn detector."""
 
 from typing import override
 
@@ -29,8 +29,8 @@ class _Ticking(VirtualClock):
 
 async def test_loading_the_models_is_its_own_unit_of_work() -> None:
     events: list[WideEvent] = []
-    async with loaded(_Ticking(), 16000, events.append, "desk.loaded") as ears:
-        assert await ears.detect(bytes(1024)) == VADState.QUIET
+    async with loaded(_Ticking(), 16000, events.append, "desk.loaded") as turn_detector:
+        assert await turn_detector.detect(bytes(1024)) == VADState.QUIET
     [loaded_event] = events
     facts = model_facts(loaded_event)
     # Smart Turn's warm-up took some time on the clock it was given, and how much is on the load.

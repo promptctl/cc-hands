@@ -68,7 +68,7 @@ def _contract(name: str) -> tuple[str, ...]:
 class Reading:
     """What the model made of a recording."""
 
-    # Its marks (S) and tellings (Tn), in order.
+    # Its marks (S) and summaries (Tn), in order.
     told: tuple[str, ...]
     # The prompt ids it heard from the transcript.
     heard: frozenset[str]

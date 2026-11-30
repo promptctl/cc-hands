@@ -259,7 +259,7 @@ def test_moving_between_states_that_wait_on_nothing_asks_for_nothing(before: Ses
 
 
 @pytest.mark.parametrize("before", LIVE)
-def test_a_permission_request_is_handed_to_the_intermediary(before: SessionState) -> None:
+def test_a_permission_request_is_handed_to_the_brain(before: SessionState) -> None:
     """Held whatever the status last read: a session that joins on its request has had none read yet."""
     event = PermissionRequested(ONE.id, at=5.0, request=RequestId("r1"), on=BASH, mode=None)
     assert reduce(holding(before), event) == (
@@ -853,21 +853,21 @@ def test_a_record_of_a_turn_told_before_the_open_turn_is_no_flush_into_it() -> N
 def test_a_prompt_cancelled_while_its_hooks_ran_is_over_when_claude_code_says_idle() -> None:
     """As seen live: Escape during UserPromptSubmit puts the prompt back in the box and sets idle ~70 ms
     later, with no Stop and no record. Resent, it is a prompt of its own."""
-    state, tellings = told(
+    state, summary_effects = told(
         [Prompted(ONE.id, at=5.0, mode=None, prompt=TURN, text=""), said(status.Idle(), at=5.1)], holding(IDLE)
     )
     assert state == holding(Idle(status.Idle(), Stamp(2000), after=TURN), Untold(TURN, frozenset(), by=WINDOW))
-    state, tellings = told(
+    state, summary_effects = told(
         [Prompted(ONE.id, at=9.0, mode=None, prompt=NEXT, text=""), Taken(ONE.id, NEXT, None, 9.0)], state
     )
     # Told as itself, which says nothing of a prompt that never ran: no record carries its id.
-    assert (live(state).turn, tellings) == (Opened(NEXT), [*TOLD, Snapshot(ONE.id, ONE.cwd)])
+    assert (live(state).turn, summary_effects) == (Opened(NEXT), [*TOLD, Snapshot(ONE.id, ONE.cwd)])
 
 
 def test_a_prompt_taken_and_stopped_before_any_of_it_was_read_is_told_as_itself() -> None:
     """hands-keyboard-gxr.90g: p1 is taken and interrupted inside one tail period, so Claude Code's idle finds it still
     unread. Its record and its interrupt, read after, tell it once, as itself; the next prompt opens its own turn."""
-    state, tellings = told(
+    state, summary_effects = told(
         [
             Prompted(ONE.id, at=5.0, mode=None, prompt=TURN, text=""),
             said(status.Idle()),
@@ -875,9 +875,9 @@ def test_a_prompt_taken_and_stopped_before_any_of_it_was_read_is_told_as_itself(
         ],
         holding(IDLE),
     )
-    assert (live(state).turn, tellings) == (Untold(TURN, frozenset(), by=WINDOW), [Snapshot(ONE.id, ONE.cwd)])
-    state, tellings = told([INTERRUPT, STOP, PROMPT, Tick(20.0)], state)
-    assert (live(state).turn, tellings) == (Opened(NEXT), [*TOLD, Snapshot(ONE.id, ONE.cwd)])
+    assert (live(state).turn, summary_effects) == (Untold(TURN, frozenset(), by=WINDOW), [Snapshot(ONE.id, ONE.cwd)])
+    state, summary_effects = told([INTERRUPT, STOP, PROMPT, Tick(20.0)], state)
+    assert (live(state).turn, summary_effects) == (Opened(NEXT), [*TOLD, Snapshot(ONE.id, ONE.cwd)])
 
 
 def test_a_stop_is_told_as_the_turn_its_hook_names() -> None:
@@ -966,10 +966,10 @@ def test_the_stop_of_a_turn_already_told_ends_nothing_and_keeps_the_idle_period_
 def test_a_stop_naming_an_id_no_record_read_through_it_names_is_audited_and_leaves_the_turn_to_its_own_end() -> None:
     """A flush's id whose record the tail never hands on: the turn is ended by the idle Claude Code sets after the Stop,
     and told once the transcript is read through, without the reply; the Stop, read through too, is a line."""
-    state, tellings = told(
+    state, summary_effects = told(
         [Stopped(ONE.id, "Done.", mode=None, prompt=PromptId("q"), again=False, heard=STOP_HEARD, request=STOP_REQUEST)]
     )
-    assert (live(state).turn, tellings) == (Opened(TURN), [])
+    assert (live(state).turn, summary_effects) == (Opened(TURN), [])
     state, effects = reduce(*told([said(status.Idle())], state)[:1], Read(ONE.id, WINDOW))
     assert [e for e in effects if isinstance(e, Audit | Compare | Summarise)] == [
         *TOLD,
@@ -1009,7 +1009,7 @@ def test_a_prompts_record_read_before_its_own_late_hook_opens_the_turn_and_the_s
     """hands-status-tlo.tmp: the shim gave up on a slow daemon, so Claude Code wrote the prompt's record before hands
     heard its hook. The record opens the turn, the status says it runs, and the hook heard late opens nothing more."""
     at_prompt = holding(Idle(status.Idle(), Stamp(900), after=TURN), Told(TURN))
-    state, tellings = told(
+    state, summary_effects = told(
         [
             Taken(ONE.id, NEXT, Stamp(1500), 5.0),
             said(Busy(), 1400, at=5.1),
@@ -1017,11 +1017,11 @@ def test_a_prompts_record_read_before_its_own_late_hook_opens_the_turn_and_the_s
         ],
         at_prompt,
     )
-    assert (live(state).turn.turn, isinstance(live(state).state, Running), tellings) == (NEXT, True, [])
-    _, tellings = told(
+    assert (live(state).turn.turn, isinstance(live(state).state, Running), summary_effects) == (NEXT, True, [])
+    _, summary_effects = told(
         [Stopped(ONE.id, "done", mode=None, prompt=NEXT, again=False, heard=STOP_HEARD, request=STOP_REQUEST)], state
     )
-    assert [(telling.turn, telling.closing) for telling in tellings if isinstance(telling, Summarise)] == [
+    assert [(effect.turn, effect.closing) for effect in summary_effects if isinstance(effect, Summarise)] == [
         (NEXT, "done")
     ]
 
@@ -1030,7 +1030,7 @@ def test_an_escape_and_a_new_prompt_inside_one_status_read_open_two_turns() -> N
     """hands-status-tlo.tmp, seen live: Claude Code set idle at the Escape and busy for the next prompt 93 ms
     later, so no status read saw the idle. The prompt's hook carries an id of its own, which Claude Code gives only at
     its prompt: the turn before is told as itself, compared before the new one is baselined, and the new one opens."""
-    state, tellings = told(
+    state, summary_effects = told(
         [
             Prompted(ONE.id, at=9.0, mode=None, prompt=NEXT, text=""),
             said(Busy(), 2100),
@@ -1038,13 +1038,13 @@ def test_an_escape_and_a_new_prompt_inside_one_status_read_open_two_turns() -> N
             Taken(ONE.id, NEXT, Stamp(2090), 9.1),
         ]
     )
-    assert tellings == [*TOLD, Snapshot(ONE.id, ONE.cwd)]
+    assert summary_effects == [*TOLD, Snapshot(ONE.id, ONE.cwd)]
     assert live(state).turn == Opened(NEXT)
     assert isinstance(live(state).state, Running)
-    _, tellings = told(
+    _, summary_effects = told(
         [Stopped(ONE.id, "three", mode=None, prompt=NEXT, again=False, heard=STOP_HEARD, request=STOP_REQUEST)], state
     )
-    assert tellings == [
+    assert summary_effects == [
         Compare(ONE.id, again=False),
         Summarise(ONE.id, NEXT, ToldByStop("three"), ids=frozenset({NEXT})),
     ]
@@ -1091,10 +1091,10 @@ def test_the_record_of_an_interrupt_of_the_turn_claude_is_answering_tells_it_whe
     before: Registry,
 ) -> None:
     """Read before the idle it follows, or with that idle never read; the idle read after it moves only the state."""
-    state, tellings = told([Interrupted(ONE.id, TURN, at=10.0)], before)
-    assert (live(state).turn, tellings) == (Told(TURN), TOLD)
-    state, tellings = told([said(status.Idle()), Read(ONE.id, WINDOW)], state)
-    assert (live(state).turn, tellings) == (Told(TURN), [])
+    state, summary_effects = told([Interrupted(ONE.id, TURN, at=10.0)], before)
+    assert (live(state).turn, summary_effects) == (Told(TURN), TOLD)
+    state, summary_effects = told([said(status.Idle()), Read(ONE.id, WINDOW)], state)
+    assert (live(state).turn, summary_effects) == (Told(TURN), [])
 
 
 def test_the_record_of_an_interrupt_under_an_id_the_turn_went_on_under_is_what_claude_answers_next() -> None:
@@ -1156,11 +1156,11 @@ def test_a_turn_read_to_have_gone_on_after_it_ended_moves_nothing(session: Regis
 
 def told(events: list[Event], start: Registry | None = None) -> tuple[Registry, list[Effect]]:
     """The registry after the events, and every Compare, Summarise, and Snapshot they called for, in order."""
-    state, tellings = start or in_turn(), list[Effect]()
+    state, summary_effects = start or in_turn(), list[Effect]()
     for event in events:
         state, effects = reduce(state, event)
-        tellings += [effect for effect in effects if isinstance(effect, Compare | Summarise | Snapshot)]
-    return state, tellings
+        summary_effects += [effect for effect in effects if isinstance(effect, Compare | Summarise | Snapshot)]
+    return state, summary_effects
 
 
 TOLD = [Compare(ONE.id, again=False), Summarise(ONE.id, TURN, ToldByRecord(), ids=frozenset({TURN}))]
@@ -1198,28 +1198,28 @@ def test_busy_or_waiting_said_of_an_open_turn_leaves_it_open(status_: Busy | Wai
 
 def test_the_interrupt_record_written_after_claude_code_said_idle_is_when_the_turn_is_told() -> None:
     """Escape mid-tool: idle is set ~100 ms before the interrupt record is written."""
-    state, tellings = told([said(status.Idle()), INTERRUPT, Tick(20.0)])
-    assert tellings == TOLD
+    state, summary_effects = told([said(status.Idle()), INTERRUPT, Tick(20.0)])
+    assert summary_effects == TOLD
     assert state == holding(Idle(status.Idle(), Stamp(2000), after=TURN), Told(TURN))
 
 
 def test_an_interrupt_record_of_another_turn_leaves_the_untold_one_waiting_for_its_own() -> None:
     """A record read again from the start of a transcript is not the one the turn waits for."""
-    state, tellings = told([said(status.Idle()), Interrupted(ONE.id, NEXT, at=10.1)])
-    assert tellings == []
+    state, summary_effects = told([said(status.Idle()), Interrupted(ONE.id, NEXT, at=10.1)])
+    assert summary_effects == []
     state, effects = reduce(state, INTERRUPT)
     assert [effect for effect in effects if isinstance(effect, Compare | Summarise)] == TOLD
 
 
 def test_a_stop_that_fires_after_claude_code_said_idle_tells_the_turn_with_its_closing_reply() -> None:
-    state, tellings = told(
+    state, summary_effects = told(
         [
             said(status.Idle()),
             Stopped(ONE.id, "done", mode="plan", prompt=TURN, again=False, heard=STOP_HEARD, request=STOP_REQUEST),
             Tick(20.0),
         ]
     )
-    assert tellings == [
+    assert summary_effects == [
         Compare(ONE.id, again=False),
         Summarise(ONE.id, TURN, ToldByStop("done"), ids=frozenset({TURN})),
     ]
@@ -1228,8 +1228,8 @@ def test_a_stop_that_fires_after_claude_code_said_idle_tells_the_turn_with_its_c
 
 @pytest.mark.parametrize("ending", [STOP, INTERRUPT])
 def test_a_turn_its_stop_or_interrupt_ended_before_claude_code_said_idle_is_told_once(ending: Event) -> None:
-    _, tellings = told([ending, said(status.Idle()), Tick(20.0)])
-    assert [telling for telling in tellings if isinstance(telling, Summarise)] == [
+    _, summary_effects = told([ending, said(status.Idle()), Tick(20.0)])
+    assert [effect for effect in summary_effects if isinstance(effect, Summarise)] == [
         Summarise(
             ONE.id,
             TURN,
@@ -1240,38 +1240,38 @@ def test_a_turn_its_stop_or_interrupt_ended_before_claude_code_said_idle_is_told
 
 
 def test_a_turn_nothing_says_how_it_ended_is_told_once_its_transcript_is_read_past_its_window() -> None:
-    state, tellings = told([said(status.Idle(), at=10.0), Read(ONE.id, Stamp(WINDOW - 1)), Tick(30.0)])
-    assert tellings == []
-    state, tellings = told([Read(ONE.id, WINDOW), INTERRUPT, STOP, Read(ONE.id, Stamp(WINDOW + 5000))], state)
-    assert tellings == TOLD
+    state, summary_effects = told([said(status.Idle(), at=10.0), Read(ONE.id, Stamp(WINDOW - 1)), Tick(30.0)])
+    assert summary_effects == []
+    state, summary_effects = told([Read(ONE.id, WINDOW), INTERRUPT, STOP, Read(ONE.id, Stamp(WINDOW + 5000))], state)
+    assert summary_effects == TOLD
     assert live(state).turn == Told(TURN)
 
 
 def test_an_interrupt_record_read_long_after_the_idle_still_reaches_the_telling_of_its_turn() -> None:
     """hands-status-tlo.tmp: however late hands reads it, the record reaches the telling, since the telling waits on how
     far the transcript was read, on Claude Code's clock, and never on hands' own."""
-    state, tellings = told([said(status.Idle(), at=10.0), Tick(10.0 + 30.0)])
-    assert tellings == []
-    _, tellings = told([INTERRUPT, Read(ONE.id, Stamp(WINDOW + 30_000))], state)
-    assert tellings == TOLD
+    state, summary_effects = told([said(status.Idle(), at=10.0), Tick(10.0 + 30.0)])
+    assert summary_effects == []
+    _, summary_effects = told([INTERRUPT, Read(ONE.id, Stamp(WINDOW + 30_000))], state)
+    assert summary_effects == TOLD
 
 
 def test_a_turn_left_untold_is_told_before_the_next_prompt_baselines_its_own() -> None:
-    state, tellings = told([said(status.Idle()), PROMPT, INTERRUPT, Tick(20.0)])
-    assert tellings == [*TOLD, Snapshot(ONE.id, ONE.cwd)]
+    state, summary_effects = told([said(status.Idle()), PROMPT, INTERRUPT, Tick(20.0)])
+    assert summary_effects == [*TOLD, Snapshot(ONE.id, ONE.cwd)]
     assert live(state).turn == Opened(NEXT)
 
 
 def test_the_record_of_the_turn_left_untold_waits_with_it_for_how_it_ended() -> None:
     """Read after Claude Code said idle, as a prompt taken and stopped inside one tail period is: it names the turn, and
     tells nothing before the record of how it ended."""
-    _, tellings = told([said(status.Idle()), Taken(ONE.id, TURN, None, 9.0), Tick(10.5), INTERRUPT])
-    assert tellings == TOLD
+    _, summary_effects = told([said(status.Idle()), Taken(ONE.id, TURN, None, 9.0), Tick(10.5), INTERRUPT])
+    assert summary_effects == TOLD
 
 
 def test_a_turn_left_untold_is_still_told_after_compaction() -> None:
-    _, tellings = told([said(status.Idle()), Joined(ONE, "compact"), Read(ONE.id, WINDOW)])
-    assert tellings == TOLD
+    _, summary_effects = told([said(status.Idle()), Joined(ONE, "compact"), Read(ONE.id, WINDOW)])
+    assert summary_effects == TOLD
 
 
 def test_a_double_escape_before_claude_answers_a_flushed_message_leaves_the_session_idle_and_told() -> None:
@@ -1295,7 +1295,7 @@ def test_a_double_escape_before_claude_answers_a_flushed_message_leaves_the_sess
 
 def test_a_single_escape_that_flushes_a_queued_message_leaves_the_turn_running_on_to_its_stop() -> None:
     """Measured: the flush sets busy again, not idle, and Claude answers under the flushed id."""
-    state, tellings = told(
+    state, summary_effects = told(
         [
             Taken(ONE.id, NEXT, None, 9.0),
             said(Busy()),
@@ -1305,7 +1305,7 @@ def test_a_single_escape_that_flushes_a_queued_message_leaves_the_turn_running_o
             Tick(30.0),
         ]
     )
-    assert tellings == [
+    assert summary_effects == [
         Compare(ONE.id, again=False),
         Summarise(ONE.id, NEXT, ToldByStop("done"), ids=frozenset({TURN, NEXT})),
     ]
@@ -1335,14 +1335,14 @@ def test_a_message_queued_while_a_turn_ran_is_its_own_turn_named_from_when_it_is
     """hands-status-bpp.44l, seen live: the queued message's hook carries the running turn's id, and once that
     turn's Stop lands Claude Code runs it under a new id no hook names. It is baselined while that Stop's hook holds Claude
     Code, after the turn before is handed over to be told."""
-    state, tellings = told([QUEUED, STOP, READ_STOP, DEQUEUED, taken(NEXT, Stamp(1500))], in_turn(RUNNING))
+    state, summary_effects = told([QUEUED, STOP, READ_STOP, DEQUEUED, taken(NEXT, Stamp(1500))], in_turn(RUNNING))
     assert state == holding(RUNNING, Opened(NEXT), earlier=frozenset({TURN}))
-    assert tellings == [
+    assert summary_effects == [
         Compare(ONE.id, again=False),
         Summarise(ONE.id, TURN, ToldByStop("done"), (WORDS,), ids=frozenset({TURN})),
         Snapshot(ONE.id, ONE.cwd),
     ]
-    state, tellings = told(
+    state, summary_effects = told(
         [
             Stopped(ONE.id, "two", mode=None, prompt=NEXT, again=False, heard=STOP_HEARD, request=STOP_REQUEST),
             said(status.Idle(), at=14.0),
@@ -1350,7 +1350,10 @@ def test_a_message_queued_while_a_turn_ran_is_its_own_turn_named_from_when_it_is
         ],
         state,
     )
-    assert tellings == [Compare(ONE.id, again=False), Summarise(ONE.id, NEXT, ToldByStop("two"), ids=frozenset({NEXT}))]
+    assert summary_effects == [
+        Compare(ONE.id, again=False),
+        Summarise(ONE.id, NEXT, ToldByStop("two"), ids=frozenset({NEXT})),
+    ]
     assert state == holding(Idle(status.Idle(), Stamp(2000), after=NEXT), Told(NEXT), earlier=frozenset({TURN}))
 
 
@@ -1378,7 +1381,7 @@ def test_a_prompt_taken_while_running_with_no_turn_open_opens_one_only_if_writte
 
 
 def test_a_queued_turn_whose_stop_lands_before_its_record_is_read_is_told_once() -> None:
-    state, tellings = told(
+    state, summary_effects = told(
         [
             QUEUED,
             STOP,
@@ -1391,7 +1394,7 @@ def test_a_queued_turn_whose_stop_lands_before_its_record_is_read_is_told_once()
         ],
         in_turn(RUNNING),
     )
-    assert tellings == [
+    assert summary_effects == [
         Compare(ONE.id, again=False),
         Summarise(ONE.id, TURN, ToldByStop("done"), (WORDS,), ids=frozenset({TURN})),
         Snapshot(ONE.id, ONE.cwd),
@@ -1406,15 +1409,15 @@ def test_a_bang_command_is_running_from_its_status_and_claudes_answer_to_it_is_t
     stamped before that busy, Claude answers it, and a Stop names it."""
     bang = PromptId("bang")
     at_prompt = holding(Idle(status.Idle(), Stamp(2000), after=TURN), Told(TURN))
-    state, tellings = told([said(Busy(), 3000, at=20.0)], at_prompt)
-    assert (live(state).state, tellings) == (Running(Busy(), Stamp(3000), idled=Stamp(2000)), [])
-    state, tellings = told([taken(bang, Stamp(2900), at=24.0)], state)
-    assert (live(state).turn, tellings) == (Opened(bang), [])
-    state, tellings = told(
+    state, summary_effects = told([said(Busy(), 3000, at=20.0)], at_prompt)
+    assert (live(state).state, summary_effects) == (Running(Busy(), Stamp(3000), idled=Stamp(2000)), [])
+    state, summary_effects = told([taken(bang, Stamp(2900), at=24.0)], state)
+    assert (live(state).turn, summary_effects) == (Opened(bang), [])
+    state, summary_effects = told(
         [Stopped(ONE.id, "It slept.", mode=None, prompt=bang, again=False, heard=STOP_HEARD, request=STOP_REQUEST)],
         state,
     )
-    assert tellings == [
+    assert summary_effects == [
         Compare(ONE.id, again=False),
         Summarise(ONE.id, bang, ToldByStop("It slept."), ids=frozenset({bang})),
     ]
@@ -1429,8 +1432,8 @@ def test_a_command_claude_code_runs_at_the_prompt_is_running_while_it_runs_and_t
         [said(Busy(), 3000, at=20.0), taken(compact, Stamp(3001), at=20.1), Joined(ONE, "compact")], at_prompt
     )
     assert state == holding(Running(Busy(), Stamp(3000), idled=Stamp(2000)), Opened(compact), earlier=frozenset({TURN}))
-    state, tellings = told([said(status.Idle(), 9000, at=30.0), Read(ONE.id, Stamp(9000 + UNTOLD))], state)
-    assert (live(state).state, tellings) == (
+    state, summary_effects = told([said(status.Idle(), 9000, at=30.0), Read(ONE.id, Stamp(9000 + UNTOLD))], state)
+    assert (live(state).state, summary_effects) == (
         Idle(status.Idle(), Stamp(9000), after=compact),
         [Compare(ONE.id, again=False), Summarise(ONE.id, compact, ToldByRecord(), ids=frozenset({compact}))],
     )
@@ -1439,7 +1442,7 @@ def test_a_command_claude_code_runs_at_the_prompt_is_running_while_it_runs_and_t
 def test_a_stop_with_nothing_queued_behind_it_baselines_nothing() -> None:
     """A message taken into the running turn is in that turn, and waits behind nothing: a baseline taken at its Stop
     would be read, however much later, as the start of the next turn no prompt baselines."""
-    state, tellings = told(
+    state, summary_effects = told(
         [
             QUEUED,
             DEQUEUED,
@@ -1448,7 +1451,7 @@ def test_a_stop_with_nothing_queued_behind_it_baselines_nothing() -> None:
         ],
         in_turn(RUNNING),
     )
-    assert tellings == [
+    assert summary_effects == [
         Compare(ONE.id, again=False),
         Summarise(ONE.id, NEXT, ToldByStop("done"), ids=frozenset({TURN, NEXT})),
     ]
@@ -1476,8 +1479,8 @@ def test_a_message_taken_out_of_the_queue_that_the_user_never_filed_is_a_line_an
     other = Unqueued(ONE.id, Removed(NOTIFICATION))
     state, effects = reduce(told([QUEUED], in_turn(RUNNING))[0], other)
     assert (effects, live(state).turn.waiting) == ([Audit(Unfiled(ONE.id, other.taken))], (WORDS,))
-    _, tellings = told([STOP, READ_STOP], state)
-    assert tellings == [
+    _, summary_effects = told([STOP, READ_STOP], state)
+    assert summary_effects == [
         Compare(ONE.id, again=False),
         Summarise(ONE.id, TURN, ToldByStop("done"), (WORDS,), ids=frozenset({TURN})),
         Snapshot(ONE.id, ONE.cwd),
@@ -1533,7 +1536,7 @@ def test_a_turn_claude_code_sets_going_again_after_a_shell_with_no_stop_is_told_
         "shell, then the records, then busy": [shell, *records, busy],
     }[order]
     stop = Stopped(ONE.id, "two", mode=None, prompt=NEXT, again=False, heard=Stamp(5000), request=STOP_REQUEST)
-    state, tellings = told(
+    state, summary_effects = told(
         [
             QUEUED,
             *events,
@@ -1544,7 +1547,7 @@ def test_a_turn_claude_code_sets_going_again_after_a_shell_with_no_stop_is_told_
         ],
         in_turn(RUNNING),
     )
-    assert tellings == [
+    assert summary_effects == [
         Compare(ONE.id, again=False),
         Summarise(ONE.id, NEXT, ToldByStop("two"), ids=frozenset({TURN, NEXT})),
     ]
@@ -1570,18 +1573,18 @@ def test_a_turn_set_going_again_is_open_again_gathers_what_it_does_and_says_so()
 
 
 @pytest.mark.parametrize(
-    ("written", "turn", "tellings"),
+    ("written", "turn", "summary_effects"),
     [(Stamp(2030), Opened(TURN, resumed=True), []), (Stamp(2050), Opened(NEXT), TOLD)],
     ids=["written before its idle", "written since its idle"],
 )
 def test_a_turn_set_going_again_is_over_only_at_a_record_of_another_id_written_since_its_idle(
-    written: Stamp, turn: Turn, tellings: list[Effect]
+    written: Stamp, turn: Turn, summary_effects: list[Effect]
 ) -> None:
     """Before that idle, the records of the turn going on under the words' id and of the turn after it look alike: only
     their ends tell them apart. Since it, a record of another id is of a turn after it."""
     going, _ = told([said(Shell(), 2045), said(Busy(), 2048)], in_turn(RUNNING))
     state, effects = reduce(going, taken(NEXT, written))
-    assert (live(state).turn, effects) == (turn, tellings)
+    assert (live(state).turn, effects) == (turn, summary_effects)
 
 
 def test_a_stop_heard_after_the_turn_queued_behind_it_began_still_leaves_that_turn_told_by_its_own_stop() -> None:
@@ -1596,8 +1599,10 @@ def test_a_stop_heard_after_the_turn_queued_behind_it_began_still_leaves_that_tu
     ]
     late = Stopped(ONE.id, "done", mode=None, prompt=TURN, again=False, heard=Stamp(3000), request=STOP_REQUEST)
     second = Stopped(ONE.id, "6", mode=None, prompt=NEXT, again=False, heard=Stamp(3653), request=RequestId("second"))
-    _, tellings = told([*events, late, Read(ONE.id, Stamp(3000)), second, Read(ONE.id, Stamp(9000))], in_turn(RUNNING))
-    assert tellings == [
+    _, summary_effects = told(
+        [*events, late, Read(ONE.id, Stamp(3000)), second, Read(ONE.id, Stamp(9000))], in_turn(RUNNING)
+    )
+    assert summary_effects == [
         Compare(ONE.id, again=False),
         Summarise(ONE.id, TURN, ToldByStop("done"), ids=frozenset({TURN})),
         Compare(ONE.id, again=False),
@@ -1616,16 +1621,18 @@ def test_a_stop_held_for_the_words_behind_its_turn_when_its_session_ends_says_th
 def test_words_left_waiting_at_a_stop_run_one_turn_at_a_time_and_each_turn_s_stop_baselines_the_next() -> None:
     """Claude Code dequeues one message per turn, the oldest, each run with no prompt hook."""
     later = Prompted(ONE.id, at=6.0, mode=None, prompt=TURN, text="And 4+4?")
-    state, tellings = told([QUEUED, later, STOP, READ_STOP, DEQUEUED, taken(NEXT, Stamp(1600))], in_turn(RUNNING))
-    assert tellings == [
+    state, summary_effects = told(
+        [QUEUED, later, STOP, READ_STOP, DEQUEUED, taken(NEXT, Stamp(1600))], in_turn(RUNNING)
+    )
+    assert summary_effects == [
         Compare(ONE.id, again=False),
         Summarise(ONE.id, TURN, ToldByStop("done"), (WORDS, "And 4+4?"), ids=frozenset({TURN})),
         Snapshot(ONE.id, ONE.cwd),
     ]
     assert live(state).turn == Opened(NEXT, waiting=("And 4+4?",))
     second = Stopped(ONE.id, "8", mode=None, prompt=NEXT, again=False, heard=Stamp(3000), request=STOP_REQUEST)
-    _, tellings = told([second, Read(ONE.id, Stamp(3000))], state)
-    assert tellings == [
+    _, summary_effects = told([second, Read(ONE.id, Stamp(3000))], state)
+    assert summary_effects == [
         Compare(ONE.id, again=False),
         Summarise(ONE.id, NEXT, ToldByStop("8"), ("And 4+4?",), ids=frozenset({NEXT})),
         Snapshot(ONE.id, ONE.cwd),
@@ -1636,16 +1643,16 @@ def test_words_submitted_after_the_turn_is_told_behind_words_waiting_are_baselin
     """Told on the wire with words waiting, more submitted under its id run after those: their baseline is taken at the Stop
     of the turn the first words run as, never at their own hook, which the baseline for the first words would overwrite."""
     later = Prompted(ONE.id, at=6.0, mode=None, prompt=TURN, text="And 4+4?")
-    state, tellings = told([QUEUED, Closed(ONE.id, TURN, "done"), later], in_turn(RUNNING))
-    assert (live(state).turn.waiting, Snapshot(ONE.id, ONE.cwd) in tellings) == ((WORDS, "And 4+4?"), False)
+    state, summary_effects = told([QUEUED, Closed(ONE.id, TURN, "done"), later], in_turn(RUNNING))
+    assert (live(state).turn.waiting, Snapshot(ONE.id, ONE.cwd) in summary_effects) == ((WORDS, "And 4+4?"), False)
     held, _ = reduce(state, STOP)
     state, effects = reduce(held, READ_STOP)
     assert effects == [Audit(QueuedBehind(ONE.id, TURN, 2)), Snapshot(ONE.id, ONE.cwd), LET_STOP]
-    state, tellings = told([DEQUEUED, taken(NEXT, Stamp(1600))], state)
-    assert (live(state).turn, tellings) == (Opened(NEXT, waiting=("And 4+4?",)), [])
+    state, summary_effects = told([DEQUEUED, taken(NEXT, Stamp(1600))], state)
+    assert (live(state).turn, summary_effects) == (Opened(NEXT, waiting=("And 4+4?",)), [])
     second = Stopped(ONE.id, "8", mode=None, prompt=NEXT, again=False, heard=Stamp(3000), request=STOP_REQUEST)
-    _, tellings = told([second, Read(ONE.id, Stamp(3000))], state)
-    assert tellings == [
+    _, summary_effects = told([second, Read(ONE.id, Stamp(3000))], state)
+    assert summary_effects == [
         Compare(ONE.id, again=False),
         Summarise(ONE.id, NEXT, ToldByStop("8"), ("And 4+4?",), ids=frozenset({NEXT})),
         Snapshot(ONE.id, ONE.cwd),
@@ -1674,8 +1681,8 @@ def test_a_stop_of_a_turn_hands_never_had_open_leaves_the_words_waiting_behind_t
     Stop baselines for them."""
     state = holding(RUNNING, Told(TURN, waiting=("And 4+4?",)))
     second = Stopped(ONE.id, "8", mode=None, prompt=NEXT, again=False, heard=Stamp(3000), request=STOP_REQUEST)
-    _, tellings = told([second, Read(ONE.id, Stamp(3000))], state)
-    assert tellings == [
+    _, summary_effects = told([second, Read(ONE.id, Stamp(3000))], state)
+    assert summary_effects == [
         Compare(ONE.id, again=False),
         Summarise(ONE.id, NEXT, ToldByStop("8"), ("And 4+4?",), ids=frozenset({NEXT})),
         Snapshot(ONE.id, ONE.cwd),
@@ -1708,10 +1715,10 @@ def test_followed_mid_turn_it_works_under_its_own_prompt_once_its_record_is_read
     is in, and nothing from before it. The queued turn's record is written after the running one's Stop."""
     state, _ = told([said(Busy(), 3000, at=1.0), taken(TURN, Stamp(2000), at=1.1)], holding(Unreported()))
     assert state == holding(Running(Busy(), Stamp(3000), idled=None), Opened(TURN))
-    state, tellings = told(
+    state, summary_effects = told(
         [Stopped(ONE.id, "done", mode=None, prompt=TURN, again=False, heard=STOP_HEARD, request=STOP_REQUEST)], state
     )
-    assert (live(state).turn, tellings) == (
+    assert (live(state).turn, summary_effects) == (
         Told(TURN),
         [Compare(ONE.id, again=False), Summarise(ONE.id, TURN, ToldByStop("done"), ids=frozenset({TURN}))],
     )
@@ -1750,10 +1757,10 @@ def test_a_stop_under_an_id_no_record_has_named_while_a_telling_waits_is_held_un
 
 def test_a_late_stop_of_a_turn_told_before_the_last_one_ends_nothing_and_is_audited() -> None:
     """p1's Stop delayed past p2's prompt, which tells p1, and past p2's own Stop: told again, p1 would be heard twice."""
-    before, tellings = told(
+    before, summary_effects = told(
         [PROMPT, Stopped(ONE.id, "two", mode=None, prompt=NEXT, again=False, heard=STOP_HEARD, request=STOP_REQUEST)]
     )
-    assert tellings == [
+    assert summary_effects == [
         *TOLD,
         Snapshot(ONE.id, ONE.cwd),
         Compare(ONE.id, again=False),
@@ -1787,8 +1794,8 @@ def test_a_turn_that_went_on_under_a_queued_message_is_told_once_under_that_mess
 ) -> None:
     """The Continued record can be read after the idle that ended the turn: the turn waiting to be told takes the new id.
     Its Stop heard before that record is held until the record names it, and tells the turn once, with its reply."""
-    _, tellings = told([said(status.Idle()), *events])
-    assert tellings == [
+    _, summary_effects = told([said(status.Idle()), *events])
+    assert summary_effects == [
         Compare(ONE.id, again=False),
         Summarise(ONE.id, NEXT, ToldByStop(closing), ids=frozenset({TURN, NEXT})),
     ]
@@ -1797,7 +1804,7 @@ def test_a_turn_that_went_on_under_a_queued_message_is_told_once_under_that_mess
 def test_a_stop_heard_before_the_record_of_the_turn_after_the_waiting_one_tells_that_turn_with_its_reply() -> None:
     """A message queued behind p1 is taken once p1 stops, and its turn can stop before its record is read: the waiting
     turn is told as itself, and the Stop tells the turn the record opened, never the one waiting."""
-    _, tellings = told(
+    _, summary_effects = told(
         [
             said(status.Idle()),
             Stopped(ONE.id, "two", mode=None, prompt=NEXT, again=False, heard=Stamp(2500), request=STOP_REQUEST),
@@ -1805,7 +1812,7 @@ def test_a_stop_heard_before_the_record_of_the_turn_after_the_waiting_one_tells_
             Read(ONE.id, Stamp(9000)),
         ]
     )
-    assert tellings == [
+    assert summary_effects == [
         *TOLD,
         Compare(ONE.id, again=False),
         Summarise(ONE.id, NEXT, ToldByStop("two"), ids=frozenset({NEXT})),
@@ -1917,9 +1924,9 @@ def test_a_turn_told_before_a_restart_is_not_told_again_by_its_late_stop(source:
 def test_a_turn_left_untold_is_told_before_its_session_is_said_to_be_gone(end: Event) -> None:
     state, _ = told([said(status.Idle())])
     state, effects = reduce(state, end)
-    tellings = [effect for effect in effects if isinstance(effect, Compare | Summarise | SessionGone)]
-    assert tellings[:2] == TOLD
-    assert all(isinstance(e, SessionGone) for e in tellings[2:])
+    summary_effects = [effect for effect in effects if isinstance(effect, Compare | Summarise | SessionGone)]
+    assert summary_effects[:2] == TOLD
+    assert all(isinstance(e, SessionGone) for e in summary_effects[2:])
     assert reduce(state, Tick(20.0))[1] == []
 
 
@@ -1927,8 +1934,8 @@ def test_a_turn_left_untold_is_told_before_its_session_is_said_to_be_gone(end: E
 def test_a_restart_while_a_telling_waits_keeps_the_turns_late_stop_ending_nothing_but_the_telling(
     source: StartSource,
 ) -> None:
-    _, tellings = told([said(status.Idle()), Joined(ONE, source), STOP, Tick(20.0)])
-    assert tellings == [
+    _, summary_effects = told([said(status.Idle()), Joined(ONE, source), STOP, Tick(20.0)])
+    assert summary_effects == [
         Compare(ONE.id, again=False),
         Summarise(ONE.id, TURN, ToldByStop("done"), ids=frozenset({TURN})),
     ]
@@ -1936,8 +1943,8 @@ def test_a_restart_while_a_telling_waits_keeps_the_turns_late_stop_ending_nothin
 
 def test_a_compaction_between_a_turns_telling_and_its_late_stop_tells_it_once() -> None:
     """hands-status-hjr: compaction used to drop the told turn's name, so its late Stop told it again."""
-    _, tellings = told([said(status.Idle()), INTERRUPT, Joined(ONE, "compact"), STOP, Tick(20.0)])
-    assert tellings == TOLD
+    _, summary_effects = told([said(status.Idle()), INTERRUPT, Joined(ONE, "compact"), STOP, Tick(20.0)])
+    assert summary_effects == TOLD
 
 
 @pytest.mark.parametrize("between", [[], [Joined(ONE, "compact")]])
@@ -1953,8 +1960,10 @@ def test_a_late_stop_of_an_older_turn_leaves_the_turn_waiting_to_be_told_for_its
 ) -> None:
     """hands-status-tlo.ypl: p1's Stop is delayed past p2's prompt, which tells p1, and past the idle that ends p2. It is
     not p2's, so p2 waits on for its own Stop or record, compaction or not."""
-    state, tellings = told([PROMPT, said(Busy(), 2000, at=11.0), said(status.Idle(), 3000, at=12.0), *between, STOP])
-    assert tellings == [*TOLD, Snapshot(ONE.id, ONE.cwd)]
+    state, summary_effects = told(
+        [PROMPT, said(Busy(), 2000, at=11.0), said(status.Idle(), 3000, at=12.0), *between, STOP]
+    )
+    assert summary_effects == [*TOLD, Snapshot(ONE.id, ONE.cwd)]
     assert isinstance(live(state).turn, Untold)
     assert told([own, Tick(20.0)], state)[1] == [
         Compare(ONE.id, again=False),
@@ -2228,8 +2237,8 @@ def test_a_late_record_of_a_turn_told_opens_nothing_though_no_idle_came_between(
     before = registry(
         replace(live(holding(DELEGATING, Told(NEXT), earlier=frozenset({TURN}))), background=frozenset({AGENT}))
     )
-    state, tellings = told([taken(TURN, Stamp(1200))], before)
-    assert (state, tellings) == (before, [])
+    state, summary_effects = told([taken(TURN, Stamp(1200))], before)
+    assert (state, summary_effects) == (before, [])
 
 
 COMMAND = PromptId("command")
@@ -2242,8 +2251,8 @@ def test_a_command_run_while_a_subagent_works_in_the_background_returns_the_sess
     Claude Code from setting idle, so only what the command printed says its turn is over."""
     state, _ = told([taken(COMMAND, Stamp(1600))], out(DELEGATING, Told(TURN), AGENT))
     assert (live(state).turn, delegating(live(state))) == (Opened(COMMAND), False)
-    state, tellings = told([CarriedOut(ONE.id, COMMAND, at=12.1)], state)
-    assert (live(state).turn, delegating(live(state)), tellings) == (
+    state, summary_effects = told([CarriedOut(ONE.id, COMMAND, at=12.1)], state)
+    assert (live(state).turn, delegating(live(state)), summary_effects) == (
         Told(COMMAND),
         True,
         [Compare(ONE.id, again=False), Summarise(ONE.id, COMMAND, ToldByRecord(), ids=frozenset({COMMAND}))],
@@ -2253,8 +2262,8 @@ def test_a_command_run_while_a_subagent_works_in_the_background_returns_the_sess
 def test_a_command_whose_idle_was_read_first_is_told_once_it_printed() -> None:
     state, _ = told([taken(COMMAND, Stamp(1600)), said(status.Idle(), 2000)], holding(RUNNING, Told(TURN)))
     assert live(state).turn == Untold(COMMAND, frozenset(), WINDOW)
-    state, tellings = told([CarriedOut(ONE.id, COMMAND, at=12.1)], state)
-    assert (live(state).turn, tellings) == (
+    state, summary_effects = told([CarriedOut(ONE.id, COMMAND, at=12.1)], state)
+    assert (live(state).turn, summary_effects) == (
         Told(COMMAND),
         [Compare(ONE.id, again=False), Summarise(ONE.id, COMMAND, ToldByRecord(), ids=frozenset({COMMAND}))],
     )

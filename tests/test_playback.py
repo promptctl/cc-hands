@@ -31,7 +31,6 @@ from hands.core.playback import (
     Replay,
     as_told,
     barge_in,
-    dropped,
     finished,
     handed,
     hands_says,
@@ -39,12 +38,13 @@ from hands.core.playback import (
     repeat,
     resume,
     skip,
+    skipped,
     streamed,
 )
 from hands.sessions.audit import BargeIn, Entry
 from hands.sessions.wide import WideEvent
 from hands.voice.braindoor import playback_tools
-from hands.voice.player import LineFrame, LineText, Player, Unsaid, line_frame, said
+from hands.voice.player import LineFrame, LineText, Player, SkippedLine, line_frame, said
 from hands.voice.spoken import SpokenForm
 from hands.voice.tool import audited
 from hands.voice.voices import SaidInTTS
@@ -177,7 +177,7 @@ def test_a_reading_said_again_and_cut_before_all_of_it_reached_the_speaker_is_go
 def test_a_line_the_speaker_dropped_is_no_longer_coming_so_its_reading_ends() -> None:
     playback = finished(handed(all_queued(Playback(), (Own("A."), hands_says(" "))), Own("A.")))
     assert not playback.over
-    after = dropped(playback, hands_says(" "))
+    after = skipped(playback, hands_says(" "))
     assert after.over
     assert barge_in(after).stopped is None
 
@@ -448,12 +448,12 @@ async def test_hands_tts_hands_each_line_on_still_whose_it_is_and_says_which_it_
         # All space, which Pipecat says as nothing.
         await tts.queue_frame(line_frame(hands_says("  ")))
         [handed] = await heard.until(1, LineText)
-        [unsaid] = await heard.until(1, Unsaid)
+        [skipped] = await heard.until(1, SkippedLine)
     assert isinstance(handed, LineText)
     assert handed.line == DRAFT
     assert handed.will_be_spoken
-    assert isinstance(unsaid, Unsaid)
-    assert unsaid.line == hands_says("  ")
+    assert isinstance(skipped, SkippedLine)
+    assert skipped.line == hands_says("  ")
 
 
 async def test_hands_tts_refuses_a_line_that_says_not_whose_it_is() -> None:

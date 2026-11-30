@@ -28,7 +28,7 @@ from hands.sessions.home import Home
 from hands.sessions.overlays import Overlays
 from hands.sessions.tail import Tails
 from hands.sessions.wide import WideEvent, begun
-from hands.voice.narrator import Recount, Recounts, narrate, recount
+from hands.voice.narrator import HeldSummaries, TurnSummaries, narrate, summarise_turn
 from hands.voice.speech import REPLY_SHOWN, Aloud, Names, Narrated, Unprompted, frames, sent, told
 from hands.voice.utterance import Utterance, Utterances
 
@@ -149,7 +149,7 @@ async def test_a_finished_turn_is_handed_to_the_model_with_its_reply_and_the_ses
             frames.put,
             on,
             Overlays(Home(tmp_path / "home")),
-            Recounts(),
+            HeldSummaries(),
         )
     )
     try:
@@ -191,7 +191,7 @@ async def test_the_brain_takes_a_finished_turn_as_a_narration_and_never_through_
     tmp_path: Path,
 ) -> None:
     told = said(
-        await recount(
+        await summarise_turn(
             tailing(said_turn(tmp_path, "Fixed it.")),
             SID,
             PromptId("p1"),
@@ -199,18 +199,18 @@ async def test_the_brain_takes_a_finished_turn_as_a_narration_and_never_through_
             heard(),
             Delta(),
             Spoken("full", "finished"),
-            Recounts(),
+            HeldSummaries(),
         )
     )
     assert isinstance(told, Narrated)
     assert "The last thing it said was:\n\nFixed it.\n\n" in told.text
-    assert told.unsaid == "cc-hands finished a turn, and I could not tell it."
+    assert told.fallback == "cc-hands finished a turn, and I could not tell it."
 
 
 async def test_a_narration_the_brain_cannot_take_says_only_that_it_could_not_be_told(tmp_path: Path) -> None:
     """Nothing of a turn is said as written past the brain: a question said bare was answered by a user whose brain never heard it."""
     told = said(
-        await recount(
+        await summarise_turn(
             tailing(said_turn(tmp_path, "Fixed it. Want me to push it?")),
             SID,
             PromptId("p1"),
@@ -218,11 +218,11 @@ async def test_a_narration_the_brain_cannot_take_says_only_that_it_could_not_be_
             heard(),
             Delta(),
             Spoken("full", "finished"),
-            Recounts(),
+            HeldSummaries(),
         )
     )
     assert isinstance(told, Narrated)
-    assert told.unsaid == "cc-hands finished a turn, and I could not tell it."
+    assert told.fallback == "cc-hands finished a turn, and I could not tell it."
 
 
 async def test_a_turn_interrupted_mid_work_is_handed_on_with_the_last_thing_it_said(tmp_path: Path) -> None:
@@ -234,8 +234,15 @@ async def test_a_turn_interrupted_mid_work_is_handed_on_with_the_last_thing_it_s
         f"{_prompt('p1', 'fix it')}\n{_said('u2', 'Fixed the parser; running the tests.')}\n{call}\n{result}\n{stop}\n"
     )
     told = handed(
-        await recount(
-            tailing(transcript), SID, PromptId("p1"), None, heard(), Delta(), Spoken("full", "finished"), Recounts()
+        await summarise_turn(
+            tailing(transcript),
+            SID,
+            PromptId("p1"),
+            None,
+            heard(),
+            Delta(),
+            Spoken("full", "finished"),
+            HeldSummaries(),
         )
     )
     assert (
@@ -248,7 +255,7 @@ async def test_a_turn_waiting_on_an_answer_is_handed_on_with_the_question_the_da
     tmp_path: Path,
 ) -> None:
     told = handed(
-        await recount(
+        await summarise_turn(
             tailing(said_turn(tmp_path, "Fixed it. Want me to push it?")),
             SID,
             PromptId("p1"),
@@ -256,7 +263,7 @@ async def test_a_turn_waiting_on_an_answer_is_handed_on_with_the_question_the_da
             heard(),
             Delta(),
             Spoken("full", "finished"),
-            Recounts(),
+            HeldSummaries(),
         )
     )
     assert told.endswith(
@@ -267,7 +274,7 @@ async def test_a_turn_waiting_on_an_answer_is_handed_on_with_the_question_the_da
 async def test_what_is_handed_of_a_long_reply_is_bounded(tmp_path: Path) -> None:
     """Every turn told grows the brain's history toward compaction."""
     told = handed(
-        await recount(
+        await summarise_turn(
             tailing(said_turn(tmp_path, "x" * (REPLY_SHOWN * 3))),
             SID,
             PromptId("p1"),
@@ -275,7 +282,7 @@ async def test_what_is_handed_of_a_long_reply_is_bounded(tmp_path: Path) -> None
             heard(),
             Delta(),
             Spoken("full", "finished"),
-            Recounts(),
+            HeldSummaries(),
         )
     )
     assert "x" * REPLY_SHOWN + "... (cut short)" in told
@@ -324,7 +331,7 @@ async def test_a_session_ending_is_not_said_with_endings_off_or_while_quiet_and_
             frames.put,
             lambda: set_to,
             Overlays(Home(tmp_path / "home")),
-            Recounts(),
+            HeldSummaries(),
         )
     )
     try:
@@ -370,7 +377,7 @@ async def test_a_session_that_ends_after_its_turn_is_heard_ending_after_that_tur
             frames.put,
             on,
             Overlays(Home(tmp_path / "home")),
-            Recounts(),
+            HeldSummaries(),
         )
     )
     try:
@@ -398,14 +405,19 @@ async def test_a_session_that_ends_after_its_turn_is_heard_ending_after_that_tur
 async def test_a_turn_held_until_asked_for_is_told_once(tmp_path: Path) -> None:
     """Held, it is told: a later telling of the same turn has nothing new, whatever is set by then."""
     tails = tailing(said_turn(tmp_path, "Fixed it. Want me to push it?"))
-    recounts = Recounts()
+    held_summaries = HeldSummaries()
     held, again = heard(), heard()
-    assert await recount(tails, SID, PromptId("p1"), None, held, Delta(), Withheld("off"), recounts) is None
     assert (
-        await recount(tails, SID, PromptId("p1"), None, again, Delta(), Spoken("full", "finished"), Recounts()) is None
+        await summarise_turn(tails, SID, PromptId("p1"), None, held, Delta(), Withheld("off"), held_summaries) is None
+    )
+    assert (
+        await summarise_turn(
+            tails, SID, PromptId("p1"), None, again, Delta(), Spoken("full", "finished"), HeldSummaries()
+        )
+        is None
     )
     assert held.facts["delivered"] == Withheld("off")
-    assert [(telling.reply, telling.facts) for telling in cast(Recount, recounts.of(SID)).tellings] == [
+    assert [(summary.reply, summary.facts) for summary in cast(TurnSummaries, held_summaries.of(SID)).summaries] == [
         (held.facts["reply"], held.facts["facts"])
     ]
     assert "reply" not in again.facts
@@ -414,38 +426,47 @@ async def test_a_turn_held_until_asked_for_is_told_once(tmp_path: Path) -> None:
 async def test_a_turn_held_until_asked_for_whose_transcript_cannot_be_read_says_nothing_and_holds_the_failure(
     tmp_path: Path,
 ) -> None:
-    recounts = Recounts()
+    held_summaries = HeldSummaries()
     assert (
-        await recount(
-            tailing(tmp_path / "gone.jsonl"), SID, PromptId("p1"), None, heard(), Delta(), Withheld("off"), recounts
+        await summarise_turn(
+            tailing(tmp_path / "gone.jsonl"),
+            SID,
+            PromptId("p1"),
+            None,
+            heard(),
+            Delta(),
+            Withheld("off"),
+            held_summaries,
         )
         is None
     )
-    assert recounts.of(SID) == Recount(PromptId("p1"), (), unread=True)
-    recounts.put(SID, PromptId("p1"), News(None, "read after all", "", "", (), frozenset()))
-    assert recounts.of(SID) == Recount(PromptId("p1"), (News(None, "read after all", "", "", (), frozenset()),))
-    recounts.unread(SID, PromptId("p1"))
-    assert recounts.of(SID) == Recount(
+    assert held_summaries.of(SID) == TurnSummaries(PromptId("p1"), (), unread=True)
+    held_summaries.put(SID, PromptId("p1"), News(None, "read after all", "", "", (), frozenset()))
+    assert held_summaries.of(SID) == TurnSummaries(
+        PromptId("p1"), (News(None, "read after all", "", "", (), frozenset()),)
+    )
+    held_summaries.unread(SID, PromptId("p1"))
+    assert held_summaries.of(SID) == TurnSummaries(
         PromptId("p1"), (News(None, "read after all", "", "", (), frozenset()),), unread=True
     )
 
 
 def test_a_turn_told_again_is_held_whole_and_the_next_turn_replaces_it_even_with_nothing_to_tell() -> None:
-    recounts = Recounts()
+    held_summaries = HeldSummaries()
     first, then, another = (
         News(None, "first", "", "", (), frozenset()),
         News(None, "then", "", "", (), frozenset()),
         News(None, "another", "", "", (), frozenset()),
     )
-    recounts.put(SID, PromptId("p1"), first)
-    recounts.put(SID, PromptId("p1"), then)
-    recounts.put(SID, PromptId("p1"), None)
-    assert recounts.of(SID) == Recount(PromptId("p1"), (first, then))
-    recounts.put(SID, PromptId("p2"), None)
-    assert recounts.of(SID) == Recount(PromptId("p2"), ())
-    recounts.put(SID, None, News(None, "unnamed", "", "", (), frozenset()))
-    recounts.put(SID, None, another)
-    assert recounts.of(SID) == Recount(None, (another,))
+    held_summaries.put(SID, PromptId("p1"), first)
+    held_summaries.put(SID, PromptId("p1"), then)
+    held_summaries.put(SID, PromptId("p1"), None)
+    assert held_summaries.of(SID) == TurnSummaries(PromptId("p1"), (first, then))
+    held_summaries.put(SID, PromptId("p2"), None)
+    assert held_summaries.of(SID) == TurnSummaries(PromptId("p2"), ())
+    held_summaries.put(SID, None, News(None, "unnamed", "", "", (), frozenset()))
+    held_summaries.put(SID, None, another)
+    assert held_summaries.of(SID) == TurnSummaries(None, (another,))
 
 
 async def test_a_turn_a_slash_command_opened_is_logged_as_commanded_rather_than_asked(tmp_path: Path) -> None:
@@ -464,8 +485,8 @@ async def test_a_turn_a_slash_command_opened_is_logged_as_commanded_rather_than_
     )
     transcript.write_text(f"{skill}\n{_said('u2', 'Shipped.')}\n")
     utterance = heard()
-    await recount(
-        tailing(transcript), SID, PromptId("p1"), None, utterance, Delta(), Spoken("full", "finished"), Recounts()
+    await summarise_turn(
+        tailing(transcript), SID, PromptId("p1"), None, utterance, Delta(), Spoken("full", "finished"), HeldSummaries()
     )
     assert utterance.facts["opened"] == "Commanded"
 
@@ -488,7 +509,7 @@ async def test_a_setting_that_cannot_be_read_is_logged(tmp_path: Path) -> None:
             asyncio.Queue[Frame]().put,
             lambda: attention(home),
             Overlays(Home(tmp_path / "home")),
-            Recounts(),
+            HeldSummaries(),
         )
     )
     try:
@@ -532,7 +553,7 @@ async def test_a_turn_that_stops_again_after_another_hook_blocked_its_stop_tells
             frames.put,
             on,
             Overlays(Home(tmp_path / "home")),
-            Recounts(),
+            HeldSummaries(),
         )
     )
     try:
@@ -570,7 +591,7 @@ async def test_a_missing_transcript_is_said_to_have_failed_and_logged(tmp_path: 
     try:
         utterance = heard()
         spoken = said(
-            await recount(
+            await summarise_turn(
                 tailing(tmp_path / "gone.jsonl"),
                 SID,
                 None,
@@ -578,7 +599,7 @@ async def test_a_missing_transcript_is_said_to_have_failed_and_logged(tmp_path: 
                 utterance,
                 Delta(),
                 Spoken("full", "finished"),
-                Recounts(),
+                HeldSummaries(),
             )
         )
     finally:
@@ -597,7 +618,9 @@ async def test_a_session_that_stops_before_any_prompt_says_nothing(tmp_path: Pat
     transcript = tmp_path / "t.jsonl"
     transcript.write_text('{"type":"ai-title","aiTitle":"x"}\n')
     assert (
-        await recount(tailing(transcript), SID, None, None, heard(), Delta(), Spoken("full", "finished"), Recounts())
+        await summarise_turn(
+            tailing(transcript), SID, None, None, heard(), Delta(), Spoken("full", "finished"), HeldSummaries()
+        )
         is None
     )
 
@@ -614,7 +637,9 @@ async def test_a_turn_that_only_a_shell_command_changed_is_still_told_by_what_th
     transcript.write_text('{"uuid":"u1","type":"user","message":{"role":"user","content":"run the formatter"}}\n')
     delta = Delta(files=(Changed("src/a.py", 12, 9), Changed("src/b.py", 3, 3)), commits=(), patch="@@\n-x\n+y\n")
     told = handed(
-        await recount(tailing(transcript), SID, None, None, heard(), delta, Spoken("full", "finished"), Recounts())
+        await summarise_turn(
+            tailing(transcript), SID, None, None, heard(), delta, Spoken("full", "finished"), HeldSummaries()
+        )
     )
     assert (
         "finished a turn. It said nothing. From its record, hands adds: It left two files different. Tell the user"
@@ -629,7 +654,9 @@ async def test_a_push_and_a_pull_request_no_step_recorded_are_told_and_land_on_t
     delta = Delta(changes=(repository.Pushed("fix"), repository.PullRequested(7, "https://x/7", "created")))
     utterance = heard()
     told = handed(
-        await recount(tailing(transcript), SID, None, None, utterance, delta, Spoken("full", "finished"), Recounts())
+        await summarise_turn(
+            tailing(transcript), SID, None, None, utterance, delta, Spoken("full", "finished"), HeldSummaries()
+        )
     )
     assert "From its record, hands adds: It pushed fix and created a pull request. Tell the user" in told
     assert "It pushed fix and created a pull request." in cast(str, utterance.facts["facts"])
@@ -640,7 +667,9 @@ async def test_a_turn_that_did_nothing_and_changed_nothing_is_still_silent(tmp_p
     transcript = tmp_path / "t.jsonl"
     transcript.write_text('{"uuid":"u1","type":"user","message":{"role":"user","content":"hello"}}\n')
     assert (
-        await recount(tailing(transcript), SID, None, None, heard(), Delta(), Spoken("full", "finished"), Recounts())
+        await summarise_turn(
+            tailing(transcript), SID, None, None, heard(), Delta(), Spoken("full", "finished"), HeldSummaries()
+        )
         is None
     )
 
@@ -652,6 +681,8 @@ async def test_a_turn_stopped_before_it_did_anything_is_handed_to_the_model_as_i
         '{"type":"user","promptId":"p1","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}\n'
     )
     told = handed(
-        await recount(tailing(transcript), SID, None, None, heard(), Delta(), Spoken("full", "finished"), Recounts())
+        await summarise_turn(
+            tailing(transcript), SID, None, None, heard(), Delta(), Spoken("full", "finished"), HeldSummaries()
+        )
     )
     assert "It said nothing. From its record, hands adds: You interrupted it. Tell the user" in told

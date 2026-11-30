@@ -82,26 +82,26 @@ class Closed:
     """On no device."""
 
 
-Place = OnDefault | OnNamed | Closed
+DeviceTarget = OnDefault | OnNamed | Closed
 
 
 @dataclass(frozen=True)
 class Placement:
     """Where each side is, or should be."""
 
-    input: Place
-    output: Place
+    input: DeviceTarget
+    output: DeviceTarget
 
 
 def placed(choices: Choices, hardware: Hardware) -> Placement:
     """Where `choices` put the sides on `hardware`."""
     return Placement(
-        _place(choices.input, hardware.defaults.input, hardware.inputs),
-        _place(choices.output, hardware.defaults.output, hardware.outputs),
+        _target(choices.input, hardware.defaults.input, hardware.inputs),
+        _target(choices.output, hardware.defaults.output, hardware.outputs),
     )
 
 
-def _place(choice: Choice, default: int, find: Find) -> Place:
+def _target(choice: Choice, default: int, find: Find) -> DeviceTarget:
     match choice:
         case Named(name=name):
             match find(name):
@@ -134,8 +134,8 @@ def built_in(placement: Placement, built_ins: BuiltIns) -> bool:
     return _on(placement.input, built_ins.microphone) and _on(placement.output, built_ins.speakers)
 
 
-def _on(place: Place, side: BuiltIn) -> bool:
-    match place:
+def _on(target: DeviceTarget, side: BuiltIn) -> bool:
+    match target:
         case OnDefault(device=device) | OnNamed(device=device):
             return side(device)
         case Closed():

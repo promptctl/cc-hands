@@ -217,7 +217,7 @@ def test_a_take_whose_samples_and_slots_are_not_one_stretch_is_none() -> None:
 
 @pytest.fixture(scope="module")
 def pair() -> streaming.Session:
-    return mlxthread.call(PAIRS.fetched(streaming.GATING))
+    return mlxthread.call(PAIRS.fetched(streaming.HANGOVER_CHUNKS))
 
 
 @pytest.mark.outside

@@ -109,7 +109,7 @@ def fetched(directory: Path, pin: Pin, stop: threading.Event | None = None) -> K
     return Kept(path, how)
 
 
-# A pin's fetch, as `Release` makes it: the directory the file goes in, the file, and the event that is set when the fetch is
+# A pin's fetch, as `PinnedCache` makes it: the directory the file goes in, the file, and the event that is set when the fetch is
 # given up on; it answers where the file is.
 type Fetch = Callable[[Path, Pin, threading.Event], Awaitable[Kept]]
 
@@ -121,15 +121,15 @@ async def fetched_off_the_loop(directory: Path, pin: Pin, stop: threading.Event)
 
 class Unserved(Exception):
     """A file hands runs or serves that cannot be had, and why: it could not be fetched, is not the one pinned, or is not
-    there. `passing` says whether asking again may change it: a fetch that failed on its way may come the next time, and
+    there. `transient` says whether asking again may change it: a fetch that failed on its way may come the next time, and
     bytes that are not the ones pinned, or a file that is not there, would be the same."""
 
-    def __init__(self, why: str, passing: bool) -> None:
+    def __init__(self, why: str, transient: bool) -> None:
         super().__init__(why)
-        self.passing = passing
+        self.transient = transient
 
 
-def _passing(error: OSError | HTTPException) -> bool:
+def _transient(error: OSError | HTTPException) -> bool:
     """Whether a fetch that failed with `error` may come the next time: the network's failures, a read cut short, one that
     took too long, and a server's own failure (a 5xx, or a 429 that says to wait) may pass; a server's refusal of the
     address (any other 4xx) and a directory hands may not write would be the same again."""
@@ -142,7 +142,7 @@ def _passing(error: OSError | HTTPException) -> bool:
             return True
 
 
-class Release:
+class PinnedCache:
     """Pinned files in `directory`, each fetched on the first ask for it and handed out only once its bytes have matched
     its digest.
 
@@ -171,9 +171,11 @@ class Release:
             # A fetch's failures are its own: the directory's, the network's, the server's, a read cut short, one that took
             # too long, and a file that is not the one pinned.
             except (OSError, HTTPException) as error:
-                raise Unserved(f"hands cannot get {pin.at}'s {pin.name}: {error}", passing=_passing(error)) from error
+                raise Unserved(
+                    f"hands cannot get {pin.at}'s {pin.name}: {error}", transient=_transient(error)
+                ) from error
             except Mismatch as error:
-                raise Unserved(f"hands cannot get {pin.at}'s {pin.name}: {error}", passing=False) from error
+                raise Unserved(f"hands cannot get {pin.at}'s {pin.name}: {error}", transient=False) from error
             self._held[pin] = kept.path
             return kept
 

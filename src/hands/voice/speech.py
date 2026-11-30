@@ -1,4 +1,4 @@
-"""What sessions say to the user unasked: announcements spoken as written, moments the intermediary explains."""
+"""What sessions say to the user unasked: announcements spoken as written, moments the brain explains."""
 
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -68,14 +68,14 @@ class Narrated(DataFrame, UninterruptibleFrame):
     """A message from hands the brain takes as a turn of its own, once no turn of the user's is waiting.
 
     Never put in Pipecat's context, where it would be one message with whatever the user said beside it: the brain keeps
-    its own history. Kept through a barge-in, which stops what is said, not what is still to be told. `unsaid` is what
+    its own history. Kept through a barge-in, which stops what is said, not what is still to be told. `fallback` is what
     hands says as written if the brain cannot take the turn: that it could not be told, never the turn's own words.
     `session` is the one whose turn or question it tells, which is told to the user as the brain takes it, and
     `utterances` what it says of the sessions, which the brain's stage sends what it says of them with.
     """
 
     text: str
-    unsaid: str
+    fallback: str
     session: SessionId
     utterances: tuple[Utterance, ...]
 
@@ -92,7 +92,7 @@ class Unprompted(DataFrame, UninterruptibleFrame):
 
 @dataclass
 class Aloud(DataFrame, UninterruptibleFrame):
-    """A line hands says as written, held in hands' lane behind what it has already handed the brain, so the user
+    """A line hands says as written, held in hands' queue behind what it has already handed the brain, so the user
     hears a session's story in the order it happened, and sent with the frames that say what of `utterances` was heard."""
 
     spoken: LineFrame
@@ -108,11 +108,11 @@ class AsWritten:
 
 @dataclass(frozen=True)
 class InOwnWords:
-    """A message from hands, telling of `session`, for the model to say in its own words; `unsaid` is what hands says as
+    """A message from hands, telling of `session`, for the model to say in its own words; `fallback` is what hands says as
     written where the brain cannot take it."""
 
     text: str
-    unsaid: str
+    fallback: str
     session: SessionId
 
 
@@ -124,11 +124,11 @@ def sent(saying: Saying, utterances: tuple[Utterance, ...]) -> Sequence[Frame]:
     """The frames that say `saying`, sent with what tells which of `utterances` was heard."""
     match saying:
         case AsWritten(spoken=spoken):
-            # In hands' lane, in order with what it hands the brain: the brain's stage sends it with what tells it was heard.
+            # In hands' queue, in order with what it hands the brain: the brain's stage sends it with what tells it was heard.
             return (Aloud(spoken, utterances),)
-        case InOwnWords(text=text, unsaid=unsaid, session=session):
+        case InOwnWords(text=text, fallback=fallback, session=session):
             # The brain's stage puts the user's words ahead of hands', so it moves the focus itself as it takes the telling.
-            return (Narrated(text, unsaid, session, utterances),)
+            return (Narrated(text, fallback, session, utterances),)
 
 
 # How a session is attended to as its progress is relayed: what hands is set to say unprompted, whether the session is

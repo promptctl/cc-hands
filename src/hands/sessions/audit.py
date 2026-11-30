@@ -96,9 +96,9 @@ class Transcribed:
 
 
 @dataclass(frozen=True)
-class Unsaid:
-    """A segment Whisper transcribed and hands dropped as not said, with the scores it was dropped for: Whisper's two, and
-    how sure Silero was that anyone spoke in it, from 0 to 1."""
+class DroppedSegment:
+    """A segment Whisper transcribed and hands dropped as a hallucination, what Whisper makes of silence and noise, with
+    the scores it was dropped for: Whisper's two, and how sure Silero was that anyone spoke in it, from 0 to 1."""
 
     text: str
     compression_ratio: float
@@ -118,17 +118,17 @@ class Levels:
 
 @dataclass(frozen=True)
 class ClipHeard:
-    """What Whisper made of one clip: what it took as said, None where nothing was, and each segment it dropped as noise.
+    """What Whisper made of one clip: what it took as said, None where nothing was, and each segment it dropped as a hallucination.
     How loud the clip was is on its `clip` event, beside it."""
 
     clip: int
     said: str | None
-    dropped: tuple[Unsaid, ...]
+    dropped: tuple[DroppedSegment, ...]
 
 
 @dataclass(frozen=True)
-class Primed:
-    """The words Whisper was primed with for one clip, oldest first, the prompt tokens they come to, and how long reading
+class Prompted:
+    """The words Whisper was prompted with for one clip, oldest first, the prompt tokens they come to, and how long reading
     them took. `focus` is the session whose repository was read, None where no running session is focused; `failed`
     says why the focus or its repository gave no words where either could not be read."""
 
@@ -141,7 +141,7 @@ class Primed:
 
 @dataclass(frozen=True)
 class Replied:
-    """What the intermediary said in one turn."""
+    """What the brain said in one turn."""
 
     text: str
     interrupted: bool
@@ -286,7 +286,7 @@ Entry = (
     | Exchanged
     | Transcribed
     | ClipHeard
-    | Primed
+    | Prompted
     | Replied
     | BargeIn
     | UserTurn
@@ -322,7 +322,7 @@ def level(entry: Entry) -> Level:
             return "error" if outcome == "failed" else "info"
         case Refocused(outcome=outcome):
             return "error" if outcome == "failed" else "info"
-        case Primed(failed=failed) | SettingsEdited(refused=failed):
+        case Prompted(failed=failed) | SettingsEdited(refused=failed):
             return "info" if failed is None else "error"
         case LoginReported(expired=expired):
             return "info" if expired is None else "warning"

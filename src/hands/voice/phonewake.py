@@ -16,7 +16,7 @@ from hands.voice.clips import PRE_ROLL_SECONDS
 from hands.voice.keyed import keyed
 from hands.voice.ortweb import File
 from hands.voice.pagescript import script_route
-from hands.voice.pinnedfile import Release, Unserved
+from hands.voice.pinnedfile import PinnedCache, Unserved
 from hands.voice.wakemodels import ROLES, WakeModels
 from hands.voice.wakeword import THRESHOLD, Word
 
@@ -35,14 +35,14 @@ def unavailable(error: Unserved) -> web.Response:
     """What cannot be had, said to the page that asked for it in hands' words, and recorded as the unit's failure.
 
     [LAW:one-source-of-truth] whether asking again may change it is hands' to say, and a page reads it as the status alone
-    (hands.js, `transient`): a 503 is what may pass, and a 500 what would be the same again."""
+    (hands.js, `transient`): a 503 is a transient failure, and a 500 one that would fail the same way again."""
     fail(str(error))
-    annotate(passing=error.passing)
-    return web.Response(status=503 if error.passing else 500, text=str(error))
+    annotate(transient=error.transient)
+    return web.Response(status=503 if error.transient else 500, text=str(error))
 
 
 def wake_routes(
-    clock: Clock, word: Word, models: WakeModels, runtime: Release, key: str, record: Record
+    clock: Clock, word: Word, models: WakeModels, runtime: PinnedCache, key: str, record: Record
 ) -> list[web.RouteDef]:
     """The detector's scripts and the runtime it runs on, open as the phone's page is; and the word's settings and its
     models, under the phone's `key`, because the phone's own models are its owner's.

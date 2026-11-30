@@ -53,15 +53,15 @@ CHUNK = SUBSAMPLING * (1 + LOOKAHEAD)
 PRESET = "ultra_low"
 STEP = 3 * SUBSAMPLING
 AHEAD = 1 * SUBSAMPLING
-# How many chunks a speaker's stream is stepped from the last chunk the diarizer heard them in, that one included: the
-# GATING - 1 after it are their log-mel frames masked to zero, which the model does not hear as silence, so it decides
-# how a clip's last words come out. It does not decide whether they stay in the clip: the clip's end closes every
-# stream (`Session.closed`). 1 steps a stream only where its speaker is heard. Measured by scripts/measure-gating.py on
-# 578 AMI turns with known words that end in silence, on the shortcut and in engaged conversation, against 2 and 4: 1
+# The hangover, in chunks: how many chunks after the last one the diarizer heard a speaker in their stream is still
+# stepped. Those chunks are their log-mel frames masked to zero, which the model does not hear as silence, so the hangover
+# decides how a clip's last words come out. It does not decide whether they stay in the clip: the clip's end closes every
+# stream (`Session.closed`). 0 steps a stream only where its speaker is heard. Measured by scripts/measure-hangover.py on
+# 578 AMI turns with known words that end in silence, on the shortcut and in engaged conversation, against 1 and 3: 0
 # ends the most turns on their last word and invents the fewest words past it, in both shapes, and gives as few to
-# another speaker as 2, within one. What it costs: a chunk the diarizer misses its speaker in is one their stream never
-# hears, and one LibriVox reader came out 37 words short of the 12851 heard at 4 (docs/features.md).
-GATING = 1
+# another speaker as 1, within one. What it costs: a chunk the diarizer misses its speaker in is one their stream never
+# hears, and one LibriVox reader came out 37 words short of the 12851 heard at 3 (docs/features.md).
+HANGOVER_CHUNKS = 0
 # The diarizer's decisions, as the session thresholds them: one for each encoder frame, every SUBSAMPLING mel frames.
 FRAME = SUBSAMPLING * MEL_HOP
 
@@ -77,7 +77,7 @@ def steps(samples: int) -> int:
 def through(samples: int) -> int:
     """How far the run is fed, silence after a clip that ended at `samples`: until the diarizer has committed the chunk
     holding the clip's last sample, which the step committing it waits for, so the session decodes it before the clip
-    closes. Silence fed past it is heard as nobody: it reaches a stream only as the GATING - 1 masked chunks after its
+    closes. Silence fed past it is heard as nobody: it reaches a stream only as the HANGOVER_CHUNKS masked chunks after its
     speaker's last, and otherwise only puts the close off."""
     last = (samples - 1 + N_FFT // 2) // MEL_HOP
     committed = (last // CHUNK + 1) * CHUNK
@@ -324,7 +324,7 @@ class StreamingRecognizer:
         self._fed = 0
 
     def _load(self, model: Callable[[int], Callable[[OnMLX], Session]]) -> None:
-        """The run's stream, on the pair made at GATING; or, where it fails to load, one that fails each clip with why.
+        """The run's stream, on the pair made with HANGOVER_CHUNKS; or, where it fails to load, one that fails each clip with why.
         [LAW:nothing-unseen] the load is a unit of its own, as the transcriber's is."""
         try:
             with loads.loading(self._clock, "streaming.loaded", self._record):
@@ -335,11 +335,11 @@ class StreamingRecognizer:
                     diarization=DIARIZATION,
                     diarization_revision=DIARIZATION_REVISION,
                     preset=PRESET,
-                    gating=GATING,
+                    hangover_chunks=HANGOVER_CHUNKS,
                 )
-                # [LAW:one-source-of-truth] the gating the event says is the one the session is made with: fetched here, on
+                # [LAW:one-source-of-truth] the hangover the event says is the one the session is made with: fetched here, on
                 # the line, and made on the MLX thread.
-                self._stream = Stream(mlxthread.call(model(GATING)))
+                self._stream = Stream(mlxthread.call(model(HANGOVER_CHUNKS)))
         except Exception as error:
             self._stream = Broken(f"the models did not load: {type(error).__name__}: {error}")
 
@@ -507,7 +507,7 @@ class Paired:
         speakers, config = frozenset[int](session._encoders), session.model.preprocessor_config
         # [LAW:one-source-of-truth] silence as the model's frontend hears it, the log of zero power plus its guard (the
         # chunked frontend takes only unnormalized models): one chunk, the one frame of right context a stream needs past
-        # its speaker's last chunk. More invents words: on AMI's fifth clip at GATING 4, two chunks gave its second
+        # its speaker's last chunk. More invents words: on AMI's fifth clip at a hangover of 3 chunks, two chunks gave its second
         # speaker "Wall.", four "Walk.", where one gives them none.
         floor = mx.full((1, session.chunk_mel, config.features), math.log(config.log_zero_guard_value))
         for number in sorted(speakers):
@@ -558,20 +558,20 @@ def diarizer(on: OnMLX, weights: Path) -> Any:
     return model
 
 
-def fetched(gating: int) -> Callable[[OnMLX], Paired]:
+def fetched(hangover_chunks: int) -> Callable[[OnMLX], Paired]:
     """The pair, fetched into the hub's cache now unless it is there already: what makes the run's session of it at
-    `gating` (`load`) from the directories fetched, on the MLX thread, which a download never holds up."""
+    `hangover_chunks` (`load`) from the directories fetched, on the MLX thread, which a download never holds up."""
     from mlx_audio.utils import get_model_path
 
     # [LAW:one-source-of-truth] fetched as mlx-audio's loads fetch them.
     recognizer = get_model_path(MODEL, revision=REVISION)
     diarization = get_model_path(DIARIZATION, revision=DIARIZATION_REVISION)
-    return lambda on: load(on, recognizer, diarization, gating)
+    return lambda on: load(on, recognizer, diarization, hangover_chunks)
 
 
-def load(on: OnMLX, recognizer: Path, diarization: Path, gating: int) -> Paired:
+def load(on: OnMLX, recognizer: Path, diarization: Path, hangover_chunks: int) -> Paired:
     """The run's session of the pair, from the directories each model was fetched into, each speaker's stream stepped
-    `gating` chunks from the last the diarizer heard them in: a few seconds on this Mac, on MLX's default device, which is
+    `hangover_chunks` chunks past the last the diarizer heard them in: a few seconds on this Mac, on MLX's default device, which is
     the CPU where there is no Metal. [LAW:types-are-the-program] a load given a directory reads it alone, so a load never
     asks the hub."""
     from mlx_audio.stt import load as loaded
@@ -580,7 +580,7 @@ def load(on: OnMLX, recognizer: Path, diarization: Path, gating: int) -> Paired:
     model = cast(Any, loaded(recognizer, model_name_parts=get_model_name_parts(MODEL)))
     # [LAW:parse-dont-validate] the session checks the two models hear the same rate and hop, and `diarizer` that they
     # are hands'; this, the recognizer's own FFT, which places a clip's last mel frame for `through`, and the chunk
-    # GATING counts in.
+    # the hangover counts in.
     if model.preprocessor_config.n_fft != N_FFT:
         raise ValueError(
             f"{MODEL} frames the run with an FFT of {model.preprocessor_config.n_fft}; hands places a clip's last mel frame on {N_FFT}"
@@ -588,7 +588,8 @@ def load(on: OnMLX, recognizer: Path, diarization: Path, gating: int) -> Paired:
     session = model.create_speaker_streaming_session(
         diarizer(on, diarization),
         att_context_size=[model.default_att_context_size[0], LOOKAHEAD],
-        cache_gating_buffer_size=gating,
+        # mlx-audio's gating buffer counts the last chunk the speaker was heard in as well as the hangover.
+        cache_gating_buffer_size=hangover_chunks + 1,
     )
     if session.chunk_mel != CHUNK:
         raise ValueError(

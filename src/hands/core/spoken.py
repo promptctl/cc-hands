@@ -172,7 +172,7 @@ class Leak:
 
     Said as what it was and how big it was, because a developer who cannot see the screen still needs to
     know something was there. The daemon logs it: a leak means whatever wrote it, a summary or the
-    intermediary's own reply, wrote for the screen, and that is a fault upstream rather than here
+    brain's own reply, wrote for the screen, and that is a fault upstream rather than here
     [LAW:no-silent-failure].
     """
 
@@ -209,7 +209,7 @@ def spoken_ref(ref: str) -> str:
 
 
 # Every mark a word can be typed with, by the name a developer reads it out by. All of them but the apostrophe,
-# which a contraction carries and every voice says, because a word that is spelled is spelled whole.
+# which a contraction carries and every voice says, because a word that is verbalized is verbalized whole.
 _MARKS = {
     "/": "slash",
     "\\": "backslash",
@@ -249,17 +249,17 @@ _SPELLED_MARKS = str.maketrans({mark: f" {name} " for mark, name in _MARKS.items
 _HUMP = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _JUNCTION = re.compile(r"(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])")
 # The one tell `spoken` reads off the word in front: an id of a dozen characters is dropped after "session", and
-# alone it is a name. So a word spelled only where the filter would change it alone must also be spelled here.
+# alone it is a name. So a word verbalized only where the filter would change it alone must also be verbalized here.
 _NAMED_ID = re.compile(_id(12))
 # The full stop, comma, quote or bracket around a word belongs to the sentence, not the word: "fix src/auth.py."
 # ends a sentence and "(see notes.md)" is an aside. A word made of nothing else is its own: `cd ..` is typed with
-# both dots, so it is spelled whole. And a bracket the word opened is the word's to close: `foo.bar()`.
+# both dots, so it is verbalized whole. And a bracket the word opened is the word's to close: `foo.bar()`.
 _STOPS = "\"'.,;:!?)\\]"
 _TOKEN = re.compile(rf"(?P<open>[\"'(\[]*)(?P<core>\S*?[^\s{_STOPS}]|\S+)(?P<close>[{_STOPS}]*)(?=\s|$)")
 _CLOSES = {")": "(", "]": "["}
 
 
-def spelled(text: str) -> str:
+def verbalized(text: str) -> str:
     """`text` said so that it can be typed back from what was heard: every word `spoken` would say otherwise than
     as it is typed, and every word with a slash in it, has each mark said by its name and is broken into the runs
     of letters and of digits it is made of, with each capital kept.
@@ -270,7 +270,7 @@ def spelled(text: str) -> str:
     "2nd", "e.g." — is left alone here too. A slash is the one tell added: the filter will not call `scripts/run` a
     path because "and/or" would lose a word, but spelling loses none, and a path is what a readback must not blur.
     Every tell `spoken` acts on inside a word needs a mark, a hump, or a letter and a digit in one run, and a
-    spelled word has none of them, so the filter keeps one behaviour for every utterance [LAW:no-mode-explosion].
+    verbalized word has none of them, so the filter keeps one behaviour for every utterance [LAW:no-mode-explosion].
     """
     return _TOKEN.sub(_spelled_token, text)
 

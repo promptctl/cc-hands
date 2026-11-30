@@ -168,7 +168,7 @@ class Held:
 @dataclass(frozen=True)
 class Unread:
     """The places in the order of `turns` turns in a row whose readings were dropped or had no baseline to read against: their
-    tellings take no delta. One place for the run of them, so the order holds at most one run more than the readings in
+    summaries take no delta. One place for the run of them, so the order holds at most one run more than the readings in
     it, however many turns stop with no narrator to take them."""
 
     turns: int

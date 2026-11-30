@@ -58,7 +58,7 @@ def model(monkeypatch: pytest.MonkeyPatch) -> Model:
     return model
 
 
-def primed(*prompts: str | None) -> Callable[[], Awaitable[str | None]]:
+def prompted(*prompts: str | None) -> Callable[[], Awaitable[str | None]]:
     remaining = iter(prompts)
 
     async def prompt() -> str | None:
@@ -94,7 +94,7 @@ async def test_whisper_has_loaded_the_model_its_clips_transcribe_with_once_built
     """MLX Whisper keeps the model it loaded for the process, keyed on what it was asked for, so the first clip pays for
     no load only if the one done at construction asked for exactly what a clip's transcription asks for."""
     recorded: list[Entry] = []
-    whisper = Whisper(clock=SYSTEM, prompt=primed(None), record=recorded.append)
+    whisper = Whisper(clock=SYSTEM, prompt=prompted(None), record=recorded.append)
     await whisper.transcribed(clip(1), as_heard(SILENCE))
 
     [(heard, loaded), (_, transcribed)] = model.asked
@@ -115,7 +115,7 @@ async def test_whisper_has_loaded_the_model_its_clips_transcribe_with_once_built
 
 
 async def test_each_clip_is_transcribed_from_its_samples_primed_with_the_vocabulary_as_it_is_then(model: Model) -> None:
-    whisper = Whisper(clock=SYSTEM, prompt=primed("authMiddleware", None, "sessionStore"), record=lambda _: None)
+    whisper = Whisper(clock=SYSTEM, prompt=prompted("authMiddleware", None, "sessionStore"), record=lambda _: None)
     samples = np.array([0, 16384, -16384, 32767], dtype=np.int16)
 
     for number in (1, 2, 3):
@@ -131,20 +131,20 @@ async def test_each_clip_is_transcribed_from_its_samples_primed_with_the_vocabul
 
 
 async def test_a_segment_whisper_repeated_itself_in_or_only_guessed_at_is_not_said(model: Model) -> None:
-    # What Whisper answered, primed: room noise, Gaussian noise read as a guess and as a loop, and "okay" said quietly
+    # What Whisper answered, prompted: room noise, Gaussian noise read as a guess and as a loop, and "okay" said quietly
     # at -25 dBFS (hands-dictation-2bs.1xq, hands-dictation-d7i).
     model.answers += [
         [],
         [],
         [(".", 0.11, -0.5)],
         [("and slow-talking.", 0.68, -2.84)],
-        # Heard again unprimed, as a loop is, and nothing in it.
+        # Heard again unprompted, as a loop is, and nothing in it.
         [("and turnstop, " * 12, 17.1, -0.24)],
         [],
         [(" Okay.", 0.38, -1.11)],
     ]
     recorded: list[Entry] = []
-    whisper = Whisper(clock=SYSTEM, prompt=primed(*["authMiddleware"] * 5), record=recorded.append)
+    whisper = Whisper(clock=SYSTEM, prompt=prompted(*["authMiddleware"] * 5), record=recorded.append)
 
     said = [await whisper.transcribed(clip(number), as_heard(SPOKEN)) for number in range(1, 6)]
 
@@ -156,7 +156,7 @@ async def test_a_segment_whisper_repeated_itself_in_or_only_guessed_at_is_not_sa
         (
             entry.clip,
             entry.said,
-            [(unsaid.text, unsaid.compression_ratio, unsaid.avg_logprob) for unsaid in entry.dropped],
+            [(segment.text, segment.compression_ratio, segment.avg_logprob) for segment in entry.dropped],
         )
         for entry in heard
     ] == [
@@ -166,42 +166,42 @@ async def test_a_segment_whisper_repeated_itself_in_or_only_guessed_at_is_not_sa
         (4, None, [(("and turnstop, " * 12).strip(), 17.1, -0.24)]),
         (5, "Okay.", []),
     ]
-    assert all(unsaid.voiced >= 0.25 for entry in heard for unsaid in entry.dropped)
+    assert all(segment.voiced >= 0.25 for entry in heard for segment in entry.dropped)
 
 
 async def test_a_clip_whisper_looped_in_primed_is_heard_again_unprimed_and_what_it_hears_then_is_said(
     model: Model,
 ) -> None:
-    # "the build is green" through the desk's canceller, primed with the vocabulary: read three times over, at 20.8.
+    # "the build is green" through the desk's canceller, prompted with the vocabulary: read three times over, at 20.8.
     model.answers += [[], [("the build is green", 20.8, -0.43)], [("The build is green.", 0.7, -0.52)]]
     recorded: list[Entry] = []
-    whisper = Whisper(clock=SYSTEM, prompt=primed("authMiddleware"), record=recorded.append)
+    whisper = Whisper(clock=SYSTEM, prompt=prompted("authMiddleware"), record=recorded.append)
 
     said = await whisper.transcribed(clip(1), as_heard(SPOKEN))
 
     assert said == "The build is green."
     assert [options["initial_prompt"] for _, options in model.asked[1:]] == ["authMiddleware", None]
     [heard] = [entry for entry in recorded if isinstance(entry, ClipHeard)]
-    # The loop is recorded as dropped, so a clip primed to loop can be looked into.
-    assert [(unsaid.text, unsaid.compression_ratio) for unsaid in heard.dropped] == [("the build is green", 20.8)]
+    # The loop is recorded as dropped, so a clip prompted to loop can be looked into.
+    assert [(segment.text, segment.compression_ratio) for segment in heard.dropped] == [("the build is green", 20.8)]
 
 
 async def test_a_clip_whisper_loops_in_unprimed_too_says_nothing_and_records_both_loops(model: Model) -> None:
     model.answers += [[], [("the build is green", 20.8, -0.43)], [("and turnstop, " * 12, 17.1, -0.24)]]
     recorded: list[Entry] = []
-    whisper = Whisper(clock=SYSTEM, prompt=primed("authMiddleware"), record=recorded.append)
+    whisper = Whisper(clock=SYSTEM, prompt=prompted("authMiddleware"), record=recorded.append)
 
     said = await whisper.transcribed(clip(1), as_heard(SPOKEN))
 
     assert said is None
     [heard] = [entry for entry in recorded if isinstance(entry, ClipHeard)]
-    assert [unsaid.compression_ratio for unsaid in heard.dropped] == [20.8, 17.1]
+    assert [segment.compression_ratio for segment in heard.dropped] == [20.8, 17.1]
 
 
 async def test_a_clip_whisper_did_not_loop_in_is_decoded_once(model: Model) -> None:
     model.answers += [[], [("The build is green.", 0.7, -0.52)]]
 
-    await Whisper(clock=SYSTEM, prompt=primed("authMiddleware"), record=lambda _: None).transcribed(
+    await Whisper(clock=SYSTEM, prompt=prompted("authMiddleware"), record=lambda _: None).transcribed(
         clip(1), as_heard(SPOKEN)
     )
 
@@ -209,32 +209,32 @@ async def test_a_clip_whisper_did_not_loop_in_is_decoded_once(model: Model) -> N
 
 
 async def test_a_segment_of_only_punctuation_and_underscores_has_no_word_and_is_not_said(model: Model) -> None:
-    # Primed with identifiers, Whisper may write an underscore over noise: no letter, so no word.
+    # Prompted with identifiers, Whisper may write an underscore over noise: no letter, so no word.
     model.answers += [[], [("__ ...", 1.0, -0.2)]]
-    whisper = Whisper(clock=SYSTEM, prompt=primed(None), record=lambda _: None)
+    whisper = Whisper(clock=SYSTEM, prompt=prompted(None), record=lambda _: None)
 
     assert await whisper.transcribed(clip(1), as_heard(SPOKEN)) is None
 
 
 async def test_what_whisper_hears_where_nobody_spoke_is_not_said(model: Model) -> None:
-    # What Whisper answered unprimed for each of the user's silent holds, sure of it (promptctl-voice-i15t.a5s.x48).
+    # What Whisper answered unprompted for each of the user's silent holds, sure of it (promptctl-voice-i15t.a5s.x48).
     model.answers += [[], [("Thank you.", 0.56, -0.21)], [("Thank you.", 0.56, -0.21)]]
     recorded: list[Entry] = []
-    whisper = Whisper(clock=SYSTEM, prompt=primed(None, None), record=recorded.append)
+    whisper = Whisper(clock=SYSTEM, prompt=prompted(None, None), record=recorded.append)
 
     assert [
         await whisper.transcribed(clip(number), as_heard(audio)) for number, audio in ((1, SILENCE), (2, SPOKEN))
     ] == [None, "Thank you."]
     # Recorded with how sure Silero was that anyone spoke, so a turn that sent nothing says why.
-    [[unsaid], []] = [entry.dropped for entry in recorded if isinstance(entry, ClipHeard)]
-    assert (unsaid.text, unsaid.voiced < 0.1) == ("Thank you.", True)
+    [[segment], []] = [entry.dropped for entry in recorded if isinstance(entry, ClipHeard)]
+    assert (segment.text, segment.voiced < 0.1) == ("Thank you.", True)
 
 
 async def test_a_segment_is_heard_as_spoken_in_only_where_it_was_heard(
     model: Model, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     recorded: list[Entry] = []
-    whisper = Whisper(clock=SYSTEM, prompt=primed(None), record=recorded.append)
+    whisper = Whisper(clock=SYSTEM, prompt=prompted(None), record=recorded.append)
     # Spoken in, then held on in silence: Whisper's "Thank you." heard after the speech (promptctl-voice-i15t.a5s.x48).
     spoke = len(SPOKEN) / 2 / 16_000
     heard = [
@@ -248,16 +248,16 @@ async def test_a_segment_is_heard_as_spoken_in_only_where_it_was_heard(
     monkeypatch.setattr(transcription, "segments", segments)
 
     assert await whisper.transcribed(clip(1), as_heard(SPOKEN + SILENCE * 40)) == "Create a ticket."
-    [[unsaid]] = [entry.dropped for entry in recorded if isinstance(entry, ClipHeard)]
-    assert (unsaid.text, unsaid.voiced < 0.1) == ("Thank you.", True)
+    [[segment]] = [entry.dropped for entry in recorded if isinstance(entry, ClipHeard)]
+    assert (segment.text, segment.voiced < 0.1) == ("Thank you.", True)
 
 
 async def test_a_quiet_stretch_longer_than_half_a_second_is_cut_to_it_before_whisper_hears_the_clip(
     model: Model,
 ) -> None:
-    """Primed with the vocabulary, Whisper answers a long quiet lead with the vocabulary's own words, 0.0 to 30.0 s, and the
+    """Prompted with the vocabulary, Whisper answers a long quiet lead with the vocabulary's own words, 0.0 to 30.0 s, and the
     person's words are lost (promptctl-voice-i15t.65f.qem): it is not given the lead, nor any pause that long."""
-    whisper = Whisper(clock=SYSTEM, prompt=primed("authMiddleware", "authMiddleware"), record=lambda _: None)
+    whisper = Whisper(clock=SYSTEM, prompt=prompted("authMiddleware", "authMiddleware"), record=lambda _: None)
     spoken_in = np.frombuffer(SPOKEN, dtype=np.int16).astype(np.float32) / 32768.0
     # Nine seconds of quiet ahead of the speech, and the same nine in the middle of it.
     await whisper.transcribed(clip(1), as_heard(SILENCE * 9 + SPOKEN))
@@ -275,7 +275,7 @@ async def test_a_quiet_stretch_longer_than_half_a_second_is_cut_to_it_before_whi
 
 
 async def test_a_quiet_stretch_of_a_quarter_second_is_heard_as_it_was(model: Model) -> None:
-    whisper = Whisper(clock=SYSTEM, prompt=primed(None), record=lambda _: None)
+    whisper = Whisper(clock=SYSTEM, prompt=prompted(None), record=lambda _: None)
     spoken_in = np.frombuffer(SPOKEN, dtype=np.int16).astype(np.float32) / 32768.0
     await whisper.transcribed(clip(1), as_heard(SPOKEN + SILENCE[: len(SILENCE) // 4] + SPOKEN))
 
@@ -287,7 +287,7 @@ async def test_a_quiet_stretch_of_a_quarter_second_is_heard_as_it_was(model: Mod
 async def test_a_clip_the_model_fails_raises_and_whisper_transcribes_the_next(model: Model) -> None:
     model.answers += [[], RuntimeError("Metal ran out of memory"), [("Okay.", 0.38, -0.5)]]
     recorded: list[Entry] = []
-    whisper = Whisper(clock=SYSTEM, prompt=primed(None, None), record=recorded.append)
+    whisper = Whisper(clock=SYSTEM, prompt=prompted(None, None), record=recorded.append)
 
     with pytest.raises(RuntimeError, match="Metal ran out of memory"):
         await whisper.transcribed(clip(7), as_heard(SPOKEN))

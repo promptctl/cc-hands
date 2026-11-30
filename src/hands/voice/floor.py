@@ -12,7 +12,7 @@ answered at the keyboard meanwhile, and progress of a turn that ended meanwhile.
 it had started to play.
 
 This is the one queue what hands tells of the sessions waits in before the model's stage: the brain's stage keeps its
-own lanes behind it. The system voice is not in it: it reports the model's own failures, so it is queued past the model, at the TTS.
+own queues behind it. The system voice is not in it: it reports the model's own failures, so it is queued past the model, at the TTS.
 """
 
 from collections.abc import Callable, Mapping

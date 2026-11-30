@@ -37,7 +37,7 @@ from hands.sessions.hookconfig import PLUGIN_ID
 from hands.sessions.processes import Processes
 from hands.sessions.wrapper import Installing
 from hands.virtualclock import VirtualClock
-from hands.voice.intermediary_instruction import brain_instruction
+from hands.voice.brain_instruction import brain_instruction
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 # The steps of an update of the uv tool environment, in order; a checkout's update runs pull and sync in place of fetch,
@@ -644,7 +644,7 @@ def restarting_from(monkeypatch: pytest.MonkeyPatch, runs_from: Path | None) -> 
     monkeypatch.setattr(cli, "restart", restart)
 
 
-@pytest.mark.parametrize("runs_from", [Path("/checkout/.venv"), None], ids=["elsewhere", "unsaid"])
+@pytest.mark.parametrize("runs_from", [Path("/checkout/.venv"), None], ids=["elsewhere", "unknown"])
 def test_a_hands_that_restarts_from_another_environment_is_not_said_to_run_master(
     runs_from: Path | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

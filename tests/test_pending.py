@@ -6,10 +6,10 @@ from pathlib import Path
 import pytest
 
 from hands.core.effects import Asking, Narrate, SessionGone
-from hands.core.narration import THE_TESTS, Segment
 from hands.core.pending import Coalesced, Finished, News, Pending, Unread, coalesce
 from hands.core.session import Held, Membership, Permission, PromptId, RequestId, Running, Session, SessionId
 from hands.core.status import Busy, Stamp
+from hands.core.summarytree import THE_TESTS, Segment
 
 API, WEB = SessionId("api"), SessionId("web")
 BASH = Permission("Bash", {"command": "ls"})

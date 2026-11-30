@@ -83,6 +83,7 @@ from hands.threads import off_loop
 from hands.voice import dtln, memory, voicechoice, voices
 from hands.voice.atdesk import serve_desk
 from hands.voice.atphone import drive as follow_the_phone
+from hands.voice.brain_instruction import brain_instruction
 from hands.voice.braindoor import BrainDoor, brain_door
 from hands.voice.briefing import as_sent
 from hands.voice.clips import Trigger
@@ -92,16 +93,15 @@ from hands.voice.devices import follow_devices
 from hands.voice.engaged import loaded
 from hands.voice.floor import Floor
 from hands.voice.gallerypage import Gallery
-from hands.voice.intermediary_instruction import brain_instruction
 from hands.voice.keys import drive_quit, tapped
 from hands.voice.library import Library
 from hands.voice.listening import Driving, Listening
 from hands.voice.modelswitch import Switches
 from hands.voice.naming import NAME_INSTRUCTION, NAME_TIMEOUT_SECONDS, keep_naming
-from hands.voice.narrator import Recounts, attending, narrate
+from hands.voice.narrator import HeldSummaries, attending, narrate
 from hands.voice.phoneaddress import phone_key, tailnet
 from hands.voice.phonepage import phone_pages, serve_phone
-from hands.voice.pinnedfile import Release
+from hands.voice.pinnedfile import PinnedCache
 from hands.voice.pipeline import Voice, VoiceConfig, build_voice
 from hands.voice.player import Player
 from hands.voice.progress_instruction import EXPLAIN_INSTRUCTION, EXPLAIN_TIMEOUT_SECONDS
@@ -119,7 +119,7 @@ from hands.voice.tool import Answer, Tool
 from hands.voice.tools import acts, usage_tool
 from hands.voice.turnstop import Typed
 from hands.voice.utterance import Utterances
-from hands.voice.vocabulary import Lexicon
+from hands.voice.vocabulary import Vocabulary
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Trained, Word
 from hands.voice.working import Playing, keep_playing
@@ -404,7 +404,7 @@ async def run(
         run_start.heard(display=f"http://{display_host}:{display_port}{DISPLAY_PATH}")
         store = SummaryStore(Summaries(home.summaries))
         # [LAW:one-source-of-truth] one holder of each session's last turn: the narrator fills it, tell_turn reads it.
-        recounts = Recounts()
+        held_summaries = HeldSummaries()
         # [LAW:one-source-of-truth] one holder of where playback is: the pipeline's taps move it, the playback tools read it.
         player = Player(record)
         # [LAW:single-enforcer] one mover of the focus to a session just told of, for the model's stage and tell_turn alike.
@@ -438,7 +438,7 @@ async def run(
                 children,
                 store,
                 home,
-                recounts,
+                held_summaries,
                 key.switch,
                 listening,
                 lambda: key.gate.at_phone,
@@ -477,8 +477,8 @@ async def run(
                 player.next_barge_in,
                 lambda: attention(home),
             ) as minded:
-                # What Whisper is primed with, read as each clip is transcribed.
-                lexicon = Lexicon(sessions, children, home, environment, record)
+                # What Whisper is prompted with, read as each clip is transcribed.
+                vocabulary = Vocabulary(sessions, children, home, environment, record)
                 floor = Floor(lambda id: spoken_name(sessions, id), sessions.live_sessions, clock)
 
                 # [LAW:one-source-of-truth] one source of what degrades hands, for every beat from here on: the brain's own beside the rest.
@@ -488,7 +488,16 @@ async def run(
                 voice = await start(
                     lambda: off_loop(
                         lambda: build_voice(
-                            clock, config, minded.llm, key, player, floor, lexicon, home.clips, record, dtln.pretrained
+                            clock,
+                            config,
+                            minded.llm,
+                            key,
+                            player,
+                            floor,
+                            vocabulary,
+                            home.clips,
+                            record,
+                            dtln.pretrained,
                         ),
                         "the voice load",
                     ),
@@ -519,7 +528,7 @@ async def run(
                         store,
                         summarise,
                         names,
-                        recounts,
+                        held_summaries,
                         quiet_cues,
                         driving,
                         config.wake,
@@ -600,7 +609,7 @@ async def converse(
     store: SummaryStore,
     summarise: Summariser,
     names: Names,
-    recounts: Recounts,
+    held_summaries: HeldSummaries,
     quiet_cues: QuietCues,
     levels: Driving,
     wake_word: Word,
@@ -618,7 +627,7 @@ async def converse(
     # [LAW:single-enforcer] one owner of the wake word's models and one of the runtime the phone runs them on: the desk and
     # the phone's page ask the same ones, and what they ask for together is fetched once.
     wake_models = WakeModels(home.wake_word, clock)
-    runtime = Release(home.onnx_runtime, clock)
+    runtime = PinnedCache(home.onnx_runtime, clock)
 
     def beat() -> None:
         # A turn opened with no microphone hears nothing, so it is not listening.
@@ -677,7 +686,7 @@ async def converse(
                 voice.worker.queue_frame,
                 lambda: attention(home),
                 overlays,
-                recounts,
+                held_summaries,
                 changes=deltas,
             ),
             name="the session narrator",
@@ -751,15 +760,15 @@ async def converse(
         try:
             # The key every page and `hands phone` share, made once here if no run has made it.
             key = phone_key(clock, home)
-            # [LAW:no-silent-failure] the phone's ears are loaded before its page is answered, as the desk's are before it hears:
-            # ears that cannot be are the run's failure, and never a wake that fails as it is heard.
+            # [LAW:no-silent-failure] the phone's turn detector is loaded before its page is answered, as the desk's is before it hears:
+            # one that cannot be is the run's failure, and never a wake that fails as it is heard.
             # Any of them failing ends the others, and the phone task with them.
             async with (
-                loaded(clock, voice.phone.heard_rate, record, "phone.loaded") as ears,
+                loaded(clock, voice.phone.heard_rate, record, "phone.loaded") as turn_detector,
                 asyncio.TaskGroup() as phone_tasks,
             ):
                 phone_tasks.create_task(
-                    follow_the_phone(clock, voice.key, voice.phone, ears, record), name="the phone's turns"
+                    follow_the_phone(clock, voice.key, voice.phone, turn_detector, record), name="the phone's turns"
                 )
                 phone_tasks.create_task(
                     serve_phone(

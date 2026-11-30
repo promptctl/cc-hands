@@ -130,7 +130,7 @@ def streamed(playback: Playback, text: str) -> Playback:
     return replace(start, reading=(*start.reading, Own(text)))
 
 
-def dropped(playback: Playback, line: Line) -> Playback:
+def skipped(playback: Playback, line: Line) -> Playback:
     """The speaker took up a line hands queued and says it as nothing, so will never hand it on: it is not coming."""
     return replace(playback, coming=_without(playback.coming, line))
 

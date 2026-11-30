@@ -2,7 +2,7 @@
 
 A backlog pass reads the backlog fresh, finds what has no summary under its current content, and asks the
 summariser for those, a batch at a time, leaves before the parents that are keyed by their summaries. A turns pass
-asks for the turns a reading of a session found unsaid. Every pass is one unit of work, and its event says what it
+asks for the turns a reading of a session found without a summary. Every pass is one unit of work, and its event says what it
 found, asked, said, and failed on.
 """
 
@@ -56,9 +56,9 @@ CALL_COUNTS = ("said", "calls", "failed_calls", "stray")
 # [LAW:one-source-of-truth] the name a backlog pass's event goes by, which the terminal layer tells it by.
 BACKLOG_PASS = "summary.backlog"
 # What a backlog pass counts of its work items alone, the tickets and epics, leaving out the backlog's own summary.
-ITEM_COUNTS = ("items", "items_said", "items_known", "items_unsaid")
+ITEM_COUNTS = ("items", "items_said", "items_known", "items_missing")
 # Where the backlog's own summary stands once a pass ends.
-Overview = Literal["said", "known", "unsaid", "none"]
+Overview = Literal["said", "known", "missing", "none"]
 
 
 @contextmanager
@@ -106,10 +106,10 @@ async def summarise_turns(
     # pass that found everything said is one of zeros.
     with _pass(clock, "summary.turns", record, ("known", "asked"), session=turns.session) as missed:
         # A turn is let go of as it is taken, so a read while it is being said queues it again: this pass runs after
-        # both, and asks only for what is still unsaid.
-        unsaid = [due for due in turns.due if store.known(due.digest) is None]
-        count(known=len(turns.due) - len(unsaid), asked=len(unsaid))
-        await _say(unsaid, store, summarise, missed, batch)
+        # both, and asks only for what still has no summary.
+        missing = [due for due in turns.due if store.known(due.digest) is None]
+        count(known=len(turns.due) - len(missing), asked=len(missing))
+        await _say(missing, store, summarise, missed, batch)
 
 
 async def summarise_backlog(
@@ -123,13 +123,13 @@ async def summarise_backlog(
 ) -> None:
     """Make every summary the backlog `lit` holds for `project` is missing under its current content, as
     one unit of work."""
-    # [LAW:nothing-unseen] `unsaid` is what is still without a summary when the pass ends: what the summariser failed
+    # [LAW:nothing-unseen] `missing` is what is still without a summary when the pass ends: what the summariser failed
     # on or left out, and the parents above them. `left_out` names what a reply gave no summary for, and `stray`
     # counts the reply lines that named nothing asked, so a model that skips items reads apart from one whose calls
     # failed. The `items` counts are the same of the work items alone, the tickets and epics, and `overview` is the
     # backlog's own summary: what the terminal is told of the pass.
     with _pass(
-        clock, BACKLOG_PASS, record, ("things", "known", "unsaid", "rounds", *ITEM_COUNTS), project=project
+        clock, BACKLOG_PASS, record, ("things", "known", "missing", "rounds", *ITEM_COUNTS), project=project
     ) as missed:
         try:
             backlog = await read_described(lit, project)
@@ -159,14 +159,14 @@ async def summarise_backlog(
                 break
             made.extend(said)
             reckoning = store.reckon(thing)
-        count(unsaid=len(reckoning.due) + reckoning.waiting)
+        count(missing=len(reckoning.due) + reckoning.waiting)
         items = _work_items(thing)
         said_items = items & reckoning.said.keys()
         count(
             items=len(items),
             items_said=len(items & set(made)),
             items_known=len(said_items - set(made)),
-            items_unsaid=len(items - said_items),
+            items_missing=len(items - said_items),
         )
         annotate(overview=_overview(items, made, reckoning.said.keys()))
 
@@ -177,26 +177,26 @@ def _work_items(backlog: Thing) -> frozenset[str]:
 
 
 def _overview(items: frozenset[str], made: Sequence[str], said: Collection[str]) -> Overview:
-    """Where the backlog's own summary stands after a pass: made by it, kept from before, still unsaid, or none at all,
+    """Where the backlog's own summary stands after a pass: made by it, kept from before, still missing, or none at all,
     for a backlog with nothing in it."""
     if not items:
         return "none"
     if BACKLOG in made:
         return "said"
-    return "known" if BACKLOG in said else "unsaid"
+    return "known" if BACKLOG in said else "missing"
 
 
 def told(event: WideEvent) -> str:
     """The terminal's line for a pass that finished counting a tracked backlog, the one shape whose event says where its
     overview stands, read off its event alone: the work items its replies
-    summarised, and the backlog's overview if they did; those with a summary it did not make; and what is still unsaid.
+    summarised, and the backlog's overview if they did; those with a summary it did not make; and what is still missing one.
     A pass that had nothing to ask says the backlog was already fully summarised."""
     project, counts, overview = event.facts["project"], event.counts, event.facts["overview"]
     if not counts["rounds"]:
         return f"the backlog of {project} is already fully summarised: {_work(counts['items_known'])}"
-    unsaid = [
-        *([_work(counts["items_unsaid"])] if counts["items_unsaid"] else []),
-        *(["the backlog's overview"] if overview == "unsaid" else []),
+    missing = [
+        *([_work(counts["items_missing"])] if counts["items_missing"] else []),
+        *(["the backlog's overview"] if overview == "missing" else []),
     ]
     return "".join(
         (
@@ -204,7 +204,7 @@ def told(event: WideEvent) -> str:
             " and the backlog's overview" if overview == "said" else "",
             f" for {project}",
             f", {counts['items_known']} already were" if counts["items_known"] else "",
-            f"; {' and '.join(unsaid)} still unsaid" if unsaid else "",
+            f"; {' and '.join(missing)} still missing a summary" if missing else "",
         )
     )
 

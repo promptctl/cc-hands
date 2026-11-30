@@ -36,7 +36,7 @@ from hands.sessions.wide import WideEvent
 from hands.voice import speech
 from hands.voice.braindoor import brain_door
 from hands.voice.modelswitch import Switches
-from hands.voice.narrator import Recount, Recounts, delivery, narrate, recount
+from hands.voice.narrator import HeldSummaries, TurnSummaries, delivery, narrate, summarise_turn
 from hands.voice.player import Player
 from hands.voice.refocus import Refocus
 from hands.voice.speech import Narrated, Unprompted
@@ -118,13 +118,15 @@ async def test_every_way_a_turn_is_told_tells_the_one_summary(tmp_path: Path) ->
         Withheld("muted"),
         Withheld("quiet"),
     ):
-        recounts = Recounts()
-        frame = await recount(Tails(sessions), member.id, PromptId("p1"), None, heard(), Delta(), delivered, recounts)
-        asked = await tell_turn_tool(sessions, recounts).body(session=member.id)
+        held_summaries = HeldSummaries()
+        frame = await summarise_turn(
+            Tails(sessions), member.id, PromptId("p1"), None, heard(), Delta(), delivered, held_summaries
+        )
+        asked = await tell_turn_tool(sessions, held_summaries).body(session=member.id)
         assert asked == {
             "turn": "\n\n".join(
-                speech.told(member.id, "one", (telling,), "full")
-                for telling in cast(Recount, recounts.of(member.id)).tellings
+                speech.told(member.id, "one", (summary,), "full")
+                for summary in cast(TurnSummaries, held_summaries.of(member.id)).summaries
             ),
             "now": "not reported yet",
         }
@@ -140,19 +142,19 @@ async def test_a_turn_is_asked_for_only_of_a_running_session_and_one_with_nothin
 ) -> None:
     member = membership(tmp_path, "one")
     sessions = new_sessions(clock=SYSTEM)
-    recounts = Recounts()
-    asked = tell_turn_tool(sessions, recounts)
+    held_summaries = HeldSummaries()
+    asked = tell_turn_tool(sessions, held_summaries)
     assert await asked.body(session=member.id) == {
         "error": "no running session has the id 'one'; take one from list_sessions"
     }
     await sessions.apply(Joined(member, "startup"))
-    recounts.put(member.id, PromptId("p1"), None)
+    held_summaries.put(member.id, PromptId("p1"), None)
     assert await asked.body(session=member.id) == {
         "turn": "[hands] The Claude Code session one finished a turn with nothing in it hands could tell. Tell the user so.",
         "now": "not reported yet",
     }
-    recounts.put(member.id, PromptId("p1"), News(None, "Told.", "", "", (), frozenset()))
-    recounts.unread(member.id, PromptId("p1"))
+    held_summaries.put(member.id, PromptId("p1"), News(None, "Told.", "", "", (), frozenset()))
+    held_summaries.unread(member.id, PromptId("p1"))
     assert (
         (await asked.body(session=member.id))["turn"]
         == f"{speech.told(member.id, 'one', (News(None, 'Told.', '', '', (), frozenset()),), 'full')}\n\n[hands] hands could not read the rest of the turn the Claude Code session one finished. Tell the user so."
@@ -174,11 +176,11 @@ async def test_the_narrator_tells_a_watched_session_s_turn_and_holds_an_unwatche
         "readback": "I'll tell you each turn watched finishes."
     }
     queued: asyncio.Queue[Frame] = asyncio.Queue()
-    recounts = Recounts()
+    held_summaries = HeldSummaries()
     utterances = Utterances(SYSTEM, entries.append)
     keeping = asyncio.create_task(utterances.keep())
     narrating = asyncio.create_task(
-        narrate(sessions, utterances, Tails(sessions), queued.put, Attention, Overlays(home), recounts)
+        narrate(sessions, utterances, Tails(sessions), queued.put, Attention, Overlays(home), held_summaries)
     )
     try:
         for each in (other, watched):
@@ -201,11 +203,11 @@ async def test_the_narrator_tells_a_watched_session_s_turn_and_holds_an_unwatche
         keeping.cancel()
     assert queued.empty()
     assert [
-        speech.told(watched.id, "watched", (telling,), "full")
-        for telling in cast(Recount, recounts.of(watched.id)).tellings
+        speech.told(watched.id, "watched", (summary,), "full")
+        for summary in cast(TurnSummaries, held_summaries.of(watched.id)).summaries
     ] == [told]
     assert "session watched (id watched) finished a turn" in told
-    assert [telling.reply for telling in cast(Recount, recounts.of(other.id)).tellings] == [REPLY]
+    assert [summary.reply for summary in cast(TurnSummaries, held_summaries.of(other.id)).summaries] == [REPLY]
     assert noted(entries) == [(other.id, Withheld("off"))]
     assert [utterance.facts["delivered"] for utterance in cast(Unprompted, frame).utterances] == [
         Spoken("full", "watched")
@@ -228,7 +230,13 @@ async def test_a_session_whose_overlay_cannot_be_read_is_told_as_a_normal_one_an
     keeping = asyncio.create_task(utterances.keep())
     narrating = asyncio.create_task(
         narrate(
-            sessions, utterances, Tails(sessions), asyncio.Queue[Frame]().put, Attention, Overlays(home), Recounts()
+            sessions,
+            utterances,
+            Tails(sessions),
+            asyncio.Queue[Frame]().put,
+            Attention,
+            Overlays(home),
+            HeldSummaries(),
         )
     )
     try:
@@ -267,8 +275,8 @@ async def test_a_turn_asked_for_moves_the_focus_to_its_session_as_a_turn_told_as
     set_focus(home, SessionId("other"))
     sessions = new_sessions(clock=SYSTEM)
     await sessions.apply(Joined(member, "startup"))
-    recounts = Recounts()
-    recounts.put(member.id, PromptId("p1"), News(None, "Told.", "", "", (), frozenset()))
+    held_summaries = HeldSummaries()
+    held_summaries.put(member.id, PromptId("p1"), News(None, "Told.", "", "", (), frozenset()))
     recorded: list[Entry] = []
     told = voiced(
         brain_door(
@@ -279,7 +287,7 @@ async def test_a_turn_asked_for_moves_the_focus_to_its_session_as_a_turn_told_as
             lambda: None,
             Switches(Player(lambda _: None)),
         ),
-        [tell_turn_tool(sessions, recounts)],
+        [tell_turn_tool(sessions, held_summaries)],
     )["tell_turn"].tool
     await told.body(session=member.id)
     assert focused(home) == member.id
@@ -294,9 +302,9 @@ async def test_a_turn_asked_for_with_no_voice_turn_around_it_leaves_the_focus_wh
     set_focus(home, SessionId("other"))
     sessions = new_sessions(clock=SYSTEM)
     await sessions.apply(Joined(member, "startup"))
-    recounts = Recounts()
-    recounts.put(member.id, PromptId("p1"), News(None, "Told.", "", "", (), frozenset()))
-    asked = await tell_turn_tool(sessions, recounts).body(session=member.id)
+    held_summaries = HeldSummaries()
+    held_summaries.put(member.id, PromptId("p1"), News(None, "Told.", "", "", (), frozenset()))
+    asked = await tell_turn_tool(sessions, held_summaries).body(session=member.id)
     assert "Told." in str(asked["turn"])
     assert focused(home) == SessionId("other")
 
@@ -315,7 +323,7 @@ async def test_a_refused_telling_in_a_voice_turn_moves_no_focus(tmp_path: Path) 
             lambda: None,
             Switches(Player(lambda _: None)),
         ),
-        [tell_turn_tool(sessions, Recounts())],
+        [tell_turn_tool(sessions, HeldSummaries())],
     )["tell_turn"].tool
     assert "error" in result_of(await told.body(session="gone"))
     assert (focused(home), recorded) == (SessionId("other"), [])
@@ -325,7 +333,7 @@ async def test_a_turn_asked_for_before_any_has_finished_is_said_to_be_missing(tm
     member = membership(tmp_path, "one")
     sessions = new_sessions(clock=SYSTEM)
     await sessions.apply(Joined(member, "startup"))
-    result = await tell_turn_tool(sessions, Recounts()).body(session=member.id)
+    result = await tell_turn_tool(sessions, HeldSummaries()).body(session=member.id)
     assert "error" in result
     assert "has finished since hands started" in str(result["error"])
 
@@ -507,7 +515,7 @@ async def test_a_muted_session_s_turn_is_held_with_finished_turns_told_and_told_
         await sessions.apply(StatusReported(each.id, Report(Idle(), Stamp(1)), at=1.0))
     await set_overlay_tool(sessions, Overlays(home)).body(session=muted.id, overlay="muted")
     queued: asyncio.Queue[Frame] = asyncio.Queue()
-    recounts = Recounts()
+    held_summaries = HeldSummaries()
     utterances = Utterances(SYSTEM, entries.append)
     keeping = asyncio.create_task(utterances.keep())
     narrating = asyncio.create_task(
@@ -518,7 +526,7 @@ async def test_a_muted_session_s_turn_is_held_with_finished_turns_told_and_told_
             queued.put,
             lambda: Attention(finished="full"),
             Overlays(home),
-            recounts,
+            held_summaries,
         )
     )
     try:
@@ -546,7 +554,7 @@ async def test_a_muted_session_s_turn_is_held_with_finished_turns_told_and_told_
     assert [utterance.facts["delivered"] for utterance in cast(Unprompted, frame).utterances] == [
         Spoken("full", "finished")
     ]
-    asked = await tell_turn_tool(sessions, recounts).body(session=muted.id)
+    asked = await tell_turn_tool(sessions, held_summaries).body(session=muted.id)
     assert "session muted (id muted) finished a turn" in str(asked["turn"])
     assert REPLY.split(". ")[0] in str(asked["turn"])
 

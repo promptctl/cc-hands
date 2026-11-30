@@ -16,7 +16,7 @@ from aiohttp import web
 
 from hands.clock import SYSTEM
 from hands.voice import pinnedfile
-from hands.voice.pinnedfile import Pin, Release, Unserved, fetched
+from hands.voice.pinnedfile import Pin, PinnedCache, Unserved, fetched
 
 pytestmark = pytest.mark.outside
 
@@ -105,7 +105,7 @@ async def test_a_fetch_that_never_finishes_is_given_up_on_whatever_the_server_ke
     async with serving(drip) as pin:
         try:
             with pytest.raises(Unserved, match=r"hands cannot get revision 1's model.bin: it took more than 0.3 s"):
-                await Release(tmp_path, SYSTEM).path(pin)
+                await PinnedCache(tmp_path, SYSTEM).path(pin)
             # Given up on, the fetch's own thread ends at the next bytes it reads, while the server is still sending: no fetch
             # goes on after the ask that wanted it said it could not be had.
             for _ in range(300):

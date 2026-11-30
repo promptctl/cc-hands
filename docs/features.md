@@ -14,7 +14,7 @@ gracefully and a transport defect is a hard failure you feel on the first try
 the session, draft, and permission plumbing, comes first. **Narration** is the first
 epic after it: hearing a spoken summary of each Claude turn is the most important
 thing hands does, so the output path comes ahead of anything that types into a
-session. **Loud daemon** follows, ahead of every feature that makes the intermediary
+session. **Loud daemon** follows, ahead of every feature that makes the brain
 smarter. After that, the epics are ordered by how soon their absence
 sends you back to the keyboard: interrupt and questions first, then attention across
 sessions, then ending sessions, dictation, the phone, and the day-long memory.
@@ -84,7 +84,7 @@ what each has and what remains.
   and tables are summarised before they get here. Done by a table test of written
   inputs from real Claude replies and their spoken forms, and a test that no text
   reaching TTS contains a backtick, a pipe table, or a fenced block.
-- **Summaries and the narration tree.** A stateless summariser call on the
+- **Summaries and the summary tree.** A stateless summariser call on the
   configured backend turns a turn's steps, final text, and git delta into a tree
   of segments: a headline, the questions, then one section per topic, each
   carrying its record ids and opening into children. Code and diffs are described
@@ -105,7 +105,7 @@ what each has and what remains.
   and its unanswered `AskUserQuestion` calls for what it is waiting on, the question
   segment plays last at every length in the summariser's words or, where it left the
   question out, Claude's put in spoken form. Nine eval cases, four asking and five not, run with no miss and no false alarm.
-- **The intermediary's prompt.** The conversational model's own deliverable,
+- **The brain's prompt.** The conversational model's own deliverable,
   separate from the summariser's: titles for sessions and no ids aloud, replies in
   spoken form, "speak what changed" for readbacks, calling `expand`, `resume`,
   `skip`, and `repeat` instead of paraphrasing from memory, and `stay_silent` for
@@ -219,7 +219,7 @@ Need 3. How several sessions share one ear.
 
 - **Routing table and overlays.** The per-session overlay `normal | watched | muted`,
   set by `set_overlay`, and `delivery`, the table over it and what is set to be said; a
-  muted session's `Stop`s are held unsaid until the user asks for one (`tell_turn`),
+  muted session's `Stop`s are held, not spoken, until the user asks for one (`tell_turn`),
   and what it asks is still said. `focus_session`, and every tool's
   `session` argument defaulting to the focus, are hands-attention-ssy.xfs. Built:
   tests/test_attention.py; not verified live.
@@ -259,18 +259,18 @@ Need 2.
   changed in the focused session's last 30 commits and its uncommitted work, its
   branch, then every running session's project and name, newest last, at most
   40 of them and the oldest dropped until the rest fit the 223 prompt tokens Whisper
-  keeps. Each clip's words and their token count are a `Primed` line in the audit log,
+  keeps. Each clip's words and their token count are a `Prompted` line in the audit log,
   and what Whisper made of it, with each segment dropped as not said, a `ClipHeard` line;
-  how loud the clip was before and after the echo canceller is on its `clip` event. Primed, Whisper turns
+  how loud the clip was before and after the echo canceller is on its `clip` event. Prompted, Whisper turns
   noise into "." or a guess ("and slow-talking.", average log probability -2.8) or a loop
-  (compression ratio 17), which are dropped. Primed or not, Whisper hears words where
+  (compression ratio 17), which are dropped. Prompted or not, Whisper hears words where
   nobody spoke ("Thank you." in every silent hold, and in the silent window of a hold
   held on after its words), so a segment is dropped too where Silero is less than
   0.25 sure anyone spoke in the stretch it was heard in; each dropped segment on the
   `ClipHeard` line carries that `voiced` score beside Whisper's two. Measured
   2026-10-03 through that code, ten sentences said by `say` in a repository with
-  `authMiddleware.ts` among thirty files: `authMiddleware` 8/10 primed, 0/10
-  unprimed; both misses were a voice saying "middle way". Built:
+  `authMiddleware.ts` among thirty files: `authMiddleware` 8/10 prompted, 0/10
+  unprompted; both misses were a voice saying "middle way". Built:
   tests/test_vocabulary.py; not verified live.
 - **Path grounding.** `find_path(session, query)` returns matching paths from
   `git ls-files` in the target's `cwd`, names only; the draft records the
@@ -336,13 +336,13 @@ So that in conversation hands can tell the owner from another person.
   stream hears comes with its speaker, and a speaker keeps the same number from clip to clip;
   each clip the key sent or dropped ends in one of the streaming listener's `hearing` events,
   with each speaker's words (`hands.voice.streaming`). Measured through that code by
-  `scripts/measure-diarization.py`, at GATING 1, a clip's speaker being whoever said most of its
+  `scripts/measure-diarization.py`, at HANGOVER_CHUNKS 0, a clip's speaker being whoever said most of its
   words. On 2026-10-28, 73.7 min of one LibriVox reader in 1493 clips: all 12814 words one
   speaker and none anyone else's, 5 clips with no words. On 2026-11-17, AMI test meetings in
   clips of one person's turns with no word, laugh, cough or other sound of anyone else's in them:
   ES2004a, 4 speakers found of 4, 21 of 22 clips given their own speaker and the other with no
   words; IS1009a, 3 of 3 (its fourth person has no such turn), 23 of 23. On the
-  two-speaker AMI fixture, at GATING 4, every word's speaker matched what the transformers path
+  two-speaker AMI fixture, at HANGOVER_CHUNKS 3, every word's speaker matched what the transformers path
   on the CPU decided for the same audio, 663 of 663 over five phases of the grid. In a clip a
   newcomer shares with a voice the run knows, each is given their own speaker about 24 times in
   25 from the first clip the run hears that voice in, where each one's clips alone were given
@@ -369,7 +369,7 @@ So that in conversation hands can tell the owner from another person.
 Need 9, the memory half.
 
 - **Context summarisation.** `LLMAutoContextSummarizationConfig` on the
-  intermediary's context, with the recent turns kept verbatim. Done when a
+  brain's context, with the recent turns kept verbatim. Done when a
   three-hour conversation stays under the configured token bound and the model
   still answers a question about its first ten minutes from the summary.
 - **Recall.** `recall(query, since)` searches the audit log for what was said,
