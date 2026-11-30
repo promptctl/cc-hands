@@ -1,5 +1,5 @@
 """Each synthesis of hands' TTS is followed in band from the TTS to the device, and is one `speech` event: what of it
-played, the gaps inside it, and how fast the TTS made it."""
+played, the underruns inside it, and how fast the TTS made it."""
 
 import pytest
 from pipecat.frames.frames import Frame, TTSAudioRawFrame
@@ -8,7 +8,7 @@ from test_microphone import Device, Room, unfailing
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.microphone import Playout
-from hands.voice.synthesis import Chunking, Chunker, Ended, Made, SpeakingIn, Syntheses, Synthesis, Taken
+from hands.voice.synthesis import Chunker, Chunking, Ended, Made, SpeakingIn, Syntheses, Synthesis, Taken
 
 CHUNKING = Chunking(size=8, rate=16_000)
 
@@ -110,25 +110,27 @@ def speech(events: list[WideEvent]) -> list[dict[str, object]]:
     return [dict(event.facts) for event in events]
 
 
-def test_what_goes_missing_between_two_bytes_of_one_synthesis_is_a_gap_and_between_two_syntheses_is_none() -> None:
+def test_an_underrun_between_two_bytes_of_one_synthesis_is_counted_and_between_two_syntheses_is_not() -> None:
     events: list[WideEvent] = []
     syntheses, alba, mary = Syntheses(events.append), _synthesis("alba"), _synthesis("mary")
     syntheses.opened(alba)
     syntheses.opened(mary)
-    syntheses.took(Taken(((alba, 0.04),), (), missing=0.5, late=2))  # the device ran dry before alba began: no gap
-    syntheses.took(Taken(((alba, 0.04),), (), missing=0.02, late=1))  # ran dry inside alba: a gap
     syntheses.took(
-        Taken(((mary, 0.04),), (Ended(alba, Made(alba, 0.5, 2.0, None)),), missing=0.3, late=0)
+        Taken(((alba, 0.04),), (), underrun=0.5, underflowed=2)
+    )  # the device ran dry before alba began: no underrun
+    syntheses.took(Taken(((alba, 0.04),), (), underrun=0.02, underflowed=1))  # ran dry inside alba: an underrun
+    syntheses.took(
+        Taken(((mary, 0.04),), (Ended(alba, Made(alba, 0.5, 2.0, None)),), underrun=0.3, underflowed=0)
     )  # between the two
-    syntheses.took(Taken(((mary, 0.04),), (Ended(mary, "stopped"),), missing=0, late=0))
+    syntheses.took(Taken(((mary, 0.04),), (Ended(mary, "stopped"),), underrun=0, underflowed=0))
     assert speech(events) == [
         {
             "voice": "alba",
             "played_s": 0.08,
             "phone_s": 0.0,
-            "gaps": 1,
-            "gap_s": 0.02,
-            "late": 1,
+            "underruns": 1,
+            "underrun_s": 0.02,
+            "underflowed": 1,
             "how": "made",
             "made_s": 2.0,
             "rtf": 0.25,
@@ -137,9 +139,9 @@ def test_what_goes_missing_between_two_bytes_of_one_synthesis_is_a_gap_and_betwe
             "voice": "mary",
             "played_s": 0.08,
             "phone_s": 0.0,
-            "gaps": 0,
-            "gap_s": 0.0,
-            "late": 0,
+            "underruns": 0,
+            "underrun_s": 0.0,
+            "underflowed": 0,
             "how": "stopped",
             "made_s": None,
             "rtf": None,
@@ -164,7 +166,7 @@ def test_a_synthesis_the_tts_said_it_failed_is_a_failed_event_and_one_that_made_
     )
 
 
-def test_a_cue_inside_a_synthesis_does_not_hide_the_gap_after_it() -> None:
+def test_a_cue_inside_a_synthesis_does_not_hide_the_underrun_after_it() -> None:
     events: list[WideEvent] = []
     syntheses, alba = Syntheses(events.append), _synthesis()
     device = Device()
@@ -179,29 +181,29 @@ def test_a_cue_inside_a_synthesis_does_not_hide_the_gap_after_it() -> None:
     playout.end(Ended(alba, "stopped"))
     device.take()
     [spoken] = speech(events)
-    assert (spoken["played_s"], spoken["gaps"], spoken["gap_s"]) == (0.04, 1, 0.02)
+    assert (spoken["played_s"], spoken["underruns"], spoken["underrun_s"]) == (0.04, 1, 0.02)
 
 
-def test_a_sentence_carried_on_at_the_phone_and_back_has_no_gap_for_its_stretch_on_the_phone() -> None:
+def test_a_sentence_carried_on_at_the_phone_and_back_has_no_underrun_for_its_stretch_on_the_phone() -> None:
     events: list[WideEvent] = []
     syntheses, alba = Syntheses(events.append), _synthesis()
     syntheses.opened(alba)
     syntheses.took(Taken(((alba, 0.04),), (), 0, 0))
     syntheses.phoned(alba, 0.5)
-    syntheses.took(Taken(((alba, 0.04),), (Ended(alba, "stopped"),), missing=0.5, late=0))
+    syntheses.took(Taken(((alba, 0.04),), (Ended(alba, "stopped"),), underrun=0.5, underflowed=0))
     [spoken] = speech(events)
-    assert (spoken["played_s"], spoken["phone_s"], spoken["gaps"]) == (0.08, 0.5, 0)
+    assert (spoken["played_s"], spoken["phone_s"], spoken["underruns"]) == (0.08, 0.5, 0)
 
 
-def test_a_sentence_carried_on_onto_a_reopened_device_has_no_gap_for_the_move() -> None:
+def test_a_sentence_carried_on_onto_a_reopened_device_has_no_underrun_for_the_move() -> None:
     events: list[WideEvent] = []
     syntheses, alba = Syntheses(events.append), _synthesis()
     syntheses.opened(alba)
     syntheses.took(Taken(((alba, 0.04),), (), 0, 0))
     syntheses.moved()  # the speaker attached a new stream, whose device ran without hands' speech until it came
-    syntheses.took(Taken(((alba, 0.04),), (Ended(alba, "stopped"),), missing=0.3, late=0))
+    syntheses.took(Taken(((alba, 0.04),), (Ended(alba, "stopped"),), underrun=0.3, underflowed=0))
     [spoken] = speech(events)
-    assert (spoken["played_s"], spoken["gaps"]) == (0.08, 0)
+    assert (spoken["played_s"], spoken["underruns"]) == (0.08, 0)
 
 
 def test_a_synthesis_whose_end_never_came_out_is_still_one_event_as_the_speaker_shuts() -> None:
@@ -234,8 +236,8 @@ def test_the_playout_says_whose_each_byte_taken_is_and_lets_a_synthesis_s_end_ou
     device.take()  # the rest of mary's, then silence
     device.take()  # silence, and nothing to say
     assert reports == [
-        Taken(((alba, 0.0125), (mary, 0.0075)), (ended,), missing=0.02, late=0),
-        Taken(((mary, 0.005),), (), missing=0.0, late=0),
+        Taken(((alba, 0.0125), (mary, 0.0075)), (ended,), underrun=0.02, underflowed=0),
+        Taken(((mary, 0.005),), (), underrun=0.0, underflowed=0),
     ]
 
 

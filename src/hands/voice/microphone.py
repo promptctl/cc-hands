@@ -101,14 +101,14 @@ Instant = float  # seconds on the clock's `now`
 SPEAKER_PERIOD_SECS = 0.02
 
 # How far written sound may run ahead of what the device takes. Every chunk reaches the playout through the event loop
-# and the writer thread, so a stall longer than this is a gap in the sound, and a reply broken by one every chunk is
+# and the writer thread, so a stall longer than this is an underrun, and a reply broken by one every chunk is
 # crunchy. A blocking stream with a 20 ms period kept 138 ms ahead on a MacBook's speakers (measured, 24 kHz mono),
-# and played without gaps. The device's own latency comes after it.
+# and played without underruns. The device's own latency comes after it.
 WRITE_AHEAD_SECS = 0.14
 
 # What a playout counts over its life: 10 ms frames the device took; of those, frames it took with nothing written,
-# played as silence; and callbacks PortAudio said came too late, the device having played a gap before them.
-PLAYOUT_COUNTS = ("pulled", "unwritten", "underflowed")
+# played as silence (underrun); and callbacks PortAudio flagged as underflowed, the device having played silence before them.
+PLAYOUT_COUNTS = ("pulled", "underrun", "underflowed")
 
 # How long a reopen may take before the run gives up on reopening in place. Closing a microphone whose device is
 # gone was measured at 2.7 to 3.7 s; a reopen that never finishes fails the run, which reads as down, and the next
@@ -174,9 +174,10 @@ class Playout:
         # [LAW:one-source-of-truth] whose what is waiting is, in order: how many bytes of it each run of one synthesis or
         # of none is, and the end of each synthesis behind its last byte.
         self._voiced: deque[tuple[int, Synthesis | None] | Ended] = deque()
-        # What the device found missing, and how many callbacks came late, since it last took any of hands' speech.
-        self._missing = 0.0
-        self._late = 0
+        # The underrun, in seconds, and the callbacks PortAudio flagged underflowed, since the device last took any of hands'
+        # speech.
+        self._underrun = 0.0
+        self._underflowed = 0
         # How many seconds of each synthesis not yet ended the device has taken; its callback alone touches it.
         self._into: defaultdict[Synthesis, float] = defaultdict(float)
         self._room = threading.Condition()
@@ -241,21 +242,21 @@ class Playout:
         output = taken + bytes(size - len(taken))
         try:
             self._echo.add_reference(output, self._rate, self._channels, self._playheads(pieces, ends))
-            # [LAW:dataflow-not-control-flow] a gap is before the sound it delays: what went missing and late since the
-            # device last took any of hands' speech is reported with the next of it taken, and a callback that takes
+            # [LAW:dataflow-not-control-flow] an underrun is before the sound it delays: the underrun and underflowed callbacks
+            # since the device last took any of hands' speech are reported with the next of it taken, and a callback that takes
             # none of it, and lets out no end, reports nothing.
-            self._late += bool(status & pyaudio.paOutputUnderflow)
+            self._underflowed += bool(status & pyaudio.paOutputUnderflow)
             if pieces or ends:
-                self._report(Taken(pieces, ends, self._missing, self._late))
+                self._report(Taken(pieces, ends, self._underrun, self._underflowed))
             if pieces:
-                self._missing, self._late = 0.0, 0
-            self._missing += seconds(size - len(taken), self._rate, self._channels)
+                self._underrun, self._underflowed = 0.0, 0
+            self._underrun += seconds(size - len(taken), self._rate, self._channels)
         except Exception as error:
             # [LAW:no-silent-failure] PyAudio would abort the stream and say so only on stderr, leaving hands mute.
             self._failed(error)
             return output, pyaudio.paAbort
         self._counts["pulled"] += size // self._frame_bytes
-        self._counts["unwritten"] += (size - len(taken)) // self._frame_bytes
+        self._counts["underrun"] += (size - len(taken)) // self._frame_bytes
         self._counts["underflowed"] += bool(status & pyaudio.paOutputUnderflow)
         return output, pyaudio.paContinue
 
@@ -499,7 +500,7 @@ class Speaker(LocalAudioOutputTransport):
         # thread the interpreter waits for at exit: a write blocked on a lost device would hold the process open.
         self.opened = Attached(opened.stream, opened.device, opened.echo, SerialThread("speaker writes"))
         self._out_stream = opened.stream
-        # What the new stream's device finds missing before hands' speech reaches it is the move, not a gap.
+        # The new stream's underrun before hands' speech reaches it is the move, not an underrun of a synthesis.
         self.syntheses.moved()
         self._attached.set()
 

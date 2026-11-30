@@ -208,7 +208,7 @@ class SimpleStream:
         return 0.0
 
     def counts(self) -> dict[str, int]:
-        return {"pulled": len(self.written), "unwritten": 0}
+        return {"pulled": len(self.written), "underrun": 0}
 
     def start_stream(self) -> None: ...
     def stop_stream(self) -> None: ...
@@ -388,7 +388,7 @@ class LostStream:
         return 0.2  # the new speaker's buffer, longer than the one it replaced
 
     def counts(self) -> dict[str, int]:
-        return {"pulled": 0, "unwritten": 0}
+        return {"pulled": 0, "underrun": 0}
 
     def stop_stream(self) -> None:
         self.log.append(f"stop {self.name}")
@@ -547,7 +547,7 @@ async def test_a_reopen_opens_both_streams_on_one_new_canceller_and_reports_the_
     assert [
         (event.event, event.outcome, event.facts, dict(event.counts)) for event in cast(list[WideEvent], events)
     ] == [
-        ("speaker.let_go", "ok", {"device": "headset"}, {"pulled": 0, "unwritten": 0, "underflowed": 0}),
+        ("speaker.let_go", "ok", {"device": "headset"}, {"pulled": 0, "underrun": 0, "underflowed": 0}),
         (
             "microphone.let_go",
             "ok",
@@ -968,16 +968,16 @@ def test_the_canceller_is_given_what_the_device_takes_as_it_takes_it_silence_inc
     assert [audio for audio, _ in taken] == [QUIET, LOUD[:400] + bytes(240), QUIET]
     assert room.references == [(audio, 16000, 1, ()) for audio, _ in taken]
     # Three 20 ms buffers, two 10 ms frames each; the frames wholly of silence are the ones nothing was written for.
-    assert playout.counts() == {"pulled": 6, "unwritten": 4, "underflowed": 0}
+    assert playout.counts() == {"pulled": 6, "underrun": 4, "underflowed": 0}
 
 
-def test_a_callback_portaudio_says_came_too_late_is_counted() -> None:
+def test_a_callback_portaudio_flags_underflowed_is_counted() -> None:
     device = Device()
     playout = Playout(device.open, Room(), 16000, 1, unfailing, unreported)
     assert device.pull is not None
     device.pull(None, 320, {}, pyaudio.paOutputUnderflow)
     device.pull(None, 320, {}, 0)
-    assert playout.counts() == {"pulled": 4, "unwritten": 4, "underflowed": 1}
+    assert playout.counts() == {"pulled": 4, "underrun": 4, "underflowed": 1}
 
 
 def test_a_write_waits_until_the_write_ahead_has_room_for_all_of_it_and_goes_on_as_the_device_takes_sound() -> None:
@@ -1190,7 +1190,7 @@ async def test_a_side_left_off_opens_no_device_and_the_other_opens_as_chosen(los
     assert attached is not None
     assert isinstance(attached.stream, NoOutput)
     attached.stream.write(LOUD, None)
-    assert attached.stream.counts() == {"pulled": 0, "unwritten": 0, "underflowed": 0}
+    assert attached.stream.counts() == {"pulled": 0, "underrun": 0, "underflowed": 0}
 
     # Only the speaker off: the microphone is on the default, and hears.
     transport = lost(log, choices=Choices(Auto(), Off()))

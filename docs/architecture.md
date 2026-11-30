@@ -1897,16 +1897,16 @@ microphone stream let go of is one `microphone.let_go` wide event, carrying how 
 its canceller heard, how many of those had nothing playing, how many it dropped unheard
 because the microphone had stopped taking them, how many it slipped, and how many it
 passed on as captured with hands' TTS playing, read none and unread; each speaker stream let go of is one `speaker.let_go`, carrying how
-many frames its device took, how many of those had nothing written, and how many
-callbacks PortAudio said came too late. Each synthesis, one sentence hands' TTS made, is one `speech`
+many frames its device took, how many of those had nothing written (underrun), and how many
+callbacks PortAudio flagged underflowed. Each synthesis, one sentence hands' TTS made, is one `speech`
 wide event once its end comes out of the device behind its last byte: how long of it the device played
-and the phone was handed; the gaps inside it, how many and how long the device found nothing written
-between two of its bytes, which a listener hears as crackle; the callbacks PortAudio said came late
+and the phone was handed; the underruns inside it, how many and how long the device found nothing written
+between two of its bytes, which a listener hears as crackle; the callbacks PortAudio flagged underflowed
 inside it; and how its making ended, `made` with its `rtf` (how long the TTS took to make it over how
-long it plays), or `cut` before the TTS was done. A sentence made whole and cut by a barge-in as it
-played is `made`, with less of it played than made; one the TTS said it failed is a failed event. A gap under an rtf above 1 is a TTS that fell behind; a gap under a low one is
+long it plays), or `stopped` before the TTS was done. A sentence made whole and cut by a barge-in as it
+played is `made`, with less of it played than made; one the TTS said it failed is a failed event. An underrun under an rtf above 1 is a TTS that fell behind; an underrun under a low one is
 delivery. Every frame the microphone pushes carries the same sound as it
-was captured, before the canceller (`KeyedAudio.captured`), and the clip owner keeps it for the
+was captured, before the canceller (`KeyedAudio.capture`), and the clip owner keeps it for the
 frames a clip is made of, so each clip's `clip` event says its mean power in dBFS
 on both sides (`levels.captured_dbfs`, `levels.heard_dbfs`): a transcript made of the
 reply's echo left over reads loud captured and quiet heard, one of the room with nobody

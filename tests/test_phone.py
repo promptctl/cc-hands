@@ -1047,7 +1047,7 @@ class Desk:
         return 0.0
 
     def counts(self) -> dict[str, int]:
-        return {"pulled": 0, "unwritten": 0}
+        return {"pulled": 0, "underrun": 0}
 
     def start_stream(self) -> None: ...
     def stop_stream(self) -> None: ...

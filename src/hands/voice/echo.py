@@ -80,7 +80,7 @@ type Reading = Literal["unread", "there", "none"]
 
 # What a canceller counts over its life: microphone frames through it; of those, the ones that found no reference held,
 # matched with silence; frames the speaker's device took, silence included, dropped unheard because the
-# microphone had stopped taking them (how much of the device's sound was silence is the speaker's own `unwritten`);
+# microphone had stopped taking them (how much of the device's sound was silence is the speaker's own `underrun`);
 # frames slipped, held through a whole window that never needed them; and frames hands' TTS played in that were passed on
 # as captured, with the echo path read as none, or unread: hands' voice heard uncancelled, if it reached the microphone.
 COUNTS = ("frames", "reference_underruns", "dropped", "slipped", "unreached", "unread")
