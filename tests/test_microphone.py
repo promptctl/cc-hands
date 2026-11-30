@@ -87,8 +87,8 @@ def _phone() -> Phone:
     return Phone(
         SYSTEM,
         FloorControl(SYSTEM, lambda _: None),
-        heard_rate=16000,
-        played_rate=16000,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=16000,
         record=lambda _: None,
         speaking=lambda: False,
     )
@@ -122,8 +122,8 @@ class Rig:
         self.phone = Phone(
             SYSTEM,
             self.floor_control,
-            heard_rate=16000,
-            played_rate=16000,
+            audio_in_sample_rate=16000,
+            audio_out_sample_rate=16000,
             record=lambda _: None,
             speaking=lambda: False,
         )

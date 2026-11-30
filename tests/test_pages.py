@@ -21,7 +21,7 @@ from playwright.async_api import (
     ViewportSize,
     expect,
 )
-from speech import RATE, quiet, spoken
+from speech import RATE, silence, spoken
 from test_backlogpage import LIT, Workspace, epic, real_lit
 from test_backlogpage import workspace as workspace  # a fixture, found by its name
 from test_brainpage import SLEEPING
@@ -385,8 +385,8 @@ async def test_the_phone_hears_the_wake_word_where_the_mac_does_and_asks_nothing
     browser.context.on("request", lambda request: asked_of.append(request.url))
     page = await browser.open(hands.address("/"))
     # Jarvis named in passing comes first, with a second of quiet either side: the word is in what comes after it.
-    before = quiet(1.0) + spoken(IN_PASSING) + quiet(1.0)
-    said = quiet(1.0) + spoken(PHRASE) + quiet(1.0)
+    before = silence(1.0) + spoken(IN_PASSING) + silence(1.0)
+    said = silence(1.0) + spoken(PHRASE) + silence(1.0)
     # All of it is fed as the detector starts, before its models have loaded: it is heard once they have, and in the order it came.
     await page.evaluate(START_DETECTOR, PHONE_RATE)
     await page.evaluate(FEED, {"encoded": at_the_phones_rate(before + said), "piece": PIECE})

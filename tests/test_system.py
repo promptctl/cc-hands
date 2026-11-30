@@ -30,10 +30,9 @@ from hands.virtualclock import VirtualClock
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip, Sound
 from hands.voice.devicechoice import Instead, Missing, Off
-from hands.voice.floorcontrol import Gate, GateWritten
+from hands.voice.floorcontrol import Gate, GateWritten, Move
 from hands.voice.microphone import Devices
 from hands.voice.player import LineFrame, Lines, Player
-from hands.voice.pushtotalk import Move
 from hands.voice.system import (
     THROTTLE_SECONDS,
     AudioMoved,

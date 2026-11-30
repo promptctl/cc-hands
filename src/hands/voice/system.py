@@ -32,10 +32,11 @@ from hands.sessions.model_facts import (
     ModelUnreachable,
 )
 from hands.voice.devicechoice import HeardOn, Instead, Missing, Off, PlayedOn
+from hands.voice.floorcontrol import Move
 from hands.voice.microphone import Devices
 from hands.voice.pipeline import Voice
 from hands.voice.player import Lines, line_frame
-from hands.voice.pushtotalk import MAX_SPEECH_SECONDS, Move
+from hands.voice.pushtotalk import MAX_SPEECH_SECONDS
 
 
 @dataclass(frozen=True)

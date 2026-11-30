@@ -24,10 +24,11 @@ from hands.voice.desk import (
     Woken,
 )
 from hands.voice.deskdriver import WakeWordDetector, drive
+from hands.voice.floorcontrol import Move
 from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice
 from hands.voice.listening import ListeningMode, ListeningModes
 from hands.voice.mlxthread import OnMLX
-from hands.voice.pushtotalk import KeyEvent, LongPressed, Move, Pressed, Released
+from hands.voice.pushtotalk import KeyEvent, LongPressed, Pressed, Released
 from hands.voice.turnlife import TurnDetector
 
 # Right Shift's triple tap: what turns conversation mode on, and what turns it off.

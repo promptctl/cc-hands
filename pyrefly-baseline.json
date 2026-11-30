@@ -48280,13 +48280,6 @@
       "severity": "error"
     },
     {
-      "column": 38,
-      "path": "tests/test_phonewakepage.py",
-      "name": "implicit-reexport",
-      "concise_description": "`Ending` is not exported from module `hands.voice.floorcontrol`",
-      "severity": "error"
-    },
-    {
       "column": 16,
       "path": "tests/test_phonewakepage.py",
       "name": "partially-unknown-type",
@@ -61458,20 +61451,6 @@
       "path": "tests/test_status.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `Shown | None` is not assignable to parameter `seen` with type `Shown` in function `hands.daemon.indicator.last_words`",
-      "severity": "error"
-    },
-    {
-      "column": 72,
-      "path": "tests/test_status.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `tmp_path` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 84,
-      "path": "tests/test_status.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `tmp_path` is unused",
       "severity": "error"
     },
     {

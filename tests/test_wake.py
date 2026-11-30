@@ -12,7 +12,7 @@ import pytest
 from conftest import hearing_with, model_facts, patiently
 from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.metrics.metrics import TurnMetricsData
-from speech import quiet, spoken
+from speech import silence, spoken
 
 from hands.clock import SYSTEM
 from hands.fanout import Fanout
@@ -20,9 +20,10 @@ from hands.sessions.wide import WideEvent, begun, unit
 from hands.voice.desk import FollowUpWindowOpened, Made, ModeChanged, Served, Woken
 from hands.voice.deskdriver import drive
 from hands.voice.deskdriver import loaded as models_loaded
+from hands.voice.floorcontrol import Move
 from hands.voice.handsvoice import HandsVoice
 from hands.voice.listening import ListeningModes
-from hands.voice.pushtotalk import KeyEvent, Move
+from hands.voice.pushtotalk import KeyEvent
 from hands.voice.wake import SAMPLE_RATE, WakeWord, listening, loaded
 from hands.voice.wakemodels import PRETRAINED, Files, WakeModels
 from hands.voice.wakeword import THRESHOLD, Pretrained, Trained, Word
@@ -190,7 +191,7 @@ async def files_of(models: Path, word: Word) -> Files:
 
 def said(asked: str) -> bytes:
     """What is `asked`, with a second of silence either side."""
-    return quiet(1.0) + spoken(asked) + quiet(1.0)
+    return silence(1.0) + spoken(asked) + silence(1.0)
 
 
 def wakes(word: WakeWord, audio: bytes) -> bool:
@@ -264,7 +265,7 @@ async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_
 ) -> None:
     """Silero, Smart Turn, and the wake word's model, real, on macOS's own voice: Smart Turn's verdict on what was asked
     sends the turn, not the silence after it, and not the pause after the wake word."""
-    audio = said(asked) + quiet(4.0)
+    audio = said(asked) + silence(4.0)
     served = Serving()
     events: list[WideEvent] = []
 

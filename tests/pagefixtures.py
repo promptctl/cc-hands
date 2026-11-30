@@ -91,7 +91,9 @@ async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> 
     bell, recorded = Doorbell(), list[Entry]()
     record = bell.after(recorded.append)
     gate = FloorControl(SYSTEM, lambda _: None)
-    phone = Phone(SYSTEM, gate, heard_rate=16000, played_rate=24000, record=record, speaking=lambda: False)
+    phone = Phone(
+        SYSTEM, gate, audio_in_sample_rate=16000, audio_out_sample_rate=24000, record=record, speaking=lambda: False
+    )
     brain, typed, voices = Brain(), list[str](), Voicing()
 
     async def typing(text: str) -> None:

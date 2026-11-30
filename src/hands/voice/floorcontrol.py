@@ -33,16 +33,23 @@ from hands.sessions.audit import Record
 from hands.sessions.wide import begun, ended
 from hands.threads import ThreadsafeQueue
 from hands.voice.clips import Fate, ReferenceFrames
-from hands.voice.pushtotalk import Beginning, Ending, Instant, Move
+from hands.voice.pushtotalk import Instant
 from hands.voice.trigger import PhoneListeningMode, Trigger, by_hand, place_of
 from hands.voice.voiceturn import TurnId
 
-# [LAW:types-are-the-program] the gate is up, and the pipeline hears silence; listening, the desk heard between turns in wake word or conversation mode, or off
-# in the follow-up window, so a turn the voice
-# opens keeps the words said before the detector was sure of them; arming, pressed but not yet meaning talk, which hears
-# so the words said before it does are kept; or down, a clip. The edges decide every move, so the gate never sees one
-# that is not a transition.
+# [LAW:types-are-the-program] the gate is up, and the pipeline hears silence; listening, the desk heard between turns in
+# wake word or conversation mode, or off in the follow-up window, so a turn the voice opens keeps the words said before
+# the detector was sure of them; arming, pressed but not yet meaning talk, which hears so the words said before it does
+# are kept; or down, a clip. The edges decide every move, so the gate never sees one that is not a transition.
 GateState = Literal["up", "listening", "arming", "down"]
+
+# The moves of the gate that begin something: a press, an open clip, or a place's listening, and take them back.
+Beginning = Literal["arm", "disarm", "start", "listen", "deafen"]
+# The moves that end a clip: sent as it stands, thrown away, or sent for being open too long.
+Ending = Literal["stop", "drop", "timeout"]
+# Every move of the gate: push-to-talk's, the wake word's throwing away of a wake that asked nothing, and the desk's
+# (`hands.voice.desk`) having the microphone listen between turns, and stop.
+Move = Beginning | Ending
 
 # Why a voice may not open a turn: hands is at the other place; the place it is at does not listen; or a turn is open or being
 # opened there.

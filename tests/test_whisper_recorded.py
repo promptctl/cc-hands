@@ -16,7 +16,7 @@ from echoes import (
     replayed,
     take,
 )
-from speech import RATE, quiet, spoken
+from speech import RATE, silence, spoken
 
 from hands.virtualclock import VirtualClock
 from hands.voice import vocabulary
@@ -143,7 +143,7 @@ async def test_a_name_dictated_comes_back_spelled_as_the_vocabulary_spells_it(te
 
 # The user's silent holds were digital silence, -103 to -118 dBFS; a room is louder.
 @pytest.mark.parametrize(
-    "audio", [quiet(3), quiet(10), room(3, -60)], ids=["3 s of silence", "10 s of silence", "3 s of a quiet room"]
+    "audio", [silence(3), silence(10), room(3, -60)], ids=["3 s of silence", "10 s of silence", "3 s of a quiet room"]
 )
 @pytest.mark.parametrize("prompt", [None, VOCABULARY], ids=["unprompted", "prompted"])
 async def test_a_push_to_talk_clip_nobody_spoke_in_sends_nothing(audio: bytes, prompt: str | None) -> None:
@@ -155,7 +155,7 @@ async def test_a_push_to_talk_clip_held_on_after_the_words_sends_only_the_words(
     # Whisper heard "Thank you." in the silent window after the sentence, from 30 s to 60 s.
     text = "Switch to macklebox and run the tests again."
 
-    said = await whisper(VOCABULARY).transcribed(Clip(1, "push-to-talk"), held(spoken(text) + quiet(35)))
+    said = await whisper(VOCABULARY).transcribed(Clip(1, "push-to-talk"), held(spoken(text) + silence(35)))
 
     assert said is not None, said
     assert words(said) == words(text), said
@@ -167,7 +167,7 @@ async def test_a_long_dictation_comes_back_whole(over: float) -> None:
     # Two minutes held, past four of Whisper's 30 s windows, each decoded on its own; hands' first sentence played over
     # its first `over` seconds.
     sentences = [*NAMED, *PROSE]
-    audio = b"".join(spoken(text) + quiet(PAUSES[index % len(PAUSES)]) for index, text in enumerate(sentences))
+    audio = b"".join(spoken(text) + silence(PAUSES[index % len(PAUSES)]) for index, text in enumerate(sentences))
 
     said = await whisper(VOCABULARY).transcribed(
         Clip(1, "push-to-talk"), Sound(audio, audio, reference_frames((0.0,), over, 0.0, len(audio) / (2 * RATE)))

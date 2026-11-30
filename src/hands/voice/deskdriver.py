@@ -59,10 +59,11 @@ from hands.voice.desk import (
     step,
     turn_of,
 )
+from hands.voice.floorcontrol import Move
 from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice
 from hands.voice.listening import LISTENING_MODES, Choice, Driving
 from hands.voice.mlxthread import OnMLX
-from hands.voice.pushtotalk import KeyEvent, Move
+from hands.voice.pushtotalk import KeyEvent
 from hands.voice.turnlife import Life, TurnDetector
 from hands.voice.voiceturn import Judging, TurnEnded
 

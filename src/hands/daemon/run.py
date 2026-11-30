@@ -92,7 +92,7 @@ from hands.voice.cues import RECEIVED, WORKING, IdleCues, cues
 from hands.voice.deskdriver import loaded
 from hands.voice.devices import follow_devices
 from hands.voice.floor import Floor
-from hands.voice.floorcontrol import FloorControl
+from hands.voice.floorcontrol import FloorControl, Move
 from hands.voice.gallerypage import Gallery
 from hands.voice.keys import drive_quit, tapped
 from hands.voice.library import Library
@@ -106,7 +106,6 @@ from hands.voice.pinnedfile import PinnedCache
 from hands.voice.pipeline import Voice, VoiceConfig, build_voice
 from hands.voice.player import Player
 from hands.voice.progress_instruction import EXPLAIN_INSTRUCTION, EXPLAIN_TIMEOUT_SECONDS
-from hands.voice.pushtotalk import Move
 from hands.voice.readback import identifier, spoken_name
 from hands.voice.refocus import Refocus
 from hands.voice.speech import relay
@@ -764,7 +763,7 @@ async def converse(
             # one that cannot be is the run's failure, and never a wake that fails as it is heard.
             # Any of them failing ends the others, and the phone task with them.
             async with (
-                loaded(clock, voice.phone.heard_rate, record, "phone.loaded") as turn_detector,
+                loaded(clock, voice.phone.audio_in_sample_rate, record, "phone.loaded") as turn_detector,
                 asyncio.TaskGroup() as phone_tasks,
             ):
                 phone_tasks.create_task(

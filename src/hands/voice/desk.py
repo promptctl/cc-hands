@@ -26,18 +26,10 @@ from typing import Literal
 
 from hands.voice import voiceturn
 from hands.voice.clips import Trigger
+from hands.voice.floorcontrol import Move
 from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice
 from hands.voice.listening import Asker, ListeningMode, Listens
-from hands.voice.pushtotalk import (
-    Arming,
-    Idle,
-    Instant,
-    KeyEvent,
-    Move,
-    PushToTalk,
-    Talking,
-    Typing,
-)
+from hands.voice.pushtotalk import Arming, Idle, Instant, KeyEvent, PushToTalk, Talking, Typing
 from hands.voice.pushtotalk import (
     step as push_to_talk_step,
 )

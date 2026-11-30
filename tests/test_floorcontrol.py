@@ -15,6 +15,8 @@ from hands.voice.clips import Fate
 from hands.voice.clips import Trigger as TriggerType
 from hands.voice.floorcontrol import (
     Arming,
+    Beginning,
+    Ending,
     FloorControl,
     Framed,
     Gate,
@@ -22,11 +24,11 @@ from hands.voice.floorcontrol import (
     GateEnded,
     GateOpened,
     GateWritten,
+    Move,
     Open,
     Position,
     Resting,
 )
-from hands.voice.pushtotalk import Beginning, Ending, Move
 from hands.voice.tools import modality_tool
 from hands.voice.trigger import Trigger, by_hand, place_of
 from hands.voice.voiceturn import TurnId

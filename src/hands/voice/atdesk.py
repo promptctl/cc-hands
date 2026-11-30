@@ -14,10 +14,10 @@ from hands.voice import wake
 from hands.voice.cues import FOLLOW_UP_WINDOW, Cue, Played, mode_cue
 from hands.voice.desk import FollowUpWindowOpened, Made, ModeChanged, Served
 from hands.voice.deskdriver import WakeWordDetector, drive, loaded
-from hands.voice.floorcontrol import FloorControl
+from hands.voice.floorcontrol import FloorControl, Move
 from hands.voice.handsvoice import HandsVoice
 from hands.voice.listening import Driving
-from hands.voice.pushtotalk import KeyEvent, Move
+from hands.voice.pushtotalk import KeyEvent
 from hands.voice.turnlife import TurnDetector
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Word

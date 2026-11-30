@@ -18,9 +18,9 @@ from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.atphone import drive
-from hands.voice.floorcontrol import FloorControl, Framed
+from hands.voice.floorcontrol import FloorControl, Framed, Move
 from hands.voice.phone import Asked, Call, ModeSet, Outbound, Phone, Said, Wake
-from hands.voice.pushtotalk import MAX_SPEECH_SECONDS, Move
+from hands.voice.pushtotalk import MAX_SPEECH_SECONDS
 from hands.voice.trigger import PHONE_WAKE
 from hands.voice.voiceturn import NO_INPUT_SECONDS
 

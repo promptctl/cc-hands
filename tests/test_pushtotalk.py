@@ -19,13 +19,13 @@ from hands.daemon import cli
 from hands.sessions import audit
 from hands.sessions.home import Home
 from hands.voice import eventtap, keys
+from hands.voice.floorcontrol import Move
 from hands.voice.pushtotalk import (
     CommandPressed,
     CommandReleased,
     Idle,
     KeyEvent,
     LongPressed,
-    Move,
     OtherInput,
     Pressed,
     PushToTalk,

@@ -19,8 +19,7 @@ from typing import Protocol
 
 from hands.clock import Clock
 from hands.sessions.wide import Begun, WideEvent, begun, ended
-from hands.voice.floorcontrol import Cause, FloorControl, Framed, GateEnded, GateOpened, fate_of
-from hands.voice.pushtotalk import Ending, Move
+from hands.voice.floorcontrol import Cause, Ending, FloorControl, Framed, GateEnded, GateOpened, Move, fate_of
 from hands.voice.trigger import PHONE_WAKE
 from hands.voice.turnlife import Life, TurnDetector
 from hands.voice.voiceturn import Ended, Going, Judging, Told, Turn, Waiting, step

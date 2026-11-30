@@ -100,8 +100,8 @@ class Shown:
     title: str  # the menu bar's text
     text: str  # the verdict in words, under the title
     notices: tuple[str, ...]  # notifications to post now
-    owed: frozenset[News]  # news the quiet window held back, which still holds
-    posted_at: datetime | None  # when a notice last went out, which opens the quiet window
+    owed: frozenset[News]  # news the cooldown held back, which still holds
+    posted_at: datetime | None  # when a notice last went out, which starts the cooldown
 
 
 def show(before: Shown | None, verdict: Verdict, now: datetime) -> Shown:
@@ -118,14 +118,14 @@ def show(before: Shown | None, verdict: Verdict, now: datetime) -> Shown:
         case Shown(light=was, degraded=had, owed=owed, posted_at=posted_at):
             # News is a light other than up that the look before did not show, stuck turning down as the watchdog ends a hung run
             # included, or a degradation the look before did not show arriving, from anywhere, stuck included, or beside
-            # others. News held back by the quiet window is owed, not dropped: it goes out when the window closes if it
+            # others. News held back by the cooldown is owed, not dropped: it goes out when the cooldown ends if it
             # still holds then, a departure until hands is back up, a degradation until it clears.
             left: set[News] = {after} if after not in ("up", was) else set()
             owing = frozenset[News](
                 news for news in left | (set(degraded) - set(had)) | owed if holds(news, after, degraded)
             )
-            quiet = posted_at is not None and now - posted_at < COOLDOWN
-            notices = (text,) if owing and not quiet else ()
+            cooling_down = posted_at is not None and now - posted_at < COOLDOWN
+            notices = (text,) if owing and not cooling_down else ()
             return Shown(
                 after, degraded, shown, text, notices, frozenset() if notices else owing, now if notices else posted_at
             )
@@ -147,5 +147,5 @@ def finished(verdict: Verdict, orphaned: bool, run: int) -> bool:
 
 
 def last_words(seen: Shown) -> tuple[str, ...]:
-    """What the indicator posts on its way out: a departure the quiet window was holding back goes out now or never."""
+    """What the indicator posts on its way out: a departure the cooldown was holding back goes out now or never."""
     return seen.notices or ((seen.text,) if seen.owed else ())

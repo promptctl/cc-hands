@@ -6,7 +6,7 @@ import pytest
 from conftest import model_facts
 from echoes import OPENING, double_talk_onset, replayed, take
 from pipecat.audio.vad.vad_analyzer import VADState
-from speech import quiet, spoken
+from speech import silence, spoken
 from test_deskdriver import Rig, stopped
 
 from hands.sessions.wide import WideEvent
@@ -53,14 +53,14 @@ async def test_smart_turn_judges_a_finished_sentence_complete_and_one_broken_off
     async with loaded(VirtualClock(), 16000, lambda event: None, "desk.loaded") as models:
         for at in range(0, len(audio), 640):
             models.heard(audio[at : at + 640], True)
-        models.heard(quiet(STOP_SECS), False)
+        models.heard(silence(STOP_SECS), False)
         assert (await models.judge())[0] is complete
 
 
 async def test_a_pause_between_words_is_inside_the_turn_heard_by_the_real_models() -> None:
     rig = Rig(verdicts=[])
     # Two phrases with a breath between them, then silence past Smart Turn's own stop: one turn, whatever it judges.
-    audio = spoken("create a ticket") + quiet(0.4) + spoken("to read session history") + quiet(4.0)
+    audio = spoken("create a ticket") + silence(0.4) + spoken("to read session history") + silence(4.0)
     async with loaded(rig.clock, 16000, rig.events.append, "desk.loaded") as models:
         driving = rig.start(models)
         await rig.choose("conversation")

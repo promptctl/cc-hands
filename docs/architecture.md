@@ -1908,8 +1908,8 @@ played is `made`, with less of it played than made; one the TTS said it failed i
 delivery. Every frame the microphone pushes carries the same sound as it
 was captured, before the canceller (`GatedAudio.capture`), and the clip owner keeps it for the
 frames a clip is made of, so each clip's `clip` event says its mean power in dBFS
-on both sides (`levels.captured_dbfs`, `levels.heard_dbfs`): a transcript made of the
-reply's echo left over reads loud captured and quiet heard, one of the room with nobody
+on both sides (`levels.captured_dbfs`, `levels.cancelled_dbfs`): a transcript made of the
+reply's echo left over reads loud captured and quiet cancelled, one of the room with nobody
 speaking reads quiet on both. A level is null for digital silence, and at the phone,
 heard through no canceller, the two are equal. Measured on
 2026-10-03 through this transport: about 27 dB of echo removed. A press mid-reply with
@@ -2055,7 +2055,6 @@ turn's `UserAsked` says it:
 |---|---|---|
 | `push-to-talk` | Right Shift held alone for 600 ms, in any app, in every listening mode (`hands.voice.pushtotalk`) | released, or open five minutes; a key, click or scroll while it is held leaves the turn open |
 | `conversation mode` | in conversation mode, Silero confirms speech on the desk microphone (`hands.voice.deskdriver`) | Smart Turn judges the speech complete, or the silence after it runs past its `stop_secs`, or it is open five minutes; leaving the mode sends it |
-| `button` | a HID button or headset button pressed | released |
 | `phone push-to-talk` | the phone page's talk button pressed | released |
 | `wake word` | in wake word mode, openWakeWord hears the wake word, "Hey Jarvis" unless config.toml names another, on the desk microphone (`hands.voice.wake`) | as `conversation mode`'s, once what is asked has started after the wake word |
 | `follow-up window` | off or in wake word mode, Silero hears speech start within `FOLLOW_UP_WINDOW_SECONDS` of hands stopping speaking at the desk, with a microphone there (`hands.voice.desk`) | as `conversation mode`'s |

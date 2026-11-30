@@ -46,9 +46,8 @@ from hands.clock import Clock
 from hands.sessions.audit import Record
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.wide import Begun, Fact, begun, continuing, ended, since
-from hands.voice.floorcontrol import FloorControl, Framed, Refusal
+from hands.voice.floorcontrol import FloorControl, Framed, Move, Refusal
 from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipOpened, ClipReleased, Milestone, Told, TurnUnopened
-from hands.voice.pushtotalk import Move
 from hands.voice.transcript import Line
 from hands.voice.trigger import PHONE_WAKE, PhoneListeningMode, Trigger
 from hands.voice.wakeword import THRESHOLD
@@ -553,8 +552,8 @@ class Phone:
         self,
         clock: Clock,
         floor_control: FloorControl,
-        heard_rate: int,
-        played_rate: int,
+        audio_in_sample_rate: int,
+        audio_out_sample_rate: int,
         record: Record,
         speaking: Callable[[], bool],
     ) -> None:
@@ -565,8 +564,8 @@ class Phone:
         # The subscribers to each frame of the phone's audio the pipeline receives, with the gate it was captured under:
         # the phone's driver, which runs end-of-turn detection on a wake's turn.
         self._followers: list[Callable[[Framed], None]] = []
-        self._heard_rate = heard_rate
-        self._played_rate = played_rate
+        self._audio_in_sample_rate = audio_in_sample_rate
+        self._audio_out_sample_rate = audio_out_sample_rate
         self._record = record
         # The call hands is at, and the newest offer answered and not yet up.
         self._call: Call | None = None
@@ -580,9 +579,9 @@ class Phone:
         self._followers.append(heard)
 
     @property
-    def heard_rate(self) -> int:
+    def audio_in_sample_rate(self) -> int:
         """The rate the phone's audio is heard at: the pipeline's."""
-        return self._heard_rate
+        return self._audio_in_sample_rate
 
     async def answer(self, offer: Offer, remote: str, began: Begun) -> RTCSessionDescription | CallDeclined:
         """Answer the call a page offers, `began` as it was offered, with every candidate hands has; it is taken once it
@@ -590,8 +589,8 @@ class Phone:
         # [LAW:one-source-of-truth] no ICE server: the phone reaches hands at an address it already has, on the LAN or
         # the tailnet, so hands' own addresses are every candidate there is.
         peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
-        outbound = Outbound(self._clock, self._played_rate)
-        resampler = AudioResampler(format="s16", layout="mono", rate=self._heard_rate)
+        outbound = Outbound(self._clock, self._audio_out_sample_rate)
+        resampler = AudioResampler(format="s16", layout="mono", rate=self._audio_in_sample_rate)
         call = Call(peer, outbound, resampler, offer.rate, remote, offer.asked, began, asyncio.Event())
         peer.addTrack(outbound)
 
@@ -818,7 +817,7 @@ class Phone:
         for out in call.resampler.resample(frame):
             heard = out.to_ndarray().astype(np.int16).tobytes()
             # The phone's microphone as the pipeline's input, in order with the gate writes, while hands is at the phone.
-            match self._floor_control.captured("phone", heard, heard, None, self._heard_rate, 1):
+            match self._floor_control.captured("phone", heard, heard, None, self._audio_in_sample_rate, 1):
                 case Framed() as framed:
                     for follower in self._followers:
                         follower(framed)

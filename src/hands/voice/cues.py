@@ -18,7 +18,8 @@ from loguru import logger
 from hands.clock import Clock
 from hands.sessions.audit import Cued, Played, Record
 from hands.voice.desk import ModeChanged
-from hands.voice.pushtotalk import MAX_SPEECH_SECONDS, Move
+from hands.voice.floorcontrol import Move
+from hands.voice.pushtotalk import MAX_SPEECH_SECONDS
 
 CUE_SECONDS = 0.06
 # About -16 dBFS against replies that peak near full scale: heard over the room, never louder than the voice.

@@ -33,10 +33,10 @@ from hands.voice import deskdriver, streaming
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import RATE, Clip, Fate, Hearings, Sound
 from hands.voice.desk import FollowUpWindowOpened, Made, ModeChanged, Served, Woken
-from hands.voice.floorcontrol import FloorControl
+from hands.voice.floorcontrol import FloorControl, Move
 from hands.voice.handsvoice import HandsVoice
 from hands.voice.listening import ListeningModes
-from hands.voice.pushtotalk import KeyEvent, Move
+from hands.voice.pushtotalk import KeyEvent
 from hands.voice.turnlife import TurnDetector
 from hands.voice.turnstop import SpeechHeard
 

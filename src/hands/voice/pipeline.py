@@ -103,8 +103,8 @@ def build_voice(
     phone = Phone(
         clock,
         floor_control,
-        heard_rate=params.audio_in_sample_rate,
-        played_rate=params.audio_out_sample_rate,
+        audio_in_sample_rate=params.audio_in_sample_rate,
+        audio_out_sample_rate=params.audio_out_sample_rate,
         record=record,
         speaking=lambda: transport.output().hands_speaking,
     )

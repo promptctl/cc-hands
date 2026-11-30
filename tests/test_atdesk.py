@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from conftest import patiently
-from speech import quiet, spoken
+from speech import silence, spoken
 
 from hands.clock import SYSTEM, Clock
 from hands.fanout import Fanout
@@ -20,7 +20,7 @@ from hands.sessions.audit import Entry, Played
 from hands.sessions.wide import WideEvent
 from hands.voice.atdesk import serve_desk
 from hands.voice.cues import CONVERSATION, FOLLOW_UP_WINDOW, OFF, WAKE_WORD, Cue
-from hands.voice.floorcontrol import FloorControl
+from hands.voice.floorcontrol import FloorControl, Move
 from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice
 from hands.voice.keys import tapped
 from hands.voice.listening import ListeningModes
@@ -29,7 +29,6 @@ from hands.voice.pushtotalk import (
     CommandPressed,
     CommandReleased,
     KeyEvent,
-    Move,
     OtherInput,
     Pressed,
     Released,
@@ -197,7 +196,7 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
     await until(lambda: keyboard.listening)
 
     # Off: the room opens nothing, and Right Shift held alone talks, opened once it is held long enough.
-    microphone.say(off + quiet(3.0))
+    microphone.say(off + silence(3.0))
     keyboard.press(Pressed(time.monotonic()))
     await until(lambda: "start" in taken)
     keyboard.press(Released())
@@ -228,7 +227,7 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
 
     # On the Mac's own microphone and speakers, the wake word over hands' voice may be hands' own: it opens nothing.
     echoed[0] = True
-    microphone.say(quiet(0.5) + wake + quiet(1.0))
+    microphone.say(silence(0.5) + wake + silence(1.0))
     await settled()
     assert taken == []
     hearings = [
@@ -240,7 +239,7 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
     echoed[0] = False
 
     # Said, the wake word opens a turn, and Smart Turn's verdict on what was asked sends it.
-    microphone.say(quiet(0.5) + wake + quiet(4.0))
+    microphone.say(silence(0.5) + wake + silence(4.0))
     await until(lambda: "stop" in taken)
     assert taken[:3] == ["arm", "start", "stop"]
 
@@ -257,7 +256,7 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
     del taken[:]
 
     # In conversation mode, speech alone opens a turn, and its end sends it.
-    microphone.say(quiet(0.5) + conversation + quiet(4.0))
+    microphone.say(silence(0.5) + conversation + silence(4.0))
     await until(lambda: "stop" in taken)
     assert "start" in taken
     assert taken.index("start") < taken.index("stop")
@@ -270,7 +269,7 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
     assert floor_control.gate.state == "up"
     await settled()
     del taken[:]
-    microphone.say(deaf + quiet(3.0))
+    microphone.say(deaf + silence(3.0))
     await settled()
     assert taken == []
 
@@ -278,7 +277,7 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
     # Smart Turn sends, after which the desk is deaf again.
     speaker.speech.publish(HandsStoppedSpeaking(SYSTEM.now(), "desk"))
     await until(lambda: speaker.cues[-1] == FOLLOW_UP_WINDOW)
-    microphone.say(quiet(0.5) + conversation + quiet(4.0))
+    microphone.say(silence(0.5) + conversation + silence(4.0))
     await until(lambda: "deafen" in taken)
     assert taken == ["listen", "arm", "start", "stop", "deafen"]
 

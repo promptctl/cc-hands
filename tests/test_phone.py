@@ -196,7 +196,14 @@ async def calling(clock: Clock = SYSTEM) -> AsyncGenerator[Call, None]:
     # [LAW:one-source-of-truth] the gate and the phone write one record, as the daemon runs them.
     record = bell.after(recorded.append)
     floor_control = FloorControl(SYSTEM, record)
-    phone = Phone(clock, floor_control, heard_rate=16000, played_rate=24000, record=record, speaking=lambda: False)
+    phone = Phone(
+        clock,
+        floor_control,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=24000,
+        record=record,
+        speaking=lambda: False,
+    )
     received: asyncio.Queue[GateWritten | GatedAudio] = asyncio.Queue()
 
     async def kept(item: GateWritten | GatedAudio) -> None:
@@ -230,7 +237,12 @@ async def test_the_moves_a_call_makes_are_part_of_its_trace() -> None:
     recorded: list[Entry] = []
     floor_control = FloorControl(SYSTEM, recorded.append)
     phone = Phone(
-        SYSTEM, floor_control, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False
+        SYSTEM,
+        floor_control,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=24000,
+        record=recorded.append,
+        speaking=lambda: False,
     )
     page, offer = await a_page(FIRST, Doorbell())
     await page.peer.setRemoteDescription(await answered(phone, offer, "192.168.7.20"))
@@ -437,8 +449,8 @@ async def test_a_milestone_with_no_call_up_is_told_to_nobody() -> None:
     phone = Phone(
         SYSTEM,
         FloorControl(SYSTEM, lambda _: None),
-        heard_rate=16000,
-        played_rate=24000,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=24000,
         record=lambda _: None,
         speaking=lambda: False,
     )
@@ -509,7 +521,12 @@ async def test_a_newer_call_replaces_the_one_before_it_once_it_connects(call: Ca
 async def test_an_offer_that_never_connects_moves_nothing_and_is_let_go_of_by_the_next() -> None:
     floor_control, recorded = FloorControl(SYSTEM, lambda _: None), list[Entry]()
     phone = Phone(
-        SYSTEM, floor_control, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False
+        SYSTEM,
+        floor_control,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=24000,
+        record=recorded.append,
+        speaking=lambda: False,
     )
     unheard, offer = await a_page(FIRST, Doorbell())
     await phone.answer(offer, "192.168.7.21", begun(SYSTEM))  # its page never takes the answer
@@ -574,7 +591,12 @@ async def test_a_page_resuming_while_another_page_has_an_offer_in_is_declined() 
     """The user just pressed Connect on the other page: a page calling again on its own never takes that from them."""
     floor_control, recorded = FloorControl(SYSTEM, lambda _: None), list[Entry]()
     phone = Phone(
-        SYSTEM, floor_control, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False
+        SYSTEM,
+        floor_control,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=24000,
+        record=recorded.append,
+        speaking=lambda: False,
     )
     pressed, offer = await a_page(FIRST, Doorbell())
     await phone.answer(offer, "192.168.7.32", begun(SYSTEM))
@@ -591,7 +613,12 @@ async def test_a_resume_answered_alongside_a_press_never_takes_the_phone_from_it
     """A press put in while a resume is still being answered is the page in the user's hand, whichever finishes first."""
     floor_control, recorded = FloorControl(SYSTEM, lambda _: None), list[Entry]()
     phone = Phone(
-        SYSTEM, floor_control, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False
+        SYSTEM,
+        floor_control,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=24000,
+        record=recorded.append,
+        speaking=lambda: False,
     )
     resumed, resume = await a_page(Asked("another page", "resume"), Doorbell())
     pressed, take = await a_page(FIRST, Doorbell())
@@ -612,7 +639,12 @@ async def test_a_resume_answered_alongside_a_press_never_takes_the_phone_from_it
 async def test_a_page_resuming_with_no_call_up_is_answered() -> None:
     floor_control, recorded = FloorControl(SYSTEM, lambda _: None), list[Entry]()
     phone = Phone(
-        SYSTEM, floor_control, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False
+        SYSTEM,
+        floor_control,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=24000,
+        record=recorded.append,
+        speaking=lambda: False,
     )
     asked = Asked("a page hands restarted under", "resume")
     page = await connected(phone, asked, Doorbell())
@@ -836,7 +868,12 @@ def offered(offer: Offer) -> str:
 async def page_server(tmp_path: Path) -> AsyncGenerator[Served, None]:
     floor_control, recorded, home = FloorControl(SYSTEM, lambda _: None), list[Entry](), Home(tmp_path)
     phone = Phone(
-        SYSTEM, floor_control, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False
+        SYSTEM,
+        floor_control,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=24000,
+        record=recorded.append,
+        speaking=lambda: False,
     )
     client = TestClient(
         TestServer(
@@ -1031,8 +1068,8 @@ async def test_an_offer_hands_cannot_answer_is_one_failed_event_and_raises() -> 
     phone = Phone(
         SYSTEM,
         FloorControl(SYSTEM, lambda _: None),
-        heard_rate=16000,
-        played_rate=24000,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=24000,
         record=recorded.append,
         speaking=lambda: False,
     )
@@ -1198,8 +1235,8 @@ async def _served(
     phone = Phone(
         SYSTEM,
         FloorControl(SYSTEM, lambda _: None),
-        heard_rate=16000,
-        played_rate=24000,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=24000,
         record=recorded.append,
         speaking=lambda: False,
     )
@@ -1353,8 +1390,8 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
     phone = Phone(
         SYSTEM,
         FloorControl(SYSTEM, lambda _: None),
-        heard_rate=16000,
-        played_rate=24000,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=24000,
         record=recorded.append,
         speaking=lambda: False,
     )
@@ -1460,8 +1497,8 @@ async def test_a_read_the_page_leaves_waiting_at_hands_ends_there_saying_the_pag
     phone = Phone(
         SYSTEM,
         FloorControl(SYSTEM, lambda _: None),
-        heard_rate=16000,
-        played_rate=24000,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=24000,
         record=recorded.append,
         speaking=lambda: False,
     )
@@ -1537,8 +1574,8 @@ async def test_a_deed_whose_phone_goes_away_before_it_is_answered_runs_to_its_en
     phone = Phone(
         SYSTEM,
         FloorControl(SYSTEM, lambda _: None),
-        heard_rate=16000,
-        played_rate=24000,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=24000,
         record=recorded.append,
         speaking=lambda: False,
     )

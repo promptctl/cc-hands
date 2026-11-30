@@ -69,12 +69,12 @@ from hands.voice.conversation import AssistantTurns, UserTurns, UserWords, cue_r
 from hands.voice.desk import Act
 from hands.voice.dtln import Model, Stages
 from hands.voice.floor import Floor
-from hands.voice.floorcontrol import Arming, FloorControl, Gate, GatedAudio, GateState, GateWritten, Open, Resting
+from hands.voice.floorcontrol import Arming, FloorControl, Gate, GatedAudio, GateState, GateWritten, Move, Open, Resting
 from hands.voice.latency import LatencyObserver
 from hands.voice.milestone import ClipOpened, ClipReleased, Told
 from hands.voice.mlxthread import OnMLX
 from hands.voice.player import Player
-from hands.voice.pushtotalk import Idle, KeyEvent, Move, Pressed, Released
+from hands.voice.pushtotalk import Idle, KeyEvent, Pressed, Released
 from hands.voice.speech import Aloud, Narrated, Unprompted
 from hands.voice.trigger import Trigger, place_of
 from hands.voice.turnstop import TurnOpened, TurnResolved, Typed
@@ -502,7 +502,7 @@ async def test_a_clips_event_says_how_loud_it_was_before_and_after_the_echo_canc
     assert (told.facts["clip"], told.facts["fate"], told.facts["levels"], told.facts["transcript"]) == (
         1,
         "sent",
-        Levels(captured_dbfs=-6.0, heard_dbfs=-26.0),
+        Levels(captured_dbfs=-6.0, cancelled_dbfs=-26.0),
         "words",
     )
     assert clips_heard(rig) == [ClipHeard(1, "run", ())]

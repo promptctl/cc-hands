@@ -585,7 +585,7 @@ def test_a_degradation_joining_another_is_announced_and_one_leaving_is_not() -> 
     ]
 
 
-def test_a_degradation_held_back_by_the_quiet_window_is_dropped_if_it_clears_before_the_window_closes() -> None:
+def test_a_degradation_held_back_by_the_cooldown_is_dropped_if_it_clears_before_the_cooldown_ends() -> None:
     up, deaf, both = (
         heartbeat.Up(beat()),
         heartbeat.Up(beat(degraded=DEAF)),
@@ -691,19 +691,19 @@ def test_a_notification_is_posted_when_the_verdict_turns_to_a_light_other_than_u
 
 
 def test_a_hung_run_its_watchdog_ends_is_announced_down_after_stuck() -> None:
-    # Stuck six seconds in, ended at a minute: the quiet window holds the death back, and the way out says it.
+    # Stuck six seconds in, ended at a minute: the cooldown holds the death back, and the way out says it.
     up, stuck, down = heartbeat.Up(beat()), heartbeat.Unresponsive(beat()), heartbeat.Down(beat())
     before = None
     for verdict, seconds in [(up, 0), (stuck, 6), (down, 60)]:
         before = indicator.show(before, verdict, NOW + timedelta(seconds=seconds))
     assert indicator.last_words(before) == (heartbeat.describe(down, NOW + timedelta(seconds=60)),)
-    # Ended once the window has closed, the death is posted as it is seen.
+    # Ended once the cooldown is over, the death is posted as it is seen.
     assert shown_over([(up, NOW), (stuck, NOW + timedelta(seconds=6)), (down, NOW + timedelta(seconds=70))])[2] == (
         heartbeat.describe(down, NOW + timedelta(seconds=70)),
     )
 
 
-def test_a_daemon_that_keeps_stalling_is_announced_once_a_quiet_window(tmp_path: Path) -> None:
+def test_a_daemon_that_keeps_stalling_is_announced_once_a_cooldown() -> None:
     stuck, up = heartbeat.Unresponsive(beat()), heartbeat.Up(beat())
     # A loop that stalls for a few seconds, recovers, and stalls again every ten.
     looks = [(verdict, NOW + timedelta(seconds=10 * cycle)) for cycle in range(8) for verdict in (up, stuck)]
@@ -711,14 +711,14 @@ def test_a_daemon_that_keeps_stalling_is_announced_once_a_quiet_window(tmp_path:
     assert posted == [NOW, NOW + timedelta(seconds=60)]
 
 
-def test_a_death_inside_the_quiet_window_is_announced_when_the_window_closes_if_hands_is_still_down() -> None:
+def test_a_death_inside_the_cooldown_is_announced_when_the_cooldown_ends_if_hands_is_still_down() -> None:
     down, up = heartbeat.Down(beat()), heartbeat.Up(beat())
     at = [NOW + timedelta(seconds=seconds) for seconds in (0, 1, 10, 40, 50, 61, 70)]
     looks = list(zip([up, down, up, down, down, down, down], at, strict=True))
     assert [bool(notices) for notices in shown_over(looks)] == [False, True, False, False, False, True, False]
 
 
-def test_a_death_owed_inside_the_quiet_window_is_dropped_if_hands_comes_back_before_it_closes() -> None:
+def test_a_death_owed_inside_the_cooldown_is_dropped_if_hands_comes_back_before_it_ends() -> None:
     down, up = heartbeat.Down(beat()), heartbeat.Up(beat())
     at = [NOW + timedelta(seconds=seconds) for seconds in (0, 1, 10, 40, 55, 70)]
     looks = list(zip([up, down, up, down, up, up], at, strict=True))
@@ -753,12 +753,12 @@ def test_the_indicator_finishes_once_the_run_that_started_it_is_gone_and_the_hea
     ]
 
 
-def test_a_departure_the_quiet_window_held_back_goes_out_as_the_indicator_finishes(tmp_path: Path) -> None:
+def test_a_departure_the_cooldown_held_back_goes_out_as_the_indicator_finishes() -> None:
     stuck, down, up = heartbeat.Unresponsive(beat()), heartbeat.Down(beat()), heartbeat.Up(beat())
     before = None
     for verdict, seconds in [(up, 0), (stuck, 1), (up, 5), (down, 20)]:
         before = indicator.show(before, verdict, NOW + timedelta(seconds=seconds))
-    # Killed twenty seconds after a stall was announced: the quiet window holds the death back, and the way out says it.
+    # Killed twenty seconds after a stall was announced: the cooldown holds the death back, and the way out says it.
     assert before.notices == ()
     assert before.owed
     assert indicator.last_words(before) == (heartbeat.describe(down, NOW + timedelta(seconds=20)),)

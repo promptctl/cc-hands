@@ -24,7 +24,7 @@ RECORDINGS = Path(__file__).parent / "fixtures" / "speech"
 RATE = 16_000
 
 
-def quiet(seconds: float) -> bytes:
+def silence(seconds: float) -> bytes:
     """Silence as the desk's microphone hands it over."""
     return bytes(round(RATE * seconds) * 2)
 
