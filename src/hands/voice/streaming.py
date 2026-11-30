@@ -258,7 +258,7 @@ class Stream:
             new, clip.said[speaker] = words(known[clip.said.get(speaker, 0) :]), len(known)
             added += [Said(speaker, new)] if new else []
         # [LAW:single-enforcer] the one rule of who cuts hands off: a speaker who says words. A sound the diarizer took for
-        # a speaker with no words in it, a cough, cuts nothing.
+        # a speaker with no words in it, a cough, cuts nothing off.
         barge_in_at = min(
             (clip.first_heard[said.speaker] for said in added if said.speaker in clip.first_heard), default=None
         )

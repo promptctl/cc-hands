@@ -306,8 +306,8 @@ THROTTLE_SECONDS = 10.0
 
 A fault that recurs recurs in bursts: push-to-talk held down on 2026-09-22 queued hundreds of empty turns whose reports
 then went out every 0.43 s for as long as they drained, which is not a loud failure but a jammed one, because nothing
-else could have been heard while it ran. Ten seconds is twenty-odd times quieter than that cadence and still
-answers a user who pressed push-to-talk again. It is a span of quiet rather than "until something else was said"
+else could have been heard while it ran. Ten seconds is twenty-odd times slower than that cadence and still
+answers a user who pressed push-to-talk again. It is a span of silence rather than "until something else was said"
 because in the case this exists for — no microphone, a model that is down — nothing else ever is.
 """
 

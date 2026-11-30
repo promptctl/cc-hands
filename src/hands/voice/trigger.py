@@ -37,9 +37,9 @@ def turn_start(opener: Opener) -> TurnStart:
     """When a turn `opener` opens cuts off what hands is saying.
 
     Sound the desk heard can be nobody: a cough, a door, the room. So a turn the voice opens, conversation mode's or a
-    wake word's, cuts only once speech is heard in it, hands' own voice having been taken out of the sound
-    (`hands.voice.echo`), so speech left in it is a person's. One the user's hand opens cuts at once,
-    since holding a key or a button and letting go with nothing said is how the user stops hands. Words typed and sent are
+    wake word's, barges in only once speech is heard in it, hands' own voice having been taken out of the sound
+    (`hands.voice.echo`), so speech left in it is a person's. One the user's hand opens barges in at once,
+    since pressing push-to-talk and letting go with nothing said is how the user stops hands. Words typed and sent are
     as deliberate as a press, and are words already.
     """
     match opener:

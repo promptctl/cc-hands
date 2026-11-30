@@ -793,7 +793,7 @@ async def test_a_clip_the_voice_opened_dropped_before_its_words_are_heard_cuts_n
         rig.streamed.said.put("stop")
         rig.streamed.flowing.set()
         await rig.until(lambda: len(hearings(rig)) == 4)
-        # What it heard in a clip thrown away is no one's, and cuts nothing.
+        # What it heard in a clip thrown away is no one's, and barges in on nothing.
         assert (overheard(rig)[0], {event.facts["barge_in"] for event in hearings(rig)}) == ("words", {False})
         await rig.until(lambda: user_turns(rig) == [("on a person", False)])
         assert (rig.out.started, rig.out.interrupted, cut, line.done()) == (0, 0, [], False)
@@ -823,7 +823,7 @@ async def test_a_clip_the_voice_opened_not_heard_while_open_barges_in_on_the_wor
         rig.streamed.said.put(RuntimeError("Metal ran out of memory"))
         await rig.clip(["listening", "arming", *SPEAKING], by="conversation mode")
         await rig.until(lambda: len(hearings(rig)) == 3)
-        # Its words are not known, so nothing heard while it is open cuts.
+        # Its words are not known, so nothing heard while it is open barges in.
         assert (set(overheard(rig)), line.done()) == ({"nothing"}, False)
         # Heard whole as it closes, and cut on its words then; its end says why it was not heard open.
         await rig.clip([*SPEAKING, "listening"], by="conversation mode")
@@ -918,7 +918,7 @@ async def test_the_reply_a_turn_cut_off_is_written_ahead_of_the_words_that_cut_i
         await rig.until(lambda: "The parser is fixed." in rig.out.order)
         await rig.clip(states, by=by)
         await rig.until(lambda: rig.out.released == 1)
-        # A turn the voice opened cuts as its words arrive, a few stages ahead of them; the audit log still reads in order.
+        # A turn the voice opened barges in as its words arrive, a few stages ahead of them; the audit log still reads in order.
         await rig.texts.put("wait, not yet")
         await rig.until(lambda: len(written) == 2)
         assert written == [Replied("The parser is fixed.", interrupted=True), Transcribed("wait, not yet")]

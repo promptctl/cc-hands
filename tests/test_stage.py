@@ -391,11 +391,11 @@ class Rig:
         await self.until(lambda: self.out.releases > released)
 
     async def interrupt(self) -> None:
-        """The cut, as the user aggregator broadcasts it: that the user started speaking, then the interruption."""
-        cuts = self.out.shape().count("InterruptionFrame")
+        """The user interrupting, as the user aggregator broadcasts it: that the user started speaking, then the interruption."""
+        interruptions = self.out.shape().count("InterruptionFrame")
         await self.worker.queue_frame(UserStartedSpeakingFrame())
         await self.worker.queue_frame(InterruptionFrame())
-        await self.until(lambda: self.out.shape().count("InterruptionFrame") > cuts)
+        await self.until(lambda: self.out.shape().count("InterruptionFrame") > interruptions)
 
     async def stop(self) -> None:
         """The user's turn stopping, as the user aggregator says of every turn it started, ahead of its words."""
@@ -1317,9 +1317,9 @@ async def test_a_sentence_the_brain_streams_between_the_user_starting_to_speak_a
     await rig.heard_out()
     rig.stream(exchange, "I closed the session.")
     await rig.drain()
-    cuts = rig.out.shape().count("InterruptionFrame")
+    interruptions = rig.out.shape().count("InterruptionFrame")
     await rig.worker.queue_frame(InterruptionFrame())
-    await rig.until(lambda: rig.out.shape().count("InterruptionFrame") > cuts)
+    await rig.until(lambda: rig.out.shape().count("InterruptionFrame") > interruptions)
     await rig.stop()
     await rig.worker.queue_frame(UserWords("and then?"))
     rig.brain.end()
@@ -1348,9 +1348,9 @@ async def test_a_sentence_taken_while_hands_reads_do_not_disturb_is_told_unheard
     await rig.drain()
     await rig.worker.queue_frame(UserStartedSpeakingFrame())
     await rig.drain()
-    cuts = rig.out.shape().count("InterruptionFrame")
+    interruptions = rig.out.shape().count("InterruptionFrame")
     await rig.worker.queue_frame(InterruptionFrame())
-    await rig.until(lambda: rig.out.shape().count("InterruptionFrame") > cuts)
+    await rig.until(lambda: rig.out.shape().count("InterruptionFrame") > interruptions)
     await rig.stop()
     notified.ended.set_result(BrainAnswered(PromptId("n1"), None))
     await rig.worker.queue_frame(UserWords("and then?"))
@@ -1484,8 +1484,8 @@ async def test_a_barge_in_after_a_broken_turn_ended_is_told_after_what_that_turn
     await rig.interrupt()
     await rig.say("what were you saying?")
     broken = '[hands] Your last turn was broken off. The user heard you say "Lighthouses stand", then that it failed. Mention this only if the user asks.'
-    cut = '[hands] The user cut in. They did not hear: hands saying "web finished its turn.".'
-    assert rig.brain.asked[1] == f"{heard('what were you saying?')}\n\n{broken}\n\n{cut}"
+    barged_in = '[hands] The user cut in. They did not hear: hands saying "web finished its turn.".'
+    assert rig.brain.asked[1] == f"{heard('what were you saying?')}\n\n{broken}\n\n{barged_in}"
     rig.brain.end()
 
 
@@ -1566,8 +1566,8 @@ async def test_two_barge_ins_the_first_of_which_stopped_the_turn_are_told_in_the
     rig.brain.end()
     await rig.until(lambda: len(rig.brain.asked) == 2)
     stopped = '[hands] The user spoke over you, and nothing more was said aloud. They last heard "First, it rained.". They did not hear: "Then it snowed.".'
-    cut = '[hands] The user cut in. They did not hear: hands saying "web finished its turn.".'
-    assert rig.brain.asked[1] == f"{heard('and the logs?')}\n\n{stopped}\n\n{cut}"
+    barged_in = '[hands] The user cut in. They did not hear: hands saying "web finished its turn.".'
+    assert rig.brain.asked[1] == f"{heard('and the logs?')}\n\n{stopped}\n\n{barged_in}"
     rig.brain.end()
 
 
@@ -3150,7 +3150,7 @@ async def test_words_said_in_a_turn_withheld_under_do_not_disturb_are_answered(r
     await rig.say("what's happening?")
     notified.ended.set_result(BrainAnswered(PromptId("n1"), None))
     await rig.turned()
-    # Quiet holds what hands would say unprompted, never its answer to the user's own words.
+    # Do not disturb holds what hands would say unprompted, never its answer to the user's own words.
     (aside,) = rig.out.said()
     assert aside in ANSWERS
     rig.brain.end()
@@ -3163,7 +3163,7 @@ async def test_a_barge_in_over_a_turn_withheld_under_do_not_disturb_stops_nothin
     rig.attention.append(replace(rig.attention[-1], do_not_disturb="on"))
     notified = rig.brain.opens()
     told, _ = rig.request()
-    # A text block still streams, withheld: nothing of it is the user's to hear, so the user speaking cuts none of it.
+    # A text block still streams, withheld: nothing of it is the user's to hear, so the user speaking barges in on none of it.
     rig.stream(told, "The build")
     await rig.interrupt()
     await rig.stop()

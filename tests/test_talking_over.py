@@ -1,6 +1,6 @@
 """Talking over hands: a clip conversation mode opens, where the desk's own detector opens it and with what the clip
 owner kept from before it, cuts hands off on the first words the streaming recognizer hears in it, at the same place in
-the audio on every machine; a cough and the keyboard cut nothing.
+the audio on every machine; a cough and the keyboard cut nothing off.
 
 Every part is production's, on recorded audio: the desk's driver with Silero and Smart Turn, the push-to-talk gate it
 moves, the clip owner the gate's frames are cut into clips by, and the real pair hearing them, which holds this module's
@@ -126,12 +126,12 @@ class Recorded:
 
 
 class Downstream(FrameProcessor):
-    """What reaches the frame after the clip owner: how many frames of audio, and how many cuts."""
+    """What reaches the frame after the clip owner: how many frames of audio, and how many barge-ins."""
 
     def __init__(self) -> None:
         super().__init__()  # (untyped in Pipecat)
         self.frames = 0
-        self.cuts = 0
+        self.barge_ins = 0
         self._passed = asyncio.Event()
 
     async def reached(self, frames: int) -> None:
@@ -148,7 +148,7 @@ class Downstream(FrameProcessor):
                 self.frames += 1
                 self._passed.set()
             case SpeechHeard():
-                self.cuts += 1
+                self.barge_ins += 1
             case _:
                 pass
         await self.push_frame(frame, direction)
@@ -167,7 +167,7 @@ class Microphone:
 
     [LAW:no-ambient-temporal-coupling] `drive` asks of frame n only once it has stepped every move frame n - 1 made, so
     each frame carries the gate those moves left; and a frame returns only once the owner has passed it on and every
-    hearing returned so far has its event, so where a clip's words cut is the same on every machine."""
+    hearing returned so far has its event, so where a clip's words barge in is the same on every machine."""
 
     def __init__(self, models: TurnDetector, capture: Callable[[bytes], Any], clock: Heard) -> None:
         self._models = models
@@ -309,24 +309,24 @@ async def test_talking_over_hands_barges_in_at_the_first_words_heard_and_a_cough
     # Each utterance opens one clip, where the desk's own detector opened it.
     opened = [sound_at(frame * FRAME) for frame, move in moves if move == "start"]
     assert opened[:4] == [0, 1, 2, 3], moves
-    # Each clip's words cut while it was open, at this sample of the audio, in ms from its utterance's first sample: the
+    # Where each clip's words barged in while it was open, at this sample of the audio, in ms from its utterance's first sample: the
     # first `hearing` of the clip with `barge_in: true`, as the clip owner said it.
-    cuts: dict[int, int] = {}
+    barge_ins: dict[int, int] = {}
     for at, event in zip(listener.returned, heard, strict=True):
         match event.facts:
             case {"barge_in": True, "clip": int() as clip}:
-                cuts.setdefault(clip, at)
+                barge_ins.setdefault(clip, at)
             case _:
                 pass
-    assert {clip: (at - FIRST[sound_at(at)]) * 1000 // RATE for clip, at in cuts.items()} == {
+    assert {clip: (at - FIRST[sound_at(at)]) * 1000 // RATE for clip, at in barge_ins.items()} == {
         1: 940,
         2: 810,
         3: 910,
         4: 890,
     }, moves
-    # Every cut the owner said reached the frame after it.
-    assert downstream.cuts == sum(bool(event.facts["barge_in"]) for event in heard)
-    # Nothing cut from the cough's first sample to the timeline's end.
+    # Every barge-in the owner said reached the frame after it.
+    assert downstream.barge_ins == sum(bool(event.facts["barge_in"]) for event in heard)
+    # No barge-in from the cough's first sample to the timeline's end.
     assert [
         at
         for at, event in zip(listener.returned, heard, strict=True)

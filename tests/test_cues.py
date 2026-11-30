@@ -138,7 +138,7 @@ class Speaker:
         return self.played
 
     async def waited_for(self) -> list[Cue]:
-        """What it has played, once the player has come to wait for it to be quiet."""
+        """What it has played, once the player has come to wait for it to be idle."""
         await patiently(lambda: self.idle.awaited > 0, lambda: len(self.played))
         return self.played
 
@@ -158,7 +158,7 @@ async def test_a_cue_for_silence_waits_out_speech_and_each_kind_plays_once() -> 
         assert await speaker.heard(2) == [RECEIVED.cue, WORKING.cue]
         assert recorded == [Cued("turn: received", 1, 2.0, "desk"), Cued("working", 2, 1.5, "desk")]
         owed.owe(RECEIVED)
-        assert await speaker.heard(3) == [RECEIVED.cue, WORKING.cue, RECEIVED.cue]  # quiet and unspaced, so at once
+        assert await speaker.heard(3) == [RECEIVED.cue, WORKING.cue, RECEIVED.cue]  # idle and unspaced, so at once
     finally:
         cueing.cancel()
 

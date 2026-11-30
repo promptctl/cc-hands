@@ -2,7 +2,7 @@
 
     python standin_daemon.py <home> [--restarted]
 
-It stands in for `hands run`, which needs a microphone, the talk key's grant, and the speech models, so that a test
+It stands in for `hands run`, which needs a microphone, the event tap's grant, and the speech models, so that a test
 can restart a running daemon through the plugin, or by editing its settings, and see what the run after it knows. Its
 brain's pin is pins.LAID_OUT, whose build is the script in a laid-out home's pinned claude's place, so the start's
 preflight, which weighs each edit, passes the home with no Claude Code installed.

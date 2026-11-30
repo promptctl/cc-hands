@@ -7,7 +7,7 @@ at each stop Smart Turn says whether it is the end of the turn or a pause inside
 it judges a thought still going holds the turn open; if the silence then runs on to Smart Turn's own `stop_secs`, the
 turn ends there. They hear for conversation mode and for the wake word alike, and the wake word's own model beside
 them (`hands.voice.wake`). What is done with the two models for a turn the voice opened is `hands.voice.turnlife`, which
-the desk runs and anything else that hears a person speak can; this module is the desk's own part, its key, its taps and
+the desk runs and anything else that hears a person speak can; this module is the desk's own part, its push-to-talk, its taps and
 its listening mode.
 
 The desk moves the gate with push-to-talk's own moves, so the gate, the clip owner, and the cues take a turn the voice

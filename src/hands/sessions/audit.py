@@ -149,7 +149,7 @@ class Replied:
 
 @dataclass(frozen=True)
 class BargeIn:
-    """The user barged in: the sentence that was playing, None when the speaker was quiet, and how many cut-off readings
+    """The user barged in: the sentence that was playing, None when the speaker was idle, and how many cut-off readings
     are now waiting to be gone back to."""
 
     sentence: str | None

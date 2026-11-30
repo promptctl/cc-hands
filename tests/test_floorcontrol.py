@@ -34,7 +34,7 @@ from hands.voice.trigger import Trigger, by_hand, place_of
 from hands.voice.voiceturn import TurnId
 
 LOUD = b"\x7f\x7f" * 160
-QUIET = b"\x00\x00" * 160
+SILENCE = b"\x00\x00" * 160
 
 DESK: frozenset[Place] = frozenset({"desk"})
 PHONE: frozenset[Place] = frozenset({"phone"})
@@ -45,7 +45,7 @@ MOVES = cast(tuple[Move, ...], (*get_args(Beginning), *get_args(Ending)))
 def test_starts_up_and_silent() -> None:
     gate = Gate()
     assert gate.state == "up"
-    assert gate.audible(LOUD) == QUIET
+    assert gate.audible(LOUD) == SILENCE
 
 
 def test_a_started_turn_is_heard() -> None:
@@ -56,12 +56,12 @@ def test_a_started_turn_is_heard() -> None:
 @pytest.mark.parametrize("ended", ["stop", "drop", "timeout"])
 def test_an_ended_turn_is_silence_of_the_same_length(ended: Move) -> None:
     gate = Gate().after("start", "push-to-talk").after(ended, "push-to-talk")
-    assert gate.audible(LOUD) == QUIET
+    assert gate.audible(LOUD) == SILENCE
 
 
 def test_a_press_is_heard_before_it_means_talk_and_silence_once_it_is_shift() -> None:
     assert Gate().after("arm", "push-to-talk").audible(LOUD) == LOUD
-    assert Gate().after("arm", "push-to-talk").after("disarm", "push-to-talk").audible(LOUD) == QUIET
+    assert Gate().after("arm", "push-to-talk").after("disarm", "push-to-talk").audible(LOUD) == SILENCE
 
 
 def test_every_turn_is_counted_sent_or_thrown_away_and_the_gate_rests_after_either() -> None:
@@ -128,7 +128,7 @@ def test_each_place_listens_by_its_own_listening_mode_and_neither_moves_the_othe
     desk_listens = Gate().after("listen", "wake word")
     # The desk at its wake word and the phone at off: the gate rests at up while hands is at the phone, at listening back at the desk.
     at_the_phone = desk_listens.moved("phone")
-    assert (at_the_phone.state, at_the_phone.audible(LOUD), at_the_phone.listening) == ("up", QUIET, DESK)
+    assert (at_the_phone.state, at_the_phone.audible(LOUD), at_the_phone.listening) == ("up", SILENCE, DESK)
     assert at_the_phone.after("start", "phone push-to-talk").after("stop", "phone push-to-talk").state == "up"
     assert at_the_phone.moved("desk").state == "listening"
     # And the reverse: the phone listening, the desk not.
@@ -621,7 +621,7 @@ async def test_the_pipeline_receives_each_gate_write_ahead_of_every_frame_captur
     # Each frame comes back with the gate it was captured under, muted as that gate mutes it: silence with the gate up,
     # intact while it is down.
     assert [(each.gate, each.frame.audio) for each in (desk, talking)] == [
-        (Gate(), QUIET),
+        (Gate(), SILENCE),
         (Gate(Open("push-to-talk")), LOUD),
     ]
 
@@ -671,4 +671,4 @@ async def test_a_frame_captured_as_the_gate_is_written_is_delivered_under_the_ga
         capture.join()
     desk = framed(*captured)
     assert await frames(floor_control, 2) == [desk.frame, Gate(Open("push-to-talk"))]
-    assert (desk.gate, desk.frame.audio) == (Gate(), QUIET)
+    assert (desk.gate, desk.frame.audio) == (Gate(), SILENCE)

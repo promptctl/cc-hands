@@ -384,7 +384,7 @@ async def test_the_phone_hears_the_wake_word_where_the_mac_does_and_asks_nothing
     asked_of = list[str]()
     browser.context.on("request", lambda request: asked_of.append(request.url))
     page = await browser.open(hands.address("/"))
-    # Jarvis named in passing comes first, with a second of quiet either side: the word is in what comes after it.
+    # Jarvis named in passing comes first, with a second of silence either side: the word is in what comes after it.
     before = silence(1.0) + spoken(IN_PASSING) + silence(1.0)
     said = silence(1.0) + spoken(PHRASE) + silence(1.0)
     # All of it is fed as the detector starts, before its models have loaded: it is heard once they have, and in the order it came.
