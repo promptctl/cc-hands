@@ -92,7 +92,7 @@ from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, H
 from hands.voice.phone import Phone
 from hands.voice.portaudio import Channels, Lists, default_input, device_index, name_of
 from hands.voice.ptt import Framed, PushToTalk
-from hands.voice.synthesis import Chunking, Cutter, Ended, Made, Piece, SpeakingIn, Syntheses, Synthesis, Taken
+from hands.voice.synthesis import Chunking, Chunker, Ended, Made, Piece, SpeakingIn, Syntheses, Synthesis, Taken
 from hands.voice.turnstop import TurnOpened
 
 Instant = float  # seconds on the clock's `now`
@@ -431,7 +431,7 @@ class Speaker(LocalAudioOutputTransport):
         self._spoken: Fanout[HandsVoice] = Fanout()
         # [LAW:one-source-of-truth] whose each byte of hands' speech is travels with it (`hands.voice.synthesis`): cut
         # into the sender's chunks at ingress, and at egress, the synthesis of the last `SpeakingIn` the sender wrote.
-        self._cutter = Cutter()
+        self._chunker = Chunker()
         self._writing: Synthesis | None = None
         self.syntheses = Syntheses(record)
 
@@ -559,20 +559,20 @@ class Speaker(LocalAudioOutputTransport):
     @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         # [LAW:single-enforcer] the ingress: hands' TTS audio reaches the sender as whole chunks of one synthesis each,
-        # and each synthesis the speaker opens is ended here, once (`hands.voice.synthesis.Cutter`).
+        # and each synthesis the speaker opens is ended here, once (`hands.voice.synthesis.Chunker`).
         chunking = Chunking(self.audio_chunk_size, self.sample_rate)
         match frame:
             case SpeakingIn(synthesis=synthesis):
                 self.syntheses.opened(synthesis)
-                passed = self._cutter.speaking_in(frame, chunking)
+                passed = self._chunker.speaking_in(frame, chunking)
             case TTSAudioRawFrame():
-                passed = self._cutter.heard(frame, chunking)
+                passed = self._chunker.heard(frame, chunking)
             case Made():
-                passed = self._cutter.made(frame, chunking)
+                passed = self._chunker.made(frame, chunking)
             case InterruptionFrame():
                 # Pipecat's sender drops what it holds first; the end comes behind what of the synthesis still plays.
                 await super().process_frame(frame, direction)
-                passed = self._cutter.interrupted()
+                passed = self._chunker.interrupted()
             case _:
                 passed = [frame]
         for each in passed:

@@ -829,7 +829,7 @@ async def test_each_chunk_of_tts_is_written_as_the_synthesis_the_sender_last_wro
         LOUD, at=1.03
     )  # the transport's own silence or padding: nobody's, and alba's next chunk still hers
     await devices.tts(LOUD, at=1.04)
-    await devices.speaker.write_transport_frame(Ended(alba, "cut"))
+    await devices.speaker.write_transport_frame(Ended(alba, "stopped"))
     await devices.speaker.write_transport_frame(SpeakingIn(mary))
     await devices.tts(LOUD, at=1.06)
     devices.speaker.cue(OPENED)
@@ -839,7 +839,7 @@ async def test_each_chunk_of_tts_is_written_as_the_synthesis_the_sender_last_wro
         alba,
         None,
         alba,
-        (alba, "cut"),
+        (alba, "stopped"),
         mary,
         None,
     ]
@@ -854,12 +854,12 @@ async def test_a_synthesis_s_end_goes_where_its_bytes_went_through_a_reopen_unti
     devices.speaker.syntheses.opened(alba)
     devices.speaker.syntheses.opened(mary)
     detached = devices.speaker.detach()  # a reopen under way, the old stream still being let go of
-    await devices.speaker.write_transport_frame(Ended(alba, "cut"))
+    await devices.speaker.write_transport_frame(Ended(alba, "stopped"))
     await devices.written()
     assert [label.synthesis for label in devices.stream.labels if isinstance(label, Ended)] == [alba]
     await devices.speaker.let_go(detached)
     # Its writer closed, every byte the old stream held has been told: nothing of mary's is still to play.
-    await devices.speaker.write_transport_frame(Ended(mary, "cut"))
+    await devices.speaker.write_transport_frame(Ended(mary, "stopped"))
     assert [event.facts["voice"] for event in events] == ["mary"]
 
 

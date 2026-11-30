@@ -4,7 +4,7 @@
 sender queue, the speaker's writer thread, and the playout's waiting sound. A synthesis opens with a `SpeakingIn` ahead of
 its audio and closes with one `Ended` behind it, and each queue keeps, drops or delays a marker with the bytes around it,
 so nothing in hands keeps a copy of a queue it does not own. Pipecat's sender joins the end of one frame's audio to the
-start of the next into its chunks, so the speaker cuts the audio into the sender's whole chunks first (`Cutter`): the
+start of the next into its chunks, so the speaker splits the audio into the sender's whole chunks first (`Chunker`): the
 sender's buffer is empty at every frame, and no marker overtakes a byte.
 
 A gap is heard as a crackle: written ahead by only `WRITE_AHEAD_SECS`, the speech is broken by any stall longer than
@@ -44,9 +44,9 @@ class Made(DataFrame):
     failure: str | None
 
 
-# How a synthesis's making ended: as the TTS said; or cut before it said, by a barge-in or the speaker shutting. What of
+# How a synthesis's making ended: as the TTS said; or stopped before it said, by a barge-in or the speaker shutting. What of
 # it played is the device's to say, behind it.
-How = Made | Literal["cut"]
+How = Made | Literal["stopped"]
 
 
 @dataclass
@@ -67,8 +67,8 @@ class Chunking:
 
 
 @dataclass
-class Cutter:
-    """[LAW:single-enforcer] the speaker's ingress, the one place a synthesis is opened and ended: it cuts the audio of
+class Chunker:
+    """[LAW:single-enforcer] the speaker's ingress, the one place a synthesis is opened and ended: it splits the audio of
     the open synthesis into the sender's whole chunks, holds the rest, and pads that to a chunk as the synthesis ends.
 
     Audio with no synthesis open is a barge-in's straggler, already given up on, and is dropped."""
@@ -78,14 +78,14 @@ class Cutter:
     _held: TTSAudioRawFrame | None = None
 
     def speaking_in(self, speaking: SpeakingIn, chunking: Chunking) -> list[Frame]:
-        # [LAW:dataflow-not-control-flow] a synthesis still open as the next opens was cut short: one whose making was
+        # [LAW:dataflow-not-control-flow] a synthesis still open as the next opens was stopped: one whose making was
         # cancelled before the TTS said it was done.
-        ending = self._end("cut", self._padded(chunking))
+        ending = self._end("stopped", self._padded(chunking))
         self._open = speaking.synthesis
         return [*ending, speaking]
 
     def heard(self, frame: TTSAudioRawFrame, chunking: Chunking) -> list[Frame]:
-        # [LAW:no-silent-failure] the sender resamples audio at another rate, and every cut would be off.
+        # [LAW:no-silent-failure] the sender resamples audio at another rate, and every chunk boundary would be off.
         assert frame.sample_rate == chunking.rate, (
             f"TTS audio at {frame.sample_rate} Hz reached a speaker at {chunking.rate} Hz"
         )
@@ -103,7 +103,7 @@ class Cutter:
     def interrupted(self) -> list[Frame]:
         """A barge-in: what is held is never played, and the open synthesis ends here."""
         self._held = None
-        return self._end("cut", [])
+        return self._end("stopped", [])
 
     def _padded(self, chunking: Chunking) -> list[Frame]:
         # What is held, padded with silence to a whole chunk, let go of.
@@ -211,19 +211,19 @@ class Syntheses:
         )
 
     def close(self) -> None:
-        """The speaker is shutting: every synthesis whose `Ended` never came out was cut by it."""
+        """The speaker is shutting: every synthesis whose `Ended` never came out was stopped by it."""
         for synthesis in list(self._followed):
-            self.finished(Ended(synthesis, "cut"))
+            self.finished(Ended(synthesis, "stopped"))
 
 
 def _how(how: How) -> dict[str, Fact]:
     """How a synthesis's making ended, as facts of its event: made, with how long the TTS took over how long what it
-    made plays, a ratio of nothing for no sound made; or cut."""
+    made plays, a ratio of nothing for no sound made; or stopped."""
     match how:
         case Made(making=making, made=made):
             return {"how": "made", "made_s": made, "rtf": making / made if made else None}
-        case "cut":
-            return {"how": "cut", "made_s": None, "rtf": None}
+        case "stopped":
+            return {"how": "stopped", "made_s": None, "rtf": None}
 
 
 def _failure(how: How) -> str | None:
@@ -231,5 +231,5 @@ def _failure(how: How) -> str | None:
     match how:
         case Made(failure=failure):
             return failure
-        case "cut":
+        case "stopped":
             return None

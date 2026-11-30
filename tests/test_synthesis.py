@@ -8,7 +8,7 @@ from test_microphone import Device, Room, unfailing
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.microphone import Playout
-from hands.voice.synthesis import Chunking, Cutter, Ended, Made, SpeakingIn, Syntheses, Synthesis, Taken
+from hands.voice.synthesis import Chunking, Chunker, Ended, Made, SpeakingIn, Syntheses, Synthesis, Taken
 
 CHUNKING = Chunking(size=8, rate=16_000)
 
@@ -38,21 +38,21 @@ def _said(frame: Frame) -> object:
         case Ended(synthesis=synthesis, how=how):
             return ("ended", synthesis, how)
         case _:
-            raise AssertionError(f"the cutter passed {frame}")
+            raise AssertionError(f"the chunker passed {frame}")
 
 
 def test_the_cutter_passes_whole_chunks_of_one_synthesis_each_and_ends_each_behind_its_tail_padded_with_silence() -> (
     None
 ):
-    cutter, alba, mary = Cutter(), _synthesis("alba"), _synthesis("mary")
+    chunker, alba, mary = Chunker(), _synthesis("alba"), _synthesis("mary")
     made = Made(alba, 0.01, 0.1, None)
     passed = [
-        *cutter.speaking_in(SpeakingIn(alba), CHUNKING),
-        *cutter.heard(_audio(5), CHUNKING),
-        *cutter.heard(_audio(7), CHUNKING),
-        *cutter.made(made, CHUNKING),
-        *cutter.speaking_in(SpeakingIn(mary), CHUNKING),
-        *cutter.heard(_audio(8), CHUNKING),
+        *chunker.speaking_in(SpeakingIn(alba), CHUNKING),
+        *chunker.heard(_audio(5), CHUNKING),
+        *chunker.heard(_audio(7), CHUNKING),
+        *chunker.made(made, CHUNKING),
+        *chunker.speaking_in(SpeakingIn(mary), CHUNKING),
+        *chunker.heard(_audio(8), CHUNKING),
     ]
     assert _shape(passed) == [
         ("speaking in", alba),
@@ -65,43 +65,43 @@ def test_the_cutter_passes_whole_chunks_of_one_synthesis_each_and_ends_each_behi
 
 
 def test_a_chunk_the_cutter_passes_keeps_the_context_and_destination_of_the_audio_it_came_from() -> None:
-    cutter = Cutter()
-    cutter.speaking_in(SpeakingIn(_synthesis()), CHUNKING)
+    chunker = Chunker()
+    chunker.speaking_in(SpeakingIn(_synthesis()), CHUNKING)
     frame = _audio(8, context="turn 3")
     frame.transport_destination = "desk"
-    [chunk] = cutter.heard(frame, CHUNKING)
+    [chunk] = chunker.heard(frame, CHUNKING)
     assert isinstance(chunk, TTSAudioRawFrame)
     assert (chunk.context_id, chunk.transport_destination) == ("turn 3", "desk")
 
 
 def test_a_barge_in_drops_what_the_cutter_holds_and_ends_the_open_synthesis_once_whatever_of_it_straggles_in() -> None:
-    cutter, alba, mary = Cutter(), _synthesis("alba"), _synthesis("mary")
-    cutter.speaking_in(SpeakingIn(alba), CHUNKING)
-    cutter.heard(_audio(12), CHUNKING)
-    assert _shape(cutter.interrupted()) == [("ended", alba, "cut")]
+    chunker, alba, mary = Chunker(), _synthesis("alba"), _synthesis("mary")
+    chunker.speaking_in(SpeakingIn(alba), CHUNKING)
+    chunker.heard(_audio(12), CHUNKING)
+    assert _shape(chunker.interrupted()) == [("ended", alba, "stopped")]
     # The barge-in's stragglers: alba's audio and its Made, already behind the interruption.
-    assert cutter.heard(_audio(8), CHUNKING) == []
-    assert cutter.made(Made(alba, 0.01, 0.1, None), CHUNKING) == []
-    assert cutter.interrupted() == []
-    assert _shape(cutter.speaking_in(SpeakingIn(mary), CHUNKING)) == [("speaking in", mary)]
+    assert chunker.heard(_audio(8), CHUNKING) == []
+    assert chunker.made(Made(alba, 0.01, 0.1, None), CHUNKING) == []
+    assert chunker.interrupted() == []
+    assert _shape(chunker.speaking_in(SpeakingIn(mary), CHUNKING)) == [("speaking in", mary)]
 
 
 def test_a_synthesis_still_open_as_the_next_opens_was_cut_short() -> None:
-    cutter, alba, mary = Cutter(), _synthesis("alba"), _synthesis("mary")
-    cutter.speaking_in(SpeakingIn(alba), CHUNKING)
-    cutter.heard(_audio(3), CHUNKING)
-    assert _shape(cutter.speaking_in(SpeakingIn(mary), CHUNKING)) == [
+    chunker, alba, mary = Chunker(), _synthesis("alba"), _synthesis("mary")
+    chunker.speaking_in(SpeakingIn(alba), CHUNKING)
+    chunker.heard(_audio(3), CHUNKING)
+    assert _shape(chunker.speaking_in(SpeakingIn(mary), CHUNKING)) == [
         b"\x01" * 3 + bytes(5),
-        ("ended", alba, "cut"),
+        ("ended", alba, "stopped"),
         ("speaking in", mary),
     ]
 
 
 def test_tts_audio_at_another_rate_than_the_speaker_s_is_refused() -> None:
-    cutter = Cutter()
-    cutter.speaking_in(SpeakingIn(_synthesis()), CHUNKING)
+    chunker = Chunker()
+    chunker.speaking_in(SpeakingIn(_synthesis()), CHUNKING)
     with pytest.raises(AssertionError, match="24000 Hz reached a speaker at 16000 Hz"):
-        cutter.heard(TTSAudioRawFrame(b"\x01" * 8, 24_000, 1), CHUNKING)
+        chunker.heard(TTSAudioRawFrame(b"\x01" * 8, 24_000, 1), CHUNKING)
 
 
 def speech(events: list[WideEvent]) -> list[dict[str, object]]:
@@ -120,7 +120,7 @@ def test_what_goes_missing_between_two_bytes_of_one_synthesis_is_a_gap_and_betwe
     syntheses.took(
         Taken(((mary, 0.04),), (Ended(alba, Made(alba, 0.5, 2.0, None)),), missing=0.3, late=0)
     )  # between the two
-    syntheses.took(Taken(((mary, 0.04),), (Ended(mary, "cut"),), missing=0, late=0))
+    syntheses.took(Taken(((mary, 0.04),), (Ended(mary, "stopped"),), missing=0, late=0))
     assert speech(events) == [
         {
             "voice": "alba",
@@ -140,7 +140,7 @@ def test_what_goes_missing_between_two_bytes_of_one_synthesis_is_a_gap_and_betwe
             "gaps": 0,
             "gap_s": 0.0,
             "late": 0,
-            "how": "cut",
+            "how": "stopped",
             "made_s": None,
             "rtf": None,
         },
@@ -176,7 +176,7 @@ def test_a_cue_inside_a_synthesis_does_not_hide_the_gap_after_it() -> None:
     device.take()
     device.take()  # nothing written: the device ran dry inside alba
     playout.write(b"\x01" * 640, alba)
-    playout.end(Ended(alba, "cut"))
+    playout.end(Ended(alba, "stopped"))
     device.take()
     [spoken] = speech(events)
     assert (spoken["played_s"], spoken["gaps"], spoken["gap_s"]) == (0.04, 1, 0.02)
@@ -188,7 +188,7 @@ def test_a_sentence_carried_on_at_the_phone_and_back_has_no_gap_for_its_stretch_
     syntheses.opened(alba)
     syntheses.took(Taken(((alba, 0.04),), (), 0, 0))
     syntheses.phoned(alba, 0.5)
-    syntheses.took(Taken(((alba, 0.04),), (Ended(alba, "cut"),), missing=0.5, late=0))
+    syntheses.took(Taken(((alba, 0.04),), (Ended(alba, "stopped"),), missing=0.5, late=0))
     [spoken] = speech(events)
     assert (spoken["played_s"], spoken["phone_s"], spoken["gaps"]) == (0.08, 0.5, 0)
 
@@ -199,7 +199,7 @@ def test_a_sentence_carried_on_onto_a_reopened_device_has_no_gap_for_the_move() 
     syntheses.opened(alba)
     syntheses.took(Taken(((alba, 0.04),), (), 0, 0))
     syntheses.moved()  # the speaker attached a new stream, whose device ran without hands' speech until it came
-    syntheses.took(Taken(((alba, 0.04),), (Ended(alba, "cut"),), missing=0.3, late=0))
+    syntheses.took(Taken(((alba, 0.04),), (Ended(alba, "stopped"),), missing=0.3, late=0))
     [spoken] = speech(events)
     assert (spoken["played_s"], spoken["gaps"]) == (0.08, 0)
 
@@ -209,13 +209,13 @@ def test_a_synthesis_whose_end_never_came_out_is_still_one_event_as_the_speaker_
     syntheses, alba, mary = Syntheses(events.append), _synthesis("alba"), _synthesis("mary")
     syntheses.opened(alba)
     syntheses.opened(mary)
-    syntheses.took(Taken(((alba, 0.04),), (Ended(alba, "cut"),), 0, 0))
+    syntheses.took(Taken(((alba, 0.04),), (Ended(alba, "stopped"),), 0, 0))
     syntheses.took(Taken(((mary, 0.04),), (), 0, 0))
     syntheses.close()
     syntheses.close()
     assert [(spoken["voice"], spoken["how"], spoken["played_s"]) for spoken in speech(events)] == [
-        ("alba", "cut", 0.04),
-        ("mary", "cut", 0.04),
+        ("alba", "stopped", 0.04),
+        ("mary", "stopped", 0.04),
     ]
 
 
@@ -224,7 +224,7 @@ def test_the_playout_says_whose_each_byte_taken_is_and_lets_a_synthesis_s_end_ou
     device = Device()
     playout = Playout(device.open, Room(), 16_000, 1, unfailing, reports.append)
     alba, mary = _synthesis("alba"), _synthesis("mary")
-    ended = Ended(alba, "cut")
+    ended = Ended(alba, "stopped")
     device.take()  # nothing written yet: the device plays silence, and nothing is said of it
     assert reports == []
     playout.write(b"\x01" * 400, alba)
@@ -244,7 +244,7 @@ def test_a_playout_closed_with_ends_still_waiting_lets_each_out() -> None:
     device = Device()
     playout = Playout(device.open, Room(), 16_000, 1, unfailing, reports.append)
     alba = _synthesis()
-    ended = Ended(alba, "cut")
+    ended = Ended(alba, "stopped")
     playout.write(b"\x01" * 400, alba)
     playout.end(ended)
     playout.close()
