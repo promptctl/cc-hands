@@ -8632,42 +8632,42 @@
       "severity": "error"
     },
     {
-      "column": 32,
+      "column": 35,
       "path": "src/hands/voice/clipowner.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 37,
+      "column": 40,
       "path": "src/hands/voice/clipowner.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `_push` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 32,
+      "column": 35,
       "path": "src/hands/voice/clipowner.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 37,
+      "column": 40,
       "path": "src/hands/voice/clipowner.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `_resolve` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 36,
+      "column": 39,
       "path": "src/hands/voice/clipowner.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 41,
+      "column": 44,
       "path": "src/hands/voice/clipowner.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `_hear` is partially unknown; it contains an implicit `Any`",
@@ -8741,27 +8741,6 @@
       "path": "src/hands/voice/clipowner.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `push_frame` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 37,
-      "path": "src/hands/voice/clipowner.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
-      "column": 42,
-      "path": "src/hands/voice/clipowner.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
-      "column": 48,
-      "path": "src/hands/voice/clipowner.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `create_task` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -11068,34 +11047,6 @@
       "severity": "error"
     },
     {
-      "column": 22,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_fail` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `push_error` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `push_frame` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 39,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
@@ -11194,21 +11145,14 @@
       "severity": "error"
     },
     {
-      "column": 33,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `create_task` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 45,
+      "column": 42,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 50,
+      "column": 47,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `_forward` is partially unknown; it contains an implicit `Any`",
@@ -11219,13 +11163,6 @@
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `push_frame` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_fail` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -11313,38 +11250,24 @@
       "severity": "error"
     },
     {
-      "column": 26,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 39,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_fail` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
+      "column": 21,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `push_error` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 20,
+      "column": 21,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `push_frame` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 49,
+      "column": 31,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `create_task` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -11355,14 +11278,14 @@
       "severity": "error"
     },
     {
-      "column": 33,
+      "column": 37,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `let_go` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 36,
+      "column": 40,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `let_go` is partially unknown; it contains an implicit `Any`",
@@ -12115,6 +12038,13 @@
       "path": "src/hands/voice/portaudio.py",
       "name": "not-callable",
       "concise_description": "Expected `__getitem__` to be a callable, got `Never`",
+      "severity": "error"
+    },
+    {
+      "column": 49,
+      "path": "src/hands/voice/processortask.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `create_task` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -20287,24 +20217,17 @@
       "severity": "error"
     },
     {
-      "column": 35,
+      "column": 39,
       "path": "tests/test_attention.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 46,
+      "column": 50,
       "path": "tests/test_attention.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `keep` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/test_attention.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -20315,21 +20238,28 @@
       "severity": "error"
     },
     {
-      "column": 36,
+      "column": 17,
+      "path": "tests/test_attention.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 40,
       "path": "tests/test_attention.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `put` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 9,
+      "column": 13,
       "path": "tests/test_attention.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
-      "column": 9,
+      "column": 13,
       "path": "tests/test_attention.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
@@ -34945,6 +34875,27 @@
       "severity": "error"
     },
     {
+      "column": 38,
+      "path": "tests/test_delta.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 45,
+      "path": "tests/test_delta.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `snapshot` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/test_delta.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 32,
       "path": "tests/test_delta.py",
       "name": "partially-unknown-type",
@@ -41637,24 +41588,31 @@
       "severity": "error"
     },
     {
-      "column": 26,
+      "column": 30,
       "path": "tests/test_microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `setup` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 5,
+      "column": 9,
       "path": "tests/test_microphone.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
-      "column": 23,
+      "column": 28,
       "path": "tests/test_microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `cleanup` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 1,
+      "path": "tests/test_microphone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -41802,13 +41760,6 @@
       "path": "tests/test_microphone.py",
       "name": "protected-access",
       "concise_description": "Protected attribute `_captured` cannot be accessed outside of its defining class or a subclass",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -42012,6 +41963,20 @@
       "path": "tests/test_microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `reopen` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_microphone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `reopen` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "tests/test_microphone.py",
+      "name": "method-assign",
+      "concise_description": "Cannot assign to method `close`",
       "severity": "error"
     },
     {
@@ -42614,13 +42579,6 @@
       "path": "tests/test_microphone.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `Output` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -67653,6 +67611,20 @@
       "path": "tests/test_threads.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/test_threads.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "tests/test_threads.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

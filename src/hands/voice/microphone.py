@@ -28,7 +28,7 @@ import asyncio
 import queue
 import threading
 from collections import defaultdict, deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, aclosing
 from dataclasses import dataclass
 from datetime import timedelta
@@ -92,6 +92,7 @@ from hands.voice.floorcontrol import FloorControl, Framed
 from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice, Spoken
 from hands.voice.phone import Phone
 from hands.voice.portaudio import Channels, Lists, default_input, device_index, name_of
+from hands.voice.processortask import task_of
 from hands.voice.synthesis import Chunker, Chunking, Ended, Made, Piece, SpeakingIn, Syntheses, Synthesis, Taken
 from hands.voice.turnstop import TurnOpened
 
@@ -110,9 +111,9 @@ WRITE_AHEAD_SECS = 0.14
 # played as silence (underrun); and callbacks PortAudio flagged as underflowed, the device having played silence before them.
 PLAYOUT_COUNTS = ("pulled", "underrun", "underflowed")
 
-# How long a reopen may take before the run gives up on reopening in place. Closing a microphone whose device is
-# gone was measured at 2.7 to 3.7 s; a reopen that never finishes fails the run, which reads as down, and the next
-# `hands run` opens on the new defaults.
+# How long each step of a reopen, letting go of a stream or starting PortAudio again, may take before the run gives up
+# on reopening in place. Closing a microphone whose device is gone was measured at 2.7 to 3.7 s; a reopen that never
+# finishes fails the run, which reads as down, and the next `hands run` opens on the new defaults.
 REOPEN_DEADLINE = timedelta(seconds=10)
 
 # The devices a microphone is opened on when none is named: every choice automatic.
@@ -537,13 +538,7 @@ class Speaker(LocalAudioOutputTransport):
 
     def _failed(self, error: Exception) -> None:
         # On the device's thread, as the microphone's capture fails on its own.
-        _ended(self, self._fail, error)
-
-    async def _fail(self, error: Exception) -> None:
-        await self.push_error(
-            "the speaker stopped: its playout failed", exception=error, force_treat_as_permanent=True
-        )  # (untyped in Pipecat)
-        await self.push_frame(EndWorkerFrame(reason="the speaker's playout failed"), FrameDirection.UPSTREAM)
+        _ended(self, "the speaker stopped: its playout failed", error)
 
     @override
     async def cleanup(self) -> None:
@@ -832,7 +827,7 @@ class GatedMicrophone(LocalAudioInputTransport):
     @override
     async def start(self, frame: StartFrame) -> None:
         await super().start(frame)
-        self._forwarding = self.create_task(self._forward(), "the pipeline's input")  # (untyped in Pipecat)
+        self._forwarding = task_of(self, self._forward(), "the pipeline's input")
 
     @override
     async def set_transport_ready(self, frame: StartFrame) -> None:
@@ -853,7 +848,7 @@ class GatedMicrophone(LocalAudioInputTransport):
             # [LAW:no-silent-failure] this is the only path into the pipeline from either input: if it ended quietly,
             # hands would keep running with no audio input and no turn would end. The pipeline is ended instead, and the
             # run with it.
-            await self._fail("its input could not be forwarded", error)
+            await _end(self, "the microphone stopped: its input could not be forwarded", error)
 
     async def _stop_forwarding(self) -> None:
         """Push nothing more, as Pipecat stops its own audio task: after the pipeline's end, no processor would receive
@@ -908,34 +903,32 @@ class GatedMicrophone(LocalAudioInputTransport):
         except Exception as error:
             # [LAW:no-silent-failure] PyAudio would abort the stream on a raise and say so only on stderr, leaving
             # hands running deaf; the pipeline is ended instead, and the run with it.
-            _ended(self, partial(self._fail, "its capture failed"), error)
+            _ended(self, "the microphone stopped: its capture failed", error)
             return None, pyaudio.paAbort
         return None, pyaudio.paContinue
 
-    async def _fail(self, what: str, error: Exception) -> None:
-        """End the pipeline, saying the microphone stopped because `what` happened."""
-        await self.push_error(
-            f"the microphone stopped: {what}", exception=error, force_treat_as_permanent=True
-        )  # (untyped in Pipecat)
-        await self.push_frame(EndWorkerFrame(reason=f"the microphone stopped: {what}"), FrameDirection.UPSTREAM)
+
+async def _end(processor: FrameProcessor, stopped: str, error: Exception) -> None:
+    """End the pipeline `processor` is in, for the run to end with it, saying which device `stopped` and why.
+
+    [LAW:one-source-of-truth] the one ending of the speaker's and the microphone's, whose error and end say the same
+    words."""
+    await processor.push_error(stopped, exception=error, force_treat_as_permanent=True)  # (untyped in Pipecat)
+    await processor.push_frame(EndWorkerFrame(reason=stopped), FrameDirection.UPSTREAM)
 
 
-def _ended(
-    processor: FrameProcessor, fail: Callable[[Exception], Coroutine[object, object, None]], error: Exception
-) -> None:
-    """From a device's thread: the pipeline `processor` is in, ended by `fail(error)` on the loop, as a task of the
-    processor's own, which Pipecat holds and whose failure it says.
+def _ended(processor: FrameProcessor, stopped: str, error: Exception) -> None:
+    """From a device's thread: the pipeline `processor` is in, ended on the loop, as a task of the processor's own, which
+    Pipecat holds and whose failure it says.
 
     [LAW:single-enforcer] the one hop a device's failure takes to the pipeline, the speaker's and the microphone's."""
-    tell(processor.get_event_loop(), _ending, processor, fail, error)
+    tell(processor.get_event_loop(), _ending, processor, stopped, error)
 
 
-def _ending(
-    processor: FrameProcessor, fail: Callable[[Exception], Coroutine[object, object, None]], error: Exception
-) -> asyncio.Task[None]:
+def _ending(processor: FrameProcessor, stopped: str, error: Exception) -> asyncio.Task[None]:
     """The task, on the loop, that ends the pipeline: its coroutine is made where it runs, and none for a loop already
     closed."""
-    return cast("asyncio.Task[None]", processor.create_task(fail(error), "ending the pipeline"))  # (untyped in Pipecat)
+    return task_of(processor, _end(processor, stopped, error), "ending the pipeline")
 
 
 @dataclass(frozen=True)
@@ -1013,14 +1006,19 @@ class GatedAudioTransport(LocalAudioTransport):
         """Close both streams and PortAudio itself, and open them again where config.toml puts them on the devices as they are now."""
         # [LAW:no-ambient-temporal-coupling] the order is the mechanism. Detached first, so a write that comes
         # meanwhile finds no stream rather than the lost one. The speaker is let go of before the microphone,
-        # because stopping it is what releases a write blocked on a lost device. PortAudio is ended before it is
-        # started again, because it lists the devices only when it starts, and while one instance lives a new one
-        # still sees the device that is gone. Every step that talks to a device runs off the loop, inside the
-        # deadline, so a device that hangs stops neither the heartbeat nor the run's own stop.
+        # because stopping it is what releases a write blocked on a lost device, and the microphone whatever became
+        # of the speaker: a stream detached is held by nothing else, so one not let go of here never is. PortAudio is
+        # ended before it is started again, because it lists the devices only when it starts, and while one instance
+        # lives a new one still sees the device that is gone. Every step that talks to a device runs off the loop,
+        # inside a deadline of its own, so a device that hangs stops neither the heartbeat nor the run's own stop.
         speaker, microphone, ending = self._speaker.detach(), self._microphone.detach(), self._audio_now()
+        try:
+            async with self._clock.timeout(REOPEN_DEADLINE.total_seconds()):
+                await self._speaker.let_go(speaker)
+        finally:
+            async with self._clock.timeout(REOPEN_DEADLINE.total_seconds()):
+                await self._microphone.let_go(microphone)
         async with self._clock.timeout(REOPEN_DEADLINE.total_seconds()):
-            await self._speaker.let_go(speaker)
-            await self._microphone.let_go(microphone)
             started = await off_loop(lambda: self._start_again(ending), "starting PortAudio again")
         self.opened_on = started.placement
         # [LAW:one-source-of-truth] one PortAudio handle, shared by the transport and both sides; the ended one is dropped everywhere.

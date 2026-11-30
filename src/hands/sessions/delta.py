@@ -28,7 +28,7 @@ from loguru import logger
 from hands.clock import wait_all
 from hands.core.delta import Branched, Changed, Commit, Delta, PullRequested, Pushed
 from hands.core.session import SessionId
-from hands.sessions import child
+from hands.sessions import child, wide
 from hands.sessions.audit import Record, said
 from hands.sessions.child import Children
 from hands.sessions.hookconfig import POST_TIMEOUT_SECONDS
@@ -784,15 +784,26 @@ class Deltas:
     async def _git(self, cwd: Path, *args: str, env: Mapping[str, str] | None = None, deadline: float) -> str | None:
         """What one git command said, or None where git could not answer inside what is left of the deadline.
 
-        [LAW:no-silent-failure] a repository that cannot be read leaves the turn told without its delta and
-        says why in the log, rather than failing the summary of a turn that mostly happened elsewhere. The
-        deadline is the whole reading's, not this command's: five commands that each take a second are as
-        late as one that takes five, and it is the total a hook or a listener is waiting through.
+        [LAW:no-silent-failure] a repository that cannot be read leaves the turn told without its delta, rather
+        than failing the summary of a turn that mostly happened elsewhere, and says why on the event of the unit
+        reading it: a git that ran and did not answer in the `child.run` event its child writes as a part of that
+        unit's, and one there was no time left to run as a part of it, failed. The deadline is the whole
+        reading's, not this command's: five commands that each take a second are as late as one that takes
+        five, and it is the total a hook or a listener is waiting through.
         """
         left = deadline - self._clock.now()
         if left <= 0:
             count(git_unanswered=1)
-            logger.warning(f"there was no time left to run git {args[0]} in {cwd}, so the turn is told without it")
+            # [LAW:nothing-unseen] no child ran, so none writes an event: the command is the unit's part that failed.
+            wide.child(
+                f"git.{args[0]}",
+                wide.within(self._clock, wide.here()),
+                self._clock.wall(),
+                0.0,
+                "failed",
+                "no time was left to run it",
+                cwd=cwd,
+            )
             return None
         ran = await self._children.run(
             "git",
@@ -810,8 +821,8 @@ class Deltas:
                 logger.debug(f"git {args[0]} in {cwd} {child.said(ran)}")
                 return None
             case child.Ran() | child.NeverStarted() | child.Unreaped() | child.Lost():
+                # [LAW:one-source-of-truth] the child's own `child.run` event says how it ended, its command and where.
                 count(git_unanswered=1)
-                logger.error(f"git {args[0]} in {cwd} {child.said(ran)}, so the turn is told without it")
                 return None
 
     async def _waited(self, captures: Collection[Capture], deadline: float) -> float:

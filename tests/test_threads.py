@@ -4,16 +4,26 @@ thread-safe queue: what any thread puts is received on the loop, in the order pu
 import asyncio
 import threading
 from contextlib import aclosing
+from typing import override
 
 import pytest
 from conftest import logged, settled, taken
 
 from hands.sessions.audit import Logged
-from hands.threads import SerialThread, ThreadsafeQueue, tell
+from hands.threads import SerialThread, ThreadsafeQueue, settles_off_loop, tell
 
 
 def named(name: str) -> list[threading.Thread]:
     return [thread for thread in threading.enumerate() if thread.name == name]
+
+
+class Untimed(asyncio.SelectorEventLoop):
+    """A loop a test runs itself, whose scheduler reads no clock: what it runs waits on no time, so it needs none, and a
+    loop's own reads the machine's, which tests/clockwatch.py holds every test to."""
+
+    @override
+    def time(self) -> float:
+        return 0.0
 
 
 async def test_a_close_returns_once_everything_given_before_it_has_run_and_the_thread_has_ended() -> None:
@@ -181,11 +191,37 @@ async def test_a_callback_told_from_another_thread_runs_on_the_loop() -> None:
     assert on == [threading.main_thread()]
 
 
-def test_a_callback_told_to_a_loop_that_has_closed_is_let_go_of_and_said() -> None:
-    loop = asyncio.new_event_loop()
+def test_a_callback_told_to_a_loop_that_has_closed_is_let_go_of_and_said_by_its_name_alone() -> None:
+    """What it was given is never said: it may be a child's whole output, or the sound of every buffer captured."""
+    loop, ran = asyncio.new_event_loop(), list[str]()
     loop.close()
     with logged() as lines:
-        tell(loop, print, "a key pressed as the run ended")
-    assert [line.message if isinstance(line, Logged) else line for line in lines] == [
-        "<built-in function print> with ('a key pressed as the run ended',) came after its loop had closed, and was let go of"
-    ]
+        tell(loop, ran.append, "a key pressed as the run ended")
+    assert ran == []
+    [line] = lines
+    assert isinstance(line, Logged)
+    assert (line.level, repr(ran.append) in line.message, "a key pressed" in line.message) == ("warning", True, False)
+
+
+def test_work_off_the_loop_that_fails_after_its_loop_has_closed_says_so_with_what_it_raised() -> None:
+    """No copy onto the loop runs to say it, as one does for a waiter gone."""
+    loop, let_go = Untimed(), threading.Event()
+
+    def fails() -> None:
+        let_go.wait()
+        raise ValueError("no weights")
+
+    async def started() -> asyncio.Future[None]:
+        return settles_off_loop(fails, "orphaned")
+
+    waited = loop.run_until_complete(started())
+    loop.close()
+    [orphaned] = named("orphaned")
+    with logged() as lines:
+        let_go.set()
+        # The thread that ran the work said what became of it before it ended.
+        orphaned.join()
+    assert not waited.done()
+    [line] = lines
+    assert isinstance(line, Logged)
+    assert (line.level, "orphaned" in line.message, "no weights" in line.message) == ("error", True, True)

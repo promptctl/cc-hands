@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Literal, NoReturn, override
 
 import pytest
-from conftest import RealWall, new_sessions, patient
+from conftest import RealWall, events, new_sessions, patient
 from fakechildren import Programs, exited
 from loguru import logger
 
@@ -1053,6 +1053,27 @@ async def test_a_baseline_that_ran_out_of_time_reading_where_it_stands_is_no_bas
     [baseline] = [entry for entry in record if isinstance(entry, WideEvent) and entry.event == "delta.baseline"]
     assert baseline.facts["baselined"] is False
     assert baseline.counts["git_unanswered"] >= 1
+
+
+async def test_a_git_there_was_no_time_left_to_run_is_a_failed_part_of_its_units_event_saying_why(
+    tmp_path: Path,
+) -> None:
+    """No child ran, so no child's event says it: the git command is a part of the baseline's own event, failed."""
+    record: list[Entry] = []
+    clock = RealWall()
+    # A git asked is the test's mistake: there is no time left to run one.
+    deltas = patient(Stalled, record.append, Programs(), clock)
+    held = deltas.hold("baseline")
+    baselining = asyncio.create_task(deltas.snapshot(SID, tmp_path))
+    await held.reached.wait()
+    clock.advance(BASELINING)
+    held.released.set()
+    await baselining
+    [baseline] = events(record, "delta.baseline")
+    [unrun] = events(record, "git.rev-parse")
+    assert (baseline.facts["baselined"], baseline.counts["git_unanswered"]) == (False, 1)
+    assert (unrun.outcome, unrun.error, unrun.facts) == ("failed", "no time was left to run it", {"cwd": tmp_path})
+    assert (unrun.trace_id, unrun.parent_id) == (baseline.trace_id, baseline.span_id)
 
 
 class Unlocated(Deltas):

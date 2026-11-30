@@ -31,7 +31,7 @@ from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import annotate, begun, continuing, fail, unit
 from hands.voice.backlogpage import backlog_routes
-from hands.voice.bearerroute import refusal
+from hands.voice.bearerroute import REFUSED, refusal
 from hands.voice.brainpage import Watched, brain_routes
 from hands.voice.conversationpage import Conversation, conversation_routes
 from hands.voice.gallerypage import Gallery, gallery_routes
@@ -129,7 +129,7 @@ def phone_routes(clock: Clock, phone: Phone, token: str, record: Record) -> list
         remote = request.remote or "unknown"
         began = begun(clock)
         if (refused := refusal(request, token)) is not None:
-            call_ended(record, began, remote, None, CallRefused("offered without the phone's token"))
+            call_ended(record, began, remote, None, CallRefused(REFUSED))
             return refused
         try:
             offer = parse_offer(await request.json())

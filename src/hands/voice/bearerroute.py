@@ -18,6 +18,11 @@ Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 NO_TOKEN = "this page's address is missing the phone's token; open it from the address `hands phone` prints"
 
 
+# Why such a request was refused, as each record of a refusal says it: [LAW:one-source-of-truth] one wording, whichever
+# route refused it.
+REFUSED = "sent without the phone's token"
+
+
 def refusal(request: web.Request, token: str) -> web.Response | None:
     """The answer to a page's request that does not carry the phone's token, a 401; None to one that does.
 
@@ -37,7 +42,7 @@ def bearer_only(
         async def handled(request: web.Request) -> web.StreamResponse:
             with unit(event, record, begun(clock), counts):
                 if (refused := refusal(request, token)) is not None:
-                    fail("asked without the phone's token")
+                    fail(REFUSED)
                     return refused
                 return await handler(request)
 
