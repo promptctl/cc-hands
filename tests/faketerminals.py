@@ -14,8 +14,8 @@ from hands.core.effects import Command, Fritter, Input, Key, Text
 from hands.core.front import FrontUnread
 from hands.core.session import Keystroke
 from hands.core.tmux import Listed, Pane, Server, Unanswered
-from hands.sessions.panes import socket_directory
 from hands.sessions import child
+from hands.sessions.panes import socket_directory
 from hands.sessions.screen import FrontApp, FrontTab
 from hands.sessions.terminals import Dead, Opened, PaneState, Unconfirmed, Unopened, Untyped
 

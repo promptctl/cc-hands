@@ -33,7 +33,7 @@ def test_claude_codes_state_for_an_environment_naming_neither_its_config_directo
 
 
 def _written(tmp_path: Path, state: object) -> Path:
-    (path := tmp_path / ".claude.json").write_text(json.dumps(state))
+    _ = (path := tmp_path / ".claude.json").write_text(json.dumps(state))
     return path
 
 
@@ -64,7 +64,7 @@ def test_a_folder_is_trusted_where_claude_code_recorded_it_or_a_folder_above_it_
 
 def test_a_state_that_is_not_there_is_absent_and_one_that_does_not_parse_unread(tmp_path: Path) -> None:
     assert read(tmp_path / ".claude.json", Path("/code")) == Absent()
-    (tmp_path / ".claude.json").write_text("{not json")
+    _ = (tmp_path / ".claude.json").write_text("{not json")
     assert isinstance(read(tmp_path / ".claude.json", Path("/code")), Unread)
 
 

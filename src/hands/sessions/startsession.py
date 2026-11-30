@@ -17,10 +17,10 @@ from hands.clock import Clock
 from hands.core.session import Membership, SessionId
 from hands.core.tmux import Unanswered
 from hands.sessions import audit, wide
-from hands.sessions.home import HOME_VARIABLE, Home
 from hands.sessions.child import Exited, Signalled, said
 from hands.sessions.claudestate import FirstScreen, first_screen, held_at, read, state_file, unreadable, untold
 from hands.sessions.files import Unread
+from hands.sessions.home import HOME_VARIABLE, Home
 from hands.sessions.processes import Process, Processes, StartedAs, TableRefused, Undescribed, ancestors, table_of
 from hands.sessions.terminals import Dead, Opened, Terminals, UnknownSignal, Unopened
 from hands.sessions.untap import untap_script, untapped
@@ -271,12 +271,12 @@ def _unjoined(folder: Path, where: str, holding: tuple[FirstScreen | None, Path]
     waited = f"`claude` in {folder} has not joined hands in {JOIN_SECONDS:.0f} seconds"
     still = f"{waited}, and is still running in {where}"
     match holding:
-        case (FirstScreen() as screen, path):
-            return f"{waited}: {held_at(screen, folder, path)}, in {where}"
-        case (None, _):
-            return still
         case Unread(reason=reason):
             return f"{still}; {untold(reason)}"
+        case (None, _):
+            return still
+        case (screen, path):
+            return f"{waited}: {held_at(screen, folder, path)}, in {where}"
 
 
 async def _table(processes: Processes) -> dict[int, Process]:

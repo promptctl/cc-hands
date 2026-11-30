@@ -12,6 +12,7 @@ from conftest import settled, taken
 from fakechildren import FakeChildren, exited
 from fakeprocesses import KILL, LAUNCHD, PROC_PID, FakeProcesses, Group, RefusingTable, Running, processes
 from fakepseudoterminals import Exits, FakePseudoterminals, Hangs
+
 from hands.brain.configdir import Unstartable
 from hands.brain.process import (
     PANE_LOOK_SECONDS,

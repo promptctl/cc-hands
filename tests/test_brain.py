@@ -61,8 +61,8 @@ from hands.brain.process import (
     Brain,
     BrainAnswered,
     BrainEnded,
-    BrainGone,
     BrainEnding,
+    BrainGone,
     BrainStopped,
     BrainUp,
     Fresh,
@@ -73,8 +73,8 @@ from hands.brain.process import (
     NotLoggedIn,
     Resumed,
     Station,
-    StopUnrecorded,
     StoppedByHands,
+    StopUnrecorded,
     Untaken,
     _child_of,
     brain_session,
@@ -1981,11 +1981,14 @@ async def test_the_brains_exit_is_its_fritters_status_whether_it_ends_itself_or_
     )
     assert (await exited.exit, exited.err) == (FritterEnded(Exited(3)), "said on stderr")
     # What the pane drew is kept nowhere: no file of the brain's workspace holds it.
-    assert [
-        path.name
-        for path in workspace.iterdir()
-        if path.is_file() and "drawn on the pane" in path.read_text(errors="replace")
-    ] == []
+    holding = await asyncio.to_thread(
+        lambda: [
+            path.name
+            for path in workspace.iterdir()
+            if path.is_file() and "drawn on the pane" in path.read_text(errors="replace")
+        ]
+    )
+    assert holding == []
     (workspace / "status").unlink()
     (workspace / "pane").unlink()
     ended = await in_tmux(
@@ -2200,7 +2203,7 @@ async def test_a_conversation_the_brain_cannot_come_up_in_is_let_go_so_the_next_
         return panes[-1]
 
     monkeypatch.setattr("hands.brain.process.in_tmux", recording)
-    with pytest.raises(Unstartable, match="^the brain exited 0 while "):
+    with pytest.raises(Unstartable, match=r"^the brain exited 0 while "):
         await launched_brain(
             Held(lambda: bool(panes) and panes[0].exit.done()),
             replace(launch(tmp_path), conversation=conversation(brain, SessionId("n1"))),
@@ -2930,6 +2933,7 @@ class Held(SystemClock):
         self._held: float | None = None
         self._went: float | None = None
 
+    @override
     def now(self) -> float:
         now = super().now()
         if self._held is None:

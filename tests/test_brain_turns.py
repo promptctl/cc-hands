@@ -70,9 +70,9 @@ from hands.brain.process import (
     Unkilled,
     Unreadable,
     Untaken,
-    brain_ending,
-    brain_ended,
     _Turn,
+    brain_ended,
+    brain_ending,
 )
 from hands.brain.session import BrainSession
 from hands.core.effects import (
@@ -117,12 +117,12 @@ from hands.core.wire import MainTurn, Sent
 from hands.daemon import readiness
 from hands.sessions import heartbeat, statusfile
 from hands.sessions.audit import Entry, LoginReported, Record
+from hands.sessions.child import Exited, Signalled
+from hands.sessions.files import Unread
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import BRAIN_HOOKS
 from hands.sessions.hooks import hook_output
 from hands.sessions.payload import Rejected
-from hands.sessions.child import Exited, Signalled
-from hands.sessions.files import Unread
 from hands.sessions.reader import Reader
 from hands.sessions.terminals import Untyped
 from hands.sessions.tmux import tmux_key
@@ -354,11 +354,7 @@ async def test_a_turn_not_taken_on_a_screen_that_then_cannot_be_read_says_why_it
     asking = asyncio.ensure_future(brain.ask("and now?", unasked))
     await passed(clock, SETTLE_SECONDS)
     await until(lambda: len(keys.pressed) == 1)
-
-    async def gone() -> str:
-        raise BrainGone("the brain's pane is gone")
-
-    keys.screen = gone
+    keys.unreadable = BrainGone("the brain's pane is gone")
     clock.advance_to(TAKE_SECONDS)
     with pytest.raises(Untaken) as untaken:
         await asking
@@ -777,22 +773,23 @@ async def test_a_brain_whose_pane_could_not_be_ended_is_let_go_of_its_turns_fail
     _took(brain, "n1", NOTICE)
     (notified,) = brain._claude_turns.opened_itself
     await brain.stop()
-    said = f"hands let go of its pane: {let_go.reason}"
-    # Whoever waits on the brain, or asks it, once it is stopped is told why too.
+    said = brain_ended(let_go)
+    # Whoever waits on the brain, or asks it, once it is stopped is told why too, in the one wording of its end.
     assert (
         await brain.exited(),
         str(notified.ended.exception()),
         listener.let_go,
         (tmp_path / "sockets").exists(),
-    ) == (let_go, f"the brain ended before it answered: {said}", True, False)
-    with pytest.raises(BrainGone, match=re.escape(f"the brain had ended before it was asked: {said}")):
+    ) == (let_go, f"{said} before it answered", True, False)
+    with pytest.raises(BrainGone, match=re.escape(f"{said} before it was asked")):
         await brain.ask("hello", unasked)
+    # The pane's end is the brain's run's to say, and only its.
     [shutdown], [run] = events(recorded, "brain.shutdown"), events(recorded, "brain.run")
     assert (run.outcome, run.facts["unkilled"], shutdown.outcome, shutdown.facts) == (
         "ok",
         let_go.reason,
         "ok",
-        {"interrupted": False, "waited_on": 0, "pane": "unkilled", "unkilled": let_go.reason, "waited_after_exit": 0},
+        {"interrupted": False, "waited_on": 0, "waited_after_exit": 0},
     )
 
 
@@ -1419,6 +1416,8 @@ class _Keys:
         self.looked = 0
         # A screen a test draws in place of Claude Code's, None while Claude Code's is shown.
         self.drawn: str | None = None
+        # Why its screen cannot be read, as a pane that has gone gives: None while it can be.
+        self.unreadable: BrainGone | None = None
         # What its fritter wrote to its stderr, or why it could not be read.
         self.err: str | Unread = ""
         # What each key does in the typist's thread once it is pressed and before it is answered: a gate holds it, a
@@ -1446,6 +1445,8 @@ class _Keys:
         self.exit.set_result(self.ends)
 
     async def screen(self) -> str:
+        if self.unreadable is not None:
+            raise self.unreadable
         self.looked += 1
         return f"{DRAWN}\n{self.claude_code.shown() if self.drawn is None else self.drawn}"
 

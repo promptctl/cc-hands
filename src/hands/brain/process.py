@@ -754,7 +754,7 @@ class InTmux:
         try:
             with (self._workspace / "err").open("rb") as err:
                 # Only the end is read: a brain that ran for days may have written much more than is said of it.
-                err.seek(max(0, err.seek(0, os.SEEK_END) - ERR_CHARS * 4))
+                _ = err.seek(max(0, err.seek(0, os.SEEK_END) - ERR_CHARS * 4))
                 return tail(err.read().decode(errors="replace"))
         except FileNotFoundError:
             return ""
@@ -1052,7 +1052,9 @@ class Untaken(Exception):
     """The brain was not typed a turn within its take, or was typed one and never took it: it is on a screen that is not
     its input. `found` is what the take's last look found: never the screen, so no error can quote one."""
 
-    found: Found | BrainGone | None
+    def __init__(self, said: str, found: Found | BrainGone | None) -> None:
+        super().__init__(said)
+        self.found = found
 
 
 class TypedNothing(Untaken):
@@ -1072,8 +1074,7 @@ class TypedNothing(Untaken):
             if found == "no_input"
             else ""
         )
-        super().__init__(f"the brain was typed no turn in {take:g}s: {looked}{hint}")
-        self.found = found
+        super().__init__(f"the brain was typed no turn in {take:g}s: {looked}{hint}", found)
 
 
 class NotTaken(Untaken):
@@ -1085,9 +1086,8 @@ class NotTaken(Untaken):
 
     def __init__(self, take: float, found: Found | BrainGone) -> None:
         super().__init__(
-            f"the brain did not take the turn typed into it in {take:g}s; a look then found {_finding(found)}"
+            f"the brain did not take the turn typed into it in {take:g}s; a look then found {_finding(found)}", found
         )
-        self.found = found
 
 
 def _finding(found: Found | BrainGone) -> str:

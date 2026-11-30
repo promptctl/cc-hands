@@ -15,10 +15,11 @@ import numpy as np
 import pytest
 from aiortc import RTCPeerConnection
 from aiortc.exceptions import InvalidStateError
-from fakeparties import main_on_fakes
 from fakechildren import FakeChildren
+from fakeparties import main_on_fakes
 from fakeprocesses import FakeProcesses, Running, processes
 from fakepseudoterminals import FIRST_PID, Exits, FakePseudoterminals, Hangs, Outlives
+
 from hands.clock import SYSTEM
 from hands.core.effects import Fritter, Summarise, Text, ToldByStop, Type
 from hands.core.session import PromptId, PromptText, SessionId
@@ -53,8 +54,8 @@ from hands.sessions.home import Home
 from hands.sessions.liveness import live
 from hands.sessions.startsession import joined
 from hands.sessions.wide import Fact, Outcome, WideEvent, begun, unit
-from hands.voice import transcription
 from hands.virtualclock import VirtualClock
+from hands.voice import transcription
 from hands.voice.mlxthread import OnMLX
 
 SESSION = SessionId("5086f176-e3cf-4222-bdb9-d7993c507d33")
@@ -311,7 +312,7 @@ async def test_a_smoke_session_that_never_joins_is_said_with_the_first_screen_cl
     user.mkdir()
     held = user / ".claude.json"
     if state is not None:
-        held.write_text(json.dumps(state).replace("{folder}", str(folder)))
+        _ = held.write_text(json.dumps(state).replace("{folder}", str(folder)))
     environment = {"PATH": "/usr/bin", "HOME": str(user)}
     terminals = FakePseudoterminals({"claude": Hangs()})
     session = await terminals.start(["claude"], folder, environment)
@@ -448,7 +449,7 @@ def test_a_smoke_session_hands_could_not_reap_is_said_whatever_else_failed_the_r
     )
     real = tmp_path / "real" / "claude"
     real.parent.mkdir()
-    real.write_text("#!/bin/sh\n")
+    _ = real.write_text("#!/bin/sh\n")
     real.chmod(0o755)
 
     def unloaded(_on: OnMLX, _weights: Path) -> None:

@@ -36,8 +36,8 @@ from hands.brain.process import starting_settings, workdir
 from hands.brain.stage import BrainStage
 from hands.clock import SYSTEM
 from hands.core.attention import Attention
-from hands.core.screen import plain
 from hands.core.runningon import FoundOn
+from hands.core.screen import plain
 from hands.core.session import Runnable
 from hands.core.wire import SIDE_QUESTION_OPENING, Exchanged, Observed, Sent
 from hands.daemon.run import mind

@@ -1471,14 +1471,14 @@
       "severity": "error"
     },
     {
-      "column": 43,
+      "column": 72,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 48,
+      "column": 77,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `_end` is partially unknown; it contains an implicit `Any`",
@@ -1751,35 +1751,28 @@
       "severity": "error"
     },
     {
-      "column": 49,
+      "column": 53,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 54,
+      "column": 58,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_at_prompt` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `_look` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 35,
+      "column": 39,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 208,
-      "path": "src/hands/brain/process.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_shown` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
+      "column": 40,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `_emptied` is partially unknown; it contains an implicit `Any`",
@@ -1800,10 +1793,10 @@
       "severity": "error"
     },
     {
-      "column": 36,
+      "column": 35,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_shown` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `_looked` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -1814,21 +1807,21 @@
       "severity": "error"
     },
     {
-      "column": 57,
+      "column": 63,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `screen` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 51,
+      "column": 64,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `screen` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 45,
+      "column": 53,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `screen` is partially unknown; it contains an implicit `Any`",
@@ -1968,7 +1961,7 @@
       "severity": "error"
     },
     {
-      "column": 66,
+      "column": 44,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
@@ -2199,7 +2192,7 @@
       "severity": "error"
     },
     {
-      "column": 75,
+      "column": 44,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -2248,7 +2241,7 @@
       "severity": "error"
     },
     {
-      "column": 50,
+      "column": 53,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -2290,7 +2283,7 @@
       "severity": "error"
     },
     {
-      "column": 41,
+      "column": 19,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
@@ -4026,7 +4019,7 @@
       "severity": "error"
     },
     {
-      "column": 24,
+      "column": 51,
       "path": "src/hands/daemon/run.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `exited` is partially unknown; it contains an implicit `Any`",
@@ -4859,14 +4852,14 @@
       "severity": "error"
     },
     {
-      "column": 33,
+      "column": 29,
       "path": "src/hands/daemon/smoke.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 9,
+      "column": 64,
       "path": "src/hands/daemon/smoke.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -6665,41 +6658,6 @@
       "severity": "error"
     },
     {
-      "column": 35,
-      "path": "src/hands/sessions/pseudoterminal.py",
-      "name": "partially-unknown-type",
-      "concise_description": "This expression's type is partially unknown; it contains an implicit `Any`. Please provide an explicit type annotation.",
-      "severity": "error"
-    },
-    {
-      "column": 41,
-      "path": "src/hands/sessions/pseudoterminal.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_shown` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 31,
-      "path": "src/hands/sessions/pseudoterminal.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 36,
-      "path": "src/hands/sessions/pseudoterminal.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_shown` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 43,
-      "path": "src/hands/sessions/pseudoterminal.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `decode` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 36,
       "path": "src/hands/sessions/pseudoterminal.py",
       "name": "partially-unknown-type",
@@ -7351,20 +7309,6 @@
       "severity": "error"
     },
     {
-      "column": 138,
-      "path": "src/hands/sessions/startsession.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `tail` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 171,
-      "path": "src/hands/sessions/startsession.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `shown` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 51,
       "path": "src/hands/sessions/statusfile.py",
       "name": "explicit-any-use",
@@ -7593,27 +7537,6 @@
       "path": "src/hands/sessions/tmux.py",
       "name": "unused-parameter",
       "concise_description": "Parameter `pane` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 26,
-      "path": "src/hands/sessions/tmux.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `socket` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 40,
-      "path": "src/hands/sessions/tmux.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `pane` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 51,
-      "path": "src/hands/sessions/tmux.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `lines` is unused",
       "severity": "error"
     },
     {
@@ -17074,6 +16997,13 @@
       "severity": "error"
     },
     {
+      "column": 37,
+      "path": "tests/pinnedbrain.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `screen` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 20,
       "path": "tests/pinnedbrain.py",
       "name": "partially-unknown-type",
@@ -17102,17 +17032,17 @@
       "severity": "error"
     },
     {
-      "column": 16,
-      "path": "tests/pinnedbrain.py",
-      "name": "no-any-return-explicit",
-      "concise_description": "Returning Any from function declared to return \"str\"",
-      "severity": "error"
-    },
-    {
-      "column": 31,
+      "column": 22,
       "path": "tests/pinnedbrain.py",
       "name": "explicit-any-use",
-      "concise_description": "The type of attribute `shown` is an explicit `Any`",
+      "concise_description": "The type of this argument is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 43,
+      "path": "tests/pinnedbrain.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `screen` is an explicit `Any`",
       "severity": "error"
     },
     {
@@ -17760,28 +17690,7 @@
       "severity": "error"
     },
     {
-      "column": 38,
-      "path": "tests/terminalscontract.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `tail` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 45,
-      "path": "tests/terminalscontract.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `window` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 73,
-      "path": "tests/terminalscontract.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `window` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 101,
+      "column": 56,
       "path": "tests/terminalscontract.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `window` is partially unknown; it contains an implicit `Any`",
@@ -17792,6 +17701,13 @@
       "path": "tests/terminalscontract.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `state` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `end` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -17851,24 +17767,10 @@
       "severity": "error"
     },
     {
-      "column": 35,
+      "column": 37,
       "path": "tests/terminalscontract.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `shown` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 35,
-      "path": "tests/terminalscontract.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `tail` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 46,
-      "path": "tests/terminalscontract.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `tail` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -17974,20 +17876,6 @@
       "path": "tests/terminalscontract.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `shown` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/terminalscontract.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "tests/terminalscontract.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `tail` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -23983,6 +23871,13 @@
       "severity": "error"
     },
     {
+      "column": 1,
+      "path": "tests/test_brain.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 21,
       "path": "tests/test_brain.py",
       "name": "unused-parameter",
@@ -24550,6 +24445,13 @@
       "severity": "error"
     },
     {
+      "column": 29,
+      "path": "tests/test_brain.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 21,
       "path": "tests/test_brain.py",
       "name": "partially-unknown-type",
@@ -24760,13 +24662,6 @@
       "severity": "error"
     },
     {
-      "column": 56,
-      "path": "tests/test_brain.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 1,
       "path": "tests/test_brain.py",
       "name": "partially-unknown-type",
@@ -24785,6 +24680,13 @@
       "path": "tests/test_brain.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 56,
+      "path": "tests/test_brain.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -25537,7 +25439,7 @@
       "severity": "error"
     },
     {
-      "column": 85,
+      "column": 110,
       "path": "tests/test_brain_pane.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `start` is partially unknown; it contains an implicit `Any`",
@@ -25859,6 +25761,20 @@
       "severity": "error"
     },
     {
+      "column": 36,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 42,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ask` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 22,
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
@@ -25870,6 +25786,90 @@
       "path": "tests/test_brain_turns.py",
       "name": "method-assign",
       "concise_description": "Cannot assign to method `press`",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 42,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ask` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 42,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ask` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 42,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ask` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 42,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ask` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 42,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ask` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -27473,6 +27473,41 @@
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 42,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ask` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 1,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `exited` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/test_brain_turns.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `exited` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -29244,6 +29279,13 @@
       "path": "tests/test_child.py",
       "name": "unused-parameter",
       "concise_description": "Parameter `kernel` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_child.py",
+      "name": "protected-access",
+      "concise_description": "Protected attribute `_after` cannot be accessed outside of its defining class or a subclass",
       "severity": "error"
     },
     {
@@ -45130,6 +45172,20 @@
       "severity": "error"
     },
     {
+      "column": 23,
+      "path": "tests/test_pages.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `evaluate` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "tests/test_pages.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `open` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 54,
       "path": "tests/test_pages.py",
       "name": "partially-unknown-type",
@@ -46912,6 +46968,13 @@
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 1,
+      "path": "tests/test_phone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -53271,13 +53334,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "tests/test_pseudoterminals_contract_spawned.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
       "column": 66,
       "path": "tests/test_pushtotalk.py",
       "name": "partially-unknown-type",
@@ -56477,6 +56533,41 @@
       "severity": "error"
     },
     {
+      "column": 1,
+      "path": "tests/test_smoke.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "tests/test_smoke.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `start` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 37,
+      "path": "tests/test_smoke.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 43,
+      "path": "tests/test_smoke.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_joined` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_smoke.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 42,
       "path": "tests/test_smoke.py",
       "name": "explicit-any",
@@ -56527,6 +56618,34 @@
     },
     {
       "column": 48,
+      "path": "tests/test_smoke.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 48,
+      "path": "tests/test_smoke.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 43,
+      "path": "tests/test_smoke.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_smoke.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `smoke` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
       "path": "tests/test_smoke.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -60936,6 +61055,13 @@
       "severity": "error"
     },
     {
+      "column": 1,
+      "path": "tests/test_startsession.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 14,
       "path": "tests/test_startsession.py",
       "name": "unused-parameter",
@@ -60943,24 +61069,59 @@
       "severity": "error"
     },
     {
-      "column": 57,
+      "column": 26,
       "path": "tests/test_startsession.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `start` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 64,
+      "column": 53,
       "path": "tests/test_startsession.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `start` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 15,
+      "column": 52,
       "path": "tests/test_startsession.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `starts` is unused",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "tests/test_startsession.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `start` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 52,
+      "path": "tests/test_startsession.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "tests/test_startsession.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `start` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 52,
+      "path": "tests/test_startsession.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "tests/test_startsession.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `start` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -60982,6 +61143,20 @@
       "path": "tests/test_startsession.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 29,
+      "path": "tests/test_startsession.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 29,
+      "path": "tests/test_startsession.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -67320,6 +67495,20 @@
       "severity": "error"
     },
     {
+      "column": 32,
+      "path": "tests/test_terminal_contract_pinned.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 37,
+      "path": "tests/test_terminal_contract_pinned.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_dialog_up` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 26,
       "path": "tests/test_terminal_contract_pinned.py",
       "name": "partially-unknown-type",
@@ -67348,10 +67537,38 @@
       "severity": "error"
     },
     {
+      "column": 77,
+      "path": "tests/test_terminal_contract_pinned.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `screen` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 45,
+      "path": "tests/test_terminal_contract_pinned.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `screen` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 26,
       "path": "tests/test_terminal_contract_pinned.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "tests/test_terminal_contract_pinned.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "tests/test_terminal_contract_pinned.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `screen` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -67758,6 +67975,27 @@
       "path": "tests/test_tmux.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `type` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 1,
+      "path": "tests/test_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "tests/test_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `state` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "tests/test_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `state` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

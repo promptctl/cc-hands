@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
 from fakechildren import NOT_THERE, FakeChildren
 from fakeprocesses import FakeProcesses, Running, processes
 from faketerminals import FakePane, FakeServer, FakeTerminals, Wedged
@@ -292,7 +291,7 @@ async def _unjoined(
     while starts.clock.at - started_at <= JOIN_SECONDS:
         await starts.clock.sleeping(starts.clock.at + LOOK_SECONDS)
         starts.clock.advance(LOOK_SECONDS)
-    error = (await answer)["error"]
+    error: str = (await answer)["error"]
     assert "Do you trust" not in json.dumps(started(starts.home))
     return folder, error, in_pane(starts)
 
@@ -300,7 +299,7 @@ async def _unjoined(
 def _state_in(home: Path, state: object) -> dict[str, str]:
     """An environment whose Claude Code keeps `state` as its .claude.json, in `home`."""
     home.mkdir(exist_ok=True)
-    (home / ".claude.json").write_text(json.dumps(state))
+    _ = (home / ".claude.json").write_text(json.dumps(state))
     return {"PATH": "/usr/bin", "HOME": str(home)}
 
 
@@ -337,7 +336,8 @@ async def test_a_claude_unjoined_in_a_folder_claude_code_trusts_claims_no_first_
     tmp_path: Path,
 ) -> None:
     # Trusted as Claude Code records it: the folder or one above it.
-    environment = _state_in(tmp_path / "home", _onboarded({str(tmp_path.resolve()): {"hasTrustDialogAccepted": True}}))
+    trusted = await asyncio.to_thread(tmp_path.resolve)
+    environment = _state_in(tmp_path / "home", _onboarded({str(trusted): {"hasTrustDialogAccepted": True}}))
     folder, error, where = await _unjoined(tmp_path, environment)
     assert error == f"`claude` in {folder} has not joined hands in 30 seconds, and is still running in {where}"
 
@@ -357,7 +357,8 @@ async def test_a_claude_unjoined_in_a_window_a_running_tmux_server_gave_its_own_
     tmp_path: Path,
 ) -> None:
     # hands' own state trusts the folder; the server's, which its window's claude runs on, trusts nothing.
-    ours = _state_in(tmp_path / "home", _onboarded({str(tmp_path.resolve()): {"hasTrustDialogAccepted": True}}))
+    trusted = await asyncio.to_thread(tmp_path.resolve)
+    ours = _state_in(tmp_path / "home", _onboarded({str(trusted): {"hasTrustDialogAccepted": True}}))
     theirs = _state_in(tmp_path / "server", _onboarded({}))
 
     def on_the_servers(starts: Starts, pane: FakePane) -> None:
