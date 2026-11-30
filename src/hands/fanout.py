@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 
 class Fanout[Item]:
     """Each item published, to every listener subscribed as it is, in the order published. Published on the loop; a thread
-    publishes through `loop.call_soon_threadsafe`. What a listener has yet to read waits for it unbounded, so a listener
+    publishes through `hands.threads.tell`. What a listener has yet to read waits for it unbounded, so a listener
     that stops reading is to leave its subscription."""
 
     def __init__(self) -> None:

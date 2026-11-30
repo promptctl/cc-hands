@@ -18,21 +18,28 @@ Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 NO_TOKEN = "this page's address is missing the phone's token; open it from the address `hands phone` prints"
 
 
+def refusal(request: web.Request, token: str) -> web.Response | None:
+    """The answer to a page's request that does not carry the phone's token, a 401; None to one that does.
+
+    [LAW:single-enforcer] the one place a page's request is held to the phone's token, and the one refusal of one
+    without it: the routes `bearer_only` guards, and the phone's offer (`hands.voice.phonepage`), whose event is the
+    call's.
+    """
+    return None if bears(request.headers.get("Authorization", ""), token) else web.Response(status=401, text=NO_TOKEN)
+
+
 def bearer_only(
     clock: Clock, event: str, record: Record, token: str, counts: tuple[str, ...] = ()
 ) -> Callable[[Handler], Handler]:
     """`handler` run as the unit of work `event` for a request that carries the phone's token; one that does not is
-    refused with a 401, and its event says so.
-
-    [LAW:single-enforcer] the one place a page's route checks the token.
-    """
+    given its `refusal`, and its event says so."""
 
     def wrapped(handler: Handler) -> Handler:
         async def handled(request: web.Request) -> web.StreamResponse:
             with unit(event, record, begun(clock), counts):
-                if not bears(request.headers.get("Authorization", ""), token):
+                if (refused := refusal(request, token)) is not None:
                     fail("asked without the phone's token")
-                    return web.Response(status=401, text=NO_TOKEN)
+                    return refused
                 return await handler(request)
 
         return handled

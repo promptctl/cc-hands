@@ -10914,13 +10914,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "src/hands/voice/keys.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Handle` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
       "column": 5,
       "path": "src/hands/voice/keys.py",
       "name": "unused-call-result",
@@ -11075,21 +11068,14 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "src/hands/voice/microphone.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Future[None]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 42,
+      "column": 67,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 47,
+      "column": 72,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `_fail` is partially unknown; it contains an implicit `Any`",
@@ -11327,21 +11313,14 @@
       "severity": "error"
     },
     {
-      "column": 13,
-      "path": "src/hands/voice/microphone.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Future[None]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 46,
+      "column": 67,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 51,
+      "column": 72,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `_fail` is partially unknown; it contains an implicit `Any`",
@@ -47241,6 +47220,13 @@
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 43,
+      "path": "tests/test_phone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `text` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

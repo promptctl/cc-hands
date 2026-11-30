@@ -24,7 +24,6 @@ from typing import Never
 from aiohttp import web
 
 from hands.clock import Clock
-from hands.core.bearer import bears
 from hands.sessions.audit import Record
 from hands.sessions.backlog import Lit
 from hands.sessions.child import Children
@@ -32,6 +31,7 @@ from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import annotate, begun, continuing, fail, unit
 from hands.voice.backlogpage import backlog_routes
+from hands.voice.bearerroute import refusal
 from hands.voice.brainpage import Watched, brain_routes
 from hands.voice.conversationpage import Conversation, conversation_routes
 from hands.voice.gallerypage import Gallery, gallery_routes
@@ -128,11 +128,9 @@ def phone_routes(clock: Clock, phone: Phone, token: str, record: Record) -> list
     async def offered(request: web.Request) -> web.Response:
         remote = request.remote or "unknown"
         began = begun(clock)
-        if not bears(request.headers.get("Authorization", ""), token):
+        if (refused := refusal(request, token)) is not None:
             call_ended(record, began, remote, None, CallRefused("offered without the phone's token"))
-            return web.Response(
-                status=401, text="this page's address is missing the phone's token; open it from `hands phone`"
-            )
+            return refused
         try:
             offer = parse_offer(await request.json())
         except (Rejected, json.JSONDecodeError) as error:

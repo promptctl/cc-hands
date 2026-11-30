@@ -537,7 +537,7 @@ class Speaker(LocalAudioOutputTransport):
 
     def _failed(self, error: Exception) -> None:
         # On the device's thread, as the microphone's capture fails on its own.
-        asyncio.run_coroutine_threadsafe(self._fail(error), self.get_event_loop())
+        tell(self.get_event_loop(), lambda: asyncio.ensure_future(self._fail(error)))
 
     async def _fail(self, error: Exception) -> None:
         await self.push_error(
@@ -897,7 +897,7 @@ class GatedMicrophone(LocalAudioInputTransport):
         except Exception as error:
             # [LAW:no-silent-failure] PyAudio would abort the stream on a raise and say so only on stderr, leaving
             # hands running deaf; the pipeline is ended instead, and the run with it.
-            asyncio.run_coroutine_threadsafe(self._fail("its capture failed", error), self.get_event_loop())
+            self._failed("its capture failed", error)
             return None, pyaudio.paAbort
         # [LAW:single-enforcer] the gate alone decides which input the pipeline and the wake-word trigger receive:
         # while hands is at the phone, no desk frame enters the pipeline, so its input is the phone's unbroken, and the
@@ -911,6 +911,10 @@ class GatedMicrophone(LocalAudioInputTransport):
                 overheard = bytes(len(cancelled.audio))
         tell(self.get_event_loop(), self._overheard.publish, overheard)
         return None, pyaudio.paContinue
+
+    def _failed(self, what: str, error: Exception) -> None:
+        # On the audio thread: the pipeline is ended on the loop.
+        tell(self.get_event_loop(), lambda: asyncio.ensure_future(self._fail(what, error)))
 
     async def _fail(self, what: str, error: Exception) -> None:
         """End the pipeline, saying the microphone stopped because `what` happened."""

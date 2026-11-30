@@ -13,7 +13,7 @@ from typing import Protocol
 from hands.clock import Clock
 from hands.sessions.audit import Record
 from hands.sessions.wide import annotate, begun, unit
-from hands.threads import off_loop
+from hands.threads import off_loop, tell
 from hands.voice.coreaudio import device_changes
 from hands.voice.devicechoice import Placement
 from hands.voice.microphone import Devices
@@ -103,6 +103,6 @@ async def follow_devices(
     await started.wait()
     loop = asyncio.get_running_loop()
     changes = asyncio.Event()
-    with device_changes(lambda: loop.call_soon_threadsafe(changes.set)):
+    with device_changes(lambda: tell(loop, changes.set)):
         # Read off the loop: CoreAudio answers under a lock it may be holding while it tears down a device that is gone.
         await follow(clock, changes, lambda: off_loop(audio.wanted, "reading the audio devices"), audio, say, record)

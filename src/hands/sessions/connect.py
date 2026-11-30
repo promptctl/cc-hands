@@ -21,11 +21,10 @@ from typing import Literal, cast
 
 import aiohttp
 from aiohttp import web
-from loguru import logger
 from yarl import URL
 
 from hands.clock import Clock
-from hands.sessions.audit import Record
+from hands.sessions.audit import Record, said
 from hands.sessions.authority import Authority, Uninterceptable
 from hands.sessions.takeover import TlsRefused, streamed, tls_ended
 from hands.sessions.wide import annotate, begun, count, fail, unit
@@ -207,9 +206,9 @@ class Connects:
                     if isinstance(error, TimeoutError)
                     else str(error)
                 )
-                said = f"a client of hands' proxy did not finish TLS for {self._authority.host}, so none of its requests reach the API: {how}"
-                fail(said)
-                logger.error(said)
+                unfinished = f"a client of hands' proxy did not finish TLS for {self._authority.host}, so none of its requests reach the API: {how}"
+                fail(unfinished)
+                said(unfinished)
                 return established
             annotate(tls="made")
             # Shielded: a handler cancelled as the proxy shuts down leaves `ended` for its connection to set.
@@ -226,7 +225,7 @@ class Connects:
         except (OuterRefused, OSError) as error:
             unreached = f"hands' proxy could not reach {host_port(host, port)}: {type(error).__name__}: {error}"
             fail(unreached)
-            logger.warning(unreached)
+            said(unreached)
             return web.Response(status=502, text=unreached)
         try:
             established = await _established(request)

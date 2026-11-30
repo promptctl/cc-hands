@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager, contextmanager
 from functools import partial
 
 from hands.clock import Clock
+from hands.threads import tell
 from hands.voice import eventtap
 from hands.voice.pushtotalk import KeyEvent, asked
 
@@ -35,7 +36,7 @@ async def tapped(
             clock.call_at(at, partial(into, later))
 
     def heard_on_the_tap(event: KeyEvent) -> None:
-        loop.call_soon_threadsafe(arrived, event)
+        tell(loop, arrived, event)
 
     stop = tap(clock, heard_on_the_tap)
     try:

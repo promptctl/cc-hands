@@ -42,6 +42,7 @@ from hands.sessions.wide import WideEvent, begun, unit
 from hands.virtualclock import VirtualClock
 from hands.voice import phone as phone_module
 from hands.voice import phonepage
+from hands.voice.bearerroute import NO_TOKEN
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip
 from hands.voice.echo import EchoCanceller
@@ -981,7 +982,8 @@ async def test_an_offer_without_the_phone_token_is_refused_and_recorded(page_ser
     page, offer = await a_page(FIRST, Doorbell())
     body = offered(offer)
     refused = await client.post("/offer", data=body, headers={"Authorization": "Bearer guessed"})
-    assert refused.status == 401
+    # The refusal every route that takes the phone's token gives.
+    assert (refused.status, await refused.text()) == (401, NO_TOKEN)
     [event] = calls(recorded)
     assert (event.outcome, event.error, event.parent_id) == ("failed", "offered without the phone's token", None)
     assert dict(event.facts) == {"remote": "127.0.0.1", "ended": CallRefused("offered without the phone's token")}
