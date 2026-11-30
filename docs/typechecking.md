@@ -57,8 +57,6 @@ Twelve kinds are not in pyrefly 1.5.0. The installed 1.5.0 binary rejects each o
 They will be supported in a future pyrefly release. When an installed release supports one, add it to
 `[tool.pyrefly.errors]` in both projects as `"error"`.
 
-Outstanding: check these names against the repo's 1.5.0 tag (`facebook/pyrefly`, tag `1.5.0`).
-
 ## Status
 
 Counts from `pyrefly check` on the working tree, with the configuration above.
