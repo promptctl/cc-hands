@@ -7,6 +7,10 @@ from collections import Counter
 
 import pytest
 from pinnedbrain import TURN, Hands, MockApi
+from pinnedbrain import claude_code as claude_code  # fixtures, found by their names
+from pinnedbrain import hands as hands
+from pinnedbrain import mock_api as mock_api
+from pinnedbrain import mock_binary as mock_binary
 
 from hands.core.runningon import RunningOn
 from hands.core.wire import MainTurn

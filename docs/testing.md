@@ -24,6 +24,13 @@ owns it: a run that sees a module reach the machine's time fails unless the modu
 `PERMANENT`. One in `TO_MOVE` comes off it by moving onto a `VirtualClock`. One in `PERMANENT` tests hands against a real
 party that runs on the machine's time, with its reason, and a run that collects a test of it not marked `outside` fails.
 
+A test that waits on state another party owns (a sink the code under test fills, a file a child writes, a process that
+exits, a tmux session) is rung by that party and never polls: `ASYNC110` forbids the loop, and a poll is a bet on how long
+the party takes. `tests/doorbell.py` is the one primitive. A `Doorbell` is rung by whoever changes the state (`after(sink)`
+rings once the sink has run) and `until(check)` looks again only on a ring. A `Watch` (the `watch` fixture) is a doorbell
+the kernel rings for changes under a directory, and for a process's exit (`exited(pid)`). `tests/tmuxevents.py` rings one
+from a tmux server's own notifications. A wait that never ends is ended by the suite's timeout, not by a deadline of its own.
+
 ## The real pair, and its recordings
 
 `Stream` reads the streaming pair only through `streaming.Session`, so its logic runs in the unit layer on a recording of

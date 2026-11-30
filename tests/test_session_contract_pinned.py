@@ -11,6 +11,10 @@ from collections.abc import Mapping
 import pytest
 from conftest import events
 from pinnedbrain import TURN, Hands, MockApi
+from pinnedbrain import claude_code as claude_code  # fixtures, found by their names
+from pinnedbrain import hands as hands
+from pinnedbrain import mock_api as mock_api
+from pinnedbrain import mock_binary as mock_binary
 
 from hands.brain.process import Brain
 

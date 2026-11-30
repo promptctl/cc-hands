@@ -17,6 +17,7 @@ from itertools import count
 from pathlib import Path
 
 import pytest
+from doorbell import Watch
 from terminalscontract import DRAWN, VALUE, VARIABLE, Ending, TerminalsContract
 
 from hands.clock import SYSTEM
@@ -86,6 +87,12 @@ class Tmux:
         self._fritters: dict[Path, int] = {}
         self._stopped: list[int] = []
         self._refused = False
+        # [LAW:no-ambient-temporal-coupling] a wait on tmux, fritter or a window's program is woken by what they do: the kernel
+        # rings for each file under the root, and for a process's exit; tmux rings by hooks it runs, which append to `rings`,
+        # and a pane's output is piped to a file of its own. A wait that never ends is ended by the suite's timeout.
+        self._watch = Watch(self._root)
+        self._rings = self._root / "rings"
+        self._hooked = False
 
     @property
     def socket(self) -> Path:
@@ -147,8 +154,9 @@ class Tmux:
 
     async def stop(self) -> None:
         server = int(self._ask("display-message", "-p", "#{pid}").strip())
+        gone = self._watch.exited(server)
         os.kill(server, signal.SIGKILL)
-        await self._until(lambda: not _runs(server))
+        await gone
 
     async def refuse(self) -> None:
         self.socket.chmod(0)
@@ -206,6 +214,7 @@ class Tmux:
         for primary in self._primaries:
             os.close(primary)
         subprocess.run([self._tmux, "-S", str(self.socket), "kill-server"], capture_output=True)
+        self._watch.close()
 
     async def _opened(self, session: str, wrapper: list[str], environment: Mapping[str, str]) -> tuple[Opened, Path]:
         where = self._root / f"w{next(self._names)}"
@@ -218,10 +227,20 @@ class Tmux:
         )
         assert isinstance(opened, Opened), opened
         self._recorders[opened.pane] = where
+        self._rung_by_tmux(opened.pane, where)
         await self._until(lambda: (where / "pid").exists() and (where / "tty").exists())
         if not wrapper:
             await self._until(lambda: DRAWN in self._ask("capture-pane", "-p", "-t", opened.pane))
         return opened, where
+
+    def _rung_by_tmux(self, pane: str, where: Path) -> None:
+        """The server asked to ring for what a wait on it looks at: the hooks tmux runs as a client attaches or a pane ends,
+        set once the server is up, and the pane's output, piped to a file the watch is rung by as it is written."""
+        if not self._hooked:
+            for hook in ("client-attached", "client-detached", "pane-died", "pane-exited"):
+                self._ask("set-hook", "-g", hook, f"run-shell -b 'echo >> {self._rings}'")
+            self._hooked = True
+        self._ask("pipe-pane", "-t", pane, f"cat >> {self._root / (where.name + '.screen')}")
 
     def _ask(self, *arguments: str) -> str:
         return subprocess.run(
@@ -229,17 +248,7 @@ class Tmux:
         ).stdout
 
     async def _until(self, done: Callable[[], bool]) -> None:
-        # [LAW:no-ambient-temporal-coupling] no deadline of the world's own: the suite's timeout ends a wait that never does.
-        while not done():
-            await asyncio.sleep(0.02)
-
-
-def _runs(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+        await self._watch.until(done)
 
 
 def _pasting(typist: Typist) -> bool:

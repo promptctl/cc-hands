@@ -23,6 +23,7 @@ from aiortc import MediaStreamTrack, RTCConfiguration, RTCDataChannel, RTCPeerCo
 from av import AudioFrame
 from conftest import captured_under, consuming, events, patiently, running
 from cryptography import x509
+from doorbell import Doorbell
 from fakechildren import FakeChildren
 from fakedtln import passing
 from loguru import logger
@@ -119,13 +120,13 @@ class Page:
 FIRST = Asked("the first page", "take")
 
 
-async def a_page(asked: Asked = FIRST) -> tuple[Page, Offer]:
+async def a_page(asked: Asked, bell: Doorbell) -> tuple[Page, Offer]:
     peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
     peer.addTransceiver("audio", direction="recvonly")
     channel = peer.createDataChannel("talk", ordered=True)
     page = Page(peer, channel, [], [], asyncio.Event())
     channel.on("open", page.opened.set)
-    channel.on("message", page.told.append)
+    channel.on("message", bell.after(page.told.append))
 
     # Held here, so each listener task keeps a reference for as long as the page's peer lives.
     listening: list[asyncio.Future[None]] = []
@@ -134,7 +135,7 @@ async def a_page(asked: Asked = FIRST) -> tuple[Page, Offer]:
     def heard(track: MediaStreamTrack) -> None:
         async def listen() -> None:
             while True:
-                page.played.append(await track.recv())
+                bell.after(page.played.append)(await track.recv())
 
         listening.append(asyncio.ensure_future(listen()))
 
@@ -173,11 +174,12 @@ class Call:
     recorded: list[Entry]
     # The pipeline's input, from the gate's first write on: each write and each frame, in order.
     received: asyncio.Queue[GateWritten | KeyedAudio]
+    # Rung by everything a test waits on: what hands records, what the pipeline receives, what the page is told and plays.
+    bell: Doorbell
 
     async def until(self, done: Callable[[], bool]) -> None:
         async with asyncio.timeout(5):
-            while not done():
-                await asyncio.sleep(0.01)
+            await self.bell.until(done)
 
     def drain(self) -> list[GateWritten | KeyedAudio]:
         """What the pipeline has received and the test has not yet drained."""
@@ -190,15 +192,21 @@ class Call:
 @asynccontextmanager
 async def calling(clock: Clock = SYSTEM) -> AsyncGenerator[Call, None]:
     """A call up, hands at the phone, ended as the block ends, its watch on `clock`."""
-    recorded = list[Entry]()
+    bell, recorded = Doorbell(), list[Entry]()
     # [LAW:one-source-of-truth] the gate and the phone write one record, as the daemon runs them.
-    key = PushToTalk(SYSTEM, recorded.append)
-    phone = Phone(clock, key, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
+    record = bell.after(recorded.append)
+    key = PushToTalk(SYSTEM, record)
+    phone = Phone(clock, key, heard_rate=16000, played_rate=24000, record=record, speaking=lambda: False)
     received: asyncio.Queue[GateWritten | KeyedAudio] = asyncio.Queue()
-    async with consuming(key, received.put):
-        page = await connected(phone, FIRST, "192.168.7.20")
+
+    async def kept(item: GateWritten | KeyedAudio) -> None:
+        await received.put(item)
+        bell.ring()
+
+    async with consuming(key, kept):
+        page = await connected(phone, FIRST, bell, "192.168.7.20")
         try:
-            yield Call(phone, key, page, recorded, received)
+            yield Call(phone, key, page, recorded, received, bell)
         finally:
             await page.peer.close()
             await phone.stop()
@@ -222,7 +230,7 @@ async def test_the_moves_a_call_makes_are_part_of_its_trace() -> None:
     recorded: list[Entry] = []
     key = PushToTalk(SYSTEM, recorded.append)
     phone = Phone(SYSTEM, key, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
-    page, offer = await a_page()
+    page, offer = await a_page(FIRST, Doorbell())
     await page.peer.setRemoteDescription(await answered(phone, offer, "192.168.7.20"))
     async with asyncio.timeout(10):
         await patiently(lambda: key.gate.place == "phone", lambda: key.gate.place)
@@ -482,7 +490,7 @@ async def test_the_page_hanging_up_puts_hands_back_at_the_desk_and_ends_what_was
 
 @pytest.mark.outside
 async def test_a_newer_call_replaces_the_one_before_it_once_it_connects(call: Call) -> None:
-    page, offer = await a_page()
+    page, offer = await a_page(FIRST, Doorbell())
     answer = await answered(call.phone, offer, "100.66.66.10")
     # Answered, not yet connected: the call that is up is still the one hands is at.
     assert calls(call.recorded) == []
@@ -497,11 +505,11 @@ async def test_a_newer_call_replaces_the_one_before_it_once_it_connects(call: Ca
 async def test_an_offer_that_never_connects_moves_nothing_and_is_let_go_of_by_the_next() -> None:
     key, recorded = PushToTalk(SYSTEM, lambda _: None), list[Entry]()
     phone = Phone(SYSTEM, key, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
-    unheard, offer = await a_page()
+    unheard, offer = await a_page(FIRST, Doorbell())
     await phone.answer(offer, "192.168.7.21", begun(SYSTEM))  # its page never takes the answer
     assert key.gate.place == "desk"
     assert recorded == []
-    page, offer = await a_page()
+    page, offer = await a_page(FIRST, Doorbell())
     await phone.answer(offer, "192.168.7.22", begun(SYSTEM))
     [older] = calls(recorded)
     assert (older.outcome, dict(older.facts)) == (
@@ -518,9 +526,9 @@ async def test_an_offer_that_never_connects_moves_nothing_and_is_let_go_of_by_th
     await page.peer.close()
 
 
-async def connected(phone: Phone, asked: Asked, remote: str = "192.168.7.30") -> Page:
+async def connected(phone: Phone, asked: Asked, bell: Doorbell, remote: str = "192.168.7.30") -> Page:
     """A page `asked` called from `remote`, answered, and hands at it."""
-    page, offer = await a_page(asked)
+    page, offer = await a_page(asked, bell)
     await page.peer.setRemoteDescription(await answered(phone, offer, remote))
     async with asyncio.timeout(10):
         await patiently(
@@ -533,7 +541,7 @@ async def connected(phone: Phone, asked: Asked, remote: str = "192.168.7.30") ->
 @pytest.mark.outside
 async def test_a_page_resuming_its_own_dropped_call_is_answered_and_takes_its_place(call: Call) -> None:
     """hands may not yet have noticed the call the page lost: the page's own stale call gives way to it."""
-    page = await connected(call.phone, Asked(FIRST.page, "resume"))
+    page = await connected(call.phone, Asked(FIRST.page, "resume"), call.bell)
     [stale] = calls(call.recorded)
     assert (stale.facts["asked"], left(stale).reason) == (FIRST, "replaced")
     assert call.key.gate.place == "phone"
@@ -543,7 +551,7 @@ async def test_a_page_resuming_its_own_dropped_call_is_answered_and_takes_its_pl
 @pytest.mark.outside
 async def test_a_page_resuming_while_another_page_has_the_call_is_declined_and_moves_nothing(call: Call) -> None:
     other = Asked("another page", "resume")
-    _, offer = await a_page(other)
+    _, offer = await a_page(other, Doorbell())
     assert await call.phone.answer(offer, "192.168.7.31", begun(SYSTEM)) == CallDeclined()
     [declined] = calls(call.recorded)
     assert (declined.outcome, dict(declined.facts)) == (
@@ -560,9 +568,9 @@ async def test_a_page_resuming_while_another_page_has_an_offer_in_is_declined() 
     """The user just pressed Connect on the other page: a page calling again on its own never takes that from them."""
     key, recorded = PushToTalk(SYSTEM, lambda _: None), list[Entry]()
     phone = Phone(SYSTEM, key, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
-    pressed, offer = await a_page()
+    pressed, offer = await a_page(FIRST, Doorbell())
     await phone.answer(offer, "192.168.7.32", begun(SYSTEM))
-    _, resumed = await a_page(Asked("another page", "resume"))
+    _, resumed = await a_page(Asked("another page", "resume"), Doorbell())
     assert await phone.answer(resumed, "192.168.7.33", begun(SYSTEM)) == CallDeclined()
     offered = phone._offered
     assert offered is not None
@@ -575,8 +583,8 @@ async def test_a_resume_answered_alongside_a_press_never_takes_the_phone_from_it
     """A press put in while a resume is still being answered is the page in the user's hand, whichever finishes first."""
     key, recorded = PushToTalk(SYSTEM, lambda _: None), list[Entry]()
     phone = Phone(SYSTEM, key, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
-    resumed, resume = await a_page(Asked("another page", "resume"))
-    pressed, take = await a_page()
+    resumed, resume = await a_page(Asked("another page", "resume"), Doorbell())
+    pressed, take = await a_page(FIRST, Doorbell())
     # The resume finishes answering after the press is put in.
     _, declined = await asyncio.gather(
         phone.answer(take, "192.168.7.35", begun(SYSTEM)), phone.answer(resume, "192.168.7.34", begun(SYSTEM))
@@ -595,7 +603,7 @@ async def test_a_page_resuming_with_no_call_up_is_answered() -> None:
     key, recorded = PushToTalk(SYSTEM, lambda _: None), list[Entry]()
     phone = Phone(SYSTEM, key, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
     asked = Asked("a page hands restarted under", "resume")
-    page = await connected(phone, asked)
+    page = await connected(phone, asked, Doorbell())
     await phone.hang_up("stopped")
     [event] = calls(recorded)
     assert (event.facts["asked"], left(event).reason) == (asked, "stopped")
@@ -604,7 +612,7 @@ async def test_a_page_resuming_with_no_call_up_is_answered() -> None:
 
 @pytest.mark.outside
 async def test_a_page_taking_the_phone_takes_it_from_another_page(call: Call) -> None:
-    page = await connected(call.phone, Asked("another page", "take"))
+    page = await connected(call.phone, Asked("another page", "take"), call.bell)
     [replaced] = calls(call.recorded)
     assert (replaced.facts["asked"], left(replaced).reason) == (FIRST, "replaced")
     await page.peer.close()
@@ -613,7 +621,7 @@ async def test_a_page_taking_the_phone_takes_it_from_another_page(call: Call) ->
 @pytest.mark.outside
 async def test_a_message_that_is_neither_audio_nor_the_button_is_said_and_moves_nothing(call: Call) -> None:
     errors: list[str] = []
-    sink = logger.add(lambda message: errors.append(str(message)), level="ERROR")
+    sink = logger.add(call.bell.after(lambda message: errors.append(str(message))), level="ERROR")
     try:
         call.page.send("wave")
         await call.until(lambda: bool(errors))
@@ -740,7 +748,7 @@ async def test_what_hands_cannot_read_is_said_makes_no_silence_and_is_counted_on
     call: Call, said: bytes | str
 ) -> None:
     errors: list[str] = []
-    sink = logger.add(lambda message: errors.append(str(message)), level="ERROR")
+    sink = logger.add(call.bell.after(lambda message: errors.append(str(message))), level="ERROR")
     try:
         call.page.send(said)
         await call.until(lambda: bool(errors))
@@ -758,8 +766,14 @@ async def test_a_page_that_sends_only_what_hands_cannot_read_is_hung_up_as_one_t
     clock = VirtualClock()
     async with calling(clock) as up:
         await clock.scheduled(phone_module.QUIET_SECS)
-        up.page.send(quiet_message(0))
-        await up.until(lambda: up.phone._call is not None and up.phone._call.rejected == 1)
+        errors: list[str] = []
+        sink = logger.add(up.bell.after(lambda message: errors.append(str(message))), level="ERROR")
+        try:
+            up.page.send(quiet_message(0))
+            # Said as it is counted as rejected.
+            await up.until(lambda: bool(errors))
+        finally:
+            logger.remove(sink)
         clock.advance(phone_module.QUIET_SECS)
         await up.until(lambda: up.key.gate.place == "desk")
         assert left(calls(up.recorded)[0]).rejected == 1
@@ -913,7 +927,7 @@ async def test_the_script_the_pages_ask_hands_through_is_served_to_anyone_and_ne
 @pytest.mark.outside
 async def test_an_offer_without_the_phone_key_is_refused_and_recorded(page_server: Served) -> None:
     client, phone, key, recorded = page_server
-    page, offer = await a_page()
+    page, offer = await a_page(FIRST, Doorbell())
     body = offered(offer)
     refused = await client.post("/offer", data=body, headers={"Authorization": "Bearer guessed"})
     assert refused.status == 401
@@ -970,12 +984,12 @@ async def test_an_offer_that_does_not_say_which_page_asks_what_is_refused(
 @pytest.mark.outside
 async def test_a_resume_the_page_server_declines_is_a_conflict_the_page_can_tell_apart(page_server: Served) -> None:
     client, _, key, recorded = page_server
-    taker, offer = await a_page()
+    taker, offer = await a_page(FIRST, Doorbell())
     taken = await client.post("/offer", data=offered(offer), headers={"Authorization": f"Bearer {KEY}"})
     await taker.peer.setRemoteDescription(RTCSessionDescription(**await taken.json()))
     async with asyncio.timeout(10):
         await patiently(lambda: key.gate.place == "phone", lambda: key.gate.place)
-    _, resumed = await a_page(Asked("another page", "resume"))
+    _, resumed = await a_page(Asked("another page", "resume"), Doorbell())
     declined = await client.post("/offer", data=offered(resumed), headers={"Authorization": f"Bearer {KEY}"})
     assert declined.status == 409
     assert calls(recorded)[-1].facts["ended"] == CallDeclined()

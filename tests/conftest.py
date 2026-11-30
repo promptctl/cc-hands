@@ -33,6 +33,7 @@ import pytest
 import shards
 import timeouts
 from claudelogin import auth_status
+from doorbell import Watch
 from fetches import Fetches, fetched_apart
 from fixtures import pins
 from fixtures.fakemachine import UNMANAGED
@@ -68,6 +69,9 @@ from hands.voice.engaged import Hears
 from hands.voice.mlxthread import OnMLX
 from hands.voice.ptt import Gate, GateWritten, KeyedAudio, PushToTalk
 from hands.voice.turnlife import Ears
+
+# The phone's pages' fixtures (tests/pagefixtures.py), found by every test module by their names.
+pytest_plugins = ["pagefixtures"]
 
 
 def in_ci[R: pytest.TestReport | pytest.CollectReport](report: R) -> R:
@@ -420,6 +424,14 @@ def patient[D: Deltas](
         patience=patience,
         children=on(clock or RealWall(), record),
     )
+
+
+@pytest.fixture
+async def watch(tmp_path: Path) -> AsyncGenerator[Watch]:
+    """The kernel's ring for what other processes do beneath `tmp_path`: a test waits on a file a child writes, and is woken
+    by the write (tests/doorbell.py)."""
+    with Watch(tmp_path) as watched:
+        yield watched
 
 
 async def settled(steps: int = 100) -> None:

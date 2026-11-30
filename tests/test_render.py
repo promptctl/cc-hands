@@ -146,7 +146,7 @@ async def test_a_saying_that_is_not_made_is_named_with_the_reason(makes: Makes, 
 async def test_a_tts_that_says_nothing_is_named_when_the_wait_ends() -> None:
     clock = VirtualClock()
     rendering = asyncio.create_task(
-        render(clock, Spoke(clock, lambda _: []), [Saying(ALBA, "Hands here.")], lambda _: None, timeout=5.0)
+        render(clock, Spoke(clock, lambda _: []), [Saying(ALBA, "Hands here.")], lambda _: None, seconds=5.0)
     )
     await clock.scheduled(5.0)
     clock.advance(5.0)

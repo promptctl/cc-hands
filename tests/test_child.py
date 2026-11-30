@@ -18,6 +18,7 @@ from typing import IO, override
 
 import pytest
 from conftest import BrokenClock, VirtualClock, events
+from doorbell import Watch
 from fixtures.clocks import Interrupting
 from imports import imported, qualified
 
@@ -733,14 +734,15 @@ async def test_a_process_that_moved_to_a_session_of_its_own_is_left_alone() -> N
 
 
 @pytest.mark.outside
-async def test_a_child_whose_caller_stops_waiting_is_killed_and_its_event_says_cancelled(tmp_path: Path) -> None:
+async def test_a_child_whose_caller_stops_waiting_is_killed_and_its_event_says_cancelled(
+    tmp_path: Path, watch: Watch
+) -> None:
     pid = tmp_path / "pid"
     recorded: list[WideEvent] = []
     running = asyncio.ensure_future(
         SpawnedChildren(SYSTEM, recorded.append).run("sh", "-c", f"echo $$ > {pid}; exec sleep 30", limit=30)
     )
-    while not pid.exists() or not pid.read_text().strip():
-        await asyncio.sleep(0.01)
+    await watch.until(lambda: pid.exists() and bool(pid.read_text().strip()))
     running.cancel()
     with pytest.raises(asyncio.CancelledError):
         await running
@@ -786,15 +788,16 @@ def test_a_child_run_from_a_thread_is_held_to_its_limit_there(tmp_path: Path) ->
 
 
 @pytest.mark.outside
-async def test_a_started_child_that_ignores_its_stop_is_killed_once_the_grace_is_up(tmp_path: Path) -> None:
+async def test_a_started_child_that_ignores_its_stop_is_killed_once_the_grace_is_up(
+    tmp_path: Path, watch: Watch
+) -> None:
     ready = tmp_path / "ready"
     recorded: list[WideEvent] = []
     started = SpawnedChildren(SYSTEM, recorded.append).start(
         ["sh", "-c", f"trap '' TERM; touch {ready}; while :; do sleep 0.05; done"], tmp_path, dict(os.environ), Null()
     )
     assert isinstance(started, child.Running)
-    while not ready.exists():
-        await asyncio.sleep(0.01)
+    await watch.until(ready.exists)
     assert await started.stopped(0.2) == Killed(Kill(Stop(0.2)))
     [event] = events(recorded, "child.run")
     assert event.outcome == "failed"
@@ -802,14 +805,13 @@ async def test_a_started_child_that_ignores_its_stop_is_killed_once_the_grace_is
 
 
 @pytest.mark.outside
-async def test_a_started_child_that_ends_as_its_stop_asks_ended_by_the_stop(tmp_path: Path) -> None:
+async def test_a_started_child_that_ends_as_its_stop_asks_ended_by_the_stop(tmp_path: Path, watch: Watch) -> None:
     ready = tmp_path / "ready"
     started = SpawnedChildren(SYSTEM, lambda _: None).start(
         ["sh", "-c", f"touch {ready}; exec sleep 30"], tmp_path, dict(os.environ), Null()
     )
     assert isinstance(started, child.Running)
-    while not ready.exists():
-        await asyncio.sleep(0.01)
+    await watch.until(ready.exists)
     assert await started.stopped(5) == Stopped(Stop(5))
 
 

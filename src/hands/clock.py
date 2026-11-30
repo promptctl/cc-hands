@@ -179,21 +179,21 @@ class _SystemTimeout:
 SYSTEM = SystemClock()
 
 
-async def wait_all(clock: Clock, futures: Collection[asyncio.Future[Any]], timeout: float) -> None:
-    """`asyncio.wait(futures, timeout=timeout)` on `clock`: until every one of `futures` is done or `timeout` has passed,
+async def wait_all(clock: Clock, futures: Collection[asyncio.Future[Any]], seconds: float) -> None:
+    """`asyncio.wait(futures, timeout=seconds)` on `clock`: until every one of `futures` is done or `seconds` have passed,
     cancelling none of them, so what is still running when the time is up runs on for whoever reads it next."""
-    await _waited(clock, futures, timeout, "ALL_COMPLETED")
+    await _waited(clock, futures, seconds, "ALL_COMPLETED")
 
 
-async def wait_first(clock: Clock, futures: Collection[asyncio.Future[Any]], timeout: float) -> None:
-    """As `wait_all`, until the first of `futures` is done or `timeout` has passed."""
-    await _waited(clock, futures, timeout, "FIRST_COMPLETED")
+async def wait_first(clock: Clock, futures: Collection[asyncio.Future[Any]], seconds: float) -> None:
+    """As `wait_all`, until the first of `futures` is done or `seconds` have passed."""
+    await _waited(clock, futures, seconds, "FIRST_COMPLETED")
 
 
 async def _waited(
     clock: Clock,
     futures: Collection[asyncio.Future[Any]],
-    timeout: float,
+    seconds: float,
     until: Literal["ALL_COMPLETED", "FIRST_COMPLETED"],
 ) -> None:
     # [LAW:one-source-of-truth] the two waits differ only in when `asyncio.wait` returns; how either ends is said here.
@@ -202,7 +202,7 @@ async def _waited(
     from hands.tasks import cancel_and_wait
 
     # The sleep is asked first: a clock that raises as it is asked leaves nothing of the wait begun.
-    timer = asyncio.ensure_future(clock.sleep(timeout))
+    timer = asyncio.ensure_future(clock.sleep(seconds))
     every = asyncio.ensure_future(asyncio.wait(futures, return_when=until))
     try:
         await asyncio.wait((every, timer), return_when=asyncio.FIRST_COMPLETED)

@@ -107,7 +107,7 @@ async def render(
     tts: FrameProcessor,
     sayings: Sequence[Saying],
     fetch: Fetch = fetched,
-    timeout: float = SENTENCE_TIMEOUT,
+    seconds: float = SENTENCE_TIMEOUT,
 ) -> list[Rendered]:
     """Each saying made into speech by `tts`, one after another, in order: the voices fetched first, as a hearing's are, then
     each saying's voice changed and its line sent through, and its sound taken as the speaker would be handed it. Raises
@@ -136,7 +136,7 @@ async def render(
     try:
         for saying in sayings:
             await say(worker.queue_frame, saying.voice, saying.text)
-            rendered.append(await _outcome(clock, heard, saying, timeout))
+            rendered.append(await _outcome(clock, heard, saying, seconds))
     finally:
         try:
             await worker.cancel()
@@ -148,13 +148,13 @@ async def render(
     return rendered
 
 
-async def _outcome(clock: Clock, heard: _Heard, saying: Saying, timeout: float) -> Rendered:
+async def _outcome(clock: Clock, heard: _Heard, saying: Saying, seconds: float) -> Rendered:
     """What the TTS made of `saying`, which is its words in its voice, or the `NotRendered` it came to."""
     try:
-        async with clock.timeout(timeout):
+        async with clock.timeout(seconds):
             outcome = await heard.outcomes.get()
     except TimeoutError:
-        raise NotRendered(saying, f"nothing came of it in {timeout:g} s") from None
+        raise NotRendered(saying, f"nothing came of it in {seconds:g} s") from None
     match outcome:
         case str(reason):
             raise NotRendered(saying, reason)

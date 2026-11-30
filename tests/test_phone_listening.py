@@ -330,7 +330,9 @@ async def test_a_hand_at_the_desk_taking_hands_during_a_wakes_turn_sends_it_and_
         call.page.send(level_message("wake word"))
         for said in [QUIET, wake_message(), LOUD, LOUD]:
             call.page.send(said)
-        await call.until(lambda: call.key.gate.key == "down")
+        # The turn is open at the clip owner, which tells the page, before the hand takes it: a hand that takes it any sooner
+        # takes a turn the owner has heard none of.
+        await call.until(lambda: len(call.page.told) == 1)
         # The hand's move alone sends the wake's turn: no desk frame arrives after it.
         call.key.move("start", "shortcut")
         await call.until(lambda: len(call.page.told) == 2)

@@ -12,7 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -36,8 +36,10 @@ from conftest import (
     taken,
     unread,
 )
+from doorbell import Watch
 from fakeparties import main_on_fakes
 from fixtures.fakemachine import UNMANAGED, managed
+from tmuxevents import tmux_events, users_server
 from turns import RECORDINGS, prompts, stops
 
 from hands.brain import configdir, mcp, pinned, process
@@ -628,7 +630,7 @@ def typed(tmp: Path) -> list[list[str]]:
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
-def typings_answered(tmp: Path) -> Callable[[float], Awaitable[None]]:
+def typings_answered(watch: Watch, tmp: Path) -> Callable[[float], Awaitable[None]]:
     """A take's time for a brain the stand-in is: the n-th is up once the stand-in is done with n typings, however long
     that takes and never on a clock, so a turn not taken is one it did not take. pytest's timeout keeps it from hanging."""
     begun = 0
@@ -641,18 +643,14 @@ def typings_answered(tmp: Path) -> Callable[[float], Awaitable[None]]:
             return
         begun += 1
         waited, path = begun, tmp / "answered"
-        while (len(path.read_text()) if path.exists() else 0) < waited:
-            await asyncio.sleep(0.01)
+        await watch.until(lambda: (len(path.read_text()) if path.exists() else 0) >= waited)
 
     return sleep
 
 
-async def until(check: Callable[[], bool]) -> None:
-    """Until `check` holds, however long a loaded machine takes to get there.
-
-    [LAW:single-enforcer] a check that never holds is ended by the suite's timeout, never by a deadline of its own."""
-    while not check():
-        await asyncio.sleep(0.02)
+async def none_running(watch: Watch, tmp: Path) -> None:
+    """Until each fake Claude Code that is running has exited."""
+    await asyncio.gather(*(watch.exited(int(pid)) for pid in running(tmp)))
 
 
 def running(tmp: Path) -> list[str]:
@@ -1252,17 +1250,17 @@ async def test_the_brain_starts_with_the_mode_its_settings_name_on_its_command_l
 
 @pytest.mark.outside
 async def test_a_permission_the_brains_setup_asks_about_holds_its_turn_until_answered_and_only_a_yes_runs_the_tool(
-    tmp_path: Path, fake_claude: Path
+    tmp_path: Path, fake_claude: Path, watch: Watch
 ) -> None:
     recorded: list[Entry] = []
     held: list[Asked] = []
     notes = tmp_path / "notes.txt"
     no = heard("No, leave it.")
     assert isinstance(no, Deny)
-    brain = await launched_brain(SYSTEM, launch(tmp_path), recorded.append)
+    brain = await launched_brain(SYSTEM, launch(tmp_path), watch.after(recorded.append))
     try:
-        turn = asyncio.create_task(brain.ask("write", held.append))
-        await until(lambda: len(held) == 1)
+        turn = asyncio.create_task(brain.ask("write", watch.after(held.append)))
+        await watch.until(lambda: len(held) == 1)
         assert held[0].permission == Permission("Write", {"file_path": str(notes), "content": "hello"})
         # Held: the turn waits on the user, and the tool has not run.
         await asyncio.sleep(0.3)
@@ -1272,8 +1270,8 @@ async def test_a_permission_the_brains_setup_asks_about_holds_its_turn_until_ans
         assert await asyncio.wait_for(turn, 10) == BrainAnswered("p1", None)
         assert notes.read_text() == "hello"
         notes.unlink()
-        turn = asyncio.create_task(brain.ask("write", held.append))
-        await until(lambda: len(held) == 2)
+        turn = asyncio.create_task(brain.ask("write", watch.after(held.append)))
+        await watch.until(lambda: len(held) == 2)
         held[1].settle(no)
         assert await asyncio.wait_for(turn, 10) == BrainAnswered("p2", None)
         assert not notes.exists()
@@ -1295,15 +1293,14 @@ async def test_a_permission_the_brains_setup_asks_about_holds_its_turn_until_ans
     ]
 
 
-def _chord_read(tmp: Path) -> Callable[[float], Awaitable[None]]:
+def _chord_read(watch: Watch, tmp: Path) -> Callable[[float], Awaitable[None]]:
     """A take's time that is up once the stand-in has read the submit chord and done nothing with it: never on a clock."""
 
     async def sleep(seconds: float) -> None:
         if seconds != TAKE_SECONDS:
             await asyncio.sleep(seconds)
             return
-        while ["unbound"] not in typed(tmp):
-            await asyncio.sleep(0.01)
+        await watch.until(lambda: ["unbound"] in typed(tmp))
 
     return sleep
 
@@ -1357,11 +1354,11 @@ async def test_a_dialog_still_drawn_after_it_was_answered_no_takes_no_key_and_th
 
 @pytest.mark.outside
 async def test_a_dialog_that_takes_the_paste_answers_nothing_and_the_turn_is_untaken_saying_what_the_screen_showed(
-    tmp_path: Path, fake_claude: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, fake_claude: Path, monkeypatch: pytest.MonkeyPatch, watch: Watch
 ) -> None:
     # A dialog committed between hands' look at the screen and Claude Code's read of the paste.
     monkeypatch.setenv("AMBUSH", "1")
-    brain = await launched_brain(Sleeping(_chord_read(tmp_path)), launch(tmp_path), lambda _entry: None)
+    brain = await launched_brain(Sleeping(_chord_read(watch, tmp_path)), launch(tmp_path), lambda _entry: None)
     try:
         with pytest.raises(Untaken, match=r"Do you want to create ambush.txt"):
             await asyncio.wait_for(brain.ask("hello", unasked), 10)
@@ -1388,9 +1385,9 @@ async def test_the_brains_keybindings_are_hands_own_written_whole_at_every_start
 
 @pytest.mark.outside
 async def test_a_turn_typed_after_its_keybindings_were_edited_to_unbind_the_chord_is_untaken_showing_its_words_at_the_prompt(
-    tmp_path: Path, fake_claude: Path
+    tmp_path: Path, fake_claude: Path, watch: Watch
 ) -> None:
-    brain = await launched_brain(Sleeping(_chord_read(tmp_path)), launch(tmp_path), lambda _entry: None)
+    brain = await launched_brain(Sleeping(_chord_read(watch, tmp_path)), launch(tmp_path), lambda _entry: None)
     try:
         # As a person's edit while the brain runs, which Claude Code reloads at once.
         (tmp_path / "brain" / "keybindings.json").write_text(json.dumps({"bindings": []}))
@@ -1403,9 +1400,9 @@ async def test_a_turn_typed_after_its_keybindings_were_edited_to_unbind_the_chor
 
 @pytest.mark.outside
 async def test_a_turn_typed_after_an_untaken_one_is_submitted_as_its_own_words_alone(
-    tmp_path: Path, fake_claude: Path
+    tmp_path: Path, fake_claude: Path, watch: Watch
 ) -> None:
-    read, takes = _chord_read(tmp_path), 0
+    read, takes = _chord_read(watch, tmp_path), 0
 
     async def sleep(seconds: float) -> None:
         # The first take is up once the unbound chord is read; the second, once taken, is never up.
@@ -1434,17 +1431,17 @@ async def test_a_turn_typed_after_an_untaken_one_is_submitted_as_its_own_words_a
 
 @pytest.mark.outside
 async def test_a_permission_nobody_answers_is_refused_before_its_hooks_day_ends(
-    tmp_path: Path, fake_claude: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, fake_claude: Path, monkeypatch: pytest.MonkeyPatch, watch: Watch
 ) -> None:
     monkeypatch.setattr("hands.brain.process.BRAIN_REPLY_BY_SECONDS", 0.3)
     recorded: list[Entry] = []
     held: list[Asked] = []
-    brain = await launched_brain(SYSTEM, launch(tmp_path), recorded.append)
+    brain = await launched_brain(SYSTEM, launch(tmp_path), watch.after(recorded.append))
     try:
-        with unit("voice.turn", recorded.append, begun(SYSTEM)):
+        with unit("voice.turn", watch.after(recorded.append), begun(SYSTEM)):
             asking = here()
-            turn = asyncio.create_task(brain.ask("write", held.append))
-            await until(lambda: len(held) == 1)
+            turn = asyncio.create_task(brain.ask("write", watch.after(held.append)))
+            await watch.until(lambda: len(held) == 1)
             # The turn's request, read off the wire while the turn holds its permission.
             brain.hear(
                 Sent(
@@ -1505,17 +1502,17 @@ async def test_a_permission_posted_under_another_turns_prompt_is_refused_and_nev
 
 @pytest.mark.outside
 async def test_a_turn_the_api_fails_ends_at_its_stop_failure_hook_saying_what_failed_it(
-    tmp_path: Path, fake_claude: Path
+    tmp_path: Path, fake_claude: Path, watch: Watch
 ) -> None:
     recorded: list[Entry] = []
-    brain = await launched_brain(SYSTEM, launch(tmp_path), recorded.append)
+    brain = await launched_brain(SYSTEM, launch(tmp_path), watch.after(recorded.append))
     try:
         assert await brain.ask("fail", unasked) == BrainAnswered("p1", StopFailed("unknown", "API Error: 400 refused"))
         # An asker that stops waiting leaves the turn to run to its end, and its event still says what failed it.
         asking = asyncio.create_task(brain.ask("fail", unasked))
-        await until(lambda: sum(line[0] == "prompt" for line in typed(tmp_path)) == 2)
+        await watch.until(lambda: sum(line[0] == "prompt" for line in typed(tmp_path)) == 2)
         asking.cancel()
-        await until(lambda: len(events(recorded, "brain.turn")) == 2)
+        await watch.until(lambda: len(events(recorded, "brain.turn")) == 2)
         assert await brain.ask("and now?", unasked) == BrainAnswered("p3", None)
     finally:
         await brain.stop()
@@ -1545,23 +1542,23 @@ async def test_a_stop_failure_whose_kind_or_text_is_missing_empty_or_not_text_st
 
 @pytest.mark.outside
 async def test_an_interrupt_stops_the_turn_in_flight_as_escape_does_and_with_none_types_nothing(
-    tmp_path: Path, fake_claude: Path
+    tmp_path: Path, fake_claude: Path, watch: Watch
 ) -> None:
     recorded: list[Entry] = []
-    brain = await launched_brain(SYSTEM, launch(tmp_path), recorded.append)
+    brain = await launched_brain(SYSTEM, launch(tmp_path), watch.after(recorded.append))
     try:
         assert brain.interrupt(brain.answering()) is False
         # A turn that runs until Escape stops it.
         asking = asyncio.ensure_future(brain.ask("wait", unasked))
-        await until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt"])
+        await watch.until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt"])
         assert brain.interrupt(brain.answering()) is True
         assert await asyncio.wait_for(asking, 10) == BrainStopped()
         assert brain.interrupt(brain.answering()) is False
         # Escape, then Ctrl-C, which empties whatever Escape put back in the input: read by the fake as it reads them.
-        await until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt", "escape", "ctrl_c"])
+        await watch.until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt", "escape", "ctrl_c"])
     finally:
         await brain.stop()
-    await until(lambda: len(events(recorded, "brain.turn")) == 1)
+    await watch.until(lambda: len(events(recorded, "brain.turn")) == 1)
     [turn] = events(recorded, "brain.turn")
     # The turn its Escape stopped was told, under the id it ran under, before it was over.
     assert (turn.outcome, turn.facts["stopped"], turn.facts["taken"], turn.facts["told"]) == ("ok", True, "p1", "p1")
@@ -1569,7 +1566,7 @@ async def test_an_interrupt_stops_the_turn_in_flight_as_escape_does_and_with_non
 
 @pytest.mark.outside
 async def test_a_stop_claude_code_does_not_carry_out_fails_its_turn_saying_what_the_model_holds_and_what_it_showed(
-    tmp_path: Path, fake_claude: Path
+    tmp_path: Path, fake_claude: Path, watch: Watch
 ) -> None:
     # [LAW:no-silent-failure] a turn Claude Code runs on after its Escape is no stopped turn: its asker is told so, once
     # the stop's time has passed, and the next turn is not typed into it as though it were over.
@@ -1580,12 +1577,12 @@ async def test_a_stop_claude_code_does_not_carry_out_fails_its_turn_saying_what_
         # A take waits as long as one does; the stop's time passes once the stand-in has read its keys.
         await (stopping.wait() if seconds == INTERRUPT_SECONDS else asyncio.sleep(seconds))
 
-    brain = await launched_brain(Sleeping(sleep), launch(tmp_path), recorded.append)
+    brain = await launched_brain(Sleeping(sleep), launch(tmp_path), watch.after(recorded.append))
     try:
         asking = asyncio.ensure_future(brain.ask("stuck", unasked))
-        await until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt"])
+        await watch.until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt"])
         assert brain.interrupt(brain.answering()) is True
-        await until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt", "escape"])
+        await watch.until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt", "escape"])
         assert not asking.done()
         stopping.set()
         with pytest.raises(
@@ -1595,13 +1592,13 @@ async def test_a_stop_claude_code_does_not_carry_out_fails_its_turn_saying_what_
             await asyncio.wait_for(asking, 10)
         # The stop's Ctrl-C went only once its time had passed, never while Claude Code might still read it with the ESC
         # as one chord that does neither (promptctl-testing-px1f.6i5).
-        await until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt", "escape", "ctrl_c"])
+        await watch.until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt", "escape", "ctrl_c"])
     finally:
         await brain.stop()
     # The model's account says what it holds of the brain's dialogs: none, each refused as the stop went, and the stop
     # still ending what Claude Code runs.
     assert f"dialogs=(), ending=DenyAndInterrupt(message={STOPPED!r})" in str(raised.value)
-    await until(lambda: len(events(recorded, "brain.turn")) == 1)
+    await watch.until(lambda: len(events(recorded, "brain.turn")) == 1)
     [turn] = events(recorded, "brain.turn")
     assert (turn.outcome, turn.facts["taken"]) == ("failed", "p1")
     assert turn.error is not None
@@ -1610,12 +1607,12 @@ async def test_a_stop_claude_code_does_not_carry_out_fails_its_turn_saying_what_
 
 @pytest.mark.outside
 async def test_a_stop_told_past_its_bound_still_empties_the_input_so_the_next_turn_is_not_typed_onto_its_prompt(
-    tmp_path: Path, fake_claude: Path
+    tmp_path: Path, fake_claude: Path, watch: Watch
 ) -> None:
     # [LAW:no-silent-failure] Claude Code acts on the Escape and puts the stopped prompt back in its input, but the model
     # hears it only after the stop's time has passed: the stop fails, and its Ctrl-C still empties the input, so the next
     # turn is not typed onto the prompt the Escape put back.
-    stopping, performing = asyncio.Event(), asyncio.Event()
+    stopping, summarising, performing = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def sleep(seconds: float) -> None:
         await (stopping.wait() if seconds == INTERRUPT_SECONDS else asyncio.sleep(seconds))
@@ -1623,17 +1620,22 @@ async def test_a_stop_told_past_its_bound_still_empties_the_input_so_the_next_tu
     brain = await launched_brain(Sleeping(sleep), launch(tmp_path), lambda _entry: None)
     try:
         asking = asyncio.ensure_future(brain.ask("wait", unasked))
-        await until(lambda: brain._turn is not None and brain._turn.taken.done())
+        await watch.until(lambda: brain._turn is not None)
+        assert brain._turn is not None
+        await brain._turn.taken
         perform = brain._sessions._perform
 
         async def told_late(effect: Effect) -> None:
             if isinstance(effect, Summarise):
+                summarising.set()
                 await performing.wait()
             await perform(effect)
 
         brain._sessions._perform = told_late
         assert brain.interrupt(brain.answering()) is True
-        await until(brain._all_told)
+        # The model has told the turn once it decides to summarise it, which is before the summary is performed.
+        await summarising.wait()
+        assert brain._all_told()
         stopping.set()
         with pytest.raises(StopUnrecorded):
             await asyncio.wait_for(asking, 10)
@@ -1658,7 +1660,7 @@ def test_text_passed_on_to_the_brain_is_typed_as_the_characters_it_shows() -> No
 
 @pytest.mark.outside
 async def test_a_brain_that_dies_mid_turn_fails_the_turn_and_says_once_how_it_ended(
-    tmp_path: Path, fake_claude: Path
+    tmp_path: Path, fake_claude: Path, watch: Watch
 ) -> None:
     recorded: list[Entry] = []
     brain = await launched_brain(SYSTEM, launch(tmp_path), recorded.append)
@@ -1696,9 +1698,9 @@ async def test_a_brain_slow_to_read_its_terminal_is_typed_into_once_its_input_is
 
 @pytest.mark.outside
 async def test_a_turn_never_taken_fails_showing_the_screen_and_the_next_turn_is_its_own(
-    tmp_path: Path, fake_claude: Path
+    tmp_path: Path, fake_claude: Path, watch: Watch
 ) -> None:
-    brain = await launched_brain(Sleeping(typings_answered(tmp_path)), launch(tmp_path), lambda _entry: None)
+    brain = await launched_brain(Sleeping(typings_answered(watch, tmp_path)), launch(tmp_path), lambda _entry: None)
     try:
         with pytest.raises(Untaken, match="did not take the turn typed into it"):
             await brain.ask("deaf", unasked)
@@ -1709,10 +1711,10 @@ async def test_a_turn_never_taken_fails_showing_the_screen_and_the_next_turn_is_
 
 @pytest.mark.outside
 async def test_a_turn_taken_as_other_words_is_typed_once_and_what_it_left_running_is_stopped_before_the_next_is_typed(
-    tmp_path: Path, fake_claude: Path
+    tmp_path: Path, fake_claude: Path, watch: Watch
 ) -> None:
     recorded: list[Entry] = []
-    brain = await launched_brain(Sleeping(typings_answered(tmp_path)), launch(tmp_path), recorded.append)
+    brain = await launched_brain(Sleeping(typings_answered(watch, tmp_path)), launch(tmp_path), recorded.append)
     try:
         # What Claude Code took is not what was typed, so the turn is never taken; typed once, as the same words would be
         # taken the same way again.
@@ -1832,7 +1834,7 @@ async def test_a_take_whose_time_fails_to_pass_fails_its_asker_says_so_once_and_
 
 @pytest.mark.outside
 async def test_a_permission_that_fails_unexpectedly_is_refused_stops_its_turn_and_says_so_once(
-    tmp_path: Path, fake_claude: Path, errors: list[str]
+    tmp_path: Path, fake_claude: Path, errors: list[str], watch: Watch
 ) -> None:
     recorded: list[Entry] = []
     asked: list[Asked] = []
@@ -1841,12 +1843,12 @@ async def test_a_permission_that_fails_unexpectedly_is_refused_stops_its_turn_an
         asked.append(held)
         raise RuntimeError("no voice")
 
-    brain = await launched_brain(SYSTEM, launch(tmp_path), recorded.append)
+    brain = await launched_brain(SYSTEM, launch(tmp_path), watch.after(recorded.append))
     try:
         with pytest.raises(RuntimeError, match="no voice"):
             await asyncio.wait_for(brain.ask("write", asks), 10)
         # The brain heard the refusal, so its dialog did not hold it: its Stop comes, and the next turn is its own.
-        await until(lambda: ["permission", "deny", BROKEN, True] in typed(tmp_path))
+        await watch.until(lambda: ["permission", "deny", BROKEN, True] in typed(tmp_path))
         assert await asyncio.wait_for(brain.ask("and now?", unasked), 10) == BrainAnswered("p2", None)
     finally:
         await brain.stop()
@@ -1882,10 +1884,16 @@ async def test_an_asker_that_stops_waiting_leaves_the_turn_to_its_stop_and_the_n
     ]
 
 
+@pytest.fixture
+async def tmux_watching(watch: Watch) -> AsyncGenerator[None]:
+    """`watch` rung as the user's default tmux server makes or ends a session, or attaches or detaches a client."""
+    async with tmux_events(watch, users_server()):
+        yield
+
+
 def tmux_at(*arguments: str) -> subprocess.CompletedProcess[str]:
     """What the user's default tmux server, the one `tmux attach` reaches, answers `arguments` with."""
-    environment = {name: value for name, value in os.environ.items() if name != "TMUX"}
-    return subprocess.run(["tmux", *arguments], capture_output=True, text=True, env=environment)
+    return subprocess.run(["tmux", *arguments], capture_output=True, text=True, env=users_server())
 
 
 @pytest.mark.outside
@@ -1908,8 +1916,9 @@ async def test_the_brain_runs_in_a_tmux_session_of_its_own_on_the_default_server
 
 
 @pytest.mark.outside
+@pytest.mark.usefixtures("tmux_watching")
 async def test_a_brain_session_a_person_is_attached_to_outlives_hands_client_and_ends_once_they_leave(
-    tmp_path: Path,
+    tmp_path: Path, watch: Watch
 ) -> None:
     station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
@@ -1918,7 +1927,7 @@ async def test_a_brain_session_a_person_is_attached_to_outlives_hands_client_and
     )
     try:
         session = brain_session(station.config_dir)
-        await until(lambda: tmux_at("has-session", "-t", f"={session}").returncode == 0)
+        await watch.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode == 0)
         # A person attaches, as `tmux attach -t hands-brain` does, on a terminal of their own.
         person = await spawned_terminals(SYSTEM).start(
             ["tmux", "attach-session", "-t", session],
@@ -1926,12 +1935,12 @@ async def test_a_brain_session_a_person_is_attached_to_outlives_hands_client_and
             {name: value for name, value in os.environ.items() if name != "TMUX"},
         )
         assert not isinstance(person, NeverStarted), person
-        await until(lambda: tmux_at("list-clients", "-t", f"={session}").stdout.count("\n") == 2)
+        await watch.until(lambda: tmux_at("list-clients", "-t", f"={session}").stdout.count("\n") == 2)
         await running._client.stop()
         # hands' client is gone; the brain keeps running while someone is attached.
         assert tmux_at("has-session", "-t", f"={session}").returncode == 0
         await person.stop()
-        await until(lambda: tmux_at("has-session", "-t", f"={session}").returncode != 0)
+        await watch.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode != 0)
         # Its fritter was hung up with the session.
         assert await running.exit == 128 + signal.SIGHUP
     finally:
@@ -1940,8 +1949,9 @@ async def test_a_brain_session_a_person_is_attached_to_outlives_hands_client_and
 
 
 @pytest.mark.outside
+@pytest.mark.usefixtures("tmux_watching")
 async def test_the_brains_exit_is_its_fritters_status_whether_it_ends_itself_or_its_session_is_ended_under_it(
-    tmp_path: Path,
+    tmp_path: Path, watch: Watch
 ) -> None:
     station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
@@ -1965,7 +1975,7 @@ async def test_the_brains_exit_is_its_fritters_status_whether_it_ends_itself_or_
         spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", "sleep 60"], workspace
     )
     try:
-        await until(lambda: tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode == 0)
+        await watch.until(lambda: tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode == 0)
         tmux_at("kill-session", "-t", f"={brain_session(station.config_dir)}")
         # The pane's shell outlives the hangup to say how fritter ended.
         assert await ended.exit == 128 + signal.SIGHUP
@@ -1975,8 +1985,9 @@ async def test_the_brains_exit_is_its_fritters_status_whether_it_ends_itself_or_
 
 
 @pytest.mark.outside
+@pytest.mark.usefixtures("tmux_watching")
 async def test_a_person_who_detaches_hands_client_or_opens_a_window_beside_the_brain_neither_ends_it_nor_keeps_it(
-    tmp_path: Path,
+    tmp_path: Path, watch: Watch
 ) -> None:
     station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
@@ -1992,7 +2003,7 @@ async def test_a_person_who_detaches_hands_client_or_opens_a_window_beside_the_b
     )
     try:
         session = brain_session(station.config_dir)
-        await until(lambda: tmux_at("list-clients", "-t", f"={session}").stdout.count("\n") == 1)
+        await watch.until(lambda: tmux_at("list-clients", "-t", f"={session}").stdout.count("\n") == 1)
         # A person attaches as `tmux attach -d` does, detaching every other client: hands' attaches again, and the brain
         # is not taken for ended.
         person = await spawned_terminals(SYSTEM).start(
@@ -2001,21 +2012,23 @@ async def test_a_person_who_detaches_hands_client_or_opens_a_window_beside_the_b
             {name: value for name, value in os.environ.items() if name != "TMUX"},
         )
         assert not isinstance(person, NeverStarted), person
-        await until(lambda: tmux_at("list-clients", "-t", f"={session}").stdout.count("\n") == 2)
+        await watch.until(lambda: tmux_at("list-clients", "-t", f"={session}").stdout.count("\n") == 2)
         assert not running.exit.done()
         # A window opened beside it does not keep the session once fritter ends.
         assert tmux_at("new-window", "-d", "-t", f"={session}:", "sleep 60").returncode == 0
         go.touch()
         assert await running.exit == 5
         await person.exit
-        await until(lambda: tmux_at("has-session", "-t", f"={session}").returncode != 0)
+        await watch.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode != 0)
     finally:
         await running.stop()
         shutil.rmtree(workspace)
 
 
 @pytest.mark.outside
-async def test_a_stopped_brain_waits_for_its_fritters_status_and_leaves_no_session(tmp_path: Path) -> None:
+async def test_a_stopped_brain_waits_for_its_fritters_status_and_leaves_no_session(
+    tmp_path: Path, watch: Watch
+) -> None:
     station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     try:
@@ -2029,7 +2042,7 @@ async def test_a_stopped_brain_waits_for_its_fritters_status_and_leaves_no_sessi
             ["/bin/sh", "-c", f"trap 'exit 7' HUP; touch {ready}; while :; do sleep 0.05; done"],
             workspace,
         )
-        await until(ready.exists)
+        await watch.until(ready.exists)
         await running.stop()
         assert running.exit.result() == 7
         assert tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode != 0
@@ -2074,7 +2087,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 @pytest.mark.outside
 async def test_a_hands_that_dies_without_stopping_its_claude_code_leaves_nothing_it_started_running(
-    tmp_path: Path, fake_claude: Path
+    tmp_path: Path, fake_claude: Path, watch: Watch
 ) -> None:
     temp = Path(tempfile.mkdtemp(dir="/tmp"))  # short: the sockets in it are held to the unix socket path limit
     pids: list[int] = []
@@ -2100,7 +2113,7 @@ async def test_a_hands_that_dies_without_stopping_its_claude_code_leaves_nothing
         pids = [int(pid) for pid in out.split()]
         assert pids
 
-        await until(lambda: not any(map(alive, pids)))
+        await asyncio.gather(*(watch.exited(pid) for pid in pids))
     finally:
         # Whatever failed, nothing it started outlives the test: killing a hands that hangs is itself its brain's hangup.
         if hands.returncode is None:
@@ -2125,7 +2138,7 @@ async def test_a_fritter_that_cannot_be_run_is_refused_with_what_its_terminal_sh
 
 @pytest.mark.outside
 async def test_a_brain_that_never_turns_its_input_on_is_refused_with_what_it_showed_and_left_not_running(
-    tmp_path: Path, fake_claude: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, fake_claude: Path, monkeypatch: pytest.MonkeyPatch, watch: Watch
 ) -> None:
     monkeypatch.setattr("hands.brain.process.START_SECONDS", 1.0)
     await asyncio.to_thread(fake_claude.write_text, "#!/bin/sh\necho stuck on a screen\nsleep 30\n")
@@ -2154,7 +2167,7 @@ async def test_a_brain_that_never_turns_its_input_on_is_refused_with_what_it_sho
             launch(tmp_path),
             lambda _entry: None,
         )
-    await until(lambda: not running(tmp_path))
+    await none_running(watch, tmp_path)
 
 
 @pytest.mark.outside
@@ -2528,7 +2541,7 @@ async def test_the_summariser_under_the_brain_asks_the_turn_as_a_side_question_w
 
 @pytest.mark.outside
 async def test_the_run_starts_the_brain_beside_hands_mcp_server(
-    tmp_path: Path, fake_claude: Path, errors: list[str]
+    tmp_path: Path, fake_claude: Path, errors: list[str], watch: Watch
 ) -> None:
     recorded: list[Entry] = []
     wire = Wire(SYSTEM, lambda _observed: None)
@@ -2780,18 +2793,18 @@ def test_the_brain_is_posted_no_hook_that_says_a_tool_ran() -> None:
     "asking", ["ask and wait", "ask twice and wait"], ids=["one dialog held", "two dialogs stacked"]
 )
 async def test_a_turn_stopped_while_its_dialogs_are_held_refuses_each_with_interrupt_ends_stopped_and_holds_none(
-    tmp_path: Path, fake_claude: Path, asking: str
+    tmp_path: Path, fake_claude: Path, asking: str, watch: Watch
 ) -> None:
     recorded: list[Entry] = []
     held: list[Asked] = []
     count = 2 if asking == "ask twice and wait" else 1
-    brain = await launched_brain(SYSTEM, launch(tmp_path), recorded.append)
+    brain = await launched_brain(SYSTEM, launch(tmp_path), watch.after(recorded.append))
     try:
-        turn = asyncio.ensure_future(brain.ask(asking, held.append))
-        await until(lambda: len(held) == count)
+        turn = asyncio.ensure_future(brain.ask(asking, watch.after(held.append)))
+        await watch.until(lambda: len(held) == count)
         assert brain.interrupt(brain.answering()) is True
         assert await asyncio.wait_for(turn, 10) == BrainStopped()
-        await until(
+        await watch.until(
             lambda: (
                 [line for line in typed(tmp_path) if line[0] == "permission"]
                 == [["permission", "deny", STOPPED, True]] * count
@@ -2809,7 +2822,7 @@ async def test_a_turn_stopped_while_its_dialogs_are_held_refuses_each_with_inter
 
 @pytest.mark.outside
 async def test_the_turn_typed_after_a_clear_of_what_was_left_running_is_asked_its_permissions(
-    tmp_path: Path, fake_claude: Path
+    tmp_path: Path, fake_claude: Path, watch: Watch
 ) -> None:
     """The clear's refusal lasts until a prompt starts new work, and the next turn's own prompt is that: its dialog is
     held and put to the user, never refused as the work the clear stopped."""
@@ -2819,7 +2832,7 @@ async def test_the_turn_typed_after_a_clear_of_what_was_left_running_is_asked_it
         held.append(asked)
         asked.settle(Allow())
 
-    brain = await launched_brain(Sleeping(typings_answered(tmp_path)), launch(tmp_path), lambda _entry: None)
+    brain = await launched_brain(Sleeping(typings_answered(watch, tmp_path)), launch(tmp_path), lambda _entry: None)
     try:
         with pytest.raises(Untaken):
             await brain.ask("garbled", unasked)
@@ -2832,7 +2845,7 @@ async def test_the_turn_typed_after_a_clear_of_what_was_left_running_is_asked_it
 
 @pytest.mark.outside
 async def test_a_turn_asked_while_claude_code_still_runs_what_a_stop_did_not_stop_is_never_typed_into_it(
-    tmp_path: Path, fake_claude: Path
+    tmp_path: Path, fake_claude: Path, watch: Watch
 ) -> None:
     stopping = asyncio.Event()
 
@@ -2842,16 +2855,16 @@ async def test_a_turn_asked_while_claude_code_still_runs_what_a_stop_did_not_sto
     brain = await launched_brain(Sleeping(sleep), launch(tmp_path), lambda _entry: None)
     try:
         asking = asyncio.ensure_future(brain.ask("stuck", unasked))
-        await until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt"])
+        await watch.until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt"])
         assert brain.interrupt(brain.answering()) is True
-        await until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt", "escape"])
+        await watch.until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt", "escape"])
         stopping.set()
         with pytest.raises(StopUnrecorded):
             await asyncio.wait_for(asking, 10)
         stopping.clear()
         # The next turn clears what still runs first, and waits for the clear to take: it never does, so nothing is typed.
         following = asyncio.ensure_future(brain.ask("write", unasked))
-        await until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt", "escape", "ctrl_c", "escape"])
+        await watch.until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt", "escape", "ctrl_c", "escape"])
         stopping.set()
         with pytest.raises(StopUnrecorded, match="did not stop what hands pressed Escape for"):
             await asyncio.wait_for(following, 10)
@@ -2862,7 +2875,7 @@ async def test_a_turn_asked_while_claude_code_still_runs_what_a_stop_did_not_sto
 
 @pytest.mark.outside
 async def test_a_brain_that_exits_while_a_stop_waits_ends_the_turn_gone_not_unrecorded_after_the_bound(
-    tmp_path: Path, fake_claude: Path
+    tmp_path: Path, fake_claude: Path, watch: Watch
 ) -> None:
     bounded = asyncio.Event()
 
@@ -2876,7 +2889,7 @@ async def test_a_brain_that_exits_while_a_stop_waits_ends_the_turn_gone_not_unre
     brain = await launched_brain(Sleeping(sleep), launch(tmp_path), lambda _entry: None)
     try:
         asking = asyncio.ensure_future(brain.ask("stuck", unasked))
-        await until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt"])
+        await watch.until(lambda: [line[0] for line in typed(tmp_path)] == ["prompt"])
         assert brain.interrupt(brain.answering()) is True
         # Killed once the stop waits out its bound, its Escape answered: a key the fritter dies before answering is
         # refused, and fails the turn as what broke it.
@@ -2928,15 +2941,15 @@ def taking(take: Callable[[float], Awaitable[None]]) -> Sleeping:
 
 @pytest.mark.outside
 async def test_a_clear_at_the_brains_keyboard_moves_it_and_the_next_start_resumes_the_conversation_it_moved_to(
-    tmp_path: Path, fake_claude: Path, fritter: Path
+    tmp_path: Path, fake_claude: Path, fritter: Path, watch: Watch
 ) -> None:
     recorded: list[Entry] = []
-    brain = await launched_brain(SYSTEM, launch(tmp_path), recorded.append)
+    brain = await launched_brain(SYSTEM, launch(tmp_path), watch.after(recorded.append))
     try:
         assert await brain.ask("one", unasked) == BrainAnswered("p1", None)
         # Typed by whoever is at the brain's keyboard: hands types every turn of its own behind a space.
         assert tmux_at("send-keys", "-t", f"={brain_session(tmp_path / 'brain')}:", "/clear", "Enter").returncode == 0
-        await until(lambda: len(events(recorded, "brain.session")) == 2)
+        await watch.until(lambda: len(events(recorded, "brain.session")) == 2)
         assert await brain.ask("two", unasked) == BrainAnswered("p2", None)
     finally:
         await brain.stop()
@@ -2960,23 +2973,23 @@ async def test_a_clear_at_the_brains_keyboard_moves_it_and_the_next_start_resume
 
 @pytest.mark.outside
 async def test_a_launch_whose_claude_code_posts_no_start_fails_naming_it(
-    tmp_path: Path, fake_claude: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, fake_claude: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, watch: Watch
 ) -> None:
     # A start hands never hears is a brain whose conversation hands does not know it is in.
     monkeypatch.setattr("hands.brain.process.START_SECONDS", 1.0)
     monkeypatch.setenv("FAILING_HOOK", "SessionStart")
     recorded: list[Entry] = []
     with pytest.raises(Unstartable, match="posted no start of its session after 1s"):
-        await launched_brain(SYSTEM, launch(tmp_path), recorded.append)
+        await launched_brain(SYSTEM, launch(tmp_path), watch.after(recorded.append))
     [launched] = events(recorded, "brain.launch")
     assert launched.outcome == "failed"
     assert "let_go" in launched.facts
-    await until(lambda: not running(tmp_path))
+    await none_running(watch, tmp_path)
 
 
 @pytest.mark.outside
 async def test_a_launch_whose_conversation_cannot_be_held_fails_naming_it(
-    tmp_path: Path, fake_claude: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, errors: list[str]
+    tmp_path: Path, fake_claude: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, errors: list[str], watch: Watch
 ) -> None:
     # The next start would resume a conversation other than the one the brain came up in.
     def unwritable(config_dir: Path, session: SessionId) -> None:
@@ -2985,9 +2998,9 @@ async def test_a_launch_whose_conversation_cannot_be_held_fails_naming_it(
     monkeypatch.setattr(process, "hold", unwritable)
     recorded: list[Entry] = []
     with pytest.raises(Unstartable, match="the brain's conversation b1 could not be held"):
-        await launched_brain(SYSTEM, launch(tmp_path), recorded.append)
+        await launched_brain(SYSTEM, launch(tmp_path), watch.after(recorded.append))
     [moved] = events(recorded, "brain.session")
     assert moved.outcome == "failed"
     [adrift] = taken(errors)
     assert adrift.startswith("the brain is adrift: the brain's conversation b1 could not be held")
-    await until(lambda: not running(tmp_path))
+    await none_running(watch, tmp_path)

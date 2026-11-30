@@ -214,7 +214,7 @@ async def serve_tap(path: Path, observe: Callable[[Observed], None], record: Rec
     claim_socket(path)
     server = await asyncio.start_unix_server(take, path=str(path), limit=LINE_LIMIT)
     # The copies are the user's conversations: theirs alone to dial into.
-    path.chmod(0o600)
+    await asyncio.to_thread(path.chmod, 0o600)
     return Tap(server, reading)
 
 

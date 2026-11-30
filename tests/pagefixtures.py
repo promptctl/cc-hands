@@ -1,0 +1,225 @@
+"""The phone's pages' fixtures, which more than one test module of the pages runs on: hands as its pages reach it, the installed
+Google Chrome, and the pages a test opens, which fail the test for any fault their own code made. tests/conftest.py registers this."""
+
+import asyncio
+import os
+from collections.abc import AsyncGenerator, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import BaseTestServer, TestServer
+from conftest import consuming, spawned_on
+from doorbell import Doorbell
+from playwright.async_api import Browser, BrowserContext, ConsoleMessage, Page, async_playwright
+from test_brainpage import Brain
+from test_conversationpage import a_log
+from test_gallerypage import Desk, Listening, Own, Speaker, Voicing
+
+from hands.clock import SYSTEM
+from hands.sessions.audit import AuditLog, Entry
+from hands.sessions.home import Home
+from hands.sessions.summaries import Summaries
+from hands.virtualclock import VirtualClock
+from hands.voice.gallerypage import Gallery
+from hands.voice.keyed import Handler
+from hands.voice.modelswitch import Switches
+from hands.voice.phone import Phone
+from hands.voice.phoneaddress import keyed_address, phone_key
+from hands.voice.phonepage import phone_pages
+from hands.voice.pinnedfile import Fetch, Release
+from hands.voice.ptt import GateWritten, KeyedAudio, PushToTalk
+from hands.voice.summaries import SummaryStore
+from hands.voice.wakemodels import WakeModels
+from hands.voice.wakeword import Pretrained
+
+# A microphone Chrome makes up, granted without asking: the phone's call takes one, and no test has a person to allow it.
+FAKE_MICROPHONE = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"]
+
+# What starts every line a page's own code says with console.error, set before any of the page's code runs: Chrome
+# says its own lines, a failed fetch's among them, on the same console.
+FAULT_MARK = "page fault:"
+MARKED = f"const said = console.error; console.error = (...args) => said({FAULT_MARK!r}, ...args);"
+
+
+@dataclass
+class Hands:
+    """hands as its pages reach it: the routes it serves the phone, on a port of the test's own, and the fakes behind them."""
+
+    server: BaseTestServer
+    key: str
+    phone: Phone
+    brain: Brain
+    typed: list[str]
+    log: AuditLog
+    voices: Voicing
+    # The path of every request hands took, in the order it took them.
+    requests: list[str]
+    # Everything hands recorded, in the one record it keeps: the phone's entries, and the event of each page route that
+    # records one.
+    recorded: list[Entry]
+    # The gate the phone moves, which a test moves as the desk's key or the pipeline would.
+    gate: PushToTalk
+    # The pipeline's input, from the gate's first write on: each write and each frame, in order.
+    received: asyncio.Queue[GateWritten | KeyedAudio]
+    # Rung by everything a test waits on: what hands records and types, and what the pipeline receives.
+    bell: Doorbell
+
+    async def until(self, check: Callable[[], bool]) -> None:
+        """Until `check` holds of hands, looked at again as hands records, types or receives."""
+        async with asyncio.timeout(15):
+            await self.bell.until(check)
+
+    def address(self, path: str, **query: str) -> str:
+        """`path` on this server, carrying the phone's key as `hands phone` prints it."""
+        return keyed_address(str(self.server.make_url(path).with_query(query)), self.key)
+
+
+@pytest.fixture
+def wake_models(request: pytest.FixtureRequest, models: Path, tmp_path: Path) -> WakeModels:
+    """The models hands serves the wake word's page: the run's own, already fetched, unless a test parametrizes this with
+    the fetch it wants given the run's models, which then fetches into a directory that holds none."""
+    fetch: Callable[[Path], Fetch] | None = getattr(request, "param", None)
+    return WakeModels(models, SYSTEM) if fetch is None else WakeModels(tmp_path / "unfetched", SYSTEM, fetch(models))
+
+
+@pytest.fixture
+async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> AsyncGenerator[Hands]:
+    home = Home(tmp_path / "hands")
+    key = phone_key(SYSTEM, home)
+    bell, recorded = Doorbell(), list[Entry]()
+    record = bell.after(recorded.append)
+    gate = PushToTalk(SYSTEM, lambda _: None)
+    phone = Phone(SYSTEM, gate, heard_rate=16000, played_rate=24000, record=record, speaking=lambda: False)
+    brain, typed, voices = Brain(), list[str](), Voicing()
+
+    async def typing(text: str) -> None:
+        typed.append(text)
+        bell.ring()
+
+    gallery = Gallery(
+        voices=voices,
+        levels=Listening(),
+        desk=Desk(),
+        own=Own(),
+        switches=Switches(Speaker(VirtualClock())),
+        wake=Pretrained(),
+    )
+    # The environment hands was started in, as it stood: one a test changes after does not reach the page's writes.
+    pages = phone_pages(
+        SYSTEM,
+        spawned_on(SYSTEM),
+        phone,
+        brain,
+        typing,
+        SummaryStore(Summaries(home.summaries)),
+        home.audit,
+        key,
+        record,
+        dict(os.environ),
+        gallery,
+        wake_models,
+        Release(onnx_runtime, SYSTEM),
+    )
+    requests = list[str]()
+
+    @web.middleware
+    async def taken(request: web.Request, handler: Handler) -> web.StreamResponse:
+        requests.append(request.path)
+        return await handler(request)
+
+    pages.middlewares.append(taken)
+    received: asyncio.Queue[GateWritten | KeyedAudio] = asyncio.Queue()
+
+    async def kept(item: GateWritten | KeyedAudio) -> None:
+        await received.put(item)
+        bell.ring()
+
+    async with consuming(gate, kept), TestServer(pages) as server:
+        yield Hands(
+            server, key, phone, brain, typed, a_log(home.audit), voices, requests, recorded, gate, received, bell
+        )
+        await phone.stop()
+
+
+@dataclass
+class Opened:
+    """The pages a test opened, and every fault their own code made: an error it never caught, or one it said with
+    console.error."""
+
+    context: BrowserContext
+    faults: list[str] = field(default_factory=list[str])
+
+    @classmethod
+    async def made(cls, chrome: Browser) -> "Opened":
+        return await cls.watching(await chrome.new_context())
+
+    @classmethod
+    async def watching(cls, context: BrowserContext) -> "Opened":
+        opened = cls(context)
+        await opened.context.add_init_script(MARKED)
+        # Every page the context opens, those a page's link opens among them.
+        opened.context.on("page", opened._watched)
+        return opened
+
+    def _watched(self, page: Page) -> None:
+        page.on("pageerror", lambda error: self.faults.append(f"{page.url}: uncaught {error}"))
+
+        def said(message: ConsoleMessage) -> None:
+            if message.text.startswith(FAULT_MARK):
+                self.faults.append(f"{page.url}: console.error {message.text.removeprefix(FAULT_MARK)}")
+
+        page.on("console", said)
+
+    async def open(self, address: str) -> Page:
+        page = await self.context.new_page()
+        await page.goto(address)
+        return page
+
+    async def followed(self, page: Page, link: str) -> Page:
+        """The page `page`'s link named `link` opens beside it."""
+        async with page.expect_popup() as popup:
+            await page.get_by_role("link", name=link).click()
+        return await popup.value
+
+    async def closed(self) -> list[str]:
+        """Every fault the pages made, once each is closed: [LAW:no-ambient-temporal-coupling] Playwright delivers a page's
+        events before its close resolves, so none is still on its way."""
+        for page in self.context.pages:
+            await page.close()
+        return self.faults
+
+
+@pytest.fixture
+async def chrome(hands: Hands) -> AsyncGenerator[Browser]:
+    """The installed Google Chrome. [LAW:no-ambient-temporal-coupling] it takes `hands` so it ends first, its pages with
+    it: a page still reading hands would hold hands' server open as it closes."""
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(channel="chrome", args=FAKE_MICROPHONE)
+        yield browser
+        await browser.close()
+
+
+@pytest.fixture
+async def browser(chrome: Browser) -> AsyncGenerator[Opened]:
+    """The pages a test opens, checked once it is over, passed or failed: a page fault fails it."""
+    opened = await Opened.made(chrome)
+    yield opened
+    assert await opened.closed() == []
+
+
+@pytest.fixture
+async def keeping_browser(hands: Hands, tmp_path: Path) -> AsyncGenerator[Opened]:
+    """As `browser`, with a profile on disk, as a phone's browser has: a throwaway profile keeps its cache in memory, which
+    holds no file of 15 MB. It takes `hands` so it ends first, as `chrome` does."""
+    async with async_playwright() as playwright:
+        opened = await Opened.watching(
+            await playwright.chromium.launch_persistent_context(
+                tmp_path / "profile", channel="chrome", args=FAKE_MICROPHONE
+            )
+        )
+        yield opened
+        faults = await opened.closed()
+        await opened.context.close()
+    assert faults == []
