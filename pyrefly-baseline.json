@@ -17200,6 +17200,20 @@
       "severity": "error"
     },
     {
+      "column": 51,
+      "path": "tests/posts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `text` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 56,
+      "path": "tests/posts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `json` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 39,
       "path": "tests/pseudoterminalcontract.py",
       "name": "partially-unknown-type",
@@ -25929,20 +25943,6 @@
       "severity": "error"
     },
     {
-      "column": 20,
-      "path": "tests/test_brain_turns.py",
-      "name": "no-any-return-explicit",
-      "concise_description": "Returning Any from function declared to return \"dict[str, object]\"",
-      "severity": "error"
-    },
-    {
-      "column": 33,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `json` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 24,
       "path": "tests/test_brain_turns.py",
       "name": "partially-unknown-type",
@@ -26178,20 +26178,6 @@
       "path": "tests/test_brain_turns.py",
       "name": "protected-access",
       "concise_description": "Protected attribute `_apply` cannot be accessed outside of its defining class or a subclass",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "tests/test_brain_turns.py",
-      "name": "no-any-return-explicit",
-      "concise_description": "Returning Any from function declared to return \"dict[str, object]\"",
-      "severity": "error"
-    },
-    {
-      "column": 33,
-      "path": "tests/test_brain_turns.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `json` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -40969,13 +40955,6 @@
       "path": "tests/test_listen_contract.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `post` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 62,
-      "path": "tests/test_listen_contract_loopback.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `json` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
