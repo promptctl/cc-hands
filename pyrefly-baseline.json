@@ -11134,7 +11134,7 @@
       "column": 9,
       "path": "src/hands/voice/narrator.py",
       "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Recount | None` and is not used; assign to `_` if this is intentional",
+      "concise_description": "Result of call expression is of type `TurnSummaries | None` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -13490,7 +13490,7 @@
       "severity": "error"
     },
     {
-      "column": 53,
+      "column": 64,
       "path": "src/hands/voice/tools.py",
       "name": "implicit-reexport",
       "concise_description": "`delivery` is not exported from module `hands.voice.narrator`",
@@ -20210,7 +20210,7 @@
       "severity": "error"
     },
     {
-      "column": 53,
+      "column": 64,
       "path": "tests/test_attention.py",
       "name": "implicit-reexport",
       "concise_description": "`delivery` is not exported from module `hands.voice.narrator`",
@@ -20322,14 +20322,14 @@
       "severity": "error"
     },
     {
-      "column": 52,
+      "column": 13,
       "path": "tests/test_attention.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 75,
+      "column": 36,
       "path": "tests/test_attention.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `put` is partially unknown; it contains an implicit `Any`",
@@ -42652,13 +42652,6 @@
       "severity": "error"
     },
     {
-      "column": 56,
-      "path": "tests/test_narration.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `tuple[object, ...]` is not assignable to parameter `steps` with type `tuple[Step, ...]` in function `hands.core.turn.Turn.__init__`",
-      "severity": "error"
-    },
-    {
       "column": 27,
       "path": "tests/test_narrator.py",
       "name": "unused-parameter",
@@ -63341,6 +63334,13 @@
       "path": "tests/test_summary_store.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wanted` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 59,
+      "path": "tests/test_summarytree.py",
+      "name": "bad-argument-type",
+      "concise_description": "Argument `tuple[object, ...]` is not assignable to parameter `steps` with type `tuple[Step, ...]` in function `hands.core.turn.Turn.__init__`",
       "severity": "error"
     },
     {

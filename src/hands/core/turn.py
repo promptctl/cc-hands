@@ -267,7 +267,7 @@ class Answering:
 class Continuing:
     """A later telling of a turn told once already, because another hook blocked its first Stop.
 
-    `told` is how many steps went out in the earlier tellings. Carried so the opening can be shown as context
+    `told` is how many steps went out in the earlier summaries. Carried so the opening can be shown as context
     instead of as the request: a small model handed the opening twice answers it twice, which was heard live on
     2026-09-21 as a second summary restating the first half of the turn.
     """

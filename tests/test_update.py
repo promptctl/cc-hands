@@ -37,7 +37,7 @@ from hands.sessions.hookconfig import PLUGIN_ID
 from hands.sessions.processes import Processes
 from hands.sessions.wrapper import Installing
 from hands.virtualclock import VirtualClock
-from hands.voice.intermediary_instruction import brain_instruction
+from hands.voice.brain_instruction import brain_instruction
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 # The steps of an update of the uv tool environment, in order; a checkout's update runs pull and sync in place of fetch,

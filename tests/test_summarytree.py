@@ -1,8 +1,8 @@
-"""A turn's narration tree: what plays when it stops, what is left to open, and what each part was cut from."""
+"""A turn's summary tree: what plays when it stops, what is left to open, and what each part was cut from."""
 
 from hands.core.delta import Branched, Changed, Commit, Committed, Delta, PullRequested, Pushed
-from hands.core.narration import Narration, narration, opened
 from hands.core.spoken import spoken
+from hands.core.summarytree import SummaryTree, opened, summary_tree
 from hands.core.turn import (
     Asked,
     Budget,
@@ -27,11 +27,11 @@ ROOMY = Budget(
 )
 
 
-def told(*steps: object, delta: Delta | None = None) -> Narration:
-    return narration(Turn(Asked(None, "fix the test"), tuple(steps)), Delta() if delta is None else delta, ())
+def told(*steps: object, delta: Delta | None = None) -> SummaryTree:
+    return summary_tree(Turn(Asked(None, "fix the test"), tuple(steps)), Delta() if delta is None else delta, ())
 
 
-def topics(narrated: Narration) -> list[str]:
+def topics(narrated: SummaryTree) -> list[str]:
     return [section.topic.name for section in narrated.sections]
 
 

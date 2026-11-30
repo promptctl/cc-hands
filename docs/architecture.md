@@ -45,7 +45,7 @@ sessions API.
 ## Packages and the direction of dependency
 
 **`core`** holds the domain: the state types, the reducer, the step recognisers, the
-spoken-form transform, the narration tree, the attention policy, and the coalescing of
+spoken-form transform, the summary tree, the attention policy, and the coalescing of
 pending speech. It imports the standard library and nothing else. A test asserts that:
 `core` must not import `pipecat`, `subprocess`, `socket`, or `asyncio` streams. That
 test is what makes `[LAW:effects-at-boundaries]` a property of the package rather than
@@ -108,7 +108,7 @@ the map the type checker redraws on every run `[LAW:types-are-the-program]`.
 ```python
 SessionId = NewType("SessionId", str)
 Uuid      = NewType("Uuid", str)            # a JSONL record id
-NarrationId = NewType("NarrationId", str)
+SummaryTreeId = NewType("SummaryTreeId", str)
 SegmentId   = NewType("SegmentId", str)
 Instant   = float                           # monotonic seconds
 
@@ -185,11 +185,11 @@ class Type:     session: SessionId; writer: Fritter | Pane; input: Input  # thro
 @dataclass(frozen=True)
 class Speak:    text: str; priority: Priority                # straight to TTS
 @dataclass(frozen=True)
-class Narrate:  event: Narration; priority: Priority         # the brain, a turn of its own
+class Narrate:  event: SummaryTree; priority: Priority         # the brain, a turn of its own
 @dataclass(frozen=True)
-class Play:     narration: NarrationId; segment: SegmentId   # straight to TTS, bookmarked
+class Play:     narration: SummaryTreeId; segment: SegmentId   # straight to TTS, bookmarked
 @dataclass(frozen=True)
-class Summarise: narration: NarrationId; steps: Sequence[Step]; expand: SegmentId | None
+class Summarise: narration: SummaryTreeId; steps: Sequence[Step]; expand: SegmentId | None
 @dataclass(frozen=True)
 class Snapshot: session: SessionId; cwd: Path                # where the turn's repository stands as it opens
 @dataclass(frozen=True)
@@ -211,8 +211,8 @@ class Segment:
     children: Sequence[SegmentId]   # empty until built, on request or ahead of time
 
 @dataclass(frozen=True)
-class Narration:
-    id: NarrationId
+class SummaryTree:
+    id: SummaryTreeId
     session: SessionId
     title: str
     kind: Literal["stop", "progress", "blocked", "subagent", "idle", "gone"]
@@ -221,7 +221,7 @@ class Narration:
 
 # Where playback is, and where it was when you cut in. Resume pops the stack.
 @dataclass(frozen=True)
-class Bookmark: narration: NarrationId; segment: SegmentId
+class Bookmark: narration: SummaryTreeId; segment: SegmentId
 @dataclass(frozen=True)
 class Playback:
     playing: Bookmark | None
@@ -1007,7 +1007,7 @@ the wrong turn. The snapshot races the agent's first edit by however long the mo
 takes to start, which is seconds, and an edit that wins the race is still an `Edited`
 step.
 
-## Summaries: spoken form, and the narration tree
+## Summaries: spoken form, and the summary tree
 
 Nothing is read verbatim. Claude writes for a screen, and markdown, code, tables, paths,
 and hashes cannot be heard as written, so every word that reaches the speaker is
@@ -1077,7 +1077,7 @@ what those were, the brain said no session showed them. What is handed is the la
 the turn said — the session's own account, whose author knows what PR 68 is — bounded at
 `REPLY_SHOWN` characters, since every turn told grows the brain's history toward
 compaction; then what hands read of the turn that those words may not say, from the
-narration tree; then the question it is waiting on, which the brain is told to end
+summary tree; then the question it is waiting on, which the brain is told to end
 on. If the brain cannot take the turn, hands says as written that it could not tell it,
 and nothing more. Each working session is told at `SessionStart`, by the plugin's shim, to end every
 turn with a concise, speakable overview. A turn the user stopped before it did anything is handed
@@ -1298,7 +1298,7 @@ logged, and the voice edge logs it, because logging is an effect and `core` is n
 edge `[LAW:effects-at-boundaries]`. The filter is stateless, so a barge-in mid-sentence
 leaves nothing to reset.
 
-**The narration tree.** `core/narration.py` cuts a finished turn into segments: whether
+**The summary tree.** `core/summarytree.py` cuts a finished turn into segments: whether
 the user stopped it, what the repository did, the question it is waiting on, what the user already
 answered, and one section per topic — the change, the tests, the commit, the commands, what it read, the plan, the subagents,
 the other tools, what it said. The topics are not a table of rules written beside the
@@ -1750,7 +1750,7 @@ history keeps neither the note nor the failure, only its silence, so its next tu
 itself asked the brain to tell, such as a session's finished turn, and a turn the user spoke over may still close on
 `stay_silent`. The turn's `voice.turn` event counts each refusal as `silence_refused`.
 
-**The prompt.** The brain's prompt is `voice/intermediary_instruction.py`. It says when to
+**The prompt.** The brain's prompt is `voice/brain_instruction.py`. It says when to
 reach for a tool, and the tool's docstring says how to use what comes back; it names only
 tools the model is given, so each planned tool's ticket adds its own line. A quoted wrong
 reply is copied almost word for word (measured against Qwen on 2026-09-26: "The docs site is

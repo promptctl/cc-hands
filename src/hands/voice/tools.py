@@ -73,7 +73,7 @@ from hands.sessions.registry import Listing, Sessions
 from hands.sessions.terminals import Terminals
 from hands.voice.listening import Level, Listening
 from hands.voice.modelswitch import OwnModel, chosen
-from hands.voice.narrator import Recount, Recounts, delivery, set_to
+from hands.voice.narrator import HeldSummaries, TurnSummaries, delivery, set_to
 from hands.voice.offeredmodels import OfferedModel
 from hands.voice.readback import identifier, keyboard_readback, readback, spoken_mode, spoken_name
 from hands.voice.speech import answer_readback, told
@@ -115,7 +115,7 @@ def acts(
     children: Children,
     store: SummaryStore,
     home: Home,
-    recounts: Recounts,
+    held_summaries: HeldSummaries,
     switch: Callable[[Modality], None],
     levels: Listening,
     at_phone: Callable[[], PhoneLevel | None],
@@ -140,8 +140,8 @@ def acts(
     return [
         list_sessions_tool(sessions, terminals, processes, overlays, home, environment),
         *session_tools(sessions, store),
-        tell_turn_tool(sessions, recounts),
-        expand_tool(sessions, recounts),
+        tell_turn_tool(sessions, held_summaries),
+        expand_tool(sessions, held_summaries),
         *backlog_tools(sessions, store, Lit(children, environment)),
         *draft_tools(sessions),
         *keyboard_tools(sessions),
@@ -629,7 +629,7 @@ def describe_listing(listing: Listing[Session]) -> dict[str, str]:
     }
 
 
-def tell_turn_tool(sessions: Sessions, recounts: Recounts) -> Tool[Result]:
+def tell_turn_tool(sessions: Sessions, held_summaries: HeldSummaries) -> Tool[Result]:
     async def tell_turn(session: str) -> Result:
         """What a session's last finished turn did, as hands tells a turn when it finishes, and how it stands now.
 
@@ -646,27 +646,27 @@ def tell_turn_tool(sessions: Sessions, recounts: Recounts) -> Tool[Result]:
             return {"error": f"no running session has the id {id!r}; take one from list_sessions"}
         name = spoken_name(sessions, id)
         now = spoken_state(live)
-        match recounts.of(id):
+        match held_summaries.of(id):
             case None:
                 # [LAW:no-silent-failure] said as what it is, never as a turn that did nothing.
                 return {
                     "error": f"no turn of {name} has finished since hands started; read_session reads what it did before"
                 }
-            case Recount(tellings=(), unread=False):
+            case TurnSummaries(summaries=(), unread=False):
                 turn = f"[hands] The Claude Code session {name} finished a turn with nothing in it hands could tell. Tell the user so."
-            case Recount(tellings=tellings, unread=unread):
+            case TurnSummaries(summaries=summaries, unread=unread):
                 failed = (
-                    f"[hands] hands could not read {'the rest of ' if tellings else ''}the turn the Claude Code session {name} finished. Tell the user so.",
+                    f"[hands] hands could not read {'the rest of ' if summaries else ''}the turn the Claude Code session {name} finished. Tell the user so.",
                 )
                 turn = "\n\n".join(
-                    (*(told(id, name, (telling,), "full") for telling in tellings), *(failed if unread else ()))
+                    (*(told(id, name, (summary,), "full") for summary in summaries), *(failed if unread else ()))
                 )
         return {"turn": turn, "now": now}
 
     return tool(tell_turn)
 
 
-def expand_tool(sessions: Sessions, recounts: Recounts) -> Tool[Result]:
+def expand_tool(sessions: Sessions, held_summaries: HeldSummaries) -> Tool[Result]:
     async def expand(session: str, part: str = "") -> Result:
         """More of the last turn a session finished: with no part, the parts it opens into, such as the change, the
         tests, or the commit, each in a line; with a part, that part's records, at more length each time it is asked for.
@@ -679,7 +679,7 @@ def expand_tool(sessions: Sessions, recounts: Recounts) -> Tool[Result]:
         """
         id = SessionId(session)
         name = spoken_name(sessions, id)
-        held = recounts.of(id)
+        held = held_summaries.of(id)
         if held is None or not held.parts:
             # [LAW:no-silent-failure] said as what it is, never as a turn with nothing in it.
             return {
@@ -694,7 +694,7 @@ def expand_tool(sessions: Sessions, recounts: Recounts) -> Tool[Result]:
         # deeper, every part at once would be more than one answer can carry. A part asked for by name opens at the
         # rung below its line, and a rung further each time it is asked for: [LAW:one-source-of-truth] its depth is
         # counted by the part, so the list asked for between two askings neither moves nor repeats it.
-        depth = recounts.open(id, topic) + 1 if topic else 0
+        depth = held_summaries.open(id, topic) + 1 if topic else 0
         drilled = drill(chosen, depth)
         # [LAW:nothing-unseen] the depth rides on the result, so the call's event says how far down this asking went.
         return {

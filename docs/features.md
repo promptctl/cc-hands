@@ -84,7 +84,7 @@ what each has and what remains.
   and tables are summarised before they get here. Done by a table test of written
   inputs from real Claude replies and their spoken forms, and a test that no text
   reaching TTS contains a backtick, a pipe table, or a fenced block.
-- **Summaries and the narration tree.** A stateless summariser call on the
+- **Summaries and the summary tree.** A stateless summariser call on the
   configured backend turns a turn's steps, final text, and git delta into a tree
   of segments: a headline, the questions, then one section per topic, each
   carrying its record ids and opening into children. Code and diffs are described

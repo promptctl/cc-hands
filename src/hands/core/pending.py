@@ -11,17 +11,17 @@ from typing import Literal
 
 from hands.core.attention import Amount
 from hands.core.effects import Narrate, SessionGone
-from hands.core.narration import Segment
 from hands.core.occurrences import Occurrence
 from hands.core.progress import Doing
 from hands.core.session import Opened, PromptId, Session, SessionId, holds, ids
+from hands.core.summarytree import Segment
 from hands.core.turn import AgentId, AgentTask
 
 
 @dataclass(frozen=True)
 class News:
     """One telling of a finished turn: which turn, the last thing the session said, what hands adds from its record, what
-    it is waiting on the user to answer, and the parts of the narration tree it was cut from, each naming its records.
+    it is waiting on the user to answer, and the parts of the summary tree it was cut from, each naming its records.
 
     A turn that went on past its Stop is told again, as a second telling of the same turn; a turn with no id is never
     taken for another."""
@@ -43,7 +43,7 @@ def went_on(before: News, after: News) -> bool:
 @dataclass(frozen=True)
 class Finished:
     """A session finished one or more turns, told together, as much of them as the user set: `coalesce` folds a
-    session's pending tellings into one, told as the last of them was set to be."""
+    session's pending summaries into one, told as the last of them was set to be."""
 
     session: SessionId
     news: tuple[News, ...]

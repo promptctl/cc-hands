@@ -6,12 +6,12 @@ from conftest import new_sessions
 
 from hands.core.delta import Delta
 from hands.core.drilldown import LADDER, drill
-from hands.core.narration import narration
 from hands.core.pending import News
 from hands.core.session import PromptId, SessionId
+from hands.core.summarytree import summary_tree
 from hands.core.turn import CUT, Asked, Edited, Said, Step, Tested, Turn
 from hands.virtualclock import VirtualClock
-from hands.voice.narrator import Recounts
+from hands.voice.narrator import HeldSummaries
 from hands.voice.tool import Body, Result
 from hands.voice.tools import expand_tool
 
@@ -24,21 +24,26 @@ STEPS: tuple[Step, ...] = (
 )
 
 
-def held(steps: tuple[Step, ...] = STEPS, turn: str = "p1") -> Recounts:
-    recounts = Recounts()
-    recounts.put(
+def held(steps: tuple[Step, ...] = STEPS, turn: str = "p1") -> HeldSummaries:
+    held_summaries = HeldSummaries()
+    held_summaries.put(
         SID,
         PromptId(turn),
         News(
-            None, "news", "", "", narration(Turn(Asked(None, "fix the parser"), steps), Delta(), ()).parts, frozenset()
+            None,
+            "news",
+            "",
+            "",
+            summary_tree(Turn(Asked(None, "fix the parser"), steps), Delta(), ()).parts,
+            frozenset(),
         ),
     )
-    return recounts
+    return held_summaries
 
 
-def expand(recounts: Recounts) -> Body[Result]:
+def expand(held_summaries: HeldSummaries) -> Body[Result]:
     """The tool's body, as the model calls it."""
-    return expand_tool(new_sessions(clock=VirtualClock()), recounts).body
+    return expand_tool(new_sessions(clock=VirtualClock()), held_summaries).body
 
 
 def parts(result: Result) -> list[tuple[str, str]]:
@@ -46,8 +51,8 @@ def parts(result: Result) -> list[tuple[str, str]]:
 
 
 async def test_a_failing_test_in_the_headline_opens_into_what_failed_and_why_and_further_each_time() -> None:
-    recounts = held()
-    call = expand(recounts)
+    held_summaries = held()
+    call = expand(held_summaries)
     whole = await call(session=SID)
     assert ("the tests", "The tests: one test run.") in parts(whole)
     assert whole["deeper"]
@@ -86,10 +91,10 @@ async def test_the_turn_as_a_whole_is_its_parts_lines_however_often_asked_and_mo
 
 
 async def test_a_telling_that_found_nothing_new_keeps_how_far_a_part_was_opened() -> None:
-    recounts = held()
-    call = expand(recounts)
+    held_summaries = held()
+    call = expand(held_summaries)
     await call(session=SID, part="the tests")
-    recounts.put(SID, PromptId("p1"), None)
+    held_summaries.put(SID, PromptId("p1"), None)
     assert (await call(session=SID, part="the tests"))["depth"] == 2
 
 
@@ -100,16 +105,16 @@ async def test_a_part_asked_for_by_another_name_is_said_to_be_missing_with_the_p
 
 
 async def test_with_no_turn_held_it_says_so_and_points_at_the_readings() -> None:
-    assert await expand(Recounts())(session=SID) == {
+    assert await expand(HeldSummaries())(session=SID) == {
         "error": "hands holds no finished turn of s1 to open; read_session and read_turn read what it did"
     }
 
 
 async def test_a_new_telling_of_the_turn_starts_the_opening_over_and_holds_both_halves() -> None:
-    recounts = held()
-    call = expand(recounts)
+    held_summaries = held()
+    call = expand(held_summaries)
     await call(session=SID, part="the tests")
-    recounts.put(
+    held_summaries.put(
         SID,
         PromptId("p1"),
         News(
@@ -117,7 +122,7 @@ async def test_a_new_telling_of_the_turn_starts_the_opening_over_and_holds_both_
             "then",
             "",
             "",
-            narration(
+            summary_tree(
                 Turn(Asked(None, "fix the parser"), (Edited(None, "/code/quotes.py", True, "+strip"),)), Delta(), ()
             ).parts,
             frozenset(),
@@ -130,7 +135,7 @@ async def test_a_new_telling_of_the_turn_starts_the_opening_over_and_holds_both_
 
 def test_the_deepest_rung_is_still_cut_rather_than_the_record_as_written() -> None:
     long = "word " * 5_000
-    [section] = narration(Turn(Asked(None, "explain"), (Said(None, long),)), Delta(), ()).sections
+    [section] = summary_tree(Turn(Asked(None, "explain"), (Said(None, long),)), Delta(), ()).sections
     lengths = [len(drill((section,), depth).told[0][1]) for depth in range(len(LADDER))]
     assert lengths == sorted(lengths)
     assert len(set(lengths)) == len(LADDER)

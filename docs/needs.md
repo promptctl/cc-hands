@@ -65,7 +65,7 @@ reading off to ask something, "go back to what you were talking about" picks it 
 where it stopped. "That part" resolves to the records it came from.
 
 Carried by the transcript tail, the step recognisers, the turn's git delta, the
-spoken-form transform, the narration tree, and the playback bookmarks. Delivered by
+spoken-form transform, the summary tree, and the playback bookmarks. Delivered by
 **Narration**.
 
 ## 5. Nothing happens without you

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from hands.core.narration import asked_in, open_questions, reading
+from hands.core.summarytree import asked_in, open_questions, reading
 from hands.core.turn import Answering, Continuing, Interruption, Opening, Said, Step, Turn
 from hands.sessions.transcript import Printed, turn_record
 from hands.sessions.turning import Turning

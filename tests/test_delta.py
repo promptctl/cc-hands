@@ -1100,7 +1100,7 @@ async def test_a_turn_that_pulled_a_history_keeps_no_more_of_it_than_it_could_ev
 
 @pytest.mark.outside
 async def test_more_turns_than_can_be_held_lose_the_newest_deltas_and_never_the_pairing(tmp_path: Path) -> None:
-    """The bound drops readings; nothing drops the tellings they belong to, which queue unbounded beside them.
+    """The bound drops readings; nothing drops the summaries they belong to, which queue unbounded beside them.
 
     Dropped from the front, every telling from the first on would be handed the delta of the turn after its
     own — a listener can do something about changes they did not hear, and nothing about changes attributed

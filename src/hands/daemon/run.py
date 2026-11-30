@@ -83,6 +83,7 @@ from hands.threads import off_loop
 from hands.voice import dtln, memory, voicechoice, voices
 from hands.voice.atdesk import serve_desk
 from hands.voice.atphone import drive as follow_the_phone
+from hands.voice.brain_instruction import brain_instruction
 from hands.voice.braindoor import BrainDoor, brain_door
 from hands.voice.briefing import as_sent
 from hands.voice.clips import Trigger
@@ -92,13 +93,12 @@ from hands.voice.devices import follow_devices
 from hands.voice.engaged import loaded
 from hands.voice.floor import Floor
 from hands.voice.gallerypage import Gallery
-from hands.voice.intermediary_instruction import brain_instruction
 from hands.voice.keys import drive_quit, tapped
 from hands.voice.library import Library
 from hands.voice.listening import Driving, Listening
 from hands.voice.modelswitch import Switches
 from hands.voice.naming import NAME_INSTRUCTION, NAME_TIMEOUT_SECONDS, keep_naming
-from hands.voice.narrator import Recounts, attending, narrate
+from hands.voice.narrator import HeldSummaries, attending, narrate
 from hands.voice.phoneaddress import phone_key, tailnet
 from hands.voice.phonepage import phone_pages, serve_phone
 from hands.voice.pinnedfile import Release
@@ -404,7 +404,7 @@ async def run(
         run_start.heard(display=f"http://{display_host}:{display_port}{DISPLAY_PATH}")
         store = SummaryStore(Summaries(home.summaries))
         # [LAW:one-source-of-truth] one holder of each session's last turn: the narrator fills it, tell_turn reads it.
-        recounts = Recounts()
+        held_summaries = HeldSummaries()
         # [LAW:one-source-of-truth] one holder of where playback is: the pipeline's taps move it, the playback tools read it.
         player = Player(record)
         # [LAW:single-enforcer] one mover of the focus to a session just told of, for the model's stage and tell_turn alike.
@@ -438,7 +438,7 @@ async def run(
                 children,
                 store,
                 home,
-                recounts,
+                held_summaries,
                 key.switch,
                 listening,
                 lambda: key.gate.at_phone,
@@ -528,7 +528,7 @@ async def run(
                         store,
                         summarise,
                         names,
-                        recounts,
+                        held_summaries,
                         quiet_cues,
                         driving,
                         config.wake,
@@ -609,7 +609,7 @@ async def converse(
     store: SummaryStore,
     summarise: Summariser,
     names: Names,
-    recounts: Recounts,
+    held_summaries: HeldSummaries,
     quiet_cues: QuietCues,
     levels: Driving,
     wake_word: Word,
@@ -686,7 +686,7 @@ async def converse(
                 voice.worker.queue_frame,
                 lambda: attention(home),
                 overlays,
-                recounts,
+                held_summaries,
                 changes=deltas,
             ),
             name="the session narrator",

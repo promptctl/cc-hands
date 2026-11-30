@@ -8,7 +8,7 @@ as written: there is no verbatim rung to reach [LAW:types-are-the-program], so n
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from hands.core.narration import Segment, opened
+from hands.core.summarytree import Segment, opened
 from hands.core.turn import Budget
 
 # A way of telling one segment.

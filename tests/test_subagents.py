@@ -11,10 +11,10 @@ from test_narrator import Registry, heard
 
 from hands.core.attention import Spoken
 from hands.core.delta import Delta
-from hands.core.narration import narration
 from hands.core.session import Membership, PromptId, SessionId
 from hands.core.steps import Call, Result, recognise
 from hands.core.subagents import Subagent, reporting
+from hands.core.summarytree import summary_tree
 from hands.core.turn import (
     AgentId,
     AgentTask,
@@ -35,7 +35,7 @@ from hands.sessions.tail import Tails
 from hands.sessions.transcript import edge_of, turn_record
 from hands.sessions.turning import Turning
 from hands.virtualclock import VirtualClock
-from hands.voice.narrator import Recounts, recount
+from hands.voice.narrator import HeldSummaries, summarise_turn
 from hands.voice.tools import expand_tool
 
 SID = SessionId("s1")
@@ -237,17 +237,19 @@ def reviewer(transcript: Path, *, forked: bool = False) -> None:
     (folder / f"agent-{REVIEWER}.jsonl").write_text("".join(f"{_record(record)}\n" for record in records))
 
 
-async def told(transcript: Path) -> tuple[Recounts, dict[str, object]]:
-    """What a turn's recount holds, and the facts it found of the turn."""
-    recounts = Recounts()
+async def told(transcript: Path) -> tuple[HeldSummaries, dict[str, object]]:
+    """What a turn's held summaries hold, and the facts it found of the turn."""
+    held_summaries = HeldSummaries()
     tails = Tails(Registry(Membership(SID, pid=4242, cwd=Path("/code/cc-hands"), transcript=transcript)))
     utterance = heard()
-    await recount(tails, SID, PromptId("p2"), None, utterance, Delta(), Spoken("full", "finished"), recounts)
-    return recounts, dict(utterance.facts)
+    await summarise_turn(
+        tails, SID, PromptId("p2"), None, utterance, Delta(), Spoken("full", "finished"), held_summaries
+    )
+    return held_summaries, dict(utterance.facts)
 
 
-async def opened(recounts: Recounts, part: str) -> list[str]:
-    call = expand_tool(new_sessions(clock=VirtualClock()), recounts).body
+async def opened(held_summaries: HeldSummaries, part: str) -> list[str]:
+    call = expand_tool(new_sessions(clock=VirtualClock()), held_summaries).body
     result = await call(session=SID, part=part)
     return [entry["told"] for entry in cast(list[dict[str, str]], result["parts"])]
 
@@ -255,33 +257,33 @@ async def opened(recounts: Recounts, part: str) -> list[str]:
 async def test_what_the_reviewer_found_is_answered_from_the_reviewers_own_steps(tmp_path: Path) -> None:
     transcript = parent(tmp_path, REVIEWER)
     reviewer(transcript)
-    recounts, facts = await told(transcript)
-    whole = await expand_tool(new_sessions(clock=VirtualClock()), recounts).body(session=SID)
+    held_summaries, facts = await told(transcript)
+    whole = await expand_tool(new_sessions(clock=VirtualClock()), held_summaries).body(session=SID)
     lines = [entry["told"] for entry in cast(list[dict[str, str]], whole["parts"]) if entry["part"] == WORK]
     # Named by the job it was given, and counted: its prompt is the job, and not a step of it.
     assert lines == ["A subagent's own work on /code-review medium 66: two steps."]
-    [work] = await opened(recounts, WORK)
+    [work] = await opened(held_summaries, WORK)
     assert FOUND in work
     assert "git diff master...HEAD" in work
     assert facts["subagents"] == (REVIEWER,)
     assert WORK in cast(tuple[str, ...], facts["topics"])
     # The telling says whose work it carries, so progress heard of that subagent gives way to it.
-    held = recounts.of(SID)
+    held = held_summaries.of(SID)
     assert held is not None
-    assert held.tellings[-1].reported == frozenset({REVIEWER})
+    assert held.summaries[-1].reported == frozenset({REVIEWER})
 
 
 async def test_a_reviewer_that_reports_while_its_parent_works_is_told_with_that_turn(tmp_path: Path) -> None:
     transcript = working(tmp_path, REVIEWER)
     reviewer(transcript)
-    recounts, facts = await told(transcript)
-    [work] = await opened(recounts, WORK)
+    held_summaries, facts = await told(transcript)
+    [work] = await opened(held_summaries, WORK)
     assert FOUND in work
     assert facts["subagents"] == (REVIEWER,)
     assert WORK in cast(tuple[str, ...], facts["topics"])
-    held = recounts.of(SID)
+    held = held_summaries.of(SID)
     assert held is not None
-    assert held.tellings[-1].reported == frozenset({REVIEWER})
+    assert held.summaries[-1].reported == frozenset({REVIEWER})
     # One subagent, launched and then heard from: counted once, and its report as what arrived, not a second subagent.
     told_parts = {segment.topic.name: segment.text for segment in held.parts}
     assert told_parts["the subagents"] == "The subagents: one subagent."
@@ -342,8 +344,10 @@ def test_an_attachment_that_only_mentions_a_notification_is_no_record_of_a_turn(
 
 async def test_a_notification_from_a_background_command_is_told_as_it_was(tmp_path: Path) -> None:
     """A background command or a monitor notifies as a subagent does, and has no subagent's work to tell."""
-    recounts, facts = await told(parent(tmp_path, "b7x9k2", 'Background command "pytest" completed (exit code 0)'))
-    held = recounts.of(SID)
+    held_summaries, facts = await told(
+        parent(tmp_path, "b7x9k2", 'Background command "pytest" completed (exit code 0)')
+    )
+    held = held_summaries.of(SID)
     assert held is not None
     assert WORK not in {segment.topic.name for segment in held.parts}
     assert (facts["subagents"], facts["unread_subagents"]) == ((), ())
@@ -354,10 +358,10 @@ async def test_a_subagent_whose_work_cannot_be_read_is_said_and_its_turn_is_stil
     errors: list[str] = []
     sink = logger.add(lambda message: errors.append(str(message)), level="ERROR")
     try:
-        recounts, facts = await told(transcript)
+        held_summaries, facts = await told(transcript)
     finally:
         logger.remove(sink)
-    assert recounts.of(SID) is not None
+    assert held_summaries.of(SID) is not None
     assert errors
     assert REVIEWER in errors[0]
     assert "FileNotFoundError" in errors[0]
@@ -392,7 +396,9 @@ def test_a_later_telling_of_a_notified_turn_reads_its_subagent_no_more() -> None
 
 
 def test_a_subagent_that_did_nothing_has_no_work_to_open() -> None:
-    tree = narration(Turn(Asked(None, "review it"), ()), Delta(), (Subagent(REVIEWER, "/code-review medium 66", ()),))
+    tree = summary_tree(
+        Turn(Asked(None, "review it"), ()), Delta(), (Subagent(REVIEWER, "/code-review medium 66", ()),)
+    )
     assert tree.subagents == ()
 
 
@@ -442,7 +448,7 @@ def test_two_subagents_in_one_turn_are_opened_one_at_a_time() -> None:
         Subagent(REVIEWER, "/code-review medium 66", (Said(None, "One bug."),)),
         Subagent(AgentId("b2"), "Run the tests", (Said(None, "All pass."),)),
     )
-    tree = narration(Turn(Asked(None, "review and test it"), ()), Delta(), (reviewer, tester))
+    tree = summary_tree(Turn(Asked(None, "review and test it"), ()), Delta(), (reviewer, tester))
     assert [segment.topic.name for segment in tree.subagents] == [WORK, "the subagent's work on run the tests"]
 
 
