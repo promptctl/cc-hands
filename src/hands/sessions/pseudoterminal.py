@@ -52,10 +52,10 @@ def _drain(master: int, closed: queue.SimpleQueue[OSError | None]) -> None:
                 # EIO is how a master says no process holds the slave any more: the terminal's end.
                 if error.errno != errno.EIO:
                     failed = error
-                    # [LAW:no-silent-failure] said at once too: the program may draw on into a terminal nobody reads
-                    # for long before it is reaped and its event written.
+                    # [LAW:no-silent-failure] said at once too: the program, hung up as the terminal closes under it,
+                    # may run on for long before it is reaped and its event written.
                     logger.error(
-                        f"hands stopped reading a terminal it holds, which a program may block on drawing to: {error}"
+                        f"hands stopped reading a terminal it holds, and closes it under the program on it: {error}"
                     )
                 break
             if not data:

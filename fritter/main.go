@@ -34,6 +34,7 @@ import (
 	"syscall"
 
 	"github.com/bmf/cc-hands/fritter/intercept"
+	"golang.org/x/term"
 )
 
 const usage = "usage: fritter [--socket-dir DIR] [--ended FILE] [--tap UPSTREAM --tap-ca VARIABLE --tap-to SOCKET] -- COMMAND [ARGS...]"
@@ -196,8 +197,13 @@ func tapOf(given map[string]string) (*tapping, error) {
 // because a wrapper that failed quietly would leave the caller believing text was typed
 // that never was `[LAW:no-silent-failure]`.
 func warn(format string, args ...any) {
-	// A carriage return as well as a line feed, because the terminal this goes to is one
-	// fritter put into raw mode, where a bare line feed drops a line without returning to
-	// the left margin and every warning after it staircases across the child's interface.
-	fmt.Fprintf(os.Stderr, "fritter: "+format+"\r\n", args...)
+	// On a terminal, a carriage return as well as a line feed, because it is one fritter
+	// put into raw mode, where a bare line feed drops a line without returning to the left
+	// margin and every warning after it staircases across the child's interface. A file's
+	// lines end in the line feed alone.
+	end := "\n"
+	if term.IsTerminal(int(os.Stderr.Fd())) {
+		end = "\r\n"
+	}
+	fmt.Fprintf(os.Stderr, "fritter: "+format+end, args...)
 }

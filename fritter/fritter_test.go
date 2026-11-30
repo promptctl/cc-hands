@@ -499,6 +499,43 @@ func TestAnEndedThatCannotBeWrittenIsFrittersOwnFailure(t *testing.T) {
 	}
 }
 
+func TestAWarningReturnsToTheLeftMarginOnATerminalAndNotInAFile(t *testing.T) {
+	// The terminal fritter wraps is in raw mode, where a line feed alone drops a line
+	// without returning to the left margin. A file, which hands' brain gives fritter for
+	// its stderr, takes the line feed alone.
+	terminal, tty, err := pty.Open()
+	if err != nil {
+		t.Fatalf("cannot open a terminal: %v", err)
+	}
+	defer terminal.Close()
+	if _, err := term.MakeRaw(int(tty.Fd())); err != nil {
+		t.Fatalf("cannot put the terminal into raw mode: %v", err)
+	}
+	stderr := os.Stderr
+	t.Cleanup(func() { os.Stderr = stderr })
+	os.Stderr = tty
+	warn("the socket is lost")
+	// Read while the terminal is open, as closing it discards what it holds. The warning is
+	// there before the read begins, and what one write put there, one read takes.
+	shown := make([]byte, 64)
+	n, err := terminal.Read(shown)
+	if err != nil || string(shown[:n]) != "fritter: the socket is lost\r\n" {
+		t.Errorf("the terminal was shown %q, %v, want the warning back at the left margin", shown[:n], err)
+	}
+
+	path := filepath.Join(shortTempDir(t), "err")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("cannot make %s: %v", path, err)
+	}
+	os.Stderr = file
+	warn("the socket is lost")
+	file.Close()
+	if kept, _ := os.ReadFile(path); string(kept) != "fritter: the socket is lost\n" {
+		t.Errorf("the file kept %q, want the warning's line alone", kept)
+	}
+}
+
 // flaky is a terminal that fails the writes it is told to, and takes the rest.
 type flaky struct {
 	failures []error

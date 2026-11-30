@@ -813,8 +813,10 @@ class InTmux:
         try:
             (self._workspace / STOPPING).touch()
         except OSError as error:
-            # [LAW:no-silent-failure] the brain is stopped all the same, its ending saying its pane was closed under it.
-            logger.error(f"could not tell the brain's pane that hands stops it: {error}")
+            # [LAW:no-silent-failure] the brain is stopped all the same, and what its ending cannot say is said here.
+            logger.error(
+                f"could not tell the brain's pane that hands stops it, so its ending cannot say the stop was hands': {error}"
+            )
         stopped = await self._client.stop()
         if isinstance(stopped, Unreaped | Lost):
             # [LAW:no-silent-failure] the session is ended all the same, and the client's own end is said.
@@ -832,8 +834,8 @@ class InTmux:
                 # be cleaning up after.
                 self._let_go.set_result(unkilled)
             case "killed":
-                # [LAW:one-source-of-truth] set with nothing awaited since the kill, so the ending read next is of a pane
-                # killed.
+                # [LAW:no-ambient-temporal-coupling] set with nothing awaited since the kill, so the ending read next is
+                # of a pane killed.
                 self._killed = True
             case "ended":
                 pass
