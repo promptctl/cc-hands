@@ -422,7 +422,7 @@ def test_a_pass_over_a_tracked_backlog_is_told_on_the_terminal_from_its_event_an
             "summary.backlog",
             record,
             wide.begun(SYSTEM),
-            ("rounds", "items", "items_said", "items_known", "items_unsaid"),
+            ("rounds", "items", "items_said", "items_known", "items_missing"),
         ):
             wide.annotate(project="/code/p", tracked=tracked)
             if tracked:

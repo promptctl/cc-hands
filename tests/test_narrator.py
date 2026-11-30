@@ -204,7 +204,7 @@ async def test_the_brain_takes_a_finished_turn_as_a_narration_and_never_through_
     )
     assert isinstance(told, Narrated)
     assert "The last thing it said was:\n\nFixed it.\n\n" in told.text
-    assert told.unsaid == "cc-hands finished a turn, and I could not tell it."
+    assert told.fallback == "cc-hands finished a turn, and I could not tell it."
 
 
 async def test_a_narration_the_brain_cannot_take_says_only_that_it_could_not_be_told(tmp_path: Path) -> None:
@@ -222,7 +222,7 @@ async def test_a_narration_the_brain_cannot_take_says_only_that_it_could_not_be_
         )
     )
     assert isinstance(told, Narrated)
-    assert told.unsaid == "cc-hands finished a turn, and I could not tell it."
+    assert told.fallback == "cc-hands finished a turn, and I could not tell it."
 
 
 async def test_a_turn_interrupted_mid_work_is_handed_on_with_the_last_thing_it_said(tmp_path: Path) -> None:

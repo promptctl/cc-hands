@@ -110,8 +110,8 @@ class Life:
         if voiceturn.closed(was, now) is not None:
             with self._using("clear"):
                 self._turn_detector.clear()
-        # [LAW:types-are-the-program] the wake word's own speech is no part of what is asked: reset where it
-        # opened the turn, what is asked starts as any speech does, and Smart Turn judges it alone.
+        # [LAW:types-are-the-program] the models are reset where the wake word opened the turn, so the question starts
+        # like any speech and Smart Turn judges it without the wake word.
         if isinstance(voiceturn.opened(was, now), voiceturn.Waiting):
             self.reset()
         for at, told in voiceturn.asked(was, now):

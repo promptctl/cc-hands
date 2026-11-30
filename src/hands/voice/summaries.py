@@ -104,7 +104,7 @@ async def sighted(lit: tracker.Lit, store: SummaryStore, project: Path) -> Sight
 def sighting(store: SummaryStore, project: Path, described: tracker.Described) -> Sighted:
     """`described`, already read from `project`, with every summary already said of it.
 
-    [LAW:one-source-of-truth] the one place a backlog read to be shown is a sighting, whoever shows it: what it finds unsaid is asked
+    [LAW:one-source-of-truth] the one place a backlog read to be shown is a sighting, whoever shows it: what it finds without a summary is asked
     for, to be said in the background, never while the read waits.
     """
     reckoning = store.reckon(described.thing())

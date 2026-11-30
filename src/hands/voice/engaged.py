@@ -248,8 +248,8 @@ _COUNTED: tuple[str, ...] = (
     "windows",
 )
 
-# The wake word detector (`hands.voice.wake`): the wake word a buffer of the desk's microphone ends with, if it does, heard
-# from a reset when its level has just started.
+# The wake word detector (`hands.voice.wake`): takes a buffer of the desk's microphone and whether the listening level has
+# just started, which resets it first, and returns the wake word the buffer ends with, if any.
 WakeWordDetector = Callable[[bytes, bool], Awaitable[Woken | None]]
 
 

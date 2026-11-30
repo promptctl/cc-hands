@@ -1303,7 +1303,7 @@ async def test_a_move_the_page_cannot_send_is_refused_and_its_event_says_why(pag
 
 @pytest.mark.outside
 @real_lit
-async def test_a_read_asks_for_a_pass_only_while_something_is_unsaid(page: Page, workspace: Workspace) -> None:
+async def test_a_read_asks_for_a_pass_only_while_a_summary_is_missing(page: Page, workspace: Workspace) -> None:
     epic(workspace, "Voice", "Fix the mic")
     read = await sighted(Lit(spawned_on(page.clock), os.environ), page.store, workspace.root)
     assert isinstance(read, Sighted)

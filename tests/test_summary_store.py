@@ -460,7 +460,7 @@ async def test_a_pass_says_the_whole_backlog_leaves_first_and_audits_itself(fake
         "things": 5,
         "known": 0,
         "said": 5,
-        "unsaid": 0,
+        "missing": 0,
         "rounds": 3,
         "calls": 4,
         "failed_calls": 0,
@@ -468,7 +468,7 @@ async def test_a_pass_says_the_whole_backlog_leaves_first_and_audits_itself(fake
         "items": 4,
         "items_said": 4,
         "items_known": 0,
-        "items_unsaid": 0,
+        "items_missing": 0,
     }
     assert (record.facts["left_out"], record.facts["errors"]) == ((), ())
 
@@ -507,7 +507,7 @@ async def test_a_rerank_or_a_status_change_asks_the_summariser_nothing(fake: Fak
     assert summarise.pages == []
 
 
-async def test_what_the_summariser_leaves_out_stays_unsaid_and_the_pass_says_so(fake: FakeLit, tmp_path: Path) -> None:
+async def test_what_the_summariser_leaves_out_stays_missing_and_the_pass_says_so(fake: FakeLit, tmp_path: Path) -> None:
     store = SummaryStore(Summaries(tmp_path / "summaries.db"))
 
     async def forgets_t1(page: str) -> str:
@@ -519,7 +519,7 @@ async def test_what_the_summariser_leaves_out_stays_unsaid_and_the_pass_says_so(
     assert set(store.reckon((await described(fake)).thing()).said) == {"e1.a", "e1.b", "e1"}
     [record] = events(records, BACKLOG_PASS)
     assert isinstance(record, WideEvent)
-    assert (record.outcome, record.counts["said"], record.counts["unsaid"]) == (
+    assert (record.outcome, record.counts["said"], record.counts["missing"]) == (
         "ok",
         3,
         2,
@@ -579,26 +579,26 @@ async def test_each_pass_counts_its_work_items_on_its_event_and_is_told_from_it_
         (
             record.outcome,
             record.facts["overview"],
-            *(record.counts[name] for name in ("items", "items_said", "items_known", "items_unsaid")),
+            *(record.counts[name] for name in ("items", "items_said", "items_known", "items_missing")),
         )
         for record in passes
     ] == [
         ("ok", "said", 4, 4, 0, 0),
         ("ok", "known", 4, 0, 4, 0),
         ("ok", "said", 4, 2, 2, 0),
-        ("ok", "unsaid", 4, 3, 0, 1),
+        ("ok", "missing", 4, 3, 0, 1),
         ("ok", "said", 4, 4, 0, 0),
         ("ok", "known", 4, 1, 3, 0),
-        ("failed", "unsaid", 3, 0, 3, 0),
+        ("failed", "missing", 3, 0, 3, 0),
     ]
     assert [told(record) for record in passes] == [
         f"summarised 4 work items and the backlog's overview for {PROJECT}",
         f"the backlog of {PROJECT} is already fully summarised: 4 work items",
         f"summarised 2 work items and the backlog's overview for {PROJECT}, 2 already were",
-        f"summarised 3 work items for {PROJECT}; 1 work item and the backlog's overview still unsaid",
+        f"summarised 3 work items for {PROJECT}; 1 work item and the backlog's overview still missing a summary",
         f"summarised 4 work items and the backlog's overview for {PROJECT}",
         f"summarised 1 work item for {PROJECT}, 3 already were",
-        f"summarised 0 work items for {PROJECT}, 3 already were; the backlog's overview still unsaid",
+        f"summarised 0 work items for {PROJECT}, 3 already were; the backlog's overview still missing a summary",
     ]
 
 
@@ -617,7 +617,7 @@ async def test_a_project_lit_cannot_read_fails_its_pass_saying_why(fake: FakeLit
             "things",
             "known",
             "said",
-            "unsaid",
+            "missing",
             "rounds",
             "calls",
             "failed_calls",
@@ -625,7 +625,7 @@ async def test_a_project_lit_cannot_read_fails_its_pass_saying_why(fake: FakeLit
             "items",
             "items_said",
             "items_known",
-            "items_unsaid",
+            "items_missing",
         ),
         0,
     )
@@ -710,7 +710,7 @@ async def test_a_project_lit_was_never_set_up_in_has_no_backlog_and_its_pass_say
             "things",
             "known",
             "said",
-            "unsaid",
+            "missing",
             "rounds",
             "calls",
             "failed_calls",
@@ -718,7 +718,7 @@ async def test_a_project_lit_was_never_set_up_in_has_no_backlog_and_its_pass_say
             "items",
             "items_said",
             "items_known",
-            "items_unsaid",
+            "items_missing",
         ),
         0,
     )
@@ -949,7 +949,7 @@ async def test_a_backlog_with_nothing_left_asks_the_summariser_nothing_and_its_p
             "things",
             "known",
             "said",
-            "unsaid",
+            "missing",
             "rounds",
             "calls",
             "failed_calls",
@@ -957,7 +957,7 @@ async def test_a_backlog_with_nothing_left_asks_the_summariser_nothing_and_its_p
             "items",
             "items_said",
             "items_known",
-            "items_unsaid",
+            "items_missing",
         ),
         0,
     )

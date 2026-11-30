@@ -91,7 +91,7 @@ cannot hold any of it
   were told, and one only the answer would have told is dropped. The effect holds nothing until it runs, so an answer
   dropped leaves nothing held. One switch is said at a time (`Switches`, shared by the voice and the phone's page):
   from its line until hands restarts on it, a second is refused before it is said, since the first one's restart
-  would cut it off unkept and unsaid. A model is kept only onto the file it was weighed on, under the lock every
+  would cut it off before it was saved or spoken. A model is kept only onto the file it was weighed on, under the lock every
   write of config.toml holds, so a switch weighed before a save by hand or a sample line's write is refused, never
   written over it. A keep that fails is its own
   `tool.after` event in the call's trace, and a switch the user heard said but that could not be kept is said aloud.

@@ -1310,13 +1310,13 @@ def model(clock: Clock, record: Record, told: Callable[[Story], None], took: Cal
         typist=untyped,
         keyboards=unread,
         story_sink=told,
-        heard_sink=_unsaid,
+        heard_sink=_ignored,
         submitted_sink=took,
         stop_hold=TAKE_SECONDS,
     )
 
 
-def _unsaid(_heard: Heard) -> None:
+def _ignored(_heard: Heard) -> None:
     """What the brain's session would have said of its progress: the stage says the brain's turn from the wire instead."""
 
 

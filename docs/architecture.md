@@ -1424,8 +1424,8 @@ by its file's name, a search by its pattern only when that is words, and never c
 command, a regular expression, or a glob. `AskUserQuestion` and `ExitPlanMode` are not
 progress: their hook speaks them as they are asked. The tail hands the calls on as a
 `Progressed` event, and none of a turn it read from a file's start, which began before hands
-followed it. The reducer gathers them on the `Opened` turn, so a turn that ends lets go of
-what it gathered unsaid, its result being told instead; its tick lets a burst go as one
+followed it. The reducer gathers them on the `Opened` turn, so a turn that ends drops
+what it gathered without saying it, and its result is told instead; its tick lets a burst go as one
 `Progress` once no call has come for `SETTLE` seconds, or once its first has waited
 `LONGEST` `[LAW:no-ambient-temporal-coupling]`. The relay routes it by
 `attention.progress_route`, a table over the focus and the overlay, and records each choice
@@ -1684,7 +1684,7 @@ Summaries are made off the voice path by one task (`hands.voice.summarising`). A
 backlog is wanted at start for every live session's project and again at every read;
 the task asks the summariser for what is due, twenty things to a call, leaves before the
 parents keyed by their summaries. Each pass is one `summary.backlog` event: how many
-things the backlog has, how many were known, said, and still unsaid at its end, its rounds,
+things the backlog has, how many were known, said, and still missing a summary at its end, its rounds,
 calls, failed calls, and stray reply lines, and the things a reply left out (`left_out`) and
 what each failed call raised (`errors`), and, once lit has answered, whether it has a workspace there (`tracked`). A
 directory lit has none in — `lit init` never ran, or it is in no git repository — has no
@@ -1697,7 +1697,7 @@ never waits on it: a thing with no summary yet is served by its title and counte
 
 A session is served the same way. `read_session` splits the whole transcript into turns,
 one per request (`hands.core.turn.turns`), and hands over the newest forty with a summary
-for each finished turn, or its request while the summary is unsaid; `before` pages back,
+for each finished turn, or its request while the summary is missing; `before` pages back,
 and `read_turn` pages one turn's steps from a mark. A finished turn never changes, so its key is not its text but its identity
 (`turn_digest`): its first record's id and how many things happened in it, under no
 instruction. The turns are wanted at each read and said by the same task, one `summary.turns` event per pass, which
@@ -2340,7 +2340,7 @@ were typed. A request without the key or with no words is refused, and its event
 It is served beside the conversation page, at `/backlog?project=<directory>`, under the same key.
 Every read is `sighted` (`hands.voice.summaries`), the one read of a backlog the `read_backlog`
 tool makes too: the backlog lit lists, read fresh, each ticket's summary from the summary store, and, while
-any ticket is unsaid, the project asked for to be said in the background, once however its path is
+any ticket has no summary, the project is asked for to be summarised in the background, once however its path is
 spelled. Every keyed route of the pages beside the phone's checks the key in one place
 (`hands.voice.keyed`). The page draws the backlog's roots in the order lit lists them: lit's roots in rank order, and
 a ticket inside an epic lit closed or archived in that epic's place; each over its children, with the summary where one is said and never the description.

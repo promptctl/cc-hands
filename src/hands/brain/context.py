@@ -93,7 +93,7 @@ class Keeper:
         # between batches whatever the store learns later.
         self._decided: dict[str, str | None] = {}
         # Results heard on a main turn that the store has no summary for, asked about once their turn ends.
-        self._unsaid: dict[str, Result] = {}
+        self._pending: dict[str, Result] = {}
         # Every call whose result has been heard, so each is looked up in the store once.
         self._heard: set[str] = set()
         self._asking: asyncio.Queue[Result] = asyncio.Queue()
@@ -120,8 +120,10 @@ class Keeper:
             case Sent(kind=MainTurn(), body=body):
                 fresh = [result for result in results(body) if result.call not in self._heard]
                 self._heard.update(result.call for result in fresh)
-                self._unsaid.update((result.call, result) for result in fresh if self._store.known(key(result)) is None)
-            # A turn a move cut off leaves its unsaid results to be asked as the next main turn ends, in the conversation
+                self._pending.update(
+                    (result.call, result) for result in fresh if self._store.known(key(result)) is None
+                )
+            # A turn a move cut off leaves its results still pending a summary, to be asked for as the next main turn ends, in the conversation
             # the brain moved to.
             case Exchanged(kind=MainTurn(), reply=Synthetic()):
                 self._turn_ended()
@@ -133,7 +135,7 @@ class Keeper:
                 pass
 
     async def keep_asking(self) -> None:
-        """Asks for a summary for each unsaid result as its turn ends, one at a time, for as long as the brain runs."""
+        """Asks for a summary for each pending result as its turn ends, one at a time, for as long as the brain runs."""
         while True:
             result = await self._asking.get()
             try:
@@ -146,9 +148,9 @@ class Keeper:
             self._store.keep({key(result): " ".join(said.split())})
 
     def _turn_ended(self) -> None:
-        for result in self._unsaid.values():
+        for result in self._pending.values():
             self._asking.put_nowait(result)
-        self._unsaid.clear()
+        self._pending.clear()
 
     def _decide(self, old: tuple[Result, ...]) -> None:
         fresh = [result for result in old if result.call not in self._decided]

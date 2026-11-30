@@ -644,7 +644,7 @@ def restarting_from(monkeypatch: pytest.MonkeyPatch, runs_from: Path | None) -> 
     monkeypatch.setattr(cli, "restart", restart)
 
 
-@pytest.mark.parametrize("runs_from", [Path("/checkout/.venv"), None], ids=["elsewhere", "unsaid"])
+@pytest.mark.parametrize("runs_from", [Path("/checkout/.venv"), None], ids=["elsewhere", "unknown"])
 def test_a_hands_that_restarts_from_another_environment_is_not_said_to_run_master(
     runs_from: Path | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

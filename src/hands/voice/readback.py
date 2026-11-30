@@ -201,7 +201,7 @@ def _between(numbers: list[int], index: int) -> bool:
 
 
 def _sentence(words: list[str], numbers: list[int], sentence: int) -> str:
-    """One sentence as it is read back: its words spelled, the line break that ends it left unsaid."""
+    """One sentence as it is read back: its words spelled, without the line break that ends it."""
     return _spoken([word for word, number in zip(words, numbers, strict=True) if number == sentence and word != "\n"])
 
 

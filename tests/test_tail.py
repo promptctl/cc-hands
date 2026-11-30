@@ -1327,7 +1327,7 @@ async def test_a_transcript_not_written_yet_is_read_through_all_there_is(tmp_pat
 
 
 async def test_a_transcript_that_cannot_be_read_is_waited_on_no_longer(tmp_path: Path) -> None:
-    """The turn is told, and its telling says why the transcript could not be read, rather than waiting forever unsaid."""
+    """The turn is told, and its telling says why the transcript could not be read, rather than never being told."""
     unreadable = tmp_path / "t.jsonl"
     unreadable.mkdir()
     tails = Tails(Registry([member(unreadable)]))

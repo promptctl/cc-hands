@@ -701,12 +701,12 @@ async def test_what_hands_says_as_written_is_heard_after_the_narration_ahead_of_
 
 
 async def test_a_narration_the_brain_fails_is_said_as_written_with_its_question(rig: Rig) -> None:
-    unsaid = "api finished a turn, and I could not tell it. Want me to push it?"
-    await rig.worker.queue_frame(Narrated("[hands] api finished a turn.", unsaid, SessionId("api"), ()))
+    fallback = "api finished a turn, and I could not tell it. Want me to push it?"
+    await rig.worker.queue_frame(Narrated("[hands] api finished a turn.", fallback, SessionId("api"), ()))
     await rig.until(lambda: len(rig.brain.asked) == 1)
     rig.brain.end(BrainAnswered("p1", StopFailed("unknown", "API Error: 500 overloaded")))
     await rig.until(lambda: len(rig.errors) == 1)
-    assert rig.out.said() == [unsaid]
+    assert rig.out.said() == [fallback]
 
 
 async def test_a_turns_event_says_what_was_typed_into_the_brain(rig: Rig) -> None:
@@ -1711,8 +1711,8 @@ async def test_a_users_turn_spoken_over_before_it_heard_anything_and_with_no_req
 
 
 async def test_a_turn_whose_replies_carried_nothing_is_said_as_the_models_empty_reply(rig: Rig) -> None:
-    unsaid = "api finished a turn, and I could not tell it."
-    await rig.worker.queue_frame(Narrated("[hands] api finished a turn.", unsaid, SessionId("api"), ()))
+    fallback = "api finished a turn, and I could not tell it."
+    await rig.worker.queue_frame(Narrated("[hands] api finished a turn.", fallback, SessionId("api"), ()))
     await rig.until(lambda: len(rig.brain.asked) == 1)
     # Whitespace is not words.
     exchange, _ = rig.request()
@@ -1723,7 +1723,7 @@ async def test_a_turn_whose_replies_carried_nothing_is_said_as_the_models_empty_
     assert error.fact == ModelReplyEmpty()
     assert rig.errors[0].processor is rig.stage
     # What hands had for the brain to tell is said as written, as for any turn the brain failed.
-    await rig.until(lambda: unsaid in rig.out.said())
+    await rig.until(lambda: fallback in rig.out.said())
     # [LAW:nothing-unseen] the empty reply is on the turn's line in the audit log.
     [turn] = turns(rig.recorded)
     assert turn.facts["failed"] == ModelReplyEmpty()
@@ -1856,11 +1856,11 @@ async def test_a_failed_turn_is_said_as_the_wire_says_it_failed(
 async def test_a_stop_failure_that_shows_no_text_is_told_by_its_kind_of_error(rig: Rig) -> None:
     # Claude Code's StopFailure always names its kind of error, and its text only when it showed one.
     await rig.say("hello")
-    rig.brain.end(BrainAnswered("p1", unsaid := StopFailed("authentication_failed", None)))
+    rig.brain.end(BrainAnswered("p1", failed := StopFailed("authentication_failed", None)))
     await rig.until(lambda: len(rig.errors) == 1)
     assert rig.errors[0].error == "the brain's turn ended in error: authentication_failed"
     assert isinstance(error := rig.errors[0].exception, ModelFault)
-    assert error.fact == unsaid
+    assert error.fact == failed
 
 
 async def test_a_reply_the_api_breaks_mid_stream_is_said_once_as_far_as_it_came_then_the_failure(rig: Rig) -> None:
