@@ -117,7 +117,7 @@ class Chunker:
 
 
 def _carrying(frame: TTSAudioRawFrame, audio: bytes) -> TTSAudioRawFrame:
-    """A frame of `audio` in place of `frame`'s: Pipecat's routing and context kept, its frame fields made afresh."""
+    """A frame of `audio` in place of `frame`'s: Pipecat's routing and context kept, its frame fields made new."""
     carried = TTSAudioRawFrame(audio, frame.sample_rate, frame.num_channels, context_id=frame.context_id)
     carried.transport_destination = frame.transport_destination
     return carried

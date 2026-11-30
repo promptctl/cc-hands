@@ -121,7 +121,7 @@ class Moments:
     """The `kept` newest moments of the log's lines taken so far (every one, for None), oldest first, each session as
     hands speaks it, by its project and the last name the run gave it; by its id when the run never saw it join.
 
-    A send seen to fail later is said again where it was, and a session named or seen to join is spoken anew wherever it
+    A send seen to fail later is said again where it was, and a session named or seen to join is spoken again wherever it
     went: `changes` counts every moment added and every such change, so a reader holding the moments as they were at one
     count knows them as they are while it stands.
     """

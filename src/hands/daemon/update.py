@@ -16,9 +16,9 @@ not restarted, so the running hands goes on as it was and never restarts onto a 
 4. constraints (the tool environment): uv.lock's versions, the ones master's tests ran on, as release.yml exports them
    for a release.
 5. install (the tool environment): `uv tool install` of that commit from GitHub, on the very interpreter this hands'
-   environment was made from: uv makes the environment anew on any other, even one of the same version, under the
+   environment was made from: uv makes a new environment on any other, even one of the same version, under the
    running daemon. uv's record of the tool names the commit, not the clone, which is gone once the update ends, so
-   `uv tool upgrade` still finds what it installed. sync (a checkout): `uv sync --locked`, hands built anew as the
+   `uv tool upgrade` still finds what it installed. sync (a checkout): `uv sync --locked`, hands rebuilt as the
    install does. Either builds hands, fritter with it, so it needs Go.
 6. install-fritter and install-brain, each run by the hands just installed, so the fritter and the brain's Claude Code
    are the ones master carries and pins. One of them failing leaves master installed without it: the running hands
@@ -317,7 +317,7 @@ def install(
                     clone,
                 )
                 # The interpreter itself, not its version: uv keeps an environment in place only on the one it was made from
-                # (measured, uv 0.12.15: `--python 3.12` found another 3.12 and made the environment anew).
+                # (measured, uv 0.12.15: `--python 3.12` found another 3.12 and made a new environment).
                 step(
                     Step.INSTALL,
                     (

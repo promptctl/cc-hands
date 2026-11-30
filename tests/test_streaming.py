@@ -451,7 +451,7 @@ def test_a_speaker_is_the_number_the_session_gave_them() -> None:
 
 # The real pair, on real sound: the weights are fetched into the Hugging Face cache the first time, and CI keeps that
 # cache. It runs on MLX's default device, and is the only pair loaded while it is held (conftest's `Pairs`). Each test
-# starts the session afresh, as a run starts one. The fixtures are clips separated by half a second of exact zeros, which
+# restarts the session, as a run starts one. The fixtures are clips separated by half a second of exact zeros, which
 # speech never holds for that long.
 GAP = streaming.RATE // 2
 
@@ -921,7 +921,7 @@ def test_the_real_pair_hears_a_take_with_each_word_dated_by_its_own_token_inside
     take = echoscore.recorded(fixture)
     heard = echoscore.heard_words(
         pair, echoscore.raw(take)
-    )  # raises where a word is dated past the clip: a pair not begun afresh
+    )  # raises where a word is dated past the clip: a pair not restarted
     assert heard, f"{take.name}: the pair decoded nothing"
     # Dated by its own token and not all at the close, and heard on into where the person speaks, or past the middle of a take with no one.
     assert len({word.start for word in heard}) > len(heard) // 2

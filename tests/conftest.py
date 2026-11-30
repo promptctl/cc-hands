@@ -901,7 +901,7 @@ def machine(pytestconfig: pytest.Config) -> dict[str, str]:
 def environment(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory, pytestconfig: pytest.Config
 ) -> Generator[dict[str, str]]:
-    """Each test runs in the hermetic environment afresh, whatever a test before it left, with a HOME and a tmux socket
+    """Each test runs in a fresh hermetic environment, whatever a test before it left, with a HOME and a tmux socket
     directory of its own that hold nothing, as pytest's own pytester gives each of its runs, so ~/.claude, ~/.hands,
     ~/.gitconfig and ~/.config are all empty and no tmux server is found. [LAW:single-enforcer] conftest is the one owner
     of the environment a test runs in: a test that needs a name sets it on top, and builds no environment of its own to

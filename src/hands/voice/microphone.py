@@ -957,7 +957,7 @@ class KeyedAudioTransport(LocalAudioTransport):
         self._built_ins = built_ins
         self.opened_on = self.wanted()
         # [LAW:single-enforcer] PortAudio is started by the one factory, here and at every reopen. LocalAudioTransport's
-        # own init would start an instance of its own, and while two are alive, ending one lists no devices anew.
+        # own init would start an instance of its own, and while two are alive, ending one lists no devices again.
         BaseTransport.__init__(self)
         self._clock = clock
         self._params = params

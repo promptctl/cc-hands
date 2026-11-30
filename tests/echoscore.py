@@ -153,18 +153,18 @@ def words_of(tokens: Iterable[tuple[int, float, str]], closing: Iterable[Said], 
 
 
 def heard_words(pair: Any, samples: np.ndarray) -> tuple[Word, ...]:
-    """What the pair, begun afresh, decodes from `samples` fed as one clip, as hands' listener feeds a clip, each word dated.
+    """What the pair, restarted, decodes from `samples` fed as one clip, as hands' listener feeds a clip, each word dated.
     The words decoded as the clip closed follow every token the session dated, so none is dated before the last of them."""
     mlxthread.call(pair.reset)
     with tapped(pair) as tap:
         _, ended = Live(pair).spoken(samples.astype(np.float32))
     closed_at = max((start for _, start, _ in tap.tokens), default=ended.seconds)
     heard = words_of(tap.tokens, ended.closed.words, closed_at)
-    # [LAW:no-silent-failure] a word dated past the clip's own length means the pair was not begun afresh: every date, and
+    # [LAW:no-silent-failure] a word dated past the clip's own length means the pair was not restarted: every date, and
     # every verdict that rests on one, would be off by the length of what it heard before.
     if heard and heard[-1].start > ended.seconds + LATE:
         raise ValueError(
-            f"a word dated {heard[-1].start:.2f} s in a clip of {ended.seconds:.2f} s: the pair did not begin afresh"
+            f"a word dated {heard[-1].start:.2f} s in a clip of {ended.seconds:.2f} s: the pair did not restart"
         )
     return heard
 

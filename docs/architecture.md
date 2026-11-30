@@ -1518,7 +1518,7 @@ that go whole because no summary had been said of them by then (`whole`), each c
 session keeps rather than what a coding session does. A restart does not start the conversation over: each brain holds its
 session in `conversation` in its config directory, and the next one resumes it while Claude Code still has its
 transcript, so a restart, an upgrade, or a change of model goes on from what was said, its length kept by that same
-compaction. A start that fails lets the conversation go, so the next begins anew rather than failing the same way. It runs with `--system-prompt-snapshot off`, so a resumed conversation is sent the instruction this hands
+compaction. A start that fails lets the conversation go, so the next starts from scratch rather than failing the same way. It runs with `--system-prompt-snapshot off`, so a resumed conversation is sent the instruction this hands
 writes, not the one it began with. This is the single decision that avoids
 most of Happy's trouble: it pushed history in and could not pull, so it needed a
 bootstrap dump, an eviction policy it never wrote, and a window that only grew.
@@ -2081,7 +2081,7 @@ of the devices the streams opened on (`voice/coreaudio.py`), so headphones in th
 hearing records `over_hands` and `built_in`. The
 pause after the wake word is no end of the turn: Smart Turn judges the vocative
 complete, so a stop goes to it only once speech has started again after the wake word.
-The life of the models hears afresh from the wake (`Life.afresh`): Silero is quiet until sure of speech
+The models are reset at the wake (`Life.reset`): Silero is quiet until sure of speech
 again and Smart Turn holds none, so what is asked starts as any speech does, after a
 pause or in the same breath, and Smart Turn judges it alone. The desk listens for as
 long as it is at the wake word's level, so the wake word is in the turn's audio for
@@ -2130,7 +2130,7 @@ shortcut's own moves, plus two of their own: `listen` as the desk leaves `off` a
 it opened are over. Both come from one rule in the desk's step, for every move of its phase: the gate is told the desk
 hears the room exactly while `hears` says it does, each move named for what it hears for: the level where that listens,
 off the window (`voice/desk.py`). The step also says what closed each window, and why hands falling quiet opened none;
-`desk.anew`, beside it, says when the models hear the room afresh or take up speech under way, so the driver only
+`desk.model_reset`, beside it, says when the models are reset in full or only in their speech state, so the driver only
 carries out what the desk decides. Hands falling quiet is the speaker's: it tells each time hands leaves who is
 speaking, with where hands spoke, so a reply played on the phone, or to a desk with no microphone, opens no window
 there. For a TTS's audio, Pipecat says hands stopped
@@ -2680,7 +2680,7 @@ on the batches still queued for one timeout in all, and records those it leaves 
 Those lines are folded, per signal, into how many batches in a row the collector has not
 taken all of (`otlp.failing`); from the third on, every heartbeat hands beats while up,
 starting included, carries it as a degradation naming the signal and since when (why each
-batch was not taken is its own line, so a failure worded anew is not news again), until a
+batch was not taken is its own line, so a failure reworded is not news again), until a
 batch is taken or the collector is unset. The `hands.start` event names the collector. Only
 `hands run` sends to it. Every other command but `hands tmux-status`, a look at the heartbeat
 that tmux repeats every `status-interval` and that would bury the log in copies of it, is one

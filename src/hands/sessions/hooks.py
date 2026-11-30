@@ -361,7 +361,9 @@ def _start_source(source: str) -> StartSource | UnknownSource:
     # Not refused: a start refused would leave its session, the brain's among them, unjoined, every hook after it of a
     # session nobody holds.
     if source not in _KNOWN_SOURCES:
-        logger.error(f"SessionStart source {source!r} is not one hands knows: the session joins as one started anew")
+        logger.error(
+            f"SessionStart source {source!r} is not one hands knows: the session joins as one started from scratch"
+        )
         return UnknownSource(source)
     return _KNOWN_SOURCES[source]
 

@@ -137,7 +137,7 @@ class SampleLines(Protocol):
 class Voices:
     """The voices hands can speak in, heard and chosen through `lines`, the processor standing ahead of the TTS service, and
     found in `library`. `speaking` is the voice the TTS service was built in, and from then on the voice is what this owner
-    last handed it. What each voice says when it is heard is its line in `samples`, read afresh each time.
+    last handed it. What each voice says when it is heard is its line in `samples`, read again each time.
 
     A change of voice is a frame in order with the speech around it, so what was handed to the speaker before it is
     said in the old voice and what comes after in the new. Pipecat keeps a settings frame through a barge-in, which
@@ -243,7 +243,7 @@ class SaidInTTS(PocketTTSService):
 
     @override
     async def _push_tts_frames(self, src_frame: AggregatedTextFrame, *args: Any, **kwargs: Any) -> None:
-        # [LAW:types-are-the-program] Pipecat makes a LineFrame's sentence afresh, of its text alone, and pushes on the very
+        # [LAW:types-are-the-program] Pipecat makes a LineFrame's sentence new, of its text alone, and pushes on the very
         # frame it hands this, marked `will_be_spoken` once past its gates: so the line rides that frame, and whether the
         # speaker skipped it is Pipecat's own answer, never a guess at its gates.
         match self._making:

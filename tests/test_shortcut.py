@@ -67,7 +67,7 @@ def moves(events: Sequence[KeyEvent]) -> list[Move]:
         # Typing with Right Shift up is nothing to the turn.
         ([OtherInput(), OtherInput()], []),
         # A press that finds the key already down proves a release went by unseen: an open turn is sent, as that
-        # release would have sent it, and the press starts afresh, from Typing too.
+        # release would have sent it, and the press restarts, from Typing too.
         (
             [Pressed(1.0), LongPressed(1.0), Pressed(2.0), LongPressed(2.0), Released()],
             ["arm", "start", "stop", "arm", "start", "stop"],

@@ -133,7 +133,7 @@ def reduce(registry: Registry, event: Event) -> tuple[Registry, list[Effect]]:
             previous = registry.sessions.get(membership.id)
             started = _started(membership, source, previous)
             joined, effects = _join(registry, started)
-            # A Stop held in the process before is let go: its transcript is read afresh from here, as history.
+            # A Stop held in the process before is let go: its transcript is read again from here, as history.
             held = previous.stops if isinstance(previous, Session) else ()
             waiting = previous.turn.waiting if isinstance(previous, Session) else ()
             return joined, [
@@ -182,7 +182,7 @@ def _located(registry: Registry, membership: Membership) -> Registry:
 
 def _started(membership: Membership, source: StartSource | UnknownSource, previous: Known | None) -> Session:
     # Compaction starts a session again in the middle of what it was doing, in the same process, so all of it carries
-    # over. Every other start is a new process, or a new session in one, whose status is read afresh: a session resumed
+    # over. Every other start is a new process, or a new session in one, whose status is read again: a session resumed
     # after a crash was never told it stopped. SessionStart carries no permission_mode, and a session started or resumed
     # in a new process may have been given any mode.
     match (source, previous):

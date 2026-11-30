@@ -28,7 +28,7 @@ class Pin:
 
     def data(self, cache: Path) -> Path:
         """The NLTK data directory under `cache` that holds the package once it is fetched: named by the pin, so a moved
-        pin is fetched afresh and never taken for the one before it."""
+        pin is fetched again and never taken for the one before it."""
         return cache / self.sha256
 
 

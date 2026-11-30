@@ -389,10 +389,10 @@ async def test_a_choice_whose_tool_call_was_cancelled_is_stepped_and_the_desk_go
 
 async def test_each_level_hears_from_where_it_started() -> None:
     rig = Rig(verdicts=[])
-    begun: list[bool] = []
+    resets: list[bool] = []
 
-    async def woken(audio: bytes, afresh: bool) -> Woken | None:
-        begun.append(afresh)
+    async def woken(audio: bytes, begun: bool) -> Woken | None:
+        resets.append(begun)
         return None
 
     driving = asyncio.create_task(
@@ -407,7 +407,7 @@ async def test_each_level_hears_from_where_it_started() -> None:
             rig.events.append,
         )
     )
-    # Off, nothing hears the room; the wake word's model hears from its level's first buffer, afresh each time it starts.
+    # Off, nothing hears the room; the wake word's model hears from its level's first buffer, reset each time it starts.
     await rig.hear(b"q")
     for level in ("wake word", "off", "wake word"):
         await rig.choose(level)
@@ -416,7 +416,7 @@ async def test_each_level_hears_from_where_it_started() -> None:
         for _ in range(20):
             await asyncio.sleep(0)
     await stopped(driving)
-    assert begun == [True, False, True, False]
+    assert resets == [True, False, True, False]
 
 
 async def test_speech_begun_under_a_tap_of_shift_opens_a_turn_once_the_key_is_up() -> None:
@@ -590,7 +590,7 @@ async def test_off_a_window_closed_and_opened_again_between_two_buffers_is_heard
     await rig.hear(b"s")
     await rig.settle(4)
     await stopped(driving)
-    # Heard afresh from where the desk began to hear the room again.
+    # Reset where the desk began to hear the room again.
     assert rig.turn_detector.resets == 2
     (desk,) = (event for event in rig.events if event.event == "desk")
     assert {

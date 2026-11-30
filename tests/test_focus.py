@@ -130,7 +130,7 @@ async def test_the_focus_outlives_a_restart_and_is_what_the_brain_is_told_with_e
     sessions = await two_sessions(tmp_path, typed)
     await tools(sessions, Home(tmp_path / "home"))["focus_session"].body(session=LAWS)
 
-    # A daemon started again reads the home afresh.
+    # A daemon started again reads the home again.
     again = Home(tmp_path / "home")
     assert focused(again) == LAWS
     assert (

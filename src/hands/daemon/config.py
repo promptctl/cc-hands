@@ -369,7 +369,7 @@ class SampleLines:
     """The lines voices say when they are heard, as config.toml holds them now, and the edit that sets one.
 
     [LAW:one-source-of-truth] the file is the one place a line is kept, by hand or from the gallery page; nothing holds
-    a copy, so each hearing reads it afresh and no edit to it starts the run again (`edited` weighs Config, which holds
+    a copy, so each hearing reads it again and no edit to it starts the run again (`edited` weighs Config, which holds
     none). An edit from the page is an edit to the file, its every other line kept as written, as OwnModel's is.
     """
 

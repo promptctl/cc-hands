@@ -523,7 +523,7 @@ async def test_reopening_lets_go_of_the_lost_devices_and_opens_on_the_defaults_a
         "stop old microphone", "close old microphone", "end portaudio",
         "start portaudio", "open speaker", "open microphone", "start new speaker", "start new microphone",
     ]  # fmt: skip
-    assert transport.opened_on == Placement(OnDefault(2), OnDefault(2))  # read again, as PortAudio listed them anew
+    assert transport.opened_on == Placement(OnDefault(2), OnDefault(2))  # read again, as PortAudio listed them again
     with pytest.raises(OSError, match="Internal PortAudio error"):
         await stuck
     assert speaker.is_usable

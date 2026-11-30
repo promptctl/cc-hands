@@ -357,7 +357,7 @@ class SystemChannel:
 
         The fault is what recurs, and it comes from a closed set by construction — a fact's `_fault`, or `Post.fault`
         — never text from outside. Keyed on a sentence carrying a
-        Pipecat error verbatim, this window would be taken afresh by every occurrence and would never once close.
+        Pipecat error verbatim, this window would be taken again by every occurrence and would never once close.
 
         How often hands tries to reach the user and what the user was given are two different facts, kept apart:
         the window is taken here at the decision, with no await between the asking and the taking, while

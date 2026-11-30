@@ -89,8 +89,8 @@ class Sampler:
         with unit(SAMPLED, self._record, begun(self._clock)):
             annotate(**footprint.size(footprint.measured(self._read)), mlx_waiting=self._waiting())
             if self._asked is not None and self._asked.done():
-                # Answered after the sample that asked for it gave up: its split is old, so it is let go of and asked for
-                # anew, and a failure in it is this sample's.
+                # Answered after the sample that asked for it gave up: its split is old, so it is dropped and asked for
+                # again, and a failure in it is this sample's.
                 self._asked.result()
                 self._asked = None
             if self._asked is None:

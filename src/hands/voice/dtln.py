@@ -43,10 +43,10 @@ _EARLY = 240
 # How far a delay may move, in samples, with what the model learned of the room kept: 1 ms. A delay that moves further
 # is another alignment of the reference with its echo, and the model's state, learned of the last, leaks hands' voice
 # through it (13 words leaked and 13 of a person's were lost on the twelve takes where the state kept was of the delay
-# before it was read, 1 and 4 where it started afresh).
+# before it was read, 1 and 4 where it restarted).
 _SETTLED = 16
 
-# How much of the microphone just heard the model reads again, in hops of `SHIFT`, when it begins afresh: 128 ms, some 8 ms
+# How much of the microphone just heard the model reads again, in hops of `SHIFT`, when it restarts: 128 ms, some 8 ms
 # of the capture thread's time. Begun on the middle of a word with nothing of it learned, it took out 17 dB of hands'
 # first word where, having read the 128 ms before, it took out 40 dB (hands_cancelled_and_another.flac, the 0.25 s after
 # its echo path was read), and Whisper heard "hey" of the first 8 s of far-end single-talk (tests/test_whisper_recorded.py).
@@ -202,7 +202,7 @@ class Dtln:
         return cleaned[: len(microphone)]
 
     def _align(self, delay: int | None) -> bool:
-        """Start the model afresh where the reference is lined up with its echo another way than it was, and say whether it
+        """Restart the model where the reference is lined up with its echo another way than it was, and say whether it
         did."""
         moved = delay is None or self._delay is None or abs(delay - self._delay) > _SETTLED
         if moved:
@@ -216,7 +216,7 @@ class Dtln:
         of it and the blocks it is overlapping: what it gives is what was already heard."""
         heard = list(self._history)
         self._position -= len(heard) * SHIFT
-        # The blocks and the overlap are of the stream as it ran: read afresh, they begin on silence as the model's first
+        # The blocks and the overlap are of the stream as it ran: read again, they begin on silence as the model's first
         # hop does, not on the end of the stream they would join the first of the replay to.
         self._microphone_block = np.zeros(BLOCK, np.float32)
         self._reference_block = np.zeros(BLOCK, np.float32)

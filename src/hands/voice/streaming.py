@@ -488,7 +488,7 @@ class Paired:
                 return Decoded(words, active)
 
     def reset(self, on: OnMLX) -> None:
-        """The session afresh, as a run begins one, with nothing kept of a run that stopped part way through a step."""
+        """A new session, as a run begins one, with nothing kept of a run that stopped part way through a step."""
         self.session.reset()
         self._active, self._pending = [], []
 

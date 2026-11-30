@@ -2005,7 +2005,7 @@ async def test_a_start_from_a_source_hands_does_not_know_still_moves_the_brain(
     [moved] = events(recorded, "brain.session")
     assert moved.facts["source"] == UnknownSource("teleport")
     assert taken(errors) == [
-        "SessionStart source 'teleport' is not one hands knows: the session joins as one started anew"
+        "SessionStart source 'teleport' is not one hands knows: the session joins as one started from scratch"
     ]
 
 

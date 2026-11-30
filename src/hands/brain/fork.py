@@ -134,7 +134,7 @@ def fork(turn: Turn, question: str, credential: Credential | None) -> Forked:
         )
     )
     asked = (*running, {"type": "text", "text": REMINDER}, {"type": "text", "text": question})
-    # Claude Code marks the history it sends afresh on every request: none of the loop's markers is the fork's.
+    # Claude Code marks the history it sends again on every request: none of the loop's markers is the fork's.
     shared = [_unmarked(message) for message in (*sent.messages, *replied)]
     # The API takes a system message only before an assistant message or at the end: a run of them closing a turn with no
     # reply yet to follow it stays at the end, and the question goes before it.
