@@ -1,14 +1,17 @@
-"""How the brain's start finds the brain fritter started (hands.brain.process._brain_of, _child_of), on a process table
-the test makes. The pane's own end, on fakes, is test_brain_start.py's; the real pane's, on tmux and the machine's
-processes, is test_brain.py's."""
+"""How the brain's start finds the brain fritter started (hands.brain.process._wrote, _brain_of, _child_of), from the pid
+the pane's process wrote and a process table the test makes. The pane's own end, on fakes, is test_brain_start.py's;
+the real pane's, on tmux and the machine's processes, is test_brain.py's."""
 
 import errno
+import re
+from pathlib import Path
 
 import pytest
 from fakeprocesses import PROC_PID, RefusingTable, Running, processes
 
+from hands.brain import pane
 from hands.brain.configdir import Unstartable
-from hands.brain.process import Wrote, _brain_of, _child_of
+from hands.brain.process import Wrote, _brain_of, _child_of, _wrote
 from hands.sessions.processes import parse_pid
 
 # The pane's process, the fritter it runs, and the Claude Code fritter runs on a terminal of its own.
@@ -61,3 +64,16 @@ def test_the_brain_is_the_one_process_the_table_says_fritter_started_and_several
             ).table(),
             FRITTER,
         )
+
+
+def test_fritters_pid_is_read_once_the_pane_has_written_it_and_one_that_names_no_process_fails_the_start(
+    tmp_path: Path,
+) -> None:
+    written = tmp_path / pane.FRITTER
+    unwritten = _wrote(written)
+    _ = written.write_text(f"{FRITTER}\n")
+    assert (unwritten, _wrote(written)) == (None, Wrote(parse_pid(FRITTER), written.stat().st_mtime))
+    for unparsable in ("", "fritter\n", "0\n", "-1\n"):
+        _ = written.write_text(unparsable)
+        with pytest.raises(Unstartable, match=f"^{re.escape(f'{written} holds no pid: {unparsable!r}')}$"):
+            _ = _wrote(written)

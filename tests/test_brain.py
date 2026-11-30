@@ -2350,7 +2350,7 @@ async def test_a_pane_tmux_makes_after_hands_took_the_claim_ends_never_having_st
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     started = tmp_path / "started"
     try:
-        pane.PaneCommand(["/bin/sh", "-c", f"touch {started}"], _untmuxed()).write(workspace)
+        process.write_command(workspace, pane.PaneCommand(["/bin/sh", "-c", f"touch {started}"], _untmuxed()))
         # hands ended the brain, taking the claim, before tmux made the session it had been asked for.
         assert pane.claim(workspace)
         made = tmux.ask(

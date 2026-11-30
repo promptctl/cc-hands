@@ -528,13 +528,17 @@ class NeverRan:
     fails as it starts, or that finds hands ended the brain first."""
 
 
+# The files of the brain's workspace that tell how it ended: its pane's status, and fritter's word of its Claude Code.
+type _Told = Literal["status", "ended"]
+
+
 @dataclass(frozen=True)
 class Unreadable:
     """A file of the brain's workspace that tells how it ended, its pane's `status` or fritter's `ended`, as hands could
     not read it: what was `written` in it, or why it could not be read. Either is hands' own bug, as each is written
     whole by hands' own code."""
 
-    file: Literal["status", "ended"]
+    file: _Told
     written: str | Unread
 
 
@@ -554,9 +558,6 @@ type BrainEnding = (
     | Unreadable
 )
 
-# What fritter writes of how its Claude Code ended: its exit's code, or the number of the signal that ended it.
-_ENDED = re.compile(r"(?P<how>exited|signalled) (?P<number>\d{1,3})\n")
-
 
 def brain_ending(written: str | Unread | None, ended: str | Unread | None, ran: bool, killed: bool) -> BrainEnding:
     """[LAW:parse-dont-validate] How the brain ended, read once: from what its pane's process `written` as fritter ended,
@@ -568,12 +569,12 @@ def brain_ending(written: str | Unread | None, ended: str | Unread | None, ran: 
         case None:
             return NoStatus() if ran else NeverRan()
         case Unread():
-            return Unreadable("status", written)
+            return Unreadable(pane.STATUS, written)
         case str():
             pass
     if (status := pane.Status.parsed(written)) is None:
-        return Unreadable("status", written)
-    match _ran(status.code, written, ended):
+        return Unreadable(pane.STATUS, written)
+    match _ran(status.ended, written, ended):
         case Unreadable() as unreadable:
             return unreadable
         case ending:
@@ -588,36 +589,32 @@ def brain_ending(written: str | Unread | None, ended: str | Unread | None, ran: 
             return HungUp(ending)
 
 
-def _ran(code: int, written: str, ended: str | Unread | None) -> RanEnding | Unreadable:
+def _ran(fritters: pane.Ended, written: str, ended: str | Unread | None) -> RanEnding | Unreadable:
     """How what the pane ran ended: as fritter wrote its Claude Code `ended`, or, where it wrote nothing, as fritter's own
-    status `code`, of the status the pane's process `written`, says it ended."""
+    ending, which the pane's process `written` in its status, says it ended."""
     match ended:
         case None:
-            # [LAW:parse-dont-validate] fritter exits of its own only with its failures' codes, all under 128, and with
-            # its Claude Code's only once it has written how that ended: a status over 128 is the pane's 128 and the
-            # signal that ended fritter itself (pane.exit_code), as a shell's `$?` says one.
-            if code <= 128:
-                return FritterEnded(Exited(code))
-            own = _signal(code - 128)
-            return Unreadable("status", written) if own is None else FritterEnded(Signalled(own))
+            own = _exit_of(fritters)
+            return Unreadable(pane.STATUS, written) if own is None else FritterEnded(own)
         case Unread():
-            return Unreadable("ended", ended)
+            return Unreadable(pane.ENDED, ended)
         case str():
             pass
-    if (how := _ENDED.fullmatch(ended)) is None:
-        return Unreadable("ended", ended)
-    number = int(how["number"])
-    if how["how"] == "exited":
-        return Exited(number)
-    return Unreadable("ended", ended) if (died := _signal(number)) is None else Signalled(died)
+    claudes = pane.Ended.parsed(ended)
+    its = None if claudes is None else _exit_of(claudes)
+    return Unreadable(pane.ENDED, ended) if its is None else its
 
 
-def _signal(number: int) -> signal.Signals | None:
-    """The signal of `number`, None where the platform has none of it."""
-    try:
-        return signal.Signals(number)
-    except ValueError:
-        return None
+def _exit_of(ended: pane.Ended) -> Exited | Signalled | None:
+    """How a process ended, as hands says it: None for a signal the platform has none of."""
+    match ended.how:
+        case "exited":
+            return Exited(ended.number)
+        case "signalled":
+            try:
+                return Signalled(signal.Signals(ended.number))
+            except ValueError:
+                return None
 
 
 # What tmux says to a kill-session for a session it does not hold, on a server that runs or one that does not.
@@ -646,16 +643,20 @@ def _written(path: Path) -> str | Unread | None:
 
 
 def _wrote(path: Path) -> Wrote | None:
-    """The process whose pid the pane's process wrote into `path`; None until it has."""
+    """The process whose pid the pane's process wrote into `path`, whole; None until it has. Raises Unstartable for a
+    file that holds no pid, naming it."""
     try:
         with path.open() as file:
             # [LAW:one-source-of-truth] when, off the file the pid is read from, so the two are one write's.
             written_at = os.fstat(file.fileno()).st_mtime
-            number = int(file.read())
+            written = file.read()
     except FileNotFoundError:
         return None
     # [LAW:parse-dont-validate] a pid of 0 or below names a group, or every process, never fritter.
-    return Wrote(parse_pid(number), written_at)
+    try:
+        return Wrote(parse_pid(int(written)), written_at)
+    except (ValueError, Rejected) as error:
+        raise Unstartable(f"{path} holds no pid: {written!r}") from error
 
 
 @dataclass(frozen=True)
@@ -841,6 +842,21 @@ def _ending(session: str) -> tuple[str, ...]:
 
 # The pane's process, run by hands' own Python, isolated.
 PANE_PROCESS = Path(pane.__file__)
+# What the lifeline runs, written into the brain's workspace (`in_tmux`).
+LIFELINE = "lifeline.sh"
+
+
+def write_command(workspace: Path, command: pane.PaneCommand) -> None:
+    """`command` written into `workspace` for the brain's pane to run, whole, and readable by hands alone, never on a
+    command line, which anyone on the machine can read with ps: its environment holds the brain's credentials. Raises
+    Unstartable for one that holds a NUL, which no program can be handed."""
+    # [LAW:parse-dont-validate] refused where hands holds it, rather than by the pane's spawn, which hands hears only as
+    # the pane's traceback. A variable is named, never its value.
+    if any("\0" in word for word in command.argv):
+        raise Unstartable("fritter's command holds a NUL, which no program can be handed")
+    if held := [name for name, value in command.environment.items() if "\0" in name + value]:
+        raise Unstartable(f"the brain's environment holds a NUL in {held!r}, which no program can be handed")
+    replace_whole(workspace / pane.COMMAND, command.text(), 0o600)
 
 
 async def in_tmux(
@@ -890,14 +906,14 @@ async def in_tmux(
             **environment(station.config_dir, station.through, station.inherited),
             **entrypoint(account),
         }.items()
-        if name not in ("TMUX", "TMUX_PANE", "TERM")
+        if name not in pane.TMUX_GIVEN
     }
-    pane.PaneCommand(list(argv), env).write(workspace)
+    write_command(workspace, pane.PaneCommand(list(argv), env))
     # [LAW:single-enforcer] hands' end, a crash among them, ends the session: the end of the terminal this holds as its
     # controlling process ends its read, the claim (pane.claim, as sh makes it) taken first so a session tmux makes after
     # never starts fritter. No signal ends it: hands' own stop of it leaves the session hands' to end, and a stray hangup
     # leaves it be.
-    _ = (workspace / "lifeline.sh").write_text(
+    _ = (workspace / LIFELINE).write_text(
         "trap '' HUP\n"
         "read _\n"
         f"mkdir {shlex.quote(str(workspace / pane.CLAIMED))} 2>/dev/null\n"
@@ -905,7 +921,7 @@ async def in_tmux(
     )
     # [LAW:no-silent-failure] a start that fails, or is cancelled at any of its waits, ends whatever it has made.
     async with contextlib.AsyncExitStack() as made:
-        match await pseudoterminals.start(["/bin/sh", str(workspace / "lifeline.sh")], station.cwd, inherited):
+        match await pseudoterminals.start(["/bin/sh", str(workspace / LIFELINE)], station.cwd, inherited):
             case NeverStarted(error=error):
                 raise Unstartable(f"the lifeline of the brain's session could not be started: {error}")
             case lifeline:
@@ -3060,9 +3076,9 @@ def brain_ended(how: BrainEnding) -> str:
 
 
 # What each file that tells how the brain ended is, as its errors name it.
-_UNREADABLE: Mapping[Literal["status", "ended"], str] = {
-    "status": "pane's status",
-    "ended": "fritter's record of how its Claude Code ended",
+_UNREADABLE: Mapping[_Told, str] = {
+    pane.STATUS: "pane's status",
+    pane.ENDED: "fritter's record of how its Claude Code ended",
 }
 
 

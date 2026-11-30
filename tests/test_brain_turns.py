@@ -2073,18 +2073,20 @@ async def test_a_launch_that_hears_nothing_fails_at_its_deadline_saying_what_it_
 @pytest.mark.parametrize(
     ("written", "ended", "ran", "killed", "ending"),
     [
-        ("0\n", "exited 0\n", True, False, Exited(0)),
+        ("exited 0\n", "exited 0\n", True, False, Exited(0)),
         # A Claude Code killed by a signal, and one that exited with the code fritter says that signal with, told apart.
-        ("137\n", "signalled 9\n", True, False, Signalled(signal.SIGKILL)),
-        ("137\n", "exited 137\n", True, False, Exited(137)),
-        ("129 hungup\n", "signalled 1\n", True, False, HungUp(Signalled(signal.SIGHUP))),
-        ("0 stopped\n", "exited 0\n", True, False, StoppedByHands(Exited(0))),
+        ("exited 137\n", "signalled 9\n", True, False, Signalled(signal.SIGKILL)),
+        ("exited 137\n", "exited 137\n", True, False, Exited(137)),
+        ("exited 129 hungup\n", "signalled 1\n", True, False, HungUp(Signalled(signal.SIGHUP))),
+        ("exited 0 stopped\n", "exited 0\n", True, False, StoppedByHands(Exited(0))),
         # The pane's process wrote fritter's status before the kill reached it.
-        ("129 stopped\n", "signalled 1\n", True, True, StoppedByHands(Signalled(signal.SIGHUP))),
-        ("3\n", "exited 3\n", True, True, Exited(3)),
-        # fritter wrote nothing of its Claude Code: its status is its own, its failure's code, or a signal that ended it.
-        ("125\n", None, True, False, FritterEnded(Exited(125))),
-        ("137 hungup\n", None, True, False, HungUp(FritterEnded(Signalled(signal.SIGKILL)))),
+        ("exited 129 stopped\n", "signalled 1\n", True, True, StoppedByHands(Signalled(signal.SIGHUP))),
+        ("exited 3\n", "exited 3\n", True, True, Exited(3)),
+        # fritter wrote nothing of its Claude Code: its status is its own, its failure's code, or a signal that ended
+        # it, told apart from the code a shell says that signal with.
+        ("exited 125\n", None, True, False, FritterEnded(Exited(125))),
+        ("signalled 9 hungup\n", None, True, False, HungUp(FritterEnded(Signalled(signal.SIGKILL)))),
+        ("exited 137 hungup\n", None, True, False, HungUp(FritterEnded(Exited(137)))),
         (None, None, True, False, NoStatus()),
         (None, None, True, True, KilledByHands()),
         (None, None, False, False, NeverRan()),
@@ -2096,20 +2098,33 @@ def test_how_the_brain_ended_is_read_once_from_what_its_pane_and_fritter_wrote_a
     assert brain_ending(written, ended, ran, killed) == ending
 
 
-@pytest.mark.parametrize("written", ["", "0", "hungup\n", "0 hungup extra\n", "1000\n", "0 stopping\n", "200\n"])
+@pytest.mark.parametrize(
+    "written",
+    [
+        "",
+        "exited 0",
+        "0\n",
+        "hungup\n",
+        "exited 0 hungup extra\n",
+        "exited 1000\n",
+        "exited 0 stopping\n",
+        "killed 9\n",
+        "signalled 200\n",
+    ],
+)
 def test_a_status_the_brains_pane_never_writes_is_read_as_unreadable(written: str) -> None:
-    # 200 is 128 and no signal there is.
+    # No signal is numbered 200.
     assert brain_ending(written, None, True, False) == Unreadable("status", written)
 
 
-@pytest.mark.parametrize("ended", ["", "exited\n", "signalled 9", "killed 9\n", "signalled 200\n"])
+@pytest.mark.parametrize("ended", ["", "exited\n", "signalled 9", "killed 9\n", "signalled 200\n", "exited 3 hungup\n"])
 def test_an_ending_fritter_never_writes_is_read_as_unreadable(ended: str) -> None:
-    assert brain_ending("0\n", ended, True, False) == Unreadable("ended", ended)
+    assert brain_ending("exited 0\n", ended, True, False) == Unreadable("ended", ended)
 
 
 def test_a_file_of_the_brains_ending_that_cannot_be_read_is_unreadable_saying_why() -> None:
     unread = Unread("[Errno 13] Permission denied")
-    assert (brain_ending(unread, None, True, False), brain_ending("0\n", unread, True, False)) == (
+    assert (brain_ending(unread, None, True, False), brain_ending("exited 0\n", unread, True, False)) == (
         Unreadable("status", unread),
         Unreadable("ended", unread),
     )
