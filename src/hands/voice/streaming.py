@@ -57,7 +57,7 @@ AHEAD = 1 * SUBSAMPLING
 # stepped. Those chunks are their log-mel frames masked to zero, which the model does not hear as silence, so the hangover
 # decides how a clip's last words come out. It does not decide whether they stay in the clip: the clip's end closes every
 # stream (`Session.closed`). 0 steps a stream only where its speaker is heard. Measured by scripts/measure-hangover.py on
-# 578 AMI turns with known words that end in silence, on the shortcut and in engaged conversation, against 1 and 3: 0
+# 578 AMI turns with known words that end in silence, on push-to-talk and in conversation mode, against 1 and 3: 0
 # ends the most turns on their last word and invents the fewest words past it, in both shapes, and gives as few to
 # another speaker as 1, within one. What it costs: a chunk the diarizer misses its speaker in is one their stream never
 # hears, and one LibriVox reader came out 37 words short of the 12851 heard at 3 (docs/features.md).

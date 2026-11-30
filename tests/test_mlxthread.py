@@ -23,8 +23,8 @@ from pipecat.audio.vad.silero import SileroVADAnalyzer
 from hands.sessions.wide import WideEvent
 from hands.threads import tell
 from hands.virtualclock import VirtualClock
-from hands.voice import engaged, mlxthread
-from hands.voice.engaged import Models
+from hands.voice import deskdriver, mlxthread
+from hands.voice.deskdriver import Models
 from hands.voice.mlxthread import OnMLX
 
 RATE = 16000
@@ -107,7 +107,7 @@ def given(monkeypatch: pytest.MonkeyPatch) -> asyncio.Queue[None]:
 def ports(monkeypatch: pytest.MonkeyPatch) -> Ports:
     ports = Ports()
     # Nothing to fetch: each load the analyzers ask for is a port of the test's.
-    monkeypatch.setattr(engaged, "fetched", lambda: ports.ported)
+    monkeypatch.setattr(deskdriver, "fetched", lambda: ports.ported)
     return ports
 
 
@@ -115,7 +115,7 @@ def ports(monkeypatch: pytest.MonkeyPatch) -> Ports:
 async def turn_detector(
     name: Literal["desk.loaded", "phone.loaded"], events: list[WideEvent]
 ) -> AsyncGenerator[Models]:
-    async with engaged.loaded(VirtualClock(), RATE, events.append, name) as models:
+    async with deskdriver.loaded(VirtualClock(), RATE, events.append, name) as models:
         yield models
 
 
@@ -129,13 +129,13 @@ async def test_the_desks_and_the_phones_smart_turn_loading_as_hands_starts_run_o
 ) -> None:
     events, handed = list[WideEvent](), given(monkeypatch)
     # Silero, Pipecat's detector on the CPU, by the thread each is built on.
-    detector, built = engaged.detector, list[str]()
+    detector, built = deskdriver.detector, list[str]()
 
     def detecting(sample_rate: int) -> SileroVADAnalyzer:
         built.append(threading.current_thread().name)
         return detector(sample_rate)
 
-    monkeypatch.setattr(engaged, "detector", detecting)
+    monkeypatch.setattr(deskdriver, "detector", detecting)
     # The desk's warm-up, held inside the port as the phone's load is given.
     held = ports.hold(0)
     loads = list[asyncio.Task[None]]()

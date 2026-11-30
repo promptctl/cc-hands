@@ -5,12 +5,12 @@ Two models listen to the desk's microphone, heard through the echo canceller as 
 activity detector says where speech starts and stops, a silence shorter than `STOP_SECS` being inside the speech, and
 at each stop Smart Turn says whether it is the end of the turn or a pause inside it, from how the speech ended. A pause
 it judges a thought still going holds the turn open; if the silence then runs on to Smart Turn's own `stop_secs`, the
-turn ends there. They hear for engaged conversation and for the wake word alike, and the wake word's own model beside
+turn ends there. They hear for conversation mode and for the wake word alike, and the wake word's own model beside
 them (`hands.voice.wake`). What is done with the two models for a turn the voice opened is `hands.voice.turnlife`, which
 the desk runs and anything else that hears a person speak can; this module is the desk's own part, its key, its taps and
-its level.
+its listening mode.
 
-The desk moves the gate with the shortcut's own moves, so the gate, the clip owner, and the cues take a turn the voice
+The desk moves the gate with push-to-talk's own moves, so the gate, the clip owner, and the cues take a turn the voice
 opened as they take a held one: speech starting arms the microphone, speech confirmed opens the turn, a start that was
 only a noise disarms it, and the end of the turn sends it. Listening, the desk keeps the second before each turn opens, so
 the words said while the detector made sure of them are in it.
@@ -39,18 +39,18 @@ from hands.threads import off_loop
 from hands.voice import loads, mlxthread, voiceturn
 from hands.voice.clips import Trigger
 from hands.voice.desk import (
-    AnswerWindowClosed,
-    AnswerWindowOpened,
     ByHand,
     Chosen,
     Closer,
     Desk,
     Event,
-    Leveled,
+    FollowUpWindowClosed,
+    FollowUpWindowOpened,
     Made,
+    ModeChanged,
     ModelReset,
     ModelsLoaded,
-    NoAnswerWindow,
+    NoFollowUpWindow,
     Served,
     Unopened,
     Woken,
@@ -59,16 +59,17 @@ from hands.voice.desk import (
     step,
     turn_of,
 )
+from hands.voice.floorcontrol import Move
 from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice
-from hands.voice.listening import LEVELS, Choice, Driving
+from hands.voice.listening import LISTENING_MODES, Choice, Driving
 from hands.voice.mlxthread import OnMLX
-from hands.voice.shortcut import KeyEvent, Move
+from hands.voice.pushtotalk import KeyEvent
 from hands.voice.turnlife import Life, TurnDetector
 from hands.voice.voiceturn import Judging, TurnEnded
 
 # The silence that ends speech: a pause between words is shorter, so it is inside the speech. At Pipecat's 0.2 s, tuned
 # for Smart Turn, Smart Turn judged every such pause, and a phrase said before one read to it as complete, so each
-# phrase was a turn (the real-model test in tests/test_engaged.py fails at 0.2). The price is that every turn ends this
+# phrase was a turn (the real-model test in tests/test_deskdriver_models.py fails at 0.2). The price is that every turn ends this
 # long after the speech does, before Smart Turn is asked.
 STOP_SECS = 0.8
 
@@ -228,16 +229,16 @@ async def _let_go(loading: asyncio.Future[Models]) -> None:
 
 def _named(counted: str, value: str) -> str:
     """The name `value` is counted under, beside the others `counted` the same way."""
-    return f"{counted}_{value.replace(' ', '_')}"
+    return f"{counted}_{value.replace(' ', '_').replace('-', '_')}"
 
 
 # [LAW:one-source-of-truth] each move the desk makes is counted on the desk's event, by the move's name and by the trigger
-# that made it, and each change of level by the level it went to; each time hands fell quiet, as an answer window opened
+# that made it, and each change of listening mode by the mode it went to; each time hands stopped speaking, as a follow-up window opened
 # or by why none did, so the two add up to `hands_stopped_speaking`; and each window closed, by what closed it.
 _COUNTED: tuple[str, ...] = (
     *(name for literal in get_args(Move) for name in get_args(literal)),
     *(_named("by", trigger) for trigger in get_args(Trigger)),
-    *(_named("to", level) for level in LEVELS),
+    *(_named("to", mode) for mode in LISTENING_MODES),
     *(_named("no_window", why) for why in get_args(Unopened)),
     *(_named("closed", closer) for closer in get_args(Closer)),
     "held_open",
@@ -248,7 +249,7 @@ _COUNTED: tuple[str, ...] = (
     "windows",
 )
 
-# The wake word detector (`hands.voice.wake`): takes a buffer of the desk's microphone and whether the listening level has
+# The wake word detector (`hands.voice.wake`): takes a buffer of the desk's microphone and whether wake word mode has
 # just started, which resets it first, and returns the wake word the buffer ends with, if any.
 WakeWordDetector = Callable[[bytes, bool], Awaitable[Woken | None]]
 
@@ -277,19 +278,19 @@ async def drive(
     overheard: Callable[[], AbstractAsyncContextManager[AsyncIterator[bytes]]],
     hearing: Callable[[], AbstractAsyncContextManager[tuple[TurnDetector, WakeWordDetector]]],
     spoken: Callable[[], AbstractAsyncContextManager[AsyncIterator[HandsVoice]]],
-    levels: Driving,
+    modes: Driving,
     served: Callable[[Served], Awaitable[None]],
     emit: Callable[[WideEvent], None],
 ) -> None:
-    """Hand everything the desk does to `served`, in the order it does it, until cancelled, the desk made at the level
-    `levels` says the run starts at, and `levels` told the desk after every step. `spoken` says each time hands starts
+    """Hand everything the desk does to `served`, in the order it does it, until cancelled, the desk made in the listening
+    mode `modes` says the run starts in, and `modes` told the desk after every step. `spoken` says each time hands starts
     and stops speaking.
 
-    One task steps the desk, in the order things were heard, so the speech, the key, the taps, the wake word, the
+    One task steps the desk, in the order things were heard, so the speech, push-to-talk, the taps, the wake word, the
     tools' choices, and Smart Turn's verdicts never race each other: a verdict is stepped as it is given, before any
-    audio heard while the model thought, so it ends the turn it judged and no other. The key is read from the start;
+    audio heard while the model thought, so it ends the turn it judged and no other. Push-to-talk is read from the start;
     the room is heard once `hearing` has loaded the models it is heard with, and one that cannot be loaded fails the
-    drive. A level chosen before then, by the start or anyone, is listened at, with its cue, from then.
+    drive. A listening mode chosen before then, by the start or anyone, is listened in, with its cue, from then.
     """
     events: asyncio.Queue[Event | Overheard | Choice] = asyncio.Queue()
     # What has been told and is yet to be stepped, in the order it is stepped.
@@ -297,9 +298,9 @@ async def drive(
 
     async def overhearing() -> None:
         # [LAW:no-ambient-temporal-coupling] each buffer carries the life of the models it is heard with, so none is heard
-        # before they are loaded, and the key never waits on them.
+        # before they are loaded, and push-to-talk never waits on them.
         async with hearing() as (turn_detector, woken), overheard() as room:
-            # Ahead of the first buffer, so the level chosen while the models loaded is heard from it on.
+            # Ahead of the first buffer, so the listening mode chosen while the models loaded is heard from it on.
             events.put_nowait(ModelsLoaded())
             life = Life(clock, turn_detector, events.put_nowait, heard.appendleft, emit, "desk")
             async for audio in room:
@@ -307,16 +308,16 @@ async def drive(
 
     async def choosing() -> None:
         while True:
-            events.put_nowait(await levels.taken())
+            events.put_nowait(await modes.taken())
 
     async def telling(edges: AsyncIterator[HandsVoice]) -> None:
         async for edge in edges:
             events.put_nowait(edge)
 
-    # [LAW:dataflow-not-control-flow] the level the run starts at is the start's choice, held as any choice is while the
+    # [LAW:dataflow-not-control-flow] the listening mode the run starts in is the start's choice, held as any choice is while the
     # models load, and then the gate is told the desk listens, its cue plays, and its change is said, as for a tap; off, a
     # cold start's, is no change.
-    desk = Desk.starting(levels.last_chosen)
+    desk = Desk.starting(modes.last_chosen)
     # The life of the models the last buffer was heard with: None until they are loaded, while Smart Turn has heard nothing.
     life: Life | None = None
     # How the models are reset before the next buffer, where the desk has moved since the last in a way that resets them.
@@ -324,15 +325,15 @@ async def drive(
     # [LAW:no-ambient-temporal-coupling] hands' speech is subscribed to as the drive starts, before anything it says can be missed.
     async with tapped(events.put_nowait), spoken() as edges, asyncio.TaskGroup() as group:
         group.create_task(overhearing(), name="the desk's microphone, overheard")
-        group.create_task(choosing(), name="the levels the tools chose")
+        group.create_task(choosing(), name="the listening modes the tools chose")
         group.create_task(telling(edges), name="hands' speech starting and stopping")
         while True:
-            # [LAW:nothing-unseen] one event for each stint at a level, counting every move, trigger, and change of level
-            # in it, emitted as the level changes.
+            # [LAW:nothing-unseen] one event for each stint in a listening mode, counting every move, trigger, and change
+            # of mode in it, emitted as the mode changes.
             with unit("desk", emit, wide.begun(clock), _COUNTED):
-                level = desk.level
-                annotate(level=level)
-                while desk.level == level:
+                mode = desk.mode
+                annotate(listening_mode=mode)
+                while desk.mode == mode:
                     if not heard:
                         match await events.get():
                             # [LAW:types-are-the-program] the stream is open whatever the desk hears: what it is deaf
@@ -349,16 +350,16 @@ async def drive(
                                     case None:
                                         pass
                                 begun, pending_reset = pending_reset == "full", None
-                                # Smart Turn hears speech only with no key down, so the room it hears otherwise is
+                                # Smart Turn hears speech only with no push-to-talk down, so the room it hears otherwise is
                                 # trimmed as silence is.
                                 detected = await life.hear(
                                     audio, not isinstance(desk.phase, ByHand), turn_of(desk.phase)
                                 )
                                 # The wake word's model is run only where it can open a turn.
-                                wake = await woken(audio, begun) if desk.level == "wake word" else None
+                                wake = await woken(audio, begun) if desk.mode == "wake word" else None
                                 heard.extend(detected.told(() if wake is None else (wake,)))
-                            case Choice(level=chose, by=asker) as choice:
-                                levels.answer(choice)
+                            case Choice(mode=chose, by=asker) as choice:
+                                modes.answer(choice)
                                 heard.append(Chosen(chose, asker))
                             case event:
                                 heard.append(event)
@@ -367,8 +368,8 @@ async def drive(
                     was = desk
                     desk, acts = step(desk, each)
                     # [LAW:no-ambient-temporal-coupling] the owner is told before any act is awaited, so a drive cancelled
-                    # inside one leaves the owner at the level the desk is at, which a restart then carries.
-                    levels.stepped(desk)
+                    # inside one leaves the owner in the mode the desk is in, which a restart then carries.
+                    modes.stepped(desk)
                     was_turn, turn = turn_of(was.phase), turn_of(desk.phase)
                     if was_turn != turn:
                         _models(life).moved(was_turn, turn)
@@ -389,22 +390,22 @@ async def drive(
                                 # Only speech the detector heard is judged, and it is heard with the models.
                                 if not await _models(life).judge(judged):
                                     count(held_open=1)
-                            case AnswerWindowClosed(by=closer):
+                            case FollowUpWindowClosed(by=closer):
                                 count(**{_named("closed", closer): 1})
-                            case NoAnswerWindow(why=why):
+                            case NoFollowUpWindow(why=why):
                                 count(**{_named("no_window", why): 1})
                             case Made(move=move, by=by):
                                 count(**{move: 1, _named("by", by): 1})
                                 await served(act)
-                            case AnswerWindowOpened(end=end):
+                            case FollowUpWindowOpened(end=end):
                                 count(windows=1)
                                 # [LAW:no-ambient-temporal-coupling] the end the desk asked for, told as it is due: it
                                 # names the window it is for, so it closes no window opened after it.
                                 clock.call_at(end.until, partial(events.put_nowait, end))
                                 await served(act)
-                            case Leveled(was=was_level, now=now, by=chooser):
+                            case ModeChanged(was=was_mode, now=now, by=chooser):
                                 count(**{_named("to", now): 1})
-                                # [LAW:nothing-unseen] each change of level is its own event: from, to, and by.
-                                with unit("desk.leveled", emit, wide.begun(clock)):
-                                    annotate(was=was_level, now=now, by=chooser)
+                                # [LAW:nothing-unseen] each change of listening mode is its own event: from, to, and by.
+                                with unit("desk.mode_changed", emit, wide.begun(clock)):
+                                    annotate(was=was_mode, now=now, by=chooser)
                                 await served(act)

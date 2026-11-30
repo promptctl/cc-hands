@@ -1,10 +1,10 @@
 """The gallery on the phone's page: every voice hands speaks in, each heard, chosen, and given the line it says when heard,
 and hands' own options, the
-listening level, the modality, and the model it runs on, set from the same page.
+listening mode, the modality, and the model it runs on, set from the same page.
 
-Served beside the phone's page, on its port and under its key (`hands.voice.phonepage`, `hands.voice.keyed`). Each choice
-is the one its by-voice tool makes: the voices are `hands.voice.voices`', the level is the desk's, the modality is the
-push-to-talk key's, and the model is switched as `hands.voice.modelswitch` switches it, so a choice on the page and one
+Served beside the phone's page, on its port and under its token (`hands.voice.phonepage`, `hands.voice.bearerroute`). Each choice
+is the one its by-voice tool makes: the voices are `hands.voice.voices`', the listening mode is the desk's, the modality is
+floor control's, and the model is switched as `hands.voice.modelswitch` switches it, so a choice on the page and one
 by voice are the same change.
 """
 
@@ -22,9 +22,9 @@ from hands.sessions.audit import Record
 from hands.sessions.payload import Rejected, one_of
 from hands.sessions.wide import annotate, fail
 from hands.voice.answered import answered_then
-from hands.voice.keyed import keyed
+from hands.voice.bearerroute import bearer_only
 from hands.voice.library import Found
-from hands.voice.listening import LEVELS, Level, Listening, parse_level
+from hands.voice.listening import LISTENING_MODES, Listening, ListeningMode, parse_listening_mode
 from hands.voice.longpoll import page_left, version_of, waited
 from hands.voice.modelswitch import OwnModel, Switches, chosen
 from hands.voice.offeredmodels import OFFERED_MODELS, OfferedModel, parse_model
@@ -69,7 +69,7 @@ class Gallery:
     """What the page reads and sets. `switches` says a model switch, one under way at a time."""
 
     voices: Voicing
-    levels: Listening
+    modes: Listening
     desk: Desk
     own: OwnModel
     switches: Switches
@@ -81,8 +81,8 @@ class Shown(TypedDict):
 
     voices: tuple[Voice, ...]
     speaking_in: str
-    levels: tuple[Level, ...]
-    level: Level
+    listening_modes: tuple[ListeningMode, ...]
+    listening_mode: ListeningMode
     modalities: tuple[Modality, ...]
     modality: Modality
     models: tuple[OfferedModel, ...]
@@ -122,12 +122,12 @@ def _refusal(error: Exception) -> web.Response:
     return web.Response(status=400 if isinstance(error, Rejected) else 503, text=str(error))
 
 
-def gallery_routes(clock: Clock, gallery: Gallery, key: str, record: Record) -> list[web.RouteDef]:
+def gallery_routes(clock: Clock, gallery: Gallery, token: str, record: Record) -> list[web.RouteDef]:
     """The page, its read of the voices and options, and one route per choice.
 
     [LAW:nothing-unseen] the read is one `gallery.read` event: what it showed, what the page had seen, and how long it
     waited for that to change; a voice's line read for its editor is `gallery.line.read`; each choice one event of its
-    own, `gallery.hear`, `gallery.preview`, `gallery.line`, `gallery.use`, `gallery.level`, `gallery.modality`, or
+    own, `gallery.hear`, `gallery.preview`, `gallery.line`, `gallery.use`, `gallery.listening_mode`, `gallery.modality`, or
     `gallery.model`, naming what was asked and what came of it.
     """
     page = resources.files("hands.voice").joinpath("gallery.html").read_text()
@@ -139,8 +139,8 @@ def gallery_routes(clock: Clock, gallery: Gallery, key: str, record: Record) -> 
         state: Shown = {
             "voices": VOICES,
             "speaking_in": str(gallery.voices.speaking_in()),
-            "levels": LEVELS,
-            "level": gallery.levels.level,
+            "listening_modes": LISTENING_MODES,
+            "listening_mode": gallery.modes.mode,
             "modalities": MODALITIES,
             "modality": gallery.desk.modality,
             "models": OFFERED_MODELS,
@@ -149,21 +149,21 @@ def gallery_routes(clock: Clock, gallery: Gallery, key: str, record: Record) -> 
         return version_of(state), state
 
     # [LAW:one-source-of-truth] the page shows what hands answers here and keeps no picture of its own: what hands speaks
-    # in, listens at, takes the user as and runs on now, so a choice made by voice, and the run a model switch's restart
+    # in, listens in, takes the user as and runs on now, so a choice made by voice, and the run a model switch's restart
     # brings up, are on the page by the next answer.
-    @keyed(clock, "gallery.read", record, key)
+    @bearer_only(clock, "gallery.read", record, token)
     async def read_state(request: web.Request) -> web.Response:
         read = await waited(clock, look, request.query.get("seen"), partial(page_left, request))
         state = read["shown"]
         annotate(
             speaking_in=state["speaking_in"],
-            level=state["level"],
+            listening_mode=state["listening_mode"],
             modality=state["modality"],
             running_on=state["running_on"],
         )
         return web.json_response(read)
 
-    @keyed(clock, "gallery.hear", record, key)
+    @bearer_only(clock, "gallery.hear", record, token)
     async def hear_voice(request: web.Request) -> web.Response:
         try:
             heard = parse_voice(parse_field(await request.read(), "voice"))
@@ -174,7 +174,7 @@ def gallery_routes(clock: Clock, gallery: Gallery, key: str, record: Record) -> 
         return web.json_response({"heard": str(heard), "speaking_in": str(speaking)})
 
     # A line is read as its editor opens, not carried on every read: it is the file's now, and the read waits on hands.
-    @keyed(clock, "gallery.line.read", record, key)
+    @bearer_only(clock, "gallery.line.read", record, token)
     async def read_line(request: web.Request) -> web.Response:
         try:
             voice = parse_voice(request.query.get("voice", ""))
@@ -184,7 +184,7 @@ def gallery_routes(clock: Clock, gallery: Gallery, key: str, record: Record) -> 
         annotate(voice=str(voice))
         return web.json_response({"voice": str(voice), "line": line})
 
-    @keyed(clock, "gallery.preview", record, key)
+    @bearer_only(clock, "gallery.preview", record, token)
     async def preview_line(request: web.Request) -> web.Response:
         try:
             body = await request.read()
@@ -196,7 +196,7 @@ def gallery_routes(clock: Clock, gallery: Gallery, key: str, record: Record) -> 
         annotate(heard=str(heard), line_chars=len(line), speaking_in=str(speaking))
         return web.json_response({"heard": str(heard), "speaking_in": str(speaking)})
 
-    @keyed(clock, "gallery.line", record, key)
+    @bearer_only(clock, "gallery.line", record, token)
     async def keep_line(request: web.Request) -> web.Response:
         try:
             body = await request.read()
@@ -208,7 +208,7 @@ def gallery_routes(clock: Clock, gallery: Gallery, key: str, record: Record) -> 
         annotate(voice=str(voice), key=saved.key, line_chars=len(line.strip()), default=not line.strip())
         return web.json_response({"voice": str(voice), "line": saved.saying, "default": not line.strip()})
 
-    @keyed(clock, "gallery.use", record, key)
+    @bearer_only(clock, "gallery.use", record, token)
     async def use_voice(request: web.Request) -> web.Response:
         try:
             voice = parse_voice(parse_field(await request.read(), "voice"))
@@ -218,7 +218,7 @@ def gallery_routes(clock: Clock, gallery: Gallery, key: str, record: Record) -> 
         annotate(voice=str(voice))
         return web.json_response({"speaking_in": str(voice)})
 
-    @keyed(clock, "gallery.library", record, key)
+    @bearer_only(clock, "gallery.library", record, token)
     async def find_voices(request: web.Request) -> web.Response:
         query = request.query.get("q", "")
         try:
@@ -234,17 +234,17 @@ def gallery_routes(clock: Clock, gallery: Gallery, key: str, record: Record) -> 
             {"voices": list(found.names), "listed_at": found.listed_at, "from_cache": found.from_cache}
         )
 
-    @keyed(clock, "gallery.level", record, key)
-    async def choose_level(request: web.Request) -> web.Response:
+    @bearer_only(clock, "gallery.listening_mode", record, token)
+    async def choose_listening_mode(request: web.Request) -> web.Response:
         try:
-            level = parse_level(parse_field(await request.read(), "level"))
+            mode = parse_listening_mode(parse_field(await request.read(), "listening_mode"))
         except Rejected as error:
             return _refusal(error)
-        was = await gallery.levels.choose(level, "page")
-        annotate(level=level, was=was)
-        return web.json_response({"level": level, "was": was, "readback": described(level, gallery.wake)})
+        was = await gallery.modes.choose(mode, "page")
+        annotate(listening_mode=mode, was=was)
+        return web.json_response({"listening_mode": mode, "was": was, "readback": described(mode, gallery.wake)})
 
-    @keyed(clock, "gallery.modality", record, key)
+    @bearer_only(clock, "gallery.modality", record, token)
     async def choose_modality(request: web.Request) -> web.Response:
         try:
             modality = parse_modality(parse_field(await request.read(), "modality"))
@@ -254,7 +254,7 @@ def gallery_routes(clock: Clock, gallery: Gallery, key: str, record: Record) -> 
         annotate(modality=modality)
         return web.json_response({"modality": modality})
 
-    @keyed(clock, "gallery.model", record, key)
+    @bearer_only(clock, "gallery.model", record, token)
     async def choose_model(request: web.Request) -> web.StreamResponse:
         try:
             asked = parse_field(await request.read(), "model")
@@ -275,7 +275,7 @@ def gallery_routes(clock: Clock, gallery: Gallery, key: str, record: Record) -> 
         web.post("/gallery/preview", preview_line),
         web.post("/gallery/line", keep_line),
         web.post("/gallery/use", use_voice),
-        web.post("/gallery/level", choose_level),
+        web.post("/gallery/listening-mode", choose_listening_mode),
         web.post("/gallery/modality", choose_modality),
         web.post("/gallery/model", choose_model),
     ]

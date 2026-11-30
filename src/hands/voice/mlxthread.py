@@ -66,5 +66,5 @@ class _Executor(concurrent.futures.Executor):
         return _THREAD.submit(lambda: fn(*args, **kwargs))
 
 
-# Pipecat's Smart Turn analyzer judges each segment on the executor it is given (hands.voice.engaged.SmartTurn).
+# Pipecat's Smart Turn analyzer judges each segment on the executor it is given (hands.voice.deskdriver.SmartTurn).
 EXECUTOR = _Executor()

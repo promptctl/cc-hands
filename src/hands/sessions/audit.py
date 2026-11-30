@@ -109,11 +109,11 @@ class DroppedSegment:
 @dataclass(frozen=True)
 class Levels:
     """How loud one clip's audio was, as its mean power in dBFS, None where it was digital silence: as the microphone
-    captured it, and as Whisper heard it, with the echo canceller between the two. What the canceller took out is the
+    captured it, and as the echo canceller left it for Whisper. What the canceller took out is the
     difference; at the phone, heard through no canceller, the two are the same."""
 
     captured_dbfs: float | None
-    heard_dbfs: float | None
+    cancelled_dbfs: float | None
 
 
 @dataclass(frozen=True)

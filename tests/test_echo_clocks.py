@@ -51,7 +51,7 @@ _CHUNK_BYTES = CHUNK // FRAME * frame_bytes(REFERENCE_RATE, 1)
 CHUNKS = tuple(_SOUND[at : at + _CHUNK_BYTES] for at in range(0, len(_SOUND), _CHUNK_BYTES))
 # What the microphone captures, a callback's buffer at a time: silence. Which reference a frame of it is matched with is
 # not up to what it heard (`hands.voice.echo.EchoCanceller.cancel`).
-QUIET = bytes(PERIOD // FRAME * frame_bytes(CAPTURE_RATE, 1))
+SILENT_CAPTURE = bytes(PERIOD // FRAME * frame_bytes(CAPTURE_RATE, 1))
 # Where each reading's first write falls after a speaker callback, in ticks: with it, which takes it; just after it and
 # just before the next, both taken by the next; and between.
 FIRSTS = (0, 1, PERIOD - 1, PERIOD // 2)
@@ -178,7 +178,7 @@ def run_room(speaker: Callable[[Echo], Speaker], microphone: int, microphone_lat
                 played[at : at + len(buffer)] = buffer
             case Callback.MICROPHONE:
                 captured = tick - MICROPHONE_LATENCY - PERIOD
-                for index, reference in enumerate(canceller.cancel(QUIET, CAPTURE_RATE, 1).reference):
+                for index, reference in enumerate(canceller.cancel(SILENT_CAPTURE, CAPTURE_RATE, 1).reference):
                     # A frame matched with silence is of no synthesis.
                     for playhead in () if reference is None else reference.playheads:
                         matched.setdefault(playhead.synthesis, captured + FRAME * index)

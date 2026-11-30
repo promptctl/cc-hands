@@ -10,8 +10,8 @@ from contextlib import asynccontextmanager, contextmanager
 from functools import partial
 
 from hands.clock import Clock
-from hands.voice import talkkey
-from hands.voice.shortcut import KeyEvent, asked
+from hands.voice import eventtap
+from hands.voice.pushtotalk import KeyEvent, asked
 
 QUIT = "q"
 
@@ -20,16 +20,16 @@ QUIT = "q"
 async def tapped(
     clock: Clock,
     into: Callable[[KeyEvent], None],
-    tap: Callable[[Clock, Callable[[KeyEvent], None]], Callable[[], None]] = talkkey.tap,
+    tap: Callable[[Clock, Callable[[KeyEvent], None]], Callable[[], None]] = eventtap.tap,
 ) -> AsyncGenerator[None]:
-    """Hand every event of the talk key to `into` on the event loop while open, each press's LongPressed and TimedOut too: each
+    """Hand every keyboard event to `into` on the event loop while open, each press's LongPressed and TimedOut too: each
     event as `tap`, macOS's own unless another is given, hears it on a thread of its own."""
     loop = asyncio.get_running_loop()
 
     def arrived(event: KeyEvent) -> None:
         into(event)
         # [LAW:no-ambient-temporal-coupling] what each event asks to be told later is told at its instant on the clock the
-        # press was stamped on; the shortcut is the one owner of what that means, and ignores the
+        # press was stamped on; push-to-talk is the one owner of what that means, and ignores the
         # ones a release has made stale.
         for at, later in asked(event):
             clock.call_at(at, partial(into, later))

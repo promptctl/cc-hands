@@ -219,7 +219,7 @@ def test_each_kind_is_off_until_set_and_then_said_as_much_as_it_is_set(kind: str
 
 
 @pytest.mark.parametrize(
-    ("quiet", "overlay", "routed"),
+    ("do_not_disturb", "overlay", "routed"),
     [
         ("off", "normal", "full"),
         ("off", "watched", "full"),
@@ -228,10 +228,13 @@ def test_each_kind_is_off_until_set_and_then_said_as_much_as_it_is_set(kind: str
         ("on", "watched", "note"),
     ],
 )
-def test_quiet_and_a_muted_session_hold_what_hooks_say_and_the_focus_does_not_matter(
-    quiet: Switch, overlay: Overlay, routed: Route
+def test_do_not_disturb_and_a_muted_session_hold_what_hooks_say_and_the_focus_does_not_matter(
+    do_not_disturb: Switch, overlay: Overlay, routed: Route
 ) -> None:
-    assert route(Attention(subagent_stop="full", quiet=quiet), overlay, SubagentStopped("Explore", None)) == routed
+    assert (
+        route(Attention(subagent_stop="full", do_not_disturb=do_not_disturb), overlay, SubagentStopped("Explore", None))
+        == routed
+    )
 
 
 @pytest.mark.parametrize(

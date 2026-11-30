@@ -555,7 +555,7 @@ async def marked(tails: Tails, summary: TurnSummary) -> list[str]:
 
 
 async def test_a_long_turn_told_and_spoken_keeps_none_of_its_output_while_the_session_is_quiet(tmp_path: Path) -> None:
-    """A session that goes quiet after a long turn holds none of it once it is heard, and the next telling of the same
+    """A session that goes idle after a long turn holds none of it once it is heard, and the next telling of the same
     turn is only what came after, counted on from what was told."""
     transcript = tmp_path / "t.jsonl"
     transcript.write_text(lines(PROMPT, *(record for n in range(200) for record in call(f"c{n}", "x" * 5000))))

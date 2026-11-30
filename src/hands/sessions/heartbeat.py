@@ -68,7 +68,7 @@ class Status:
     pipeline: PipelineState | Refusal
     last_audio_out: datetime | None
     live_sessions: int
-    listening: bool  # a turn is open: the talk key is held and has been held long enough to mean talk
+    listening: bool  # a turn is open: the gate's, by whatever trigger opened it
     degraded: tuple[Degradation, ...]  # each way it is running degraded, in the order the daemon found them
     # The Python environment the run runs from, its sys.prefix, and starts again on when restarted; None from a hands
     # from before it said.

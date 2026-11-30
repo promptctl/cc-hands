@@ -202,8 +202,8 @@ Need 1. The acts a keyboard performs that the foundation does not yet cover.
 - **One turn summary.** Every finished turn is summarised once, and that summary is
   what the user hears of it: as the turn finishes for every session with finished
   turns told, briefly or in full, or for a watched session with them off, and when the
-  user asks for it (`tell_turn`) otherwise; a muted session's, or any while hands is
-  quiet, only when asked. A session is watched,
+  user asks for it (`tell_turn`) otherwise; a muted session's, or any under do not
+  disturb, only when asked. A session is watched,
   normal, or muted by `set_overlay`. Both settings are set by voice and hold
   across restarts. Nothing is said of a session that sits at its prompt
   (hands-narration-2mc.d52).
@@ -224,10 +224,10 @@ Need 3. How several sessions share one ear.
   `session` argument defaulting to the focus, are hands-attention-ssy.xfs. Built:
   tests/test_attention.py; not verified live.
 - **Priority queue with hold and coalesce.** Pending speech orders `blocking`
-  before `result` before `fyi`, waits while the key is down, and a pure `coalesce`
+  before `result` before `fyi`, waits while push-to-talk is down, and a pure `coalesce`
   folds one session's pending items into one narration carrying all their record
   ids. Done by a table test on `coalesce` and a live test with two sessions
-  finishing during one press of the shortcut.
+  finishing during one push-to-talk turn.
 - **Transitions only.** Every announcement is keyed by the record id or request id
   that caused it and is never repeated. Done by reducer tests: the same event twice
   yields one utterance.
@@ -237,7 +237,7 @@ Need 3. How several sessions share one ear.
   happened, whether or not hands said it.
 - **What hands says unprompted.** One control, `attention`: finished turns, the
   focused session's progress, and a session ending, each on or off and at a level, and
-  quiet, under which only what blocks speaks and everything else waits to be asked
+  do not disturb, under which only what blocks speaks and everything else waits to be asked
   for. Set in one short utterance, from the next thing hands would say, across
   restarts. Built: tests/test_attention.py, tests/test_progress.py,
   tests/test_narrator.py; not verified live.
@@ -264,7 +264,7 @@ Need 2.
   how loud the clip was before and after the echo canceller is on its `clip` event. Prompted, Whisper turns
   noise into "." or a guess ("and slow-talking.", average log probability -2.8) or a loop
   (compression ratio 17), which are dropped. Prompted or not, Whisper hears words where
-  nobody spoke ("Thank you." in every silent hold, and in the silent window of a hold
+  nobody spoke ("Thank you." in every silent push-to-talk clip, and in the silent end of a clip
   held on after its words), so a segment is dropped too where Silero is less than
   0.25 sure anyone spoke in the stretch it was heard in; each dropped segment on the
   `ClipHeard` line carries that `speech_probability` score beside Whisper's two. Measured
@@ -284,40 +284,40 @@ Need 2.
 
 Need 8. Where the microphone is.
 
-- **Gate triggers as values of one type.** `shortcut | engaged conversation | wake word | answer window | phone button`
-  as `Trigger` (`hands.voice.clips`); the desk's level says which of its triggers open turns
-  besides the shortcut. The `shortcut` trigger is a macOS event tap that reports real key-down and
-  key-up. Done when holding the key in another app drives a turn and releasing ends it.
-- **One desk mode, off by default.** Right Shift held alone talks at every level.
-  The microphone is off between turns, but for the answer window after each reply, until a
+- **Gate triggers as values of one type.** `push-to-talk | conversation mode | wake word | follow-up window | phone push-to-talk`
+  as `Trigger` (`hands.voice.clips`); the desk's listening mode says which of its triggers open turns
+  besides push-to-talk. The `push-to-talk` trigger is a macOS event tap that reports real key-down and
+  key-up. Done when holding Right Shift in another app drives a turn and releasing it ends the turn.
+- **Three listening modes, off by default.** Right Shift held alone talks in every listening mode.
+  The microphone is off between turns, but for the follow-up window after each reply, until a
   triple tap of Right Command turns on
-  the wake word, or one of Right Shift turns on engaged conversation; the same tap
+  the wake word, or one of Right Shift turns on conversation mode; the same tap
   turns it off again, and the other switches across. Each change is cued, and the
-  brain can set the level by voice (`promptctl-voice-oalb.6xh`).
-- **Engaged conversation.** At the engaged level the user's voice opens each turn
+  brain can set the listening mode by voice (`promptctl-voice-oalb.6xh`).
+- **Conversation mode.** In conversation mode the user's voice opens each turn
   and end-of-turn detection closes it: Silero says where speech starts and stops on
   the echo-cancelled desk microphone, and Smart Turn v3 judges whether a stop ends
   the turn or is a pause inside it. Done when one triple tap is followed by three
-  turns with no key touched, a pause mid-sentence does not send half of it, and room
-  talk after disengaging opens no turn.
+  turns with push-to-talk never touched, a pause mid-sentence does not send half of it, and room
+  talk after conversation mode is turned off opens no turn.
 - **Wake word.** Saying "Hey Jarvis", or the wake word config.toml names, opens
-  a turn with no key at all, and end-of-turn detection closes it as in an engaged
-  conversation. openWakeWord's pretrained model, or one the user trained, listens to the echo-cancelled desk microphone, while hands speaks
-  as while it is quiet, except on the Mac's own microphone and speakers, where said over hands it wakes nothing. Done when, with speakers on, a turn completes with no key and
+  a turn with no push-to-talk at all, and end-of-turn detection closes it as in conversation
+  mode. openWakeWord's pretrained model, or one the user trained, listens to the echo-cancelled desk microphone, while hands speaks
+  as while it is quiet, except on the Mac's own microphone and speakers, where said over hands it wakes nothing. Done when, with speakers on, a turn completes with no push-to-talk and
   none of hands' own words in its transcript, and room talk without the wake word
   opens no turn.
-- **The answer window.** Off and under the wake word, once hands has finished a reply at the
-  desk, a short cue, a falling tone and a rising one, says the user may answer for the next few
-  seconds with no key and no wake word: speech started in that time opens a turn, its trigger
-  `answer window`, and end-of-turn detection closes it as in an engaged conversation. An answer
+- **The follow-up window.** Off and in wake word mode, once hands has finished a reply at the
+  desk, a short cue, a falling tone and a rising one, says the user may follow up for the next few
+  seconds with no push-to-talk and no wake word: speech started in that time opens a turn, its trigger
+  `follow-up window`, and end-of-turn detection closes it as in conversation mode. A follow-up
   begun just before the window closes, or over hands' last words, still counts. Nothing said,
-  the window closes and the desk is back at its level; hands speaking again closes it too, and
-  each reply opens one. Under the wake word, saying it in the window opens its own turn. The
+  the window closes and the desk is back in its listening mode; hands speaking again closes it too, and
+  each reply opens one. In wake word mode, saying the wake word in the window opens its own turn. The
   desk's event counts each window by what closed it, and each reply that opened none by why
-  (`voice/desk.py`, `promptctl-voice-oalb.w9n`). Engaged has none, since speech already opens
+  (`voice/desk.py`, `promptctl-voice-oalb.w9n`). Conversation mode has none, since speech already opens
   every turn there; nor does the phone, whose page listens for its own wake word; nor a desk
   with no microphone.
-- **Phone over WebRTC.** A hold-to-talk page served over HTTPS on the LAN and the
+- **Phone over WebRTC.** A push-to-talk page served over HTTPS on the LAN and the
   tailnet, beside the desk for the whole run; the place the last turn opened at is
   where hands hears and speaks. Done when a full turn round-trips from a phone with
   earbuds and the transcript contains no words from the reply.
@@ -334,7 +334,7 @@ So that in conversation hands can tell the owner from another person.
 - **Who said each word.** NVIDIA's Nemotron 3 Diarization hears every clip as it is spoken,
   paired with the streaming recognizer in one session for the run, so each word a clip's
   stream hears comes with its speaker, and a speaker keeps the same number from clip to clip;
-  each clip the key sent or dropped ends in one of the streaming listener's `hearing` events,
+  each clip the gate sent or dropped ends in one of the streaming listener's `hearing` events,
   with each speaker's words (`hands.voice.streaming`). Measured through that code by
   `scripts/measure-diarization.py`, at HANGOVER_CHUNKS 0, a clip's speaker being whoever said most of its
   words. On 2026-10-28, 73.7 min of one LibriVox reader in 1493 clips: all 12814 words one

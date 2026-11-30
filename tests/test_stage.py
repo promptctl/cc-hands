@@ -126,7 +126,7 @@ TAIL = "[hands] The Claude Code sessions running now: none of note."
 APART = Span("", "", None)
 UNREAD = FrontUnread("not read in this test")
 # A user's turn as the rig records it: the screen left unread, read in no time on the rig's clock.
-ASKED = UserAsked("screen", "shortcut", UNREAD, 0.0)
+ASKED = UserAsked("screen", "push-to-talk", UNREAD, 0.0)
 
 
 def heard(words: str) -> str:
@@ -440,7 +440,7 @@ async def rig() -> AsyncGenerator[Rig, None]:
         return fronts[-1]
 
     modalities: list[Modality] = ["screen"]
-    triggers: list[Trigger] = ["shortcut"]
+    triggers: list[Trigger] = ["push-to-talk"]
     call_spans = CallSpans()
 
     out = Spoken()
@@ -755,7 +755,7 @@ async def test_a_users_turn_carries_what_was_in_front_as_it_was_submitted_and_it
         "The docs session.",
         (),
         False,
-        UserAsked("screen", "shortcut", front, 0.0),
+        UserAsked("screen", "push-to-talk", front, 0.0),
         0.0,
         None,
     ) in spoke(rig.recorded)
@@ -789,7 +789,7 @@ async def test_words_that_wait_behind_a_turn_carry_what_was_in_front_as_they_arr
         "Writing docs.",
         (),
         False,
-        UserAsked("screen", "shortcut", spoken_at, 0.0),
+        UserAsked("screen", "push-to-talk", spoken_at, 0.0),
         2500.0,
         None,
     ) in spoke(rig.recorded)
@@ -812,9 +812,15 @@ async def test_a_users_turn_carries_whether_they_could_see_a_screen_as_their_wor
     rig.stream(exchange, "Nothing.")
     rig.brain.end()
     await rig.turned(3)
-    assert ((exchange,), "Nothing.", (), False, UserAsked("audio-only", "shortcut", UNREAD, 0.0), 0.0, None) in spoke(
-        rig.recorded
-    )
+    assert (
+        (exchange,),
+        "Nothing.",
+        (),
+        False,
+        UserAsked("audio-only", "push-to-talk", UNREAD, 0.0),
+        0.0,
+        None,
+    ) in spoke(rig.recorded)
 
 
 async def test_a_users_turn_carries_the_trigger_that_opened_it_though_another_opens_before_its_words_arrive(
@@ -822,13 +828,13 @@ async def test_a_users_turn_carries_the_trigger_that_opened_it_though_another_op
 ) -> None:
     await rig.release()
     # The phone's button pressed while the desk's words are still transcribed.
-    rig.triggers.append("phone button")
+    rig.triggers.append("phone push-to-talk")
     await rig.say("what is running?")
     exchange, _ = rig.request()
     rig.stream(exchange, "Nothing.")
     rig.brain.end()
     await rig.turned()
-    assert spoke(rig.recorded)[0][4] == UserAsked("screen", "shortcut", UNREAD, 0.0)
+    assert spoke(rig.recorded)[0][4] == UserAsked("screen", "push-to-talk", UNREAD, 0.0)
 
 
 async def test_a_turn_hands_narrates_is_not_read_against_the_screen(rig: Rig) -> None:
@@ -970,7 +976,7 @@ async def test_a_clip_thrown_away_is_no_release_to_time_a_wait_from(rig: Rig) ->
     rig.at(1000.0)
     await rig.release()
     rig.at(1003.0)
-    await rig.release(ClipDiscarded(clip=Clip(2, "shortcut")))
+    await rig.release(ClipDiscarded(clip=Clip(2, "push-to-talk")))
     rig.at(1003.5)
     await rig.say("hello")
     exchange, _ = rig.request()
@@ -1323,10 +1329,10 @@ async def test_a_sentence_the_brain_streams_between_the_user_starting_to_speak_a
     rig.brain.end()
 
 
-async def test_a_sentence_taken_while_hands_reads_whether_it_is_quiet_is_told_unheard_when_the_user_cuts_in(
+async def test_a_sentence_taken_while_hands_reads_do_not_disturb_is_told_unheard_when_the_user_barges_in(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A turn nobody waited on reads the quiet setting as its first sentence is taken, and the user cuts in during the read:
+    """A turn nobody waited on reads the do not disturb setting as its first sentence is taken, and the user barges in during the read:
     the sentence is on neither the queue nor the speaker, and the brain is still told it went unheard."""
     reading = asyncio.Event()
     real = stage.set_to
@@ -3034,8 +3040,8 @@ async def test_a_turn_nobody_waited_on_leaves_what_the_next_turn_tells_the_brain
     assert rig.brain.asked[-1].endswith("[hands] what the user did not hear")
 
 
-async def test_a_turn_nobody_waited_on_is_withheld_while_hands_is_quiet_and_kept_on_its_event(rig: Rig) -> None:
-    rig.attention.append(replace(rig.attention[-1], quiet="on"))
+async def test_a_turn_nobody_waited_on_is_withheld_under_do_not_disturb_and_kept_on_its_event(rig: Rig) -> None:
+    rig.attention.append(replace(rig.attention[-1], do_not_disturb="on"))
     notified = rig.brain.opens()
     told, _ = rig.request()
     rig.stream(told, "The build finished.")
@@ -3045,13 +3051,13 @@ async def test_a_turn_nobody_waited_on_is_withheld_while_hands_is_quiet_and_kept
     assert (event.facts["withheld"], rig.out.said()) == ("The build finished.", [])
 
 
-async def test_hands_words_filed_into_a_turn_withheld_while_hands_is_quiet_are_answered_aloud_by_it(rig: Rig) -> None:
-    rig.attention.append(replace(rig.attention[-1], quiet="on"))
+async def test_hands_words_filed_into_a_turn_withheld_under_do_not_disturb_are_answered_aloud_by_it(rig: Rig) -> None:
+    rig.attention.append(replace(rig.attention[-1], do_not_disturb="on"))
     notified = rig.brain.opens()
     told, _ = rig.request()
     rig.stream(told, "The build finished.")
     await rig.say("and the tests?")
-    # Filed into the notification's turn, which answers them now (`ClaudeTurn.awaited`): quiet holds none of its answer.
+    # Filed into the notification's turn, which answers them now (`ClaudeTurn.awaited`): do not disturb holds none of its answer.
     notified.awaited = True
     rig.brain.running = rig.brain.answers = notified
     answering, _ = rig.request()
@@ -3065,10 +3071,10 @@ async def test_hands_words_filed_into_a_turn_withheld_while_hands_is_quiet_are_a
     assert "The build finished." not in "".join(rig.out.said())
 
 
-async def test_a_turn_nobody_waited_on_that_fails_while_hands_is_quiet_is_failed_on_its_event_and_never_spoken(
+async def test_a_turn_nobody_waited_on_that_fails_under_do_not_disturb_is_failed_on_its_event_and_never_spoken(
     rig: Rig,
 ) -> None:
-    rig.attention.append(replace(rig.attention[-1], quiet="on"))
+    rig.attention.append(replace(rig.attention[-1], do_not_disturb="on"))
     notified = rig.brain.opens()
     told, _ = rig.request()
     rig.stream(told, "Half a")
@@ -3136,8 +3142,8 @@ async def test_the_work_shown_of_a_turn_claude_code_opened_itself_stops_that_tur
     await rig.turned()
 
 
-async def test_words_said_in_a_turn_withheld_while_hands_is_quiet_are_answered(rig: Rig) -> None:
-    rig.attention.append(replace(rig.attention[-1], quiet="on"))
+async def test_words_said_in_a_turn_withheld_under_do_not_disturb_are_answered(rig: Rig) -> None:
+    rig.attention.append(replace(rig.attention[-1], do_not_disturb="on"))
     notified = rig.brain.opens()
     told, _ = rig.request()
     rig.stream(told, "The build finished.")
@@ -3151,10 +3157,10 @@ async def test_words_said_in_a_turn_withheld_while_hands_is_quiet_are_answered(r
     await rig.turned(2)
 
 
-async def test_a_barge_in_over_a_turn_withheld_while_hands_is_quiet_cuts_nothing_and_its_answer_to_hands_words_is_said(
+async def test_a_barge_in_over_a_turn_withheld_under_do_not_disturb_stops_nothing_and_its_answer_to_hands_words_is_said(
     rig: Rig,
 ) -> None:
-    rig.attention.append(replace(rig.attention[-1], quiet="on"))
+    rig.attention.append(replace(rig.attention[-1], do_not_disturb="on"))
     notified = rig.brain.opens()
     told, _ = rig.request()
     # A text block still streams, withheld: nothing of it is the user's to hear, so the user speaking cuts none of it.
@@ -3172,9 +3178,7 @@ async def test_a_barge_in_over_a_turn_withheld_while_hands_is_quiet_cuts_nothing
     assert "The tests passed." in "".join(rig.out.said())
 
 
-async def test_a_turn_nobody_waited_on_reads_whether_hands_is_quiet_once(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_turn_nobody_waited_on_reads_do_not_disturb_once(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     reads: list[None] = []
     real = stage.set_to
 
@@ -3183,7 +3187,7 @@ async def test_a_turn_nobody_waited_on_reads_whether_hands_is_quiet_once(
         return await real(aloud)
 
     monkeypatch.setattr(stage, "set_to", counted)
-    rig.attention.append(replace(rig.attention[-1], quiet="on"))
+    rig.attention.append(replace(rig.attention[-1], do_not_disturb="on"))
     notified = rig.brain.opens()
     told, _ = rig.request()
     for word in ("The ", "build ", "finished ", "at ", "last."):

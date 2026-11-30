@@ -1,7 +1,7 @@
 """`hands smoke`: three spoken turns through the hands that is running, each part of the pipeline shown to have done its
 share, and the first part that did not named.
 
-The test calls hands as the phone's page does, so no microphone, talk key, or key event of the machine's is touched, and
+The test calls hands as the phone's page does, so no microphone, push-to-talk, or keyboard event of the machine's is touched, and
 says its turns in a voice macOS synthesizes. Its working session is a `claude` started as a person at a terminal starts
 one, from whatever `claude` is first on the PATH, in a folder of the home's own that holds one file, named for a word
 picked at random. The user asks hands to have that session say the file's name, sends the draft hands reads back, and
@@ -51,7 +51,7 @@ from hands.sessions.wrapper import EVERY_RUN
 from hands.threads import off_loop
 from hands.voice import clips, mlxthread, transcription
 from hands.voice.phone import silence_message
-from hands.voice.phoneaddress import PHONE_PORT, phone_key
+from hands.voice.phoneaddress import PHONE_PORT, phone_token
 
 # Each stage of the pipeline, in the order the turns reach it: hands running; a session started from the `claude` on
 # PATH joined to hands under fritter; the call up; the user's words heard as text; hands answering aloud about the
@@ -248,7 +248,7 @@ class Caller:
 
     async def keep_sending(self) -> None:
         """A message every FRAME_SECS for as long as the call is up, a `silence` where no turn is open, as the page sends one:
-        hands hangs up a call that goes quiet, as it does a page that is closed."""
+        hands hangs up a call that goes idle, as it does a page that is closed."""
         start, sent = self.clock.now(), 0
         held_back = silence_message(FRAME_BYTES // 2)
         while True:
@@ -474,7 +474,7 @@ async def _joined(smoked: Run, folder: Path, claude: str, session: ClaudeCode) -
 
 
 async def _called(home: Home, caller: Caller) -> None:
-    """The call up, as the page puts it up: its offer answered with the phone's key, and its channel open."""
+    """The call up, as the page puts it up: its offer answered with the phone's token, and its channel open."""
     opened = asyncio.Event()
     caller.channel.on("open", opened.set)
     caller.peer.addTransceiver("audio", direction="recvonly")
@@ -498,7 +498,7 @@ async def _called(home: Home, caller: Caller) -> None:
                     "page": "the smoke test",
                     "claim": "take",
                 },
-                headers={"Authorization": bearer(phone_key(caller.clock, home))},
+                headers={"Authorization": bearer(phone_token(caller.clock, home))},
                 ssl=trusted,
             ) as answered,
         ):

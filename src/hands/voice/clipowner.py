@@ -1,13 +1,13 @@
 """The clip owner: it cuts the microphone's audio into clips where the gate cut them, numbers each, and gives every model
 the same samples of it, in the order they were captured; it passes on what the models heard, in clip order.
 
-Every gate write reaches the owner in-band, as a `hands.voice.ptt.GateWritten` frame ahead of the audio frames captured
+Every gate write reaches the owner in-band, as a `hands.voice.floorcontrol.GateWritten` frame ahead of the audio frames captured
 under it. A clip opens at the first frame captured while the gate has a turn open, and ends at the write that records
 the turn's end; nothing else bounds a clip, and no turn waits on a later frame to end. As a clip opens, the owner pushes
 `TurnOpened`; as it ends, `ClipSent` or `ClipDiscarded`, each naming its clip. A turn the gate ended with no frame
 captured while it was open is pushed as `TurnUnheard`, so every turn the gate ends is either a clip or unheard. Words
-the user typed are a clip of their own, numbered with the key's and taken as they came. Each listener
-(`hands.voice.clips.Listener`) hears every clip of the key's as it is spoken; the transcriber is given each clip the key
+the user typed are a clip of their own, numbered with the gate's and taken as they came. Each listener
+(`hands.voice.clips.Listener`) hears every clip the gate opens as it is spoken; the transcriber is given each clip the gate
 sent, whole, once it ends, and its words, or why it had none, go on in the order the clips ended, followed by the clip's
 `TurnResolved`.
 
@@ -41,12 +41,12 @@ from hands.voice.clips import (
     Transcriber,
     voices,
 )
-from hands.voice.ptt import Gate, GateWritten, KeyedAudio
+from hands.voice.floorcontrol import Gate, GatedAudio, GateWritten
 from hands.voice.trigger import turn_start
 from hands.voice.turnstop import (
     ClipDiscarded,
     ClipSent,
-    KeyOpened,
+    GateTurnOpened,
     SpeechHeard,
     TurnOpened,
     TurnResolved,
@@ -80,7 +80,7 @@ def _transcribing_seconds(length: float) -> float:
 
 @dataclass(frozen=True)
 class _OpenClip:
-    """The key's open clip, and the gate's turn it belongs to."""
+    """The gate's open clip, and the gate's turn it belongs to."""
 
     clip: Clip
     turn: TurnId
@@ -88,7 +88,7 @@ class _OpenClip:
 
 @dataclass(frozen=True)
 class _Spoken:
-    """A clip of the key's as it ended: the gate's turn it belongs to, its outcome, its audio, and when it ended."""
+    """A clip of the gate's as it ended: the gate's turn it belongs to, its outcome, its audio, and when it ended."""
 
     clip: Clip
     turn: TurnId
@@ -154,11 +154,11 @@ class ClipOwner(FrameProcessor):
         self._listeners = tuple(listeners)
         self._record = record
         # The latest gate write the owner has handled, which every frame since was captured under; before the first, the
-        # gate every key starts at. It is the key's own gate, whole, because the key's stream is consumed once, from its
-        # first write on (`PushToTalk.frames`).
+        # gate every floor control starts at. It is the floor control's own gate, whole, because its stream is consumed once, from its
+        # first write on (`FloorControl.frames`).
         self._gate = Gate()
         self._recording = Recording()
-        # How many clips have opened, the key's and those typed; and the key's open clip, from the first frame captured
+        # How many clips have opened, the gate's and those typed; and the gate's open clip, from the first frame captured
         # while the gate has a turn open until the write that records that turn's end.
         self._clips = 0
         self._open: _OpenClip | None = None
@@ -202,14 +202,14 @@ class ClipOwner(FrameProcessor):
             case GateWritten(gate=gate):
                 # Consumed here, not forwarded: the clip frames it produces go on in its place.
                 await self._gate_written(gate)
-            case KeyedAudio():
+            case GatedAudio():
                 await self._captured(frame)
                 await self.push_frame(frame, direction)
             case InputAudioRawFrame():
-                # [LAW:parse-dont-validate] every frame a clip is cut from is a `KeyedAudio`, framed under the gate by
-                # the keyed microphone.
+                # [LAW:parse-dont-validate] every frame a clip is cut from is a `GatedAudio`, framed under the gate by
+                # the gated microphone.
                 raise TypeError(
-                    f"{type(frame).__name__} is not the keyed microphone's, which makes every frame a clip is cut from"
+                    f"{type(frame).__name__} is not the gated microphone's, which makes every frame a clip is cut from"
                 )
             case _:
                 await self.push_frame(frame, direction)
@@ -281,8 +281,8 @@ class ClipOwner(FrameProcessor):
                 )
 
     async def _typed(self, text: str) -> None:
-        """A clip that opens and ends at once, and is resolved in line behind the clips ended ahead of it, as one the key
-        sent would be: it joins a turn a clip of the key's has open, and leaves the key's clip and its audio as they were."""
+        """A clip that opens and ends at once, and is resolved in line behind the clips ended ahead of it, as one the gate
+        sent would be: it joins a turn a clip of the gate's has open, and leaves the gate's clip and its audio as they were."""
         self._clips += 1
         clip = Clip(self._clips, "typed")
         await self.push_frame(TurnOpened(clip=clip))
@@ -310,15 +310,15 @@ class ClipOwner(FrameProcessor):
                     # [LAW:no-silent-failure] the gate ends its turns in order and a clip belongs to the turn open as it
                     # opened, so an end that passes the open clip by contradicts the record: it fails, never filed unheard.
                     raise RuntimeError(f"the gate ended turn {turn} while the open clip was turn {open_turn}'s")
-        # The pre-roll is what the active input captured since the key was last up: a turn belongs to one input, a
+        # The pre-roll is what the active input captured since the gate was last up: a turn belongs to one input, a
         # clip's audio begins at its press, a press that turned out to be a Shift chord belongs to no turn, and nothing
-        # captured while the key was up belongs to any clip. From listening to arming, or back, the desk's last second is
+        # captured while the gate was up belongs to any clip. From listening to arming, or back, the desk's last second is
         # kept: it holds the turn's first words.
-        if gate.place != self._gate.place or "up" in (self._gate.key, gate.key):
+        if gate.place != self._gate.place or "up" in (self._gate.state, gate.state):
             self._recording.clear()
         self._gate = gate
 
-    async def _captured(self, frame: KeyedAudio) -> None:
+    async def _captured(self, frame: GatedAudio) -> None:
         if (frame.sample_rate, frame.num_channels) != (RATE, 1):
             raise ValueError(
                 f"a frame came as {frame.num_channels} channel(s) at {frame.sample_rate} Hz; every clip is mono at {RATE} Hz"
@@ -328,7 +328,7 @@ class ClipOwner(FrameProcessor):
                 self._clips += 1
                 clip = Clip(self._clips, self._gate.opened)
                 self._open = _OpenClip(clip, self._gate.turn)
-                await self.push_frame(KeyOpened(clip=clip, turn=self._gate.turn))
+                await self.push_frame(GateTurnOpened(clip=clip, turn=self._gate.turn))
                 # What the press heard while arming, or the second the desk heard while listening, is the clip's start.
                 before = self._recording.sound
                 self._tell(clip, lambda listener: listener.opened(clip, before))
@@ -337,7 +337,7 @@ class ClipOwner(FrameProcessor):
         sound = Sound(frame.audio, frame.capture, frame.reference)
         # [LAW:no-ambient-temporal-coupling] a press is heard as speech from the start: nothing it hears is trimmed while
         # LONG_PRESS_SECONDS runs, however long.
-        self._recording.add(sound, gathering=self._gate.key in ("arming", "down"))
+        self._recording.add(sound, gathering=self._gate.state in ("arming", "down"))
         match self._open:
             case _OpenClip(clip=clip):
                 self._tell(clip, lambda listener: listener.heard(sound))

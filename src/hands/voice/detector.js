@@ -25,7 +25,7 @@ export class Ring {
 // again, which goes on until hands answers, and null once it has; `onFailed` why the word cannot be heard, in words. feed(samples) hears `samples`,
 // floats of -1 to 1 at `rate`, in the order they are fed; the detector takes a copy, so the caller's buffer stays its own.
 export function startDetector({ rate, onReady, onFailed, onHeard, onWaiting }) {
-  // The phone's key goes in the worker's address as it is in the page's, where hands.js reads it.
+  // The phone's token goes in the worker's address as it is in the page's, where hands.js reads it.
   const worker = new Worker("/detector-worker.js" + location.hash, { type: "module" });
   worker.onmessage = ({ data }) => {
     switch (data.kind) {

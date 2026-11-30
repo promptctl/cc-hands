@@ -48,7 +48,7 @@
 <ul id="library"></ul>
 
 <h2>Listening at the desk</h2>
-<div id="levels" class="choices"></div>
+<div id="listening-modes" class="choices"></div>
 
 <h2>Modality</h2>
 <div id="modalities" class="choices"></div>
@@ -62,7 +62,7 @@
 <script type="module">
 import {PAGE_OPEN, asked, reading, unanswered} from "/hands.js";
 
-// The name a voice, level, or modality is shown by: bill_boerst is Bill Boerst, audio-only is Audio Only.
+// The name a voice, listening mode, or modality is shown by: bill_boerst is Bill Boerst, audio-only is Audio Only.
 const label = text => text.replace(/[_-]/g, " ").replace(/\b\w/g, letter => letter.toUpperCase());
 
 // Two lines: `reading` says how the page's read of hands stands, and `status` what came of the last choice.
@@ -167,8 +167,8 @@ function render(state) {
   document.getElementById("speaking").textContent = `hands speaks in ${speaking}.`;
   document.getElementById("voices").replaceChildren(...state.voices.map(voice => voiceRow(voice, label(voice))));
 
-  document.getElementById("levels").replaceChildren(...state.levels.map(level =>
-    button(label(level), () => act("/gallery/level", { level }, result => result.readback), level === state.level)));
+  document.getElementById("listening-modes").replaceChildren(...state.listening_modes.map(mode =>
+    button(label(mode), () => act("/gallery/listening-mode", { listening_mode: mode }, result => result.readback), mode === state.listening_mode)));
 
   document.getElementById("modalities").replaceChildren(...state.modalities.map(modality =>
     button(label(modality), () => act("/gallery/modality", { modality }, () => `Taking you as ${label(modality)}.`), modality === state.modality)));

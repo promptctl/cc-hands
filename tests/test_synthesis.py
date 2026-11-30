@@ -174,7 +174,7 @@ def test_a_cue_inside_a_synthesis_does_not_hide_the_underrun_after_it() -> None:
     syntheses.opened(alba)
     playout.write(b"\x01" * 640, alba)
     device.take()
-    playout.write(b"\x02" * 640, None)  # the talk key's cue, written between two chunks of alba
+    playout.write(b"\x02" * 640, None)  # a turn edge's cue, written between two chunks of alba
     device.take()
     device.take()  # nothing written: the device ran dry inside alba
     playout.write(b"\x01" * 640, alba)

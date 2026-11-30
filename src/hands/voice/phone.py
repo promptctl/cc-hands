@@ -1,7 +1,7 @@
 """The phone: one WebRTC call from the page hands serves, carrying the phone's microphone in, hands' speech out, and
 the page's talk button.
 
-The call is where the phone is. A call arriving moves the gate there, unless the talk key is pressed or a clip is open
+The call is where the phone is. A call arriving moves the gate there, unless push-to-talk is pressed or a clip is open
 at the desk, which the phone's first press then takes over; the call ending moves it back to the desk, in the same step
 that ends the call, so nothing is ever played to a phone that has gone. A newer call replaces the one before it: the page last opened is the one in the user's hand.
 
@@ -18,8 +18,8 @@ for its echo cancellation as well; so the phone's audio is gated by the gate alo
 microphone's wait for the room to go quiet: a clip of its button holds what was said while the button was down, and a clip of
 its wake begins with the second the page kept from before its detector fired.
 
-The page also tells hands when its detector heard the wake word (`wake`), which of its two levels the phone listens at
-(`level`, `off` at the start of every call), what became of its detector (`detector`: loaded, waiting on hands, hands having answered, or failed), each
+The page also tells hands when its detector heard the wake word (`wake`), which of its two listening modes the phone is in
+(`mode`, `off` at the start of every call), what became of its detector (`detector`: loaded, waiting on hands, hands having answered, or failed), each
 word it heard that opened no turn because one was open (`ignored`), and whether the screen stays on (`screen`). A wake is a
 press the page numbered, which the gate may refuse: it opens a turn made by no hand, or is answered `unopened` with the reason.
 
@@ -46,11 +46,10 @@ from hands.clock import Clock
 from hands.sessions.audit import Record
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.wide import Begun, Fact, begun, continuing, ended, since
+from hands.voice.floorcontrol import FloorControl, Framed, Move, Refusal
 from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipOpened, ClipReleased, Milestone, Told, TurnUnopened
-from hands.voice.ptt import Framed, PushToTalk, Refusal
-from hands.voice.shortcut import Move
 from hands.voice.transcript import Line
-from hands.voice.trigger import PHONE_WAKE, PhoneLevel, Trigger
+from hands.voice.trigger import PHONE_WAKE, PhoneListeningMode, Trigger
 from hands.voice.wakeword import THRESHOLD
 
 # The length of each frame sent to the phone: Opus's own 20 ms.
@@ -80,7 +79,7 @@ class Asked:
 
 @dataclass(frozen=True)
 class CallRefused:
-    """The page's offer was not taken: it came without the phone's key, or was no offer."""
+    """The page's offer was not taken: it came without the phone's token, or was no offer."""
 
     why: str
 
@@ -342,10 +341,10 @@ class Unreadable:
 
 
 @dataclass(frozen=True)
-class Level:
-    """The level the page has the phone listening at: it is deaf at `off` alone."""
+class ModeSet:
+    """The listening mode the page set the phone to: it is deaf in `off` alone."""
 
-    level: PhoneLevel
+    mode: PhoneListeningMode
 
 
 @dataclass(frozen=True)
@@ -407,7 +406,7 @@ Said = (
     | Button
     | Wake
     | Unreadable
-    | Level
+    | ModeSet
     | DetectorLoaded
     | DetectorWaiting
     | DetectorAnswered
@@ -420,7 +419,7 @@ Said = (
 
 def parse_said(message: object, rate: int) -> Said:
     """One message of the page's: 16-bit mono audio at the offer's rate `rate`, a `silence`, the button pressed or released,
-    a `wake`, an `ignored` hearing, a `level`, a `detector`, or the `screen`; raises Rejected for anything else, and for
+    a `wake`, an `ignored` hearing, a `mode`, a `detector`, or the `screen`; raises Rejected for anything else, and for
     audio or a count of more than one message may hold. A `wake` whose score is not a probability is still a wake, returned
     as `Unreadable`."""
     most = largest_message(rate)
@@ -446,12 +445,12 @@ def parse_said(message: object, rate: int) -> Said:
                         return Silence(samples)
                     case "wake":
                         return _wake(said)
-                    case "level":
-                        match said.text("level"):
-                            case "off" | "wake word" as level:
-                                return Level(level)
+                    case "mode":
+                        match said.text("mode"):
+                            case "off" | "wake word" as mode:
+                                return ModeSet(mode)
                             case other:
-                                raise Rejected(f"its level is {other!r}, which is neither off nor wake word")
+                                raise Rejected(f"its listening mode is {other!r}, which is neither off nor wake word")
                     case "ignored":
                         return Ignored(_probability(said.number("score")))
                     case "detector":
@@ -527,7 +526,7 @@ class Call:
     # How many milestones of its turns, and lines of the transcript, the page has been told.
     told: int = 0
     lines: int = 0
-    # The samples its page has held back as `quiet` messages, and the messages it sent that hands could not read.
+    # The samples its page has held back as `silence` messages, and the messages it sent that hands could not read.
     held_back: int = 0
     rejected: int = 0
 
@@ -543,7 +542,7 @@ class Phone:
     offer.
 
     [LAW:no-ambient-temporal-coupling] the microphone and the button come over one ordered channel, and each message is
-    acted on as it arrives: a press moves the gate before the audio sent after it is keyed, and a release after the
+    acted on as it arrives: a press moves the gate before the audio sent after it is gated, and a release after the
     audio sent before it, so a turn holds exactly what was said while the button was down, whatever the network did.
     Every handler acts only for the call it was made for while that call is still the one it was: a word from a call
     already gone moves nothing.
@@ -552,21 +551,21 @@ class Phone:
     def __init__(
         self,
         clock: Clock,
-        key: PushToTalk,
-        heard_rate: int,
-        played_rate: int,
+        floor_control: FloorControl,
+        audio_in_sample_rate: int,
+        audio_out_sample_rate: int,
         record: Record,
         speaking: Callable[[], bool],
     ) -> None:
         self._clock = clock
-        self._key = key
+        self._floor_control = floor_control
         # Whether hands is speaking now, as a wake's event says it was.
         self._speaking = speaking
         # The subscribers to each frame of the phone's audio the pipeline receives, with the gate it was captured under:
         # the phone's driver, which runs end-of-turn detection on a wake's turn.
         self._followers: list[Callable[[Framed], None]] = []
-        self._heard_rate = heard_rate
-        self._played_rate = played_rate
+        self._audio_in_sample_rate = audio_in_sample_rate
+        self._audio_out_sample_rate = audio_out_sample_rate
         self._record = record
         # The call hands is at, and the newest offer answered and not yet up.
         self._call: Call | None = None
@@ -580,9 +579,9 @@ class Phone:
         self._followers.append(heard)
 
     @property
-    def heard_rate(self) -> int:
+    def audio_in_sample_rate(self) -> int:
         """The rate the phone's audio is heard at: the pipeline's."""
-        return self._heard_rate
+        return self._audio_in_sample_rate
 
     async def answer(self, offer: Offer, remote: str, began: Begun) -> RTCSessionDescription | CallDeclined:
         """Answer the call a page offers, `began` as it was offered, with every candidate hands has; it is taken once it
@@ -590,8 +589,8 @@ class Phone:
         # [LAW:one-source-of-truth] no ICE server: the phone reaches hands at an address it already has, on the LAN or
         # the tailnet, so hands' own addresses are every candidate there is.
         peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
-        outbound = Outbound(self._clock, self._played_rate)
-        resampler = AudioResampler(format="s16", layout="mono", rate=self._heard_rate)
+        outbound = Outbound(self._clock, self._audio_out_sample_rate)
+        resampler = AudioResampler(format="s16", layout="mono", rate=self._audio_in_sample_rate)
         call = Call(peer, outbound, resampler, offer.rate, remote, offer.asked, began, asyncio.Event())
         peer.addTrack(outbound)
 
@@ -660,7 +659,7 @@ class Phone:
         self._call, call.channel, call.arrived_ms = call, channel, since(call.began.clock, call.began.began)
         # [LAW:nothing-unseen] the move a call makes is part of that call, in its trace, wherever the call's end is noticed.
         with continuing(call.began.span):
-            self._key.go("phone")
+            self._floor_control.go("phone")
         # Watched from the channel's opening: the page sends nothing before it.
         call.watch = asyncio.create_task(self._watch(call), name="the phone's call watch")
         match gone:
@@ -701,14 +700,14 @@ class Phone:
                     # [LAW:dataflow-not-control-flow] silence is the audio it stands for: it takes the path audio takes.
                     self._heard(call, Pcm(bytes(2 * samples)))
                 case "start":
-                    self._open(call, self._press(call), "phone button")
+                    self._open(call, self._press(call), "phone push-to-talk")
                 case "stop":
                     # The button ends only the clip it opened: the gate refuses a release over any other trigger's.
-                    self.took(self._key.end(self._key.gate.turn, "stop", "phone button"))
+                    self.took(self._floor_control.end(self._floor_control.gate.turn, "stop", "phone push-to-talk"))
                 case Wake() | Unreadable():
                     self._wake(call, said)
-                case Level(level=level):
-                    self._level(level)
+                case ModeSet(mode=mode):
+                    self._set_mode(mode)
                 # [LAW:nothing-unseen] each fact the page tells of its detector is its own event, so a detector that never ran, one
                 # that waits on hands, one that failed and one that ran and heard nothing are four different records.
                 case DetectorLoaded(browser=browser):
@@ -744,12 +743,12 @@ class Phone:
         reason: UnopenedReason | None
         match wake:
             case Wake():
-                reason = self._key.gate.refusal(PHONE_WAKE)
+                reason = self._floor_control.gate.refusal(PHONE_WAKE)
             case Unreadable():
                 reason = "unreadable"
         match reason:
             case None:
-                self.took(self._key.move("arm", PHONE_WAKE))
+                self.took(self._floor_control.move("arm", PHONE_WAKE))
                 self._open(call, press, PHONE_WAKE)
             case _:
                 self._unopened(call, press, reason)
@@ -780,13 +779,13 @@ class Phone:
             case _:
                 pass
 
-    def _level(self, level: PhoneLevel) -> None:
-        """The level the page has the phone listening at, which is the gate's for the phone, and the gate says each change."""
-        match level:
+    def _set_mode(self, mode: PhoneListeningMode) -> None:
+        """The listening mode the page set the phone to, which is the gate's for the phone, and the gate says each change."""
+        match mode:
             case "wake word":
-                self.took(self._key.move("listen", PHONE_WAKE))
+                self.took(self._floor_control.move("listen", PHONE_WAKE))
             case "off":
-                self.took(self._key.move("deafen", PHONE_WAKE))
+                self.took(self._floor_control.move("deafen", PHONE_WAKE))
 
     def took(self, taken: tuple[Move, ...]) -> None:
         """What the gate made of a move, once the phone made it or its driver did, goes to the tone and the words that
@@ -803,11 +802,11 @@ class Phone:
     def _open(self, call: Call, press: int, by: Trigger) -> None:
         """`press` asks the gate for a clip at the phone, for `by`. The gate says whether it opened one: the turn it opened is
         the press's, and a press over its own trigger's open clip opens none and is answered so at once."""
-        taken = self._key.move("start", by)
+        taken = self._floor_control.move("start", by)
         if "start" in taken:
             # [LAW:no-ambient-temporal-coupling] the press is bound to the turn it opened as it opens it, so the page learns its
             # clip exactly, however late either reaches it.
-            call.pressing[self._key.gate.turn] = press
+            call.pressing[self._floor_control.gate.turn] = press
         else:
             self._unopened(call, press, "busy")
         self.took(taken)
@@ -818,7 +817,7 @@ class Phone:
         for out in call.resampler.resample(frame):
             heard = out.to_ndarray().astype(np.int16).tobytes()
             # The phone's microphone as the pipeline's input, in order with the gate writes, while hands is at the phone.
-            match self._key.captured("phone", heard, heard, None, self._heard_rate, 1):
+            match self._floor_control.captured("phone", heard, heard, None, self._audio_in_sample_rate, 1):
                 case Framed() as framed:
                     for follower in self._followers:
                         follower(framed)
@@ -834,7 +833,7 @@ class Phone:
                 return None
             case Call():
                 with continuing(call.began.span):
-                    self._key.go("desk")
+                    self._floor_control.go("desk")
                 call.outbound.stop()
                 if call.watch is not None and call.watch is not asyncio.current_task():
                     call.watch.cancel()

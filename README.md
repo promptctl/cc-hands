@@ -77,7 +77,7 @@ is not, what does it; it exits 0 only when every step is done.
 
 8. hands itself, in that terminal; then hold Right Shift in any app to talk. The
    microphone is off between turns; triple tap Right Command for the wake word, or Right
-   Shift for engaged conversation, and the same again to turn it off. Its first start
+   Shift for conversation mode, and the same again to turn it off. Its first start
    fetches Whisper's model, about 1.6 GB, NVIDIA's Nemotron Speech Streaming, about
    2.3 GB, Nemotron 3 Diarization on MLX, about 190 MB, and Smart Turn on MLX, about
    32 MB, from the Hugging Face hub, and the wake word's models, about 3 MB, from
@@ -210,7 +210,7 @@ collector = "http://otel.example:4318"   # an OpenTelemetry collector's OTLP/HTT
 
 [talk]
 personality = "Dry and wry, with a bit of wit."   # how hands comes across, in your own words
-wake_word = "Hey Mycroft"     # what the desk listens for at its wake word level
+wake_word = "Hey Mycroft"     # what the desk listens for in wake word mode
 
 [audio]
 input_device = "MacBook Pro Microphone"   # auto (the default), a device's name, or off
@@ -239,7 +239,7 @@ line saved empty goes back to hands' own. A line is read each time a voice is he
 follows the system's default device as it changes. A device's name, as macOS shows it in Sound settings, keeps hands on
 that device whatever the default is, so music can play through AirPlay or headphones while hands listens and speaks on
 the Mac's own. While a named device is missing hands uses the default, says so, and goes back to the named one when it
-returns. `off` opens no device for that side at the Mac: with the microphone off, a press of the talk key makes hands say
+returns. `off` opens no device for that side at the Mac: with the microphone off, a press of push-to-talk makes hands say
 so (aloud, where the speaker is on), and nothing is heard at the Mac; with the speaker off, nothing is played there. The phone is unaffected by any of it.
 `hands devices` prints the names a side can be given, those hands can hear on and those it can play on, with the system's default marked: copy the name alone, without its indent or ` (default)`, and exactly, since a name that differs by a character, as a straight apostrophe for the curly one macOS puts in `Brandon’s AirPods`, is a device that is missing.
 
@@ -315,9 +315,9 @@ its own end unheard, and your next words reach the brain with a note of what you
 whether to go back to it. After `stay_silent`, hands answers the brain's next request itself, so the model is not asked
 to go on. A turn you asked that did something is not let end that way: hands sends it on once to say what it did, and
 if it still says nothing, the turn is said as a failure. A turn the brain ends in error is said as a failure of the model.
-The run's audit log says which backend, model, and account it reached. The gate is push-to-talk: the key is the voice activity detector and the microphone mute,
-so the turn boundary is the key and the pipeline can never transcribe itself. Measured
-on 2026-09-12, voice to voice with a local Qwen3-30B-A3B since retired: 1.4 s from key release to first
+The run's audit log says which backend, model, and account it reached. The gate is the voice activity detector and the microphone mute,
+so the turn boundary is the gate and the pipeline can never transcribe itself. Measured
+on 2026-09-12, voice to voice with a local Qwen3-30B-A3B since retired: 1.4 s from push-to-talk's release to first
 audio on a plain turn, 4.3 s on a turn with a tool call. Measured on 2026-10-04 with the brain, the same six
 spoken turns: Whisper on MLX in hands has the transcript 298 to 329 ms after the release, and first audio
 1.3 to 1.75 s on a plain turn; LowTalker's Whisper, the same large-v3-turbo on the Neural Engine, took 613 to
@@ -367,8 +367,8 @@ other hooks each have a kind too, `off|brief|full`, named after the hook:
 `permission_denied` (auto mode refused a call), `subagent_start`, `subagent_stop`,
 `task_completed`, `config_change`, `pre_compact`, and `clear` (a `/clear`, never a
 session's first start). Brief says what happened; full adds what the hook says of it,
-such as the subagent's report or the reason auto mode gave. `quiet on`
-holds all of it until `quiet off`, and leaves the rest as it was set. With no
+such as the subagent's report or the reason auto mode gave. `do_not_disturb on`
+holds all of it until `do_not_disturb off`, and leaves the rest as it was set. With no
 arguments it says what is set. Everything but `ended` is off until you turn it on; while
 finished turns are off, only the turns of a session you asked hands to watch are told as they finish,
 and any session's last turn is told when you ask for it. Permission requests, questions

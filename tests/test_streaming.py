@@ -1,6 +1,6 @@
 """Streaming speech recognition with diarization: each clip's words heard while it is open, each with its speaker, a
-hearing for each step the diarizer commits, one session for the run, and the real pair hearing words in every clip engaged
-conversation would close, none in noise, and each word from the speaker who said it."""
+hearing for each step the diarizer commits, one session for the run, and the real pair hearing words in every clip conversation
+mode would close, none in noise, and each word from the speaker who said it."""
 
 import contextlib
 import itertools
@@ -26,7 +26,7 @@ from loguru import logger
 from hands.clock import SYSTEM
 from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
-from hands.voice import engaged, mlxthread, streaming
+from hands.voice import deskdriver, mlxthread, streaming
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip, Fate, Sound, decoded
 from hands.voice.dtln import pretrained
@@ -155,7 +155,7 @@ def sound(seconds: float, level: float = 0.1) -> Samples:
     return np.full(round(seconds * streaming.RATE), level, np.float32)
 
 
-CLIP = Clip(1, "engaged conversation")
+CLIP = Clip(1, "conversation mode")
 
 
 def seconds(samples: int) -> float:
@@ -219,7 +219,7 @@ def test_the_silence_after_a_clip_runs_until_the_chunk_holding_its_last_sample_i
 async def test_each_clip_is_heard_from_what_it_kept_before_it_opened_to_the_silence_after_it() -> None:
     session = Scripted([(), said("turn it"), said("."), said(" and the"), (), ()])
     rig = rigged(session)
-    first, second = Clip(1, "engaged conversation"), Clip(2, "shortcut")
+    first, second = Clip(1, "conversation mode"), Clip(2, "push-to-talk")
     await rig.opened(first, sound(0.5, 0.25))
     await rig.heard(first, sound(0.2, 0.25))
     await rig.ended(first, "sent")
@@ -273,7 +273,7 @@ async def test_a_clips_close_ends_it_with_its_last_words_and_none_of_them_come_o
             closing=[Closed(frozenset({0, 1}), said(" done", (1, "yes")))],
         )
     )
-    for clip in (Clip(1, "engaged conversation"), Clip(2, "engaged conversation")):
+    for clip in (Clip(1, "conversation mode"), Clip(2, "conversation mode")):
         await rig.opened(clip, sound(0))
         await rig.heard(clip, sound(seconds(2 * STEPPED)))
         await rig.ended(clip, "sent")
@@ -309,9 +309,9 @@ async def test_decoding_that_fails_breaks_the_runs_stream_and_each_clip_from_it_
     sink = logger.add(lambda message: logged.append(message.record), level="ERROR")
     try:
         for number in (1, 2):
-            await rig.opened(Clip(number, "engaged conversation"), sound(0))
-            await rig.heard(Clip(number, "engaged conversation"), sound(seconds(2 * STEPPED)))
-            await rig.ended(Clip(number, "engaged conversation"), "sent")
+            await rig.opened(Clip(number, "conversation mode"), sound(0))
+            await rig.heard(Clip(number, "conversation mode"), sound(seconds(2 * STEPPED)))
+            await rig.ended(Clip(number, "conversation mode"), "sent")
     finally:
         logger.remove(sink)
     # Where in the pair it broke is said once, with what was raised there.
@@ -411,9 +411,9 @@ async def test_models_that_fail_to_load_fail_each_clip_once_saying_why() -> None
     listener = StreamingRecognizer(SYSTEM, unreachable, recorded.append)
     rig = Rig(listener, ClipOwner(SYSTEM, Unused(), (listener,), recorded.append), recorded)
     for number in (1, 2):
-        await rig.opened(Clip(number, "engaged conversation"), sound(0))
-        await rig.heard(Clip(number, "engaged conversation"), sound(seconds(2 * STEPPED)))
-        await rig.ended(Clip(number, "engaged conversation"), "sent")
+        await rig.opened(Clip(number, "conversation mode"), sound(0))
+        await rig.heard(Clip(number, "conversation mode"), sound(seconds(2 * STEPPED)))
+        await rig.ended(Clip(number, "conversation mode"), "sent")
     failed = ("failed", "RuntimeError: the models did not load: OSError: the hub is unreachable")
     assert [(event.outcome, event.error) for event in hearings(recorded)] == [
         ("ok", None),
@@ -551,7 +551,7 @@ def test_the_session_is_fed_nothing_until_a_feed_completes_a_step_and_then_all_o
     assert all(decoded == Decoded((), ()) for decoded in told)
 
 
-def test_a_run_begun_afresh_keeps_nothing_of_one_stopped_part_way_through_a_step() -> None:
+def test_a_restarted_run_keeps_nothing_of_one_stopped_part_way_through_a_step() -> None:
     session = Stepped()
     paired = streaming.Paired(session)
     mlxthread.call(lambda on: paired.decoded(on, np.ones(320, np.float32)))
@@ -574,11 +574,11 @@ def test_a_clip_closed_short_of_a_step_fails_rather_than_carrying_its_samples_in
 # cut from the reading wherever it paused, so a clip can begin or end inside a phrase. One reader is one speaker, the
 # first the run heard.
 READER = "one_reader_quiet.flac"
-# What engaged conversation's detector waits out before it closes a clip: the only clips whose cut waits on words.
-STOP = np.zeros(round(engaged.STOP_SECS * streaming.RATE), np.float32)
+# What conversation mode's detector waits out before it closes a clip: the only clips whose cut waits on words.
+STOP = np.zeros(round(deskdriver.STOP_SECS * streaming.RATE), np.float32)
 
 
-def test_every_clip_engaged_conversation_would_close_has_words_heard_while_it_was_open(
+def test_every_clip_conversation_mode_would_close_has_words_heard_while_it_was_open(
     session: Callable[[str], Session],
 ) -> None:
     live = Live(session("reader-first-8"))
@@ -593,7 +593,7 @@ def test_every_clip_engaged_conversation_would_close_has_words_heard_while_it_wa
 def test_each_clip_opens_on_its_own_first_word_not_the_last_of_the_clip_before(
     session: Callable[[str], Session],
 ) -> None:
-    # Clips 3 to 10 of the reading, each followed by the stop, as engaged conversation closes them. Their source text:
+    # Clips 3 to 10 of the reading, each followed by the stop, as conversation mode closes them. Their source text:
     # "...and found the bottle as he had been directed. But returning with the bottle, he noticed that the bolts of the
     # front door had been shot back, that the door was in fact simply on the latch. And with a flash of inspiration he
     # connected this with the stranger's room upstairs..." Clip 5 is heard and not asserted: its cut falls inside "he
@@ -622,7 +622,7 @@ NOT_SPEECH = [*fixture_clips("cough.flac"), *fixture_clips("keyboard_typing.flac
 
 
 def test_a_clip_with_no_speech_in_it_has_no_words_so_it_cuts_nothing(session: Callable[[str], Session]) -> None:
-    # What a clip engaged conversation opens can hold with nobody speaking: the room, a hiss, a tap on the desk, a cough,
+    # What a clip conversation mode opens can hold with nobody speaking: the room, a hiss, a tap on the desk, a cough,
     # the keyboard.
     noise = np.random.default_rng(0).standard_normal(2 * streaming.RATE).astype(np.float32)
     clicks = np.where(np.arange(2 * streaming.RATE) % 4_000 == 0, 0.8, 0.0).astype(np.float32)
@@ -656,7 +656,7 @@ AMI = "two_speakers_ami.flac"
 
 
 def spoken_alone(live: Live, alone: tuple[int, ...]) -> None:
-    """Each woman of `alone` heard alone first, a clip of her own, closed as engaged conversation closes it."""
+    """Each woman of `alone` heard alone first, a clip of her own, closed as conversation mode closes it."""
     clips = fixture_clips(AMI)
     for number in alone:
         live.spoken(np.concatenate([clips[number - 1], STOP]))
@@ -763,7 +763,7 @@ def test_a_clip_whose_last_chunk_is_committed_by_the_last_step_of_its_silence_ke
 
 
 # Six turns of TS3003's four people, AMI Meeting Corpus (Mix-Headset; CC BY 4.0, University of Edinburgh), each from 0.1 s
-# before its first word to engaged.STOP_SECS past its last, a silence nobody sounds in by AMI's manual word-level
+# before its first word to deskdriver.STOP_SECS past its last, a silence nobody sounds in by AMI's manual word-level
 # transcripts, which give each turn's words. scripts/measure-hangover.py measures every such turn of the sixteen test
 # meetings; these six it found ending right at a hangover of 0 chunks and not at 3. They stay together: with less of each voice heard
 # before them, the diarizer gives one person two numbers (promptctl-voice-i15t.qg8.2d2).
@@ -784,7 +784,7 @@ def test_a_turn_that_ends_in_silence_ends_on_its_last_words_and_only_its_speaker
     session: Callable[[str], Session], shape: str
 ) -> None:
     # The hangover decides how a clip's last words come out. At 3 chunks, four of these end otherwise in this run: "yeah" alone,
-    # "concept", "but uh", "bit better", and in engaged conversation a second speaker says "But it breaks." after the first.
+    # "concept", "but uh", "bit better", and in conversation mode a second speaker says "But it breaks." after the first.
     live = Live(session(f"turns-{shape}"))
     # Each fixture clip opens LEAD before its turn's first word.
     clips = [

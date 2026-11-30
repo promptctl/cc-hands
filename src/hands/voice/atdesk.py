@@ -1,4 +1,4 @@
-"""The desk served: its driver (`hands.voice.engaged`) wired to the gate, the level's owner, the speaker's cues, and the
+"""The desk served: its driver (`hands.voice.deskdriver`) wired to the gate, the listening mode's owner, the speaker's cues, and the
 models it hears with, as the daemon runs it once the pipeline has opened its streams."""
 
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
@@ -11,13 +11,13 @@ from loguru import logger
 from hands.clock import Clock
 from hands.sessions.wide import WideEvent, annotate, begun, unit
 from hands.voice import wake
-from hands.voice.cues import ANSWER_WINDOW, Cue, Played, level_cue
-from hands.voice.desk import AnswerWindowOpened, Leveled, Made, Served
-from hands.voice.engaged import WakeWordDetector, drive, loaded
+from hands.voice.cues import FOLLOW_UP_WINDOW, Cue, Played, mode_cue
+from hands.voice.desk import FollowUpWindowOpened, Made, ModeChanged, Served
+from hands.voice.deskdriver import WakeWordDetector, drive, loaded
+from hands.voice.floorcontrol import FloorControl, Move
 from hands.voice.handsvoice import HandsVoice
 from hands.voice.listening import Driving
-from hands.voice.ptt import PushToTalk
-from hands.voice.shortcut import KeyEvent, Move
+from hands.voice.pushtotalk import KeyEvent
 from hands.voice.turnlife import TurnDetector
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Word
@@ -42,8 +42,8 @@ class Speaker(Protocol):
 
 async def serve_desk(
     *,
-    key: PushToTalk,
-    levels: Driving,
+    floor_control: FloorControl,
+    modes: Driving,
     tapped: Callable[[Clock, Callable[[KeyEvent], None]], AbstractAsyncContextManager[None]],
     microphone: Microphone,
     speaker: Callable[[], Speaker],
@@ -57,19 +57,19 @@ async def serve_desk(
     clock: Clock,
 ) -> None:
     """Drive the desk until cancelled: each move it makes goes to the gate, and what the gate takes it as to `taken`; each
-    change of level plays its cue and is beaten, the driver having told `levels` of it as it stepped it. `over_hands`
+    change of listening mode plays its cue and is beaten, the driver having told `modes` of it as it stepped it. `over_hands`
     says whether hands' voice may be in what a turn opened now would keep, and `built_in` whether the desk's streams are
     on the Mac's own microphone and speakers: what the wake word is heard with (`hands.voice.wake.listening`)."""
 
     async def at_desk(made: Made) -> None:
-        # [LAW:single-enforcer] the desk ends a clip only through `PushToTalk.end`, which the gate lets only the trigger that
+        # [LAW:single-enforcer] the desk ends a clip only through `FloorControl.end`, which the gate lets only the trigger that
         # opened it do; the desk names the turn open now, until `Made` carries the turn it decided about
         # (promptctl-phone-app-9d9y.3hd).
         match made.move:
             case "stop" | "drop" | "timeout" as how:
-                moves = key.end(key.gate.turn, how, made.by)
+                moves = floor_control.end(floor_control.gate.turn, how, made.by)
             case move:
-                moves = key.move(move, made.by)
+                moves = floor_control.move(move, made.by)
         # A Shift at the desk while the turn is the phone's made no moves: nothing of it is cued, said, or beaten.
         for move in moves:
             await taken(move)
@@ -82,17 +82,17 @@ async def serve_desk(
         match act:
             case Made():
                 await at_desk(act)
-            case Leveled():
-                cued(level_cue(act))
+            case ModeChanged():
+                cued(mode_cue(act))
                 beat()
-            case AnswerWindowOpened():
-                cued(ANSWER_WINDOW)
+            case FollowUpWindowOpened():
+                cued(FOLLOW_UP_WINDOW)
 
     @asynccontextmanager
     async def hearing() -> AsyncGenerator[tuple[TurnDetector, WakeWordDetector]]:
         rate = microphone.sample_rate
-        # [LAW:no-silent-failure] the models every level hears with are fetched and loaded once, beside the talk key as
-        # the desk starts: one that cannot be is the run's failure, said with what could not be loaded, never a level
+        # [LAW:no-silent-failure] the models every listening mode hears with are fetched and loaded once, beside push-to-talk as
+        # the desk starts: one that cannot be is the run's failure, said with what could not be loaded, never a mode
         # that fails as it is chosen.
         # [LAW:nothing-unseen] the fetch is its own unit of work, naming the files the wake word is heard with, those it
         # fetched, none once they are kept, and those it wrote over for bytes that were not the pinned ones.
@@ -107,5 +107,5 @@ async def serve_desk(
             yield turn_detector, wake.listening(clock, heard, over_hands, built_in, record)
 
     await drive(
-        clock, partial(tapped, clock), microphone.overheard, hearing, lambda: speaker().spoken(), levels, served, record
+        clock, partial(tapped, clock), microphone.overheard, hearing, lambda: speaker().spoken(), modes, served, record
     )

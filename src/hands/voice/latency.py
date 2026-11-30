@@ -1,7 +1,7 @@
 """Voice-to-voice latency, measured where it is felt.
 
-The number the spike exists to produce is the time from key release to the
-first audio the speaker plays. This observer watches frames cross processor
+The number the spike exists to produce is the time from the end of the user's clip to
+the first audio the speaker plays. This observer watches frames cross processor
 boundaries and logs, per user turn, how long after the release the transcript
 arrived, the first LLM token arrived, and the output transport started
 speaking. Each milestone is logged as it happens, so a leg that fails still
@@ -30,7 +30,7 @@ from pipecat.processors.frame_processor import FrameProcessor
 from hands.clock import Clock
 from hands.voice import turnstop
 from hands.voice.milestone import ClipDiscarded, ClipOpened, ClipReleased, Milestone, Told, TurnUnopened
-from hands.voice.turnstop import ClipSent, KeyOpened, Words
+from hands.voice.turnstop import ClipSent, GateTurnOpened, Words
 
 # The first arrival of each of these frame types in an open window is a milestone. `first audio` is not among them:
 # the speaker starting is a transition into sounding rather than a frame, and the frame announcing it is pushed
@@ -43,7 +43,7 @@ _MILESTONES: dict[type[Frame], Milestone] = {
 
 @dataclass
 class Window:
-    """The stretch one turn's milestones are measured in: it opens on the key release and holds what has landed.
+    """The stretch one turn's milestones are measured in: it opens as the user's clip ends and holds what has landed.
 
     A turn before its release is not represented here, because there is nothing for it to hold. The release is
     what every number in the window is a distance from, so a turn without one measures nothing, and the state
@@ -77,7 +77,7 @@ class Turn:
 
 
 class LatencyObserver(BaseObserver):
-    """Log each milestone's distance from the key release, per turn, and tell `told` each clip `clips` opens, sends or
+    """Log each milestone's distance from the end of the user's clip, per turn, and tell `told` each clip `clips` opens, sends or
     discards, each turn it never heard, and each milestone of a turn, as it lands."""
 
     def __init__(self, clock: Clock, clips: FrameProcessor, told: Callable[[Told], None]) -> None:
@@ -104,7 +104,7 @@ class LatencyObserver(BaseObserver):
         # asked nothing, is no release: nothing of it is sent, so there is no reply to time from it, and a turn the owner
         # never heard open has no clip to time anything from.
         match frame:
-            case KeyOpened(clip=clip, turn=turn) if data.source is self._clips:
+            case GateTurnOpened(clip=clip, turn=turn) if data.source is self._clips:
                 self._told(ClipOpened(clip, turn))
                 return
             case turnstop.ClipDiscarded(clip=clip) if data.source is self._clips:
@@ -192,7 +192,7 @@ class LatencyObserver(BaseObserver):
         if milestone in window.milestones:
             return
         window.milestones[milestone] = at
-        logger.info(f"latency: {milestone} {(at - window.released) * 1000:.0f} ms after key release")
+        logger.info(f"latency: {milestone} {(at - window.released) * 1000:.0f} ms after the clip's end")
         self._told(milestone)
 
     def _first_audio(self, at: float) -> None:
@@ -200,7 +200,7 @@ class LatencyObserver(BaseObserver):
 
         Speech nobody asked for out loud — a turn's summary, an announcement — has no release to measure from,
         and is the larger half of what this daemon says. Its own time is what a Stop's audit line is subtracted
-        from to get how long a turn took to be heard, so it is said even while the user holds the key down.
+        from to get how long a turn took to be heard, so it is said even while the user holds push-to-talk down.
 
         What is said once is the transition, never the frame: an utterance raised four started-speaking pushes
         between one start and one stop, measured live, and four identical lines are four utterances to a reader

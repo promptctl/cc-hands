@@ -1,4 +1,4 @@
-"""The gallery on the phone's page: the voices heard and chosen, the listening level, the modality, and the model, each
+"""The gallery on the phone's page: the voices heard and chosen, the listening mode, the modality, and the model, each
 choice the one its tool makes, and each refused where the tool refuses it."""
 
 import asyncio
@@ -19,7 +19,7 @@ from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice.gallerypage import Gallery, gallery_routes
 from hands.voice.library import Found
-from hands.voice.listening import Asker, Level
+from hands.voice.listening import Asker, ListeningMode
 from hands.voice.longpoll import POLL_SECONDS, WAIT_SECONDS
 from hands.voice.modelswitch import Switches
 from hands.voice.offeredmodels import OFFERED_MODELS, OfferedModel
@@ -28,8 +28,8 @@ from hands.voice.voicechoice import VOICES, Chosen, LibraryVoice, Saved, Voice
 from hands.voice.voices import said
 from hands.voice.wakeword import Pretrained
 
-KEY = "the-phones-key"
-KEYED = {"Authorization": f"Bearer {KEY}"}
+TOKEN = "the-phones-token"
+BEARING = {"Authorization": f"Bearer {TOKEN}"}
 
 
 @dataclass
@@ -74,12 +74,12 @@ class Voicing:
 
 @dataclass
 class Listening:
-    level: Level = "off"
-    chosen: list[tuple[Level, Asker]] = field(default_factory=list[tuple[Level, Asker]])
+    mode: ListeningMode = "off"
+    chosen: list[tuple[ListeningMode, Asker]] = field(default_factory=list[tuple[ListeningMode, Asker]])
 
-    async def choose(self, level: Level, by: Asker) -> Level:
-        was, self.level = self.level, level
-        self.chosen.append((level, by))
+    async def choose(self, mode: ListeningMode, by: Asker) -> ListeningMode:
+        was, self.mode = self.mode, mode
+        self.chosen.append((mode, by))
         return was
 
 
@@ -145,7 +145,7 @@ class Page:
     client: TestClient[web.Request, web.Application]
     clock: VirtualClock
     voices: Voicing
-    levels: Listening
+    modes: Listening
     desk: Desk
     speaker: Speaker
     own: Own
@@ -168,7 +168,7 @@ class Page:
 async def page() -> AsyncGenerator[Page]:
     # A read's wait passes only as a test moves the page's clock.
     clock = VirtualClock()
-    voices, levels, desk, speaker, own = Voicing(), Listening(), Desk(), Speaker(clock), Own()
+    voices, modes, desk, speaker, own = Voicing(), Listening(), Desk(), Speaker(clock), Own()
     recorded: list[Entry] = []
     arrived = asyncio.Event()
 
@@ -176,20 +176,20 @@ async def page() -> AsyncGenerator[Page]:
         recorded.append(entry)
         arrived.set()
 
-    gallery = Gallery(voices=voices, levels=levels, desk=desk, own=own, switches=Switches(speaker), wake=Pretrained())
+    gallery = Gallery(voices=voices, modes=modes, desk=desk, own=own, switches=Switches(speaker), wake=Pretrained())
     app = web.Application()
-    app.add_routes(gallery_routes(clock, gallery, KEY, record))
+    app.add_routes(gallery_routes(clock, gallery, TOKEN, record))
     async with TestClient(TestServer(app)) as client:
-        yield Page(client, clock, voices, levels, desk, speaker, own, recorded, arrived)
+        yield Page(client, clock, voices, modes, desk, speaker, own, recorded, arrived)
 
 
 @pytest.mark.outside
-async def test_the_page_is_served_and_its_reads_and_choices_need_the_phones_key(page: Page) -> None:
+async def test_the_page_is_served_and_its_reads_and_choices_need_the_phones_token(page: Page) -> None:
     shown = await page.client.get("/gallery")
     body = await shown.text()
     assert shown.status == 200
     assert "hands' voices and options" in body
-    # The level control is the desk's own: the phone page has its wake word button beside Connect.
+    # The listening mode control is the desk's own: the phone page has its wake word button beside Connect.
     assert "Listening at the desk" in body
     assert shown.headers["Cache-Control"] == "no-store"
 
@@ -203,15 +203,15 @@ async def test_the_page_is_served_and_its_reads_and_choices_need_the_phones_key(
 
 @pytest.mark.outside
 async def test_the_read_lists_every_voice_the_speaking_one_and_the_options(page: Page) -> None:
-    page.levels.level = "engaged"
-    response = await page.client.get("/gallery/state", headers=KEYED)
+    page.modes.mode = "conversation"
+    response = await page.client.get("/gallery/state", headers=BEARING)
     body = await response.json()
     assert (isinstance(body["seen"], str), body["waits"]) == (True, WAIT_SECONDS)
     assert body["shown"] == {
         "voices": list(VOICES),
         "speaking_in": "charles",
-        "levels": ["off", "wake word", "engaged"],
-        "level": "engaged",
+        "listening_modes": ["off", "wake word", "conversation"],
+        "listening_mode": "conversation",
         "modalities": ["screen", "audio-only"],
         "modality": "screen",
         "models": list(OFFERED_MODELS),
@@ -221,23 +221,23 @@ async def test_the_read_lists_every_voice_the_speaking_one_and_the_options(page:
     assert (
         read.outcome,
         read.facts["speaking_in"],
-        read.facts["level"],
+        read.facts["listening_mode"],
         read.facts["modality"],
         read.facts["running_on"],
-    ) == ("ok", "charles", "engaged", "screen", OFFERED_MODELS[0])
+    ) == ("ok", "charles", "conversation", "screen", OFFERED_MODELS[0])
 
 
 async def _seen(page: Page) -> str:
-    return (await (await page.client.get("/gallery/state", headers=KEYED)).json())["seen"]
+    return (await (await page.client.get("/gallery/state", headers=BEARING)).json())["seen"]
 
 
 @pytest.mark.outside
 async def test_a_read_that_has_seen_the_state_answers_once_a_choice_changes_it(page: Page) -> None:
     seen = await _seen(page)
-    waiting = asyncio.create_task(page.client.get(f"/gallery/state?seen={seen}", headers=KEYED))
+    waiting = asyncio.create_task(page.client.get(f"/gallery/state?seen={seen}", headers=BEARING))
     await page.clock.sleeping(POLL_SECONDS)
     assert not waiting.done()
-    await page.client.post("/gallery/use", headers=KEYED, json={"voice": "bill_boerst"})
+    await page.client.post("/gallery/use", headers=BEARING, json={"voice": "bill_boerst"})
     page.clock.advance(POLL_SECONDS)
     body = await (await waiting).json()
     assert (body["shown"]["speaking_in"], body["seen"] != seen) == ("bill_boerst", True)
@@ -247,7 +247,7 @@ async def test_a_read_that_has_seen_the_state_answers_once_a_choice_changes_it(p
 @pytest.mark.outside
 async def test_a_read_that_has_seen_the_state_answers_it_unchanged_at_the_end_of_its_wait(page: Page) -> None:
     seen = await _seen(page)
-    waiting = asyncio.create_task(page.client.get(f"/gallery/state?seen={seen}", headers=KEYED))
+    waiting = asyncio.create_task(page.client.get(f"/gallery/state?seen={seen}", headers=BEARING))
     await page.clock.sleeping(POLL_SECONDS)
     page.clock.advance(WAIT_SECONDS)
     body = await (await waiting).json()
@@ -260,14 +260,14 @@ async def test_a_run_on_another_model_answers_a_read_that_saw_the_run_before_at_
     # A restart's run is told apart by what it runs on: a page that saw the run before is answered without waiting.
     seen = await _seen(page)
     page.own.running_on = OFFERED_MODELS[1]
-    body = await (await page.client.get(f"/gallery/state?seen={seen}", headers=KEYED)).json()
+    body = await (await page.client.get(f"/gallery/state?seen={seen}", headers=BEARING)).json()
     assert (body["shown"]["running_on"], body["seen"] != seen) == (OFFERED_MODELS[1], True)
     assert page.events("gallery.read")[-1].facts["looks"] == 1
 
 
 @pytest.mark.outside
 async def test_hearing_a_voice_says_it_once_and_names_the_voice_in_the_event(page: Page) -> None:
-    response = await page.client.post("/gallery/hear", headers=KEYED, json={"voice": "Bill Boerst"})
+    response = await page.client.post("/gallery/hear", headers=BEARING, json={"voice": "Bill Boerst"})
     assert response.status == 200
     assert await response.json() == {"heard": "bill_boerst", "speaking_in": "charles"}
     assert page.voices.heard_asked == [("bill_boerst",)]
@@ -277,7 +277,7 @@ async def test_hearing_a_voice_says_it_once_and_names_the_voice_in_the_event(pag
 
 @pytest.mark.outside
 async def test_a_voice_name_hands_cannot_read_is_refused_and_nothing_is_heard(page: Page) -> None:
-    response = await page.client.post("/gallery/hear", headers=KEYED, json={"voice": "Zed!"})
+    response = await page.client.post("/gallery/hear", headers=BEARING, json={"voice": "Zed!"})
     assert response.status == 400
     assert "hands has no voice called 'Zed!'" in await response.text()
     assert page.voices.heard_asked == []
@@ -287,7 +287,7 @@ async def test_a_voice_name_hands_cannot_read_is_refused_and_nothing_is_heard(pa
 @pytest.mark.outside
 async def test_a_voice_that_cannot_be_fetched_is_a_503_and_says_why(page: Page) -> None:
     page.voices.failure = OSError("no network for the voice's embedding")
-    response = await page.client.post("/gallery/hear", headers=KEYED, json={"voice": "charles"})
+    response = await page.client.post("/gallery/hear", headers=BEARING, json={"voice": "charles"})
     assert response.status == 503
     assert "no network" in await response.text()
     assert [hear.outcome for hear in page.events("gallery.hear")] == ["failed"]
@@ -296,11 +296,11 @@ async def test_a_voice_that_cannot_be_fetched_is_a_503_and_says_why(page: Page) 
 @pytest.mark.outside
 async def test_a_voices_line_is_read_as_the_file_holds_it_now_or_hands_own_where_it_holds_none(page: Page) -> None:
     page.voices.written[Voice("mary")] = "Mary here."
-    response = await page.client.get("/gallery/line?voice=Mary", headers=KEYED)
+    response = await page.client.get("/gallery/line?voice=Mary", headers=BEARING)
     assert await response.json() == {"voice": "mary", "line": "Mary here."}
-    response = await page.client.get("/gallery/line?voice=vctk/p225", headers=KEYED)
+    response = await page.client.get("/gallery/line?voice=vctk/p225", headers=BEARING)
     assert await response.json() == {"voice": "vctk/p225", "line": said(LibraryVoice("vctk/p225"), "")}
-    refused = await page.client.get("/gallery/line?voice=Zed!", headers=KEYED)
+    refused = await page.client.get("/gallery/line?voice=Zed!", headers=BEARING)
     assert refused.status == 400
     assert [event.outcome for event in page.events("gallery.line.read")] == ["ok", "ok", "failed"]
 
@@ -308,10 +308,10 @@ async def test_a_voices_line_is_read_as_the_file_holds_it_now_or_hands_own_where
 @pytest.mark.outside
 async def test_a_line_previewed_is_heard_in_its_voice_and_its_event_says_its_length_not_its_words(page: Page) -> None:
     response = await page.client.post(
-        "/gallery/preview", headers=KEYED, json={"voice": "Mary", "line": "Not saved yet."}
+        "/gallery/preview", headers=BEARING, json={"voice": "Mary", "line": "Not saved yet."}
     )
     assert await response.json() == {"heard": "mary", "speaking_in": "charles"}
-    blank = await page.client.post("/gallery/preview", headers=KEYED, json={"voice": "mary", "line": ""})
+    blank = await page.client.post("/gallery/preview", headers=BEARING, json={"voice": "mary", "line": ""})
     assert blank.status == 200
     assert page.voices.previewed == [("mary", "Not saved yet."), ("mary", "")]
     assert page.voices.written == {}
@@ -323,12 +323,12 @@ async def test_a_line_previewed_is_heard_in_its_voice_and_its_event_says_its_len
 @pytest.mark.outside
 async def test_a_line_saved_is_kept_for_its_voice_and_a_blank_one_is_hands_own_again(page: Page) -> None:
     response = await page.client.post(
-        "/gallery/line", headers=KEYED, json={"voice": "bill_boerst", "line": "Bill here."}
+        "/gallery/line", headers=BEARING, json={"voice": "bill_boerst", "line": "Bill here."}
     )
     assert await response.json() == {"voice": "bill_boerst", "line": "Bill here.", "default": False}
-    response = await page.client.post("/gallery/line", headers=KEYED, json={"voice": "bill_boerst", "line": " "})
+    response = await page.client.post("/gallery/line", headers=BEARING, json={"voice": "bill_boerst", "line": " "})
     assert await response.json() == {"voice": "bill_boerst", "line": said(Voice("bill_boerst"), ""), "default": True}
-    refused = await page.client.post("/gallery/line", headers=KEYED, json={"voice": "bill_boerst"})
+    refused = await page.client.post("/gallery/line", headers=BEARING, json={"voice": "bill_boerst"})
     assert refused.status == 400
     assert "{line: ...}" in await refused.text()
     assert [
@@ -338,7 +338,7 @@ async def test_a_line_saved_is_kept_for_its_voice_and_a_blank_one_is_hands_own_a
 
 @pytest.mark.outside
 async def test_choosing_a_voice_keeps_it_as_the_one_hands_speaks_in(page: Page) -> None:
-    response = await page.client.post("/gallery/use", headers=KEYED, json={"voice": "mary"})
+    response = await page.client.post("/gallery/use", headers=BEARING, json={"voice": "mary"})
     assert response.status == 200
     assert await response.json() == {"speaking_in": "mary"}
     assert page.voices.used_asked == ["mary"]
@@ -348,9 +348,9 @@ async def test_choosing_a_voice_keeps_it_as_the_one_hands_speaks_in(page: Page) 
 
 @pytest.mark.outside
 async def test_a_body_that_is_not_a_request_is_refused_with_what_it_should_be(page: Page) -> None:
-    response = await page.client.post("/gallery/use", headers=KEYED, data=b"not json")
+    response = await page.client.post("/gallery/use", headers=BEARING, data=b"not json")
     assert response.status == 400
-    response = await page.client.post("/gallery/use", headers=KEYED, json={"name": "mary"})
+    response = await page.client.post("/gallery/use", headers=BEARING, json={"name": "mary"})
     assert response.status == 400
     assert "{voice: ...}" in await response.text()
     assert page.voices.used_asked == []
@@ -358,28 +358,28 @@ async def test_a_body_that_is_not_a_request_is_refused_with_what_it_should_be(pa
 
 @pytest.mark.outside
 async def test_a_listening_level_is_chosen_and_its_readback_is_the_one_the_voice_tool_gives(page: Page) -> None:
-    response = await page.client.post("/gallery/level", headers=KEYED, json={"level": "wake word"})
+    response = await page.client.post("/gallery/listening-mode", headers=BEARING, json={"listening_mode": "wake word"})
     body = await response.json()
-    assert body == {"level": "wake word", "was": "off", "readback": described("wake word", Pretrained())}
-    assert page.levels.chosen == [("wake word", "page")]
-    [choice] = page.events("gallery.level")
-    assert (choice.outcome, choice.facts["level"], choice.facts["was"]) == ("ok", "wake word", "off")
+    assert body == {"listening_mode": "wake word", "was": "off", "readback": described("wake word", Pretrained())}
+    assert page.modes.chosen == [("wake word", "page")]
+    [choice] = page.events("gallery.listening_mode")
+    assert (choice.outcome, choice.facts["listening_mode"], choice.facts["was"]) == ("ok", "wake word", "off")
 
 
 @pytest.mark.outside
 async def test_a_level_hands_does_not_listen_at_is_refused(page: Page) -> None:
-    response = await page.client.post("/gallery/level", headers=KEYED, json={"level": "loud"})
+    response = await page.client.post("/gallery/listening-mode", headers=BEARING, json={"listening_mode": "loud"})
     assert response.status == 400
-    assert page.levels.chosen == []
+    assert page.modes.chosen == []
 
 
 @pytest.mark.outside
 async def test_a_modality_is_switched_and_one_outside_the_two_is_refused(page: Page) -> None:
-    response = await page.client.post("/gallery/modality", headers=KEYED, json={"modality": "audio-only"})
+    response = await page.client.post("/gallery/modality", headers=BEARING, json={"modality": "audio-only"})
     assert await response.json() == {"modality": "audio-only"}
     assert page.desk.switched == ["audio-only"]
     assert page.desk.modality == "audio-only"
-    refused = await page.client.post("/gallery/modality", headers=KEYED, json={"modality": "braille"})
+    refused = await page.client.post("/gallery/modality", headers=BEARING, json={"modality": "braille"})
     assert refused.status == 400
     assert page.desk.switched == ["audio-only"]
     assert [choice.outcome for choice in page.events("gallery.modality")] == ["ok", "failed"]
@@ -387,7 +387,7 @@ async def test_a_modality_is_switched_and_one_outside_the_two_is_refused(page: P
 
 @pytest.mark.outside
 async def test_a_model_is_switched_once_its_line_is_heard_and_names_the_switch(page: Page) -> None:
-    response = await page.client.post("/gallery/model", headers=KEYED, json={"model": "claude-opus-5-5"})
+    response = await page.client.post("/gallery/model", headers=BEARING, json={"model": "claude-opus-5-5"})
     assert response.status == 200
     body = await response.json()
     assert body["switching_to"] == "claude-opus-5-5"
@@ -400,7 +400,7 @@ async def test_a_model_is_switched_once_its_line_is_heard_and_names_the_switch(p
 @pytest.mark.outside
 async def test_a_model_switch_heard_but_refused_as_it_is_kept_is_said_aloud_and_its_event_fails(page: Page) -> None:
     page.own.unkept = Rejected("config.toml was saved as the choice was kept")
-    response = await page.client.post("/gallery/model", headers=KEYED, json={"model": "claude-opus-5-5"})
+    response = await page.client.post("/gallery/model", headers=BEARING, json={"model": "claude-opus-5-5"})
     # Answered before the keep: the page is told the switch, and the user hears that it did not happen.
     assert response.status == 200
     [switch] = await page.ended("gallery.model")
@@ -420,7 +420,7 @@ async def test_a_model_switch_heard_but_refused_as_it_is_kept_is_said_aloud_and_
 async def test_a_model_switch_talked_over_is_refused_and_hands_stays_on_its_model(page: Page) -> None:
     # The restart waits on the line being heard: a barge-in over it leaves the edit unkept, as the voice tool does.
     page.speaker.heard_in_full = False
-    response = await page.client.post("/gallery/model", headers=KEYED, json={"model": "claude-opus-5-5"})
+    response = await page.client.post("/gallery/model", headers=BEARING, json={"model": "claude-opus-5-5"})
     assert response.status == 400
     assert "spoke over hands" in await response.text()
     assert page.own.kept == []
@@ -430,7 +430,7 @@ async def test_a_model_switch_talked_over_is_refused_and_hands_stays_on_its_mode
 
 @pytest.mark.outside
 async def test_a_model_hands_does_not_offer_is_a_400_naming_those_it_does_and_nothing_is_said(page: Page) -> None:
-    response = await page.client.post("/gallery/model", headers=KEYED, json={"model": "claude-opus-9"})
+    response = await page.client.post("/gallery/model", headers=BEARING, json={"model": "claude-opus-9"})
     assert response.status == 400
     assert f"hands runs Claude on {', '.join(OFFERED_MODELS)}, not 'claude-opus-9'" in await response.text()
     assert (page.speaker.said, page.own.kept) == ([], [])
@@ -441,7 +441,7 @@ async def test_a_model_hands_does_not_offer_is_a_400_naming_those_it_does_and_no
 @pytest.mark.outside
 async def test_a_model_the_weighing_refuses_is_a_400_and_nothing_is_said(page: Page) -> None:
     page.own.refused = Rejected("hands runs on claude-sonnet-5-5 already")
-    response = await page.client.post("/gallery/model", headers=KEYED, json={"model": "claude-sonnet-5-5"})
+    response = await page.client.post("/gallery/model", headers=BEARING, json={"model": "claude-sonnet-5-5"})
     assert response.status == 400
     assert "already" in await response.text()
     assert page.speaker.said == []
@@ -451,7 +451,7 @@ async def test_a_model_the_weighing_refuses_is_a_400_and_nothing_is_said(page: P
 @pytest.mark.outside
 async def test_a_model_the_machine_cannot_keep_is_a_503_and_says_why(page: Page) -> None:
     page.own.refused = OSError("config.toml is not writable")
-    response = await page.client.post("/gallery/model", headers=KEYED, json={"model": "claude-opus-5-5"})
+    response = await page.client.post("/gallery/model", headers=BEARING, json={"model": "claude-opus-5-5"})
     assert response.status == 503
     assert "not writable" in await response.text()
     assert page.speaker.said == []
@@ -461,7 +461,7 @@ async def test_a_model_the_machine_cannot_keep_is_a_503_and_says_why(page: Page)
 
 @pytest.mark.outside
 async def test_the_library_search_returns_matches_and_records_the_listing(page: Page) -> None:
-    response = await page.client.get("/gallery/library?q=vctk&limit=5", headers=KEYED)
+    response = await page.client.get("/gallery/library?q=vctk&limit=5", headers=BEARING)
     assert await response.json() == {"voices": ["vctk/p225"], "listed_at": 3.0, "from_cache": True}
     [search] = page.events("gallery.library")
     assert (search.outcome, search.facts["query"], search.facts["matches"], search.facts["from_cache"]) == (
@@ -477,13 +477,13 @@ def test_the_routes_are_the_gallery_and_its_seven_choices_and_two_reads() -> Non
     clock = VirtualClock()
     gallery = Gallery(
         voices=Voicing(),
-        levels=Listening(),
+        modes=Listening(),
         desk=Desk(),
         own=Own(),
         switches=Switches(Speaker(clock)),
         wake=Pretrained(),
     )
-    routes: list[Any] = list(gallery_routes(clock, gallery, KEY, lambda _entry: None))
+    routes: list[Any] = list(gallery_routes(clock, gallery, TOKEN, lambda _entry: None))
     assert sorted(f"{route.method} {route.path}" for route in routes) == sorted(
         [
             "GET /gallery",
@@ -494,7 +494,7 @@ def test_the_routes_are_the_gallery_and_its_seven_choices_and_two_reads() -> Non
             "POST /gallery/use",
             "POST /gallery/preview",
             "POST /gallery/line",
-            "POST /gallery/level",
+            "POST /gallery/listening-mode",
             "POST /gallery/modality",
             "POST /gallery/model",
         ]

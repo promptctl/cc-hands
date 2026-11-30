@@ -1,6 +1,6 @@
 """The brain on the phone's page: what it is doing now, live, and one Stop that ends its turn in flight.
 
-Served beside the phone's page, on its port and under its key (`hands.voice.phonepage`, `hands.voice.keyed`). What the
+Served beside the phone's page, on its port and under its token (`hands.voice.phonepage`, `hands.voice.bearerroute`). What the
 brain is doing is its stage's to say (`hands.brain.stage.BrainStage.work`), and stopping it is its stage's to do: nothing
 here reaches a working session.
 """
@@ -17,7 +17,7 @@ from hands.core.wire import Unreadable
 from hands.sessions.audit import Record
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import annotate, count, fail
-from hands.voice.keyed import keyed
+from hands.voice.bearerroute import bearer_only
 from hands.voice.longpoll import page_left, version_of, waited
 
 
@@ -84,7 +84,7 @@ def parse_stop(body: bytes) -> str:
             raise Rejected("a Stop is {turn}, the turn the page was shown")
 
 
-def brain_routes(clock: Clock, brain: Watched, key: str, record: Record) -> list[web.RouteDef]:
+def brain_routes(clock: Clock, brain: Watched, token: str, record: Record) -> list[web.RouteDef]:
     """The read of what the brain is doing, and a Stop.
 
     [LAW:nothing-unseen] each read is one `brain.read` event: what the brain was doing and how many calls it was running,
@@ -98,14 +98,14 @@ def brain_routes(clock: Clock, brain: Watched, key: str, record: Record) -> list
         drawn = shown(work)
         return version_of(drawn), drawn
 
-    @keyed(clock, "brain.read", record, key, counts=("calls",))
+    @bearer_only(clock, "brain.read", record, token, counts=("calls",))
     async def read(request: web.Request) -> web.Response:
         read = await waited(clock, look, request.query.get("seen"), partial(page_left, request))
         annotate(doing=read["shown"]["doing"])
         count(calls=len(read["shown"]["calls"]))
         return web.json_response(read)
 
-    @keyed(clock, "brain.stop", record, key)
+    @bearer_only(clock, "brain.stop", record, token)
     async def stop(request: web.Request) -> web.Response:
         try:
             turn = parse_stop(await request.read())

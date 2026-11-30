@@ -4,11 +4,11 @@
 // hands' clock, as its reads last said it. Each page draws what it is answered and words what came of its own choices;
 // nothing else is a page's own.
 
-// The phone's key travels in the fragment, which the browser never sends with the page's own request. Whether it is the
-// phone's key is hands' to say, and a page opened without one is refused by hands in hands' words [LAW:single-enforcer]:
+// The phone's token travels in the fragment, which the browser never sends with the page's own request. Whether it is the
+// phone's token is hands' to say, and a page opened without one is refused by hands in hands' words [LAW:single-enforcer]:
 // a page asks whether its address carries one only before it takes an effect of its own, such as the microphone.
-const key = decodeURIComponent(location.hash.slice(1));
-export const carriesKey = key !== "";
+const token = decodeURIComponent(location.hash.slice(1));
+export const carriesToken = token !== "";
 
 // How long any request is given to be answered once hands has it: a minute.
 // A read that has seen something waits at hands, for as long as hands said its reads wait, and is then answered at
@@ -24,15 +24,15 @@ export const PAGE_OPEN = new AbortController().signal;
 // outcomes. One that is not an answer says whether asking again can change it, and every page that asks again reads that
 // alone (`transient`). A 503 is hands saying what it could not do now may pass (a fetch that failed on its way,
 // hands.voice.phonewake); any other refusal is read as one it would make the same again: the page's own mistake (a 4xx:
-// its key, its path, what it sent), a cause hands said would not pass (a 500), and a failure no route stated (aiohttp's
+// its token, its path, what it sent), a cause hands said would not pass (a 500), and a failure no route stated (aiohttp's
 // 500 for an exception a route did not catch), which asked again would be raised again. An answer that never came may
 // pass; one the page cannot read would come again the same, and so would a request whose asker left. The browser's own
-// loads, a script's import and the runtime's fetch of its WebAssembly among them, carry no key and fail in the browser's
+// loads, a script's import and the runtime's fetch of its WebAssembly among them, carry no token and fail in the browser's
 // words. `readBody` reads an answer's body as the request wants it: its text, or its bytes.
 // `signal` is the lifetime of whoever asks, a view's or the page's: aborted, it ends the fetch in flight and the connection
 // to hands with it, and what came of the request is `left`, no failure of hands' nor of the way to it.
 async function crossed(signal, method, path, body, within, readBody) {
-  const init = { method, headers: { "Authorization": `Bearer ${key}` }, signal: AbortSignal.any([AbortSignal.timeout(within), signal]) };
+  const init = { method, headers: { "Authorization": `Bearer ${token}` }, signal: AbortSignal.any([AbortSignal.timeout(within), signal]) };
   if (body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);

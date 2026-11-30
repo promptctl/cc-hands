@@ -1,13 +1,13 @@
 """What a clip is, and the two ways a model hears one; nothing here loads Pipecat.
 
-A clip is one span of audio the gate opened and closed: the talk key's press to its release, engaged conversation's
+A clip is one span of audio the gate opened and closed: push-to-talk's press to its release, conversation mode's
 detector from speech to the end of the turn, a phone's button, the wake word; or words the user typed, a clip with no
 audio. The clip owner (`hands.voice.clipowner`) cuts and numbers every clip and gives each model the same samples of it,
 in the order they were captured. A model is one of two things to it:
 
-- a `Listener`, which hears every clip of the key's as it is spoken and says what it heard, tagged by the owner with the
+- a `Listener`, which hears every clip the gate opens as it is spoken and says what it heard, tagged by the owner with the
   clip it heard it in, and who: what cuts hands off as a person speaks over it;
-- the `Transcriber`, which is given each clip the key sent, whole, once it ends, and says what was said in it: the words
+- the `Transcriber`, which is given each clip the gate sent, whole, once it ends, and says what was said in it: the words
   the turn sends to the brain.
 
 [LAW:locality-or-seam] a model added or replaced is one more listener, or another transcriber, and nothing about the
@@ -45,11 +45,14 @@ SLOT = RATE // 100
 
 
 # [LAW:domain-language] a trigger is what moves the gate (docs/architecture.md, "The gate has one owner and several
-# triggers"). The desk has four (`hands.voice.desk`): Right Shift held alone, at every level (`hands.voice.shortcut`); speech,
-# engaged (`hands.voice.engaged`); the wake word said, at its level (`hands.voice.wake`); and speech in the window after
-# hands spoke, at the other two. The phone's are its page's talk button, there for every call, and the wake word its page's
-# detector heard, at its level (`hands.voice.phone`).
-Trigger = Literal["shortcut", "engaged conversation", "wake word", "answer window", "phone button", "phone wake word"]
+# triggers"). The desk has four (`hands.voice.desk`): Right Shift held alone, in every listening mode
+# (`hands.voice.pushtotalk`); speech, in conversation mode (`hands.voice.deskdriver`); the wake word said, in wake word mode
+# (`hands.voice.wake`); and speech in the follow-up window after hands spoke, in the other two. The phone's are its page's
+# talk button, there for every call, and the wake word its page's detector heard, in its wake word mode
+# (`hands.voice.phone`).
+Trigger = Literal[
+    "push-to-talk", "conversation mode", "wake word", "follow-up window", "phone push-to-talk", "phone wake word"
+]
 # What opens a clip: a trigger of the gate, or words the user typed into the conversation page
 # (`hands.voice.conversationpage`), which move no gate and are heard nowhere, so they are a clip of their own.
 Opener = Trigger | Literal["typed"]
@@ -63,7 +66,7 @@ class Clip:
     opener: Opener
 
 
-# What the gate did with a clip of the key's as it ended: sent it to be transcribed, or threw it away.
+# What the gate did with a clip of its own as it ended: sent it to be transcribed, or threw it away.
 Fate = Literal["sent", "dropped"]
 
 
@@ -250,7 +253,7 @@ type Hearings = tuple[Hearing, ...]
 
 
 class Listener(Protocol):
-    """A model hearing every clip of the key's as it is captured, in capture order.
+    """A model hearing every clip the gate opens as it is captured, in capture order.
 
     [LAW:no-ambient-temporal-coupling] each call returns at once: work that takes longer runs in the hearings it returns,
     so no listener holds up the audio, another listener, or the clip, and the owner bounds and tells every piece of it.
@@ -280,7 +283,7 @@ class Listener(Protocol):
 
 
 class Transcriber(Protocol):
-    """The model whose words a turn sends: given each clip the key sent, whole, as it was heard and what hands played
+    """The model whose words a turn sends: given each clip the gate sent, whole, as it was heard and what hands played
     over it."""
 
     async def transcribed(self, clip: Clip, sound: Sound) -> str | None:

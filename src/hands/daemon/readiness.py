@@ -6,7 +6,7 @@
 The steps, in the README's order: Claude Code from its installer; PortAudio, which the microphone opens through; the
 installed `hands` on PATH, whose `hands-shim` Claude Code runs for the plugin; the claude shim that runs sessions under fritter;
 the plugin that joins sessions to hands; the brain's own Claude Code, the release hands pins; the brain with its login; the Input
-Monitoring grant that lets hands hear the talk key; hands running; and the running sessions themselves. `hands run` logs each step in full as it
+Monitoring grant that lets hands hear push-to-talk; hands running; and the running sessions themselves. `hands run` logs each step in full as it
 starts, and a daemon that is up says nothing about any of them, so this is where a missing one is heard.
 """
 
@@ -454,11 +454,11 @@ def grant(granted: bool) -> Ready | Missing:
     if granted:
         return Ready(
             "Input Monitoring granted",
-            "this terminal has the Input Monitoring grant, so hands run here hears the talk key (Right Shift)",
+            "this terminal has the Input Monitoring grant, so hands run here hears push-to-talk (Right Shift)",
         )
     return Missing(
         "no Input Monitoring grant",
-        "this terminal has no Input Monitoring grant, so hands run here cannot hear the talk key (Right Shift)",
+        "this terminal has no Input Monitoring grant, so hands run here cannot hear push-to-talk (Right Shift)",
         "grant it to the app this terminal runs in, in System Settings > Privacy & Security > Input Monitoring, and restart that app",
     )
 

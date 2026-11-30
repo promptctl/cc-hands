@@ -314,8 +314,10 @@ def test_turns_folded_into_one_telling_share_its_bound() -> None:
     assert "0" * (REPLY_SHOWN // 5 + 1) not in shown
 
 
-@pytest.mark.parametrize("set_to", [Attention(finished="full", ended="off"), Attention(finished="full", quiet="on")])
-async def test_a_session_ending_is_not_said_with_endings_off_or_while_quiet_and_its_line_says_why(
+@pytest.mark.parametrize(
+    "set_to", [Attention(finished="full", ended="off"), Attention(finished="full", do_not_disturb="on")]
+)
+async def test_a_session_ending_is_not_said_with_endings_off_or_under_do_not_disturb_and_its_line_says_why(
     tmp_path: Path, set_to: Attention
 ) -> None:
     sessions = new_sessions(clock=SYSTEM)

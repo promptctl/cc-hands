@@ -102,7 +102,7 @@ TO_MOVE = frozenset({
     "test_restart.py",
     "test_sentences.py",
     "test_shim.py",
-    "test_shortcut.py",
+    "test_pushtotalk.py",
     "test_smoke.py",
     "test_spoken.py",
     "test_spotify.py",
@@ -151,7 +151,7 @@ REAL_WHISPER = (
 PERMANENT = {
     "fixtures/brain_dies.py": "it starts a real brain, on the machine's clock its processes run on, as a hands killed outright, and only the kernel's hangup of the real terminal it held ends what it started",
     "test_children_contract_spawned.py": "its programs the OS runs, and SpawnedChildren kills at their limit, on the machine's time",
-    "test_engaged_models.py": "Smart Turn's own code reads the machine's time as it takes audio",
+    "test_deskdriver_models.py": "Smart Turn's own code reads the machine's time as it takes audio",
     "test_launchservices_lsappinfo.py": "it reads the app in front from the real lsappinfo, a child that runs in real time, so only the machine's time ends its limit on one that hangs",
     "test_pages.py": REAL_CHROME,
     "test_phonewakepage.py": REAL_CHROME,

@@ -4,7 +4,7 @@ from collections.abc import Sequence
 
 import pytest
 
-from hands.voice.shortcut import CommandPressed, CommandReleased, KeyEvent, LongPressed, OtherInput, Pressed, Released
+from hands.voice.pushtotalk import CommandPressed, CommandReleased, KeyEvent, LongPressed, OtherInput, Pressed, Released
 from hands.voice.taps import TAP_SECONDS, TapKey, Taps, counted
 
 
@@ -36,7 +36,7 @@ def command(at: float) -> list[KeyEvent]:
         ([*shift(1.0), *shift(1.2), Pressed(1.4)], []),
         # Two are nothing.
         ([*shift(1.0), *shift(1.2)], []),
-        # Releases and the talk key's own timings break no count: a press held to a turn is the desk's to reset.
+        # Releases and push-to-talk's own timings break no count: a press held to a turn is the desk's to reset.
         ([*shift(1.0), LongPressed(1.0), *shift(1.2), *shift(1.4)], ["right shift"]),
         # Any other key between, as a capital typed or a shortcut, starts the count again.
         ([*shift(1.0), OtherInput(), *shift(1.2), *shift(1.4)], []),

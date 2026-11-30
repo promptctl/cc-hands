@@ -1,4 +1,4 @@
-"""The desk's end-of-turn detection on the real models; test_engaged.py drives the desk on a scripted turn detector."""
+"""The desk's end-of-turn detection on the real models; test_deskdriver.py drives the desk on a scripted turn detector."""
 
 from typing import override
 
@@ -6,13 +6,13 @@ import pytest
 from conftest import model_facts
 from echoes import OPENING, double_talk_onset, replayed, take
 from pipecat.audio.vad.vad_analyzer import VADState
-from speech import quiet, spoken
-from test_engaged import Rig, stopped
+from speech import silence, spoken
+from test_deskdriver import Rig, stopped
 
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
+from hands.voice.deskdriver import SMART_TURN, SMART_TURN_REVISION, STOP_SECS, loaded
 from hands.voice.dtln import pretrained
-from hands.voice.engaged import SMART_TURN, SMART_TURN_REVISION, STOP_SECS, loaded
 
 pytestmark = pytest.mark.outside
 
@@ -53,26 +53,28 @@ async def test_smart_turn_judges_a_finished_sentence_complete_and_one_broken_off
     async with loaded(VirtualClock(), 16000, lambda event: None, "desk.loaded") as models:
         for at in range(0, len(audio), 640):
             models.heard(audio[at : at + 640], True)
-        models.heard(quiet(STOP_SECS), False)
+        models.heard(silence(STOP_SECS), False)
         assert (await models.judge())[0] is complete
 
 
 async def test_a_pause_between_words_is_inside_the_turn_heard_by_the_real_models() -> None:
     rig = Rig(verdicts=[])
     # Two phrases with a breath between them, then silence past Smart Turn's own stop: one turn, whatever it judges.
-    audio = spoken("create a ticket") + quiet(0.4) + spoken("to read session history") + quiet(4.0)
+    audio = spoken("create a ticket") + silence(0.4) + spoken("to read session history") + silence(4.0)
     async with loaded(rig.clock, 16000, rig.events.append, "desk.loaded") as models:
         driving = rig.start(models)
-        await rig.choose("engaged")
+        await rig.choose("conversation")
         await rig.hear(*(audio[at : at + 640] for at in range(0, len(audio), 640)))
-        # Disengaging is heard after every buffer, so the engagement ends once all of it is heard.
+        # Turning conversation mode off is heard after every buffer, so conversation mode ends once all of it is heard.
         await rig.drained()
         await rig.choose("off")
         await rig.until(lambda: "deafen" in rig.made)
         await stopped(driving)
     assert rig.made == ["listen", "arm", "start", "stop", "deafen"]
-    # The turn ended on its own, by a verdict or by the silence after it, not by the level that disengaged.
-    desk = next(event for event in rig.events if event.event == "desk" and event.facts["level"] == "engaged")
+    # The turn ended on its own, by a verdict or by the silence after it, not by the listening mode going off.
+    desk = next(
+        event for event in rig.events if event.event == "desk" and event.facts["listening_mode"] == "conversation"
+    )
     verdicts = [event.facts["complete"] for event in rig.events if event.event == "desk.judged"]
     assert verdicts.count(True) + desk.counts["ended_on_silence"] == 1
 
@@ -87,7 +89,7 @@ async def test_hands_alone_at_the_desk_through_the_canceller_arms_no_turn_though
     rig = Rig(verdicts=[])
     async with loaded(rig.clock, 16000, rig.events.append, "desk.loaded") as models:
         driving = rig.start(models)
-        await rig.choose("engaged")
+        await rig.choose("conversation")
         await rig.hear(*(heard[at : at + 640] for at in range(0, len(heard), 640)))
         await rig.drained()
         await rig.choose("off")

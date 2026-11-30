@@ -1,4 +1,4 @@
-"""What the keyed microphone lets the pipeline hear, decided at capture, with no audio device."""
+"""What the gated microphone lets the pipeline hear, decided at capture, with no audio device."""
 
 import asyncio
 import contextlib
@@ -56,12 +56,13 @@ from hands.voice.devicechoice import (
     Placement,
 )
 from hands.voice.echo import Cancelled, Echo
+from hands.voice.floorcontrol import FloorControl, GatedAudio, GateWritten
 from hands.voice.microphone import (
     WRITE_AHEAD_SECS,
     Attached,
     Devices,
+    GatedAudioTransport,
     Input,
-    KeyedAudioTransport,
     NoInput,
     NoOutput,
     Output,
@@ -70,7 +71,6 @@ from hands.voice.microphone import (
     Pull,
 )
 from hands.voice.phone import Pcm, Phone
-from hands.voice.ptt import GateWritten, KeyedAudio, PushToTalk
 from hands.voice.synthesis import Ended, SpeakingIn, Syntheses, Synthesis, Taken
 from hands.voice.system import AudioMoved, system_text
 from hands.voice.turnstop import TurnOpened
@@ -86,9 +86,9 @@ REFERENCE = (
 def _phone() -> Phone:
     return Phone(
         SYSTEM,
-        PushToTalk(SYSTEM, lambda _: None),
-        heard_rate=16000,
-        played_rate=16000,
+        FloorControl(SYSTEM, lambda _: None),
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=16000,
         record=lambda _: None,
         speaking=lambda: False,
     )
@@ -118,9 +118,14 @@ class Rig:
 
     def __init__(self) -> None:
         self.clock = VirtualClock()
-        self.key = PushToTalk(SYSTEM, lambda _: None)
+        self.floor_control = FloorControl(SYSTEM, lambda _: None)
         self.phone = Phone(
-            SYSTEM, self.key, heard_rate=16000, played_rate=16000, record=lambda _: None, speaking=lambda: False
+            SYSTEM,
+            self.floor_control,
+            audio_in_sample_rate=16000,
+            audio_out_sample_rate=16000,
+            record=lambda _: None,
+            speaking=lambda: False,
         )
         self.pushed: list[bytes] = []
         # Each pushed frame's sound as the microphone captured it, before the canceller, and what was played over it.
@@ -128,8 +133,14 @@ class Rig:
         self.references: list[ReferenceFrames] = []
         self.room = Room()
         params = LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True)
-        self.transport = KeyedAudioTransport(
-            self.clock, params, self.key, self.phone, lambda _: None, echo=self.room, next_echo=lambda: self.room
+        self.transport = GatedAudioTransport(
+            self.clock,
+            params,
+            self.floor_control,
+            self.phone,
+            lambda _: None,
+            echo=self.room,
+            next_echo=lambda: self.room,
         )
         self.speaker = self.transport.output()
         self.microphone = self.transport.input()
@@ -141,7 +152,7 @@ class Rig:
 
         async def push_frame(frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
             match frame:
-                case KeyedAudio():
+                case GatedAudio():
                     self.pushed.append(frame.audio)
                     self.captures.append(frame.capture)
                     self.references.append(frame.reference)
@@ -215,31 +226,31 @@ class SimpleStream:
     def close(self) -> None: ...
 
 
-async def test_the_microphone_is_heard_through_the_canceller_and_only_while_the_key_is_down(devices: Rig) -> None:
-    await devices.capture(at=1.0)  # key up
-    devices.key.move("start", "shortcut")
+async def test_the_microphone_is_heard_through_the_canceller_and_only_while_the_gate_is_down(devices: Rig) -> None:
+    await devices.capture(at=1.0)  # gate up
+    devices.floor_control.move("start", "push-to-talk")
     await devices.capture(at=1.02)
     assert devices.pushed == [QUIET, CLEANED]
     # Each frame carries what the microphone captured too, muted by the same key: a clip's level before the canceller.
     assert devices.captures == [QUIET, LOUD]
-    # And what the speaker played over it, the canceller's reference, which no key mutes: what hands said over a clip.
+    # And what the speaker played over it, the canceller's reference, which no gate mutes: what hands said over a clip.
     assert devices.references == [REFERENCE, REFERENCE]
-    assert devices.room.captures == [LOUD, LOUD]  # key up too: the canceller learns the room from every buffer
+    assert devices.room.captures == [LOUD, LOUD]  # gate up too: the canceller learns the room from every buffer
 
 
 async def test_the_canceller_hears_the_desk_microphone_while_hands_is_at_the_phone(devices: Rig) -> None:
-    devices.key.go("phone")
+    devices.floor_control.go("phone")
     await devices.capture(at=1.0)
     assert devices.pushed == []  # the phone's microphone is the pipeline's
     assert devices.room.captures == [LOUD]  # and the canceller takes the speaker's sound in step all the same
 
 
-async def test_a_trigger_overhears_the_desk_cleaned_whatever_the_key_says_and_only_while_it_listens(
+async def test_a_trigger_overhears_the_desk_cleaned_whatever_the_gate_says_and_only_while_it_listens(
     devices: Rig,
 ) -> None:
     async with devices.microphone.overheard() as heard:
-        await devices.capture(at=1.0)  # key up: the pipeline hears silence, the trigger hears the room
-        devices.key.go("phone")
+        await devices.capture(at=1.0)  # gate up: the pipeline hears silence, the trigger hears the room
+        devices.floor_control.go("phone")
         await devices.capture(at=1.02)  # hands at the phone: the room at the desk is silence to the trigger
         assert [await anext(heard), await anext(heard)] == [CLEANED, bytes(len(CLEANED))]
     await devices.capture(at=1.04)
@@ -252,7 +263,7 @@ async def test_a_turn_at_the_desk_and_one_at_the_phone_each_end_as_the_gate_writ
     """[LAW:no-ambient-temporal-coupling] a turn ended only as the next frame of its place's microphone came, which a phone
     gone quiet or a call hung up never sends. Here each place sends nothing after its turn's end, and the
     clip owner is given both clips by the microphone's own task, from the gate's writes and the frames in line with them."""
-    page, transcriber, seen = Page(devices.clock, devices.key, lambda _: None), Scripted([None, None]), Seen()
+    page, transcriber, seen = Page(devices.clock, devices.floor_control, lambda _: None), Scripted([None, None]), Seen()
     owner = ClipOwner(devices.clock, transcriber, (), lambda _: None)
     async with running([owner, seen]) as run:
 
@@ -261,15 +272,15 @@ async def test_a_turn_at_the_desk_and_one_at_the_phone_each_end_as_the_gate_writ
 
         devices.microphone.push_frame = push_frame
         # At the desk: a press, a buffer captured while it is down, and its release.
-        devices.key.move("start", "shortcut")
+        devices.floor_control.move("start", "push-to-talk")
         await devices.capture(at=1.0)
-        devices.key.end(devices.key.gate.turn, "stop", "shortcut")
+        devices.floor_control.end(devices.floor_control.gate.turn, "stop", "push-to-talk")
         # At the phone: its button takes hands there, a message of its audio, and the button's release.
         page.says("start")
         page.says(Pcm(LOUD))
         page.says("stop")
         await seen.resolved(2)
-    assert (devices.key.gate.place, devices.key.gate.ended) == ("phone", ("sent", "sent"))
+    assert (devices.floor_control.gate.place, devices.floor_control.gate.ended) == ("phone", ("sent", "sent"))
     # Each sent, and resolved, once, each transcribed over the audio captured before its end and nothing after it.
     assert seen.ends == [("sent", 1), ("sent", 2)]
     assert [each for each in seen.seen if each[0] == "resolved"] == [("resolved", 1), ("resolved", 2)]
@@ -326,14 +337,14 @@ async def test_what_the_pipeline_hears_that_cannot_be_handed_on_ends_the_pipelin
 
     async def push_frame(frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
         match frame:
-            case KeyedAudio():
+            case GatedAudio():
                 raise RuntimeError("the frame could not be forwarded")
             case _:
                 pushed.append((type(frame), direction))
 
     devices.microphone.push_error = push_error
     devices.microphone.push_frame = push_frame
-    devices.key.move("start", "shortcut")
+    devices.floor_control.move("start", "push-to-talk")
     await devices.capture(at=1.0)
     assert errors == ["the microphone stopped: its input could not be forwarded: the frame could not be forwarded"]
     assert pushed == [(GateWritten, FrameDirection.DOWNSTREAM), (EndWorkerFrame, FrameDirection.UPSTREAM)]
@@ -342,7 +353,7 @@ async def test_what_the_pipeline_hears_that_cannot_be_handed_on_ends_the_pipelin
 
 async def test_a_press_while_the_reply_plays_is_heard_at_once(devices: Rig) -> None:
     await devices.play(LOUD, at=1.0)
-    devices.key.move("start", "shortcut")
+    devices.floor_control.move("start", "push-to-talk")
     await devices.capture(at=1.0)  # the reply still in the room, and a word over it
     assert devices.pushed == [CLEANED]
 
@@ -456,14 +467,14 @@ def lost_transport(
     events: list[Entry] | None = None,
     choices: Choices = AUTO_CHOICES,
     built_ins: BuiltIns = NONE_BUILT_IN,
-) -> KeyedAudioTransport:
+) -> GatedAudioTransport:
     params = LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True)
     hardware = iter([Hardware(DefaultDevices(input=1, output=1)), Hardware(DefaultDevices(input=2, output=2))])
     record: Record = (lambda _: None) if events is None else events.append
-    transport = KeyedAudioTransport(
+    transport = GatedAudioTransport(
         SYSTEM,
         params,
-        PushToTalk(SYSTEM, lambda _: None),
+        FloorControl(SYSTEM, lambda _: None),
         _phone(),
         record,
         portaudio=lambda: FreshPortAudio(log),
@@ -484,20 +495,20 @@ def lost_transport(
     return transport
 
 
-Lost = Callable[..., KeyedAudioTransport]
+Lost = Callable[..., GatedAudioTransport]
 
 
 @pytest.fixture
 async def lost() -> AsyncGenerator[Lost, None]:
     """`lost_transport`, each one built cleaned up as the test ends, which ends its stream's writer."""
-    built: list[KeyedAudioTransport] = []
+    built: list[GatedAudioTransport] = []
 
     def building(
         log: list[str],
         events: list[Entry] | None = None,
         choices: Choices = AUTO_CHOICES,
         built_ins: BuiltIns = NONE_BUILT_IN,
-    ) -> KeyedAudioTransport:
+    ) -> GatedAudioTransport:
         built.append(lost_transport(log, events, choices, built_ins))
         return built[-1]
 
@@ -658,12 +669,12 @@ async def test_a_cleanup_still_letting_go_as_a_reopen_attaches_leaves_the_new_st
     ids=["a filter", "no passthrough"],
 )
 def test_a_param_only_pipecats_audio_task_applies_is_refused_as_the_transport_is_built(ignored: dict[str, Any]) -> None:
-    """[LAW:parse-dont-validate] the key's stream is forwarded as it is, never through Pipecat's audio task, so a param
+    """[LAW:parse-dont-validate] the gate's stream is forwarded as it is, never through Pipecat's audio task, so a param
     only that task applies is refused, never ignored."""
     params = LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True, **ignored)
     with pytest.raises(ValueError, match="unfiltered"):
-        KeyedAudioTransport(
-            SYSTEM, params, PushToTalk(SYSTEM, lambda _: None), _phone(), lambda _: None, echo=Room(), next_echo=Room
+        GatedAudioTransport(
+            SYSTEM, params, FloorControl(SYSTEM, lambda _: None), _phone(), lambda _: None, echo=Room(), next_echo=Room
         )
 
 
@@ -678,17 +689,17 @@ async def test_the_streams_are_opened_as_pipecat_opens_them() -> None:
         audio_in_sample_rate=16000,
         audio_out_sample_rate=24000,
     )
-    speaker = KeyedAudioTransport(
-        SYSTEM, params, PushToTalk(SYSTEM, lambda _: None), _phone(), lambda _: None, echo=Room(), next_echo=Room
+    speaker = GatedAudioTransport(
+        SYSTEM, params, FloorControl(SYSTEM, lambda _: None), _phone(), lambda _: None, echo=Room(), next_echo=Room
     ).output()
     for portaudio, output, input_ in (
         (
             ours,
             speaker,
-            KeyedAudioTransport(
+            GatedAudioTransport(
                 SYSTEM,
                 params,
-                PushToTalk(SYSTEM, lambda _: None),
+                FloorControl(SYSTEM, lambda _: None),
                 _phone(),
                 lambda _: None,
                 echo=Room(),
@@ -750,10 +761,10 @@ async def test_with_no_microphone_left_the_transport_reopens_to_speak_and_says_i
 
 async def test_a_daemon_started_with_no_microphone_runs_rather_than_failing_its_setup() -> None:
     params = LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True)
-    transport = KeyedAudioTransport(
+    transport = GatedAudioTransport(
         SYSTEM,
         params,
-        PushToTalk(SYSTEM, lambda _: None),
+        FloorControl(SYSTEM, lambda _: None),
         _phone(),
         lambda _: None,
         portaudio=lambda: DeafPortAudio([]),
@@ -781,7 +792,7 @@ async def test_a_daemon_started_with_no_microphone_runs_rather_than_failing_its_
 
 async def test_a_turns_cue_is_played_at_once_and_a_word_over_it_is_heard(devices: Rig) -> None:
     devices.speaker._sample_rate = 16000  # as setup sets it
-    devices.key.move("start", "shortcut")
+    devices.floor_control.move("start", "push-to-talk")
     devices.clock.at = 1.0
     devices.speaker.cue(OPENED)
     await devices.capture(at=1.0)  # a word said over the cue
@@ -791,7 +802,7 @@ async def test_a_turns_cue_is_played_at_once_and_a_word_over_it_is_heard(devices
     assert devices.speaker.sounded_at == 1.0
 
 
-async def test_a_cue_never_holds_the_talk_key_on_the_speaker(devices: Rig) -> None:
+async def test_a_cue_never_holds_push_to_talk_on_the_speaker(devices: Rig) -> None:
     devices.speaker._sample_rate = 16000
     devices.stream.blocking = True  # a write stuck on a device that is going
     assert devices.speaker.cue(OPENED) == "desk"
@@ -895,7 +906,7 @@ async def test_a_chunk_queued_behind_a_cue_is_played_after_the_cue(devices: Rig)
     ]  # the order the room hears them, and the canceller with it
 
 
-async def test_the_speaker_is_quiet_while_neither_hands_nor_the_user_is_speaking(
+async def test_the_speaker_is_idle_while_neither_hands_nor_the_user_is_speaking(
     monkeypatch: pytest.MonkeyPatch, devices: Rig
 ) -> None:
     pushed: list[Frame] = []
@@ -913,7 +924,7 @@ async def test_the_speaker_is_quiet_while_neither_hands_nor_the_user_is_speaking
     assert devices.speaker.idle.is_set()
     # The user's turn is speech too, from its first clip's opening, whether or not it has cut hands off: quiet waits for
     # both sides, whichever stops last.
-    await devices.speaker.push_frame(TurnOpened(clip=Clip(1, "engaged conversation")))
+    await devices.speaker.push_frame(TurnOpened(clip=Clip(1, "conversation mode")))
     await devices.speaker.push_frame(BotStartedSpeakingFrame())
     await devices.speaker.push_frame(BotStoppedSpeakingFrame())
     assert not devices.speaker.idle.is_set()

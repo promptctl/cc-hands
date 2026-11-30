@@ -1,14 +1,15 @@
 """The phone served: the driver that follows each turn the page's wake word opens, with a turn detector of its own.
 
-A wake the page heard opens a turn made by no hand (`hands.voice.phone`), and the gate says so (`PushToTalk.watch`). The
+A wake the page heard opens a turn made by no hand (`hands.voice.phone`), and the gate says so (`FloorControl.watch`). The
 turn then ends by the rules of any turn the voice opened (`hands.voice.voiceturn`, the work around the models being
 `hands.voice.turnlife`), which the desk runs on the room: Smart Turn's verdict, the silence past it, the limit, or, for a wake
 nothing was asked after, being thrown away.
 
 The driver owns only how that turn ends. [LAW:one-source-of-truth] The gate owns the turn: the driver follows the one it is
 told the gate opened for a wake, hears the phone's audio from then on (never the second the page sent before the wake,
-which was captured with the key at rest), and stops following it when told the gate ended it, whatever ended it: a press,
-the level going off, a hand at the desk, the call; or at once when its own rules end it, which ask the gate to, naming the turn.
+which was captured with the gate at rest), and stops following it when told the gate ended it, whatever ended it: a press,
+the listening mode going off, a hand at the desk, the call; or at once when its own rules end it, which ask the gate
+to, naming the turn.
 """
 
 import asyncio
@@ -18,8 +19,7 @@ from typing import Protocol
 
 from hands.clock import Clock
 from hands.sessions.wide import Begun, WideEvent, begun, ended
-from hands.voice.ptt import Cause, Framed, GateEnded, GateOpened, PushToTalk, fate_of
-from hands.voice.shortcut import Ending, Move
+from hands.voice.floorcontrol import Cause, Ending, FloorControl, Framed, GateEnded, GateOpened, Move, fate_of
 from hands.voice.trigger import PHONE_WAKE
 from hands.voice.turnlife import Life, TurnDetector
 from hands.voice.voiceturn import Ended, Going, Judging, Told, Turn, Waiting, step
@@ -35,7 +35,11 @@ class Phoned(Protocol):
 
 
 def drive(
-    clock: Clock, key: PushToTalk, phone: Phoned, turn_detector: TurnDetector, emit: Callable[[WideEvent], None]
+    clock: Clock,
+    floor_control: FloorControl,
+    phone: Phoned,
+    turn_detector: TurnDetector,
+    emit: Callable[[WideEvent], None],
 ) -> Coroutine[None, None, None]:
     """Follow every turn a wake opens on the phone until cancelled, in the order things happen: the gate's word of a turn
     opening and ending, the phone's audio, and what the turn's life tells of the turn, so a verdict is stepped as it is given,
@@ -44,14 +48,14 @@ def drive(
     [LAW:no-ambient-temporal-coupling] the gate and the phone are followed from here, as it is called, so a wake that comes
     before the returned coroutine first runs is still followed."""
     events: asyncio.Queue[Framed | GateOpened | GateEnded | Told] = asyncio.Queue()
-    key.watch(events.put_nowait)
+    floor_control.watch(events.put_nowait)
     phone.follow(events.put_nowait)
-    return _follow(clock, key, phone, turn_detector, emit, events)
+    return _follow(clock, floor_control, phone, turn_detector, emit, events)
 
 
 async def _follow(
     clock: Clock,
-    key: PushToTalk,
+    floor_control: FloorControl,
     phone: Phoned,
     turn_detector: TurnDetector,
     emit: Callable[[WideEvent], None],
@@ -86,7 +90,7 @@ async def _follow(
                     pass
                 case Framed(gate=gate, frame=frame) if turn is not None and gate.turn_open and gate.turn == turn.id:
                     # Audio of the turn the gate has open for the wake, and no other: what was captured before it opened, with the
-                    # key at rest, is the clip's and not the driver's. [LAW:one-source-of-truth] the gate each frame was
+                    # gate at rest, is the clip's and not the driver's. [LAW:one-source-of-truth] the gate each frame was
                     # captured under decides, however late the frame reaches the driver.
                     heard.extend((await life.hear(frame.audio, True, turn)).told())
                 case Framed():
@@ -99,7 +103,7 @@ async def _follow(
                         case Judging(turn=judged):
                             await life.judge(judged)
                         case Ended(how=how, of=of):
-                            moves = key.end(of, how, PHONE_WAKE)
+                            moves = floor_control.end(of, how, PHONE_WAKE)
                             phone.took(moves)
                             # The gate has ended the turn as it was asked to, and the driver follows it no further: what is queued
                             # of it, and the echo of the gate's word, find no turn. A refused ask means the gate ended the turn first,

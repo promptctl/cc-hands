@@ -65,9 +65,9 @@ from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
 from hands.virtualclock import VirtualClock
 from hands.voice import dtln, streaming, transcription
-from hands.voice.engaged import WakeWordDetector
+from hands.voice.deskdriver import WakeWordDetector
+from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.mlxthread import OnMLX
-from hands.voice.ptt import Gate, GateWritten, KeyedAudio, PushToTalk
 from hands.voice.turnlife import TurnDetector
 
 # The phone's pages' fixtures (tests/pagefixtures.py), found by every test module by their names.
@@ -280,28 +280,28 @@ class Contended:
         self._lock.release()
 
 
-def captured_under(received: Iterable[GateWritten | KeyedAudio]) -> list[tuple[Gate, KeyedAudio]]:
+def captured_under(received: Iterable[GateWritten | GatedAudio]) -> list[tuple[Gate, GatedAudio]]:
     """Each audio frame the pipeline received, with the gate it was captured under: the last gate written ahead of it, or
     the gate every run starts at."""
-    gate, frames = Gate(), list[tuple[Gate, KeyedAudio]]()
+    gate, frames = Gate(), list[tuple[Gate, GatedAudio]]()
     for each in received:
         match each:
             case GateWritten(gate=written):
                 gate = written
-            case KeyedAudio():
+            case GatedAudio():
                 frames.append((gate, each))
     return frames
 
 
 @asynccontextmanager
 async def consuming(
-    key: PushToTalk, take: Callable[[GateWritten | KeyedAudio], Awaitable[object]]
+    floor_control: FloorControl, take: Callable[[GateWritten | GatedAudio], Awaitable[object]]
 ) -> AsyncGenerator[None]:
-    """The pipeline's input from `key`, from its first write on, each gate write and each frame, handed to `take` in order
-    as the keyed microphone's forwarding task hands it on, while the block runs: to a queue a test reads, or to a pipeline."""
+    """The pipeline's input from `floor_control`, from its first write on, each gate write and each frame, handed to `take` in order
+    as the gated microphone's forwarding task hands it on, while the block runs: to a queue a test reads, or to a pipeline."""
 
     async def consumed() -> None:
-        async with aclosing(key.frames()) as frames:
+        async with aclosing(floor_control.frames()) as frames:
             async for item in frames:
                 await take(item)
 

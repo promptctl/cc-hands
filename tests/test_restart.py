@@ -30,7 +30,7 @@ from hands.sessions.home import Home
 from hands.sessions.membership import write_membership
 from hands.sessions.processes import Pid, parse_pid
 from hands.sessions.wide import WideEvent
-from hands.voice.listening import Levels
+from hands.voice.listening import ListeningModes
 
 NOW = datetime(2026, 10, 3, 12, 0, 0, tzinfo=UTC)
 EDITED = audit.SettingsEdited(path="/home/config.toml", refused=None)
@@ -200,7 +200,7 @@ async def test_settings_edited_end_a_run_as_a_restart(tmp_path: Path) -> None:
     assert (
         await launch(
             lambda: run,
-            Levels("off"),
+            ListeningModes("off"),
             heart,
             lambda: (),
             edited,
@@ -243,7 +243,7 @@ async def test_settings_edited_as_a_run_ends_are_taken_up_by_the_next_start_and_
     assert (
         await launch(
             lambda: run,
-            Levels("off"),
+            ListeningModes("off"),
             heart,
             lambda: (),
             edited,
@@ -279,7 +279,7 @@ async def test_settings_that_cannot_be_watched_stop_the_run_saying_so(tmp_path: 
     with pytest.raises(PermissionError, match=r"config.toml"):
         await launch(
             lambda: run,
-            Levels("off"),
+            ListeningModes("off"),
             heart,
             lambda: (),
             edited,
@@ -349,7 +349,7 @@ async def test_the_restart_signal_ends_a_run_as_a_restart_whose_last_heartbeat_s
     launched = asyncio.create_task(
         launch(
             lambda: run,
-            Levels("off"),
+            ListeningModes("off"),
             heart,
             lambda: (),
             unedited,
@@ -390,7 +390,7 @@ async def test_a_restart_asked_while_a_quit_winds_the_run_down_does_not_start_it
     launched = asyncio.create_task(
         launch(
             lambda: run,
-            Levels("off"),
+            ListeningModes("off"),
             heart,
             lambda: (),
             unedited,
@@ -496,7 +496,7 @@ def test_a_restarted_run_shows_itself_through_an_indicator_it_started(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The run before's indicator judged the heartbeat by the code that run had; this run's is started on the code it runs.
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
     previous = spawned("sleep", "60")
@@ -523,7 +523,7 @@ def test_a_restarted_run_shows_itself_through_an_indicator_it_started(
 
         return quits
 
-    monkeypatch.setattr(talkkey, "granted", lambda: True)
+    monkeypatch.setattr(eventtap, "granted", lambda: True)
     monkeypatch.setattr(cli, "loaded", loaded)
     assert main_on_fakes(["--home", str(home.root), "run", "--restarted", str(previous)], indicators=Watched()) == 0
     assert steps == ["retired", "started"]
@@ -536,7 +536,7 @@ def test_a_restarted_run_shows_itself_through_an_indicator_it_started(
 def test_a_start_says_the_indicator_it_showed_and_what_became_of_the_one_before(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
     # The run before showed the first indicator on this Mac, and handed it on to be retired.
@@ -550,7 +550,7 @@ def test_a_start_says_the_indicator_it_showed_and_what_became_of_the_one_before(
 
         return quits
 
-    monkeypatch.setattr(talkkey, "granted", lambda: True)
+    monkeypatch.setattr(eventtap, "granted", lambda: True)
     monkeypatch.setattr(cli, "loaded", loaded)
     assert main_on_fakes(["--home", str(home.root), "run", "--restarted", str(before)], indicators=indicators) == 0
     [start] = started(home)

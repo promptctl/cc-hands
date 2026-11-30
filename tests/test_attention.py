@@ -1,6 +1,6 @@
 """What hands says unprompted is one control: each turn a session finishes is told through one summary, as it finishes
 as finished turns are set to be told or the session is watched, and when the user asks for it otherwise, as a muted
-one's and a quiet hands' always are. What a session asks is said for every one, whatever is set."""
+one's always are, and every one's under do not disturb. What a session asks is said for every one, whatever is set."""
 
 import asyncio
 import json
@@ -83,7 +83,7 @@ def handed(told: Frame | Pending | None) -> str:
 
 
 @pytest.mark.parametrize(
-    ("finished", "quiet", "overlay", "delivered"),
+    ("finished", "do_not_disturb", "overlay", "delivered"),
     [
         ("full", "off", "normal", Spoken("full", "finished")),
         ("brief", "off", "normal", Spoken("brief", "finished")),
@@ -93,15 +93,15 @@ def handed(told: Frame | Pending | None) -> str:
         ("off", "off", "normal", Withheld("off")),
         ("full", "off", "muted", Withheld("muted")),
         ("off", "off", "muted", Withheld("muted")),
-        ("full", "on", "normal", Withheld("quiet")),
-        ("off", "on", "watched", Withheld("quiet")),
+        ("full", "on", "normal", Withheld("do_not_disturb")),
+        ("off", "on", "watched", Withheld("do_not_disturb")),
         ("full", "on", "muted", Withheld("muted")),
     ],
 )
-def test_a_turn_is_told_as_finished_turns_are_set_or_the_session_watched_and_otherwise_muted_or_quiet_when_asked(
-    finished: Level, quiet: Switch, overlay: Overlay, delivered: Delivery
+def test_a_turn_is_told_as_finished_turns_are_set_or_the_session_watched_and_otherwise_muted_or_under_do_not_disturb_when_asked(
+    finished: Level, do_not_disturb: Switch, overlay: Overlay, delivered: Delivery
 ) -> None:
-    assert delivery(Attention(finished=finished, quiet=quiet), overlay) == delivered
+    assert delivery(Attention(finished=finished, do_not_disturb=do_not_disturb), overlay) == delivered
 
 
 async def test_every_way_a_turn_is_told_tells_the_one_summary(tmp_path: Path) -> None:
@@ -116,7 +116,7 @@ async def test_every_way_a_turn_is_told_tells_the_one_summary(tmp_path: Path) ->
         Spoken("full", "watched"),
         Withheld("off"),
         Withheld("muted"),
-        Withheld("quiet"),
+        Withheld("do_not_disturb"),
     ):
         held_summaries = HeldSummaries()
         frame = await summarise_turn(
@@ -345,10 +345,10 @@ async def test_what_is_said_unprompted_is_set_by_voice_in_one_call_and_holds_acr
         "readback": "I tell each finished turn in a few words. I don't tell what the focused session is doing. I don't say when a session ends. I tell none of Claude Code's other events. What needs your answer is always said."
     }
     assert attention(Home(tmp_path)) == Attention(finished="brief", ended="off")
-    # Quiet holds the rest and leaves its levels as they were, so talking again is back to them.
-    await setting(changes=[{"kind": "quiet", "level": "on"}])
-    assert attention(home) == Attention(finished="brief", ended="off", quiet="on")
-    await setting(changes=[{"kind": "quiet", "level": "off"}])
+    # Do not disturb holds the rest and leaves its levels as they were, so turning it off is back to them.
+    await setting(changes=[{"kind": "do_not_disturb", "level": "on"}])
+    assert attention(home) == Attention(finished="brief", ended="off", do_not_disturb="on")
+    await setting(changes=[{"kind": "do_not_disturb", "level": "off"}])
     assert attention(home) == Attention(finished="brief", ended="off")
 
 
@@ -362,18 +362,18 @@ async def test_asking_what_is_set_changes_nothing_and_says_it(tmp_path: Path) ->
 
 
 async def test_a_change_mends_a_file_that_cannot_be_read_and_asking_what_is_set_says_it_cannot(tmp_path: Path) -> None:
-    """Unreadable, the file is in effect as the defaults; a change is made to them, so quiet can be set by voice."""
+    """Unreadable, the file is in effect as the defaults; a change is made to them, so do not disturb can be set by voice."""
     home = Home(tmp_path)
     home.attention.parent.mkdir(parents=True, exist_ok=True)
     home.attention.write_text('{"volume": "up", "progress": "brief"}\n')
     setting = attention_tool(home).body
     assert "error" in await setting(changes=[])
-    await setting(changes=[{"kind": "quiet", "level": "on"}])
-    assert attention(home) == Attention(quiet="on")
+    await setting(changes=[{"kind": "do_not_disturb", "level": "on"}])
+    assert attention(home) == Attention(do_not_disturb="on")
 
 
 async def test_a_change_missing_its_level_is_refused_to_the_model_with_nothing_set(tmp_path: Path) -> None:
-    result = await attention_tool(home := Home(tmp_path)).body(changes=[{"kind": "quiet"}])
+    result = await attention_tool(home := Home(tmp_path)).body(changes=[{"kind": "do_not_disturb"}])
     assert result == {"error": "changes[0] has no level"}
     assert not home.attention.exists()
 
@@ -405,8 +405,16 @@ async def test_the_file_holds_only_what_the_user_set_so_a_kind_never_set_follows
     """Defaults written alongside a change would hold every kind at the default of the hands that wrote it."""
     setting = attention_tool(home := Home(tmp_path)).body
     await setting(changes=[{"kind": "finished", "level": "brief"}])
-    await setting(changes=[{"kind": "quiet", "level": "on"}])
-    assert json.loads(home.attention.read_text()) == {"finished": "brief", "quiet": "on"}
+    await setting(changes=[{"kind": "do_not_disturb", "level": "on"}])
+    assert json.loads(home.attention.read_text()) == {"finished": "brief", "do_not_disturb": "on"}
+
+
+def test_do_not_disturb_set_before_it_had_its_name_still_holds_and_is_written_under_it(tmp_path: Path) -> None:
+    """A hands from before do not disturb had its name wrote it as `quiet`."""
+    home = Home(tmp_path)
+    home.attention.write_text('{"finished": "brief", "quiet": "on"}\n')
+    assert attention(home) == Attention(finished="brief", do_not_disturb="on")
+    assert json.loads(home.attention.read_text()) == {"finished": "brief", "do_not_disturb": "on"}
 
 
 def test_a_file_holding_anything_but_settings_is_refused_and_a_kind_never_written_is_at_its_default(
@@ -447,12 +455,12 @@ async def test_setting_a_session_s_overlay_says_what_is_told_of_it_and_holds(
     [
         ({"finished": "full"}, "I'll tell you each turn dropped finishes, as I tell every session's."),
         (
-            {"finished": "full", "quiet": "on"},
-            "For now I'm keeping quiet and holding dropped's turns. After that, I'll tell you each turn dropped finishes, as I tell every session's.",
+            {"finished": "full", "do_not_disturb": "on"},
+            "Do not disturb is on, so I'm holding dropped's turns. Once it is off, I'll tell you each turn dropped finishes, as I tell every session's.",
         ),
         (
-            {"quiet": "on"},
-            "For now I'm keeping quiet and holding dropped's turns. After that, I'll hold dropped's turns until you ask for one.",
+            {"do_not_disturb": "on"},
+            "Do not disturb is on, so I'm holding dropped's turns. Once it is off, I'll hold dropped's turns until you ask for one.",
         ),
     ],
 )
@@ -497,9 +505,9 @@ async def test_an_overlay_the_model_names_that_is_none_is_refused_and_nothing_is
     sessions = new_sessions(clock=SYSTEM)
     await sessions.apply(Joined(member, "startup"))
     result = await set_overlay_tool(sessions, Overlays(Home(tmp_path / "home"))).body(
-        session=member.id, overlay="quiet"
+        session=member.id, overlay="do_not_disturb"
     )
-    assert result == {"error": "'quiet' is no overlay; it is one of normal, watched, muted"}
+    assert result == {"error": "'do_not_disturb' is no overlay; it is one of normal, watched, muted"}
     assert not (tmp_path / "home" / "overlays").exists()
 
 
@@ -596,20 +604,20 @@ def test_the_skill_sets_what_is_said_unprompted_and_says_what_is_set(tmp_path: P
     asked = skill(home, tmp_path)
     assert (asked.returncode, asked.stderr) == (0, "")
     assert asked.stdout.startswith("Finished turns wait until you ask")
-    quiet = skill(home, tmp_path, "Quiet", "On", "progress", "brief")
-    assert (quiet.returncode, quiet.stderr) == (0, "")
-    assert "I'm keeping quiet for now" in quiet.stdout
-    assert attention(home) == Attention(progress="brief", quiet="on")
+    turned_on = skill(home, tmp_path, "Do_Not_Disturb", "On", "progress", "brief")
+    assert (turned_on.returncode, turned_on.stderr) == (0, "")
+    assert "Do not disturb is on" in turned_on.stdout
+    assert attention(home) == Attention(progress="brief", do_not_disturb="on")
 
 
 @pytest.mark.outside
 @pytest.mark.parametrize(
     ("arguments", "refused"),
     [
-        (("quiet",), "hands attention: expected a kind and its level, in pairs, got 'quiet'\n"),
+        (("do_not_disturb",), "hands attention: expected a kind and its level, in pairs, got 'do_not_disturb'\n"),
         (
             ("volume", "up"),
-            "hands attention: 'volume' is no kind of thing hands says unprompted; it is one of finished, progress, ended, quiet, permission_denied, subagent_start, subagent_stop, task_completed, config_change, pre_compact, clear\n",
+            "hands attention: 'volume' is no kind of thing hands says unprompted; it is one of finished, progress, ended, do_not_disturb, permission_denied, subagent_start, subagent_stop, task_completed, config_change, pre_compact, clear\n",
         ),
     ],
 )

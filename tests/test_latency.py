@@ -19,7 +19,7 @@ from hands.voice.clips import Clip
 from hands.voice.latency import LatencyObserver
 from hands.voice.milestone import ClipDiscarded as Discarded
 from hands.voice.milestone import ClipOpened, ClipReleased, Told, TurnUnopened
-from hands.voice.turnstop import ClipDiscarded, ClipSent, KeyOpened, TurnOpened, TurnResolved, TurnUnheard, Words
+from hands.voice.turnstop import ClipDiscarded, ClipSent, GateTurnOpened, TurnOpened, TurnResolved, TurnUnheard, Words
 
 # The clip owner, and the boundary after it: a frame is pushed first by the processor that made it, and every push of
 # it after that is the same frame crossing the next boundary.
@@ -51,11 +51,11 @@ async def logged(*frames: Frame) -> list[str]:
 
 
 def clip(number: int) -> Clip:
-    return Clip(number, "shortcut")
+    return Clip(number, "push-to-talk")
 
 
-def opened(number: int) -> KeyOpened:
-    return KeyOpened(clip=clip(number), turn=number - 1)
+def opened(number: int) -> GateTurnOpened:
+    return GateTurnOpened(clip=clip(number), turn=number - 1)
 
 
 def sent(number: int) -> ClipSent:
@@ -66,8 +66,8 @@ def resolved(number: int) -> TurnResolved:
     return TurnResolved(clip=clip(number))
 
 
-def by_the_key(number: int) -> list[Told]:
-    """What is told of a clip of the talk key's as it opens and as it is sent."""
+def by_push_to_talk(number: int) -> list[Told]:
+    """What is told of a push-to-talk clip as it opens and as it is sent."""
     return [ClipOpened(clip(number), number - 1), ClipReleased(clip(number))]
 
 
@@ -97,25 +97,25 @@ async def test_an_answered_turn_is_told_milestone_by_milestone_each_once_however
         speaking,
         speaking,
     )
-    assert milestones == [*by_the_key(1), "transcript", "first LLM token", "first audio"]
+    assert milestones == [*by_push_to_talk(1), "transcript", "first LLM token", "first audio"]
 
 
 async def test_a_release_still_crossing_boundaries_as_the_next_clip_opens_is_one_release() -> None:
     """A move between places sends the clip open and opens the next in one step, so the first clip's release is still
     being pushed after the next clip's opening."""
     release = sent(1)
-    assert await told(opened(1), release, opened(2), release) == [*by_the_key(1), ClipOpened(clip(2), 1)]
+    assert await told(opened(1), release, opened(2), release) == [*by_push_to_talk(1), ClipOpened(clip(2), 1)]
 
 
 async def test_a_release_names_the_clip_it_sent() -> None:
-    phone = Clip(1, "phone button")
-    assert await told(KeyOpened(clip=phone, turn=4), ClipSent(clip=phone)) == [
+    phone = Clip(1, "phone push-to-talk")
+    assert await told(GateTurnOpened(clip=phone, turn=4), ClipSent(clip=phone)) == [
         ClipOpened(phone, 4),
         ClipReleased(phone),
     ]
 
 
-async def test_words_typed_open_no_turn_of_the_key_and_are_told_only_as_released() -> None:
+async def test_words_typed_open_no_turn_of_the_gate_and_are_told_only_as_released() -> None:
     typed = Clip(1, "typed")
     assert await told(TurnOpened(clip=typed), ClipSent(clip=typed)) == [ClipReleased(typed)]
 
@@ -143,7 +143,7 @@ async def test_a_turn_with_no_words_in_it_is_told_and_what_hands_says_next_is_no
     window would time the next announcement as that reply."""
     ended = UserStoppedSpeakingFrame()
     lines, milestones = await observed(opened(1), sent(1), resolved(1), ended, ended, BotStartedSpeakingFrame())
-    assert milestones == [*by_the_key(1), "no words"]
+    assert milestones == [*by_push_to_talk(1), "no words"]
     assert lines[-1] == "latency: first audio, answering no user turn"
 
 
@@ -170,9 +170,9 @@ async def test_a_wordless_turn_that_took_nothing_over_leaves_the_reply_on_its_wa
     ]
     lines, milestones = await observed(*asked, *noise, LLMTextFrame("Hi"), BotStartedSpeakingFrame())
     assert milestones == [
-        *by_the_key(1),
+        *by_push_to_talk(1),
         "transcript",
-        *by_the_key(2),
+        *by_push_to_talk(2),
         "no words",
         *(["first LLM token", "first audio"] if answered else []),
     ]
@@ -194,7 +194,14 @@ async def test_the_last_turns_cut_still_crossing_boundaries_takes_nothing_over_f
     ]
     noise: list[Frame] = [opened(2), sent(2), resolved(2), UserStoppedSpeakingFrame()]
     milestones = await told(*asked, *noise, LLMTextFrame("Hi"), BotStartedSpeakingFrame())
-    assert milestones == [*by_the_key(1), "transcript", *by_the_key(2), "no words", "first LLM token", "first audio"]
+    assert milestones == [
+        *by_push_to_talk(1),
+        "transcript",
+        *by_push_to_talk(2),
+        "no words",
+        "first LLM token",
+        "first audio",
+    ]
 
 
 async def test_a_reply_that_finished_while_a_wordless_turn_was_open_is_not_given_back_its_window() -> None:
@@ -212,7 +219,14 @@ async def test_a_reply_that_finished_while_a_wordless_turn_was_open_is_not_given
     lines, milestones = await observed(
         *asked, LLMTextFrame("Hi"), BotStartedSpeakingFrame(), *noise, BotStartedSpeakingFrame()
     )
-    assert milestones == [*by_the_key(1), "transcript", "first LLM token", "first audio", *by_the_key(2), "no words"]
+    assert milestones == [
+        *by_push_to_talk(1),
+        "transcript",
+        "first LLM token",
+        "first audio",
+        *by_push_to_talk(2),
+        "no words",
+    ]
     assert lines[-1] == "latency: first audio, answering no user turn"
 
 
@@ -229,7 +243,7 @@ async def test_another_clip_done_with_says_nothing_of_the_clip_still_being_trans
         resolved(1),
         UserStoppedSpeakingFrame(),
     )
-    assert milestones == [*by_the_key(1), ClipOpened(clip(2), 1), Discarded(clip(2)), "transcript"]
+    assert milestones == [*by_push_to_talk(1), ClipOpened(clip(2), 1), Discarded(clip(2)), "transcript"]
 
 
 async def test_a_clip_with_no_words_in_a_turn_that_has_some_is_still_answered_and_timed_from_its_release() -> None:
@@ -248,7 +262,7 @@ async def test_a_clip_with_no_words_in_a_turn_that_has_some_is_still_answered_an
         BotStartedSpeakingFrame(),
     )
     assert milestones == [
-        *by_the_key(1),
+        *by_push_to_talk(1),
         ClipOpened(clip(2), 1),
         "transcript",
         ClipReleased(clip(2)),
@@ -256,7 +270,7 @@ async def test_a_clip_with_no_words_in_a_turn_that_has_some_is_still_answered_an
         "first audio",
     ]
     assert lines[-1].startswith("latency: first audio")
-    assert "after key release" in lines[-1]
+    assert "after the clip's end" in lines[-1]
 
 
 async def test_a_clip_thrown_away_after_a_turn_was_sent_says_nothing_of_the_reply_still_awaited() -> None:
@@ -274,8 +288,8 @@ async def test_a_clip_thrown_away_after_a_turn_was_sent_says_nothing_of_the_repl
         UserStoppedSpeakingFrame(),
         BotStartedSpeakingFrame(),
     )
-    assert milestones == [*by_the_key(1), "transcript", ClipOpened(clip(2), 1), Discarded(clip(2)), "first audio"]
-    assert "after key release" in lines[-1]
+    assert milestones == [*by_push_to_talk(1), "transcript", ClipOpened(clip(2), 1), Discarded(clip(2)), "first audio"]
+    assert "after the clip's end" in lines[-1]
 
 
 async def test_a_stage_failing_while_a_release_waits_is_told_as_failed_and_never_as_no_words() -> None:
@@ -285,7 +299,7 @@ async def test_a_stage_failing_while_a_release_waits_is_told_as_failed_and_never
     lines, milestones = await observed(
         opened(1), sent(1), error, error, resolved(1), UserStoppedSpeakingFrame(), BotStartedSpeakingFrame()
     )
-    assert milestones == [*by_the_key(1), "failed"]
+    assert milestones == [*by_push_to_talk(1), "failed"]
     assert lines[-1] == "latency: first audio, answering no user turn"
 
 
@@ -307,14 +321,14 @@ async def test_a_clip_whisper_failed_on_in_a_turn_that_has_words_fails_nothing_a
         LLMTextFrame("Hi"),
         BotStartedSpeakingFrame(),
     )
-    assert milestones == [*by_the_key(1), *by_the_key(2), "transcript", "first LLM token", "first audio"]
-    assert "after key release" in lines[-1]
+    assert milestones == [*by_push_to_talk(1), *by_push_to_talk(2), "transcript", "first LLM token", "first audio"]
+    assert "after the clip's end" in lines[-1]
 
 
 async def test_an_error_with_no_release_waiting_says_nothing_of_the_next_turn() -> None:
     """A narration nobody asked for failing is no failure of the clip opened after it."""
     milestones = await told(ErrorFrame("no voice"), opened(1), sent(1), resolved(1), UserStoppedSpeakingFrame())
-    assert milestones == [*by_the_key(1), "no words"]
+    assert milestones == [*by_push_to_talk(1), "no words"]
 
 
 async def test_the_model_failing_after_the_words_were_heard_is_told_as_failed() -> None:
@@ -326,7 +340,7 @@ async def test_the_model_failing_after_the_words_were_heard_is_told_as_failed() 
         UserStoppedSpeakingFrame(),
         ErrorFrame("LLM completion timeout"),
     )
-    assert milestones == [*by_the_key(1), "transcript", "failed"]
+    assert milestones == [*by_push_to_talk(1), "transcript", "failed"]
 
 
 async def test_one_utterance_nobody_asked_for_is_one_line_however_often_it_is_announced() -> None:
@@ -351,13 +365,13 @@ async def test_speech_that_answers_a_user_turn_is_measured_from_the_release_inst
         BotStartedSpeakingFrame(),
     )
     assert [line.split(" ")[1] for line in lines] == ["transcript", "first"]
-    assert all("after key release" in line for line in lines)
+    assert all("after the clip's end" in line for line in lines)
 
 
 @pytest.mark.parametrize("frame", [BotStartedSpeakingFrame(), Words(text="x", user_id="u", timestamp="t")])
 async def test_nothing_is_measured_from_a_release_that_never_happened(frame: Frame) -> None:
     """A transcript with no user turn open has no release to be late from, so it is not reported as instant."""
-    assert all("after key release" not in line for line in await logged(frame))
+    assert all("after the clip's end" not in line for line in await logged(frame))
 
 
 async def test_a_clip_thrown_away_is_no_release_to_measure_a_narration_from() -> None:
@@ -384,7 +398,7 @@ async def test_a_narration_after_a_user_turn_is_still_measured_as_answering_nobo
 
 
 async def test_a_barge_in_keeps_the_turn_it_opened_while_the_speaker_is_stopping() -> None:
-    """The user interrupting releases the key before the speaker's stop arrives, and the window that release
+    """The user interrupting releases push-to-talk before the speaker's stop arrives, and the window that release
     opened is waiting for its own first audio — so the stop belonging to the utterance being cut off leaves it
     open, and the next turn is still measured."""
     lines = await logged(
@@ -398,7 +412,7 @@ async def test_a_barge_in_keeps_the_turn_it_opened_while_the_speaker_is_stopping
         Words(text="second", user_id="u", timestamp="t"),
     )
     assert lines[-1].startswith("latency: transcript")
-    assert "after key release" in lines[-1]
+    assert "after the clip's end" in lines[-1]
 
 
 async def test_a_barge_in_over_a_still_pushing_utterance_keeps_its_own_measurement() -> None:
@@ -417,10 +431,10 @@ async def test_a_barge_in_over_a_still_pushing_utterance_keeps_its_own_measureme
         BotStartedSpeakingFrame(),
     )
     assert [line.split(" ")[1] for line in lines] == ["first", "transcript", "first"]
-    assert all("after key release" in line for line in lines[1:])
+    assert all("after the clip's end" in line for line in lines[1:])
 
 
-async def test_an_announcement_that_starts_while_the_key_is_held_is_still_said() -> None:
+async def test_an_announcement_that_starts_while_push_to_talk_is_held_is_still_said() -> None:
     """The larger half of what this daemon says starts whenever a session stops, including mid-press, and its
     own time is what a Stop's audit line is subtracted from. A turn opened at the press and waiting for a
     release used to swallow that announcement: it was logged nowhere, and the trailing push of the very same
@@ -437,7 +451,7 @@ async def test_an_announcement_that_starts_while_the_key_is_held_is_still_said()
     assert lines[0] == "latency: first audio, answering no user turn"
     # The reply's own audio is what `first audio` measures, never the announcement still playing at the release.
     assert [line.split(" ")[1] for line in lines[1:]] == ["transcript", "first"]
-    assert all("after key release" in line for line in lines[1:])
+    assert all("after the clip's end" in line for line in lines[1:])
 
 
 async def test_one_release_is_one_window_however_often_it_crosses_a_boundary() -> None:

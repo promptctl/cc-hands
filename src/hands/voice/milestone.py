@@ -1,4 +1,4 @@
-"""The milestones of a user turn: the moments between the key's release and the first sound after it.
+"""The milestones of a user turn: the moments between the end of the user's clip and the first sound after it.
 
 One vocabulary for whoever is told of them: the latency log, which says how long after the release each came, and the
 phone's page, which shows the user holding it what became of what they said.
@@ -17,7 +17,7 @@ Milestone = Literal["transcript", "no words", "failed", "first LLM token", "firs
 
 @dataclass(frozen=True)
 class ClipOpened:
-    """A clip of the key's opened, numbered and by what opened it, as the gate's `turn`: the press that opened the turn
+    """A clip the gate opened, numbered and by what opened it, as the gate's `turn`: the press that opened the turn
     learned it as it was made, so the call tells the page which clip its press is by it, never by when it opened."""
 
     clip: Clip

@@ -450,7 +450,7 @@ def test_no_session_is_heard_working_until_the_user_sets_progress_to_be() -> Non
 
 
 @pytest.mark.parametrize(
-    ("progress", "quiet", "route"),
+    ("progress", "do_not_disturb", "route"),
     [
         ("full", "off", "full"),
         ("brief", "off", "brief"),
@@ -459,10 +459,10 @@ def test_no_session_is_heard_working_until_the_user_sets_progress_to_be() -> Non
         ("brief", "on", "note"),
     ],
 )
-def test_the_focus_is_heard_working_as_much_as_progress_is_set_and_not_at_all_while_quiet(
-    progress: Level, quiet: Switch, route: Route
+def test_the_focus_is_heard_working_as_much_as_progress_is_set_and_not_at_all_under_do_not_disturb(
+    progress: Level, do_not_disturb: Switch, route: Route
 ) -> None:
-    assert progress_route(Attention(progress=progress, quiet=quiet), True, "normal") == route
+    assert progress_route(Attention(progress=progress, do_not_disturb=do_not_disturb), True, "normal") == route
 
 
 def working(session: SessionId, turn: Turn) -> Session:
@@ -1287,7 +1287,7 @@ def test_a_subagent_working_on_in_the_background_is_still_news_after_a_result_th
 def test_progress_of_a_turn_that_ended_while_it_was_held_is_dropped_as_it_is_let_go(
     live: Mapping[SessionId, Session], told: tuple[Pending, ...]
 ) -> None:
-    """Whatever was queued of the ending: with ended or finished turns off, or quiet, nothing of it reaches the floor."""
+    """Whatever was queued of the ending: with ended or finished turns off, or do not disturb on, nothing of it reaches the floor."""
     assert (
         tuple(
             each.pending

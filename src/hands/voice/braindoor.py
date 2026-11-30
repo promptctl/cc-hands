@@ -140,7 +140,9 @@ def brain_door(
             )
         ),
         "attention": Part(
-            says=("For quiet on, say in a few words that you will keep quiet, never nothing, so they know it took.",)
+            says=(
+                "For do_not_disturb on, say in a few words that you will keep quiet, never nothing, so they know it took.",
+            )
         ),
         "hear_voices": Part(
             says=(

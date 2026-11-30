@@ -21,7 +21,7 @@ from playwright.async_api import (
     ViewportSize,
     expect,
 )
-from speech import RATE, quiet, spoken
+from speech import RATE, silence, spoken
 from test_backlogpage import LIT, Workspace, epic, real_lit
 from test_backlogpage import workspace as workspace  # a fixture, found by its name
 from test_brainpage import SLEEPING
@@ -29,14 +29,14 @@ from test_conversationpage import set_trigger
 
 from hands.clock import SYSTEM
 from hands.sessions.audit import Replied, Transcribed
+from hands.voice.bearerroute import NO_TOKEN
 from hands.voice.clips import PRE_ROLL_SECONDS, Clip
-from hands.voice.keyed import UNKEYED
+from hands.voice.floorcontrol import GatedAudio, GateWritten
 from hands.voice.milestone import ClipDiscarded, ClipOpened, TurnUnopened
 from hands.voice.phone import CallLeft
-from hands.voice.phoneaddress import keyed_address
+from hands.voice.phoneaddress import address_with_token
 from hands.voice.phonepage import APP_PATHS, ROW
 from hands.voice.pinnedfile import Fetch, Kept, Mismatch, Pin
-from hands.voice.ptt import GateWritten, KeyedAudio
 from hands.voice.tool import audited, tool
 from hands.voice.transcript import Heard
 from hands.voice.voicechoice import VOICES, Voice
@@ -173,11 +173,11 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
     talk = (await page.locator("#talk").bounding_box()) or {}
     await page.mouse.move(talk["x"] + talk["width"] / 2, talk["y"] + talk["height"] / 2)
     for _ in range(2):
-        await until_sent(page, "quiet", 3)
+        await until_sent(page, "silence", 3)
         await at_the_edge(page, page.mouse.down)
         await until_sent(page, "audio", 3)
         await at_the_edge(page, page.mouse.up)
-    await until_sent(page, "quiet", 3)
+    await until_sent(page, "silence", 3)
     timeline: list[dict[str, int | str]] = await page.evaluate("timeline")
     # Each button's mark says how many blocks the tap had posted when the button moved. A turn holds exactly the blocks after
     # its press's mark, through its release's: none posted before the press rides in it, and none after the release.
@@ -198,7 +198,7 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
                     "a block posted before the release was held back from the turn"
                 )
                 inside = False
-            case {"quiet": _}:
+            case {"silence": _}:
                 assert not inside, "a count was sent inside a turn"
             case {"audio": _}:
                 assert inside, "microphone audio was sent outside a turn"
@@ -207,11 +207,11 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
                 pytest.fail(f"the page sent what this test does not know: {unknown}")
     assert [each["button"] for each in timeline if "button" in each] == ["press", "release"] * 2
     # What the pipeline received: the tone inside the turns, and the second clip ended by the silence that follows it.
-    received: list[GateWritten | KeyedAudio] = []
+    received: list[GateWritten | GatedAudio] = []
     async with asyncio.timeout(10):
         while not any(isinstance(each, GateWritten) and len(each.gate.ended) == 2 for each in received):
             received.append(await hands.received.get())
-    assert any(any(frame.audio) for gate, frame in captured_under(received) if gate.key == "down")
+    assert any(any(frame.audio) for gate, frame in captured_under(received) if gate.state == "down")
     # And hands could read every message the page sent: it counted what the page held back and rejected nothing.
     await hands.phone.stop()
     [event] = events(hands.recorded, "phone.call")
@@ -248,7 +248,7 @@ async def test_the_page_says_it_heard_nothing_from_a_press_hands_opened_no_clip_
     # The second press opened turn 1 and a clip of its own, which hands then threw away.
     await page.mouse.down()
     await until_moved(3)
-    thrown = Clip(9, "phone button")
+    thrown = Clip(9, "phone push-to-talk")
     hands.phone.tell(ClipOpened(thrown, 1))
     await expect(page.locator("#state")).to_have_text("Listening…")
     hands.phone.tell(ClipDiscarded(thrown))
@@ -385,8 +385,8 @@ async def test_the_phone_hears_the_wake_word_where_the_mac_does_and_asks_nothing
     browser.context.on("request", lambda request: asked_of.append(request.url))
     page = await browser.open(hands.address("/"))
     # Jarvis named in passing comes first, with a second of quiet either side: the word is in what comes after it.
-    before = quiet(1.0) + spoken(IN_PASSING) + quiet(1.0)
-    said = quiet(1.0) + spoken(PHRASE) + quiet(1.0)
+    before = silence(1.0) + spoken(IN_PASSING) + silence(1.0)
+    said = silence(1.0) + spoken(PHRASE) + silence(1.0)
     # All of it is fed as the detector starts, before its models have loaded: it is heard once they have, and in the order it came.
     await page.evaluate(START_DETECTOR, PHONE_RATE)
     await page.evaluate(FEED, {"encoded": at_the_phones_rate(before + said), "piece": PIECE})
@@ -501,12 +501,12 @@ async def test_a_rate_that_is_not_a_rate_is_refused_by_the_detector_in_words(bro
     ]
 
 
-async def test_a_page_opened_without_the_phones_key_is_told_so_by_hands_and_says_it_cannot_listen(
+async def test_a_page_opened_without_the_phones_token_is_told_so_by_hands_and_says_it_cannot_listen(
     browser: Opened, hands: Hands
 ) -> None:
-    page = await browser.open(keyed_address(str(hands.server.make_url("/")), "not-the-phones-key"))
+    page = await browser.open(address_with_token(str(hands.server.make_url("/")), "not-the-phones-token"))
     await detecting(page)
-    assert await page.evaluate("events") == [{"kind": "failed", "why": UNKEYED}]
+    assert await page.evaluate("events") == [{"kind": "failed", "why": NO_TOKEN}]
 
 
 # The phone as one app: a tap on a view, or the back gesture, moves between the app's views and never unloads the document
@@ -587,7 +587,7 @@ async def test_a_tap_on_a_view_and_the_back_gesture_move_between_the_views_with_
     await expect(page.locator("#transcript")).to_contain_text("said at the end")
 
 
-async def test_a_page_not_yet_moved_into_the_app_opens_in_a_tab_with_the_key_and_the_call_goes_on(
+async def test_a_page_not_yet_moved_into_the_app_opens_in_a_tab_with_the_token_and_the_call_goes_on(
     browser: Opened, hands: Hands
 ) -> None:
     page = await on_the_call(browser, hands)

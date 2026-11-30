@@ -4,7 +4,7 @@ The user cuts in often, to ask which file or to answer something else, so every 
 Where it stopped lives here, in the daemon, never in the model's memory: a model asked to go back paraphrases what it
 remembers, and the user hears a different reading than the one they cut off.
 
-A reading is the run of sentences handed to the speaker since it last fell quiet: a reply, a line said as written, or
+A reading is the run of sentences handed to the speaker since it last stopped speaking: a reply, a line said as written, or
 both back to back. A position is what the TTS service hands the speaker as one: a sentence of a reply, or a line said as
 written, whole. pocket-tts reports no word timings, so there is nothing finer, and "where it stopped" is the one that was
 playing, said again from its start.

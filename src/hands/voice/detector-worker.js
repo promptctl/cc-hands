@@ -4,7 +4,7 @@
 // audio it had been given by then, `waiting` with why each time it asks hands again (and with none once the wait is over), and `failed` with
 // why when it cannot listen. Nothing it loads comes from any site but hands.
 //
-// The phone's key reaches it in its address's fragment, as it reaches a page, so it asks hands through hands.js as a page does.
+// The phone's token reaches it in its address's fragment, as it reaches a page, so it asks hands through hands.js as a page does.
 
 import { PAGE_OPEN, asked, askedForBytes, patiently, unanswered, wording } from "/hands.js";
 import { BANDS, EMBEDDING_SIZE, MEL_WINDOW, RATE, resampler, wakeStream } from "/wakestream.js";

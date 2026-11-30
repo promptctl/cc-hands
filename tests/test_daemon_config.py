@@ -56,7 +56,7 @@ from hands.voice import voicechoice
 from hands.voice.backends import Account, ClaudeCodeBackend
 from hands.voice.desk import Desk, Loaded, Resting
 from hands.voice.devicechoice import Auto, Choices, Named, Off
-from hands.voice.listening import Driving, Level, Levels, Listening
+from hands.voice.listening import Driving, Listening, ListeningMode, ListeningModes
 from hands.voice.offeredmodels import OFFERED_MODELS, OfferedModel
 from hands.voice.wakeword import Pretrained, Trained
 
@@ -345,12 +345,12 @@ def test_a_model_flag_hands_does_not_offer_refuses_the_start_on_its_event_naming
 ) -> None:
     # A restart carries the run's --model onto the release an update brings, which may not offer it: the refusal is the
     # start's own, on record for a launcher nobody watches.
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
     laid_out(home)
     home.config.write_text('[llm]\nbackend = "claude"\n')
-    monkeypatch.setattr(talkkey, "granted", lambda: True)
+    monkeypatch.setattr(eventtap, "granted", lambda: True)
 
     def logged_in(*_: object) -> Account:
         return Account("claude.ai", "brain@example.com")
@@ -370,11 +370,11 @@ def test_a_model_flag_hands_does_not_offer_refuses_the_start_on_its_event_naming
 def test_a_start_says_the_model_flag_it_was_given_though_refused_before_the_settings_are_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
-    monkeypatch.setattr(talkkey, "granted", lambda: False)
-    monkeypatch.setattr(talkkey, "ask", lambda: None)
+    monkeypatch.setattr(eventtap, "granted", lambda: False)
+    monkeypatch.setattr(eventtap, "ask", lambda: None)
     for given in ((), ("--model", "claude-opus-5-5")):
         assert main_on_fakes(["--home", str(home.root), "run", *given]) == 1
     capsys.readouterr()
@@ -389,7 +389,7 @@ def test_a_start_says_the_model_flag_it_was_given_though_refused_before_the_sett
     ("given", "loads", "carried"),
     [((), None, ()), (("--model", " claude-opus-5-5 "), "claude-opus-5-5", ("--model=claude-opus-5-5",))],
 )
-def test_a_restart_runs_again_on_the_model_flag_the_run_was_given_listening_at_the_level_its_desk_was_at(
+def test_a_restart_runs_again_on_the_model_flag_the_run_was_given_in_the_listening_mode_its_desk_was_in(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     given: tuple[str, ...],
@@ -398,11 +398,12 @@ def test_a_restart_runs_again_on_the_model_flag_the_run_was_given_listening_at_t
 ) -> None:
     home = Home(tmp_path)
     loaded_on: list[OfferedModel | None] = []
-    # What each run's desk does before the restart: the first engages; the second is restarted before its desk steps the
-    # level it starts at, as a restart told while the models load is.
-    stepped: list[tuple[Level, ...]] = [("engaged",), ()]
-    # The level each run's owner held as it loaded: what nothing listens at yet, and what a restart then would carry.
-    started: list[tuple[Level, Level]] = []
+    # What each run's desk does before the restart: the first goes into conversation mode; the others are restarted before
+    # their desk steps the listening mode it starts in, as a restart told while the models load is.
+    stepped: list[tuple[ListeningMode, ...]] = [("conversation",), (), ()]
+    # The listening mode each run's owner held as it loaded: off, as nothing listens yet, and what a restart then would
+    # carry.
+    started: list[tuple[ListeningMode, ListeningMode]] = []
 
     def door(
         _home: Home,
@@ -439,11 +440,11 @@ def test_a_restart_runs_again_on_the_model_flag_the_run_was_given_listening_at_t
         driving: Driving,
     ) -> cli.Run:
         loaded_on.append(settings.model)
-        started.append((listening.level, driving.last_chosen))
+        started.append((listening.mode, driving.last_chosen))
 
         async def restarted(stop: Stop) -> Ended:
-            for level in stepped.pop(0):
-                driving.stepped(Desk(Loaded(Resting(level))))
+            for mode in stepped.pop(0):
+                driving.stepped(Desk(Loaded(Resting(mode))))
             stop.tell(Signalled(RESTART_SIGNAL))
             return Ended(None, 0)
 
@@ -458,38 +459,49 @@ def test_a_restart_runs_again_on_the_model_flag_the_run_was_given_listening_at_t
     with pytest.raises(Execed) as first:
         main_on_fakes(["--home", str(home.root), "run", *given], indicators=indicators)
     again = first.value.args[0][-3 - len(carried) :]
-    assert again == ["--restarted", str(FIRST), "--level=engaged", *carried]
-    # The restart's own command line parses back to the run it restarts, its --model and all, its desk to
-    # start at the level the run before's desk was at; restarted before it steps it, it carries that level on again.
+    assert again == ["--restarted", str(FIRST), "--listening-mode=conversation", *carried]
+    # The restart's own command line parses back to the run it restarts, its --model and all, its desk to start in the
+    # listening mode the run before's desk was in; restarted before it steps it, it carries that mode on again.
     with pytest.raises(Execed) as second:
         main_on_fakes(["--home", str(home.root), "run", *again], indicators=indicators)
     # It hands on the indicator it showed, having ended the one before.
-    assert second.value.args[0][-3 - len(carried) :] == ["--restarted", str(FIRST + 1), *again[2:]]
-    assert (indicators.shown, indicators.retired) == ([home, home], [(FIRST, "ended")])
-    assert (loaded_on, started) == ([loads, loads], [("off", "off"), ("off", "engaged")])
+    secondly: list[str] = second.value.args[0][-3 - len(carried) :]
+    assert secondly == ["--restarted", str(FIRST + 1), *again[2:]]
+    # A hands from before the listening mode had its name restarts into this one with --level, and "engaged" for
+    # conversation mode: the run comes back in conversation mode all the same, and hands it on by its name.
+    with pytest.raises(Execed) as third:
+        main_on_fakes(
+            ["--home", str(home.root), "run", *secondly[:2], "--level=engaged", *secondly[3:]], indicators=indicators
+        )
+    assert third.value.args[0][-3 - len(carried) :] == ["--restarted", str(FIRST + 2), *again[2:]]
+    assert (indicators.shown, indicators.retired) == ([home, home, home], [(FIRST, "ended"), (FIRST + 1, "ended")])
+    assert (loaded_on, started) == (
+        [loads, loads, loads],
+        [("off", "off"), ("off", "conversation"), ("off", "conversation")],
+    )
     lines = list(map(json.loads, audit.tail(home.audit, 100)[0]))
-    # Each start says the --level it was given and the level its desk starts at, and each run the level its desk listened
-    # at and the one last chosen.
+    # Each start says the --listening-mode it was given and the listening mode its desk starts in, and each run the mode
+    # its desk was in and the one last chosen.
     assert [
-        (line["facts"]["level_flag"], line["facts"]["level_chosen"])
+        (line["facts"]["listening_mode_flag"], line["facts"]["listening_mode_chosen"])
         for line in lines
         if line.get("event") == "hands.start"
-    ] == [(None, "off"), ("engaged", "engaged")]
+    ] == [(None, "off"), ("conversation", "conversation"), ("conversation", "conversation")]
     assert [
-        (line["facts"]["listening_level"], line["facts"]["level_chosen"])
+        (line["facts"]["listening_mode"], line["facts"]["listening_mode_chosen"])
         for line in lines
         if line.get("event") == "hands.run"
-    ] == [("engaged", "engaged"), ("off", "engaged")]
+    ] == [("conversation", "conversation"), ("off", "conversation"), ("off", "conversation")]
 
 
-def test_a_level_given_to_a_start_that_is_no_restart_is_refused_as_the_command_line_is_parsed(
+def test_a_listening_mode_given_to_a_start_that_is_no_restart_is_refused_as_the_command_line_is_parsed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     for given, refused in (
-        (("--level=engaged",), "--level is a restart's"),
+        (("--listening-mode=conversation",), "--listening-mode is a restart's"),
         (
-            ("--restarted", "42", "--level=loud"),
-            "argument --level: hands listens at off, wake word, engaged, not 'loud'",
+            ("--restarted", "42", "--listening-mode=loud"),
+            "argument --listening-mode: hands listens in off, wake word, conversation, not 'loud'",
         ),
     ):
         with pytest.raises(SystemExit) as exited:
@@ -509,11 +521,11 @@ def test_a_restart_naming_no_pid_an_indicator_could_have_is_refused_as_the_comma
     assert f"argument --restarted: {given!r} is not a process id" in capsys.readouterr().err
 
 
-def test_a_restart_that_names_no_level_comes_back_at_off_as_one_exec_d_by_a_hands_from_before_the_level_was_carried() -> (
+def test_a_restart_that_names_no_listening_mode_comes_back_with_listening_off_as_one_exec_d_by_a_hands_from_before_it_was_carried() -> (
     None
 ):
-    # The first restart onto this hands is exec'd by the one before it, which passed no --level: neither refused, which
-    # would leave hands down, nor taken for a level given, since its start says level_flag None.
+    # The first restart onto this hands is exec'd by the one before it, which passed no listening mode: neither refused,
+    # which would leave hands down, nor taken for a listening mode given, since its start says listening_mode_flag None.
     assert cli.handed_over(argparse.ArgumentParser(), parse_pid(42), None) == Handover(parse_pid(42), "off")
     assert cli.handed_over(argparse.ArgumentParser(), None, None) is None
 
@@ -801,7 +813,7 @@ async def test_a_start_says_where_the_run_listens_as_it_serves_each(monkeypatch:
 
     run_start = Start(restarted=False, clock=SYSTEM)
     recorded: list[Entry] = []
-    levels = Levels("off")
+    modes = ListeningModes("off")
     try:
         with pytest.raises(CannotStart, match="no key"), run_start.ending(recorded.append):
             await run.run(
@@ -824,8 +836,8 @@ async def test_a_start_says_where_the_run_listens_as_it_serves_each(monkeypatch:
                 UNMANAGED,
                 run_start,
                 config.OwnModel(home, LAID_OUT, UNMANAGED, {}, _NO_FILE),
-                levels,
-                levels,
+                modes,
+                modes,
             )
     finally:
         shutil.rmtree(root)
@@ -850,11 +862,11 @@ def test_a_start_refused_says_why_in_the_audit_log_and_in_hands_status(
 ) -> None:
     # Started from a launcher whose terminal nobody watches, the reason is still on record: the run's first read of its
     # configuration, through the CLI's start, refusing a setting left in the environment.
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
     laid_out(home)
-    monkeypatch.setattr(talkkey, "granted", lambda: True)
+    monkeypatch.setattr(eventtap, "granted", lambda: True)
 
     # The brain is logged in, so the setting is the one refusal: the login is asked beside every refusal of the start.
     def logged_in(*_: object) -> Account:
@@ -916,10 +928,10 @@ def test_a_start_refused_says_why_in_the_audit_log_and_in_hands_status(
 def test_a_start_refused_as_a_task_fails_is_still_said_and_the_failure_raised(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
-    monkeypatch.setattr(talkkey, "granted", lambda: True)
+    monkeypatch.setattr(eventtap, "granted", lambda: True)
 
     def loaded(*_: object) -> cli.Run:
         async def refused(stop: Stop) -> Ended:
@@ -940,10 +952,10 @@ def test_a_start_that_fails_before_its_launch_is_still_one_event(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Past the door, before the run's launch: the indicator cannot be started.
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
-    monkeypatch.setattr(talkkey, "granted", lambda: True)
+    monkeypatch.setattr(eventtap, "granted", lambda: True)
 
     with pytest.raises(OSError, match="no indicator"):
         main_on_fakes(["--home", str(home.root), "run"], indicators=FakeIndicators(OSError("no indicator")))
@@ -956,11 +968,11 @@ def test_a_settings_file_it_cannot_read_refuses_the_start_at_the_door_and_a_rest
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # Before its first heartbeat a run holds none: the one there, here a crash's, is left for the next run to read.
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
     home.config.write_text('[llm]\nbackend = "nonesuch"\n')
-    monkeypatch.setattr(talkkey, "granted", lambda: True)
+    monkeypatch.setattr(eventtap, "granted", lambda: True)
     # The crashed run's pid, which no process holds now.
     gone, table = 4343, processes()
     crashed = heartbeat.Heart(

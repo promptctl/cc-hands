@@ -1,6 +1,6 @@
-"""The desk served as the daemon serves it: the talk key's events through the tap's own handling, the gate, the level's
+"""The desk served as the daemon serves it: push-to-talk's events through the tap's own handling, the gate, the listening mode's
 owner and the brain's tools, the speaker's cues, and Silero, Smart Turn, and the wake word's model, real, on macOS's own
-voice. macOS's key tap, the microphone's device, and the speaker's device are stood in for."""
+voice. macOS's event tap, the microphone's device, and the speaker's device are stood in for."""
 
 import asyncio
 import threading
@@ -12,24 +12,23 @@ from pathlib import Path
 
 import pytest
 from conftest import patiently
-from speech import quiet, spoken
+from speech import silence, spoken
 
 from hands.clock import SYSTEM, Clock
 from hands.fanout import Fanout
 from hands.sessions.audit import Entry, Played
 from hands.sessions.wide import WideEvent
 from hands.voice.atdesk import serve_desk
-from hands.voice.cues import ANSWER_WINDOW, ENGAGED, OFF, WAKE_WORD, Cue
+from hands.voice.cues import CONVERSATION, FOLLOW_UP_WINDOW, OFF, WAKE_WORD, Cue
+from hands.voice.floorcontrol import FloorControl, Move
 from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice
 from hands.voice.keys import tapped
-from hands.voice.listening import Levels
-from hands.voice.ptt import PushToTalk
-from hands.voice.shortcut import (
+from hands.voice.listening import ListeningModes
+from hands.voice.pushtotalk import (
     LONG_PRESS_SECONDS,
     CommandPressed,
     CommandReleased,
     KeyEvent,
-    Move,
     OtherInput,
     Pressed,
     Released,
@@ -85,7 +84,7 @@ class Microphone:
 
 
 class Keyboard:
-    """macOS's key tap, stood in for: each key the test presses is heard on a thread of its own, as the tap hears it."""
+    """macOS's event tap, stood in for: each key the test presses is heard on a thread of its own, as the tap hears it."""
 
     def __init__(self) -> None:
         self._heard: Callable[[KeyEvent], None] | None = None
@@ -103,7 +102,7 @@ class Keyboard:
 
     def press(self, *events: KeyEvent) -> None:
         heard = self._heard
-        assert heard is not None, "the desk reads the key from the start"
+        assert heard is not None, "the desk reads the floor_control from the start"
         for event in events:
             thread = threading.Thread(target=heard, args=(event,))
             thread.start()
@@ -120,12 +119,14 @@ class Keyboard:
             )
 
 
-async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_hears_each_level(models: Path) -> None:
+async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_and_hears_in_each_listening_mode(
+    models: Path,
+) -> None:
     events: list[WideEvent] = []
     entries: list[Entry] = []
-    key, levels, speaker, microphone, keyboard = (
-        PushToTalk(SYSTEM, entries.append),
-        Levels("off"),
+    floor_control, modes, speaker, microphone, keyboard = (
+        FloorControl(SYSTEM, entries.append),
+        ListeningModes("off"),
         Speaker(),
         Microphone(),
         Keyboard(),
@@ -145,15 +146,15 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
             ready.set()
 
     ask = "create a ticket to read session history."
-    off, wake, engaged, deaf = map(spoken, [ask, "Hey Jarvis. What is the status of the build?", ask, ask])
+    off, wake, conversation, deaf = map(spoken, [ask, "Hey Jarvis. What is the status of the build?", ask, ask])
 
-    level, choose = listening_tools(levels, lambda: None, Pretrained())
+    said, choose = listening_tools(modes, lambda: None, Pretrained())
     # Whether hands' voice is in what a turn would keep, and the desk is on the Mac's own microphone and speakers.
     echoed = [False]
     serving = asyncio.create_task(
         serve_desk(
-            key=key,
-            levels=levels,
+            floor_control=floor_control,
+            modes=modes,
             tapped=keyboard.tapped,
             microphone=microphone,
             speaker=lambda: speaker,
@@ -184,10 +185,10 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
         await alongside(patiently(done, lambda: (len(taken), len(speaker.cues), microphone.audio.qsize(), len(events))))
 
     async def settled() -> None:
-        # The desk steps a choice only once everything queued before it is stepped, so a choice of the level it is at
+        # The desk steps a choice only once everything queued before it is stepped, so a choice of the listening mode it is in
         # returns once every buffer and key heard so far has been stepped.
         await until(lambda: microphone.audio.empty())
-        assert await levels.choose(levels.level, "tool") == levels.level
+        assert await modes.choose(modes.mode, "tool") == modes.mode
 
     # The desk loads its models as it starts, which moves nothing `until` can watch, the first MLX load in the process
     # longest: so the first wait is for them, bounded by the run's timeout alone.
@@ -195,7 +196,7 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
     await until(lambda: keyboard.listening)
 
     # Off: the room opens nothing, and Right Shift held alone talks, opened once it is held long enough.
-    microphone.say(off + quiet(3.0))
+    microphone.say(off + silence(3.0))
     keyboard.press(Pressed(time.monotonic()))
     await until(lambda: "start" in taken)
     keyboard.press(Released())
@@ -203,7 +204,7 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
     assert taken == ["arm", "start", "stop"]
     await settled()
     assert taken == ["arm", "start", "stop"]
-    assert key.gate.key == "up"
+    assert floor_control.gate.state == "up"
 
     # Right Shift typing a capital opens nothing.
     keyboard.press(Pressed(time.monotonic()), OtherInput())
@@ -215,18 +216,18 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
     await settled()
     assert taken[3:] == ["arm", "disarm"]
 
-    # Right Command's triple tap: the wake word, cued, the level its owner and the tool say, and the desk listening.
+    # Right Command's triple tap: the wake word, cued, the mode its owner and the tool say, and the desk listening.
     keyboard.triple_tap(command=True)
-    await until(lambda: levels.level == "wake word")
+    await until(lambda: modes.mode == "wake word")
     assert speaker.cues == [WAKE_WORD]
-    assert key.gate.key == "listening"
-    assert str((await level.body())["readback"]).startswith("The wake word: say Hey Jarvis")
+    assert floor_control.gate.state == "listening"
+    assert str((await said.body())["readback"]).startswith("The wake word: say Hey Jarvis")
     await settled()
     del taken[:]
 
     # On the Mac's own microphone and speakers, the wake word over hands' voice may be hands' own: it opens nothing.
     echoed[0] = True
-    microphone.say(quiet(0.5) + wake + quiet(1.0))
+    microphone.say(silence(0.5) + wake + silence(1.0))
     await settled()
     assert taken == []
     hearings = [
@@ -238,58 +239,64 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
     echoed[0] = False
 
     # Said, the wake word opens a turn, and Smart Turn's verdict on what was asked sends it.
-    microphone.say(quiet(0.5) + wake + quiet(4.0))
+    microphone.say(silence(0.5) + wake + silence(4.0))
     await until(lambda: "stop" in taken)
     assert taken[:3] == ["arm", "start", "stop"]
 
-    # The tool chooses engaged as a tap does, and is answered with the level the desk was at.
+    # The tool chooses conversation mode as a tap does, and is answered with the listening mode the desk was in.
     await settled()
-    chosen = await choose.body(level="engaged")
+    chosen = await choose.body(mode="conversation")
     assert chosen["was"] == "wake word"
     # The choice is answered as it is dequeued, before its step cues it.
     await until(lambda: len(speaker.cues) == 2)
-    assert speaker.cues == [WAKE_WORD, ENGAGED]
-    assert levels.level == "engaged"
-    assert (await level.body())["level"] == "engaged"
+    assert speaker.cues == [WAKE_WORD, CONVERSATION]
+    assert modes.mode == "conversation"
+    assert (await said.body())["mode"] == "conversation"
     await settled()
     del taken[:]
 
-    # Engaged, speech alone opens a turn, and its end sends it.
-    microphone.say(quiet(0.5) + engaged + quiet(4.0))
+    # In conversation mode, speech alone opens a turn, and its end sends it.
+    microphone.say(silence(0.5) + conversation + silence(4.0))
     await until(lambda: "stop" in taken)
     assert "start" in taken
     assert taken.index("start") < taken.index("stop")
 
-    # Right Shift's triple tap from engaged: off, cued, and the desk deaf to the room again.
+    # Right Shift's triple tap from conversation mode: off, cued, and the desk deaf to the room again.
     await settled()
     keyboard.triple_tap(command=False)
-    await until(lambda: levels.level == "off")
-    assert speaker.cues == [WAKE_WORD, ENGAGED, OFF]
-    assert key.gate.key == "up"
+    await until(lambda: modes.mode == "off")
+    assert speaker.cues == [WAKE_WORD, CONVERSATION, OFF]
+    assert floor_control.gate.state == "up"
     await settled()
     del taken[:]
-    microphone.say(deaf + quiet(3.0))
+    microphone.say(deaf + silence(3.0))
     await settled()
     assert taken == []
 
-    # Hands falls quiet at the desk: off, the window's cue plays, the room is heard, and the answer said in it is a turn
+    # Hands stops speaking at the desk: off, the window's cue plays, the room is heard, and the follow-up said in it is a turn
     # Smart Turn sends, after which the desk is deaf again.
     speaker.speech.publish(HandsStoppedSpeaking(SYSTEM.now(), "desk"))
-    await until(lambda: speaker.cues[-1] == ANSWER_WINDOW)
-    microphone.say(quiet(0.5) + engaged + quiet(4.0))
+    await until(lambda: speaker.cues[-1] == FOLLOW_UP_WINDOW)
+    microphone.say(silence(0.5) + conversation + silence(4.0))
     await until(lambda: "deafen" in taken)
     assert taken == ["listen", "arm", "start", "stop", "deafen"]
 
     serving.cancel()
     with pytest.raises(asyncio.CancelledError):
         await serving
-    assert len(beats) == 3, "each change of level is beaten, so the indicator reads it at once"
+    assert len(beats) == 3, "each change of listening mode is beaten, so the indicator reads it at once"
     fetched = [event for event in events if event.event == "desk.fetched"]
     # The files are the run's own, already kept: none is said to have been fetched, or written over.
     assert [
         (event.outcome, event.facts["files"], event.facts["fetched"], event.facts["replaced"]) for event in fetched
     ] == [("ok", "melspectrogram.onnx, embedding_model.onnx, hey_jarvis_v0.1.onnx", "", "")]
-    leveled = [
-        (event.facts["was"], event.facts["now"], event.facts["by"]) for event in events if event.event == "desk.leveled"
+    changed = [
+        (event.facts["was"], event.facts["now"], event.facts["by"])
+        for event in events
+        if event.event == "desk.mode_changed"
     ]
-    assert leveled == [("off", "wake word", "tap"), ("wake word", "engaged", "tool"), ("engaged", "off", "tap")]
+    assert changed == [
+        ("off", "wake word", "tap"),
+        ("wake word", "conversation", "tool"),
+        ("conversation", "off", "tap"),
+    ]

@@ -26,12 +26,12 @@ def device(name: str, inputs: int, outputs: int) -> dict[str, object]:
 
 
 class Listing:
-    """PortAudio listing `devices`, with the system defaults at `heard` and `played` among them: None where it has none."""
+    """PortAudio listing `devices`, with the system default input and output devices among them: None where it has none."""
 
-    def __init__(self, devices: list[dict[str, object]], heard: str | None, played: str | None) -> None:
+    def __init__(self, devices: list[dict[str, object]], default_input: str | None, default_output: str | None) -> None:
         self.devices = devices
-        self.heard = heard
-        self.played = played
+        self.default_input = default_input
+        self.default_output = default_output
         self.ended = False
 
     def get_device_count(self) -> int:
@@ -41,14 +41,14 @@ class Listing:
         return self.devices[device_index]
 
     def get_default_input_device_info(self) -> object:
-        if self.heard is None:
+        if self.default_input is None:
             raise OSError("No Default Input Device Available")
-        return {"name": self.heard}
+        return {"name": self.default_input}
 
     def get_default_output_device_info(self) -> object:
-        if self.played is None:
+        if self.default_output is None:
             raise OSError("No Default Output Device Available")
-        return {"name": self.played}
+        return {"name": self.default_output}
 
     def terminate(self) -> None:
         self.ended = True
@@ -63,7 +63,7 @@ MAC = [
 
 
 def test_each_side_lists_the_devices_that_carry_sound_that_way_and_marks_the_default() -> None:
-    mac = Listing(MAC, heard=CURLY, played="MacBook Pro Speakers")
+    mac = Listing(MAC, default_input=CURLY, default_output="MacBook Pro Speakers")
     assert listing(mac, "maxInputChannels", default_input(mac)) == (
         Listed("MacBook Pro Microphone", False),
         Listed(CURLY, True),
@@ -75,7 +75,7 @@ def test_each_side_lists_the_devices_that_carry_sound_that_way_and_marks_the_def
 
 
 def test_every_name_listed_is_a_name_the_opener_finds_whatever_its_characters() -> None:
-    mac = Listing(MAC, heard=None, played=None)
+    mac = Listing(MAC, default_input=None, default_output=None)
     for channels in ("maxInputChannels", "maxOutputChannels"):
         for listed in listing(mac, channels, None):
             assert device_index(mac, listed.name, channels) is not None
@@ -86,14 +86,14 @@ def test_every_name_listed_is_a_name_the_opener_finds_whatever_its_characters() 
 def test_a_mac_with_no_default_marks_none_and_a_device_without_a_name_is_not_listed() -> None:
     bare = Listing(
         [{"maxInputChannels": 1, "maxOutputChannels": 1}, device("Studio Display Microphone", 1, 0)],
-        heard=None,
-        played=None,
+        default_input=None,
+        default_output=None,
     )
     assert listing(bare, "maxInputChannels", default_input(bare)) == (Listed("Studio Display Microphone", False),)
 
 
 def test_devices_prints_what_can_be_heard_on_then_what_can_be_played_on(capsys: pytest.CaptureFixture[str]) -> None:
-    mac = Listing(MAC, heard=CURLY, played="MacBook Pro Speakers")
+    mac = Listing(MAC, default_input=CURLY, default_output="MacBook Pro Speakers")
     assert cli.list_devices(lambda: mac) == 0
     assert capsys.readouterr().out == (
         f"To hear on:\n  MacBook Pro Microphone\n  {CURLY} (default)\nTo play on:\n  MacBook Pro Speakers (default)\n  {CURLY}\n"
@@ -102,7 +102,10 @@ def test_devices_prints_what_can_be_heard_on_then_what_can_be_played_on(capsys: 
 
 
 def test_a_side_with_no_device_prints_none(capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli.list_devices(lambda: Listing([device("Speakers", 0, 2)], heard=None, played="Speakers")) == 0
+    assert (
+        cli.list_devices(lambda: Listing([device("Speakers", 0, 2)], default_input=None, default_output="Speakers"))
+        == 0
+    )
     assert capsys.readouterr().out == "To hear on:\n  none\nTo play on:\n  Speakers (default)\n"
 
 
@@ -117,7 +120,7 @@ def test_devices_fails_naming_the_install_when_portaudio_cannot_be_loaded(capsys
 
 
 def test_only_portaudios_own_no_default_reads_as_none_whichever_side() -> None:
-    bare = Listing([], heard=None, played=None)
+    bare = Listing([], default_input=None, default_output=None)
     assert default_input(bare) is None
     assert default_output(bare) is None
     refusing = cast(
@@ -133,7 +136,9 @@ def test_only_portaudios_own_no_default_reads_as_none_whichever_side() -> None:
 
 
 def test_two_devices_of_one_name_list_once_since_a_name_opens_the_first() -> None:
-    twins = Listing([device("USB Headset", 1, 2), device("USB Headset", 1, 2)], heard="USB Headset", played=None)
+    twins = Listing(
+        [device("USB Headset", 1, 2), device("USB Headset", 1, 2)], default_input="USB Headset", default_output=None
+    )
     assert listing(twins, "maxInputChannels", default_input(twins)) == (Listed("USB Headset", True),)
 
 
@@ -150,7 +155,7 @@ def test_devices_fails_without_a_traceback_when_portaudio_loads_but_will_not_sta
 
 
 def test_portaudio_is_ended_even_when_it_cannot_say_its_defaults() -> None:
-    mac = Listing(MAC, heard=None, played=None)
+    mac = Listing(MAC, default_input=None, default_output=None)
 
     def refuse() -> object:
         raise OSError(-9999, "Unanticipated host error")

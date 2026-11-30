@@ -18,8 +18,8 @@ from hands.voice import longpoll
 from hands.voice.conversationpage import Conversation, conversation_routes
 from hands.voice.tool import audited, tool
 
-KEY = "the-phones-key"
-KEYED = {"Authorization": f"Bearer {KEY}"}
+TOKEN = "the-phones-token"
+BEARING = {"Authorization": f"Bearer {TOKEN}"}
 MORNING = datetime(2026, 10, 6, 9, 0, tzinfo=UTC)
 
 
@@ -49,7 +49,7 @@ async def page(tmp_path: Path) -> AsyncGenerator[Page]:
         typed.append(text)
 
     app = web.Application()
-    app.add_routes(conversation_routes(SYSTEM, Conversation(tmp_path / "audit"), typing, KEY, recorded.append))
+    app.add_routes(conversation_routes(SYSTEM, Conversation(tmp_path / "audit"), typing, TOKEN, recorded.append))
     client = TestClient(TestServer(app))
     await client.start_server()
     yield Page(client, log, recorded, typed)
@@ -72,7 +72,7 @@ async def test_the_conversation_is_what_the_user_and_hands_said_and_each_tool_ha
     page.log.record(Transcribed("switch to the wake word"))
     assert "trigger" in await audited(SYSTEM, tool(set_trigger), page.log.record).body(trigger="wake word")
     page.log.record(Replied("Okay. Say Hey Jarvis, then what you want.", False))
-    read = await page.client.get("/conversation/moments", headers=KEYED)
+    read = await page.client.get("/conversation/moments", headers=BEARING)
     assert read.status == 200
     body = await read.json()
     assert [(moment["kind"], moment["heading"], moment["text"]) for moment in body["shown"]["moments"]] == [
@@ -93,7 +93,7 @@ async def test_a_tool_call_that_failed_says_why(page: Page) -> None:
         return {"error": "no such session"}
 
     await audited(SYSTEM, tool(refused), page.log.record).body()
-    body = await (await page.client.get("/conversation/moments", headers=KEYED)).json()
+    body = await (await page.client.get("/conversation/moments", headers=BEARING)).json()
     assert [moment["text"] for moment in body["shown"]["moments"]] == ["{}\nfailed: no such session"]
 
 
@@ -111,16 +111,16 @@ async def test_a_tool_call_cut_off_says_so(page: Page) -> None:
     call.cancel()
     with pytest.raises(asyncio.CancelledError):
         await call
-    body = await (await page.client.get("/conversation/moments", headers=KEYED)).json()
+    body = await (await page.client.get("/conversation/moments", headers=BEARING)).json()
     assert [moment["text"] for moment in body["shown"]["moments"]] == ["{}\ncancelled"]
 
 
 @pytest.mark.outside
 async def test_a_read_that_has_seen_the_conversation_waits_for_it_to_change(page: Page) -> None:
     page.log.record(Transcribed("what time is it"))
-    first = await (await page.client.get("/conversation/moments", headers=KEYED)).json()
+    first = await (await page.client.get("/conversation/moments", headers=BEARING)).json()
     waiting = asyncio.create_task(
-        page.client.get("/conversation/moments", params={"seen": str(first["seen"])}, headers=KEYED)
+        page.client.get("/conversation/moments", params={"seen": str(first["seen"])}, headers=BEARING)
     )
     await asyncio.sleep(longpoll.POLL_SECONDS * 3)
     assert not waiting.done()
@@ -135,7 +135,7 @@ async def test_a_read_whose_conversation_never_changes_is_answered_with_it_as_it
     page: Page, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(longpoll, "WAIT_SECONDS", 0.3)
-    read = await page.client.get("/conversation/moments", params={"seen": "0"}, headers=KEYED)
+    read = await page.client.get("/conversation/moments", params={"seen": "0"}, headers=BEARING)
     body = await read.json()
     assert ({**body, "now": None}, isinstance(body["now"], float)) == (
         {"seen": 0, "waits": 0.3, "now": None, "shown": {"moments": []}},
@@ -164,7 +164,7 @@ async def test_the_conversation_is_read_on_across_the_segments_the_log_rolls_to(
 
 @pytest.mark.outside
 @pytest.mark.parametrize("path", ["/conversation/moments", "/conversation/typed"])
-async def test_a_request_without_the_phones_key_is_refused_and_says_why(page: Page, path: str) -> None:
+async def test_a_request_without_the_phones_token_is_refused_and_says_why(page: Page, path: str) -> None:
     page.log.record(Transcribed("the secret plan"))
     refused = await page.client.request(
         "GET" if path.endswith("moments") else "POST",
@@ -176,13 +176,13 @@ async def test_a_request_without_the_phones_key_is_refused_and_says_why(page: Pa
     assert "the secret plan" not in await refused.text()
     [event] = page.events("conversation.read" if path.endswith("moments") else "conversation.typed")
     assert event.outcome == "failed"
-    assert "without the phone's key" in str(event.error)
+    assert "without the phone's token" in str(event.error)
     assert page.typed == []
 
 
 @pytest.mark.outside
 async def test_a_read_that_says_what_it_has_seen_in_no_number_is_refused(page: Page) -> None:
-    refused = await page.client.get("/conversation/moments", params={"seen": "lots"}, headers=KEYED)
+    refused = await page.client.get("/conversation/moments", params={"seen": "lots"}, headers=BEARING)
     assert refused.status == 400
     [event] = page.events("conversation.read")
     assert event.outcome == "failed"
@@ -190,7 +190,7 @@ async def test_a_read_that_says_what_it_has_seen_in_no_number_is_refused(page: P
 
 @pytest.mark.outside
 async def test_words_typed_are_handed_to_the_voice_and_counted(page: Page) -> None:
-    sent = await page.client.post("/conversation/typed", json={"text": "  run the tests \n"}, headers=KEYED)
+    sent = await page.client.post("/conversation/typed", json={"text": "  run the tests \n"}, headers=BEARING)
     assert sent.status == 202
     assert page.typed == ["run the tests"]
     [event] = page.events("conversation.typed")
@@ -201,7 +201,7 @@ async def test_words_typed_are_handed_to_the_voice_and_counted(page: Page) -> No
 @pytest.mark.parametrize("body", [b'{"text": "   "}', b'{"words": "hi"}', b'"hi"', b"hi", b'{"text": "\xff"}'])
 async def test_words_typed_that_are_none_are_refused_and_handed_to_nobody(page: Page, body: bytes) -> None:
     refused = await page.client.post(
-        "/conversation/typed", data=body, headers={**KEYED, "Content-Type": "application/json"}
+        "/conversation/typed", data=body, headers={**BEARING, "Content-Type": "application/json"}
     )
     assert refused.status == 400
     assert page.typed == []

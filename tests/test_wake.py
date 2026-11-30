@@ -1,4 +1,4 @@
-"""The wake word: saying it opens a turn with no key, end-of-turn detection closes it, and the detector hears the
+"""The wake word: saying it opens a turn with no push-to-talk, end-of-turn detection closes it, and the detector hears the
 room while hands speaks as while it is quiet."""
 
 import ast
@@ -12,17 +12,18 @@ import pytest
 from conftest import hearing_with, model_facts, patiently
 from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.metrics.metrics import TurnMetricsData
-from speech import quiet, spoken
+from speech import silence, spoken
 
 from hands.clock import SYSTEM
 from hands.fanout import Fanout
 from hands.sessions.wide import WideEvent, begun, unit
-from hands.voice.desk import AnswerWindowOpened, Leveled, Made, Served, Woken
-from hands.voice.engaged import drive
-from hands.voice.engaged import loaded as ears_loaded
+from hands.voice.desk import FollowUpWindowOpened, Made, ModeChanged, Served, Woken
+from hands.voice.deskdriver import drive
+from hands.voice.deskdriver import loaded as models_loaded
+from hands.voice.floorcontrol import Move
 from hands.voice.handsvoice import HandsVoice
-from hands.voice.listening import Levels
-from hands.voice.shortcut import KeyEvent, Move
+from hands.voice.listening import ListeningModes
+from hands.voice.pushtotalk import KeyEvent
 from hands.voice.wake import SAMPLE_RATE, WakeWord, listening, loaded
 from hands.voice.wakemodels import PRETRAINED, Files, WakeModels
 from hands.voice.wakeword import THRESHOLD, Pretrained, Trained, Word
@@ -52,14 +53,14 @@ async def untapped(into: Callable[[KeyEvent], None]) -> AsyncGenerator[None]:
     yield
 
 
-async def wake_word_level() -> Levels:
-    # The run starts at the wake word, which the desk listens at once its models are loaded.
-    return Levels("wake word")
+async def wake_word_mode() -> ListeningModes:
+    # The run starts in wake word mode, which the desk listens in once its models are loaded.
+    return ListeningModes("wake word")
 
 
 class Serving:
-    """What the desk does, served: each move it makes, and each level it arrives at, the audio heard once it is at the
-    wake word's. Hands never speaks here, so no answer window opens."""
+    """What the desk does, served: each move it makes, and each listening mode it changes to, the audio heard once it is
+    in wake word mode. Hands never speaks here, so no follow-up window opens."""
 
     def __init__(self) -> None:
         self.reached = asyncio.Event()
@@ -69,13 +70,13 @@ class Serving:
         match act:
             case Made(move=move):
                 self.made.append(move)
-            case Leveled():
+            case ModeChanged():
                 self.reached.set()
-            case AnswerWindowOpened():
-                raise AssertionError(f"an answer window opened though hands never spoke: {act}")
+            case FollowUpWindowOpened():
+                raise AssertionError(f"an follow-up window opened though hands never spoke: {act}")
 
 
-async def test_the_wake_word_opens_turns_with_no_key_and_off_stops_the_desk_listening() -> None:
+async def test_the_wake_word_opens_turns_with_no_push_to_talk_and_off_stops_the_desk_listening() -> None:
     audio: asyncio.Queue[bytes] = asyncio.Queue()
     served = Serving()
     events: list[WideEvent] = []
@@ -92,7 +93,7 @@ async def test_the_wake_word_opens_turns_with_no_key_and_off_stops_the_desk_list
     async def woken(heard: bytes, begun: bool) -> Woken | None:
         return Woken(SYSTEM.now(), over_hands=False, built_in=False) if heard == b"w" else None
 
-    levels = await wake_word_level()
+    modes = await wake_word_mode()
     driving = asyncio.create_task(
         drive(
             SYSTEM,
@@ -100,7 +101,7 @@ async def test_the_wake_word_opens_turns_with_no_key_and_off_stops_the_desk_list
             overheard,
             hearing_with(ScriptedEars(), woken),
             Fanout[HandsVoice]().subscribed,
-            levels,
+            modes,
             served,
             events.append,
         )
@@ -111,7 +112,7 @@ async def test_the_wake_word_opens_turns_with_no_key_and_off_stops_the_desk_list
         audio.put_nowait(each)
     async with asyncio.timeout(1.0):
         await patiently(lambda: len(served.made) >= 7, lambda: len(served.made))
-    deafening = asyncio.create_task(levels.choose("off", "tool"))
+    deafening = asyncio.create_task(modes.choose("off", "tool"))
     async with asyncio.timeout(1.0):
         await patiently(lambda: len(served.made) >= 8, lambda: len(served.made))
     assert await deafening == "wake word"
@@ -121,7 +122,7 @@ async def test_the_wake_word_opens_turns_with_no_key_and_off_stops_the_desk_list
     assert served.made == ["listen", "arm", "start", "stop", "arm", "start", "stop", "deafen"]
     desk = [event for event in events if event.event == "desk"]
     assert [
-        (event.facts["level"], event.outcome, dict(event.counts)["start"], dict(event.counts)["by_wake_word"])
+        (event.facts["listening_mode"], event.outcome, dict(event.counts)["start"], dict(event.counts)["by_wake_word"])
         for event in desk
     ] == [
         ("off", "ok", 0, 1),
@@ -190,7 +191,7 @@ async def files_of(models: Path, word: Word) -> Files:
 
 def said(asked: str) -> bytes:
     """What is `asked`, with a second of silence either side."""
-    return quiet(1.0) + spoken(asked) + quiet(1.0)
+    return silence(1.0) + spoken(asked) + silence(1.0)
 
 
 def wakes(word: WakeWord, audio: bytes) -> bool:
@@ -264,7 +265,7 @@ async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_
 ) -> None:
     """Silero, Smart Turn, and the wake word's model, real, on macOS's own voice: Smart Turn's verdict on what was asked
     sends the turn, not the silence after it, and not the pause after the wake word."""
-    audio = said(asked) + quiet(4.0)
+    audio = said(asked) + silence(4.0)
     served = Serving()
     events: list[WideEvent] = []
 
@@ -279,7 +280,7 @@ async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_
         yield buffers()
 
     async with (
-        ears_loaded(SYSTEM, SAMPLE_RATE, events.append, "desk.loaded") as turn_detector,
+        models_loaded(SYSTEM, SAMPLE_RATE, events.append, "desk.loaded") as turn_detector,
         loaded(SYSTEM, SAMPLE_RATE, await files_of(models, Pretrained()), Pretrained(), events.append) as word,
     ):
         driving = asyncio.create_task(
@@ -289,7 +290,7 @@ async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_
                 overheard,
                 hearing_with(turn_detector, listening(SYSTEM, word, lambda: False, lambda: False, events.append)),
                 Fanout[HandsVoice]().subscribed,
-                await wake_word_level(),
+                await wake_word_mode(),
                 served,
                 events.append,
             )
@@ -304,7 +305,7 @@ async def test_what_is_asked_after_the_wake_word_is_judged_whether_asked_in_one_
     # its facts carry.
     judged = [event.facts for event in events if event.event == "desk.judged"]
     assert [facts["complete"] for facts in judged] == [True], judged
-    [desk] = [event for event in events if event.event == "desk" and event.facts["level"] == "wake word"]
+    [desk] = [event for event in events if event.event == "desk" and event.facts["listening_mode"] == "wake word"]
     assert dict(desk.counts)["ended_on_silence"] == 0
 
 

@@ -44,7 +44,7 @@ class Spoken(FrameProcessor):
         self.frames: list[Frame] = []
         # While set, a marker is not played, as when what is ahead of it is still being said.
         self.holding = False
-        # How many key releases have passed the stage, the ones it was told to throw away included.
+        # How many clip releases have passed the stage, the ones it was told to throw away included.
         self.releases = 0
         # How many of the user's turns have stopped past the stage.
         self.stops = 0

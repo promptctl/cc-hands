@@ -1,9 +1,9 @@
 """The Mac's own microphone and speakers, deciding what the pipeline hears at the moment sound is captured.
 
 Two sounds must not reach the pipeline as the user's voice. The first is anything
-captured while the key is up. Pipecat's input filter decides that when the event
+captured while the gate is up. Pipecat's input filter decides that when the event
 loop gets to a frame, tens of milliseconds after capture, so a press passes audio
-recorded before it; the key is read in the capture callback instead. The second is
+recorded before it; the gate is read in the capture callback instead. The second is
 the pipeline's own speech, which crosses the room from the speakers: an interruption
 stops new audio reaching the speaker within a few milliseconds, but what was already
 written still plays for about 185 ms (measured 2026-09-14, MacBook Pro speakers and
@@ -88,10 +88,10 @@ from hands.voice.devicechoice import (
     placed,
 )
 from hands.voice.echo import COUNTS, SAMPLE_BYTES, Echo, frame_bytes, seconds
+from hands.voice.floorcontrol import FloorControl, Framed
 from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice, Spoken
 from hands.voice.phone import Phone
 from hands.voice.portaudio import Channels, Lists, default_input, device_index, name_of
-from hands.voice.ptt import Framed, PushToTalk
 from hands.voice.synthesis import Chunker, Chunking, Ended, Made, Piece, SpeakingIn, Syntheses, Synthesis, Taken
 from hands.voice.turnstop import TurnOpened
 
@@ -399,7 +399,7 @@ class Speaker(LocalAudioOutputTransport):
         self,
         py_audio: pyaudio.PyAudio,
         params: LocalAudioTransportParams,
-        key: PushToTalk,
+        floor_control: FloorControl,
         phone: Phone,
         echo: Echo,
         record: Record,
@@ -408,8 +408,8 @@ class Speaker(LocalAudioOutputTransport):
         deaf: Callable[[], bool],
     ) -> None:
         super().__init__(py_audio, params)
-        self._key = key
-        # Whether the desk has no microphone to hear an answer with, read as hands falls quiet.
+        self._floor_control = floor_control
+        # Whether the desk has no microphone to hear an answer with, read as hands stops speaking.
         self._deaf = deaf
         self._phone = phone
         self._choice = choice
@@ -639,7 +639,7 @@ class Speaker(LocalAudioOutputTransport):
     def _spoken_to(self) -> Spoken:
         """Where hands spoke, as its speech stops: where the gate says hands is, and at the desk, whether a microphone is
         there to hear an answer."""
-        match self._key.gate.place:
+        match self._floor_control.gate.place:
             case "phone":
                 return "phone"
             case "desk":
@@ -650,7 +650,7 @@ class Speaker(LocalAudioOutputTransport):
         # [LAW:one-source-of-truth] the gate says where hands is, read as each frame is written: a reply carries on at
         # the place the user has moved to. The phone's earbuds keep its microphone clear, so the canceller is not told.
         synthesis = self._of(frame)
-        match self._key.gate.place:
+        match self._floor_control.gate.place:
             case "phone":
                 if frame.audio.count(0) != len(frame.audio):
                     self.sounded_at = self._clock.now()
@@ -688,14 +688,14 @@ class Speaker(LocalAudioOutputTransport):
     def cue(self, cue: Cue) -> Played:
         """Hand a turn's cue to the stream attached now, ahead of the pipeline's next chunk, and not wait for it to play.
 
-        [LAW:no-ambient-temporal-coupling] the talk key's edge calls this, and the key's next move never waits on the
+        [LAW:no-ambient-temporal-coupling] a turn's edge calls this, and the gate's next move never waits on the
         speaker, which a reopen holds for seconds. A cue belongs to the moment of its edge: with no stream attached
         there is nothing to play it on, and a tone that fails to play loses only the tone.
 
         It moves `sounded_at`, since it is sound given to the speaker, and the canceller is given it as the device plays
         it, like all the speaker's sound, so a word said over the tone that opens a turn reaches Whisper without the tone.
         """
-        match self._key.gate.place, self._attached.is_set():
+        match self._floor_control.gate.place, self._attached.is_set():
             case "phone", _:
                 self.sounded_at = self._clock.now()
                 # Not waited for, as a cue given to the desk's writer thread is not.
@@ -717,27 +717,27 @@ class Speaker(LocalAudioOutputTransport):
                 return "desk"
 
 
-class KeyedMicrophone(LocalAudioInputTransport):
-    """The pipeline's audio input: the local microphone, through the echo canceller and silent while the key is up, or
+class GatedMicrophone(LocalAudioInputTransport):
+    """The pipeline's audio input: the local microphone, through the echo canceller and silent while the gate is up, or
     the phone's microphone while hands is at the phone, delivered in order with the gate writes."""
 
     def __init__(
         self,
         py_audio: pyaudio.PyAudio,
         params: LocalAudioTransportParams,
-        key: PushToTalk,
+        floor_control: FloorControl,
         echo: Echo,
         record: Record,
         clock: Clock,
         choice: Choice,
     ) -> None:
-        # [LAW:parse-dont-validate] `_forward` pushes the key's stream as it is, never through Pipecat's audio task, so a
+        # [LAW:parse-dont-validate] `_forward` pushes the gate's stream as it is, never through Pipecat's audio task, so a
         # param that configures that task is refused here rather than ignored.
         if params.audio_in_filter is not None or not params.audio_in_passthrough:
-            raise ValueError("the keyed microphone forwards the key's stream unfiltered, and always passes it through")
+            raise ValueError("the gated microphone forwards the gate's stream unfiltered, and always passes it through")
         super().__init__(py_audio, params)
         self._clock = clock
-        self._key = key
+        self._floor_control = floor_control
         self._choice = choice
         # The canceller the first stream is opened with; each stream after it is opened with its own.
         self._echo = echo
@@ -825,7 +825,7 @@ class KeyedMicrophone(LocalAudioInputTransport):
                 count(**opened.echo.counts())
 
     def overheard(self) -> AbstractAsyncContextManager[AsyncIterator[bytes]]:
-        """Every buffer the desk's microphone captures while open, heard through the echo canceller whatever the key
+        """Every buffer the desk's microphone captures while open, heard through the echo canceller whatever the gate
         says, and silent while hands is at the phone: what a trigger listens to for when to open and close the turn."""
         return self._overheard.subscribed()
 
@@ -837,16 +837,16 @@ class KeyedMicrophone(LocalAudioInputTransport):
     @override
     async def set_transport_ready(self, frame: StartFrame) -> None:
         # [LAW:single-enforcer] `_forward` is the pipeline's one audio input path, so Pipecat's audio task, which this
-        # hook starts as the transport starts, is not started: no queue sits unfed beside the key's stream for a later
+        # hook starts as the transport starts, is not started: no queue sits unfed beside the gate's stream for a later
         # change to push into. Pipecat's pause on a StopFrame would start one; hands sends no StopFrame.
         pass
 
     async def _forward(self) -> None:
-        # [LAW:no-ambient-temporal-coupling] one path for both inputs' frames and the gate writes, in the order the key
-        # enqueued them. Not Pipecat's audio queue: a gate write is not audio and cannot join it. The key's stream is
-        # consumed once, here, from the key's first write on.
+        # [LAW:no-ambient-temporal-coupling] one path for both inputs' frames and the gate writes, in the order floor
+        # control enqueued them. Not Pipecat's audio queue: a gate write is not audio and cannot join it. The gate's stream
+        # is consumed once, here, from its first write on.
         try:
-            async with aclosing(self._key.frames()) as frames:
+            async with aclosing(self._floor_control.frames()) as frames:
                 async for frame in frames:
                     await self.push_frame(frame)
         except Exception as error:
@@ -890,7 +890,7 @@ class KeyedMicrophone(LocalAudioInputTransport):
         self, echo: Echo, in_data: bytes, frame_count: int, time_info: object, status: int
     ) -> tuple[None, int]:
         # [LAW:no-ambient-temporal-coupling] decided on the audio thread, not when the event loop gets to the frame.
-        # [LAW:dataflow-not-control-flow] every buffer goes through the canceller, key up or down and at either place:
+        # [LAW:dataflow-not-control-flow] every buffer goes through the canceller, whatever the gate says and at either place:
         # it keeps learning the room, and takes the speaker's sound in step with it.
         try:
             cancelled = echo.cancel(in_data, self._sample_rate, self._params.audio_in_channels)
@@ -902,7 +902,7 @@ class KeyedMicrophone(LocalAudioInputTransport):
         # [LAW:single-enforcer] the gate alone decides which input the pipeline and the wake-word trigger receive:
         # while hands is at the phone, no desk frame enters the pipeline, so its input is the phone's unbroken, and the
         # trigger receives silence of the same length, so sound in the room opens nothing.
-        match self._key.captured(
+        match self._floor_control.captured(
             "desk", cancelled.audio, in_data, cancelled.reference, self._sample_rate, self._params.audio_in_channels
         ):
             case Framed():
@@ -932,14 +932,14 @@ class Devices:
         return hears_nothing(self.input)
 
 
-class KeyedAudioTransport(LocalAudioTransport):
-    """`LocalAudioTransport` with the keyed microphone and the speaker, joined by the echo canceller of the streams open."""
+class GatedAudioTransport(LocalAudioTransport):
+    """`LocalAudioTransport` with the gated microphone and the speaker, joined by the echo canceller of the streams open."""
 
     def __init__(
         self,
         clock: Clock,
         params: LocalAudioTransportParams,
-        key: PushToTalk,
+        floor_control: FloorControl,
         phone: Phone,
         record: Record,
         echo: Echo,
@@ -968,13 +968,13 @@ class KeyedAudioTransport(LocalAudioTransport):
         # devices' room from nothing and holds none of the old one's sound.
         self._next_echo = next_echo
         self._speaker = Speaker(
-            self._pyaudio, params, key, phone, echo, record, clock, choices.output, lambda: self.deaf
+            self._pyaudio, params, floor_control, phone, echo, record, clock, choices.output, lambda: self.deaf
         )
-        self._microphone = KeyedMicrophone(self._pyaudio, params, key, echo, record, clock, choices.input)
+        self._microphone = GatedMicrophone(self._pyaudio, params, floor_control, echo, record, clock, choices.input)
         self._portaudio = portaudio
 
     @override
-    def input(self) -> KeyedMicrophone:
+    def input(self) -> GatedMicrophone:
         return self._microphone
 
     @override

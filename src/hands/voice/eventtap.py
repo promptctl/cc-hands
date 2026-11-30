@@ -1,6 +1,6 @@
 # PyObjC ships no type stubs and loads its names lazily, so a static check cannot see them; this file is the only one
 # that touches Quartz.
-"""The talk key's edge: Right Shift, and every other key, as macOS reports them from whichever app has focus.
+"""The event tap: Right Shift, and every other key, as macOS reports them from whichever app has focus.
 
 A listen-only event tap: it sees keys and never holds one back, so Shift keeps working as Shift in every app. macOS
 shows it keys only with the Input Monitoring grant, which belongs to the app hands runs in, the terminal; without the
@@ -15,7 +15,7 @@ import Quartz
 from loguru import logger
 
 from hands.clock import Clock
-from hands.voice.shortcut import CommandPressed, CommandReleased, Instant, KeyEvent, OtherInput, Pressed, Released
+from hands.voice.pushtotalk import CommandPressed, CommandReleased, Instant, KeyEvent, OtherInput, Pressed, Released
 
 # kVK_RightShift. Its presses and releases arrive as flag changes, not key downs, as every modifier's do.
 RIGHT_SHIFT = 60
@@ -86,7 +86,7 @@ def tap(clock: Clock, heard: Callable[[KeyEvent], None]) -> Callable[[], None]:
         if kind in SWITCHED_OFF:
             # [LAW:no-silent-failure] a release may have gone by unseen, so it is taken as one: a turn in progress is sent,
             # not left open, and the tap is switched back on. Nothing in hands switches the tap off, so this is always macOS.
-            logger.warning("macOS switched the talk key's tap off; a turn in progress is sent, and the tap is back on")
+            logger.warning("macOS switched the event tap off; a turn in progress is sent, and the tap is back on")
             Quartz.CGEventTapEnable(port, True)
             heard(Released())
         else:
@@ -121,7 +121,7 @@ def tap(clock: Clock, heard: Callable[[KeyEvent], None]) -> Callable[[], None]:
         # stopped, so no callback can run after the watch is over.
         Quartz.CFMachPortInvalidate(port)
 
-    watching = threading.Thread(target=watch, name="the talk key tap", daemon=True)
+    watching = threading.Thread(target=watch, name="the event tap", daemon=True)
     watching.start()
     run_loop = running.result()
 

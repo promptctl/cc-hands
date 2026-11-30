@@ -1,14 +1,15 @@
 """Where a phone reaches hands' page, and what it is reached with: this machine's tailnet name and LAN addresses, the
-certificate shown under each, and the phone's key.
+certificate shown under each, and the phone's token.
 
 A browser lets a page use the microphone only over HTTPS, so hands serves nothing else. Under its tailnet name it shows
 the certificate Tailscale issues for that name, which the phone trusts as it is; under any other address, a LAN one,
 it shows a self-signed certificate, which the phone is asked once to accept.
 
-The phone's key is a secret kept in the home and carried in the fragment of the page's address, which a browser never
+The phone's token is a secret kept in the home and carried in the fragment of the page's address, which a browser never
 sends with the page's request.
 """
 
+import contextlib
 import datetime
 import ipaddress
 import json
@@ -187,25 +188,33 @@ def own_certificate(clock: Clock, home: Home) -> tuple[Path, Path]:
     return cert, key
 
 
-def phone_key(clock: Clock, home: Home) -> str:
-    """The phone's key: made once, by whichever of hands and `hands phone` asks first, kept in the home, readable by the
+def phone_token(clock: Clock, home: Home) -> str:
+    """The phone's token: made once, by whichever of hands and `hands phone` asks first, kept in the home, readable by the
     user alone; raises Rejected where the file holds none."""
-    path = home.phone / "key"
+    path = home.phone / "token"
+    # [LAW:no-mode-explosion] exception: a hands from before the token had its name kept it as `key`, and a phone paired
+    # then carries it; it is moved to its name once, so that phone still connects. promptctl-voice-oalb.jny deletes this.
+    older = home.phone / "key"
+    if not path.exists() and older.exists():
+        # The other of hands and `hands phone`, asking at once, may have moved it already.
+        with contextlib.suppress(FileExistsError, FileNotFoundError):
+            os.link(older, path)
+        older.unlink(missing_ok=True)
     if not path.exists():
         made = _private(clock, path, clock.token(24).encode())
         try:
-            # [LAW:one-source-of-truth] a link, unlike a rename, never replaces: of two keys made at once, the first stands.
+            # [LAW:one-source-of-truth] a link, unlike a rename, never replaces: of two tokens made at once, the first stands.
             os.link(made, path)
         except FileExistsError:
             pass
         finally:
             made.unlink()
-    # [LAW:parse-dont-validate] a blank key would let in an offer that carries none.
+    # [LAW:parse-dont-validate] a blank token would let in an offer that carries none.
     match path.read_text().strip():
         case "":
-            raise Rejected(f"{path} holds no key; delete it, and hands makes a new one")
-        case key:
-            return key
+            raise Rejected(f"{path} holds no token; delete it, and hands makes a new one")
+        case token:
+            return token
 
 
 def lan_addresses() -> list[str]:
@@ -220,17 +229,17 @@ def lan_addresses() -> list[str]:
     ]
 
 
-def keyed_address(address: str, key: str) -> str:
-    """`address` carrying the phone's key, in the fragment, which a browser never sends: each page reads it there and
+def address_with_token(address: str, token: str) -> str:
+    """`address` carrying the phone's token, in the fragment, which a browser never sends: each page reads it there and
     sends it with its requests (hands.js)."""
-    return f"{address}#{key}"
+    return f"{address}#{token}"
 
 
-def page_urls(name: str | Untailed, lan: list[str], key: str) -> list[str]:
-    """Every address the phone can open the page at, the tailnet's name first, each carrying the key."""
+def page_urls(name: str | Untailed, lan: list[str], token: str) -> list[str]:
+    """Every address the phone can open the page at, the tailnet's name first, each carrying the token."""
     match name:
         case str():
             hosts = [name, *lan]
         case Untailed():
             hosts = lan
-    return [keyed_address(f"https://{host}:{PHONE_PORT}/", key) for host in hosts]
+    return [address_with_token(f"https://{host}:{PHONE_PORT}/", token) for host in hosts]

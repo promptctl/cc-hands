@@ -41,7 +41,7 @@ by the drafts ticket and **Dictation fidelity**.
 Several sessions share one ear. A permission request from one must come before a
 finished turn from another; three turns that finished while you were talking become
 one sentence; a request that is still pending is not announced again; nothing starts
-while your key is down; a session you have muted stays quiet; and when nothing has
+while push-to-talk is down; a session you have muted stays quiet; and when nothing has
 changed, nothing is said. Announce transitions, never states.
 
 Carried by the routing table, the per-session overlay, the priority queue, and the
@@ -95,7 +95,7 @@ mode 11).
 
 ## 7. Fast enough to feel like conversation
 
-The measured spike is 1.4 s from key release to first audio on a plain turn and
+The measured spike is 1.4 s from push-to-talk's release to first audio on a plain turn and
 4.3 s when a tool call is involved. The need is a bound that holds under load, and
 work that skips the model where the model adds nothing: a session finishing is a
 template, not a summary; steps are summarised while the turn runs, from the

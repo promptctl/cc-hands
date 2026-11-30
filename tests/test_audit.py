@@ -1125,7 +1125,7 @@ def test_a_brain_turn_is_written_with_what_was_in_front_as_the_user_asked_it_and
     path = tmp_path / "audit"
     log = AuditLog(path, clock=lambda: AT)
     for asker in (
-        UserAsked("screen", "shortcut", SessionInFront("iTerm2", SessionId("s1"), "hands, docs"), 4.2),
+        UserAsked("screen", "push-to-talk", SessionInFront("iTerm2", SessionId("s1"), "hands, docs"), 4.2),
         HandsAsked(),
     ):
         with unit("voice.turn", log.record, begun(SYSTEM)):
@@ -1134,7 +1134,7 @@ def test_a_brain_turn_is_written_with_what_was_in_front_as_the_user_asked_it_and
     assert user["facts"]["asker"] == {
         "type": "UserAsked",
         "modality": "screen",
-        "opened": "shortcut",
+        "opened": "push-to-talk",
         "front": {"type": "SessionInFront", "app": "iTerm2", "session": "s1", "name": "hands, docs"},
         "read_ms": 4.2,
     }

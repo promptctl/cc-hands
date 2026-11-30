@@ -401,10 +401,10 @@ async def test_an_edit_refused_on_its_home_names_every_refusal_at_once(
 def test_the_door_passes_a_home_whose_brain_is_refused_so_the_start_says_it_beside_the_survey(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
-    monkeypatch.setattr(talkkey, "granted", lambda: True)
+    monkeypatch.setattr(eventtap, "granted", lambda: True)
     _stale_shim(home)
     assert cli.door(home, LAID_OUT, UNMANAGED, {}, None, Start(False, VirtualClock())) == config.load(home)
 
@@ -563,14 +563,14 @@ def test_an_api_key_the_brain_settings_set_is_unanswered_as_claude_code_reads_it
 async def test_settings_that_do_not_parse_hide_none_of_the_homes_refusals_from_the_start_the_survey_or_an_edit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hands.voice import talkkey
+    from hands.voice import eventtap
 
     home = Home(tmp_path)
     mark = laid_out(home)
     _stale_shim(home)
     running = config.load(home)
     home.config.write_text("[llm\n")
-    monkeypatch.setattr(talkkey, "granted", lambda: True)
+    monkeypatch.setattr(eventtap, "granted", lambda: True)
     each = (str(home.config), "is not the shim this hands writes")
     # The start, refused at its door, before the settings name where the run is recorded, its event saying what the
     # preflight beside the settings found, as a start past its door says it.

@@ -101,7 +101,7 @@ def test_a_turn_is_closed_by_the_step_that_leaves_it_gone_or_replaced_and_by_no_
 
 def test_a_turn_asks_for_its_limit_and_a_wake_for_its_ask_too(monkeypatch: pytest.MonkeyPatch) -> None:
     # Each number is moved once, in its one place.
-    monkeypatch.setattr("hands.voice.shortcut.MAX_SPEECH_SECONDS", 30.0)
+    monkeypatch.setattr("hands.voice.pushtotalk.MAX_SPEECH_SECONDS", 30.0)
     monkeypatch.setattr("hands.voice.voiceturn.NO_INPUT_SECONDS", 2.0)
     assert deadlines(WAITING) == ((31.0, MaxSpeechTimeout(FIRST)), (3.0, NoInputTimeout(FIRST)))
     assert deadlines(SPEAKING) == ((31.0, MaxSpeechTimeout(FIRST)),)
@@ -211,7 +211,7 @@ async def test_a_wake_nothing_is_asked_after_is_dropped_when_the_ask_runs_out(mo
 
 
 async def test_a_turn_open_to_the_limit_is_sent_as_it_stands(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("hands.voice.shortcut.MAX_SPEECH_SECONDS", 3.0)
+    monkeypatch.setattr("hands.voice.pushtotalk.MAX_SPEECH_SECONDS", 3.0)
     clock = VirtualClock()
     owner = Owner(clock, ScriptedEars([]))
     await owner.hear(b"S")

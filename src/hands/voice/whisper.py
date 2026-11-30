@@ -1,4 +1,4 @@
-"""Whisper, the transcriber on the clip owner (`hands.voice.clipowner`): it transcribes each clip the key sent, whole, as it
+"""Whisper, the transcriber on the clip owner (`hands.voice.clipowner`): it transcribes each clip the gate sent, whole, as it
 ends (hands.voice.transcription), and those are the words a turn sends, none of them hands' own. A clip still open is
 heard by the streaming recognizer (`hands.voice.streaming`), whose words only cut.
 
@@ -40,9 +40,9 @@ _SILERO = files("pipecat.audio.vad.data") / "silero_vad.onnx"
 _FRAME = 512
 
 # The least confidence Silero has in its surest frame of a segment anyone spoke in. Whisper hears words where nobody spoke,
-# sure of them, whatever it is prompted with: unprompted, each of the user's 26 silent holds came back "Thank you." at -0.21 to
-# -0.61, and prompted with file names, the last of the names read back; a hold spoken in for 2 s and held silent for 35 s more
-# came back with "Thank you." heard from 30 s to 60 s, a stretch Silero was 0.024 sure of. Over the user's holds, every one
+# sure of them, whatever it is prompted with: unprompted, each of the user's 26 silent push-to-talk clips came back "Thank you." at -0.21 to
+# -0.61, and prompted with file names, the last of the names read back; a clip spoken in for 2 s and held silent for 35 s more
+# came back with "Thank you." heard from 30 s to 60 s, a stretch Silero was 0.024 sure of. Over the user's clips, every one
 # Silero was at most 0.23 sure of came back as a stock phrase ("Thank you.", "you", "Okay.", "I'm going to go ahead and do
 # it.") or nothing, and speech was 0.31 or more: distant voices 0.31 to 0.49, the quiet LibriVox reader 0.98, `say` 0.996
 # at any level down to -55 dBFS (promptctl-voice-i15t.a5s.x48).
@@ -86,7 +86,7 @@ class Whisper:
         self._line = SerialThread("Whisper")
 
     async def transcribed(self, clip: Clip, sound: Sound) -> str | None:
-        """The words a person said in a clip of the key's, prompted with the vocabulary as it is now; recorded, so "I spoke
+        """The words a person said in a clip the gate opened, prompted with the vocabulary as it is now; recorded, so "I spoke
         and nothing happened" can be looked into."""
         heard = await self._heard(clip.number, sound, await self._prompt())
         self._record(heard)
@@ -108,7 +108,7 @@ class Whisper:
 
         try:
             # Off the loop, the clip's decoding and its levels with it: the model runs for a third of a second a clip, and
-            # the speaker and the key go on meanwhile.
+            # the speaker and the gate go on meanwhile.
             scored = await self._line.settles(scored_unless_given_up)
         finally:
             given_up.set()

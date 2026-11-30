@@ -4,7 +4,7 @@ or low epic.
 
 It is served beside the phone's page, on its port and its addresses (`hands.voice.phonepage`), so a browser opens it
 from the address `hands phone` prints with `backlog?project=<directory>` on its path. The page is open to anyone who
-can reach the port; what it reads and moves is not: each request carries the phone's key, which the page takes from its
+can reach the port; what it reads and moves is not: each request carries the phone's token, which the page takes from its
 address's fragment as the phone's page does.
 
 [LAW:one-source-of-truth] the order is lit's: every read is the backlog lit lists, read fresh (`read_backlog`); a drop
@@ -57,7 +57,7 @@ from hands.sessions.backlog import (
 )
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import annotate, count, fail
-from hands.voice.keyed import keyed
+from hands.voice.bearerroute import bearer_only
 from hands.voice.summaries import Sighted, SummaryStore, sighting
 
 
@@ -195,7 +195,7 @@ def shown(read: Sighted | Untracked) -> dict[str, object]:
             return {"tracked": True, "levels": LEVELS, "items": [asdict(node) for node in nodes]}
 
 
-def backlog_routes(lit: Lit, store: SummaryStore, key: str, record: Record) -> list[web.RouteDef]:
+def backlog_routes(lit: Lit, store: SummaryStore, token: str, record: Record) -> list[web.RouteDef]:
     """The page, the read of a project's backlog, a drop that ranks one ticket next to another, a level that moves a
     ticket into its topic's epic for it, and a note left on a ticket as a lit comment.
 
@@ -215,7 +215,7 @@ def backlog_routes(lit: Lit, store: SummaryStore, key: str, record: Record) -> l
     async def page_served(_request: web.Request) -> web.Response:
         return web.Response(text=page, content_type="text/html", headers={"Cache-Control": "no-store"})
 
-    @keyed(lit.children.clock, "backlog.read", record, key, counts=("tickets", "summarised"))
+    @bearer_only(lit.children.clock, "backlog.read", record, token, counts=("tickets", "summarised"))
     async def read(request: web.Request) -> web.Response:
         try:
             project = parse_project(request.query.get("project"))
@@ -238,7 +238,7 @@ def backlog_routes(lit: Lit, store: SummaryStore, key: str, record: Record) -> l
     # find lit's store held by the other's write.
     writing: defaultdict[Path, asyncio.Lock] = defaultdict(asyncio.Lock)
 
-    @keyed(lit.children.clock, "backlog.ranked", record, key, counts=("tickets", "summarised"))
+    @bearer_only(lit.children.clock, "backlog.ranked", record, token, counts=("tickets", "summarised"))
     async def ranked(request: web.Request) -> web.Response:
         writes = Writes("not moved")
         return await writes.answered(ranking(writes, await request.read()))
@@ -254,7 +254,7 @@ def backlog_routes(lit: Lit, store: SummaryStore, key: str, record: Record) -> l
             )
             return web.json_response(shown(sighting(store, project, after)))
 
-    @keyed(lit.children.clock, "backlog.leveled", record, key)
+    @bearer_only(lit.children.clock, "backlog.leveled", record, token)
     async def leveled(request: web.Request) -> web.Response:
         writes = Writes("not leveled")
         return await writes.answered(leveling(writes, await request.read()))
@@ -323,7 +323,7 @@ def backlog_routes(lit: Lit, store: SummaryStore, key: str, record: Record) -> l
             # The page drew the press when it was made and redraws nothing, so a leveling that holds is answered with nothing more.
             return web.Response(status=204)
 
-    @keyed(lit.children.clock, "backlog.noted", record, key)
+    @bearer_only(lit.children.clock, "backlog.noted", record, token)
     async def noted(request: web.Request) -> web.Response:
         writes = Writes("not noted")
         return await writes.answered(noting(writes, await request.read()))

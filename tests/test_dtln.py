@@ -65,7 +65,7 @@ def test_with_no_delay_the_microphone_is_heard_as_it_was_and_the_model_is_not_ru
     assert np.allclose(out[Dtln.LATENCY :], microphone[: len(microphone) - Dtln.LATENCY], atol=1e-6)
 
 
-def test_the_model_begins_afresh_where_the_delay_moves_further_than_it_settles_and_not_before() -> None:
+def test_the_model_restarts_where_the_delay_moves_further_than_it_settles_and_not_before() -> None:
     seen: list[np.ndarray] = []
     dtln = Dtln(recording(seen))
     quiet = np.zeros(SHIFT * 4, np.float32)
@@ -78,7 +78,7 @@ def test_the_model_begins_afresh_where_the_delay_moves_further_than_it_settles_a
     assert began == [0, 4, 0, 0]
 
 
-def test_the_model_begun_afresh_reads_the_last_of_the_microphone_again_before_the_frame_it_is_given() -> None:
+def test_the_model_restarted_reads_the_last_of_the_microphone_again_before_the_frame_it_is_given() -> None:
     calls: list[int] = []
 
     def counting(microphone: np.ndarray, reference: np.ndarray, state: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -99,9 +99,7 @@ def test_the_model_begun_afresh_reads_the_last_of_the_microphone_again_before_th
     assert len(calls) == _REPLAYED + 4 + 4
 
 
-def test_the_model_begun_afresh_reads_the_microphone_again_from_silence_not_from_the_end_of_the_stream_it_left() -> (
-    None
-):
+def test_the_model_restarted_reads_the_microphone_again_from_silence_not_from_the_end_of_the_stream_it_left() -> None:
     first: list[float] = []
 
     def mask(microphone: np.ndarray, reference: np.ndarray, state: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

@@ -19,7 +19,7 @@ from hands.sessions.audit import SettingsEdited
 from hands.sessions.wide import WideEvent
 from hands.tasks import cancel_and_wait
 from hands.virtualclock import VirtualClock
-from hands.voice.listening import Levels
+from hands.voice.listening import ListeningModes
 
 NOW = datetime(2026, 10, 23, 12, 0, 0, tzinfo=UTC)
 FAILED = Failing("the namer", OSError("the disk is gone"))
@@ -74,7 +74,16 @@ class Launched:
             return Ended(None, 0)
 
         self.task = asyncio.create_task(
-            launch(lambda: run, Levels("off"), self.heart, lambda: (), unedited, self.recorded.append, run_start, clock)
+            launch(
+                lambda: run,
+                ListeningModes("off"),
+                self.heart,
+                lambda: (),
+                unedited,
+                self.recorded.append,
+                run_start,
+                clock,
+            )
         )
 
 
@@ -191,7 +200,7 @@ async def test_a_run_that_returns_with_no_cause_told_fails_saying_so(tmp_path: P
     with pytest.raises(LookupError, match="no cause told"):
         await launch(
             lambda: run,
-            Levels("off"),
+            ListeningModes("off"),
             heart,
             lambda: (),
             unedited,
@@ -284,7 +293,7 @@ async def test_a_settings_watch_that_raises_as_the_run_ends_fails_it_on_its_even
     with pytest.raises(ConnectionError, match="the device went away"):
         await launch(
             lambda: run,
-            Levels("off"),
+            ListeningModes("off"),
             heart,
             lambda: (),
             watch_that_closes_badly,

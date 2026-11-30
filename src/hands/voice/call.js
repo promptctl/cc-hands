@@ -1,7 +1,7 @@
 // The call: the shell's own (app.html), run once as the document loads and never mounted or unmounted, so a move between
 // the app's views is no move of the call's. It takes the elements of the shell's hero by id, and the transcript the Call view
 // (views/call.js) shows: the call writes it whether that view is shown or not.
-import {PAGE_OPEN, asked, carriesKey, wording} from "/hands.js";
+import {PAGE_OPEN, asked, carriesToken, wording} from "/hands.js";
 
 // This page's own name, made as it opened: a call it makes again after a drop is one hands knows for this page's.
 const PAGE = crypto.randomUUID();
@@ -455,7 +455,7 @@ async function connect(claim) {
   function ready(started, word, Ring) {
     made.listening = {phase: "ready", stop: started.stop, started, ring: new Ring(Math.round(word.preRollSeconds * audio.sampleRate)), phrase: word.phrase};
     tell({kind: "detector", state: "loaded", browser: BROWSER});
-    tell({kind: "level", level: "wake word"});
+    tell({kind: "mode", mode: "wake word"});
     refresh();
   }
   // hands is told as a wait begins and as it ends, not each time it asks again: a null `why` is hands having answered, after
@@ -472,13 +472,13 @@ async function connect(claim) {
     drawNote();
   }
   // [LAW:single-enforcer] the one way out of a detector's life while the call goes on: it is stopped, and a detector that was
-  // listening tells hands the phone no longer is, for hands holds the level the page last told it for as long as the call lasts.
+  // listening tells hands the phone no longer is, for hands holds the listening mode the page last told it for as long as the call lasts.
   // A call that ends is retired instead, for hands is at the desk again as that call goes.
   function leave(next) {
     const was = made.listening;
     was.stop();
     made.listening = next;
-    if (was.phase === "ready") tell({kind: "level", level: "off"});
+    if (was.phase === "ready") tell({kind: "mode", mode: "off"});
     refresh();
   }
   function failed(why) {
@@ -522,7 +522,7 @@ async function connect(claim) {
     const outcome = await asked(PAGE_OPEN, "POST", "/offer", {sdp: pc.localDescription.sdp, type: "offer", rate: audio.sampleRate, page: PAGE, claim}, OFFER_MS);
     if (made.ended) return;
     // hands declines a call made again while another page has the phone: that page is the one in the user's hand. What may
-    // pass (`transient`), as hands is restarted, is dialled again; a refusal of the page's key or its offer never passes.
+    // pass (`transient`), as hands is restarted, is dialled again; a refusal of the page's token or its offer never passes.
     switch (outcome.kind) {
       case "answered": await pc.setRemoteDescription(outcome.body); break;
       case "refused":
@@ -598,9 +598,9 @@ function place(claim) {
 
 function down(event) {
   event.preventDefault();
-  // A page whose address carries no key never takes the microphone for a call hands would refuse; whether a key it
+  // A page whose address carries no token never takes the microphone for a call hands would refuse; whether a token it
   // carries is the phone's is hands' to say.
-  if (!carriesKey) { say("Open this page from the address `hands phone` prints.", true); return; }
+  if (!carriesToken) { say("Open this page from the address `hands phone` prints.", true); return; }
   if (!call && !retry) { place("take"); return; }
   if (!call || call.channel.readyState !== "open" || held) return;
   talk.setPointerCapture(event.pointerId);

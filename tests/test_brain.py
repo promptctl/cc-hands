@@ -2171,7 +2171,7 @@ async def test_a_brain_that_never_turns_its_input_on_is_refused_with_what_it_sho
 
 
 @pytest.mark.outside
-async def test_a_conversation_the_brain_cannot_come_up_in_is_let_go_so_the_next_start_begins_anew(
+async def test_a_conversation_the_brain_cannot_come_up_in_is_let_go_so_the_next_start_begins_from_scratch(
     tmp_path: Path, fake_claude: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("hands.brain.process.START_SECONDS", 1.0)
@@ -2566,7 +2566,7 @@ async def test_the_run_starts_the_brain_beside_hands_mcp_server(
         lambda: "",
         unread,
         lambda: "screen",
-        lambda: "shortcut",
+        lambda: "push-to-talk",
         refocus,
         THROUGH,
         wire,
@@ -2606,7 +2606,7 @@ async def test_the_run_starts_the_brain_beside_hands_mcp_server(
         lambda: "",
         unread,
         lambda: "screen",
-        lambda: "shortcut",
+        lambda: "push-to-talk",
         refocus,
         THROUGH,
         wire,
@@ -2653,7 +2653,7 @@ async def test_the_brain_is_told_the_personality_the_run_was_configured_with(tmp
             lambda: "",
             unread,
             lambda: "screen",
-            lambda: "shortcut",
+            lambda: "push-to-talk",
             refocus,
             THROUGH,
             Wire(SYSTEM, lambda _observed: None),
@@ -2706,7 +2706,7 @@ async def test_a_brain_that_cannot_start_refuses_the_run_saying_why(tmp_path: Pa
             lambda: "",
             unread,
             lambda: "screen",
-            lambda: "shortcut",
+            lambda: "push-to-talk",
             refocus,
             THROUGH,
             Wire(SYSTEM, lambda _observed: None),
@@ -2759,7 +2759,7 @@ async def test_a_hands_built_without_its_fritter_refuses_the_run_naming_the_rebu
             lambda: "",
             unread,
             lambda: "screen",
-            lambda: "shortcut",
+            lambda: "push-to-talk",
             refocus,
             THROUGH,
             Wire(SYSTEM, lambda _observed: None),

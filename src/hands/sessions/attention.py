@@ -47,7 +47,14 @@ def _set(home: Home) -> Settings:
         raise Rejected(f"{home.attention} is not JSON: {error}") from error
     if not isinstance(read, dict):
         raise Rejected(f"{home.attention} says {written!r}, which is no setting of what hands says unprompted")
-    return _settings([(str(kind), str(level)) for kind, level in cast(dict[object, object], read).items()])
+    # [LAW:no-mode-explosion] exception: a hands from before do not disturb had its name wrote it as `quiet`; it is read
+    # under its name and written so once, so a do not disturb set then still holds. promptctl-voice-oalb.jny deletes this.
+    older = {"quiet": "do_not_disturb"}
+    kinds = [(str(kind), str(level)) for kind, level in cast(dict[object, object], read).items()]
+    settings = _settings([(older.get(kind, kind), level) for kind, level in kinds])
+    if any(kind in older for kind, _ in kinds):
+        set_attention(home, settings)
+    return settings
 
 
 def changed(attention: Attention, changes: Sequence[tuple[str, str]]) -> Attention:
@@ -90,7 +97,7 @@ def asked(home: Home, changes: Sequence[tuple[str, str]]) -> Attention:
 def _in_effect(home: Home) -> Settings:
     """What is set as the daemon acts on it: a file that cannot be read is in effect as the defaults, so a change is made
     to them and replaces it, and the readback, which says every setting, says what is set now. A file only a change can
-    mend would leave the user unable to quiet hands by voice."""
+    mend would leave the user unable to turn on do not disturb by voice."""
     try:
         return _set(home)
     except Rejected:
@@ -121,7 +128,7 @@ def _listed(parts: Sequence[str]) -> str:
 
 
 def described(attention: Attention) -> str:
-    """What is set, as a sentence a person can be read: each kind, then quiet, then what is spoken whatever is set."""
+    """What is set, as a sentence a person can be read: each kind, then do not disturb, then what is spoken whatever is set."""
     finished = {
         "off": "Finished turns wait until you ask, except a watched session's.",
         "brief": "I tell each finished turn in a few words.",
@@ -139,12 +146,14 @@ def described(attention: Attention) -> str:
         if told
         else "I tell none of Claude Code's other events."
     )
-    quiet = {
-        "on": "I'm keeping quiet for now: none of that is said until you let me talk again, and you can ask for any of it.",
+    do_not_disturb = {
+        "on": "Do not disturb is on: none of that is said until you turn it off, and you can ask for any of it.",
         "off": "",
-    }[attention.quiet]
+    }[attention.do_not_disturb]
     return " ".join(
-        part for part in (finished, progress, ended, hooks, quiet, "What needs your answer is always said.") if part
+        part
+        for part in (finished, progress, ended, hooks, do_not_disturb, "What needs your answer is always said.")
+        if part
     )
 
 
