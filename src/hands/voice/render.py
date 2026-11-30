@@ -22,7 +22,7 @@ from pipecat.workers.runner import WorkerRunner
 
 from hands.clock import Clock
 from hands.voice.clips import RATE, Samples, Synthesis, decoded
-from hands.voice.player import Unsaid
+from hands.voice.player import SkippedLine
 from hands.voice.synthesis import Made, SpeakingIn
 from hands.voice.voicechoice import Chosen
 from hands.voice.voices import Fetch, fetched, say, source
@@ -79,7 +79,7 @@ class _Heard(FrameProcessor):
                 self._formats.add((rate, channels))
             case Made() as made:
                 self.outcomes.put_nowait(self._rendered(made))
-            case Unsaid(line=line):
+            case SkippedLine(line=line):
                 self.outcomes.put_nowait(f"it said {line.text!r} as nothing")
             case _:
                 pass

@@ -18,7 +18,7 @@ import numpy as np
 from pipecat.audio.vad.silero import SileroOnnxModel
 
 from hands.clock import Clock
-from hands.sessions.audit import ClipHeard, Record, Unsaid
+from hands.sessions.audit import ClipHeard, DroppedSegment, Record
 from hands.sessions.wide import annotate
 from hands.threads import SerialThread
 from hands.voice import loads, mlxthread, transcription
@@ -97,7 +97,7 @@ class Whisper:
         vocabulary.
 
         A segment with no word in it is dropped, as are one the decoder repeated itself in, one Whisper only guessed at,
-        and one heard where Silero heard nobody speak: that is what Whisper makes of silence and noise. The rest are said,
+        and one heard where Silero heard nobody speak: those are Whisper's hallucinations, what it makes of silence and noise. The rest are said,
         every word of them. A clip with nothing said in it comes back with no segment.
         """
         # Set once nobody waits for this clip's transcription any more: the model is not run on it if it has yet to be.
@@ -113,7 +113,7 @@ class Whisper:
         finally:
             given_up.set()
         kept: list[transcription.Segment] = []
-        dropped: list[Unsaid] = []
+        dropped: list[DroppedSegment] = []
         for segment, voiced in scored:
             if (
                 _words(segment.text)
@@ -123,7 +123,7 @@ class Whisper:
             ):
                 kept.append(segment)
             else:
-                dropped.append(Unsaid(segment.text, segment.compression_ratio, segment.avg_logprob, voiced))
+                dropped.append(DroppedSegment(segment.text, segment.compression_ratio, segment.avg_logprob, voiced))
         return ClipHeard(clip, " ".join(segment.text for segment in kept) or None, tuple(dropped))
 
     def _scored(self, sound: Sound, prompt: str | None) -> list[tuple[transcription.Segment, float]]:

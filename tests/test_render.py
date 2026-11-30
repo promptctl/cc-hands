@@ -17,7 +17,7 @@ from hands.core.playback import hands_says
 from hands.sessions.wide import begun
 from hands.virtualclock import VirtualClock
 from hands.voice.clips import RATE, Synthesis
-from hands.voice.player import LineFrame, Unsaid
+from hands.voice.player import LineFrame, SkippedLine
 from hands.voice.render import NotRendered, Saying, render
 from hands.voice.spoken import SpokenForm
 from hands.voice.synthesis import Made, SpeakingIn
@@ -106,8 +106,8 @@ def of_another(synthesis: Synthesis) -> Sequence[Frame]:
     return [sound(0.1), Made(Synthesis(synthesis.voice, synthesis.text, synthesis.begun), 0.01, 0.1, None)]
 
 
-def unsaid(_: Synthesis) -> Sequence[Frame]:
-    return [Unsaid(hands_says("Hands here."))]
+def skipped(_: Synthesis) -> Sequence[Frame]:
+    return [SkippedLine(hands_says("Hands here."))]
 
 
 def errors(_: Synthesis) -> Sequence[Frame]:
@@ -122,7 +122,7 @@ def errors(_: Synthesis) -> Sequence[Frame]:
         (at_two_rates, "Hz"),
         (in_stereo, "Hz"),
         (of_another, "did not open"),
-        (unsaid, "as nothing"),
+        (skipped, "as nothing"),
         (errors, "the model raised"),
         (raises, "the filter raised"),
     ],

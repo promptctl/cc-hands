@@ -96,9 +96,9 @@ class Transcribed:
 
 
 @dataclass(frozen=True)
-class Unsaid:
-    """A segment Whisper transcribed and hands dropped as not said, with the scores it was dropped for: Whisper's two, and
-    how sure Silero was that anyone spoke in it, from 0 to 1."""
+class DroppedSegment:
+    """A segment Whisper transcribed and hands dropped as a hallucination, what Whisper makes of silence and noise, with
+    the scores it was dropped for: Whisper's two, and how sure Silero was that anyone spoke in it, from 0 to 1."""
 
     text: str
     compression_ratio: float
@@ -118,12 +118,12 @@ class Levels:
 
 @dataclass(frozen=True)
 class ClipHeard:
-    """What Whisper made of one clip: what it took as said, None where nothing was, and each segment it dropped as noise.
+    """What Whisper made of one clip: what it took as said, None where nothing was, and each segment it dropped as a hallucination.
     How loud the clip was is on its `clip` event, beside it."""
 
     clip: int
     said: str | None
-    dropped: tuple[Unsaid, ...]
+    dropped: tuple[DroppedSegment, ...]
 
 
 @dataclass(frozen=True)

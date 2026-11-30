@@ -156,7 +156,7 @@ async def test_a_segment_whisper_repeated_itself_in_or_only_guessed_at_is_not_sa
         (
             entry.clip,
             entry.said,
-            [(unsaid.text, unsaid.compression_ratio, unsaid.avg_logprob) for unsaid in entry.dropped],
+            [(segment.text, segment.compression_ratio, segment.avg_logprob) for segment in entry.dropped],
         )
         for entry in heard
     ] == [
@@ -166,7 +166,7 @@ async def test_a_segment_whisper_repeated_itself_in_or_only_guessed_at_is_not_sa
         (4, None, [(("and turnstop, " * 12).strip(), 17.1, -0.24)]),
         (5, "Okay.", []),
     ]
-    assert all(unsaid.voiced >= 0.25 for entry in heard for unsaid in entry.dropped)
+    assert all(segment.voiced >= 0.25 for entry in heard for segment in entry.dropped)
 
 
 async def test_a_clip_whisper_looped_in_primed_is_heard_again_unprimed_and_what_it_hears_then_is_said(
@@ -183,7 +183,7 @@ async def test_a_clip_whisper_looped_in_primed_is_heard_again_unprimed_and_what_
     assert [options["initial_prompt"] for _, options in model.asked[1:]] == ["authMiddleware", None]
     [heard] = [entry for entry in recorded if isinstance(entry, ClipHeard)]
     # The loop is recorded as dropped, so a clip primed to loop can be looked into.
-    assert [(unsaid.text, unsaid.compression_ratio) for unsaid in heard.dropped] == [("the build is green", 20.8)]
+    assert [(segment.text, segment.compression_ratio) for segment in heard.dropped] == [("the build is green", 20.8)]
 
 
 async def test_a_clip_whisper_loops_in_unprimed_too_says_nothing_and_records_both_loops(model: Model) -> None:
@@ -195,7 +195,7 @@ async def test_a_clip_whisper_loops_in_unprimed_too_says_nothing_and_records_bot
 
     assert said is None
     [heard] = [entry for entry in recorded if isinstance(entry, ClipHeard)]
-    assert [unsaid.compression_ratio for unsaid in heard.dropped] == [20.8, 17.1]
+    assert [segment.compression_ratio for segment in heard.dropped] == [20.8, 17.1]
 
 
 async def test_a_clip_whisper_did_not_loop_in_is_decoded_once(model: Model) -> None:
@@ -226,8 +226,8 @@ async def test_what_whisper_hears_where_nobody_spoke_is_not_said(model: Model) -
         await whisper.transcribed(clip(number), as_heard(audio)) for number, audio in ((1, SILENCE), (2, SPOKEN))
     ] == [None, "Thank you."]
     # Recorded with how sure Silero was that anyone spoke, so a turn that sent nothing says why.
-    [[unsaid], []] = [entry.dropped for entry in recorded if isinstance(entry, ClipHeard)]
-    assert (unsaid.text, unsaid.voiced < 0.1) == ("Thank you.", True)
+    [[segment], []] = [entry.dropped for entry in recorded if isinstance(entry, ClipHeard)]
+    assert (segment.text, segment.voiced < 0.1) == ("Thank you.", True)
 
 
 async def test_a_segment_is_heard_as_spoken_in_only_where_it_was_heard(
@@ -248,8 +248,8 @@ async def test_a_segment_is_heard_as_spoken_in_only_where_it_was_heard(
     monkeypatch.setattr(transcription, "segments", segments)
 
     assert await whisper.transcribed(clip(1), as_heard(SPOKEN + SILENCE * 40)) == "Create a ticket."
-    [[unsaid]] = [entry.dropped for entry in recorded if isinstance(entry, ClipHeard)]
-    assert (unsaid.text, unsaid.voiced < 0.1) == ("Thank you.", True)
+    [[segment]] = [entry.dropped for entry in recorded if isinstance(entry, ClipHeard)]
+    assert (segment.text, segment.voiced < 0.1) == ("Thank you.", True)
 
 
 async def test_a_quiet_stretch_longer_than_half_a_second_is_cut_to_it_before_whisper_hears_the_clip(
