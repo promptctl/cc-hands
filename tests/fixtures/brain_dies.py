@@ -31,7 +31,7 @@ async def main() -> None:
     parties = cli.parties_on(UNMANAGED)
     brain = (await cli.brain_start(parties)(launch, BrainSession(launch.session), SYSTEM, unrecorded)).brain
     # Its claude as the processes the brain was started on say, which the test waits to see gone.
-    print(brain.pane, brain.pid, _child_of(parties.processes.table(), brain.pid), flush=True)
+    print(brain.pane_pid, brain.pid, _child_of(parties.processes.table(), brain.pid), flush=True)
     _ = sys.stdin.buffer.readline()
     os._exit(0)
 

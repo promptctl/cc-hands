@@ -17,6 +17,8 @@ from hands.core.session import Keystroke
 from hands.core.tmux import Listed, Pane, Server, Unanswered
 from hands.sessions import child
 from hands.sessions.child import Children, Exited, Signalled
+from hands.sessions.payload import Rejected
+from hands.sessions.processes import Pid, parse_pid
 from hands.sessions.terminals import (
     Dead,
     Opened,
@@ -34,6 +36,8 @@ from hands.sessions.terminals import (
 _NO_SERVER = re.compile(rb"no server running on |error connecting to .* \(No such file or directory\)$")
 # What tmux says for a pane it holds none of, as one closed with its window (tmux 3.8).
 _NO_PANE = re.compile(rb"can't find pane: ")
+# What tmux says for a session it holds none of by the name it was given (tmux 3.6).
+_NO_SESSION = re.compile(rb"can't find session: ")
 # How long a server has to answer: one that does not is wedged.
 ANSWER_SECONDS = 2.0
 # How long tmux has to open a window, which may start its server first: one that does not is wedged.
@@ -41,10 +45,10 @@ OPEN_SECONDS = 5.0
 # What tmux says when the session a new one would be named for is there already (tmux 3.6): the contract's run against
 # tmux (tests/test_terminals_contract_tmux.py) opens two windows in one session, so a tmux that rewords it fails there.
 DUPLICATE = b"duplicate session"
-# tmux's -P answer to opening a window, in the format `_PRINTED` asks for: the socket of the server it opened in, which
-# tmux names by its real path, and the window's pane and its pid.
-_PRINTED = "#{socket_path} #{pane_id} #{pane_pid}"
-_OPENED = re.compile(rb"(?P<socket>/.+) (?P<pane>%\d+) (?P<pid>\d+)\n?")
+# tmux's -P answer to making a pane, in the format PRINTED asks for: the socket of the server it made it in, which tmux
+# names by its real path, and the pane's id and its process's pid.
+PRINTED = "#{socket_path} #{pane_id} #{pane_pid}"
+_PRINTED_PANE = re.compile(rb"(?P<socket>/.+) (?P<pane_id>%\d+) (?P<pane_pid>\d+)\n?")
 
 
 @dataclass(frozen=True)
@@ -61,6 +65,32 @@ class TmuxUnstarted:
     """tmux could not be run, so it did nothing, and why, as the OS said."""
 
     reason: str
+
+
+@dataclass(frozen=True)
+class Printed:
+    """A pane tmux made, as it printed it (-P, in PRINTED's format): the socket of its server, by its real path; its id
+    (`%12`); and the pid of the process it runs."""
+
+    socket: Path
+    pane_id: str
+    pane_pid: Pid
+
+
+def printed(out: bytes) -> Printed | None:
+    """[LAW:parse-dont-validate] The pane tmux printed, in PRINTED's format, or None where what it printed names none."""
+    if (said := _PRINTED_PANE.fullmatch(out)) is None:
+        return None
+    try:
+        return Printed(Path(said["socket"].decode()), said["pane_id"].decode(), parse_pid(int(said["pane_pid"])))
+    except Rejected:
+        return None
+
+
+def holds_no_session(err: bytes) -> bool:
+    """Whether tmux said, on stderr, that it holds no session by the name it was given: its server holds none so named,
+    or no server listens on its socket."""
+    return _NO_SESSION.match(err) is not None or _NO_SERVER.match(err) is not None
 
 
 def on_path(children: Children, path: str) -> Terminals:
@@ -246,7 +276,7 @@ class TmuxTerminals:
         return await _ran(
             self._children,
             self._tmux,
-            (arguments[0], "-d", "-P", "-F", _PRINTED, *arguments[1:]),
+            (arguments[0], "-d", "-P", "-F", PRINTED, *arguments[1:]),
             f"tmux did not answer {arguments[0]}",
             self._opening_limit,
             environment,
@@ -316,9 +346,9 @@ def _devices(socket: Path, ttys: Sequence[str]) -> dict[str, int | None] | Unans
 
 
 def _opened(made: bool, opened: TmuxExit) -> Opened | Unanswered:
-    match _OPENED.fullmatch(opened.out):
-        case re.Match() as printed:
-            return Opened(made, Path(printed["socket"].decode()), printed["pane"].decode(), int(printed["pid"]))
+    match printed(opened.out):
+        case Printed(socket=socket, pane_id=pane_id, pane_pid=pane_pid):
+            return Opened(made, socket, pane_id, pane_pid)
         case None:
             # [LAW:parse-dont-validate] tmux opened something it did not name: a window may be running.
             return Unanswered(f"tmux opened a window and named it {opened.out!r}, which is no socket, pane and pid")
@@ -512,8 +542,9 @@ async def _ran(
     environment: Mapping[str, str] | None,
     given: bytes | None = None,
 ) -> TmuxExit | TmuxUnstarted | Unanswered:
-    """[LAW:single-enforcer] the one run of tmux that hands waits on (the brain's pane runs one of its own as it ends,
-    src/hands/brain/pane.py): its exit, or that it did nothing, or `unanswered` and why."""
+    """[LAW:single-enforcer] the one run of tmux that hands waits on: its exit, or that it did nothing, or `unanswered`
+    and why. [LAW:single-enforcer] exception: the brain's lifeline runs one of its own at hands' end, which nothing is
+    left to wait on (hands.brain.process.in_tmux)."""
     ran = await children.run(str(tmux), *arguments, limit=limit, env=environment, given=given)
     match ran:
         case child.Ran(ending=child.Exited(code=code), out=out, err=err):

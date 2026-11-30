@@ -108,7 +108,7 @@ class KernelProcesses:
             if not exited.done():
                 exited.set_result(None)
 
-        def unwatched(_exited: "asyncio.Future[None]") -> None:
+        def unwatched(_exited: asyncio.Future[None]) -> None:
             _ = loop.remove_reader(watch.fileno())
             watch.close()
 

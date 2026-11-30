@@ -19,7 +19,7 @@ from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import FrameType
-from typing import Final, Literal, cast
+from typing import Final, Literal, Self, cast
 
 # The end of fritter's stderr, and the pane's own, so a pane that fails says why there. The pane makes it as it starts.
 ERR: Final = "err"
@@ -63,14 +63,14 @@ class Ended:
     number: int
 
     @classmethod
-    def of(cls, wait_status: int) -> "Ended":
+    def of(cls, wait_status: int) -> Self:
         """How the process a wait status is of ended."""
         if os.WIFSIGNALED(wait_status):
             return cls("signalled", os.WTERMSIG(wait_status))
         return cls("exited", os.WEXITSTATUS(wait_status))
 
     @classmethod
-    def parsed(cls, written: str) -> "Ended | None":
+    def parsed(cls, written: str) -> Self | None:
         """[LAW:parse-dont-validate] The ending `written` says, as fritter writes one, or None for one it never writes."""
         if (ended := re.fullmatch(_ENDED + "\n", written)) is None:
             return None
@@ -89,7 +89,7 @@ class Status:
         return f"{said}\n" if self.by is None else f"{said} {self.by}\n"
 
     @classmethod
-    def parsed(cls, written: str) -> "Status | None":
+    def parsed(cls, written: str) -> Self | None:
         """[LAW:parse-dont-validate] The status `written` says, or None for one no pane writes."""
         if (status := re.fullmatch(_ENDED + r"(?: (?P<by>stopped|hungup))?\n", written)) is None:
             return None
@@ -109,7 +109,7 @@ class PaneCommand:
         return json.dumps(asdict(self))
 
     @classmethod
-    def read(cls, workspace: Path) -> "PaneCommand":
+    def read(cls, workspace: Path) -> Self:
         """[LAW:parse-dont-validate] The command hands wrote into `workspace`: anything else fails here, without saying
         what was written, which holds the brain's credentials."""
         written: object = json.loads((workspace / COMMAND).read_text())

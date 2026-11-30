@@ -149,7 +149,7 @@ REAL_WHISPER = (
 # machine's time, each with why a clock the test advances cannot stand in for it. They are never moved, and a run that
 # collects a test of one not marked outside fails: the unit layer would run it, off the watch.
 PERMANENT = {
-    "fixtures/brain_dies.py": "it starts a real brain, on the machine's clock its processes run on, as a hands killed outright, and only the kernel's hangup of the real terminal it held ends what it started",
+    "fixtures/brain_dies.py": "it starts a real brain, on the machine's clock its processes run on, as a hands killed outright, and only its lifeline's read, ended as the real terminal hands held closes, ends what it started",
     "test_children_contract_spawned.py": "its programs the OS runs, and SpawnedChildren kills at their limit, on the machine's time",
     "test_deskdriver_models.py": "Smart Turn's own code reads the machine's time as it takes audio",
     "test_launchservices_lsappinfo.py": "it reads the app in front from the real lsappinfo, a child that runs in real time, so only the machine's time ends its limit on one that hangs",

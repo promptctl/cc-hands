@@ -10,8 +10,9 @@ from hands.core.effects import Command, Text
 from hands.core.session import CommandName, PromptText
 from hands.core.tmux import Pane, Unanswered
 from hands.sessions.child import Exited, Signalled
+from hands.sessions.processes import parse_pid
 from hands.sessions.terminals import Dead, PaneState, Unconfirmed, UnknownSignal, Unopened, Untyped
-from hands.sessions.tmux import TYPING, NoTmux, TmuxTerminals, on_path
+from hands.sessions.tmux import TYPING, NoTmux, Printed, TmuxTerminals, holds_no_session, on_path, printed
 from hands.virtualclock import VirtualClock
 
 SOCKET = Path("/tmp/tmux-501/default")
@@ -105,3 +106,41 @@ async def test_a_pane_state_tmux_prints_none_of_is_unanswered_saying_what_it_pri
     assert await terminals.state(SOCKET, "%3") == Unanswered(
         f"tmux at {SOCKET} did not say whether pane %3 runs: it exited 0, printing {b'dead\n'!r}"
     )
+
+
+@pytest.mark.parametrize(
+    ("out", "pane"),
+    [
+        (
+            b"/private/tmp/tmux-501/default %12 4242\n",
+            Printed(Path("/private/tmp/tmux-501/default"), "%12", parse_pid(4242)),
+        ),
+        # A socket's name may hold a space; the pane's id and pid never do.
+        (b"/tmp/tmux-501/my server %3 7", Printed(Path("/tmp/tmux-501/my server"), "%3", parse_pid(7))),
+        (b"%12 4242\n", None),
+        (b"/tmp/tmux-501/default 12 4242\n", None),
+        # A pid of 0 names a group: no pane runs one.
+        (b"/tmp/tmux-501/default %12 0\n", None),
+        (b"/tmp/tmux-501/default %12 4242\noff\n", None),
+        (b"", None),
+    ],
+)
+def test_a_pane_tmux_printed_is_read_as_its_server_its_id_and_its_pid_and_anything_else_as_none(
+    out: bytes, pane: Printed | None
+) -> None:
+    assert printed(out) == pane
+
+
+@pytest.mark.parametrize(
+    ("err", "none"),
+    [
+        (b"can't find session: hands-brain-1\n", True),
+        (b"no server running on /tmp/tmux-501/default\n", True),
+        (b"error connecting to /tmp/tmux-501/default (No such file or directory)\n", True),
+        (b"error connecting to /tmp/tmux-501/default (Permission denied)\n", False),
+        (b"can't find pane: %3\n", False),
+        (b"server exited unexpectedly\n", False),
+    ],
+)
+def test_tmux_holds_no_session_by_a_name_where_it_says_it_has_none_or_no_server_listens(err: bytes, none: bool) -> None:
+    assert holds_no_session(err) is none

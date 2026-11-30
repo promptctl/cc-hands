@@ -126,12 +126,11 @@ from hands.sessions.home import Home
 from hands.sessions.hookconfig import BRAIN_HOOKS, PERMISSION_HOOK_TIMEOUT_SECONDS, POST_TIMEOUT_SECONDS, relayed
 from hands.sessions.kernel import KERNEL
 from hands.sessions.payload import Payload, Rejected
-from hands.sessions.processes import Processes, parse_pid
+from hands.sessions.processes import Processes
 from hands.sessions.proxy import Wire
 from hands.sessions.pseudoterminal import STOP_SECONDS, Pseudoterminals
 from hands.sessions.startsession import SESSION_GIVEN
 from hands.sessions.summaries import Summaries
-from hands.sessions.tmux import OPEN_SECONDS
 from hands.sessions.untap import ROUTING, untapped
 from hands.sessions.wide import Fact, WideEvent, begun, here, root, unit, within
 from hands.sessions.wrapper import MARK
@@ -1935,6 +1934,12 @@ async def test_the_brain_runs_in_a_tmux_session_of_its_own_on_the_default_server
     assert tmux_at("has-session", "-t", f"={brain_session(tmp_path / 'brain')}").returncode != 0
 
 
+def _station(tmp_path: Path) -> Station:
+    """The brain's station under `tmp_path`, its config directory made, as the brain's start always finds it."""
+    (config_dir := tmp_path / "brain").mkdir()
+    return Station(config_dir, tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
+
+
 def _untmuxed() -> dict[str, str]:
     """The test's environment, out of any tmux the test was started in."""
     return {name: value for name, value in os.environ.items() if name != "TMUX"}
@@ -2057,7 +2062,7 @@ async def test_a_person_attached_to_the_brain_watches_and_types_into_it_and_neit
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     typed = tmp_path / "typed"
     async with own_tmux() as tmux:
-        station = tmux.over(Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ)))
+        station = tmux.over(_station(tmp_path))
         # What a person types into the pane is kept, line by line, after a line drawn as it starts.
         # Read until the hangup, which alone ends it, `exit 7`: the end of its terminal ends no read of its loop.
         running = await in_tmux(
@@ -2141,7 +2146,7 @@ async def test_a_switch_that_names_no_client_moves_a_persons_client_during_the_b
 async def test_the_brains_exit_is_its_fritters_status_whether_it_ends_itself_or_its_session_is_ended_under_it(
     tmp_path: Path,
 ) -> None:
-    station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
+    station = _station(tmp_path)
     workspaces = [Path(tempfile.mkdtemp(dir="/tmp")) for _ in range(2)]
     # A line drawn on the pane and a line written to stderr, each made as it runs, so neither is in the scripts written.
     drawing = "printf '%s%s\\n' 'drawn on ' 'the pane'; printf '%s%s\\n' 'said on ' 'stderr' >&2; exit 3"
@@ -2187,7 +2192,7 @@ async def test_the_brains_exit_is_its_fritters_status_whether_it_ends_itself_or_
 async def test_the_brains_end_is_seen_with_a_window_open_beside_it_and_its_stop_ends_the_session_that_holds_the_window(
     tmp_path: Path,
 ) -> None:
-    station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
+    station = _station(tmp_path)
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     go = tmp_path / "go"
     running = await in_tmux(
@@ -2219,7 +2224,7 @@ async def test_a_brain_stopped_with_a_person_attached_waits_for_its_fritters_sta
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     try:
         async with own_tmux() as tmux:
-            station = tmux.over(Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ)))
+            station = tmux.over(_station(tmp_path))
             ready = tmp_path / "ready"
             running = await in_tmux(
                 spawned_on(SYSTEM),
@@ -2245,7 +2250,7 @@ async def test_a_brain_that_ignores_its_hangup_is_killed_once_its_grace_runs_out
     tmp_path: Path, watch: Watch
 ) -> None:
     clock = VirtualClock()
-    station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
+    station = _station(tmp_path)
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     try:
         ready = tmp_path / "ready"
@@ -2261,7 +2266,7 @@ async def test_a_brain_that_ignores_its_hangup_is_killed_once_its_grace_runs_out
             workspace,
         )
         await watch.until(ready.exists)
-        group = running.pane
+        group = running.pane_pid
         members = await _group(group)
         stopping = asyncio.ensure_future(running.stop())
         await clock.scheduled(STOP_SECONDS)
@@ -2282,7 +2287,7 @@ async def test_a_brain_that_ignores_its_hangup_is_killed_once_its_grace_runs_out
 async def test_a_pane_whose_process_fails_as_it_starts_is_heard_to_end_at_once_as_never_having_run(
     tmp_path: Path,
 ) -> None:
-    station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
+    station = _station(tmp_path)
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     started = tmp_path / "started"
     try:
@@ -2298,8 +2303,7 @@ async def test_a_pane_whose_process_fails_as_it_starts_is_heard_to_end_at_once_a
             ["/bin/sh", "-c", f"touch {started}"],
             workspace,
         )
-        async with asyncio.timeout(OPEN_SECONDS):
-            assert await running.exit == NeverRan()
+        assert await running.exit == NeverRan()
         await running.stop()
         assert (
             started.exists(),
@@ -2313,7 +2317,7 @@ async def test_a_pane_whose_process_fails_as_it_starts_is_heard_to_end_at_once_a
 async def test_a_lifeline_killed_under_the_brain_is_said_and_the_brain_runs_on_until_its_stop(
     tmp_path: Path, errors: list[str], watch: Watch
 ) -> None:
-    station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
+    station = _station(tmp_path)
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     try:
         ready = tmp_path / "ready"
@@ -2345,7 +2349,9 @@ async def test_a_lifeline_killed_under_the_brain_is_said_and_the_brain_runs_on_u
 
 
 @pytest.mark.outside
-async def test_a_pane_tmux_makes_after_hands_took_the_claim_ends_never_having_started_fritter(tmp_path: Path) -> None:
+async def test_a_pane_tmux_makes_after_hands_took_the_claim_ends_never_having_started_fritter(
+    tmp_path: Path, watch: Watch
+) -> None:
     tmux = OwnTmux()
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     started = tmp_path / "started"
@@ -2367,8 +2373,7 @@ async def test_a_pane_tmux_makes_after_hands_took_the_claim_ends_never_having_st
             str(workspace),
         )
         assert made.returncode == 0, made.stderr
-        async with asyncio.timeout(OPEN_SECONDS):
-            await KERNEL.exited(parse_pid(int(made.stdout)))
+        await watch.exited(int(made.stdout))
         assert (
             started.exists(),
             (workspace / pane.FRITTER).exists(),
@@ -2387,7 +2392,7 @@ async def test_the_brains_pane_has_none_of_the_tmux_servers_own_environment(tmp_
     holder = tmux_at("new-session", "-d", "-s", "theirs", "-e", "ANTHROPIC_API_KEY=theirs", "sleep 60")
     assert holder.returncode == 0, holder.stderr
     tmux_at("set-environment", "-g", "ANTHROPIC_API_KEY", "theirs")
-    station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
+    station = _station(tmp_path)
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     try:
         seen = tmp_path / "seen"
@@ -2446,14 +2451,14 @@ async def test_a_hands_that_dies_without_stopping_its_brain_leaves_nothing_of_it
         try:
             hands.stdin.write(pickle.dumps(launched))
             await hands.stdin.drain()
-            pids = [int(pid) for pid in (await asyncio.wait_for(hands.stdout.readline(), 30)).split()]
+            pids = [int(pid) for pid in (await hands.stdout.readline()).split()]
             assert pids, (await hands.stderr.read()).decode()
             if attached:
                 # A person attached to the brain as hands dies: the session ends all the same.
                 _ = await tmux.attach(session)
             hands.stdin.write(b"\n")
             hands.stdin.close()
-            assert await asyncio.wait_for(hands.wait(), 30) == 0
+            assert await hands.wait() == 0
             _ = await asyncio.gather(*(watch.exited(pid) for pid in pids))
             await tmux.bell.until(lambda: tmux.ask("has-session", "-t", f"={session}").returncode != 0)
         finally:
