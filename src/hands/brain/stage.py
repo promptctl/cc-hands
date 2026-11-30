@@ -486,9 +486,9 @@ class BrainStage(FrameProcessor):
         self._tools = {wire_name(voiced.tool): voiced for voiced in tools}
         # [LAW:no-ambient-temporal-coupling] the turn is the brain's, from its write to its result line, not the pipeline's:
         # it runs beside the frames passing through, a barge-in ends what is said of it but not it, and the next is written only
-        # once the brain has ended it. What waits is in two lanes, the user's and hands', and the user's goes first.
+        # once the brain has ended it. What waits is in two queues, the user's and hands', and the user's goes first.
         # Each thing waiting is kept with when it arrived, and the user's words with when they let go of the key on them,
-        # if they did, and the read of the screen begun as they arrived. Hands' lane holds what it says as written beside
+        # if they did, and the read of the screen begun as they arrived. Hands' queue holds what it says as written beside
         # what it hands the brain, so a session's story is heard in the order it happened.
         self._words: deque[tuple[str, Seconds, Seconds | None, asyncio.Task[UserAsked]]] = deque()
         self._hands: deque[tuple[Narrated | Aloud, Seconds]] = deque()
@@ -600,7 +600,7 @@ class BrainStage(FrameProcessor):
         raising what stopped it, since a stage that can no longer ask leaves every question unanswered."""
         while True:
             waiting, arrived, released = await self._upcoming()
-            # Taken from its lane: how long it waited there, which reading the screen is not.
+            # Taken from its queue: how long it waited there, which reading the screen is not.
             taken = self._clock.now()
             match waiting:
                 case (str() as text, reading):
@@ -624,7 +624,7 @@ class BrainStage(FrameProcessor):
                             pass
                     await self.push_frame(Uttered(utterances))
                 case Aloud(spoken=spoken, utterances=utterances):
-                    # In hands' lane no turn of the brain's is under way.
+                    # In hands' queue no turn of the brain's is under way.
                     for frame in uttering(utterances, (spoken,)):
                         await self.push_frame(frame)
 
@@ -663,7 +663,7 @@ class BrainStage(FrameProcessor):
     ) -> str | None:
         """One turn of the brain's, and its one event; `fallback` is what hands says as written if the brain cannot take it,
         and `utterances` what the turn says of the sessions. `released` is when the user let go of the key on the words
-        the turn asks, None for a turn not asked aloud, and `taken` when the turn left its lane. Returns why the turn
+        the turn asks, None for a turn not asked aloud, and `taken` when the turn left its queue. Returns why the turn
         failed, None where it did not."""
         return await self._event(
             partial(self._typed, text, asker, fallback, utterances, arrived, released, taken), begun(self._clock)
@@ -854,7 +854,7 @@ class BrainStage(FrameProcessor):
             broken=tuple(turn.broken),
             interrupted=turn.interrupted,
             # The wait, then where it went: transcribing what was said, waiting behind the turn before it, and the rest,
-            # from the turn leaving its lane to its first word: what was left of reading the screen (the asker's read_ms
+            # from the turn leaving its queue to its first word: what was left of reading the screen (the asker's read_ms
             # is the whole read, begun as the words arrived), then the model's and its tools', as its parts show.
             waited_ms=None if turn.first_word is None else _ms(turn.first_word - turn.since),
             # Each line hands said in the turn, its acknowledgement and its answers to words said behind it, and how long

@@ -398,7 +398,7 @@ what it was told as and how many things heard were folded into that telling, and
 are read off the output transport by the `Audible` observer: what says an utterance is sent
 between an `Uttering` frame, dropped by a barge-in with the words it leads, and an `Uttered`
 frame, kept through one, so every utterance handed on reaches the output transport closed, in
-order with its audio. The brain's stage sends them around what it takes from hands' lane, leads
+order with its audio. The brain's stage sends them around what it takes from hands' queue, leads
 what its turn still has to say with an uninterruptible `Resumed` after a barge-in the turn goes
 on through, and fails each utterance of a telling the brain failed; the brain's turn telling an
 utterance is its child, in its trace.
@@ -1086,10 +1086,10 @@ delivered, are facts on the turn's utterance.
 A transcript that cannot be read is said as "cc-hands finished a turn, and I could not
 read it." without the model and out of the replies the audit log records, and logged as an error, a `Logged` line.
 
-For the brain, a narration waits in a lane of `BrainStage`'s own, and the user's turn goes ahead of it: a narration that waited while the brain
+For the brain, a narration waits in a queue of `BrainStage`'s own, and the user's turn goes ahead of it: a narration that waited while the brain
 was answering is asked only once no words of the user's are waiting. What the narrator
-says as written waits in the same lane (`Aloud`), so a session's end is heard after its
-last turn. Each turn is one `voice.turn` wide event, and its `queued_ms` is how long it waited in its lane.
+says as written waits in the same queue (`Aloud`), so a session's end is heard after its
+last turn. Each turn is one `voice.turn` wide event, and its `queued_ms` is how long it waited in its queue.
 Its `waited_ms` is how long the user waited from letting go of the key to the turn's first word on the wire,
 `transcribed_ms` and `queued_ms` are where that wait went before the brain was written to; words that waited behind a
 turn together are timed from the last of them. Each call the brain's replies made (`tool.call`) is a child event under
@@ -1440,7 +1440,7 @@ it is summarised, after the next turn's calls may have.
 Text is gathered the same way, from `MessageDisplay`: each batch of lines Claude Code displays is a `Displayed` event in
 the turn its `prompt_id` names, joined to the burst on the `Opened` turn, so a line holds the burst open as a call does
 and a long explanation is let go at `LONGEST`, while Claude is still writing it. Lines displayed after the turn's `Stop`
-move nothing. Progress the relay routes to be played goes by a lane of its own (`hands.voice.working`), because its text
+move nothing. Progress the relay routes to be played goes by a queue of its own (`hands.voice.working`), because its text
 waits on a summary and a permission request must not wait behind that: the summariser's model says the text as an
 imperative phrase, which goes ahead of the burst's calls ("cc-hands: explain how DNS resolution works, then run the test
 suite."). Text that cannot be summarised is said as "write something", never read out. A turn that ended while its

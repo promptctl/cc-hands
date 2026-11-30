@@ -92,7 +92,7 @@ class Unprompted(DataFrame, UninterruptibleFrame):
 
 @dataclass
 class Aloud(DataFrame, UninterruptibleFrame):
-    """A line hands says as written, held in hands' lane behind what it has already handed the brain, so the user
+    """A line hands says as written, held in hands' queue behind what it has already handed the brain, so the user
     hears a session's story in the order it happened, and sent with the frames that say what of `utterances` was heard."""
 
     spoken: LineFrame
@@ -124,7 +124,7 @@ def sent(saying: Saying, utterances: tuple[Utterance, ...]) -> Sequence[Frame]:
     """The frames that say `saying`, sent with what tells which of `utterances` was heard."""
     match saying:
         case AsWritten(spoken=spoken):
-            # In hands' lane, in order with what it hands the brain: the brain's stage sends it with what tells it was heard.
+            # In hands' queue, in order with what it hands the brain: the brain's stage sends it with what tells it was heard.
             return (Aloud(spoken, utterances),)
         case InOwnWords(text=text, fallback=fallback, session=session):
             # The brain's stage puts the user's words ahead of hands', so it moves the focus itself as it takes the telling.

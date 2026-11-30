@@ -17,7 +17,7 @@ from hands.voice.speech import Unprompted
 from hands.voice.summary import Summariser, SummaryFailed
 from hands.voice.utterance import Utterance
 
-# The one lane progress to be played goes by, from the relay that routes it to the task that plays it, with how much of
+# The one queue progress to be played goes by, from the relay that routes it to the task that plays it, with how much of
 # it is said and the utterance it is.
 Playing = asyncio.Queue[tuple[Progress, Amount, Utterance]]
 
