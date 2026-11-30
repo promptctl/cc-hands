@@ -380,24 +380,24 @@ def _gated(was: Phase, now: Phase, acts: tuple[Act, ...]) -> tuple[Act, ...]:
     return acts
 
 
-# How the models are to hear the room, where what the desk hears it for has changed: `afresh`, with nothing of the room
-# before it, where the desk has just begun to hear the room or its level changed; `under way`, with speech already under
-# way starting for the desk, where it heeds speech it was ignoring at a level that listens, as the key comes up or the
-# answer window opens.
-Anew = Literal["afresh", "under way"]
+# How the models are reset, where what the desk listens to the room for has changed: `full`, with nothing of the room
+# before it, where the desk has just begun to listen to the room or its level changed; `speech_state`, only the speech
+# detector's state, so speech already in progress starts for the desk, where it heeds speech it was ignoring at a level
+# that listens, as the key comes up or the answer window opens.
+ModelReset = Literal["full", "speech_state"]
 
 
-def anew(was: Phase, now: Phase) -> Anew | None:
-    """How the models are to hear the room from the next buffer, once the desk has moved from `was` to `now`, if anew.
+def model_reset(was: Phase, now: Phase) -> ModelReset | None:
+    """How the models are reset before the next buffer, once the desk has moved from `was` to `now`, if at all.
 
     [LAW:one-source-of-truth] the desk's own say of when what it hears the room for changed, as `voiceturn.asked` is a
     turn's of what it is to be told later."""
     if not hears(now):
         return None
     if not hears(was) or level_of(was) != level_of(now):
-        return "afresh"
+        return "full"
     if (isinstance(was, ByHand) and not isinstance(now, ByHand)) or (_window(was) is None and _window(now) is not None):
-        return "under way"
+        return "speech_state"
     return None
 
 

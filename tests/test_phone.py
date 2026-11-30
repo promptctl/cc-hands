@@ -25,7 +25,7 @@ from conftest import captured_under, consuming, events, patiently, running
 from cryptography import x509
 from doorbell import Doorbell
 from fakechildren import FakeChildren
-from fakedtln import passing
+from fakedtln import pass_through
 from loguru import logger
 from pipecat.frames.frames import OutputAudioRawFrame
 from pipecat.transports.local.audio import LocalAudioTransportParams
@@ -1058,7 +1058,7 @@ class Desk:
 async def a_transport(call: Call) -> AsyncGenerator[tuple[KeyedAudioTransport, Desk], None]:
     """The keyed transport on the call's gate and phone, its desk stream kept, and cleaned up as the test ends, which ends
     its stream's writer."""
-    echo = EchoCanceller(passing())
+    echo = EchoCanceller(pass_through())
     transport = KeyedAudioTransport(
         SYSTEM,
         LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True),
@@ -1066,7 +1066,7 @@ async def a_transport(call: Call) -> AsyncGenerator[tuple[KeyedAudioTransport, D
         call.phone,
         lambda _: None,
         echo=echo,
-        next_echo=lambda: EchoCanceller(passing()),
+        next_echo=lambda: EchoCanceller(pass_through()),
     )
     desk = Desk()
     transport.output().attach(cast(PortAudio, SimpleNamespace()), Output(desk, "MacBook Pro Speakers", echo))

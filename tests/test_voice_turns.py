@@ -20,7 +20,7 @@ from typing import Literal, override
 
 import pytest
 from conftest import captured_under, events, model_facts, patiently, running, unprompted
-from fakedtln import PASSING, passing
+from fakedtln import PASS_THROUGH, pass_through
 from pipecat.frames.frames import (
     Frame,
     InputAudioRawFrame,
@@ -378,7 +378,7 @@ async def rigged(
     async def vocabulary() -> None:
         prompted.append(None)
 
-    voice = voiced(SYSTEM, tmp_path, voicechoice.DEFAULT, llm, vocabulary, recorded.append, lambda: PASSING)
+    voice = voiced(SYSTEM, tmp_path, voicechoice.DEFAULT, llm, vocabulary, recorded.append, lambda: PASS_THROUGH)
     out, clock, live = Recorded(), VirtualClock(), dict[SessionId, Session]()
     texts: asyncio.Queue[str] = asyncio.Queue()
     heard: list[bytes] = []
@@ -442,7 +442,7 @@ async def test_the_echo_cancellers_model_is_loaded_as_a_load_of_its_own_that_say
         FrameProcessor(),
         vocabulary,
         recorded.append,
-        lambda: Model({"dtln_aec_512_1.tflite": "fetched", "dtln_aec_512_2.tflite": "kept"}, passing),
+        lambda: Model({"dtln_aec_512_1.tflite": "fetched", "dtln_aec_512_2.tflite": "kept"}, pass_through),
     )
     [load] = events(recorded, "echo.loaded")
     assert (load.outcome, load.facts["fetched"], load.facts["replaced"]) == ("ok", "dtln_aec_512_1.tflite", "")

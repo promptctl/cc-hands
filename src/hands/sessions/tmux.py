@@ -206,7 +206,7 @@ class TmuxTerminals:
             case TmuxExit(out=out) if EXITED.encode() in out.splitlines():
                 raise Untyped(f"tmux at {pane.socket} did not type into pane {pane.id}: its program has exited")
             case TmuxExit(code=0):
-                await self._children.clock.sleep(_quiet(input))
+                await self._children.clock.sleep(_settle_seconds(input))
             case TmuxExit(out=out) as stopped if TYPING.encode() in out.splitlines():
                 raise Unconfirmed(
                     f"tmux at {pane.socket} began typing into pane {pane.id} and stopped partway: {_said(stopped)}"
@@ -362,7 +362,7 @@ def _pasted(input: Input) -> bytes | None:
             return None
 
 
-def _quiet(input: Input) -> float:
+def _settle_seconds(input: Input) -> float:
     """How long the keys of `input` keep the session's input to themselves: an Escape until it is read alone."""
     match input:
         case Key(key="escape"):

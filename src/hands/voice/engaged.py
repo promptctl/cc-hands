@@ -39,7 +39,6 @@ from hands.threads import off_loop
 from hands.voice import loads, mlxthread, voiceturn
 from hands.voice.clips import Trigger
 from hands.voice.desk import (
-    Anew,
     AnswerWindowClosed,
     AnswerWindowOpened,
     ByHand,
@@ -49,13 +48,14 @@ from hands.voice.desk import (
     Event,
     Leveled,
     Made,
+    ModelReset,
     ModelsLoaded,
     NoAnswerWindow,
     Served,
     Unopened,
     Woken,
-    anew,
     hears,
+    model_reset,
     step,
     turn_of,
 )
@@ -319,8 +319,8 @@ async def drive(
     desk = Desk.starting(levels.last_chosen)
     # The life of the models the last buffer was heard with: None until they are loaded, while Smart Turn has heard nothing.
     life: Life | None = None
-    # How the models are to hear the next buffer, where the desk has moved since the last to hear the room anew.
-    heard_anew: Anew | None = None
+    # How the models are reset before the next buffer, where the desk has moved since the last in a way that resets them.
+    pending_reset: ModelReset | None = None
     # [LAW:no-ambient-temporal-coupling] hands' speech is subscribed to as the drive starts, before anything it says can be missed.
     async with tapped(events.put_nowait), spoken() as edges, asyncio.TaskGroup() as group:
         group.create_task(overhearing(), name="the desk's microphone, overheard")
@@ -341,14 +341,14 @@ async def drive(
                                 pass
                             case Overheard(audio=audio, life=life, woken=woken):
                                 count(heard=1)
-                                match heard_anew:
-                                    case "afresh":
+                                match pending_reset:
+                                    case "full":
                                         life.reset()
-                                    case "under way":
-                                        life.quiet()
+                                    case "speech_state":
+                                        life.reset_speech_state()
                                     case None:
                                         pass
-                                begun, heard_anew = heard_anew == "afresh", None
+                                begun, pending_reset = pending_reset == "full", None
                                 # Smart Turn hears speech only with no key down, so the room it hears otherwise is
                                 # trimmed as silence is.
                                 detected = await life.hear(
@@ -378,9 +378,9 @@ async def drive(
                             and each.by == "silence"
                         ):
                             count(ended_on_silence=1)
-                    # Afresh is speech under way starting too, and more.
-                    if heard_anew != "afresh":
-                        heard_anew = anew(was.phase, desk.phase) or heard_anew
+                    # A full reset resets the speech state too, and more.
+                    if pending_reset != "full":
+                        pending_reset = model_reset(was.phase, desk.phase) or pending_reset
                     if isinstance(each, HandsStoppedSpeaking):
                         count(hands_stopped_speaking=1)
                     for act in acts:

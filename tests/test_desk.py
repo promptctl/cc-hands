@@ -10,7 +10,6 @@ from hands.voice.cues import level_cue
 from hands.voice.desk import (
     ANSWER_WINDOW_SECONDS,
     Act,
-    Anew,
     Answer,
     AnswerWindow,
     AnswerWindowClosed,
@@ -26,6 +25,7 @@ from hands.voice.desk import (
     Leveled,
     Loaded,
     Made,
+    ModelReset,
     ModelsLoaded,
     NoAnswerWindow,
     Phase,
@@ -34,7 +34,7 @@ from hands.voice.desk import (
     Unopened,
     Woke,
     Woken,
-    anew,
+    model_reset,
     step,
 )
 from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking
@@ -592,12 +592,12 @@ WINDOW = AnswerWindow("wake word", UNTIL)
     ("was", "now", "how"),
     [
         # Begun to hear the room, or at another level: nothing of the room before is heard.
-        (Resting("off"), Resting("wake word"), "afresh"),
-        (Resting("wake word"), Resting("engaged"), "afresh"),
-        (Resting("off"), InWindow(AnswerWindow("off", UNTIL)), "afresh"),
+        (Resting("off"), Resting("wake word"), "full"),
+        (Resting("wake word"), Resting("engaged"), "full"),
+        (Resting("off"), InWindow(AnswerWindow("off", UNTIL)), "full"),
         # Heeding speech the desk ignored: the key come up, or the window opened, at a level that listens.
-        (ByHand("wake word", Typing()), Resting("wake word"), "under way"),
-        (Resting("wake word"), InWindow(WINDOW), "under way"),
+        (ByHand("wake word", Typing()), Resting("wake word"), "speech_state"),
+        (Resting("wake word"), InWindow(WINDOW), "speech_state"),
         # Hearing on for the same, or deaf.
         (InWindow(WINDOW), Starting(WINDOW), None),
         (Starting(WINDOW), InWindow(WINDOW), None),
@@ -606,7 +606,7 @@ WINDOW = AnswerWindow("wake word", UNTIL)
         (ByHand("off", Typing()), Resting("off"), None),
     ],
 )
-def test_the_room_is_heard_anew_where_what_the_desk_hears_it_for_changed(
-    was: Phase, now: Phase, how: Anew | None
+def test_the_models_are_reset_where_what_the_desk_listens_for_changed(
+    was: Phase, now: Phase, how: ModelReset | None
 ) -> None:
-    assert anew(was, now) == how
+    assert model_reset(was, now) == how

@@ -19,7 +19,7 @@ from typing import Protocol
 
 import numpy as np
 import pytest
-from fakedtln import passing
+from fakedtln import pass_through
 from test_microphone import Device, unfailing, unreported
 
 from hands.sessions.wide import begun
@@ -145,7 +145,7 @@ def run_room(speaker: Callable[[Echo], Speaker], microphone: int, microphone_lat
     """Each reading's delay, in ticks, with the speaker's callbacks on tick 0 and every period after; the microphone's
     `microphone` ticks after the speaker's, started `microphone_late` ticks after it; and the first reading two seconds
     after the microphone."""
-    canceller = EchoCanceller(passing())
+    canceller = EchoCanceller(pass_through())
     playing = speaker(canceller)
     readings = _readings(2 * TICKS + microphone_late)
     end = readings[-1].first + CHUNK * len(CHUNKS) + SILENCE
