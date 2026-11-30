@@ -6,7 +6,7 @@
 //
 // The phone's token reaches it in its address's fragment, as it reaches a page, so it asks hands through hands.js as a page does.
 
-import { PAGE_OPEN, asked, askedForBytes, patiently, unanswered, wording } from "/hands.js";
+import { PAGE_OPEN, asked, fileAsks, patiently, unanswered, wording } from "/hands.js";
 import { BANDS, EMBEDDING_SIZE, MEL_WINDOW, RATE, resampler, wakeStream } from "/wakestream.js";
 
 // The models by the role each plays in wakeStream's steps, which is the name hands serves each by.
@@ -38,8 +38,7 @@ const FILE_MS = 180000;
 
 // A file the detector runs, as the bytes hands sent.
 async function fileOf(path) {
-  let before = 0;
-  const outcome = await patiently(PAGE_OPEN, waitingFor, signal => askedForBytes(signal, before++, path, FILE_MS));
+  const outcome = await patiently(PAGE_OPEN, waitingFor, fileAsks(path, FILE_MS));
   if (outcome.kind !== "answered") throw new Error(unanswered(outcome));
   return outcome.body;
 }

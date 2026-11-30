@@ -75,24 +75,36 @@ export async function asked(signal, method, path, body, within = ANSWER_MS) {
   }
 }
 
-// How many times a page asks for a file before bytes that do not hold to hands' sha-256 are what asking again would not
-// change: the first answer may be a copy the browser kept, the later ones are hands' own, and a run once had two of the
-// runtime's in a row arrive as other bytes (promptctl-testing-c3u.sm9).
+// How many answers of a file's that do not hold to hands' sha-256 a page takes before they are what asking again would not
+// change: the first may be a copy the browser kept, the later ones are hands' own, and a run once had two of the runtime's
+// in a row arrive as other bytes (promptctl-testing-c3u.sm9).
 const FILE_ASKS = 3;
 
 // A request whose answer is a file: its bytes, as a Uint8Array, held to the sha-256 hands sent them with (Repr-Digest, RFC
-// 9530, hands.voice.phonewake). `before` is how many times it was asked already: the first ask may be answered by a copy
-// the browser kept, a later one only by hands itself ("reload"), so a kept copy that does not hold, one from before hands
-// sent its digest among them, is asked of hands. [LAW:no-silent-failure] bytes that do not hold are said with what
-// arrived, the digests in hex as hands records them, and may pass until the page has asked FILE_ASKS times.
-export async function askedForBytes(signal, before, path, within) {
-  const outcome = await crossed(signal, "GET", path, undefined, within, before === 0 ? "default" : "reload", async response => ({ sent: digestOf(response.headers.get("Repr-Digest")), bytes: new Uint8Array(await response.arrayBuffer()) }));
+// 9530, hands.voice.phonewake), asked with `cache` as the browser's copy may answer it; or what arrived instead, `held`.
+// [LAW:no-silent-failure] bytes that do not hold are said with what arrived, the digests in hex as hands records them.
+async function askedForBytes(signal, cache, path, within) {
+  const outcome = await crossed(signal, "GET", path, undefined, within, cache, async response => ({ sent: digestOf(response.headers.get("Repr-Digest")), bytes: new Uint8Array(await response.arrayBuffer()) }));
   if (outcome.kind !== "answered") return outcome;
   const { sent, bytes } = outcome.body;
   const arrived = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
   if (arrived === sent) return { kind: "answered", body: bytes };
-  const why = sent === null ? `${path} arrived with no sha-256 to hold it to` : `${path} arrived as ${bytes.length} bytes of sha-256 ${arrived}, not the ${sent} hands sent`;
-  return lost(signal, why, before + 1 < FILE_ASKS);
+  return { kind: "unheld", why: sent === null ? `${path} arrived with no sha-256 to hold it to` : `${path} arrived as ${bytes.length} bytes of sha-256 ${arrived}, not the ${sent} hands sent` };
+}
+
+// The asks for the file at `path`, each given `within`, as `patiently` makes them: [LAW:one-source-of-truth] each answer
+// that did not hold is counted, and the count alone says both how the next is asked and whether it may pass. Once one has
+// not held, the next is asked of hands itself ("reload"), past any copy the browser kept, one from before hands sent its
+// digest among them; and answers that do not hold may pass until FILE_ASKS of them have arrived. An ask that failed on its
+// way brought no bytes, so it counts against none.
+export function fileAsks(path, within) {
+  let unheld = 0;
+  return async signal => {
+    const outcome = await askedForBytes(signal, unheld === 0 ? "default" : "reload", path, within);
+    if (outcome.kind !== "unheld") return outcome;
+    unheld += 1;
+    return lost(signal, outcome.why, unheld < FILE_ASKS);
+  };
 }
 
 const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");

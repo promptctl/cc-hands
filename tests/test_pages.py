@@ -40,13 +40,13 @@ from hands.voice.milestone import ClipDiscarded, ClipOpened, TurnUnopened
 from hands.voice.phone import CallLeft
 from hands.voice.phoneaddress import address_with_token
 from hands.voice.phonepage import APP_PATHS, ROW
-from hands.voice.pinnedfile import Contents, Fetch, Kept, Mismatch, Pin
+from hands.voice.pinnedfile import Pin
 from hands.voice.tool import audited, tool
 from hands.voice.transcript import Heard
 from hands.voice.voicechoice import VOICES, Voice
 from hands.voice.wake import WakeWord
 from hands.voice.wakemodels import PRETRAINED, ROLES, Files, WakeModels
-from hands.voice.wakeword import THRESHOLD, Pretrained
+from hands.voice.wakeword import THRESHOLD, Pretrained, Trained
 
 pytestmark = pytest.mark.outside
 
@@ -458,6 +458,12 @@ def unsigned(response: web.Response) -> None:
     del response.headers["Repr-Digest"]
 
 
+def unavailable(response: web.Response) -> None:
+    """An answer of hands' that the file cannot be had now, but may be."""
+    response.set_status(503)
+    response.body = b"hands is fetching it"
+
+
 def arrived_as(path: str, arrived: bytes, sent: str) -> str:
     """What the page says of `path` reaching it as `arrived`, when hands sent bytes of sha-256 `sent`."""
     return f"{path} arrived as {len(arrived)} bytes of sha-256 {hashlib.sha256(arrived).hexdigest()}, not the {sent} hands sent"
@@ -530,6 +536,28 @@ async def test_a_file_that_arrives_as_other_bytes_each_time_the_page_asks_fails_
     assert hands.requests.count(WORD) == 3
 
 
+async def test_asks_that_failed_on_their_way_count_none_against_the_answers_of_other_bytes_a_file_may_pass(
+    browser: Opened, hands: Hands
+) -> None:
+    # Two asks hands answered with a 503 brought no bytes, so two answers of other bytes after them are two of the three a
+    # file may pass, and the next is the model.
+    other = b"not the model"
+    hands.faults[WORD] = [unavailable, unavailable, rebodied(lambda _: other), rebodied(lambda _: other)]
+    page = await browser.open(hands.address("/"))
+    await detecting(page)
+    why = arrived_as(WORD, other, PRETRAINED["Hey Jarvis"].digest)
+    await until_said(page)
+    assert await page.evaluate("events") == [
+        {"kind": "waiting", "why": "hands is fetching it"},
+        {"kind": "waiting", "why": "hands is fetching it"},
+        {"kind": "waiting", "why": why},
+        {"kind": "waiting", "why": why},
+        {"kind": "waiting", "why": None},
+        READY,
+    ]
+    assert hands.requests.count(WORD) == 5
+
+
 async def test_hands_is_told_each_new_way_a_file_reached_the_detector_on_the_call_as_other_bytes(
     browser: Opened, hands: Hands
 ) -> None:
@@ -551,40 +579,14 @@ async def test_hands_is_told_each_new_way_a_file_reached_the_detector_on_the_cal
     ]
 
 
-class Unreachable:
-    """A fetch that cannot reach the release."""
-
-    async def __call__(self, directory: Path, pin: Pin, stop: threading.Event) -> Kept:
-        raise urllib.error.URLError("the network is down")
+def unreachable(_pin: Pin, _stop: threading.Event) -> bytes:
+    """A download that cannot reach the release."""
+    raise urllib.error.URLError("the network is down")
 
 
-class WithTwoWords:
-    """A fetch that gives the run's own models, but for Hey Jarvis's, which it gives a model that scores two words."""
-
-    def __init__(self, models: Path) -> None:
-        self._models = models
-
-    async def __call__(self, directory: Path, pin: Pin, stop: threading.Event) -> Kept:
-        await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
-        source = TWO_WORDS if pin == PRETRAINED["Hey Jarvis"] else self._models / pin.name
-        data = await asyncio.to_thread(source.read_bytes)
-        await asyncio.to_thread((directory / pin.name).write_bytes, data)
-        return Kept(directory / pin.name, "fetched", Contents(data))
-
-
-def unreachable(_models: Path) -> Fetch:
-    return Unreachable()
-
-
-class NotPinned:
-    """A fetch whose bytes are not the ones pinned."""
-
-    async def __call__(self, directory: Path, pin: Pin, stop: threading.Event) -> Kept:
-        raise Mismatch(f"{pin.name} at {pin.at} is aaa, not the {pin.digest} pinned")
-
-
-def not_pinned(_models: Path) -> Fetch:
-    return NotPinned()
+def not_pinned(_pin: Pin, _stop: threading.Event) -> bytes:
+    """A download whose bytes are not the ones pinned."""
+    return b"not a model"
 
 
 @pytest.mark.parametrize("wake_models", [unreachable], indirect=True)
@@ -602,7 +604,8 @@ async def test_models_hands_cannot_fetch_reach_the_page_as_why_it_waits_in_hands
     ]
 
 
-@pytest.mark.parametrize("wake_models", [WithTwoWords], indirect=True)
+# A word the user trained is theirs, held to no pin, as a model that scores two words would be.
+@pytest.mark.parametrize("wake_word", [Trained("Hey Two Words", TWO_WORDS)], indirect=True)
 async def test_a_model_that_scores_two_words_is_refused_by_the_phone_as_the_desk_refuses_it(
     browser: Opened, hands: Hands
 ) -> None:

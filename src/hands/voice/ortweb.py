@@ -36,7 +36,21 @@ WASM = _file(
     "4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d",
     "application/wasm",
 )
-FILES = (SCRIPT, WASM)
+
+
+@dataclass(frozen=True)
+class Build:
+    """The runtime as the page loads it: the script it imports, and the WebAssembly that script is given."""
+
+    script: File
+    wasm: File
+
+    @property
+    def files(self) -> tuple[File, File]:
+        return (self.script, self.wasm)
+
+
+BUILD = Build(SCRIPT, WASM)
 # Where the page asks for them. The version is in the name, so a browser keeps the 14.8 MB file for as long as hands runs
 # this version, and a page that asks for another version finds none.
 PREFIX = f"/ort/{VERSION}/"

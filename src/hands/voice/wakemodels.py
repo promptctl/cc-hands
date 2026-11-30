@@ -17,14 +17,14 @@ from hands.threads import off_loop
 from hands.voice import pinnedfile
 from hands.voice.pinnedfile import (
     Contents,
-    Fetch,
+    Download,
     How,
     Kept,
     Pin,
     PinnedCache,
     Unserved,
     contents_of,
-    fetched_off_the_loop,
+    downloaded,
 )
 from hands.voice.wakeword import Phrase, Pretrained, Trained, Word
 
@@ -47,6 +47,19 @@ PRETRAINED: Mapping[Phrase, Pin] = {
     "Hey Rhasspy": _pin("hey_rhasspy_v0.1.onnx", "5a9b3ed3be2910e35780e097905aa9f35a9c10038df47914cf2b3ec4d670f6ea"),
     "Alexa": _pin("alexa_v0.1.onnx", "6ff566a01d12670e8d9e3c59da32651db1575d17272a601b7f8a39283dfbae3e"),
 }
+
+
+@dataclass(frozen=True)
+class Release:
+    """openWakeWord's files a word is heard with, each as the pin that holds it to its digest: the two that turn audio into
+    features, and a model of each of its own wake words, by how each is said."""
+
+    melspectrogram: Pin
+    embedding: Pin
+    pretrained: Mapping[Phrase, Pin]
+
+
+OPENWAKEWORD = Release(MELSPECTROGRAM, EMBEDDING, PRETRAINED)
 
 
 # The role each model plays in the stream of openWakeWord's steps, which is also the name the phone's page asks it by.
@@ -98,22 +111,25 @@ def _served(kept: Kept) -> Model:
 
 
 class WakeModels:
-    """The wake word's models in `directory`, fetched when they are first asked for."""
+    """The wake word's models in `directory`, `release`'s fetched when they are first asked for."""
 
-    def __init__(self, directory: Path, clock: Clock, fetch: Fetch = fetched_off_the_loop) -> None:
-        self._cache = PinnedCache(directory, clock, fetch)
+    def __init__(
+        self, directory: Path, clock: Clock, release: Release = OPENWAKEWORD, download: Download = downloaded
+    ) -> None:
+        self._cache = PinnedCache(directory, clock, download)
+        self._release = release
 
     async def ensured(self, word: Word) -> Ensured:
         """`word`'s three models, fetched if they are not there; raises Unserved naming why one cannot be had.
 
         A word the user trained is never fetched: its model is theirs, where they keep it.
         """
-        melspectrogram = await self._cache.path(MELSPECTROGRAM)
-        embedding = await self._cache.path(EMBEDDING)
+        melspectrogram = await self._cache.path(self._release.melspectrogram)
+        embedding = await self._cache.path(self._release.embedding)
         kept = [melspectrogram, embedding]
         match word:
             case Pretrained(phrase=phrase):
-                own = await self._cache.path(PRETRAINED[phrase])
+                own = await self._cache.path(self._release.pretrained[phrase])
                 kept.append(own)
                 own_path = own.path
             case Trained(model=model):
@@ -126,11 +142,11 @@ class WakeModels:
         """The model that plays `role` in hearing `word`, as this ask read it; raises Unserved naming why it cannot be had."""
         match role, word:
             case "melspectrogram", _:
-                return _served(await self._cache.path(MELSPECTROGRAM))
+                return _served(await self._cache.path(self._release.melspectrogram))
             case "embedding", _:
-                return _served(await self._cache.path(EMBEDDING))
+                return _served(await self._cache.path(self._release.embedding))
             case "word", Pretrained(phrase=phrase):
-                return _served(await self._cache.path(PRETRAINED[phrase]))
+                return _served(await self._cache.path(self._release.pretrained[phrase]))
             case "word", Trained(model=model):
                 return Model(model, await off_loop(partial(_read, model), f"reading {model.name}"), {})
 
@@ -140,7 +156,7 @@ def _there(model: Path) -> Path:
     not, which asking again would not change. It blocks, so it is run off the loop.
 
     [LAW:single-enforcer] the one judge of whether a model the user trained is there to be heard with: openWakeWord's are
-    held to their digests by the cache, which fetches one that is not there."""
+    held to their pins by the cache, which fetches one that is not there."""
     try:
         if model.is_file():
             return model

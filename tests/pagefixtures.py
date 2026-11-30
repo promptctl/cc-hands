@@ -29,10 +29,10 @@ from hands.voice.modelswitch import Switches
 from hands.voice.phone import Phone
 from hands.voice.phoneaddress import address_with_token, phone_token
 from hands.voice.phonepage import phone_pages
-from hands.voice.pinnedfile import Fetch, PinnedCache
+from hands.voice.pinnedfile import Download, PinnedCache
 from hands.voice.summaries import SummaryStore
 from hands.voice.wakemodels import WakeModels
-from hands.voice.wakeword import Pretrained
+from hands.voice.wakeword import Pretrained, Word
 
 # What the way from hands to the page does to one of hands' answers, as it goes.
 type Fault = Callable[[web.Response], None]
@@ -85,13 +85,23 @@ class Hands:
 @pytest.fixture
 def wake_models(request: pytest.FixtureRequest, models: Path, tmp_path: Path) -> WakeModels:
     """The models hands serves the wake word's page: the run's own, already fetched, unless a test parametrizes this with
-    the fetch it wants given the run's models, which then fetches into a directory that holds none."""
-    fetch: Callable[[Path], Fetch] | None = getattr(request, "param", None)
-    return WakeModels(models, SYSTEM) if fetch is None else WakeModels(tmp_path / "unfetched", SYSTEM, fetch(models))
+    the download it wants, which then fetches into a directory that holds none."""
+    download: Download | None = getattr(request, "param", None)
+    return (
+        WakeModels(models, SYSTEM)
+        if download is None
+        else WakeModels(tmp_path / "unfetched", SYSTEM, download=download)
+    )
 
 
 @pytest.fixture
-async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> AsyncGenerator[Hands]:
+def wake_word(request: pytest.FixtureRequest) -> Word:
+    """The word the page hears: openWakeWord's Hey Jarvis, unless a test parametrizes this with another."""
+    return getattr(request, "param", Pretrained())
+
+
+@pytest.fixture
+async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_runtime: Path) -> AsyncGenerator[Hands]:
     home = Home(tmp_path / "hands")
     token = phone_token(SYSTEM, home)
     bell, recorded = Doorbell(), list[Entry]()
@@ -112,7 +122,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> 
         desk=Desk(),
         own=Own(),
         switches=Switches(Speaker(VirtualClock())),
-        wake=Pretrained(),
+        wake=wake_word,
     )
     # The environment hands was started in, as it stood: one a test changes after does not reach the page's writes.
     pages = phone_pages(

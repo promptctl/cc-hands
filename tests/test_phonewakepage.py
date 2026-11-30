@@ -380,7 +380,7 @@ async def test_a_detector_that_cannot_load_is_said_with_why_and_told_to_hands_an
     page = await connected(browser, hands)
     await expect(page.locator("#wake-note")).to_have_text(
         re.compile(
-            r"^The wake word is not listening: hands cannot get openWakeWord v0\.5\.1's melspectrogram\.onnx: melspectrogram\.onnx at openWakeWord v0\.5\.1 is aaa, not the \w+ pinned\.$"
+            r"^The wake word is not listening: hands cannot get openWakeWord v0\.5\.1's melspectrogram\.onnx: melspectrogram\.onnx at openWakeWord v0\.5\.1 is \w+, not the \w+ pinned\.$"
         )
     )
     await expect(page.locator("#state")).to_have_text(LOADING)

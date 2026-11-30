@@ -1,13 +1,14 @@
 """What hands serves the phone's page to hear the wake word on the phone: the detector's scripts, the runtime it runs on, and
 the Mac's own wake word models with the word's settings: each the one thing it is, as the page asks for it. The models
-the real page runs are the Chrome test's (tests/test_pages.py). The fetches are the test's: no socket opens."""
+the real page runs are the Chrome test's (tests/test_pages.py). The downloads are the test's, and the release and the
+runtime are ones whose pins their answers match: no socket opens."""
 
 import base64
 import hashlib
 import os
 import urllib.error
 from collections.abc import AsyncGenerator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import resources
 from pathlib import Path
 
@@ -15,7 +16,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from conftest import events
-from fakefetch import Fetching
+from fakefetch import OPENWAKEWORD, Downloads, answer, like
 
 from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent
@@ -23,9 +24,9 @@ from hands.virtualclock import VirtualClock
 from hands.voice import ortweb
 from hands.voice.bearerroute import NO_TOKEN
 from hands.voice.clips import PRE_ROLL_SECONDS
-from hands.voice.ortweb import FILES
+from hands.voice.ortweb import BUILD, Build, File
 from hands.voice.phonewake import KEPT_A_YEAR, SCRIPTS, wake_routes
-from hands.voice.pinnedfile import Mismatch, PinnedCache
+from hands.voice.pinnedfile import Contents, PinnedCache
 from hands.voice.wakemodels import EMBEDDING, MELSPECTROGRAM, PRETRAINED, ROLES, WakeModels
 from hands.voice.wakeword import THRESHOLD, Pretrained, Trained, Word
 
@@ -34,9 +35,16 @@ pytestmark = pytest.mark.outside
 TOKEN = "the-phones-token"
 JARVIS = PRETRAINED["Hey Jarvis"]
 AUTHORISED = {"Authorization": f"Bearer {TOKEN}"}
-# What each file is, as the stand-in fetch writes it: the bytes say which file it is.
-RUNTIME = {file.pin.name: f"the contents of {file.pin.name}".encode() for file in FILES}
-SCRIPT, WASM = (file.pin.name for file in FILES)
+
+
+def answered(file: File) -> File:
+    return replace(file, pin=like(file.pin))
+
+
+# The runtime as a test's download answers it, and what each of its files is: bytes that say which file it is.
+ANSWERED = Build(answered(BUILD.script), answered(BUILD.wasm))
+RUNTIME = {file.pin.name: answer(file.pin.name) for file in ANSWERED.files}
+SCRIPT, WASM = (file.pin.name for file in ANSWERED.files)
 
 
 def sent_as(data: bytes) -> str:
@@ -47,8 +55,8 @@ def sent_as(data: bytes) -> str:
 @dataclass
 class Served:
     client: TestClient[web.Request, web.Application]
-    runtime: Fetching
-    models: Fetching
+    runtime: Downloads
+    models: Downloads
     recorded: list[Entry]
 
     def events(self, name: str) -> list[WideEvent]:
@@ -57,16 +65,17 @@ class Served:
 
 async def serving(tmp_path: Path, word: Word) -> AsyncGenerator[Served]:
     recorded: list[Entry] = []
-    runtime, models = Fetching(), Fetching()
+    runtime, models = Downloads(), Downloads()
     app = web.Application()
     app.add_routes(
         wake_routes(
             VirtualClock(),
             word,
-            WakeModels(tmp_path / "models", VirtualClock(), models),
+            WakeModels(tmp_path / "models", VirtualClock(), OPENWAKEWORD, models),
             PinnedCache(tmp_path / "runtime", VirtualClock(), runtime),
             TOKEN,
             recorded.append,
+            ANSWERED,
         )
     )
     async with TestClient(TestServer(app)) as client:
@@ -125,18 +134,18 @@ async def test_a_version_or_a_file_hands_does_not_serve_is_not_found_and_nothing
 ) -> None:
     response = await served.client.get(path, headers=AUTHORISED)
     assert response.status == 404
-    assert (served.runtime.calls, served.models.calls) == ([], [])
+    assert (served.runtime.asked, served.models.asked) == ([], [])
 
 
 async def test_a_runtime_not_the_one_pinned_is_refused_in_hands_words_as_what_asking_again_would_not_change(
     served: Served,
 ) -> None:
-    served.runtime.failure = Mismatch("ort.wasm.bundle.min.mjs at onnxruntime-web 1.31.1 is aaa, not the bbb pinned")
+    served.runtime.answers[SCRIPT] = b"not the runtime"
     response = await served.client.get(f"/ort/{ortweb.VERSION}/{SCRIPT}")
-    assert response.status == 500
-    assert "is aaa, not the bbb pinned" in await response.text()
+    said = f"is {Contents(b'not the runtime').digest}, not the {ANSWERED.script.pin.digest} pinned"
+    assert (response.status, said in await response.text()) == (500, True)
     [event] = served.events("phone.wake.runtime")
-    assert (event.outcome, "is aaa, not the bbb pinned" in (event.error or "")) == ("failed", True)
+    assert (event.outcome, said in (event.error or "")) == ("failed", True)
 
 
 async def test_the_settings_and_the_models_are_the_phones_alone(served: Served) -> None:
@@ -145,7 +154,7 @@ async def test_the_settings_and_the_models_are_the_phones_alone(served: Served) 
         assert (response.status, await response.text()) == (401, NO_TOKEN)
     assert [event.outcome for event in served.events("phone.wake.settings")] == ["failed"]
     assert [event.outcome for event in served.events("phone.wake.model")] == ["failed"] * 3
-    assert (served.runtime.calls, served.models.calls) == ([], [])
+    assert (served.runtime.asked, served.models.asked) == ([], [])
 
 
 async def test_the_settings_are_the_macs_word_and_threshold_the_second_kept_and_where_the_files_are(
@@ -178,7 +187,7 @@ async def test_the_settings_are_the_macs_word_and_threshold_the_second_kept_and_
 async def test_each_model_is_the_file_the_mac_runs_and_is_kept_by_no_browser(served: Served) -> None:
     for role, pin in zip(ROLES, (MELSPECTROGRAM, EMBEDDING, JARVIS), strict=True):
         response = await served.client.get(f"/wake/models/{role}", headers=AUTHORISED)
-        contents = f"the contents of {pin.name}".encode()
+        contents = answer(pin.name)
         assert (
             response.status,
             response.headers["Cache-Control"],

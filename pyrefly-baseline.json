@@ -12006,24 +12006,17 @@
       "severity": "error"
     },
     {
-      "column": 9,
+      "column": 13,
       "path": "src/hands/voice/pinnedfile.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
-      "column": 9,
+      "column": 13,
       "path": "src/hands/voice/pinnedfile.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `Path` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 35,
-      "path": "src/hands/voice/pinnedfile.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_within_deadline` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -15926,31 +15919,10 @@
       "severity": "error"
     },
     {
-      "column": 28,
+      "column": 9,
       "path": "tests/fakefetch.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 31,
-      "path": "tests/fakefetch.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/fakefetch.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/fakefetch.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -45214,69 +45186,6 @@
       "severity": "error"
     },
     {
-      "column": 30,
-      "path": "tests/test_pages.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `directory` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 47,
-      "path": "tests/test_pages.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `pin` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 57,
-      "path": "tests/test_pages.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `stop` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 57,
-      "path": "tests/test_pages.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `stop` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/test_pages.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 30,
-      "path": "tests/test_pages.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/test_pages.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 30,
-      "path": "tests/test_pages.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `directory` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 57,
-      "path": "tests/test_pages.py",
-      "name": "unused-parameter",
-      "concise_description": "Parameter `stop` is unused",
-      "severity": "error"
-    },
-    {
       "column": 1,
       "path": "tests/test_pages.py",
       "name": "partially-unknown-type",
@@ -48308,7 +48217,7 @@
       "severity": "error"
     },
     {
-      "column": 59,
+      "column": 53,
       "path": "tests/test_phonewake.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `text` is partially unknown; it contains an implicit `Any`",
@@ -49918,6 +49827,13 @@
       "severity": "error"
     },
     {
+      "column": 9,
+      "path": "tests/test_pinnedfile.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `Kept` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
       "column": 5,
       "path": "tests/test_pinnedfile.py",
       "name": "unused-call-result",
@@ -49967,7 +49883,7 @@
       "severity": "error"
     },
     {
-      "column": 66,
+      "column": 67,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -50002,7 +49918,7 @@
       "severity": "error"
     },
     {
-      "column": 59,
+      "column": 60,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
@@ -50030,6 +49946,13 @@
       "severity": "error"
     },
     {
+      "column": 64,
+      "path": "tests/test_pinnedfile.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 34,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
@@ -50044,10 +49967,10 @@
       "severity": "error"
     },
     {
-      "column": 26,
+      "column": 19,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -50065,14 +49988,14 @@
       "severity": "error"
     },
     {
-      "column": 77,
+      "column": 76,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 63,
+      "column": 64,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
@@ -50093,10 +50016,10 @@
       "severity": "error"
     },
     {
-      "column": 26,
+      "column": 19,
       "path": "tests/test_pinnedfile.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -71723,21 +71646,21 @@
       "severity": "error"
     },
     {
-      "column": 28,
+      "column": 27,
       "path": "tests/test_wakemodels.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 26,
+      "column": 25,
       "path": "tests/test_wakemodels.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 68,
+      "column": 49,
       "path": "tests/test_wakemodels.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
@@ -71751,7 +71674,7 @@
       "severity": "error"
     },
     {
-      "column": 79,
+      "column": 60,
       "path": "tests/test_wakemodels.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
@@ -71765,7 +71688,7 @@
       "severity": "error"
     },
     {
-      "column": 62,
+      "column": 45,
       "path": "tests/test_wakemodels.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
@@ -71779,17 +71702,17 @@
       "severity": "error"
     },
     {
-      "column": 40,
+      "column": 39,
       "path": "tests/test_wakemodels.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 26,
+      "column": 19,
       "path": "tests/test_wakemodels.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -71800,7 +71723,7 @@
       "severity": "error"
     },
     {
-      "column": 41,
+      "column": 40,
       "path": "tests/test_wakemodels.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
@@ -71821,7 +71744,7 @@
       "severity": "error"
     },
     {
-      "column": 67,
+      "column": 48,
       "path": "tests/test_wakemodels.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `model` is partially unknown; it contains an implicit `Any`",
@@ -71835,7 +71758,7 @@
       "severity": "error"
     },
     {
-      "column": 78,
+      "column": 59,
       "path": "tests/test_wakemodels.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `model` is partially unknown; it contains an implicit `Any`",
@@ -71849,28 +71772,28 @@
       "severity": "error"
     },
     {
-      "column": 22,
+      "column": 21,
       "path": "tests/test_wakemodels.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 22,
+      "column": 21,
       "path": "tests/test_wakemodels.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `model` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 26,
+      "column": 25,
       "path": "tests/test_wakemodels.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 22,
+      "column": 21,
       "path": "tests/test_wakemodels.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `model` is partially unknown; it contains an implicit `Any`",

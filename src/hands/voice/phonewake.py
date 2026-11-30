@@ -16,7 +16,7 @@ from hands.sessions.wide import annotate, begun, fail, unit
 from hands.voice import ortweb
 from hands.voice.bearerroute import bearer_only
 from hands.voice.clips import PRE_ROLL_SECONDS
-from hands.voice.ortweb import File
+from hands.voice.ortweb import BUILD, Build, File
 from hands.voice.pagescript import script_route
 from hands.voice.pinnedfile import Contents, PinnedCache, Unserved
 from hands.voice.wakemodels import ROLES, Role, WakeModels
@@ -37,11 +37,13 @@ MODEL_TYPE = "application/octet-stream"
 
 def file_response(contents: Contents, content_type: str, cache_control: str) -> web.Response:
     """A file's contents as the body of a response, with the sha-256 they were sent as (Repr-Digest, RFC 9530), which the
-    page holds them to (hands.js, `askedForBytes`).
+    page holds them to (hands.js, `askedForBytes`): so what the page runs is what hands sent. That they are what hands should
+    send is the caller's: the runtime's and openWakeWord's are a `Kept`, which holds only its pin's bytes, and a word the
+    user trained is their own file.
 
-    [LAW:single-enforcer] the one place a file hands serves the page is given its digest, and the page takes no file it runs
-    without one, so every such file is served through this. There are no range or conditional replies: the runtime is kept
-    a year unasked, and the models are kept by no browser."""
+    [LAW:single-enforcer] the one place a file the detector runs, the runtime or a model, is given its digest; the
+    detector's own scripts are the page's (`script_route`), and carry none. There are no range or conditional replies: the
+    runtime is kept a year unasked, and the models are kept by no browser."""
     # [LAW:nothing-unseen] what hands sent, to set beside what the page says arrived.
     annotate(bytes=len(contents.data), sha256=contents.digest)
     digest = base64.b64encode(bytes.fromhex(contents.digest)).decode()
@@ -63,10 +65,16 @@ def unavailable(error: Unserved) -> web.Response:
 
 
 def wake_routes(
-    clock: Clock, word: Word, models: WakeModels, runtime: PinnedCache, token: str, record: Record
+    clock: Clock,
+    word: Word,
+    models: WakeModels,
+    runtime: PinnedCache,
+    token: str,
+    record: Record,
+    build: Build = BUILD,
 ) -> list[web.RouteDef]:
-    """The detector's scripts and the runtime it runs on, open as the phone's page is; and the word's settings and its
-    models, under the phone's `token`, because the phone's own models are the user's.
+    """The detector's scripts and the runtime it runs on, `build`'s files kept in `runtime`, open as the phone's page is; and
+    the word's settings and its models, under the phone's `token`, because the phone's own models are the user's.
 
     [LAW:one-source-of-truth] the word is the one `phone_pages` is given for the gallery, so the phrase the page is told
     and the phrase the gallery shows are one.
@@ -98,8 +106,8 @@ def wake_routes(
                 "phrase": word.phrase,
                 "threshold": THRESHOLD,
                 "pre_roll_seconds": PRE_ROLL_SECONDS,
-                "runtime": f"{ortweb.PREFIX}{ortweb.SCRIPT.pin.name}",
-                "wasm": f"{ortweb.PREFIX}{ortweb.WASM.pin.name}",
+                "runtime": f"{ortweb.PREFIX}{build.script.pin.name}",
+                "wasm": f"{ortweb.PREFIX}{build.wasm.pin.name}",
                 "models": {role: f"{MODEL_PREFIX}{role}" for role in ROLES},
             },
             headers={"Cache-Control": "no-store"},
@@ -120,7 +128,7 @@ def wake_routes(
 
     return [
         *(script_route(name) for name in SCRIPTS),
-        *(ran(file) for file in ortweb.FILES),
+        *(ran(file) for file in build.files),
         web.get("/wake/settings", settings),
         *(model(role) for role in ROLES),
     ]

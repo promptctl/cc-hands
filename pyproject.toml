@@ -88,8 +88,9 @@ extend-exclude = ["*.md"]
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "PT", "C4", "ASYNC", "TID251"]
 ignore = ["E501", "RUF001", "RUF003"]
 
-# A file a page runs is sent with the sha-256 the page holds it to (hands.voice.phonewake.file_response), which aiohttp's
-# file serving does not send; and on macOS, CPython's os.sendfile sends again the bytes a call a signal interrupted had sent.
+# A file the phone's detector runs, the runtime or a model, is sent with the sha-256 the page holds it to
+# (hands.voice.phonewake.file_response), which aiohttp's file serving does not send; and on macOS, CPython's os.sendfile
+# sends again the bytes a call a signal interrupted had sent.
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "aiohttp.web.FileResponse".msg = "serve a file with hands.voice.phonewake.file_response, which sends its sha-256"
 "aiohttp.web.static".msg = "serve a file with hands.voice.phonewake.file_response, which sends its sha-256"
