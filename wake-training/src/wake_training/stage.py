@@ -22,7 +22,15 @@ class Stage:
 
 def line(word: Word, stage: Stage, at: datetime) -> str:
     """The stage as its run log line."""
-    return json.dumps({"at": at.isoformat(), "word": word.phrase, "stage": stage.name, "seconds": round(stage.seconds, 1), **stage.facts})
+    return json.dumps(
+        {
+            "at": at.isoformat(),
+            "word": word.phrase,
+            "stage": stage.name,
+            "seconds": round(stage.seconds, 1),
+            **stage.facts,
+        }
+    )
 
 
 def record(log: Path, word: Word, stage: Stage, at: datetime) -> None:

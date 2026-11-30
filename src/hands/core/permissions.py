@@ -41,7 +41,13 @@ Outcome = Answered | NotWaiting | Unfit
 
 def answer(registry: Registry, request: Answer) -> tuple[Registry, Outcome, Reply | None]:
     """One answer in; the next registry, what came of it, and the reply it calls for out. No I/O."""
-    waiting = [(session, held) for session in registry.sessions.values() if isinstance(session, Session) for held in session.dialogs if held.request == request.request]
+    waiting = [
+        (session, held)
+        for session in registry.sessions.values()
+        if isinstance(session, Session)
+        for held in session.dialogs
+        if held.request == request.request
+    ]
     match waiting:
         case [(session, Held(on=on) as held)]:
             match _reply(on, request.decision):
@@ -49,8 +55,14 @@ def answer(registry: Registry, request: Answer) -> tuple[Registry, Outcome, Repl
                     return registry, Unfit(request.request, on, request.decision), None
                 case reply:
                     # The turn carries on from here, with the tool run or refused; the dialogs beneath it stay.
-                    answered = registry.put(replace(session, dialogs=tuple(each for each in session.dialogs if each is not held)))
-                    return answered, Answered(session.membership.id, on, request.decision), Reply(session.membership.id, request.request, reply)
+                    answered = registry.put(
+                        replace(session, dialogs=tuple(each for each in session.dialogs if each is not held))
+                    )
+                    return (
+                        answered,
+                        Answered(session.membership.id, on, request.decision),
+                        Reply(session.membership.id, request.request, reply),
+                    )
         case _:
             return registry, NotWaiting(request.request), None
 
@@ -68,14 +80,37 @@ def _reply(on: Blocker, decision: Decision) -> HookReply | None:
             return Deny(message)
         case (Question(asked=asked, input=input), Answers(chosen=chosen)) if len(chosen) == len(asked):
             # The shape Claude Code's own dialog answers with: each question's text keys the label chosen for it.
-            return AllowWith({**input, "answers": {question.question: answer for question, answer in zip(asked, chosen)}})
+            return AllowWith(
+                {
+                    **input,
+                    "answers": {question.question: answer for question, answer in zip(asked, chosen, strict=True)},
+                }
+            )
         case _:
             return None
 
 
 # [LAW:types-are-the-program] a yes is said only in these words, and at least one of them says it: anything else the user
 # says to a permission request, however it opens, is theirs to be read in full by what asked, and runs nothing.
-_ASSENT = frozenset({"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "alright", "right", "fine", "good", "allow", "go", "ahead", "do"})
+_ASSENT = frozenset(
+    {
+        "yes",
+        "yeah",
+        "yep",
+        "yup",
+        "sure",
+        "ok",
+        "okay",
+        "alright",
+        "right",
+        "fine",
+        "good",
+        "allow",
+        "go",
+        "ahead",
+        "do",
+    }
+)
 _ASSENTING = _ASSENT | {"it", "please", "for", "that's", "all", "sounds"}
 
 
@@ -87,4 +122,6 @@ def heard(words: str) -> Allow | Deny:
     said = re.findall(r"[\w']+", words.lower().replace("’", "'"))
     if said and set(said) <= _ASSENTING and _ASSENT & set(said):
         return Allow()
-    return Deny(f'The user was asked whether to allow this, and answered by voice, so it did not run. Do what they said, and tell them aloud that it did not run and what that leaves undone. They said: "{words}"')
+    return Deny(
+        f'The user was asked whether to allow this, and answered by voice, so it did not run. Do what they said, and tell them aloud that it did not run and what that leaves undone. They said: "{words}"'
+    )

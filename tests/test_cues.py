@@ -2,14 +2,30 @@
 silence wait for nobody to be speaking and for their spacing, and play each kind once however often it was owed."""
 
 import asyncio
-from typing import Literal
+from typing import Literal, override
 
 import numpy as np
-
 from conftest import VirtualClock, patiently
-from hands.sessions.audit import Cued, Entry
-from hands.sessions.audit import Played
-from hands.voice.cues import CUE_LEVEL, CUE_SECONDS, DROPPED, ENGAGED, OFF, OPENED, RECEIVED, SENT, ANSWER_WINDOW, WAKE_WORD, WORKING, Cue, QuietCue, QuietCues, cues, sound
+
+from hands.sessions.audit import Cued, Entry, Played
+from hands.voice.cues import (
+    ANSWER_WINDOW,
+    CUE_LEVEL,
+    CUE_SECONDS,
+    DROPPED,
+    ENGAGED,
+    OFF,
+    OPENED,
+    RECEIVED,
+    SENT,
+    WAKE_WORD,
+    WORKING,
+    Cue,
+    QuietCue,
+    QuietCues,
+    cues,
+    sound,
+)
 
 RATE = 24000
 
@@ -17,7 +33,10 @@ RATE = 24000
 def test_a_turn_shows_its_edges_and_nothing_of_shift() -> None:
     assert [cue.line for move in ("arm", "start", "stop") for cue in cues(move)] == ["turn: started", "turn: ended"]
     assert [cue.line for move in ("arm", "start", "drop") for cue in cues(move)] == ["turn: started", "turn: dropped"]
-    assert [cue.line for move in ("arm", "start", "timeout") for cue in cues(move)] == ["turn: started", "turn: ended, open 300s"]
+    assert [cue.line for move in ("arm", "start", "timeout") for cue in cues(move)] == [
+        "turn: started",
+        "turn: ended, open 300s",
+    ]
     assert cues("arm") + cues("disarm") == ()
 
 
@@ -37,7 +56,9 @@ def test_each_cue_is_short_soft_and_starts_and_ends_in_silence() -> None:
         audio = samples(cue)
         assert len(audio) == round(RATE * CUE_SECONDS) * 2 * len(cue.glides)
         assert 0.9 * CUE_LEVEL < np.abs(audio).max() <= CUE_LEVEL
-        assert np.abs(audio[:5]).max() < 0.01 and np.abs(audio[-5:]).max() < 0.01  # no click at either end
+        # no click at either end
+        assert np.abs(audio[:5]).max() < 0.01
+        assert np.abs(audio[-5:]).max() < 0.01
 
 
 def test_opening_rises_sending_falls_and_dropping_is_low_and_twice() -> None:
@@ -45,12 +66,14 @@ def test_opening_rises_sending_falls_and_dropping_is_low_and_twice() -> None:
     opened, sent, dropped = samples(OPENED)[:n], samples(SENT)[:n], samples(DROPPED)
     assert pitch(opened[: n // 2]) < pitch(opened[n // 2 :])
     assert pitch(sent[: n // 2]) > pitch(sent[n // 2 :])
-    assert pitch(dropped[:n]) < 400 and np.abs(dropped[2 * n : 3 * n]).max() > 0.9 * CUE_LEVEL
+    assert pitch(dropped[:n]) < 400
+    assert np.abs(dropped[2 * n : 3 * n]).max() > 0.9 * CUE_LEVEL
 
 
 def test_every_channel_carries_the_tone() -> None:
     stereo = samples(OPENED, channels=2)
-    assert np.array_equal(stereo[0::2], stereo[1::2]) and np.array_equal(stereo[0::2], samples(OPENED))
+    assert np.array_equal(stereo[0::2], stereo[1::2])
+    assert np.array_equal(stereo[0::2], samples(OPENED))
 
 
 def test_receiving_is_high_and_rising_in_steps_and_working_is_one_steady_tone() -> None:
@@ -60,24 +83,31 @@ def test_receiving_is_high_and_rising_in_steps_and_working_is_one_steady_tone() 
     first, second = received[:n], received[2 * n : 3 * n]
     assert abs(pitch(first[: n // 2]) - pitch(first[n // 2 :])) < 100
     assert 1000 < pitch(first) < pitch(second)
-    assert len(working) == 2 * n and abs(pitch(working[: n // 2]) - pitch(working[n // 2 : n])) < 100
+    assert len(working) == 2 * n
+    assert abs(pitch(working[: n // 2]) - pitch(working[n // 2 : n])) < 100
     # One steady tone, where every other cue is a glide or a pair.
-    assert [len(cue.glides) == 1 and cue.glides[0][0] == cue.glides[0][1] for cue in (OPENED, SENT, DROPPED, RECEIVED.cue, WORKING.cue)] == [False, False, False, False, True]
+    assert [
+        len(cue.glides) == 1 and cue.glides[0][0] == cue.glides[0][1]
+        for cue in (OPENED, SENT, DROPPED, RECEIVED.cue, WORKING.cue)
+    ] == [False, False, False, False, True]
 
 
 def test_the_window_after_hands_spoke_dips_and_rises_above_the_keys_pitches_in_a_shape_no_other_cue_has() -> None:
     n = round(RATE * CUE_SECONDS)
     answer = samples(ANSWER_WINDOW)
     falling, rising = answer[:n], answer[2 * n : 3 * n]
-    assert pitch(falling[: n // 2]) > pitch(falling[n // 2 :]) and pitch(rising[: n // 2]) < pitch(rising[n // 2 :])
+    assert pitch(falling[: n // 2]) > pitch(falling[n // 2 :])
+    assert pitch(rising[: n // 2]) < pitch(rising[n // 2 :])
     # Above the key's 660 to 990 Hz, so it is taken for none of a turn's edges.
     assert min(pitch(falling), pitch(rising)) > 990
+
     # Each other cue's tones all go one way, or none: one falling and one rising is the window's alone.
     def directions(cue: Cue) -> tuple[int, ...]:
         return tuple(int(np.sign(end - start)) for start, end in cue.glides)
 
     others = (OPENED, SENT, DROPPED, RECEIVED.cue, WORKING.cue, OFF, WAKE_WORD, ENGAGED)
-    assert directions(ANSWER_WINDOW) == (-1, 1) and directions(ANSWER_WINDOW) not in {directions(cue) for cue in others}
+    assert directions(ANSWER_WINDOW) == (-1, 1)
+    assert directions(ANSWER_WINDOW) not in {directions(cue) for cue in others}
 
 
 class Quiet(asyncio.Event):
@@ -87,6 +117,7 @@ class Quiet(asyncio.Event):
         super().__init__()
         self.awaited = 0
 
+    @override
     async def wait(self) -> Literal[True]:
         self.awaited += 1
         return await super().wait()
@@ -149,7 +180,11 @@ async def test_a_burst_of_acts_in_silence_is_one_tone_per_spacing() -> None:
         assert await speaker.heard(2) == [WORKING.cue, RECEIVED.cue]
         clock.advance(0.05)
         assert await speaker.heard(3) == [WORKING.cue, RECEIVED.cue, WORKING.cue]
-        assert [(entry.line, entry.folded) for entry in recorded if isinstance(entry, Cued)] == [("working", 1), ("turn: received", 1), ("working", 2)]
+        assert [(entry.line, entry.folded) for entry in recorded if isinstance(entry, Cued)] == [
+            ("working", 1),
+            ("turn: received", 1),
+            ("working", 2),
+        ]
         clock.advance(10.0)
         owed.owe(RECEIVED)
         # A cue still due would have played ahead of the receipt.

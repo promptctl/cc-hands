@@ -61,7 +61,9 @@ def turn_digest(turn: Sequence[Happening]) -> Digest | None:
     None for a turn no record of which carries an id, which has nothing to be known by.
     """
     first = next((happening.ref for happening in turn if happening.ref is not None), None)
-    return None if first is None else Digest(hashlib.sha256(json.dumps(["turn", first, len(turn)]).encode()).hexdigest())
+    return (
+        None if first is None else Digest(hashlib.sha256(json.dumps(["turn", first, len(turn)]).encode()).hexdigest())
+    )
 
 
 def reckon(thing: Thing, version: str, known: Callable[[Digest], str | None]) -> Reckoning:
@@ -103,7 +105,11 @@ def cut(text: str, limit: int) -> str:
     # A thing longer than the limit keeps both ends: a ticket's close says when it is done, a turn's says what came of
     # it, and a tool result's says how it came out, which is what its summary is judged by.
     head = (limit + 1) // 2
-    return text if len(text) <= limit else f"{text[:head]}\n[{len(text) - limit} characters left out]\n{text[len(text) - (limit - head) :]}"
+    return (
+        text
+        if len(text) <= limit
+        else f"{text[:head]}\n[{len(text) - limit} characters left out]\n{text[len(text) - (limit - head) :]}"
+    )
 
 
 def bounded(text: str, limit: int) -> str:

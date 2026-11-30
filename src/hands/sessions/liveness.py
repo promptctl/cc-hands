@@ -11,7 +11,6 @@ from hands.sessions.membership import Recorded, Unreadable, holders, naming, rec
 from hands.sessions.processes import Processes
 from hands.sessions.registry import Sessions
 
-
 # Sessions listed while their files were missing at one sweep, which the next one may conclude have ended.
 Unfiled = frozenset[SessionId]
 
@@ -70,7 +69,10 @@ def observations(
     unfiled = [membership for membership in listed if membership.id not in on_file]
     return [
         # A file whose own process is not running holds nothing, even when a later session took its pid.
-        *(_observed(record.membership, held.get(record.membership.pid) if running(record, started) else None) for record in records),
+        *(
+            _observed(record.membership, held.get(record.membership.pid) if running(record, started) else None)
+            for record in records
+        ),
         # The shim removes a session's file before it posts SessionEnd, so a listed session with no file has ended. It is
         # judged only once its file was also gone a sweep ago, so the end hook, which lands in milliseconds, says how.
         *(_observed(membership, held.get(membership.pid)) for membership in unfiled if membership.id in unfiled_before),

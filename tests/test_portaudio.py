@@ -64,8 +64,14 @@ MAC = [
 
 def test_each_side_lists_the_devices_that_carry_sound_that_way_and_marks_the_default() -> None:
     mac = Listing(MAC, heard=CURLY, played="MacBook Pro Speakers")
-    assert listing(mac, "maxInputChannels", default_input(mac)) == (Listed("MacBook Pro Microphone", False), Listed(CURLY, True))
-    assert listing(mac, "maxOutputChannels", default_output(mac)) == (Listed("MacBook Pro Speakers", True), Listed(CURLY, False))
+    assert listing(mac, "maxInputChannels", default_input(mac)) == (
+        Listed("MacBook Pro Microphone", False),
+        Listed(CURLY, True),
+    )
+    assert listing(mac, "maxOutputChannels", default_output(mac)) == (
+        Listed("MacBook Pro Speakers", True),
+        Listed(CURLY, False),
+    )
 
 
 def test_every_name_listed_is_a_name_the_opener_finds_whatever_its_characters() -> None:
@@ -78,7 +84,11 @@ def test_every_name_listed_is_a_name_the_opener_finds_whatever_its_characters() 
 
 
 def test_a_mac_with_no_default_marks_none_and_a_device_without_a_name_is_not_listed() -> None:
-    bare = Listing([{"maxInputChannels": 1, "maxOutputChannels": 1}, device("Studio Display Microphone", 1, 0)], heard=None, played=None)
+    bare = Listing(
+        [{"maxInputChannels": 1, "maxOutputChannels": 1}, device("Studio Display Microphone", 1, 0)],
+        heard=None,
+        played=None,
+    )
     assert listing(bare, "maxInputChannels", default_input(bare)) == (Listed("Studio Display Microphone", False),)
 
 
@@ -101,17 +111,22 @@ def test_devices_fails_naming_the_install_when_portaudio_cannot_be_loaded(capsys
         raise ImportError("dlopen: libportaudio.2.dylib not found")
 
     ended = cli.list_devices(unloadable)
-    assert isinstance(ended, exits.Failed) and ended.code == 1
+    assert isinstance(ended, exits.Failed)
+    assert ended.code == 1
     assert "brew install portaudio" in capsys.readouterr().err
 
 
 def test_only_portaudios_own_no_default_reads_as_none_whichever_side() -> None:
     bare = Listing([], heard=None, played=None)
-    assert default_input(bare) is None and default_output(bare) is None
-    refusing = cast(Lists, SimpleNamespace(
-        get_default_input_device_info=lambda: (_ for _ in ()).throw(OSError(-9999, "Unanticipated host error")),
-        get_default_output_device_info=lambda: (_ for _ in ()).throw(OSError(-9999, "Unanticipated host error")),
-    ))
+    assert default_input(bare) is None
+    assert default_output(bare) is None
+    refusing = cast(
+        Lists,
+        SimpleNamespace(
+            get_default_input_device_info=lambda: (_ for _ in ()).throw(OSError(-9999, "Unanticipated host error")),
+            get_default_output_device_info=lambda: (_ for _ in ()).throw(OSError(-9999, "Unanticipated host error")),
+        ),
+    )
     for asked in (default_input, default_output):
         with pytest.raises(OSError, match="host error"):
             asked(refusing)
@@ -122,12 +137,15 @@ def test_two_devices_of_one_name_list_once_since_a_name_opens_the_first() -> Non
     assert listing(twins, "maxInputChannels", default_input(twins)) == (Listed("USB Headset", True),)
 
 
-def test_devices_fails_without_a_traceback_when_portaudio_loads_but_will_not_start(capsys: pytest.CaptureFixture[str]) -> None:
+def test_devices_fails_without_a_traceback_when_portaudio_loads_but_will_not_start(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     def would_not_start() -> Lists:
         raise OSError(-9999, "Unanticipated host error")
 
     ended = cli.list_devices(would_not_start)
-    assert isinstance(ended, exits.Failed) and ended.code == 1
+    assert isinstance(ended, exits.Failed)
+    assert ended.code == 1
     assert "host error" in capsys.readouterr().err
 
 
@@ -137,7 +155,7 @@ def test_portaudio_is_ended_even_when_it_cannot_say_its_defaults() -> None:
     def refuse() -> object:
         raise OSError(-9999, "Unanticipated host error")
 
-    setattr(mac, "get_default_input_device_info", refuse)
+    mac.get_default_input_device_info = refuse
     with pytest.raises(OSError, match="host error"):
         cli.list_devices(lambda: mac)
     assert mac.ended

@@ -44,7 +44,9 @@ def page_left(request: web.Request) -> bool:
     return request.transport is None or request.transport.is_closing()
 
 
-async def waited[V: Fact, T](clock: Clock, look: Callable[[], Awaitable[tuple[V, T]]], seen: V | None, gone: Callable[[], bool]) -> Read[V, T]:
+async def waited[V: Fact, T](
+    clock: Clock, look: Callable[[], Awaitable[tuple[V, T]]], seen: V | None, gone: Callable[[], bool]
+) -> Read[V, T]:
     """The read of what `look` finds once its version is not `seen`, or as it is once WAIT_SECONDS have passed, or as soon as
     `gone` says the page that asked has; a page that has seen nothing (None) is answered at once. The event of the unit open
     here says what the page had seen, how long it waited and how many looks it took, whether what it found had changed, and

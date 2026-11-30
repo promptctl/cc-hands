@@ -6,7 +6,11 @@ from pathlib import Path
 from hands.brain import configdir
 
 # A Mac with no Claude Code policy: its policy locations hold nothing, and its account is one.
-UNMANAGED = configdir.Machine(Path(__file__).parent / "unmanaged" / "ClaudeCode", Path(__file__).parent / "unmanaged" / "Managed Preferences", "tester")
+UNMANAGED = configdir.Machine(
+    Path(__file__).parent / "unmanaged" / "ClaudeCode",
+    Path(__file__).parent / "unmanaged" / "Managed Preferences",
+    "tester",
+)
 
 
 def managed(root: Path, account: str = "tester") -> configdir.Machine:

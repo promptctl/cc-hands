@@ -18,7 +18,9 @@ def read_subagent(transcript: Path, task: AgentTask) -> Subagent:
     # The record the transcript starts from is the job the subagent was given, which `task` already names: its prompt,
     # or for a fork, the parent's call that launched it, copied in ahead of the fork's own work.
     job = _started_from(own)
-    steps = tuple(happening for happening in reading.happenings if not isinstance(happening, Opening) and happening.ref != job)
+    steps = tuple(
+        happening for happening in reading.happenings if not isinstance(happening, Opening) and happening.ref != job
+    )
     return Subagent(task.id, task.description, steps)
 
 

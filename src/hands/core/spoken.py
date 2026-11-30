@@ -52,7 +52,9 @@ def counted(many: int, thing: str) -> str:
 _FENCE = re.compile(r"^[ \t]*(?P<run>`{3,}|~{3,})(?P<info>.*)$")
 _DIFF_OPENS = re.compile(r"^(diff --git |@@ )")
 _HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
-_DIFF_PREAMBLE = re.compile(r"^(index [0-9a-f]|new file|deleted file|similarity index|rename |old mode|new mode|--- |\+\+\+ |Binary files )")
+_DIFF_PREAMBLE = re.compile(
+    r"^(index [0-9a-f]|new file|deleted file|similarity index|rename |old mode|new mode|--- |\+\+\+ |Binary files )"
+)
 _HEADING = re.compile(r"^[ \t]*#{1,6}[ \t]+(.*?)[ \t]*#*[ \t]*$", re.MULTILINE)
 # Two digits at most, because a numbered list counts and a year does not: "2024. It was a good year."
 # is a sentence, and read as a list marker it lost the year off the front of itself.
@@ -72,6 +74,8 @@ _UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 _HEX = r"(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]+\b"
 _SHA = re.compile(rf"\b{_HEX}", re.IGNORECASE)
 _NAMED_SHA = re.compile(rf"\b(commits?|sha|hash|revision|rev)\s+{_HEX}", re.IGNORECASE)
+
+
 # An id is mixed case as well as long and numbered, because `base64_encode` is all three of long, numbered
 # and made of words — and a name made of words is `_SNAKE`'s to say, not an id to be dropped whole.
 # Both cases, not merely one: `HTTP_TIMEOUT_30` has an upper and `update_database_2` has a lower, and a
@@ -82,7 +86,9 @@ _NAMED_SHA = re.compile(rf"\b(commits?|sha|hash|revision|rev)\s+{_HEX}", re.IGNO
 # `011CewaSjsqPyMa9o6U1HSUg` and `toolu_01ShPUZU4n3cWZ5ikycdXMZj` measure 24 to 29. A name is as long as
 # a person cared to type and an id is as long as the machine that made it needed, so the gap is the line.
 def _id(least: int) -> str:
-    return rf"(?=[A-Za-z0-9_]{{{least},}}\b)(?=[A-Za-z0-9_]*\d)(?=[A-Za-z0-9_]*[A-Z])(?=[A-Za-z0-9_]*[a-z])[A-Za-z0-9_]+\b"
+    return (
+        rf"(?=[A-Za-z0-9_]{{{least},}}\b)(?=[A-Za-z0-9_]*\d)(?=[A-Za-z0-9_]*[A-Z])(?=[A-Za-z0-9_]*[a-z])[A-Za-z0-9_]+\b"
+    )
 
 
 _OPAQUE = re.compile(rf"\b{_id(20)}")
@@ -98,7 +104,42 @@ _FILE = re.compile(r"\b([\w\-]+)\.([A-Za-z0-9]{1,5})\b")
 # are all `word.word`, and a rule that guessed would cost more than the file names it caught
 # [LAW:carrying-cost]. A new extension is one entry here.
 _EXTENSIONS = frozenset(
-    "py js ts tsx jsx md txt json jsonl toml yaml yml sh bash zsh rs go java rb c h cpp cc css html lock cfg ini sql csv xml png jpg svg".split()
+    [
+        "py",
+        "js",
+        "ts",
+        "tsx",
+        "jsx",
+        "md",
+        "txt",
+        "json",
+        "jsonl",
+        "toml",
+        "yaml",
+        "yml",
+        "sh",
+        "bash",
+        "zsh",
+        "rs",
+        "go",
+        "java",
+        "rb",
+        "c",
+        "h",
+        "cpp",
+        "cc",
+        "css",
+        "html",
+        "lock",
+        "cfg",
+        "ini",
+        "sql",
+        "csv",
+        "xml",
+        "png",
+        "jpg",
+        "svg",
+    ]
 )
 # A path says so the way prose never does: it starts at the root with a directory above it, or its last
 # word ends in one of the extensions above [LAW:one-source-of-truth]. Asking for neither made "and/or",
@@ -115,7 +156,9 @@ _FLAG = re.compile(r"(?<![\w-])--?([A-Za-z][\w-]*)(=)?")
 # ("claude-opus-5-5[1m]"). The families are the tell, so "claude-code-2.1.308" and a plugin's "claude-flow-2" are no
 # model; a new family is one more of them. Only a whole id, so another form that holds one
 # ("us.anthropic.claude-opus-5-5-v1:0") is not cut in two.
-_MODEL = re.compile(r"(?<![\w.-])claude-(?P<family>opus|sonnet|haiku|fable)-(?P<major>\d+)(?:-(?P<minor>\d{1,2}))?(?:[-@]\d{8})?(?P<million>\[1m\])?(?![\w-])")
+_MODEL = re.compile(
+    r"(?<![\w.-])claude-(?P<family>opus|sonnet|haiku|fable)-(?P<major>\d+)(?:-(?P<minor>\d{1,2}))?(?:[-@]\d{8})?(?P<million>\[1m\])?(?![\w-])"
+)
 _DOTTED_CALL = re.compile(r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\b(?=\s*\()")
 # Three names joined by dots is a module; two is "e.g." or a sentence that ended without a space after it.
 _DOTTED_NAME = re.compile(r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*){2,}\b")
@@ -168,11 +211,37 @@ def spoken_ref(ref: str) -> str:
 # Every mark a word can be typed with, by the name a developer reads it out by. All of them but the apostrophe,
 # which a contraction carries and every voice says, because a word that is spelled is spelled whole.
 _MARKS = {
-    "/": "slash", "\\": "backslash", ".": "dot", "_": "underscore", "-": "dash", "~": "tilde", "@": "at",
-    ":": "colon", "+": "plus", "#": "hash", "=": "equals", "|": "pipe", "$": "dollar", "*": "star",
-    "&": "ampersand", "%": "percent", "^": "caret", "<": "less than", ">": "greater than", "`": "backtick",
-    "(": "open paren", ")": "close paren", "[": "open bracket", "]": "close bracket", "{": "open brace",
-    "}": "close brace", ",": "comma", ";": "semicolon", "!": "bang", "?": "question mark", '"': "quote",
+    "/": "slash",
+    "\\": "backslash",
+    ".": "dot",
+    "_": "underscore",
+    "-": "dash",
+    "~": "tilde",
+    "@": "at",
+    ":": "colon",
+    "+": "plus",
+    "#": "hash",
+    "=": "equals",
+    "|": "pipe",
+    "$": "dollar",
+    "*": "star",
+    "&": "ampersand",
+    "%": "percent",
+    "^": "caret",
+    "<": "less than",
+    ">": "greater than",
+    "`": "backtick",
+    "(": "open paren",
+    ")": "close paren",
+    "[": "open bracket",
+    "]": "close bracket",
+    "{": "open brace",
+    "}": "close brace",
+    ",": "comma",
+    ";": "semicolon",
+    "!": "bang",
+    "?": "question mark",
+    '"': "quote",
 }
 _SPELLED_MARKS = str.maketrans({mark: f" {name} " for mark, name in _MARKS.items()})
 # A hump is where a lower case letter or digit meets a capital, or where an acronym meets the word after it:
@@ -290,7 +359,12 @@ def _closes(line: str, fence: str) -> bool:
     exists to prevent.
     """
     found = _FENCE.match(line)
-    return found is not None and found["run"][0] == fence[0] and len(found["run"]) >= len(fence) and not found["info"].strip()
+    return (
+        found is not None
+        and found["run"][0] == fence[0]
+        and len(found["run"]) >= len(fence)
+        and not found["info"].strip()
+    )
 
 
 def _unfenced(text: str, leaks: list[Leak]) -> str:
@@ -575,4 +649,6 @@ def _tidied(text: str) -> str:
     # A rule across the page and the dashes under a heading are drawn, not written: they are a line with
     # nothing in it but marks. Dropped whole rather than by character, because a dash inside a line is a
     # hyphen and a minus sign, and speech wants both of those kept.
-    return "\n".join(line.strip() for line in text.splitlines() if line.strip() and not set(line.strip()) <= set("-=+. ")).strip()
+    return "\n".join(
+        line.strip() for line in text.splitlines() if line.strip() and not set(line.strip()) <= set("-=+. ")
+    ).strip()

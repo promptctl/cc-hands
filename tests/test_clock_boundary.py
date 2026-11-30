@@ -78,7 +78,8 @@ def reached(source: str, package: str = "hands") -> set[str]:
                 found.add("asyncio.wait(timeout)")
             # A timeout of none is a poll, as it is handed second.
             case ast.Call(func=ast.Attribute(attr=attr), keywords=keywords) if attr in TIMED and any(
-                keyword.arg == "timeout" and not (isinstance(keyword.value, ast.Constant) and keyword.value.value == 0) for keyword in keywords
+                keyword.arg == "timeout" and not (isinstance(keyword.value, ast.Constant) and keyword.value.value == 0)
+                for keyword in keywords
             ):
                 found.add(f".{attr}(timeout=)")
             # A thread's join, an event's wait, and a future's result take their seconds first, as a number no
@@ -88,9 +89,13 @@ def reached(source: str, package: str = "hands") -> set[str]:
             ):
                 found.add(f".{attr}(seconds)")
             # A lock's acquire takes its seconds second, after whether to block at all; none is a poll.
-            case ast.Call(func=ast.Attribute(attr="acquire"), args=[_, second, *_]) if _seconds(second) and not (isinstance(second, ast.Constant) and second.value == 0):
+            case ast.Call(func=ast.Attribute(attr="acquire"), args=[_, second, *_]) if _seconds(second) and not (
+                isinstance(second, ast.Constant) and second.value == 0
+            ):
                 found.add(".acquire(seconds)")
-            case ast.Call(func=ast.Attribute(value=receiver, attr=attr)) if attr in LOOP and _last(receiver) not in CLOCKS:
+            case ast.Call(func=ast.Attribute(value=receiver, attr=attr)) if (
+                attr in LOOP and _last(receiver) not in CLOCKS
+            ):
                 found.add(f".{attr}()")
             case _:
                 pass
@@ -111,7 +116,12 @@ def _code(node: ast.expr) -> str | None:
 
 def written(source: str) -> set[str]:
     """What the code `source` writes out for another interpreter, a pytester module or a `python -c`, reaches."""
-    return {facility for node in ast.walk(ast.parse(source)) if isinstance(node, ast.expr) and (text := _code(node)) is not None for facility in _written(text)}
+    return {
+        facility
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.expr) and (text := _code(node)) is not None
+        for facility in _written(text)
+    }
 
 
 def _written(text: str) -> set[str]:
@@ -155,7 +165,12 @@ def _last(node: ast.expr) -> str:
 def offenders(root: Path = Path(hands.__file__).parent, exempt: tuple[str, ...] = ADAPTERS) -> dict[str, set[str]]:
     modules = sorted(path for path in root.rglob("*.py") if path.relative_to(root).as_posix() not in exempt)
     assert modules
-    reaching = {path.relative_to(root).as_posix(): reached(path.read_text(), ".".join([root.name, *path.relative_to(root).parent.parts])) for path in modules}
+    reaching = {
+        path.relative_to(root).as_posix(): reached(
+            path.read_text(), ".".join([root.name, *path.relative_to(root).parent.parts])
+        )
+        for path in modules
+    }
     return {name: found for name, found in reaching.items() if found}
 
 
@@ -164,12 +179,20 @@ def test_only_the_clock_adapter_reaches_real_time_and_randomness() -> None:
 
 
 def test_only_a_composition_root_names_the_machines_clock_and_it_reaches_nothing_else() -> None:
-    assert {name: found for name, found in offenders().items() if name in ROOTS} == {root: {"hands.clock.SYSTEM"} for root in ROOTS}
+    assert {name: found for name, found in offenders().items() if name in ROOTS} == {
+        root: {"hands.clock.SYSTEM"} for root in ROOTS
+    }
 
 
 def test_each_composition_root_binds_the_machines_clock_once() -> None:
     root = Path(hands.__file__).parent
-    uses = {name: sum(isinstance(node, ast.Name) and node.id == "SYSTEM" for node in ast.walk(ast.parse((root / name).read_text()))) for name in ROOTS}
+    uses = {
+        name: sum(
+            isinstance(node, ast.Name) and node.id == "SYSTEM"
+            for node in ast.walk(ast.parse((root / name).read_text()))
+        )
+        for name in ROOTS
+    }
     assert uses == dict.fromkeys(ROOTS, 1)
 
 
@@ -194,7 +217,9 @@ def test_the_check_catches_each_way_of_reaching_the_machines_time() -> None:
 
 
 def test_the_check_passes_a_bare_yield_and_catches_a_lock_acquired_on_seconds() -> None:
-    assert reached("import asyncio\nasyncio.sleep(0)\nlock.acquire(True, 2)\nlock.acquire(timeout=3)\nlock.acquire()\n") == {".acquire(seconds)", ".acquire(timeout=)"}
+    assert reached(
+        "import asyncio\nasyncio.sleep(0)\nlock.acquire(True, 2)\nlock.acquire(timeout=3)\nlock.acquire()\n"
+    ) == {".acquire(seconds)", ".acquire(timeout=)"}
 
 
 def test_the_check_catches_a_wait_by_its_seconds_and_code_written_for_another_interpreter() -> None:

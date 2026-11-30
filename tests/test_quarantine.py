@@ -6,9 +6,8 @@ the run before any test."""
 from datetime import date
 from types import SimpleNamespace
 
-import pytest
-
 import conftest
+import pytest
 
 
 @pytest.fixture(autouse=True)
@@ -47,7 +46,8 @@ def test_passes():
 
 # The rule and the collection check, as plugins of the run, not the whole conftest beside them.
 HOOKS = SimpleNamespace(
-    pytest_collection_modifyitems=conftest.pytest_collection_modifyitems, pytest_terminal_summary=conftest.pytest_terminal_summary
+    pytest_collection_modifyitems=conftest.pytest_collection_modifyitems,
+    pytest_terminal_summary=conftest.pytest_terminal_summary,
 )
 
 
@@ -61,7 +61,9 @@ class Reports:
         self.reports.append(report)
 
 
-def test_a_quarantined_failure_in_any_phase_is_an_expected_failure_with_its_ticket_and_date(pytester: pytest.Pytester) -> None:
+def test_a_quarantined_failure_in_any_phase_is_an_expected_failure_with_its_ticket_and_date(
+    pytester: pytest.Pytester,
+) -> None:
     pytester.makepyfile(FAILURES)
     reports = Reports()
     pytester.runpytest_inprocess("-p", "no:asyncio", plugins=[HOOKS, reports])
@@ -106,7 +108,8 @@ def test_a_quarantine_whose_week_is_past_stops_the_run_before_any_test_naming_it
     )
     reports = Reports()
     ran = pytester.runpytest_inprocess("-p", "no:asyncio", plugins=[HOOKS, reports])
-    assert ran.ret != 0 and reports.reports == []
+    assert ran.ret != 0
+    assert reports.reports == []
     ran.stderr.fnmatch_lines(["*test_flaky was quarantined by t-2 until 2026-01-09, and that week is past*"])
 
 
@@ -142,7 +145,8 @@ def test_the_one_stop_names_every_refused_quarantine_whatever_its_refusal(pytest
     )
     reports = Reports()
     ran = pytester.runpytest_inprocess("-p", "no:asyncio", plugins=[HOOKS, reports])
-    assert ran.ret != 0 and reports.reports == []
+    assert ran.ret != 0
+    assert reports.reports == []
     named = [line for line in ran.stderr.lines if line.startswith("ERROR: ")]
     assert len(named) == 5, named
     ran.stderr.fnmatch_lines_random(
@@ -177,7 +181,9 @@ def test_a_marker_that_is_not_a_ticket_and_a_date_stops_the_run(pytester: pytest
 
 @pytest.mark.parametrize("until", ["next week", "20260112", "2026-W03-1", "2026-1-12", "2026-02-30"])
 def test_an_until_that_is_not_the_one_spelling_of_a_date_stops_the_run(pytester: pytest.Pytester, until: str) -> None:
-    pytester.makepyfile(f'import pytest\n\n@pytest.mark.quarantined("t-3", until="{until}")\ndef test_flaky():\n    pass\n')
+    pytester.makepyfile(
+        f'import pytest\n\n@pytest.mark.quarantined("t-3", until="{until}")\ndef test_flaky():\n    pass\n'
+    )
     ran = pytester.runpytest_inprocess("-p", "no:asyncio", plugins=[HOOKS])
     assert ran.ret != 0
     ran.stderr.fnmatch_lines([f'*is quarantined until "{until}", which is not a date*'])
@@ -201,23 +207,38 @@ def test_a_marker_on_a_module_or_a_class_quarantines_each_test_under_it(pytester
     )
     reports = Reports()
     ran = pytester.runpytest_inprocess("-p", "no:asyncio", plugins=[HOOKS, reports])
-    assert ran.ret == 0 and [report for report in reports.reports if report.failed] == []
+    assert ran.ret == 0
+    assert [report for report in reports.reports if report.failed] == []
     assert len([report for report in reports.reports if report.skipped]) == 3
 
 
-@pytest.mark.parametrize(("until", "stops"), [("2026-01-09", True), ("2026-01-10", False), ("2026-01-17", False), ("2026-01-18", True)])
-def test_a_quarantine_holds_from_today_through_a_week_ahead_and_nothing_beyond_either_end(pytester: pytest.Pytester, until: str, stops: bool) -> None:
-    pytester.makepyfile(f'import pytest\n\n@pytest.mark.quarantined("t-5", until="{until}")\ndef test_flaky():\n    assert False\n')
+@pytest.mark.parametrize(
+    ("until", "stops"), [("2026-01-09", True), ("2026-01-10", False), ("2026-01-17", False), ("2026-01-18", True)]
+)
+def test_a_quarantine_holds_from_today_through_a_week_ahead_and_nothing_beyond_either_end(
+    pytester: pytest.Pytester, until: str, stops: bool
+) -> None:
+    pytester.makepyfile(
+        f'import pytest\n\n@pytest.mark.quarantined("t-5", until="{until}")\ndef test_flaky():\n    assert False\n'
+    )
     ran = pytester.runpytest_inprocess("-p", "no:asyncio", plugins=[HOOKS])
     assert (ran.ret != 0) is stops
 
 
-def test_a_quarantined_run_is_green_reports_each_failure_in_the_summary_and_a_pass_as_one(pytester: pytest.Pytester) -> None:
+def test_a_quarantined_run_is_green_reports_each_failure_in_the_summary_and_a_pass_as_one(
+    pytester: pytest.Pytester,
+) -> None:
     pytester.makepyfile(FAILURES)
     ran = pytester.runpytest_inprocess("-p", "no:asyncio", "-rxX", plugins=[HOOKS])
     # The teardown case passes its call, which is an XPASS, and fails its teardown, which is an XFAIL.
     ran.assert_outcomes(xfailed=3, xpassed=2)
-    ran.stdout.fnmatch_lines(["*quarantined failure: test_*.py::test_call_fails*", "*AssertionError: call: the stream said 3, not 4*", "XPASS test_*.py::test_passes - quarantined by t-1 until 2026-01-12"])
+    ran.stdout.fnmatch_lines(
+        [
+            "*quarantined failure: test_*.py::test_call_fails*",
+            "*AssertionError: call: the stream said 3, not 4*",
+            "XPASS test_*.py::test_passes - quarantined by t-1 until 2026-01-12",
+        ]
+    )
 
 
 def test_a_marker_nearer_the_test_does_not_hide_an_expired_one_above_it(pytester: pytest.Pytester) -> None:
@@ -251,4 +272,6 @@ def test_a_test_held_by_two_quarantines_reports_both_nearest_first(pytester: pyt
     )
     reports = Reports()
     pytester.runpytest_inprocess("-p", "no:asyncio", plugins=[HOOKS, reports])
-    assert [report.wasxfail for report in reports.reports if report.skipped] == ["quarantined by t-12 until 2026-01-11, t-11 until 2026-01-12"]
+    assert [report.wasxfail for report in reports.reports if report.skipped] == [
+        "quarantined by t-12 until 2026-01-11, t-11 until 2026-01-12"
+    ]

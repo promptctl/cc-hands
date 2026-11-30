@@ -34,7 +34,9 @@ def switch(to: OfferedModel, kept: list[OfferedModel], refusal: str | None = Non
     return Switch(to, "claude-sonnet-5-5", keep)
 
 
-async def test_a_switch_asked_for_while_one_is_under_way_is_refused_before_it_is_said_and_after_that_one_is_kept_too() -> None:
+async def test_a_switch_asked_for_while_one_is_under_way_is_refused_before_it_is_said_and_after_that_one_is_kept_too() -> (
+    None
+):
     hearing, kept = Hearing(), list[OfferedModel]()
     switches = Switches(hearing)
     first = await switches.announced(switch("claude-opus-5-5", kept))
@@ -44,7 +46,10 @@ async def test_a_switch_asked_for_while_one_is_under_way_is_refused_before_it_is
     # Kept, hands is restarting: a switch asked for now would be cut off by it.
     with pytest.raises(Rejected, match="hands is switching to claude-opus-5-5 already"):
         await switches.announced(switch("claude-fable-5-1", kept))
-    assert (hearing.said, kept) == (["Switching to claude-opus-5-5. I'll be back in a few seconds."], ["claude-opus-5-5"])
+    assert (hearing.said, kept) == (
+        ["Switching to claude-opus-5-5. I'll be back in a few seconds."],
+        ["claude-opus-5-5"],
+    )
 
 
 async def test_a_switch_talked_over_or_whose_keep_fails_frees_the_way_for_the_next() -> None:
@@ -66,11 +71,17 @@ async def test_a_switch_talked_over_or_whose_keep_fails_frees_the_way_for_the_ne
 
 
 # The name each model hands offers is heard by, written out: a model it comes to offer fails here until it has one.
-NAMES: dict[OfferedModel, str] = {"claude-sonnet-5-5": "Sonnet 5.5", "claude-opus-5-5": "Opus 5.5", "claude-fable-5-1": "Fable 5.1"}
+NAMES: dict[OfferedModel, str] = {
+    "claude-sonnet-5-5": "Sonnet 5.5",
+    "claude-opus-5-5": "Opus 5.5",
+    "claude-fable-5-1": "Fable 5.1",
+}
 
 
 @pytest.mark.parametrize("model", OFFERED_MODELS)
-async def test_a_switch_and_every_refusal_of_one_is_heard_naming_the_model_as_the_start_does(model: OfferedModel) -> None:
+async def test_a_switch_and_every_refusal_of_one_is_heard_naming_the_model_as_the_start_does(
+    model: OfferedModel,
+) -> None:
     # hands writes a model by its id as it starts and at a switch, and the brain says aloud the refusals it is handed with
     # the id in them; each crosses the one filter in front of the speaker, so each is heard here as that filter has it.
     hearing, kept = Hearing(False), list[OfferedModel]()
@@ -82,7 +93,13 @@ async def test_a_switch_and_every_refusal_of_one_is_heard_naming_the_model_as_th
         await switches.announced(switch(model, kept))
     with pytest.raises(Rejected):
         await failing.effect()
-    started = system_text(Started(after_crash=False, running_on=RunningOn(model, None), devices=Devices(input="MacBook Pro Microphone", output="MacBook Pro Speakers")))
+    started = system_text(
+        Started(
+            after_crash=False,
+            running_on=RunningOn(model, None),
+            devices=Devices(input="MacBook Pro Microphone", output="MacBook Pro Speakers"),
+        )
+    )
     name = NAMES[model]
     assert [spoken(line).text for line in (started, *hearing.said, str(talked_over.value), str(underway.value))] == [
         f"hands is up on {name}, its context used not known.",

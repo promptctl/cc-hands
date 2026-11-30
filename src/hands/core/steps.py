@@ -11,10 +11,23 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import cast
 
+from hands.core.delta import Branched, Committed, GitChange, PullRequested, Pushed
 from hands.core.skill import Skill
 from hands.core.testrun import report_of
-from hands.core.delta import Branched, Committed, GitChange, PullRequested, Pushed
-from hands.core.turn import AgentId, Edited, Looked, Other, Planned, Question, Questioned, Ran, Ref, Step, SubagentDispatched, Tested
+from hands.core.turn import (
+    AgentId,
+    Edited,
+    Looked,
+    Other,
+    Planned,
+    Question,
+    Questioned,
+    Ran,
+    Ref,
+    Step,
+    SubagentDispatched,
+    Tested,
+)
 
 
 @dataclass(frozen=True)

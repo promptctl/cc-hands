@@ -79,7 +79,13 @@ class McpServer:
 
     def config(self) -> str:
         """The --mcp-config that points a Claude Code at this server, beside any its own setup names, with the token that lets it in."""
-        return json.dumps({"mcpServers": {SERVER_NAME: {"type": "http", "url": self.url, "headers": {"Authorization": bearer(self.token)}}}})
+        return json.dumps(
+            {
+                "mcpServers": {
+                    SERVER_NAME: {"type": "http", "url": self.url, "headers": {"Authorization": bearer(self.token)}}
+                }
+            }
+        )
 
 
 async def serve_mcp(clock: Clock, tools: Sequence[Tool[Answer]], record: Record, spans: CallSpans) -> McpServer:
@@ -89,16 +95,22 @@ async def serve_mcp(clock: Clock, tools: Sequence[Tool[Answer]], record: Record,
     token = clock.token(32)
 
     @web.middleware
-    async def admitted(request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]) -> web.StreamResponse:
+    async def admitted(
+        request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]
+    ) -> web.StreamResponse:
         # [LAW:single-enforcer] the one door: nothing reaches a tool without the token.
         if not bears(request.headers.get("Authorization", ""), token):
-            logger.warning(f"the MCP server refused a {request.method} without its token, from {request.remote} (Origin {request.headers.get('Origin')})")
+            logger.warning(
+                f"the MCP server refused a {request.method} without its token, from {request.remote} (Origin {request.headers.get('Origin')})"
+            )
             return web.Response(status=401)
         return await handler(request)
 
     async def post(request: web.Request) -> web.StreamResponse:
         match parse(await request.read()):
-            case Request(id, "tools/call", Payload({"name": str(name)} as params), meta) if name in by_name and (arguments := _arguments(params)) is not None:
+            case Request(id, "tools/call", Payload({"name": str(name)} as params), meta) if (
+                name in by_name and (arguments := _arguments(params)) is not None
+            ):
                 used = _text(meta.fields.get(TOOL_USE_ID))
                 match await call(by_name[name], arguments, used):
                     case After(result=result) as after:
@@ -132,12 +144,32 @@ async def serve_mcp(clock: Clock, tools: Sequence[Tool[Answer]], record: Record,
                 asked = params.get("protocolVersion")
                 version = asked if isinstance(asked, str) and asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
                 client = _object(params.get("clientInfo"))
-                annotate(client=_text(client.get("name")), client_version=_text(client.get("version")), asked=_text(asked), protocol=version)
-                return _result(id, {"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": SERVER_NAME, "version": "0"}})
+                annotate(
+                    client=_text(client.get("name")),
+                    client_version=_text(client.get("version")),
+                    asked=_text(asked),
+                    protocol=version,
+                )
+                return _result(
+                    id,
+                    {
+                        "protocolVersion": version,
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": SERVER_NAME, "version": "0"},
+                    },
+                )
             case "ping":
                 return _result(id, {})
             case "tools/list":
-                return _result(id, {"tools": [{"name": tool.name, "description": tool.description, "inputSchema": tool.input_schema} for tool in tools]})
+                return _result(
+                    id,
+                    {
+                        "tools": [
+                            {"name": tool.name, "description": tool.description, "inputSchema": tool.input_schema}
+                            for tool in tools
+                        ]
+                    },
+                )
             case "tools/call":
                 # A call naming no tool of this server's, or none at all, or with arguments that are no object.
                 why = f"no tool {params.get('name')} taking arguments {params.get('arguments')!r}"
@@ -154,7 +186,9 @@ async def serve_mcp(clock: Clock, tools: Sequence[Tool[Answer]], record: Record,
         if used is None:
             # [LAW:no-silent-failure] Claude Code names the tool_use block each call runs: a call naming none is
             # run as a trace of its own, cut off from the turn that made it.
-            logger.warning(f"the brain called {tool.name} naming no tool_use in {TOOL_USE_ID}; its run is not joined to its turn")
+            logger.warning(
+                f"the brain called {tool.name} naming no tool_use in {TOOL_USE_ID}; its run is not joined to its turn"
+            )
         try:
             # The run is a part of the turn's call to the tool, where a turn is running it.
             with continuing(spans.span(used)):
@@ -225,11 +259,18 @@ def parse(body: bytes) -> Message:
         case {"method": str(method), "id": id}:
             match _request_id(id):
                 case None:
-                    return Unanswerable(INVALID_REQUEST, f"a request's id is a string or an integer, never {json.dumps(id)}", None, method)
+                    return Unanswerable(
+                        INVALID_REQUEST,
+                        f"a request's id is a string or an integer, never {json.dumps(id)}",
+                        None,
+                        method,
+                    )
                 case parsed:
                     try:
                         params = Payload.of(message.fields.get("params", {}), "its params")
-                        return Request(parsed, method, params, Payload.of(params.fields.get("_meta", {}), "its params' _meta"))
+                        return Request(
+                            parsed, method, params, Payload.of(params.fields.get("_meta", {}), "its params' _meta")
+                        )
                     except Rejected as error:
                         return Unanswerable(INVALID_PARAMS, str(error), parsed, method)
         case {"method": str()} | {"id": str() | int(), "result": _} | {"id": str() | int(), "error": _}:
@@ -286,7 +327,9 @@ def _answered(id: RequestId, result: Result | Failed) -> Mapping[str, object]:
         case _:
             # A refusal is a result like any other: Claude Code turns an isError result into an error of its own
             # wording, out of which the brain's stage could not read the refusal back.
-            return _result(id, {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}], "isError": False})
+            return _result(
+                id, {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}], "isError": False}
+            )
 
 
 def _result(id: RequestId, result: object) -> Mapping[str, object]:

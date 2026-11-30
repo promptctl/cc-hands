@@ -69,13 +69,17 @@ class NotAName(Exception):
     """The model's reply is not a name hands can give a session."""
 
 
-async def keep_naming(clock: Clock, names: Names, live: Callable[[], Sequence[Membership]], name: Summariser, record: Record) -> None:
+async def keep_naming(
+    clock: Clock, names: Names, live: Callable[[], Sequence[Membership]], name: Summariser, record: Record
+) -> None:
     """Judge each finished turn's session name, one at a time, until cancelled; `live` is every session not ended."""
     while True:
         await judge(clock, await names.next_finished(), names, live(), name, record)
 
 
-async def judge(clock: Clock, turn: Finished, names: Names, live: Sequence[Membership], name: Summariser, record: Record) -> None:
+async def judge(
+    clock: Clock, turn: Finished, names: Names, live: Sequence[Membership], name: Summariser, record: Record
+) -> None:
     """Ask whether the session's name still fits the turn it finished, and hold a new one for its next prompt, as one
     unit of work."""
     session = turn.membership.id
@@ -86,7 +90,9 @@ async def judge(clock: Clock, turn: Finished, names: Names, live: Sequence[Membe
     with unit("name.judged", record, begun(clock)):
         annotate(session=session)
         try:
-            held = await asyncio.to_thread(lambda: [session_name(each.transcript) for each in (turn.membership, *others)])
+            held = await asyncio.to_thread(
+                lambda: [session_name(each.transcript) for each in (turn.membership, *others)]
+            )
         except (Rejected, OSError) as error:
             # [LAW:no-silent-failure] names hands cannot read cannot be judged against; the session keeps its own.
             annotate(judged=Judged.UNREAD)
@@ -94,7 +100,9 @@ async def judge(clock: Clock, turn: Finished, names: Names, live: Sequence[Membe
             return
         # [LAW:one-source-of-truth] a name decided and not yet given is the session's name from its next prompt on, so
         # it is the one judged, and the one the others' are.
-        before, *beside = [names.current(each.id, given) for each, given in zip((turn.membership, *others), held, strict=True)]
+        before, *beside = [
+            names.current(each.id, given) for each, given in zip((turn.membership, *others), held, strict=True)
+        ]
         # `pending` beside `before` says which won: a decision `before` is not the name of was overruled by a /rename.
         annotate(before=before, pending=names.pending(session))
         try:
@@ -122,7 +130,9 @@ def asked(before: str | None, beside: Sequence[str], closing: str) -> str:
     """What the model is shown: the name the session has, the names beside it in its project, and the end of the last
     thing it said, then what it is asked for."""
     has = f"Its name now: {before}" if before is not None else "It has no name yet."
-    others = f"The other sessions in its project: {'; '.join(beside)}" if beside else "No other session is in its project."
+    others = (
+        f"The other sessions in its project: {'; '.join(beside)}" if beside else "No other session is in its project."
+    )
     shown = closing if len(closing) <= CLOSING_SHOWN else f"(the start cut) ...{closing[-CLOSING_SHOWN:]}"
     return f"{has}\n\n{others}\n\nThe last thing it said, between <said> and </said>:\n\n<said>\n{shown}\n</said>\n\n{NAME_ASKED}"
 

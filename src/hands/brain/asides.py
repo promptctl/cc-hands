@@ -26,7 +26,6 @@ from hands.sessions.audit import Record
 from hands.sessions.replies import reply_reader
 from hands.sessions.wide import annotate, begun, here, since, unit, within
 
-
 # What a question's reply cost, as its usage names it: what it read of the brain's cached prefix, and what it wrote.
 USAGE = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
 
@@ -90,7 +89,11 @@ class Asides:
         # The question being sent now, by its unit of work's span and the body it is sent as: one at a time, under `_one`.
         self._sending: tuple[Span, object] | None = None
         # As the proxy's own client: the reply read as sent, and no header added that the brain's Claude Code left out.
-        self._client = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None), auto_decompress=False, skip_auto_headers=("Accept-Encoding", "Content-Type", "User-Agent"))
+        self._client = aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=None),
+            auto_decompress=False,
+            skip_auto_headers=("Accept-Encoding", "Content-Type", "User-Agent"),
+        )
 
     async def close(self) -> None:
         await self._client.close()
@@ -103,7 +106,11 @@ class Asides:
         a refusal passed on as the API said it, since its client is hands, which never asks again."""
         sending = self._sending
         # [LAW:one-source-of-truth] its request is told by the very body it was sent as; a fork's kind narrows the compare.
-        return Send(built=True, span=within(self._clock, sending[0])) if sending is not None and isinstance(sent.kind, Fork) and sent.body == sending[1] else None
+        return (
+            Send(built=True, span=within(self._clock, sending[0]))
+            if sending is not None and isinstance(sent.kind, Fork) and sent.body == sending[1]
+            else None
+        )
 
     async def ask(self, kind: AsideKind, question: str, within: Within) -> str:
         """The answer to `question`, asked beside the brain's conversation; raises AsideFailed when it has none,
@@ -147,11 +154,15 @@ class Asides:
                     try:
                         forked = fork(turn, question, self._newest.credential())
                     except UnreadableRequest as unread:
-                        raise AsideFailed(Unanswered.UNFORKABLE, f"the brain's newest main turn cannot be read: {unread}") from unread
+                        raise AsideFailed(
+                            Unanswered.UNFORKABLE, f"the brain's newest main turn cannot be read: {unread}"
+                        ) from unread
                     return await self._answered(turn, forked)
             except TimeoutError as error:
                 if not limit.expired():
-                    raise AsideFailed(Unanswered.BROKEN, f"it timed out on its own, not its asker's time: {error!r}") from error
+                    raise AsideFailed(
+                        Unanswered.BROKEN, f"it timed out on its own, not its asker's time: {error!r}"
+                    ) from error
                 why, seen = waiting
                 raise AsideFailed(why, f"{seen} within {within}") from error
 
@@ -169,7 +180,9 @@ class Asides:
             # Posted to the proxy's own origin on the run's credential, as every request the proxy serves is: the
             # proxy takes the credential off before the API is asked.
             headers = [*forked.headers, (hdrs.PROXY_AUTHORIZATION, self._through.authorization)]
-            async with self._client.post(self._through.origin + turn.path, headers=headers, data=json.dumps(forked.body).encode()) as response:
+            async with self._client.post(
+                self._through.origin + turn.path, headers=headers, data=json.dumps(forked.body).encode()
+            ) as response:
                 # [LAW:one-source-of-truth] read by the reader the proxy reads every reply with.
                 reader = reply_reader(Fork(), response.headers, lambda _event: None)
                 async for chunk in response.content.iter_any():
@@ -193,5 +206,6 @@ class Asides:
                 raise AsideFailed(Unanswered.BROKEN, f"its reply could not be read (request-id {request_id}): {reason}")
             case other:
                 # A 400 is logged as hands' bug by the proxy, the one place every request hands built or changed passes.
-                raise AsideFailed(Unanswered.REFUSED, f"its request was answered {response.status} (request-id {request_id}): {other}")
-
+                raise AsideFailed(
+                    Unanswered.REFUSED, f"its request was answered {response.status} (request-id {request_id}): {other}"
+                )

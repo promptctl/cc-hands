@@ -5,11 +5,19 @@ import errno
 import os
 import signal
 from collections.abc import Collection, Mapping, Sequence
-from typing import NoReturn
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NoReturn, override
 
-from hands.sessions.processes import ControllingTerminal, Pid, Process, StartedAs, TerminalProcess, Undescribed, parse_pid
+from hands.sessions.processes import (
+    ControllingTerminal,
+    Pid,
+    Process,
+    StartedAs,
+    TerminalProcess,
+    Undescribed,
+    parse_pid,
+)
 
 LAUNCHD = 1
 KILL = "kill"
@@ -77,7 +85,9 @@ class FakeProcesses:
     running: dict[int, Running]
     user: int = USER
     # Every signal sent through it, to a pid or a group, that had a process or not, in order.
-    signalled: list[tuple[int | Group, signal.Signals]] = field(default_factory=list[tuple[int | Group, signal.Signals]])
+    signalled: list[tuple[int | Group, signal.Signals]] = field(
+        default_factory=list[tuple[int | Group, signal.Signals]]
+    )
 
     def add(self, *running: Running) -> None:
         self.running.update((each.pid, each) for each in running)
@@ -166,6 +176,7 @@ class FakeProcesses:
 class RefusingTable(FakeProcesses):
     """Processes whose table the kernel refuses, as the Processes interface declares it may."""
 
+    @override
     def table(self) -> NoReturn:
         raise OSError(errno.EPERM, "kern.proc.all could not be read: Operation not permitted")
 
@@ -173,5 +184,7 @@ class RefusingTable(FakeProcesses):
 def processes(*running: Running) -> FakeProcesses:
     """A fake table holding launchd, root's, which the kernel will not say what it runs or where, nor signal, and
     `running`."""
-    launchd = Running(LAUNCHD, parent=0, uid=0, refused={PROCARGS2: errno.EINVAL, VNODEPATHINFO: errno.EPERM, KILL: errno.EPERM})
+    launchd = Running(
+        LAUNCHD, parent=0, uid=0, refused={PROCARGS2: errno.EINVAL, VNODEPATHINFO: errno.EPERM, KILL: errno.EPERM}
+    )
     return FakeProcesses({LAUNCHD: launchd} | {each.pid: each for each in running})

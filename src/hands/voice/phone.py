@@ -34,7 +34,7 @@ import json
 from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from typing import Literal, NewType
+from typing import Literal, NewType, override
 
 import numpy as np
 from aiortc import MediaStreamTrack, RTCConfiguration, RTCDataChannel, RTCPeerConnection, RTCSessionDescription
@@ -52,7 +52,6 @@ from hands.voice.shortcut import Move
 from hands.voice.transcript import Line
 from hands.voice.trigger import PHONE_WAKE, PhoneLevel, Trigger
 from hands.voice.wakeword import THRESHOLD
-
 
 # The length of each frame sent to the phone: Opus's own 20 ms.
 FRAME_SECS = 0.02
@@ -150,6 +149,7 @@ class Opened:
 # Why a press or a wake of the page's opened no clip: where hands is, that the phone is not listening, that a turn is open, that
 # the wake could not be read, or that the turn was over before hands heard any of it.
 UnopenedReason = Refusal | Literal["unreadable", "unheard"]
+
 
 @dataclass(frozen=True)
 class Why:
@@ -264,6 +264,7 @@ class Outbound(MediaStreamTrack):
         self._sent += 1
         return out
 
+    @override
     def stop(self) -> None:
         super().stop()
         while self._pending:
@@ -400,7 +401,21 @@ class ScreenUnkept:
 
 # What the page sends over the call's data channel: its microphone, the samples it held back, its button, and what its
 # detector heard and is set to, and whether its screen stays on.
-Said = Pcm | Quiet | Button | Wake | Unreadable | Level | DetectorLoaded | DetectorWaiting | DetectorAnswered | DetectorFailed | Ignored | ScreenKept | ScreenUnkept
+Said = (
+    Pcm
+    | Quiet
+    | Button
+    | Wake
+    | Unreadable
+    | Level
+    | DetectorLoaded
+    | DetectorWaiting
+    | DetectorAnswered
+    | DetectorFailed
+    | Ignored
+    | ScreenKept
+    | ScreenUnkept
+)
 
 
 def parse_said(message: object, rate: int) -> Said:
@@ -412,7 +427,9 @@ def parse_said(message: object, rate: int) -> Said:
     match message:
         case bytes():
             if not message or len(message) % 2 or len(message) > 2 * most:
-                raise Rejected(f"the phone's page sent audio of {len(message)} bytes, which is not from 1 to {most} whole 16-bit samples")
+                raise Rejected(
+                    f"the phone's page sent audio of {len(message)} bytes, which is not from 1 to {most} whole 16-bit samples"
+                )
             return Pcm(message)
         case "press":
             return "start"
@@ -449,7 +466,9 @@ def parse_said(message: object, rate: int) -> Said:
                             case "failed":
                                 return DetectorFailed(browser, said.text("why"))
                             case other:
-                                raise Rejected(f"its detector's state is {other!r}, which is none of loaded, waiting, answered or failed")
+                                raise Rejected(
+                                    f"its detector's state is {other!r}, which is none of loaded, waiting, answered or failed"
+                                )
                     case "screen":
                         match said.text("state"):
                             case "kept":
@@ -463,7 +482,9 @@ def parse_said(message: object, rate: int) -> Said:
             except Rejected as error:
                 raise Rejected(f"the phone's page sent {message[:80]!r}, which hands cannot read: {error}") from error
         case _:
-            raise Rejected(f"the phone's page sent {message!r}, which is neither audio, a quiet, nor a message hands reads")
+            raise Rejected(
+                f"the phone's page sent {message!r}, which is neither audio, a quiet, nor a message hands reads"
+            )
 
 
 def _probability(score: float) -> float:
@@ -528,7 +549,15 @@ class Phone:
     already gone moves nothing.
     """
 
-    def __init__(self, clock: Clock, key: PushToTalk, heard_rate: int, played_rate: int, record: Record, speaking: Callable[[], bool]) -> None:
+    def __init__(
+        self,
+        clock: Clock,
+        key: PushToTalk,
+        heard_rate: int,
+        played_rate: int,
+        record: Record,
+        speaking: Callable[[], bool],
+    ) -> None:
         self._clock = clock
         self._key = key
         # Whether hands is speaking now, as a wake's event says it was.
@@ -567,15 +596,15 @@ class Phone:
         peer.addTrack(outbound)
 
         @peer.on("datachannel")
-        async def opened(channel: RTCDataChannel) -> None:  # pyright: ignore[reportUnusedFunction]
+        async def opened(channel: RTCDataChannel) -> None:
             # The page closes its channel as it goes: the plainest word that the user hung up.
             @channel.on("close")
-            async def closed() -> None:  # pyright: ignore[reportUnusedFunction]
+            async def closed() -> None:
                 if self._call is call:
                     await self.hang_up("hung up")
 
             @channel.on("message")
-            def said(message: object) -> None:  # pyright: ignore[reportUnusedFunction]
+            def said(message: object) -> None:
                 if self._call is not call:
                     # Queued before its call was let go: the call it spoke for is gone, and hands is elsewhere.
                     return
@@ -595,7 +624,7 @@ class Phone:
                 await self._arrive(call, channel)
 
         @peer.on("connectionstatechange")
-        async def changed() -> None:  # pyright: ignore[reportUnusedFunction]
+        async def changed() -> None:
             if peer.connectionState == "failed":
                 if self._call is call:
                     await self.hang_up("failed")
@@ -613,7 +642,9 @@ class Phone:
             raise
         # [LAW:single-enforcer] checked where the offer is put in, after every await of its answering: a press put in
         # while a resume was being answered is the page in the user's hand.
-        if offer.asked.claim == "resume" and any(held.asked.page != offer.asked.page for held in (self._call, self._offered) if held is not None):
+        if offer.asked.claim == "resume" and any(
+            held.asked.page != offer.asked.page for held in (self._call, self._offered) if held is not None
+        ):
             call_ended(self._record, began, remote, offer.asked, CallDeclined())
             await peer.close()
             return CallDeclined()
@@ -683,11 +714,21 @@ class Phone:
                 case DetectorLoaded(browser=browser):
                     ended("phone.detector", self._record, begun(self._clock), None, browser=browser, state="loaded")
                 case DetectorWaiting(browser=browser, why=why):
-                    ended("phone.detector", self._record, begun(self._clock), None, browser=browser, state="waiting", why=why)
+                    ended(
+                        "phone.detector",
+                        self._record,
+                        begun(self._clock),
+                        None,
+                        browser=browser,
+                        state="waiting",
+                        why=why,
+                    )
                 case DetectorAnswered(browser=browser):
                     ended("phone.detector", self._record, begun(self._clock), None, browser=browser, state="answered")
                 case DetectorFailed(browser=browser, why=why):
-                    ended("phone.detector", self._record, begun(self._clock), None, why, browser=browser, state="failed")
+                    ended(
+                        "phone.detector", self._record, begun(self._clock), None, why, browser=browser, state="failed"
+                    )
                 case Ignored(score=score):
                     ended("phone.ignored", self._record, begun(self._clock), None, score=score, threshold=THRESHOLD)
                 case ScreenKept():
@@ -717,7 +758,18 @@ class Phone:
         if reason is not None and (why := _why(reason)).mistake:
             # An unreadable wake says what could not be read of it, which is more than the page is told.
             failure = f"the page's wake opened nothing: {wake.why if isinstance(wake, Unreadable) else why.words}"
-        ended("phone.wake", self._record, begun(self._clock), None, failure, score=score, threshold=THRESHOLD, while_speaking=self._speaking(), opened=reason is None, press=press)
+        ended(
+            "phone.wake",
+            self._record,
+            begun(self._clock),
+            None,
+            failure,
+            score=score,
+            threshold=THRESHOLD,
+            while_speaking=self._speaking(),
+            opened=reason is None,
+            press=press,
+        )
 
     def _unopened(self, call: Call, press: int, reason: UnopenedReason) -> None:
         """A press of the page's that hands answers at once, for it opened no clip."""
@@ -786,7 +838,13 @@ class Phone:
                 call.outbound.stop()
                 if call.watch is not None and call.watch is not asyncio.current_task():
                     call.watch.cancel()
-                call_ended(self._record, call.began, call.remote, call.asked, CallLeft(reason, call.arrived_ms, call.told, call.lines, call.held_back, call.rejected))
+                call_ended(
+                    self._record,
+                    call.began,
+                    call.remote,
+                    call.asked,
+                    CallLeft(reason, call.arrived_ms, call.told, call.lines, call.held_back, call.rejected),
+                )
                 return call
 
     async def hang_up(self, reason: PhoneGone) -> None:

@@ -6,33 +6,38 @@ import asyncio
 import os
 import threading
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from conftest import PATIENCE_SECS, taken
+from fakechildren import NOT_THERE, Answer, FakeChildren, Programs, exited
+from fakeparties import main_on_fakes
 from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError, RepositoryNotFoundError
 
-from conftest import PATIENCE_SECS, taken
-from fakeparties import main_on_fakes
-from fakechildren import NOT_THERE, Answer, FakeChildren, Programs, exited
-from datetime import UTC, datetime
-from hands.virtualclock import VirtualClock
 from hands.clock import SYSTEM
 from hands.daemon import run
 from hands.daemon.config import Config, SampleLines, Settings
+from hands.daemon.run import CannotStart
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
+from hands.virtualclock import VirtualClock
 from hands.voice import library, voicechoice, voices
 from hands.voice.library import LIBRARY_URL_PREFIX, Found, Library
-from hands.voice.tools import voice_tools
-from hands.voice.tool import audited
 from hands.voice.player import Player
-from hands.voice.voices import Voices, source
+from hands.voice.tool import audited
+from hands.voice.tools import voice_tools
 from hands.voice.voicechoice import DEFAULT, LibraryVoice, chosen, parse_voice
-from hands.daemon.run import CannotStart
+from hands.voice.voices import Voices, source
 
-LIBRARY_FILES = ["vctk/p225_023_enhanced.wav", "vctk/p226_023_enhanced.wav", "alba-mackenna/casual.wav", "alba-mackenna/casual.wav.1e68beda@240.safetensors"]
+LIBRARY_FILES = [
+    "vctk/p225_023_enhanced.wav",
+    "vctk/p226_023_enhanced.wav",
+    "alba-mackenna/casual.wav",
+    "alba-mackenna/casual.wav.1e68beda@240.safetensors",
+]
 
 
 def listing(files: list[str]) -> Callable[[], list[str]]:
@@ -40,6 +45,7 @@ def listing(files: list[str]) -> Callable[[], list[str]]:
 
 
 # --- names ---------------------------------------------------------------------------------------------------------------
+
 
 def test_a_built_in_name_is_still_a_built_in_name() -> None:
     assert parse_voice("Bill Boerst") == "bill_boerst"
@@ -51,7 +57,9 @@ def test_a_library_path_is_a_library_voice_with_its_case_kept() -> None:
     assert parse_voice("voice-donations/Selfie") == LibraryVoice("voice-donations/Selfie")
 
 
-@pytest.mark.parametrize("malformed", ["../secrets", "a/../b", "/absolute", "trailing/", "Zed!", "a//b", "a?b", "zed", "Charles2"])
+@pytest.mark.parametrize(
+    "malformed", ["../secrets", "a/../b", "/absolute", "trailing/", "Zed!", "a//b", "a?b", "zed", "Charles2"]
+)
 def test_a_name_that_is_not_a_repo_path_is_refused_by_the_parser(malformed: str) -> None:
     with pytest.raises(Rejected, match="no voice called"):
         parse_voice(malformed)
@@ -70,7 +78,10 @@ def test_a_library_voice_is_kept_and_read_back_as_its_path(tmp_path: Path) -> No
 
 # --- fetching: the cloning model first, then the voice's own audio prompt -----------------------------------------------
 
-def download_that_fails_for(monkeypatch: pytest.MonkeyPatch, failing: Callable[[str], bool], error: Exception) -> list[str]:
+
+def download_that_fails_for(
+    monkeypatch: pytest.MonkeyPatch, failing: Callable[[str], bool], error: Exception
+) -> list[str]:
     asked: list[str] = []
 
     def download(path: str) -> Path:
@@ -83,15 +94,21 @@ def download_that_fails_for(monkeypatch: pytest.MonkeyPatch, failing: Callable[[
     return asked
 
 
-def test_a_library_voice_whose_cloning_model_cannot_be_fetched_is_refused_before_its_own_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
-    asked = download_that_fails_for(monkeypatch, lambda path: "tts_" in path or "english" in path, OSError("no route to the hub"))
+def test_a_library_voice_whose_cloning_model_cannot_be_fetched_is_refused_before_its_own_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = download_that_fails_for(
+        monkeypatch, lambda path: "tts_" in path or "english" in path, OSError("no route to the hub")
+    )
     with pytest.raises(Rejected, match="cannot fetch the cloning model"):
         voices.fetched(LibraryVoice("vctk/p225_023_enhanced"))
     assert not any(path.startswith(LIBRARY_URL_PREFIX) for path in asked)
 
 
 def test_a_library_voice_the_library_lacks_is_refused_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    download_that_fails_for(monkeypatch, lambda path: path.startswith(LIBRARY_URL_PREFIX), EntryNotFoundError("no such file"))
+    download_that_fails_for(
+        monkeypatch, lambda path: path.startswith(LIBRARY_URL_PREFIX), EntryNotFoundError("no such file")
+    )
     with pytest.raises(Rejected, match="has no voice called 'vctk/nobody'"):
         voices.fetched(LibraryVoice("vctk/nobody"))
 
@@ -109,16 +126,27 @@ def test_a_library_voice_that_cannot_be_reached_is_an_os_error_not_a_refusal(mon
         voices.fetched(LibraryVoice("vctk/p225_023_enhanced"))
 
 
-def test_a_library_voice_not_in_the_cache_while_offline_is_unreachable_not_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_library_voice_not_in_the_cache_while_offline_is_unreachable_not_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # huggingface_hub's offline miss is an EntryNotFoundError too; it must not read as the library lacking the voice.
-    download_that_fails_for(monkeypatch, lambda path: path.startswith(LIBRARY_URL_PREFIX), LocalEntryNotFoundError("not cached"))
+    download_that_fails_for(
+        monkeypatch, lambda path: path.startswith(LIBRARY_URL_PREFIX), LocalEntryNotFoundError("not cached")
+    )
     with pytest.raises(LocalEntryNotFoundError):
         voices.fetched(LibraryVoice("vctk/p225_023_enhanced"))
 
 
 async def test_a_bare_name_in_the_library_is_not_offered_by_search_since_no_choice_can_make_it(tmp_path: Path) -> None:
     files = ["Charles.wav", "vctk/p225_023_enhanced.wav"]
-    found = await Voices(Home(tmp_path), Player(lambda _: None).lines, voices.fetched, Library(SYSTEM, listing(files)), voicechoice.DEFAULT, SampleLines(Home(tmp_path), Settings(None, Config()))).search("", 10)
+    found = await Voices(
+        Home(tmp_path),
+        Player(lambda _: None).lines,
+        voices.fetched,
+        Library(SYSTEM, listing(files)),
+        voicechoice.DEFAULT,
+        SampleLines(Home(tmp_path), Settings(None, Config())),
+    ).search("", 10)
     assert found.names == ("vctk/p225_023_enhanced",)
 
 
@@ -128,7 +156,9 @@ async def test_a_search_returns_at_most_the_most_found_whatever_limit_it_is_aske
     assert len(found.names) == library.MOST_FOUND
 
 
-async def test_a_stalled_listing_is_waited_for_by_the_next_search_and_never_started_again(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_stalled_listing_is_waited_for_by_the_next_search_and_never_started_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(library, "LISTING_TIMEOUT_SECONDS", 0.01)
     started: list[int] = []
     running = threading.Event()
@@ -144,10 +174,10 @@ async def test_a_stalled_listing_is_waited_for_by_the_next_search_and_never_star
     try:
         # [LAW:no-ambient-temporal-coupling] each search times out while the listing stalls in its thread, which `running`
         # says it is, rather than a guess at how soon the thread runs.
-        with pytest.raises(OSError):
+        with pytest.raises(TimeoutError):
             await stuck.search("", 10)
         assert await asyncio.to_thread(running.wait, PATIENCE_SECS)
-        with pytest.raises(OSError):
+        with pytest.raises(TimeoutError):
             await stuck.search("", 10)
     finally:
         released.set()
@@ -156,13 +186,24 @@ async def test_a_stalled_listing_is_waited_for_by_the_next_search_and_never_star
     monkeypatch.setattr(library, "LISTING_TIMEOUT_SECONDS", PATIENCE_SECS)
     assert (await stuck.search("", 10)).names == ("vctk/p225_023_enhanced",)
     assert len(started) == 1
-    assert stuck._pending is None  # pyright: ignore[reportPrivateUsage]
+    assert stuck._pending is None
 
 
-async def test_a_library_voice_that_cannot_be_fetched_is_never_kept(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    download_that_fails_for(monkeypatch, lambda path: path.startswith(LIBRARY_URL_PREFIX), EntryNotFoundError("no such file"))
+async def test_a_library_voice_that_cannot_be_fetched_is_never_kept(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    download_that_fails_for(
+        monkeypatch, lambda path: path.startswith(LIBRARY_URL_PREFIX), EntryNotFoundError("no such file")
+    )
     home = Home(tmp_path)
-    voices_owner = Voices(home, Player(lambda _: None).lines, voices.fetched, Library(SYSTEM, listing([])), voicechoice.DEFAULT, SampleLines(home, Settings(None, Config())))
+    voices_owner = Voices(
+        home,
+        Player(lambda _: None).lines,
+        voices.fetched,
+        Library(SYSTEM, listing([])),
+        voicechoice.DEFAULT,
+        SampleLines(home, Settings(None, Config())),
+    )
     with pytest.raises(Rejected):
         await voices_owner.use(LibraryVoice("vctk/nobody"))
     assert not home.voice.exists()
@@ -170,23 +211,29 @@ async def test_a_library_voice_that_cannot_be_fetched_is_never_kept(monkeypatch:
 
 # --- the start: a kept library voice is checked the same way the choice was ---------------------------------------------
 
-def test_a_kept_library_voice_that_cannot_be_fetched_stops_the_start_naming_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+
+def test_a_kept_library_voice_that_cannot_be_fetched_stops_the_start_naming_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     home = Home(tmp_path)
     voicechoice.keep(home, LibraryVoice("vctk/p225_023_enhanced"))
-    download_that_fails_for(monkeypatch, lambda path: "tts_" in path or "english" in path, OSError("no route to the hub"))
+    download_that_fails_for(
+        monkeypatch, lambda path: "tts_" in path or "english" in path, OSError("no route to the hub")
+    )
     with pytest.raises(CannotStart, match="cannot fetch the cloning model"):
-        run._fetched(voicechoice.chosen(home))  # pyright: ignore[reportPrivateUsage]
+        run._fetched(voicechoice.chosen(home))
 
 
 def test_a_kept_built_in_voice_starts_without_any_fetch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     home = Home(tmp_path)
     voicechoice.keep(home, DEFAULT)
     asked = download_that_fails_for(monkeypatch, lambda path: True, OSError("offline"))
-    assert run._fetched(voicechoice.chosen(home)) == DEFAULT  # pyright: ignore[reportPrivateUsage]
+    assert run._fetched(voicechoice.chosen(home)) == DEFAULT
     assert asked == []
 
 
 # --- the library: listed once an hour, searched, and a failed listing is not kept -----------------------------------------
+
 
 async def test_the_library_is_listed_once_within_the_hour_and_again_after_it() -> None:
     clock = VirtualClock(datetime.fromtimestamp(1000.0, UTC))
@@ -204,7 +251,9 @@ async def test_the_library_is_listed_once_within_the_hour_and_again_after_it() -
     third = await catalogue.search("vctk", 10)
     assert len(calls) == 2
     assert (first.from_cache, second.from_cache, third.from_cache) == (False, True, False)
-    assert first.listed_at == 1000.0 and second.listed_at == 1000.0 and third.listed_at == 1000.0 + library.LISTING_SECONDS + 1
+    assert first.listed_at == 1000.0
+    assert second.listed_at == 1000.0
+    assert third.listed_at == 1000.0 + library.LISTING_SECONDS + 1
 
 
 async def test_a_search_matches_names_without_case_and_only_voice_files_up_to_the_limit() -> None:
@@ -228,17 +277,30 @@ async def test_a_failed_listing_is_not_kept_so_the_next_search_lists_again() -> 
     with pytest.raises(OSError, match="unreachable"):
         await catalogue.search("vctk", 10)
     found = await catalogue.search("vctk", 10)
-    assert len(attempts) == 2 and found.names == ("vctk/p225_023_enhanced", "vctk/p226_023_enhanced")
+    assert len(attempts) == 2
+    assert found.names == ("vctk/p225_023_enhanced", "vctk/p226_023_enhanced")
 
 
 async def test_the_find_voices_tool_returns_matches_and_when_they_were_listed(tmp_path: Path) -> None:
     recorded: list[Any] = []
-    owner = Voices(Home(tmp_path), Player(lambda _: None).lines, voices.fetched, Library(VirtualClock(datetime.fromtimestamp(7.0, UTC)), listing(LIBRARY_FILES)), voicechoice.DEFAULT, SampleLines(Home(tmp_path), Settings(None, Config())))
+    owner = Voices(
+        Home(tmp_path),
+        Player(lambda _: None).lines,
+        voices.fetched,
+        Library(VirtualClock(datetime.fromtimestamp(7.0, UTC)), listing(LIBRARY_FILES)),
+        voicechoice.DEFAULT,
+        SampleLines(Home(tmp_path), Settings(None, Config())),
+    )
     tools = {tool.name: audited(SYSTEM, tool, recorded.append) for tool in voice_tools(owner)}
-    assert await tools["find_voices"].body(query="casual") == {"voices": ["alba-mackenna/casual"], "listed_at": 7.0, "from_cache": False}
+    assert await tools["find_voices"].body(query="casual") == {
+        "voices": ["alba-mackenna/casual"],
+        "listed_at": 7.0,
+        "from_cache": False,
+    }
 
 
 # --- the token: the environment's, else the keychain's, once, and never logged ------------------------------------------
+
 
 def keychain_answering(outcome: Answer) -> FakeChildren:
     """Children whose `security` ends every run as `outcome` says."""
@@ -259,14 +321,25 @@ def test_with_no_environment_token_the_keychain_is_asked_for_the_item_on_stdout(
 
 def test_with_neither_token_there_is_none_and_the_environment_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HF_TOKEN", raising=False)
-    assert library.hub_token(keychain_answering(exited(library.NOT_IN_KEYCHAIN, err=b"The specified item could not be found in the keychain.\n")), {}) is None
+    assert (
+        library.hub_token(
+            keychain_answering(
+                exited(library.NOT_IN_KEYCHAIN, err=b"The specified item could not be found in the keychain.\n")
+            ),
+            {},
+        )
+        is None
+    )
     assert "HF_TOKEN" not in os.environ
 
 
 @pytest.mark.parametrize(
     ("asked", "why"),
     [
-        (exited(51, err=b"User interaction is not allowed.\n"), "`security find-generic-password` exited 51: User interaction is not allowed."),
+        (
+            exited(51, err=b"User interaction is not allowed.\n"),
+            "`security find-generic-password` exited 51: User interaction is not allowed.",
+        ),
         (exited(0, b"\xff\xfe"), "the keychain's HF_TOKEN is no token"),
         (NOT_THERE, "`security find-generic-password` could not be started: No such file or directory"),
     ],
@@ -277,7 +350,9 @@ def test_a_keychain_that_cannot_be_read_is_said_and_gives_no_token(asked: Answer
     assert said.startswith(f"the Hugging Face token could not be read from the keychain: {why}"), said
 
 
-def test_the_daemons_run_starts_with_the_keychains_token_in_the_environment_the_fetch_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_daemons_run_starts_with_the_keychains_token_in_the_environment_the_fetch_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from hands.daemon import cli
 
     # An empty token is no token: the keychain is asked, and the environment is restored by monkeypatch at the end.
@@ -290,7 +365,13 @@ def test_the_daemons_run_starts_with_the_keychains_token_in_the_environment_the_
         return 0
 
     monkeypatch.setattr(cli, "run_daemon", run_daemon)
-    assert main_on_fakes(["--home", str(tmp_path / "home"), "run"], children_on=Programs({"security": exited(0, b"from-the-keychain\n")})) == 0
+    assert (
+        main_on_fakes(
+            ["--home", str(tmp_path / "home"), "run"],
+            children_on=Programs({"security": exited(0, b"from-the-keychain\n")}),
+        )
+        == 0
+    )
     assert ran == ["from-the-keychain"]
 
 

@@ -5,11 +5,14 @@ import json
 from collections.abc import AsyncGenerator, Sequence
 
 import pytest
+from pinnedbrain import RESULT, TURN, Hands, MockApi
+from pinnedbrain import claude_code as claude_code  # fixtures, found by their names
+from pinnedbrain import hands as hands
+from pinnedbrain import mock_api as mock_api
+from pinnedbrain import mock_binary as mock_binary
+from terminalcontract import QUESTION, TerminalContract
 
 from hands.core.brainwork import Idle
-from pinnedbrain import RESULT, TURN, Hands, MockApi
-from pinnedbrain import claude_code, hands, mock_api, mock_binary  # pyright: ignore[reportUnusedImport]
-from terminalcontract import QUESTION, TerminalContract
 
 pytestmark = pytest.mark.outside
 
@@ -27,7 +30,12 @@ class Pinned:
     async def at_dialog(self) -> None:
         # A symlink is a command no setting of the brain's allows, so Claude Code asks about it in default mode.
         self.mock_api.script("1-left", {"bodyContains": [TURN, RESULT]}, {"type": "text", "text": "I left it unmade."})
-        self.mock_api.script("2-link", {"lastUserContains": ["link the file"], "bodyContains": [TURN]}, {"type": "tool_use", "name": "Bash", "input": {"command": f"ln -s target {self.hands.workdir / 'made'}"}}, stop="tool_use")
+        self.mock_api.script(
+            "2-link",
+            {"lastUserContains": ["link the file"], "bodyContains": [TURN]},
+            {"type": "tool_use", "name": "Bash", "input": {"command": f"ln -s target {self.hands.workdir / 'made'}"}},
+            stop="tool_use",
+        )
         await self.hands.connected()
         await self.hands.say("link the file")
         await self.hands.until(lambda: len(self.hands.held()) == 1 and QUESTION in self.hands.shown())
@@ -35,7 +43,11 @@ class Pinned:
     async def paste(self, text: str) -> None:
         # The model's reply to a turn holding the first and the last line of what is pasted: the turn the chord sends.
         lines = text.splitlines()
-        self.mock_api.script("1-read", {"lastUserContains": [lines[0], lines[-1]], "bodyContains": [TURN]}, {"type": "text", "text": READ})
+        self.mock_api.script(
+            "1-read",
+            {"lastUserContains": [lines[0], lines[-1]], "bodyContains": [TURN]},
+            {"type": "text", "text": READ},
+        )
         await self.hands.connected()
         await self.hands.pasted(text)
 
@@ -55,7 +67,12 @@ class Pinned:
 
     async def took(self, words: Sequence[str]) -> None:
         # What Claude Code took as a turn reaches the model as the last of what the brain sends, among its own turns.
-        await self.hands.until(lambda: any(TURN in (body := json.dumps(request.body)) and all(word in body for word in words) for request in self.hands.sent))
+        await self.hands.until(
+            lambda: any(
+                TURN in (body := json.dumps(request.body)) and all(word in body for word in words)
+                for request in self.hands.sent
+            )
+        )
         # The turn is heard to its end, so the run ends with Claude Code at its prompt.
         await self.hands.until(lambda: READ in "".join(self.hands.out.said()) and self.hands.stage.work() == Idle())
 

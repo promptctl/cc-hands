@@ -19,7 +19,7 @@ from typing import Any, cast
 
 import pytest
 from _pytest.capture import CaptureManager
-from pytest_timeout import Settings, get_env_settings  # pyright: ignore[reportUnknownVariableType]  (untyped in pytest-timeout)
+from pytest_timeout import Settings, get_env_settings  # (untyped in pytest-timeout)
 
 
 @dataclass(frozen=True)
@@ -62,14 +62,16 @@ def pytest_timeout_set_timer(item: pytest.Item, settings: Settings) -> Generator
     it armed, once it has: the deadline never comes before the timer's own, so a bound with nothing left by it has
     expired. The signal it armed then says where everything was; the thread method's timer has no signal."""
     armed = yield
-    item.config.stash[BOUND] = Armed(item, settings, time.monotonic() + settings.timeout)  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]  (untyped in pytest-timeout)
+    item.config.stash[BOUND] = Armed(item, settings, time.monotonic() + settings.timeout)  # (untyped in pytest-timeout)
     fires = signal.getsignal(signal.SIGALRM)
     if callable(fires):
         signal.signal(signal.SIGALRM, saying_where(item, fires))
     return armed
 
 
-def saying_where(item: pytest.Item, fires: Callable[[int, FrameType | None], Any]) -> Callable[[int, FrameType | None], None]:
+def saying_where(
+    item: pytest.Item, fires: Callable[[int, FrameType | None], Any]
+) -> Callable[[int, FrameType | None], None]:
     """`fires`, pytest-timeout's handler, saying where everything was if it ends the test: under a debugger it returns, and
     nothing timed out. Its failure's traceback ends where the signal landed: in an async test the loop's select, which names
     no await."""
@@ -127,7 +129,7 @@ def shared(config: pytest.Config, phase: str, fixture: str) -> Generator[None]:
     started = time.monotonic()
     paused = pause(config, armed)
     suite = config.stash[SUITE]
-    bound = cast(float | None, suite.timeout)  # pyright: ignore[reportUnknownMemberType]  (untyped in pytest-timeout)
+    bound = cast(float | None, suite.timeout)  # (untyped in pytest-timeout)
     # A suite with no bound gives its shared fixtures none.
     if bound:
         config.hook.pytest_timeout_set_timer(item=armed.item, settings=suite)
@@ -139,7 +141,16 @@ def shared(config: pytest.Config, phase: str, fixture: str) -> Generator[None]:
         # reported after it names that remainder, not the test's configured bound. Recorded before the re-arm, which a
         # bound with next to nothing left fires at once.
         armed.item.user_properties.append(
-            (RESCOPED, {"phase": phase, "fixture": fixture, "bound": bound, "seconds": round(time.monotonic() - started, 3), "left": round(paused.left, 3)})
+            (
+                RESCOPED,
+                {
+                    "phase": phase,
+                    "fixture": fixture,
+                    "bound": bound,
+                    "seconds": round(time.monotonic() - started, 3),
+                    "left": round(paused.left, 3),
+                },
+            )
         )
         resume(config, paused)
 
@@ -166,7 +177,9 @@ RESCOPED = "timeouts.shared"
 
 
 @pytest.hookimpl(wrapper=True)
-def pytest_fixture_setup(fixturedef: pytest.FixtureDef[object], request: pytest.FixtureRequest) -> Generator[None, object, object]:
+def pytest_fixture_setup(
+    fixturedef: pytest.FixtureDef[object], request: pytest.FixtureRequest
+) -> Generator[None, object, object]:
     """A fixture wider than its test is set up and torn down as shared work, whatever order the test's fixtures are set up
     in (pytest-asyncio's runner, a session-scoped fixture, comes after the function-scoped ones) and whichever test it is
     torn down in: the last to use it."""
@@ -236,7 +249,11 @@ def stalled() -> str:
     its task's chain shows. Task.print_stack stops at the task's own coroutine on 3.12, above the wait
     (asyncio.format_call_graph walks the chain from 3.14)."""
     names = {thread.ident: thread.name for thread in threading.enumerate()}
-    threads = [f"thread {names.get(ident, ident)}:\n{''.join(traceback.format_stack(frame))}" for ident, frame in sys._current_frames().items() if ident != threading.get_ident()]  # pyright: ignore[reportPrivateUsage]  (sys documents it, the one view of every thread's frame)
+    threads = [
+        f"thread {names.get(ident, ident)}:\n{''.join(traceback.format_stack(frame))}"
+        for ident, frame in sys._current_frames().items()  # (sys documents it, the one view of every thread's frame)
+        if ident != threading.get_ident()
+    ]
     # [LAW:nothing-unseen] every loop's tasks: all_tasks() answers for this thread's running loop alone, and asyncio lists no
     # loops. A stopped loop's are among them, as a sync wait can be on one, and the loop's repr says which it is. By type(), as
     # isinstance() asks each object its __class__, which a dead weakref.proxy raises on.
@@ -278,7 +295,11 @@ def awaits(awaited: object) -> Iterator[str]:
                 awaited = awaited.ag_await if awaited.ag_suspended else None
             # Only the garbage collector's view reaches the step's generator on 3.12, beside any async generator it sends: its
             # own is the one running the step, and on another thread's loop the step can end as it is read, which ends the chain.
-            case ASend() | AThrow() if running := [cast(object, held) for held in gc.get_referents(awaited) if isinstance(held, AsyncGeneratorType) and held.ag_running]:
+            case ASend() | AThrow() if running := [
+                cast(object, held)
+                for held in gc.get_referents(awaited)
+                if isinstance(held, AsyncGeneratorType) and held.ag_running
+            ]:
                 awaited = running[0]
             case None:
                 return

@@ -34,7 +34,9 @@ class Phoned(Protocol):
     def took(self, taken: tuple[Move, ...]) -> None: ...
 
 
-def drive(clock: Clock, key: PushToTalk, phone: Phoned, ears: Ears, emit: Callable[[WideEvent], None]) -> Coroutine[None, None, None]:
+def drive(
+    clock: Clock, key: PushToTalk, phone: Phoned, ears: Ears, emit: Callable[[WideEvent], None]
+) -> Coroutine[None, None, None]:
     """Follow every turn a wake opens on the phone until cancelled, in the order things happen: the gate's word of a turn
     opening and ending, the phone's audio, and what the turn's life tells of the turn, so a verdict is stepped as it is given,
     ahead of the audio heard while Smart Turn thought, and ends the turn it judged and no other.
@@ -47,7 +49,14 @@ def drive(clock: Clock, key: PushToTalk, phone: Phoned, ears: Ears, emit: Callab
     return _follow(clock, key, phone, ears, emit, events)
 
 
-async def _follow(clock: Clock, key: PushToTalk, phone: Phoned, ears: Ears, emit: Callable[[WideEvent], None], events: asyncio.Queue[Framed | GateOpened | GateEnded | Told]) -> None:
+async def _follow(
+    clock: Clock,
+    key: PushToTalk,
+    phone: Phoned,
+    ears: Ears,
+    emit: Callable[[WideEvent], None],
+    events: asyncio.Queue[Framed | GateOpened | GateEnded | Told],
+) -> None:
     # What has been told and is yet to be stepped, in the order it is stepped.
     heard: deque[Told] = deque()
     life = Life(clock, ears, events.put_nowait, heard.appendleft, emit, "phone")

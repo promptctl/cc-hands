@@ -19,26 +19,26 @@ from hands.brain.session import SessionView
 from hands.core.session import SessionId
 from hands.core.wire import (
     CLASS_HEADER,
-    login_of,
-    cache_marked,
-    content_blocks,
     Content,
-    fork_point,
-    read_request,
-    block_param,
     Exchanged,
     MainTurn,
     Message,
     MessageParam,
     Observed,
     Reached,
+    Received,
     Request,
     Sent,
     Synthetic,
-    Received,
     ToolUse,
     UnreadableRequest,
     Written,
+    block_param,
+    cache_marked,
+    content_blocks,
+    fork_point,
+    login_of,
+    read_request,
     with_header,
     with_login,
 )
@@ -64,7 +64,9 @@ Simply answer the question with the information you have.</system-reminder>
 
 """
 # Verbatim from DTt's x(): the result a call of the loop's newest reply stands in with while it is still running.
-RUNNING = "[No result yet — this call is still in progress in the main conversation (running, awaiting approval, or queued)]"
+RUNNING = (
+    "[No result yet — this call is still in progress in the main conversation (running, awaiting approval, or queued)]"
+)
 # The class Claude Code names a side question in (es() of querySource "side_question").
 SIDE_QUESTION_CLASS = "auxiliary"
 
@@ -117,8 +119,20 @@ def fork(turn: Turn, question: str, credential: Credential | None) -> Forked:
     messages request hands can read."""
     sent = _read(turn.body)
     # An empty reply is no message the API takes: Claude Code's history has none for it.
-    replied = () if turn.reply is None or not turn.reply.content else (MessageParam("assistant", tuple(block_param(block) for block in turn.reply.content)),)
-    running = () if turn.reply is None else tuple({"type": "tool_result", "tool_use_id": block.id, "content": RUNNING} for block in turn.reply.content if isinstance(block, ToolUse))
+    replied = (
+        ()
+        if turn.reply is None or not turn.reply.content
+        else (MessageParam("assistant", tuple(block_param(block) for block in turn.reply.content)),)
+    )
+    running = (
+        ()
+        if turn.reply is None
+        else tuple(
+            {"type": "tool_result", "tool_use_id": block.id, "content": RUNNING}
+            for block in turn.reply.content
+            if isinstance(block, ToolUse)
+        )
+    )
     asked = (*running, {"type": "text", "text": REMINDER}, {"type": "text", "text": question})
     # Claude Code marks the history it sends afresh on every request: none of the loop's markers is the fork's.
     shared = [_unmarked(message) for message in (*sent.messages, *replied)]
@@ -197,7 +211,10 @@ class Newest:
                 match reply:
                     # The model's answer, or the one hands gave in its place: either is the reply Claude Code holds.
                     case Reached(body=Written(message=message)) | Synthetic(written=Written(message=message)):
-                        self._turns = {of: replace(turn, reply=message) if turn.exchange == exchange else turn for of, turn in self._turns.items()}
+                        self._turns = {
+                            of: replace(turn, reply=message) if turn.exchange == exchange else turn
+                            for of, turn in self._turns.items()
+                        }
                     case _:
                         pass
             case _:
@@ -227,7 +244,12 @@ def _unmarked(message: MessageParam) -> MessageParam:
             # A string carries no marker.
             return message
         case blocks:
-            return replace(message, content=tuple({term: value for term, value in block.items() if term != "cache_control"} for block in blocks))
+            return replace(
+                message,
+                content=tuple(
+                    {term: value for term, value in block.items() if term != "cache_control"} for block in blocks
+                ),
+            )
 
 
 def _marked(message: MessageParam) -> MessageParam:
@@ -237,7 +259,11 @@ def _marked(message: MessageParam) -> MessageParam:
 
 
 def _as_sent(message: MessageParam) -> dict[str, object]:
-    return {"role": message.role, "content": message.content if isinstance(message.content, str) else list(message.content), **message.rest}
+    return {
+        "role": message.role,
+        "content": message.content if isinstance(message.content, str) else list(message.content),
+        **message.rest,
+    }
 
 
 def _retimed(marker: Mapping[str, object]) -> dict[str, object]:

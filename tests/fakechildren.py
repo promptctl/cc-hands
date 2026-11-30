@@ -2,6 +2,7 @@
 (hands.sessions.child.Children). tests/childrencontract.py holds it to SpawnedChildren."""
 
 import asyncio
+import contextlib
 import errno
 import os
 import queue
@@ -11,7 +12,20 @@ from pathlib import Path
 
 from hands.clock import Clock, wait_all
 from hands.sessions import wide
-from hands.sessions.child import Captured, Command, Exited, Kill, Killed, Limit, Lost, NeverStarted, Outcome, Ran, Traced, Unreaped
+from hands.sessions.child import (
+    Captured,
+    Command,
+    Exited,
+    Kill,
+    Killed,
+    Limit,
+    Lost,
+    NeverStarted,
+    Outcome,
+    Ran,
+    Traced,
+    Unreaped,
+)
 from hands.tasks import cancel_and_wait
 
 
@@ -85,7 +99,14 @@ class FakeChildren:
         self.programs = dict(programs or {})
         self.asked: list[Asked] = []
 
-    async def run(self, *argv: str, limit: float, cwd: Path | None = None, env: Mapping[str, str] | Traced | None = None, given: bytes | None = None) -> Outcome:
+    async def run(
+        self,
+        *argv: str,
+        limit: float,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | Traced | None = None,
+        given: bytes | None = None,
+    ) -> Outcome:
         asked, program = self._asked(Asked(argv, cwd, env.handed if isinstance(env, Traced) else env, given, limit))
         match program:
             case Ran() | Unreaped() | Lost() | Refused():
@@ -104,25 +125,29 @@ class FakeChildren:
                     await cancel_and_wait(answering)
                 return _killed(limit, b"", b"")
 
-    def run_blocking(self, *argv: str, limit: float, cwd: Path | None = None, env: Mapping[str, str] | None = None) -> Outcome:
+    def run_blocking(
+        self, *argv: str, limit: float, cwd: Path | None = None, env: Mapping[str, str] | None = None
+    ) -> Outcome:
         asked, program = self._asked(Asked(argv, cwd, env, None, limit))
         match program:
             case Ran() | Unreaped() | Lost() | Refused():
                 return _at_once(asked, program)
             case Hung(out=out, err=err):
                 # The calling thread waits the limit out, as it does on SpawnedChildren: on a virtual clock, at once.
-                try:
+                with contextlib.suppress(queue.Empty):
                     self.clock.take(queue.SimpleQueue[None](), limit)
-                except queue.Empty:
-                    pass
                 return _killed(limit, out, err)
             case Answers():
-                raise AssertionError(f"{asked.argv[0]} answers a run in a coroutine, which a blocking run cannot wait on: give it as the Answer it ends in")
+                raise AssertionError(
+                    f"{asked.argv[0]} answers a run in a coroutine, which a blocking run cannot wait on: give it as the Answer it ends in"
+                )
 
     def _asked(self, asked: Asked) -> tuple[Asked, Program]:
         self.asked.append(asked)
         if (program := self.programs.get(asked.argv[0])) is None:
-            raise AssertionError(f"the test stands in for no program {asked.argv[0]!r}: give it in `programs`, as NOT_THERE where the test means it to be missing")
+            raise AssertionError(
+                f"the test stands in for no program {asked.argv[0]!r}: give it in `programs`, as NOT_THERE where the test means it to be missing"
+            )
         return asked, program
 
 

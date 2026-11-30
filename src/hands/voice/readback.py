@@ -10,11 +10,11 @@ import itertools
 import re
 from collections.abc import Iterable, Mapping, Sequence
 
+from hands.core import session
 from hands.core.drafts import DraftAmended, DraftDiscarded, DraftOutcome, DraftStaged, NothingStaged
 from hands.core.effects import Command, Key, MaybeTyped, NotTyped, Text, Typed
 from hands.core.keyboard import InBackground, KeyboardOutcome, NothingRunning
 from hands.core.reach import AtItsDialog, SessionEnded, UnknownSession, Unwrapped
-from hands.core import session
 from hands.core.session import Known, Mode, PermissionMode, Resolution, SessionId, UnknownMode
 from hands.core.spoken import counted, spelled
 from hands.core.tmux import Behind, NotInTmux, PaneUnread
@@ -50,7 +50,9 @@ def readback(outcome: DraftOutcome, name: str) -> str:
         case Unwrapped() as unwrapped:
             return f"{_unreachable(unwrapped, name)} The draft is still staged."
         case AtItsDialog():
-            return f"{name} is waiting at a dialog, which would take the draft as its answer. The draft is still staged."
+            return (
+                f"{name} is waiting at a dialog, which would take the draft as its answer. The draft is still staged."
+            )
 
 
 def keyboard_readback(outcome: KeyboardOutcome, name: str) -> str:
@@ -61,7 +63,9 @@ def keyboard_readback(outcome: KeyboardOutcome, name: str) -> str:
         case NotTyped(input=input, reason=reason):
             return f"{_spoken_input(input)} was not typed into {name}: {reason}."
         case MaybeTyped(input=input, reason=reason):
-            return f"{_spoken_input(input)} may have been typed into {name}: {reason}. Read {name} before typing it again."
+            return (
+                f"{_spoken_input(input)} may have been typed into {name}: {reason}. Read {name} before typing it again."
+            )
         case NothingRunning():
             return f"{name} is at its prompt, so there is nothing to interrupt."
         case InBackground(subagents=subagents):
@@ -198,7 +202,7 @@ def _between(numbers: list[int], index: int) -> bool:
 
 def _sentence(words: list[str], numbers: list[int], sentence: int) -> str:
     """One sentence as it is read back: its words spelled, the line break that ends it left unsaid."""
-    return _spoken([word for word, number in zip(words, numbers) if number == sentence and word != "\n"])
+    return _spoken([word for word, number in zip(words, numbers, strict=True) if number == sentence and word != "\n"])
 
 
 def _said(text: str) -> str:

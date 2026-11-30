@@ -92,29 +92,67 @@ class BrainDoor:
         names = [each.tool.name for each in served]
         if len(set(names)) != len(names):
             # [LAW:no-silent-failure] the doors take tools by name, so a second of one name would hide the first.
-            raise ValueError(f"the voice turn would serve two tools of one name: {', '.join(sorted({name for name in names if names.count(name) > 1}))}")
+            raise ValueError(
+                f"the voice turn would serve two tools of one name: {', '.join(sorted({name for name in names if names.count(name) > 1}))}"
+            )
         # Not cued: a call that is the whole reply with nothing said for it, staying silent, is the choice not to act.
-        return [each if each.then == "nothing" else replace(each, tool=_cued(each.tool, self.acting)) for each in served]
+        return [
+            each if each.then == "nothing" else replace(each, tool=_cued(each.tool, self.acting)) for each in served
+        ]
 
     def _voiced(self, act: Tool[Answer], part: Part) -> Voiced:
-        told = replace(act, description="\n\n".join((act.description, *part.says)), body=part.around(_heard_first(self.switches, act.body)))
+        told = replace(
+            act,
+            description="\n\n".join((act.description, *part.says)),
+            body=part.around(_heard_first(self.switches, act.body)),
+        )
         return Voiced(defaulting_to_focus(told, self.home), part.then)
 
 
-def brain_door(sessions: Sessions, home: Home, player: Player, refocus: Refocus, acting: Callable[[], None], switches: Switches) -> BrainDoor:
+def brain_door(
+    sessions: Sessions, home: Home, player: Player, refocus: Refocus, acting: Callable[[], None], switches: Switches
+) -> BrainDoor:
     """The voice of the run: what its speaker says around a call, the focus it moves, and the cue it plays. A part's
     sentences are true only of a voice turn, or only of the brain, which is hands."""
     whole_reply = "Calling it is the whole reply: add no words of your own."
     parts = {
         "stage_draft": Part("silence", (f"Hands reads the draft back to the user as it will be typed. {whole_reply}",)),
-        "amend_draft": Part("silence", (f"Hands reads the new draft back as it will be typed, or, when it is long, the sentences that changed as they now read. {whole_reply}",)),
-        "use_model": Part("silence", ("Hands says it is switching, and switches once the user has heard that: calling it is the whole reply, so add no words of your own.",)),
-        "tell_turn": Part("reply", ("The session told becomes the focus, as a session whose turn hands tells as it finishes does.",), _refocusing(refocus)),
-        "expand": Part(says=("Tell it in your own words, in spoken form. There is no word-for-word reading: say what code does and what a command found, and never read out code, output, paths, or hashes as written, however much the user asks for.",)),
-        "attention": Part(says=("For quiet on, say in a few words that you will keep quiet, never nothing, so they know it took.",)),
-        "hear_voices": Part(says=("Say nothing before calling it. What you say after it is heard after the last voice, so keep it to a few words asking which they would like. After a barge-in too, call it again to hear them again: going back or repeating says the words again in the voice you speak in, not in theirs.",)),
+        "amend_draft": Part(
+            "silence",
+            (
+                f"Hands reads the new draft back as it will be typed, or, when it is long, the sentences that changed as they now read. {whole_reply}",
+            ),
+        ),
+        "use_model": Part(
+            "silence",
+            (
+                "Hands says it is switching, and switches once the user has heard that: calling it is the whole reply, so add no words of your own.",
+            ),
+        ),
+        "tell_turn": Part(
+            "reply",
+            ("The session told becomes the focus, as a session whose turn hands tells as it finishes does.",),
+            _refocusing(refocus),
+        ),
+        "expand": Part(
+            says=(
+                "Tell it in your own words, in spoken form. There is no word-for-word reading: say what code does and what a command found, and never read out code, output, paths, or hashes as written, however much the user asks for.",
+            )
+        ),
+        "attention": Part(
+            says=("For quiet on, say in a few words that you will keep quiet, never nothing, so they know it took.",)
+        ),
+        "hear_voices": Part(
+            says=(
+                "Say nothing before calling it. What you say after it is heard after the last voice, so keep it to a few words asking which they would like. After a barge-in too, call it again to hear them again: going back or repeating says the words again in the voice you speak in, not in theirs.",
+            )
+        ),
         "use_voice": Part(says=("What you say next is in it.",)),
-        "context_usage": Part(says=("Call it too when you need to know how full your own context is: a token total in your system reminders is not your usage. A subagent you start has its own context, which this does not measure.",)),
+        "context_usage": Part(
+            says=(
+                "Call it too when you need to know how full your own context is: a token total in your system reminders is not your usage. A subagent you start has its own context, which this does not measure.",
+            )
+        ),
     }
     own = [
         Voiced(focus_session_tool(sessions, home), "reply"),
@@ -195,7 +233,9 @@ def defaulting_to_focus(tool: Tool[Answer], home: Home) -> Tool[Answer]:
         case named:
             # [LAW:no-silent-failure] refused as the daemon builds its tools: an act whose session is optional, or
             # undescribed, would never be given the focus.
-            raise TypeError(f"{tool.name} takes a session {named!r} the focus cannot stand in for: it must be required and described")
+            raise TypeError(
+                f"{tool.name} takes a session {named!r} the focus cannot stand in for: it must be required and described"
+            )
 
     async def call(session: object = "", **arguments: object) -> Answer:
         if not _unnamed(session):
@@ -207,10 +247,14 @@ def defaulting_to_focus(tool: Tool[Answer], home: Home) -> Tool[Answer]:
                 return {"error": f"no session was named, and which one is focused cannot be read: {reason}"}
             case focus:
                 # [LAW:nothing-unseen] the session the focus stood in for rides on the result, so its event says where the call went.
-                return with_result(await tool.body(session=focus, **arguments), lambda result: {**result, "focused_session": focus})
+                return with_result(
+                    await tool.body(session=focus, **arguments), lambda result: {**result, "focused_session": focus}
+                )
 
     properties = {**tool.properties, "session": {**named, "description": f"{line} Empty for the focused session."}}
-    return replace(tool, properties=properties, required=tuple(name for name in tool.required if name != "session"), body=call)
+    return replace(
+        tool, properties=properties, required=tuple(name for name in tool.required if name != "session"), body=call
+    )
 
 
 def _unnamed(session: object) -> bool:

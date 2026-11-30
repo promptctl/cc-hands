@@ -219,8 +219,14 @@ def parse_state(written: str) -> State:
     """[LAW:parse-dont-validate] the state lit's listing wrote; raises Rejected naming what it is not."""
     found = _STATE.fullmatch(written)
     if found is None:
-        raise Rejected(f"a state lit lists is a status, a reason, and a retention, as in closed:duplicate+archived, not {written!r}")
-    return State(one_of(found["status"], STATUSES, "a status lit lists is one of"), found["resolution"], _retention(found["retention"]))
+        raise Rejected(
+            f"a state lit lists is a status, a reason, and a retention, as in closed:duplicate+archived, not {written!r}"
+        )
+    return State(
+        one_of(found["status"], STATUSES, "a status lit lists is one of"),
+        found["resolution"],
+        _retention(found["retention"]),
+    )
 
 
 def _retention(written: str | None) -> Retention | None:
@@ -264,7 +270,14 @@ def _lines(raw: bytes) -> list[str]:
 
 def _listed(line: str) -> Listed:
     cell = _cells(line, COLUMNS)
-    return Listed(cell["id"], parse_state(cell["state"]), cell["type"], cell["topic"], None if cell["parent"] == "-" else cell["parent"], cell["title"])
+    return Listed(
+        cell["id"],
+        parse_state(cell["state"]),
+        cell["type"],
+        cell["topic"],
+        None if cell["parent"] == "-" else cell["parent"],
+        cell["title"],
+    )
 
 
 def _cells(line: str, columns: tuple[str, ...]) -> Mapping[str, str]:
@@ -272,7 +285,9 @@ def _cells(line: str, columns: tuple[str, ...]) -> Mapping[str, str]:
     any listing is split. The last cell is the rest of the line, so a title, which lit writes last, is read whole."""
     cells = line.split(" | ", len(columns) - 1)
     if len(cells) != len(columns):
-        raise Rejected(f"a line of lit's listing is {len(columns)} fields, {', '.join(columns)}, not {len(cells)}: {line!r}")
+        raise Rejected(
+            f"a line of lit's listing is {len(columns)} fields, {', '.join(columns)}, not {len(cells)}: {line!r}"
+        )
     return dict(zip(columns, cells, strict=True))
 
 
@@ -456,7 +471,9 @@ class Backlog:
         if ticket == place.target:
             raise Rejected(f"{ticket} cannot be ranked next to itself")
         if place.target not in self.frame(ticket):
-            raise Rejected(f"{ticket} and {place.target} are not inside the same parent, and lit ranks a ticket only among those inside its own")
+            raise Rejected(
+                f"{ticket} and {place.target} are not inside the same parent, and lit ranks a ticket only among those inside its own"
+            )
         return Move(ticket, place)
 
     def landed(self, move: Move) -> bool:
@@ -489,7 +506,12 @@ class Backlog:
         """
         epics: dict[Level, str] = {}
         for id, ticket in self.tickets.items():  # each frame in rank order, so the first ranked is kept
-            if isinstance(ticket, Epic) and ticket.topic == topic and ticket.parent == frame and (level := self.level_of(ticket)) is not None:
+            if (
+                isinstance(ticket, Epic)
+                and ticket.topic == topic
+                and ticket.parent == frame
+                and (level := self.level_of(ticket)) is not None
+            ):
                 epics.setdefault(level, id)
         return epics
 
@@ -524,7 +546,9 @@ class Backlog:
             raise Rejected(f"the backlog has no ticket {ticket}")
         match self.leveled(ticket):
             case None:
-                raise Rejected(f"{ticket} is an epic, inside no epic the backlog holds, or inside an epic lit ranks under neither the roots nor an epic the backlog holds, so it has no level")
+                raise Rejected(
+                    f"{ticket} is an epic, inside no epic the backlog holds, or inside an epic lit ranks under neither the roots nor an epic the backlog holds, so it has no level"
+                )
             case Epic() as epic if self.level_of(epic) == level:
                 raise Rejected(f"{ticket} is already in {epic.id}, its topic's {level} epic")
             case Epic() as epic:
@@ -540,7 +564,9 @@ class Backlog:
             or Place("above" if level == "high" else "below", epic.id)
         )
         found = epics.get(level)
-        return Leveling(ticket, level, NewEpic(topic, level_title(topic, level), parent, place) if found is None else found)
+        return Leveling(
+            ticket, level, NewEpic(topic, level_title(topic, level), parent, place) if found is None else found
+        )
 
     def roots(self) -> tuple[str, ...]:
         """What the backlog is made of: every ticket under no parent the backlog holds, in the order lit lists them.
@@ -567,9 +593,15 @@ def _ticket(row: Listed, parent: str | None) -> Epic | Ticket:
     for whether the backlog holds it as an epic."""
     match row.state:
         case State(status=status, retention=None) if status in UNFINISHED:
-            return Epic(row.id, row.title, row.topic, parent) if row.kind == "epic" else Ticket(row.id, row.title, row.kind, parent, status)
+            return (
+                Epic(row.id, row.title, row.topic, parent)
+                if row.kind == "epic"
+                else Ticket(row.id, row.title, row.kind, parent, status)
+            )
         case state:
-            raise Rejected(f"lit listed {row.id} as {state}, and its listing holds only {' and '.join(UNFINISHED)} tickets")
+            raise Rejected(
+                f"lit listed {row.id} as {state}, and its listing holds only {' and '.join(UNFINISHED)} tickets"
+            )
 
 
 @dataclass(frozen=True)
@@ -584,7 +616,11 @@ class Described(Backlog):
         """[LAW:one-source-of-truth] `backlog` with the words lit wrote of each of its tickets: each ticket's place is the
         listing's, and its title and description are the one document of its words, so it has one title, the one its
         summary is made of."""
-        return cls({id: replace(ticket, title=words[id].title) for id, ticket in backlog.tickets.items()}, backlog.outside, {id: words[id].description for id in backlog.tickets})
+        return cls(
+            {id: replace(ticket, title=words[id].title) for id, ticket in backlog.tickets.items()},
+            backlog.outside,
+            {id: words[id].description for id in backlog.tickets},
+        )
 
     def text(self, id: str) -> str:
         """What a ticket says, and so what its summary is made of and keyed by."""
@@ -624,7 +660,9 @@ async def _backlog(lit: Lit, project: Path) -> Backlog:
     held = {row.id for row in listing}
     # [LAW:no-ambient-temporal-coupling] each read after the listing waits on the one before, so a read that fails
     # leaves no lit of its own running after it, and is the read's one failure.
-    return backlog_of(listing, await lookup(lit, project, {row.parent for row in listing if row.parent is not None} - held))
+    return backlog_of(
+        listing, await lookup(lit, project, {row.parent for row in listing if row.parent is not None} - held)
+    )
 
 
 async def _described(lit: Lit, project: Path) -> Described:
@@ -636,7 +674,12 @@ async def lookup(lit: Lit, project: Path, ids: Collection[str]) -> Mapping[str, 
     """Each of `ids` lit keeps, as its listing writes it, whatever its state: closed, archived or deleted included. An
     id lit keeps no ticket of, it leaves out. Raises LitFailed when lit fails, and Rejected when what it said does not
     parse; made inside `tracked`, as every read of a backlog is."""
-    return {row.id: row for row in parse_listing(await _listing(lit, project, "--ids", ids, *EVERY_STATE, "--columns", ",".join(COLUMNS)))}
+    return {
+        row.id: row
+        for row in parse_listing(
+            await _listing(lit, project, "--ids", ids, *EVERY_STATE, "--columns", ",".join(COLUMNS))
+        )
+    }
 
 
 async def read_words(lit: Lit, project: Path, ids: Collection[str]) -> Mapping[str, Words]:
@@ -663,7 +706,9 @@ async def read_done(lit: Lit, project: Path, backlog: Backlog, parents: Collecti
     listed = await _listing(lit, project, "--parent", parents, "--status", "closed", "--columns", ",".join(CLOSED))
     closed = [_cells(line, CLOSED) for line in _lines(listed)]
     if stray := {child["parent"] for child in closed} - set(parents):
-        raise Rejected(f"lit listed closed children of {', '.join(sorted(stray))}, and was asked about {', '.join(sorted(parents))}")
+        raise Rejected(
+            f"lit listed closed children of {', '.join(sorted(stray))}, and was asked about {', '.join(sorted(parents))}"
+        )
     done = Counter(child["parent"] for child in closed if child["id"] not in backlog.tickets)
     return {parent: done[parent] for parent in parents}
 
@@ -746,7 +791,19 @@ async def rank(lit: Lit, project: Path, move: Move, runs_as: Signer) -> str:
 
 async def make_epic(lit: Lit, project: Path, new: NewEpic, by: Signer) -> str:
     """Have lit in `project` make `new`, at the bottom of its frame, signed `by`, and what lit said; raises LitFailed when it fails. It is found after by its frame, title, and topic, as every level's epic is (`Backlog.level_epics`)."""
-    return await _signed(lit, project, "new", "--type", "epic", "--topic", new.topic, "--title", new.title, *(() if new.parent is None else ("--parent", new.parent)), by=by)
+    return await _signed(
+        lit,
+        project,
+        "new",
+        "--type",
+        "epic",
+        "--topic",
+        new.topic,
+        "--title",
+        new.title,
+        *(() if new.parent is None else ("--parent", new.parent)),
+        by=by,
+    )
 
 
 async def adopt(lit: Lit, project: Path, ticket: str, epic: str, by: Signer) -> str:
@@ -754,10 +811,30 @@ async def adopt(lit: Lit, project: Path, ticket: str, epic: str, by: Signer) -> 
     return await _signed(lit, project, "parent", "set", "--child", ticket, "--parent", epic, by=by)
 
 
-async def file_ticket(lit: Lit, project: Path, epic: str, topic: str, title: str, description: str, label: str, by: Signer) -> str:
+async def file_ticket(
+    lit: Lit, project: Path, epic: str, topic: str, title: str, description: str, label: str, by: Signer
+) -> str:
     """Have lit in `project` file a bug under `epic`, at the top of it, carrying `label`, signed `by`; the id of the
     ticket it filed, the first word lit says. Raises LitFailed when it fails, or says no id."""
-    filed = await _signed(lit, project, "new", "--type", "bug", "--parent", epic, "--topic", topic, "--title", title, "--labels", label, "--top", "--description", description, by=by)
+    filed = await _signed(
+        lit,
+        project,
+        "new",
+        "--type",
+        "bug",
+        "--parent",
+        epic,
+        "--topic",
+        topic,
+        "--title",
+        title,
+        "--labels",
+        label,
+        "--top",
+        "--description",
+        description,
+        by=by,
+    )
     said = filed.split()
     if not said:
         raise LitFailed(f"lit new in {project} exited 0 and said no ticket's id", NoTicketId())
@@ -850,13 +927,20 @@ def _recorded(span: Span, events: Path | Unexplained) -> Reasoned | Unexplained:
                     continue
                 try:
                     event = Payload.parse(line.encode())
-                    run_s = (event.optional_text("trace_id"), event.optional_text("parent_span_id")) == (span.trace_id, span.span_id)
+                    run_s = (event.optional_text("trace_id"), event.optional_text("parent_span_id")) == (
+                        span.trace_id,
+                        span.span_id,
+                    )
                     reason = event.optional_text("reason") if run_s else None
                 except Rejected:
                     torn += 1
                     continue
                 if run_s:
-                    return Reasoned(reason) if reason else Unexplained(f"lit's line for {span.traceparent} in {path} names no reason")
+                    return (
+                        Reasoned(reason)
+                        if reason
+                        else Unexplained(f"lit's line for {span.traceparent} in {path} names no reason")
+                    )
         except OSError as error:
             looked.append(f"{path} could not be read: {error}")
             continue
@@ -868,19 +952,31 @@ def parse_export(raw: bytes) -> Workspace:
     """`lit export`'s JSON, parsed once [LAW:parse-dont-validate]: each ticket lit keeps, and what was said on it."""
     export = Payload.parse(raw)
     if (version := export.integer("version")) not in EXPORT_VERSIONS:
-        raise Rejected(f"lit export is version {version}, and hands reads versions {', '.join(map(str, EXPORT_VERSIONS))}")
+        raise Rejected(
+            f"lit export is version {version}, and hands reads versions {', '.join(map(str, EXPORT_VERSIONS))}"
+        )
     every = [Payload.of(entry, "an issue") for entry in export.items("issues")]
     labels: dict[str, frozenset[str]] = {}
     for label in (Payload.of(entry, "a label") for entry in export.items("labels")):
         labels[label.text("issue_id")] = labels.get(label.text("issue_id"), frozenset()) | {label.text("name")}
-    issues = sorted((issue for issue in every if issue.optional_text("deleted_at") is None), key=lambda issue: issue.text("rank"))
+    issues = sorted(
+        (issue for issue in every if issue.optional_text("deleted_at") is None), key=lambda issue: issue.text("rank")
+    )
     kept = {issue.text("id"): _issue(issue, labels.get(issue.text("id"), frozenset())) for issue in issues}
-    unarchived = {issue.text("id"): kept[issue.text("id")] for issue in issues if issue.optional_text("archived_at") is None}
+    unarchived = {
+        issue.text("id"): kept[issue.text("id")] for issue in issues if issue.optional_text("archived_at") is None
+    }
     comments: dict[str, tuple[Comment, ...]] = {}
     said = (Payload.of(entry, "a comment") for entry in export.items("comments"))
     # [LAW:parse-dont-validate] in the order said, by time: lit writes a time's fraction of a second with its trailing
     # zeros dropped, so the text of two times in one second sorts unlike the times.
-    for comment, on in sorted(((Comment(entry.text("created_by"), _time(entry, "created_at"), entry.text("body")), entry.text("issue_id")) for entry in said), key=lambda pair: pair[0].at):
+    for comment, on in sorted(
+        (
+            (Comment(entry.text("created_by"), _time(entry, "created_at"), entry.text("body")), entry.text("issue_id"))
+            for entry in said
+        ),
+        key=lambda pair: pair[0].at,
+    ):
         comments[on] = (*comments.get(on, ()), comment)
     return Workspace(unarchived, kept, comments)
 
@@ -888,8 +984,15 @@ def parse_export(raw: bytes) -> Workspace:
 def _issue(issue: Payload, labels: frozenset[str]) -> Issue:
     status = _status(issue.optional_text("status"))
     return Issue(
-        issue.text("id"), issue.text("title"), issue.text("description"), issue.text("issue_type"), issue.text("topic"),
-        status, labels, issue.optional_text("redirect_target"), _closed_at(issue) if status == "closed" else None,
+        issue.text("id"),
+        issue.text("title"),
+        issue.text("description"),
+        issue.text("issue_type"),
+        issue.text("topic"),
+        status,
+        labels,
+        issue.optional_text("redirect_target"),
+        _closed_at(issue) if status == "closed" else None,
     )
 
 

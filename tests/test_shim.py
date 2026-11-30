@@ -5,36 +5,35 @@ import asyncio
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
-import socket
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-
-from hands.virtualclock import VirtualClock
-from hands.core.effects import Summarise, ToldByStop
-from hands.core.session import Membership, Opened, PromptId, Session, SessionId, Unreported
-from hands.sessions import heartbeat
-from hands.sessions.shim import OVERVIEW
-from hands.sessions.home import Home
+from conftest import PLUGIN_PATH, hook_argv, new_sessions
 from fakeprocesses import Running, processes
+
+from hands.core.effects import Summarise, ToldByStop
+from hands.core.events import Located, StatusReported
+from hands.core.session import Membership, Opened, PromptId, Session, SessionId, Unreported
+from hands.core.status import Busy, Report, Stamp
+from hands.sessions import heartbeat
+from hands.sessions.audit import Entry
+from hands.sessions.home import Home
 from hands.sessions.liveness import sweep
 from hands.sessions.membership import read_membership, write_membership
-from hands.sessions.registry import Sessions
-from hands.core.events import Located, StatusReported
-from hands.core.status import Busy, Report, Stamp
-from hands.sessions.audit import Entry
-from hands.sessions.names import NameGiven, NameUnread, NameWithheld, Names
+from hands.sessions.names import NameGiven, Names, NameUnread, NameWithheld
 from hands.sessions.reader import Reader
+from hands.sessions.registry import Sessions
 from hands.sessions.server import serve_hooks
+from hands.sessions.shim import OVERVIEW
 from hands.sessions.tail import Tails
 from hands.sessions.wide import Fact, WideEvent
-from conftest import PLUGIN_PATH, hook_argv, new_sessions
-
+from hands.virtualclock import VirtualClock
 
 pytestmark = pytest.mark.outside
 
@@ -42,7 +41,13 @@ SID = SessionId("0f1e2d3c-aaaa-bbbb-cccc-000000000001")
 COMMON = {"session_id": SID, "transcript_path": "/nowhere/t.jsonl", "cwd": "/code/a"}
 START = {**COMMON, "hook_event_name": "SessionStart", "source": "startup"}
 PROMPT = {**COMMON, "hook_event_name": "UserPromptSubmit", "prompt": "hi", "prompt_id": "p1"}
-STOP = {**COMMON, "hook_event_name": "Stop", "stop_hook_active": False, "last_assistant_message": "done", "prompt_id": "p1"}
+STOP = {
+    **COMMON,
+    "hook_event_name": "Stop",
+    "stop_hook_active": False,
+    "last_assistant_message": "done",
+    "prompt_id": "p1",
+}
 END = {**COMMON, "hook_event_name": "SessionEnd", "reason": "other"}
 ASK = {**COMMON, "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "ls"}}
 # What a start prints for Claude Code, whatever the daemon answers.
@@ -60,12 +65,16 @@ def home() -> Iterator[Home]:
 @pytest.fixture
 async def sessions(home: Home) -> AsyncIterator[Sessions]:
     registry = new_sessions(clock=VirtualClock())
-    runner = await serve_hooks(home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply))
+    runner = await serve_hooks(
+        home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply)
+    )
     yield registry
     await runner.cleanup()
 
 
-async def shim(home: Home, payload: Mapping[str, object], fritter: str | None = None, given: Mapping[str, str] = {}) -> tuple[int | None, str, str]:
+async def shim(
+    home: Home, payload: Mapping[str, object], fritter: str | None = None, given: Mapping[str, str] = {}
+) -> tuple[int | None, str, str]:
     """The shim's exit, stdout, and stderr for one hook, run as the plugin runs it: with only HANDS_HOME to go on."""
     environment = os.environ | dict(given)
     if fritter is not None:
@@ -86,7 +95,11 @@ async def shim(home: Home, payload: Mapping[str, object], fritter: str | None = 
 def hooks(recorded: list[Entry]) -> list[tuple[str, str | None, dict[str, Fact]]]:
     """Each hook event recorded: how it ended, why it failed, and the facts naming the hook and the branch it took."""
     return [
-        (entry.outcome, entry.error, {name: entry.facts[name] for name in ("hook", "stop", "reply", "name") if name in entry.facts})
+        (
+            entry.outcome,
+            entry.error,
+            {name: entry.facts[name] for name in ("hook", "stop", "reply", "name") if name in entry.facts},
+        )
         for entry in recorded
         if isinstance(entry, WideEvent) and entry.event == "hook"
     ]
@@ -94,7 +107,10 @@ def hooks(recorded: list[Entry]) -> list[tuple[str, str | None, dict[str, Fact]]
 
 def beat(home: Home, pid: int, written_ago: timedelta, pipeline: heartbeat.PipelineState = "running") -> None:
     now = datetime.now(UTC)
-    heartbeat.write(home.status, heartbeat.Status(pid, now, now - written_ago, heartbeat.HEARTBEAT, pipeline, None, 0, False, (), None))
+    heartbeat.write(
+        home.status,
+        heartbeat.Status(pid, now, now - written_ago, heartbeat.HEARTBEAT, pipeline, None, 0, False, (), None),
+    )
 
 
 @pytest.mark.parametrize("payload", [PROMPT, ASK], ids=["prompt", "permission"])
@@ -103,7 +119,9 @@ async def test_a_hands_that_never_ran_costs_the_session_nothing(home: Home, payl
     assert await shim(home, payload) == (0, "", "")
 
 
-async def test_a_session_is_told_as_it_starts_to_end_every_turn_on_a_speakable_overview_whether_or_not_hands_runs(home: Home) -> None:
+async def test_a_session_is_told_as_it_starts_to_end_every_turn_on_a_speakable_overview_whether_or_not_hands_runs(
+    home: Home,
+) -> None:
     """What a session says at the end of a turn is what the model is handed to say aloud."""
     code, stdout, stderr = await shim(home, START)
     assert (code, stderr) == (0, "")
@@ -121,7 +139,9 @@ async def test_a_session_started_while_hands_is_off_is_still_recorded_for_when_i
     assert read_membership(home, SID).pid == os.getpid()
 
 
-async def test_a_hands_that_died_is_reported_with_the_socket_and_the_heartbeat(home: Home, dead_pid: Callable[[], int]) -> None:
+async def test_a_hands_that_died_is_reported_with_the_socket_and_the_heartbeat(
+    home: Home, dead_pid: Callable[[], int]
+) -> None:
     beat(home, dead_pid(), timedelta(seconds=1))
     code, stdout, stderr = await shim(home, PROMPT)
     assert (code, stdout) == (1, "")
@@ -150,29 +170,40 @@ async def test_a_hands_still_starting_has_not_served_its_socket_yet_and_costs_th
 
 async def test_a_relative_home_is_refused_rather_than_made_in_every_project(home: Home, tmp_path: Path) -> None:
     process = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", "hands.sessions.shim", cwd=tmp_path, env={**os.environ, "HANDS_HOME": "relhome"},
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        sys.executable,
+        "-m",
+        "hands.sessions.shim",
+        cwd=tmp_path,
+        env={**os.environ, "HANDS_HOME": "relhome"},
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
     )
     _, stderr = await process.communicate(json.dumps(START).encode())
     assert process.returncode == 1
     assert "HANDS_HOME must be an absolute path, got 'relhome'" in stderr.decode()
-    assert list(tmp_path.iterdir()) == []
+    assert await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == []
 
 
 async def test_a_hands_that_says_it_is_up_but_does_not_answer_is_reported(home: Home) -> None:
     beat(home, os.getpid(), timedelta(seconds=0))
     code, _, stderr = await shim(home, PROMPT)
     assert code == 1
-    assert "cannot reach the hands daemon" in stderr and "hands is up" in stderr
+    assert "cannot reach the hands daemon" in stderr
+    assert "hands is up" in stderr
 
 
 def launch(home: Home, cwd: Path, **environment: str) -> subprocess.CompletedProcess[bytes]:
     """The plugin's hook as Claude Code spawns it: the command hooks.json names, run directly in the session's directory."""
     environment = os.environ | {"HANDS_HOME": str(home.root), "PATH": PLUGIN_PATH, **environment}
-    return subprocess.run(hook_argv("SessionStart"), input=json.dumps(START).encode(), env=environment, cwd=cwd, capture_output=True)
+    return subprocess.run(
+        hook_argv("SessionStart"), input=json.dumps(START).encode(), env=environment, cwd=cwd, capture_output=True
+    )
 
 
-def test_the_plugin_s_hook_runs_the_shim_on_hands_own_python_as_the_process_claude_code_spawned(home: Home, tmp_path: Path) -> None:
+def test_the_plugin_s_hook_runs_the_shim_on_hands_own_python_as_the_process_claude_code_spawned(
+    home: Home, tmp_path: Path
+) -> None:
     ran = launch(home, tmp_path)
     assert (ran.returncode, ran.stdout, ran.stderr) == (0, STARTED.encode(), b"")
     # Spawned directly, as Claude Code spawns an exec-form hook, so the pid recorded must be this process's.
@@ -193,21 +224,31 @@ async def test_a_start_records_membership_and_joins_the_registry(home: Home, ses
     assert await shim(home, START) == (0, STARTED, "")
     assert await shim(home, PROMPT) == (0, "", "")
     membership = Membership(SID, pid=os.getpid(), cwd=Path("/code/a"), transcript=Path("/nowhere/t.jsonl"))
-    assert [listing.session for listing in sessions.live()] == [Session(membership, Unreported(), mode=None, turn=Opened(PromptId("p1")))]
+    assert [listing.session for listing in sessions.live()] == [
+        Session(membership, Unreported(), mode=None, turn=Opened(PromptId("p1")))
+    ]
     assert home.membership(SID).exists()
 
 
-async def test_a_session_running_before_the_plugin_joins_on_its_first_hook_and_its_turn_is_told(home: Home, sessions: Sessions) -> None:
+async def test_a_session_running_before_the_plugin_joins_on_its_first_hook_and_its_turn_is_told(
+    home: Home, sessions: Sessions
+) -> None:
     """/reload-plugins in a running session fires no start hook: its first prompt is where hands hears of it."""
     assert await shim(home, PROMPT) == (0, "", "")
     membership = Membership(SID, pid=os.getpid(), cwd=Path("/code/a"), transcript=Path("/nowhere/t.jsonl"))
-    assert [listing.session for listing in sessions.live()] == [Session(membership, Unreported(), mode=None, turn=Opened(PromptId("p1")))]
+    assert [listing.session for listing in sessions.live()] == [
+        Session(membership, Unreported(), mode=None, turn=Opened(PromptId("p1")))
+    ]
     assert read_membership(home, SID) == membership
     assert await shim(home, STOP) == (0, "", "")
-    assert await asyncio.wait_for(sessions.story(), 1.0) == Summarise(SID, PromptId("p1"), ToldByStop("done"), ids=frozenset({PromptId("p1")}))
+    assert await asyncio.wait_for(sessions.story(), 1.0) == Summarise(
+        SID, PromptId("p1"), ToldByStop("done"), ids=frozenset({PromptId("p1")})
+    )
 
 
-async def test_a_stop_is_decided_on_the_status_and_transcript_claude_code_wrote_before_it_however_soon_it_came(home: Home, tmp_path: Path) -> None:
+async def test_a_stop_is_decided_on_the_status_and_transcript_claude_code_wrote_before_it_however_soon_it_came(
+    home: Home, tmp_path: Path
+) -> None:
     # [LAW:no-ambient-temporal-coupling] no read on the period came between the prompt and the Stop: the Stop names the
     # id Claude went on under, which only the transcript says, and it is read through the hook first.
     config = tmp_path / "claude"
@@ -215,7 +256,9 @@ async def test_a_stop_is_decided_on_the_status_and_transcript_claude_code_wrote_
     transcript.parent.mkdir(parents=True)
     located = {"transcript_path": str(transcript)}
     registry = new_sessions(clock=VirtualClock())
-    runner = await serve_hooks(home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply))
+    runner = await serve_hooks(
+        home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply)
+    )
     try:
         await shim(home, {**START, **located})
         await shim(home, {**PROMPT, **located})
@@ -226,12 +269,23 @@ async def test_a_stop_is_decided_on_the_status_and_transcript_claude_code_wrote_
         status.write_text(json.dumps({"pid": pid, "sessionId": SID, "status": "busy", "statusUpdatedAt": 1000}))
         said = [("p1", "hi", "On it."), ("p2", "and then?", "done")]
         # Compact, as Claude Code writes its records.
-        transcript.write_text("".join(json.dumps(record, separators=(",", ":")) + "\n" for prompt, asked, answer in said for record in (
-            {"type": "user", "promptId": prompt, "message": {"role": "user", "content": asked}},
-            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": answer}]}},
-        )))
+        transcript.write_text(
+            "".join(
+                json.dumps(record, separators=(",", ":")) + "\n"
+                for prompt, asked, answer in said
+                for record in (
+                    {"type": "user", "promptId": prompt, "message": {"role": "user", "content": asked}},
+                    {
+                        "type": "assistant",
+                        "message": {"role": "assistant", "content": [{"type": "text", "text": answer}]},
+                    },
+                )
+            )
+        )
         assert await shim(home, {**STOP, **located, "prompt_id": "p2"}) == (0, "", "")
-        assert await asyncio.wait_for(registry.story(), 1.0) == Summarise(SID, PromptId("p2"), ToldByStop("done"), ids=frozenset({PromptId("p1"), PromptId("p2")}))
+        assert await asyncio.wait_for(registry.story(), 1.0) == Summarise(
+            SID, PromptId("p2"), ToldByStop("done"), ids=frozenset({PromptId("p1"), PromptId("p2")})
+        )
     finally:
         await runner.cleanup()
 
@@ -250,44 +304,69 @@ def _entered_worktree(tmp_path: Path) -> tuple[dict[str, object], dict[str, obje
     started.parent.mkdir()
     started.write_text("{}\n")
     moved.parent.mkdir()
-    return {**START, "transcript_path": str(started)}, {**COMMON, "hook_event_name": "PostToolUse", "tool_name": "EnterWorktree", "tool_input": {"name": "lane"}, "transcript_path": str(moved), "cwd": "/code/a/.claude/worktrees/lane"}
+    return {**START, "transcript_path": str(started)}, {
+        **COMMON,
+        "hook_event_name": "PostToolUse",
+        "tool_name": "EnterWorktree",
+        "tool_input": {"name": "lane"},
+        "transcript_path": str(moved),
+        "cwd": "/code/a/.claude/worktrees/lane",
+    }
 
 
-async def test_a_hook_naming_the_transcript_claude_code_moved_moves_the_session_there_and_says_so(home: Home, tmp_path: Path) -> None:
+async def test_a_hook_naming_the_transcript_claude_code_moved_moves_the_session_there_and_says_so(
+    home: Home, tmp_path: Path
+) -> None:
     """Claude Code renames the transcript into the worktree's project as a session enters one, and every hook
     after names it there, the EnterWorktree call's own PostToolUse first. The file and the registry follow it; the cwd
     stays the start's, since a hook's cwd is the shell's, which a `cd` moves too."""
     recorded: list[Entry] = []
     registry = new_sessions(clock=VirtualClock(), record=recorded.append)
-    runner = await serve_hooks(home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply))
+    runner = await serve_hooks(
+        home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply)
+    )
     start, entered = _entered_worktree(tmp_path)
     moved = str(entered["transcript_path"])
     try:
         await shim(home, start, fritter="/tmp/fritter-abc.sock")
-        Path(str(start["transcript_path"])).rename(moved)
+        await asyncio.to_thread(Path(str(start["transcript_path"])).rename, moved)
         assert await shim(home, entered, fritter="/tmp/fritter-abc.sock") == (0, "", "")
     finally:
         await runner.cleanup()
-    membership = Membership(SID, pid=os.getpid(), cwd=Path("/code/a"), transcript=Path(moved), fritter=Path("/tmp/fritter-abc.sock"))
+    membership = Membership(
+        SID, pid=os.getpid(), cwd=Path("/code/a"), transcript=Path(moved), fritter=Path("/tmp/fritter-abc.sock")
+    )
     assert read_membership(home, SID) == membership
     assert [listing.session.membership for listing in registry.live()] == [membership]
     # [LAW:nothing-unseen] the move is applied as its own event, naming where the session's transcript is now.
-    assert [entry.facts["applied"] for entry in recorded if isinstance(entry, WideEvent) and isinstance(entry.facts.get("applied"), Located)] == [Located(membership)]
+    assert [
+        entry.facts["applied"]
+        for entry in recorded
+        if isinstance(entry, WideEvent) and isinstance(entry.facts.get("applied"), Located)
+    ] == [Located(membership)]
 
 
-async def test_a_background_hook_landing_after_the_move_leaves_the_session_where_its_transcript_is(home: Home, sessions: Sessions, tmp_path: Path) -> None:
+async def test_a_background_hook_landing_after_the_move_leaves_the_session_where_its_transcript_is(
+    home: Home, sessions: Sessions, tmp_path: Path
+) -> None:
     """PostToolUse runs in the background, so the hook of a call made before EnterWorktree can land after the hook that
     named the moved transcript, naming the path the rename left. The file, and the session, stay where the transcript is."""
     start, entered = _entered_worktree(tmp_path)
     await shim(home, start)
-    Path(str(start["transcript_path"])).rename(str(entered["transcript_path"]))
+    await asyncio.to_thread(Path(str(start["transcript_path"])).rename, str(entered["transcript_path"]))
     await shim(home, entered)
-    assert await shim(home, {**start, "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}}) == (0, "", "")
+    assert await shim(
+        home, {**start, "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}}
+    ) == (0, "", "")
     assert read_membership(home, SID).transcript == Path(str(entered["transcript_path"]))
-    assert [listing.session.membership.transcript for listing in sessions.live()] == [Path(str(entered["transcript_path"]))]
+    assert [listing.session.membership.transcript for listing in sessions.live()] == [
+        Path(str(entered["transcript_path"]))
+    ]
 
 
-async def test_a_late_hook_of_a_session_its_process_has_moved_on_from_writes_nothing(home: Home, sessions: Sessions) -> None:
+async def test_a_late_hook_of_a_session_its_process_has_moved_on_from_writes_nothing(
+    home: Home, sessions: Sessions
+) -> None:
     """After a /clear the start's file names the process, and it must stay the newest file naming it, or the sweep would
     take the old session for the one the process holds and end the new one."""
     cleared = SessionId("0f1e2d3c-aaaa-bbbb-cccc-00000000000c")
@@ -311,7 +390,9 @@ async def test_a_hook_that_lands_after_its_session_ended_does_not_bring_it_back(
     assert sessions.live_session(SID) is None
 
 
-async def test_a_file_a_dead_process_left_under_this_session_is_replaced_on_its_first_hook(home: Home, sessions: Sessions, dead_pid: Callable[[], int]) -> None:
+async def test_a_file_a_dead_process_left_under_this_session_is_replaced_on_its_first_hook(
+    home: Home, sessions: Sessions, dead_pid: Callable[[], int]
+) -> None:
     """A session killed while hands was off, resumed with the plugin off, and joined by /reload-plugins."""
     write_membership(home, Membership(SID, pid=dead_pid(), cwd=Path("/code/a"), transcript=Path("/nowhere/t.jsonl")))
     assert await shim(home, PROMPT) == (0, "", "")
@@ -319,10 +400,14 @@ async def test_a_file_a_dead_process_left_under_this_session_is_replaced_on_its_
     assert [listing.session.membership.pid for listing in sessions.live()] == [os.getpid()]
 
 
-async def test_a_file_an_ended_session_left_under_this_process_pid_does_not_stop_it_joining(home: Home, sessions: Sessions) -> None:
+async def test_a_file_an_ended_session_left_under_this_process_pid_does_not_stop_it_joining(
+    home: Home, sessions: Sessions
+) -> None:
     """A session that ended while hands was off left its file, and its pid came round to this one."""
     ended = SessionId("0f1e2d3c-aaaa-bbbb-cccc-00000000000e")
-    write_membership(home, Membership(ended, pid=os.getpid(), cwd=Path("/code/old"), transcript=Path("/nowhere/old.jsonl")))
+    write_membership(
+        home, Membership(ended, pid=os.getpid(), cwd=Path("/code/old"), transcript=Path("/nowhere/old.jsonl"))
+    )
     os.utime(home.membership(ended), (0, 0))
     assert await shim(home, PROMPT) == (0, "", "")
     assert read_membership(home, SID).pid == os.getpid()
@@ -347,7 +432,9 @@ async def test_each_hook_posted_is_one_event_saying_how_it_was_answered(home: Ho
     clock = VirtualClock()
     hold = 0.2
     registry = new_sessions(clock=clock, stop_hold=hold)
-    runner = await serve_hooks(home, registry, Names(), recorded.append, Reader(registry, Tails(registry), registry.apply))
+    runner = await serve_hooks(
+        home, registry, Names(), recorded.append, Reader(registry, Tails(registry), registry.apply)
+    )
     try:
         await shim(home, START)
         await shim(home, {**COMMON, "hook_event_name": "Notification"})
@@ -375,7 +462,8 @@ async def test_each_hook_posted_is_one_event_saying_how_it_was_answered(home: Ho
     ]
     [let_go] = [entry for entry in recorded if isinstance(entry, WideEvent) and entry.facts.get("stop") == "let go"]
     # The event lasts as long as the hook held its session: the whole hold.
-    assert let_go.duration_ms == hold * 1000 and let_go.facts["session"] == SID
+    assert let_go.duration_ms == hold * 1000
+    assert let_go.facts["session"] == SID
 
 
 async def test_a_socket_left_by_a_dead_daemon_is_reclaimed(home: Home) -> None:
@@ -385,7 +473,9 @@ async def test_a_socket_left_by_a_dead_daemon_is_reclaimed(home: Home) -> None:
     dead.close()
     assert home.socket.exists()
     registry = new_sessions(clock=VirtualClock())
-    runner = await serve_hooks(home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply))
+    runner = await serve_hooks(
+        home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply)
+    )
     try:
         assert await shim(home, START) == (0, STARTED, "")
         assert len(registry.live()) == 1
@@ -416,27 +506,51 @@ async def test_an_empty_fritter_address_is_no_address(home: Home, sessions: Sess
 
 
 TAP = "http://127.0.0.1:40000"
-TAPPED = {"FRITTER_TAP": TAP, "HTTPS_PROXY": TAP, "https_proxy": TAP, "HTTP_PROXY": TAP, "http_proxy": TAP, "NODE_EXTRA_CA_CERTS": "/tmp/fritter-1/trusted.pem", "FRITTER_OUTER_HTTPS_PROXY": "http://corp:3128"}
+TAPPED = {
+    "FRITTER_TAP": TAP,
+    "HTTPS_PROXY": TAP,
+    "https_proxy": TAP,
+    "HTTP_PROXY": TAP,
+    "http_proxy": TAP,
+    "NODE_EXTRA_CA_CERTS": "/tmp/fritter-1/trusted.pem",
+    "FRITTER_OUTER_HTTPS_PROXY": "http://corp:3128",
+}
 
 
-async def test_a_tapped_session_s_commands_run_with_what_its_tap_replaced_given_back(home: Home, tmp_path: Path) -> None:
+async def test_a_tapped_session_s_commands_run_with_what_its_tap_replaced_given_back(
+    home: Home, tmp_path: Path
+) -> None:
     # Claude Code sources this file before each of the session's commands, in the session's environment.
     commands = tmp_path / "sessionstart-hook-0.sh"
     assert await shim(home, START, given={**TAPPED, "CLAUDE_ENV_FILE": str(commands)}) == (0, STARTED, "")
-    ran = subprocess.run(
-        ["/bin/sh", "-c", f'. {commands}; echo "$HTTPS_PROXY ${{http_proxy-unset}} ${{NODE_EXTRA_CA_CERTS-unset}} ${{FRITTER_TAP-unset}}"'],
-        env=TAPPED, capture_output=True, text=True, check=True,
+    ran = await asyncio.to_thread(
+        subprocess.run,
+        [
+            "/bin/sh",
+            "-c",
+            f'. {commands}; echo "$HTTPS_PROXY ${{http_proxy-unset}} ${{NODE_EXTRA_CA_CERTS-unset}} ${{FRITTER_TAP-unset}}"',
+        ],
+        env=TAPPED,
+        capture_output=True,
+        text=True,
+        check=True,
     )
     assert ran.stdout == "http://corp:3128 unset unset unset\n"
 
 
 async def test_an_untapped_session_s_commands_are_given_nothing(home: Home, tmp_path: Path) -> None:
     commands = tmp_path / "sessionstart-hook-0.sh"
-    assert await shim(home, START, given={"HTTPS_PROXY": "http://corp:3128", "CLAUDE_ENV_FILE": str(commands)}) == (0, STARTED, "")
+    assert await shim(home, START, given={"HTTPS_PROXY": "http://corp:3128", "CLAUDE_ENV_FILE": str(commands)}) == (
+        0,
+        STARTED,
+        "",
+    )
     assert not commands.exists()
 
 
-async def test_a_finished_turn_has_its_session_named_and_the_name_is_handed_to_claude_code_at_the_next_prompt_once(home: Home) -> None:
+async def test_a_finished_turn_has_its_session_named_and_the_name_is_handed_to_claude_code_at_the_next_prompt_once(
+    home: Home,
+) -> None:
     names = Names()
     given: list[Entry] = []
     registry = new_sessions(clock=VirtualClock())
@@ -447,7 +561,11 @@ async def test_a_finished_turn_has_its_session_named_and_the_name_is_handed_to_c
         assert await shim(home, STOP) == (0, "", "")
         # The closing reply is what the name is judged from, with the transcript that holds the name it has now.
         finished = await asyncio.wait_for(names.next_finished(), 1.0)
-        assert (finished.membership.id, finished.membership.transcript, finished.closing) == (SID, Path("/nowhere/t.jsonl"), "done")
+        assert (finished.membership.id, finished.membership.transcript, finished.closing) == (
+            SID,
+            Path("/nowhere/t.jsonl"),
+            "done",
+        )
         names.rename(SID, "naming fix", None)
         named = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "sessionTitle": "naming fix"}}
         code, stdout, stderr = await shim(home, {**PROMPT, "prompt_id": "p2"})
@@ -473,7 +591,11 @@ async def test_a_name_set_since_hands_decided_one_is_not_overwritten_by_it(home:
         await shim(home, {**START, **at})
         names.rename(SID, "naming fix", None)
         assert await shim(home, {**PROMPT, **at}) == (0, "", "")
-        assert hooks(given)[-1] == ("ok", None, {"hook": "UserPromptSubmit", "name": NameWithheld("naming fix", None, "my thing")})
+        assert hooks(given)[-1] == (
+            "ok",
+            None,
+            {"hook": "UserPromptSubmit", "name": NameWithheld("naming fix", None, "my thing")},
+        )
         assert names.due(SID) is None
     finally:
         await runner.cleanup()
@@ -492,7 +614,8 @@ async def test_a_name_is_not_given_over_a_title_that_cannot_be_read(home: Home, 
         assert await shim(home, {**PROMPT, **at}) == (0, "", "")
         [(outcome, error, facts)] = hooks(given)[-1:]
         assert (outcome, facts) == ("failed", {"hook": "UserPromptSubmit", "name": NameUnread("naming fix", None)})
-        assert error is not None and error.startswith(f"cannot read the name of session {SID} from {tmp_path}, so 'naming fix' is not given:")
+        assert error is not None
+        assert error.startswith(f"cannot read the name of session {SID} from {tmp_path}, so 'naming fix' is not given:")
     finally:
         await runner.cleanup()
 

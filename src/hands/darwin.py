@@ -19,4 +19,3 @@ def own_rusage(flavor: int, info: ctypes.Structure) -> None:
     """This process's resource usage, read into `info` as `flavor`'s record lays it out."""
     if libproc.proc_pid_rusage(os.getpid(), flavor, ctypes.byref(info)) != 0:
         raise_errno("proc_pid_rusage")
-

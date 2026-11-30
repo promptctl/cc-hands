@@ -23,8 +23,17 @@ def _reads(tree: ast.AST) -> list[int]:
     return sorted(
         node.lineno
         for node in ast.walk(tree)
-        if (isinstance(node, ast.Attribute) and node.attr in READS and isinstance(node.value, ast.Name) and node.value.id == "os")
-        or (isinstance(node, ast.ImportFrom) and node.module == "os" and any(alias.name in READS for alias in node.names))
+        if (
+            isinstance(node, ast.Attribute)
+            and node.attr in READS
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "os"
+        )
+        or (
+            isinstance(node, ast.ImportFrom)
+            and node.module == "os"
+            and any(alias.name in READS for alias in node.names)
+        )
     )
 
 

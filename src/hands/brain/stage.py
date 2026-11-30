@@ -17,13 +17,13 @@ the next turn, and hands answers them in the turn's own voice.
 
 import asyncio
 import json
-from functools import partial
-from itertools import cycle
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Protocol, cast
+from functools import partial
+from itertools import cycle
+from typing import Protocol, cast, override
 
 from loguru import logger
 from pipecat.frames.frames import (
@@ -44,15 +44,25 @@ from hands.brain.mcp import SERVER_NAME, CallSpans
 from hands.brain.process import BARGED_IN, NOBODY, Asked, BrainAnswered, BrainEnded, BrainStopped, ClaudeTurn
 from hands.clock import Clock
 from hands.core.attention import Attention
-from hands.voice.narrator import set_to
-from hands.core.brainwork import AlreadyEnded, BrainWork, Epoch, Idle, NotWorking, Running, StopOutcome, Stopping, Working
-from hands.core.effects import Deny
 from hands.core.beside import beside
+from hands.core.brainwork import (
+    AlreadyEnded,
+    BrainWork,
+    Epoch,
+    Idle,
+    NotWorking,
+    Running,
+    StopOutcome,
+    Stopping,
+    Working,
+)
+from hands.core.effects import Deny
+from hands.core.front import InFront
+from hands.core.permissions import heard
 from hands.core.place import Modality
 from hands.core.playback import Bookmark, Labelled, Line, Own, as_told, hands_says
-from hands.core.permissions import heard
-from hands.core.front import InFront
 from hands.core.session import DenyAndInterrupt, Permission, SessionId
+from hands.core.stopfailure import LoginExpired, StopFailed
 from hands.core.trace import Span
 from hands.core.wire import (
     Answering,
@@ -71,26 +81,34 @@ from hands.core.wire import (
     Tail,
     TextDelta,
     ToolAnswer,
-    Unreadable,
     Unreached,
+    Unreadable,
     UsageLimitReached,
     streams,
     tool_answers,
     tool_input,
 )
-from hands.core.stopfailure import LoginExpired, StopFailed
-from hands.sessions.model_facts import ModelActedUntold, ModelFact, ModelFailed, ModelFault, ModelReplyEmpty, ModelUnanswered, ModelUnreachable
 from hands.sessions.audit import Record
+from hands.sessions.model_facts import (
+    ModelActedUntold,
+    ModelFact,
+    ModelFailed,
+    ModelFault,
+    ModelReplyEmpty,
+    ModelUnanswered,
+    ModelUnreachable,
+)
 from hands.sessions.wide import Begun, annotate, begun, child, continuing, count, fail, here, root, unit, within
+from hands.voice.braindoor import Voiced, silent, whole
 from hands.voice.conversation import UserWords
-from hands.voice.system import system_text
+from hands.voice.narrator import set_to
 from hands.voice.player import LineFrame, Marker, line_frame
+from hands.voice.speech import Aloud, Narrated, brain_asks, brain_refused
+from hands.voice.system import system_text
+from hands.voice.tool import Answer, Result, Tool, said_back
 from hands.voice.trigger import Trigger
 from hands.voice.turnstop import ClipDiscarded
-from hands.voice.speech import Aloud, Narrated, brain_asks, brain_refused
 from hands.voice.utterance import Resumed, Utterance, Uttered, Uttering, uttering
-from hands.voice.tool import Answer, Result, Tool, said_back
-from hands.voice.braindoor import Voiced, silent, whole
 
 
 class Asking(Protocol):
@@ -151,7 +169,12 @@ ACKNOWLEDGE_SECONDS = 2.0
 ACKNOWLEDGEMENTS = ("One moment.", "On it.", "Okay, working on it.", "Give me a second.")
 # What hands answers words said behind a turn with, one after another: each is true whenever it is said, since the words
 # are the next turn, taken once this one ends.
-ANSWERS = ("Got it. I'll come to that when this is done.", "Heard you. That's next, once this finishes.", "Okay, that's next.", "Noted. I'll get to it after this.")
+ANSWERS = (
+    "Got it. I'll come to that when this is done.",
+    "Heard you. That's next, once this finishes.",
+    "Okay, that's next.",
+    "Noted. I'll get to it after this.",
+)
 
 
 @dataclass(frozen=True)
@@ -383,7 +406,13 @@ class _Turn:
     def unheard(self) -> bool:
         """The user asked the turn and has heard nothing of it: no word, no question, and they have not spoken in it, over
         it or not. Their words in it are answered instead."""
-        return isinstance(self.asker, UserAsked) and self.first_word is None and not self.asked and not self.interrupted and not self.barge_ins
+        return (
+            isinstance(self.asker, UserAsked)
+            and self.first_word is None
+            and not self.asked
+            and not self.interrupted
+            and not self.barge_ins
+        )
 
     def owes_word(self, tools: Mapping[str, Voiced]) -> bool:
         """The user is owed a word of what the turn did: they asked it and did not speak over it, it acted, and its latest
@@ -393,7 +422,11 @@ class _Turn:
         # A call to no tool of hands' own, Bash or Write, is an act; a whole reply hands says something for is not, and
         # stay_silent says it did nothing. [LAW:one-source-of-truth] each read off the tool's own `then`.
         acted = any((tool := tools.get(call.tool)) is None or tool.then == "reply" for call in self.tools.values())
-        closes_on_nothing = not self.readbacks and not has_words(self.reply) and all((tool := tools.get(name)) is not None and tool.then == "nothing" for name in self.calls.values())
+        closes_on_nothing = (
+            not self.readbacks
+            and not has_words(self.reply)
+            and all((tool := tools.get(name)) is not None and tool.then == "nothing" for name in self.calls.values())
+        )
         return isinstance(self.asker, UserAsked) and not self.interrupted and acted and closes_on_nothing
 
     def asking(self) -> Asked | None:
@@ -427,7 +460,7 @@ class BrainStage(FrameProcessor):
         aloud: Callable[[], Attention],
         clock: Clock,
     ) -> None:
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        super().__init__()  # (untyped in Pipecat)
         self._brain = brain
         # What is in front on the Mac's screen, read as the user's words arrive.
         self._front = front
@@ -489,6 +522,7 @@ class BrainStage(FrameProcessor):
         # out of the brain's history, or that the turn the user spoke over then failed.
         self._untold: list[_Cut | str] = []
 
+    @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         match frame:
@@ -507,7 +541,9 @@ class BrainStage(FrameProcessor):
                         let_go, opened = None, self._opened()
                     case (let_go, opened):
                         pass
-                self._words.append((words, arrived, let_go, asyncio.ensure_future(self._read_front(self._modality(), opened))))
+                self._words.append(
+                    (words, arrived, let_go, asyncio.ensure_future(self._read_front(self._modality(), opened)))
+                )
                 self._waiting.set()
                 match self._facing():
                     case _Turn(asker=UserAsked() | Unawaited()) as turn if not turn.interrupted:
@@ -553,7 +589,9 @@ class BrainStage(FrameProcessor):
             case LLMContextFrame():
                 # [LAW:no-silent-failure] a call to run inference over a message list hands keeps none of: some Pipecat path
                 # ended a turn without `UserTurns`, whose words would otherwise pass on unasked.
-                raise TypeError(f"{frame} reached the brain's stage: a turn ended somewhere other than UserTurns, and its words were lost")
+                raise TypeError(
+                    f"{frame} reached the brain's stage: a turn ended somewhere other than UserTurns, and its words were lost"
+                )
             case _:
                 await self.push_frame(frame, direction)
 
@@ -614,13 +652,22 @@ class BrainStage(FrameProcessor):
         return (news, reading), arrived, released
 
     async def _ask(
-        self, text: str, asker: Asker, unsaid: Sequence[str], utterances: tuple[Utterance, ...], arrived: Seconds, released: Seconds | None, taken: Seconds
+        self,
+        text: str,
+        asker: Asker,
+        unsaid: Sequence[str],
+        utterances: tuple[Utterance, ...],
+        arrived: Seconds,
+        released: Seconds | None,
+        taken: Seconds,
     ) -> str | None:
         """One turn of the brain's, and its one event; `unsaid` is what hands says as written if the brain cannot take it,
         and `utterances` what the turn says of the sessions. `released` is when the user let go of the key on the words
         the turn asks, None for a turn not asked aloud, and `taken` when the turn left its lane. Returns why the turn
         failed, None where it did not."""
-        return await self._event(partial(self._typed, text, asker, unsaid, utterances, arrived, released, taken), begun(self._clock))
+        return await self._event(
+            partial(self._typed, text, asker, unsaid, utterances, arrived, released, taken), begun(self._clock)
+        )
 
     async def _event(self, turn: Callable[[], Awaitable[str | None]], began: Begun) -> str | None:
         # [LAW:nothing-unseen] every turn passes through here, whoever asked it, a turn nobody did included, and however it ends.
@@ -636,7 +683,14 @@ class BrainStage(FrameProcessor):
         return turn
 
     async def _typed(
-        self, text: str, asker: Asker, unsaid: Sequence[str], utterances: tuple[Utterance, ...], arrived: Seconds, released: Seconds | None, taken: Seconds
+        self,
+        text: str,
+        asker: Asker,
+        unsaid: Sequence[str],
+        utterances: tuple[Utterance, ...],
+        arrived: Seconds,
+        released: Seconds | None,
+        taken: Seconds,
     ) -> str | None:
         untold, self._untold = self._untold, []
         # Left again, whole, by a turn the brain never took. A turn a cut stopped is told what it has said so far: one
@@ -741,7 +795,7 @@ class BrainStage(FrameProcessor):
             # [LAW:single-enforcer] a failure is spoken as the turn's words are (`_heard`): never for a turn nobody asked
             # while hands is quiet. It is the turn's event's either way.
             if await self._heard(turn):
-                await self.push_error(failed)  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+                await self.push_error(failed)  # (untyped in Pipecat)
             return failed
         elif failure is not None:
             # [LAW:no-silent-failure] said as an error from the model's stage, which the system channel words. No category:
@@ -750,7 +804,7 @@ class BrainStage(FrameProcessor):
             fail(failure.error)
             await self._unsaid(unsaid)
             if await self._heard(turn):
-                await self.push_error(failure.error, exception=ModelFault(failure.fact))  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+                await self.push_error(failure.error, exception=ModelFault(failure.fact))  # (untyped in Pipecat)
             return failure.error
         match stopped and not turn.held_reply:
             case True:
@@ -762,7 +816,12 @@ class BrainStage(FrameProcessor):
             case False:
                 # The brain's history holds the replies asked again, never the broken ones: what the user heard of one is
                 # told it with its next turn, unless the reply asked again opened with it.
-                self._leave(asker, _notes(*(_asked_again(broken.heard) for broken in turn.broken if broken.heard and not broken.repeated)))
+                self._leave(
+                    asker,
+                    _notes(
+                        *(_asked_again(broken.heard) for broken in turn.broken if broken.heard and not broken.repeated)
+                    ),
+                )
         return None
 
     def _leave(self, asker: Asker, note: str) -> None:
@@ -774,7 +833,9 @@ class BrainStage(FrameProcessor):
             case Unawaited():
                 pass
 
-    def _account(self, turn: _Turn, asker: Asker, arrived: Seconds, released: Seconds | None, taken: Seconds, ended: Seconds) -> None:
+    def _account(
+        self, turn: _Turn, asker: Asker, arrived: Seconds, released: Seconds | None, taken: Seconds, ended: Seconds
+    ) -> None:
         """The turn's event: how long the user waited for its first word and where the time went, what it said, and each
         call its replies made, as a part of it. Its round trips to the model are the proxy's records of its requests."""
         # [LAW:nothing-unseen] whether anyone waited on it, what opened it in Claude Code, how its end was found to be
@@ -802,12 +863,26 @@ class BrainStage(FrameProcessor):
             transcribed_ms=None if released is None else _ms(arrived - released),
             queued_ms=_ms(taken - arrived),
         )
-        count(round_trips=len(turn.exchanges), tools=len(turn.tools), refused=turn.refused, barge_ins=turn.barge_ins, silence_refused=turn.silence_refused)
+        count(
+            round_trips=len(turn.exchanges),
+            tools=len(turn.tools),
+            refused=turn.refused,
+            barge_ins=turn.barge_ins,
+            silence_refused=turn.silence_refused,
+        )
         self._spans.ended(turn.tools)
         for call, ran in turn.tools.items():
             # A call whose result never left ran until the turn ended without it.
             outcome = "cancelled" if ran.answered is None else "failed" if ran.is_error else "ok"
-            child("tool.call", ran.span, ran.at, _ms((ended if ran.answered is None else ran.answered) - ran.ran), outcome, call=call, tool=ran.tool)
+            child(
+                "tool.call",
+                ran.span,
+                ran.at,
+                _ms((ended if ran.answered is None else ran.answered) - ran.ran),
+                outcome,
+                call=call,
+                tool=ran.tool,
+            )
 
     async def _unsaid(self, unsaid: Sequence[str]) -> None:
         """What hands had for the brain to tell, said as written since the brain did not: a system fact, kept out of the replies the audit log records."""
@@ -988,7 +1063,9 @@ class BrainStage(FrameProcessor):
         turn = self._of(self._brain.current())
         if turn is None:
             # [LAW:no-silent-failure] the brain asked the model something with no turn written to it: heard, never spoken.
-            logger.warning(f"the brain sent a main turn (exchange {sent.exchange}) with no turn asked of it; nothing it says will be spoken")
+            logger.warning(
+                f"the brain sent a main turn (exchange {sent.exchange}) with no turn asked of it; nothing it says will be spoken"
+            )
             return Send(refusal="final", span=root(self._clock))
         now = self._clock.now()
         carried = tool_answers(sent.body)
@@ -997,10 +1074,18 @@ class BrainStage(FrameProcessor):
             if (ran := turn.tools.get(answer.call)) is not None and ran.answered is None:
                 ran.answered, ran.is_error = now, answer.is_error
         # Only the calls this turn's last reply opened: a request carries every result of the brain's history.
-        answers = [(self._tools.get(turn.calls[answer.call]), _result(answer)) for answer in carried if answer.call in turn.calls]
+        answers = [
+            (self._tools.get(turn.calls[answer.call]), _result(answer))
+            for answer in carried
+            if answer.call in turn.calls
+        ]
         # Said by hands once the brain's own words are, whatever the model does next: what a call of hands' own tools hands
         # it to say. What any other returns is the brain's to read, whatever its shape.
-        turn.readbacks.extend(readback for tool, result in answers if tool is not None and result is not None and (readback := said_back(result)) is not None)
+        turn.readbacks.extend(
+            readback
+            for tool, result in answers
+            if tool is not None and result is not None and (readback := said_back(result)) is not None
+        )
         held = whole([tool is not None and result is not None and silent(tool, result) for tool, result in answers])
         # [LAW:single-enforcer] a turn that acted is not let close on stay_silent with nothing heard after what it did: the
         # model is asked on, told to say what it did. Once: a second time, it is held, and the turn's end fails it.
@@ -1019,7 +1104,9 @@ class BrainStage(FrameProcessor):
             turn.opening, turn.calls, turn.failure, turn.reply = {}, {}, None, ""
             # Refused once is the turn's failure, said at once rather than after Claude Code's retries. The proxy's
             # record of the request is the turn's round trip to the model: a span inside the turn's.
-            return Send((*[Tail(OWED)] * owed, Tail(self._tail())), refusal="final", span=within(self._clock, turn.span))
+            return Send(
+                (*[Tail(OWED)] * owed, Tail(self._tail())), refusal="final", span=within(self._clock, turn.span)
+            )
         return Synthesize(SILENT, within(self._clock, turn.span))
 
     def _of(self, running: ClaudeTurn | None) -> _Turn | None:
@@ -1063,7 +1150,11 @@ class BrainStage(FrameProcessor):
             case None:
                 return Idle()
             case turn:
-                running = (Running(self._called(call.tool), call.input, Epoch(call.at.timestamp())) for call in turn.tools.values() if call.answered is None)
+                running = (
+                    Running(self._called(call.tool), call.input, Epoch(call.at.timestamp()))
+                    for call in turn.tools.values()
+                    if call.answered is None
+                )
                 return Working(turn.span.span_id, turn.started_at, tuple(running))
 
     def stop(self, turn: str) -> StopOutcome:
@@ -1089,18 +1180,34 @@ class BrainStage(FrameProcessor):
             return
         now = self._clock.now()
         # [LAW:dataflow-not-control-flow] any block of the turn's own reply ending, whatever block it is.
-        turn.held_reply = turn.held_reply or (isinstance(observed, Heard) and isinstance(observed.event, BlockStopped) and observed.exchange in turn.exchanges)
+        turn.held_reply = turn.held_reply or (
+            isinstance(observed, Heard)
+            and isinstance(observed.event, BlockStopped)
+            and observed.exchange in turn.exchanges
+        )
         match observed:
             # Said as it arrives. A reply the API breaks once a block of it is finished is not asked for again; the turn
             # ends in StopFailure, with the broken reply kept out of the brain's history (hands-wire-6ic.6dz).
             # One broken before then is asked again without a stream: the reply asked again goes on from where
             # the user stopped hearing the broken one when it opens as that did, and is said whole when it does not.
-            case Heard(exchange=exchange, event=BlockStarted(index=index, block={"type": "text"})) if exchange in turn.exchanges:
+            case Heard(exchange=exchange, event=BlockStarted(index=index, block={"type": "text"})) if (
+                exchange in turn.exchanges
+            ):
                 turn.ahead = turn.between
                 # Opened, or gone on with, where a retry carries on with the block a broken reply left streaming.
                 turn.voicing = (exchange, index)
             case Heard(exchange=exchange, event=TextDelta(text=text)) if exchange in turn.exchanges:
-                again = next((at for at, broken in enumerate(turn.broken) if not turn.reply and broken.retry == exchange and broken.heard and text.startswith(broken.heard)), None)
+                again = next(
+                    (
+                        at
+                        for at, broken in enumerate(turn.broken)
+                        if not turn.reply
+                        and broken.retry == exchange
+                        and broken.heard
+                        and text.startswith(broken.heard)
+                    ),
+                    None,
+                )
                 match again:
                     case int():
                         turn.broken[again] = replace(turn.broken[again], repeated=True)
@@ -1113,24 +1220,39 @@ class BrainStage(FrameProcessor):
                 # The first word the user waited for: none heard after they spoke over the turn is said to them.
                 if has_words(text) and turn.first_word is None and not turn.interrupted:
                     turn.first_word = now
-            case Heard(exchange=exchange, event=BlockStarted(index=index, block={"type": "tool_use", "id": str() as call, "name": str() as name})) if exchange in turn.exchanges:
+            case Heard(
+                exchange=exchange,
+                event=BlockStarted(index=index, block={"type": "tool_use", "id": str() as call, "name": str() as name}),
+            ) if exchange in turn.exchanges:
                 # A block that is not text ends the one streaming, which only a retry opening with a call leaves open.
                 turn.close()
                 turn.opening[index] = _Opening(call, name)
                 turn.replied = True
-            case Heard(exchange=exchange, event=JsonDelta(index=index, partial_json=partial)) if exchange in turn.exchanges and index in turn.opening:
+            case Heard(exchange=exchange, event=JsonDelta(index=index, partial_json=partial)) if (
+                exchange in turn.exchanges and index in turn.opening
+            ):
                 turn.opening[index].json += partial
-            case Heard(exchange=exchange, event=BlockStarted(block={"type": "thinking" | "redacted_thinking"})) if exchange in turn.exchanges:
+            case Heard(exchange=exchange, event=BlockStarted(block={"type": "thinking" | "redacted_thinking"})) if (
+                exchange in turn.exchanges
+            ):
                 # Thinking opens a reply, ahead of what it says: a retry's text after it goes on with the block left open.
                 pass
             case Heard(exchange=exchange, event=BlockStarted()) if exchange in turn.exchanges:
                 turn.close()
             # Claude Code runs a call once its block is whole, before the reply's last byte, and hands hears each byte
             # before Claude Code does: the call is running from here on.
-            case Heard(exchange=exchange, event=BlockStopped(index=index)) if exchange in turn.exchanges and index in turn.opening:
+            case Heard(exchange=exchange, event=BlockStopped(index=index)) if (
+                exchange in turn.exchanges and index in turn.opening
+            ):
                 opened = turn.opening.pop(index)
                 turn.calls[opened.call] = opened.tool
-                ran = turn.tools[opened.call] = _Call(opened.tool, tool_input(opened.tool, opened.json), now, self._clock.wall(), within(self._clock, turn.span))
+                ran = turn.tools[opened.call] = _Call(
+                    opened.tool,
+                    tool_input(opened.tool, opened.json),
+                    now,
+                    self._clock.wall(),
+                    within(self._clock, turn.span),
+                )
                 self._spans.opened(opened.call, ran.span)
                 turn.working.set()
             case Heard(exchange=exchange, event=BlockStopped(index=index)) if turn.voicing == (exchange, index):
@@ -1147,7 +1269,9 @@ class BrainStage(FrameProcessor):
                 pass
 
 
-def _why(wire: ModelUnreachable | UsageLimitReached | ModelFailed | None, ended: StopFailed | LoginExpired) -> ModelFact:
+def _why(
+    wire: ModelUnreachable | UsageLimitReached | ModelFailed | None, ended: StopFailed | LoginExpired
+) -> ModelFact:
     """[LAW:single-enforcer] why a turn Claude Code ended failed: the cause the wire named, wherever it named one, but for
     a refused authentication its StopFailure says was an expired login, the 401 a refresh that failed leaves on the wire.
     The request was refused, and the expired login is why it could not be recovered, which carries hands' fix."""
@@ -1192,7 +1316,11 @@ def _failed(turn: _Turn, ended: BrainEnded, tools: Mapping[str, Voiced]) -> _Fai
         case BrainStopped():
             return None
         case BrainAnswered(error=StopFailed() | LoginExpired() as error):
-            return _Failure(f"the brain's turn ended in error: {error}", _why(turn.failure, error), _broken_off("".join(turn.spoken)))
+            return _Failure(
+                f"the brain's turn ended in error: {error}",
+                _why(turn.failure, error),
+                _broken_off("".join(turn.spoken)),
+            )
         case BrainAnswered():
             pass
     if turn.empty():
@@ -1236,7 +1364,11 @@ def _stopped_unkept(asker: Asker, asked: str, heard: str) -> str:
 
 def _broken_off(spoken: str) -> str:
     """The note that tells the brain what the user heard of a turn broken off before its end; none when nothing of it was said."""
-    return f'[hands] Your last turn was broken off. The user heard you say "{spoken}", then that it failed. Mention this only if the user asks.' if spoken else ""
+    return (
+        f'[hands] Your last turn was broken off. The user heard you say "{spoken}", then that it failed. Mention this only if the user asks.'
+        if spoken
+        else ""
+    )
 
 
 def _barge_in_note(bookmark: Bookmark, words: str, readbacks: Sequence[Labelled]) -> str:
@@ -1320,4 +1452,3 @@ def _result(answer: ToolAnswer) -> Result | None:
     except ValueError:
         return None
     return cast(Result, result) if isinstance(result, dict) else None
-

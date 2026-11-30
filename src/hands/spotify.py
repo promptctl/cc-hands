@@ -37,7 +37,9 @@ _NOT_PERMITTED = "(-1743)"
 # What Spotify's AppleScript plays: a track, or the album, artist, playlist, show, or episode it plays from the top. The
 # link the app's Share menu copies is the same item on the web, with an optional locale and a query of its own.
 _URI = re.compile(r"spotify:(track|album|artist|playlist|show|episode):([0-9A-Za-z]{22})")
-_URL = re.compile(r"https://open\.spotify\.com/(?:intl-[a-z]{2}(?:-[A-Za-z]{2})?/)?(track|album|artist|playlist|show|episode)/([0-9A-Za-z]{22})(?:\?\S*)?")
+_URL = re.compile(
+    r"https://open\.spotify\.com/(?:intl-[a-z]{2}(?:-[A-Za-z]{2})?/)?(track|album|artist|playlist|show|episode)/([0-9A-Za-z]{22})(?:\?\S*)?"
+)
 
 
 def link(text: str) -> str | None:
@@ -56,7 +58,9 @@ type Tell = Callable[[Sequence[str], Sequence[str]], Awaitable[Outcome]]
 
 async def osascript(children: Children, script: Sequence[str], argv: Sequence[str]) -> Outcome:
     # Every value goes in as an argument, never spliced into the script, so nothing in it needs quoting.
-    return await children.run("osascript", *(part for line in script for part in ("-e", line)), "--", *argv, limit=TELL_SECONDS)
+    return await children.run(
+        "osascript", *(part for line in script for part in ("-e", line)), "--", *argv, limit=TELL_SECONDS
+    )
 
 
 @dataclass(frozen=True)
@@ -85,10 +89,10 @@ class Player:
                 "on run argv",
                 _GUARD,
                 'tell application "Spotify"',
-                "if player state is stopped then return \"stopped\"",
+                'if player state is stopped then return "stopped"',
                 "set t to current track",
                 # Spotify's AppleScript gives a track's duration in milliseconds and the position in seconds (1.2.x).
-                f'return (player state as text) & (character id 31) & my field(name of t) & (character id 31) & my field(artist of t) & (character id 31) & my field(album of t) & (character id 31) & (spotify url of t) & (character id 31) & ((player position) as integer) & (character id 31) & ((duration of t) div 1000)',
+                "return (player state as text) & (character id 31) & my field(name of t) & (character id 31) & my field(artist of t) & (character id 31) & my field(album of t) & (character id 31) & (spotify url of t) & (character id 31) & ((player position) as integer) & (character id 31) & ((duration of t) div 1000)",
                 "end tell",
                 "end run",
                 # An episode or an ad has no artist or album: `missing value`, which `&` would print as those words.
@@ -105,7 +109,9 @@ class Player:
             case ["stopped"]:
                 return Playing("stopped")
             case [("playing" | "paused") as state, track, artist, album, uri, position, duration]:
-                return Playing(cast(State, state), track or None, artist or None, album or None, uri, int(position), int(duration))
+                return Playing(
+                    cast(State, state), track or None, artist or None, album or None, uri, int(position), int(duration)
+                )
             case _:
                 raise Refused(f"Spotify answered what is playing with {printed!r}, which hands cannot read")
 
@@ -114,7 +120,9 @@ class Player:
         if uri is None:
             await self._run(["on run argv", 'tell application "Spotify" to play', "end run"], [])
         else:
-            await self._run(["on run argv", 'tell application "Spotify" to play track (item 1 of argv)', "end run"], [uri])
+            await self._run(
+                ["on run argv", 'tell application "Spotify" to play track (item 1 of argv)', "end run"], [uri]
+            )
 
     async def pause(self) -> None:
         await self._guarded("pause")
@@ -133,7 +141,13 @@ class Player:
 
     async def _guarded(self, command: str, *argv: str) -> None:
         """Run `command` in a Spotify that is running; refused where it is not, rather than starting it to obey."""
-        if await self._run(["on run argv", _GUARD, 'tell application "Spotify"', command, "end tell", 'return "done"', "end run"], argv) == "not running":
+        if (
+            await self._run(
+                ["on run argv", _GUARD, 'tell application "Spotify"', command, "end tell", 'return "done"', "end run"],
+                argv,
+            )
+            == "not running"
+        ):
             raise Refused("Spotify is not running")
 
     async def _run(self, script: Sequence[str], argv: Sequence[str]) -> str:
@@ -142,7 +156,9 @@ class Player:
             case child.Ran(ending=child.Exited(code=0), out=out):
                 return out.text().strip()
             case child.Ran(ending=child.Exited(), err=err) if _NOT_PERMITTED in err.text():
-                raise Refused("macOS has not let hands control Spotify: allow it under System Settings, Privacy & Security, Automation")
+                raise Refused(
+                    "macOS has not let hands control Spotify: allow it under System Settings, Privacy & Security, Automation"
+                )
             case child.Ran(ending=child.Exited(), err=err):
                 raise Refused(f"Spotify refused: {err.text().strip()}")
             case child.Ran(ending=child.Killed(kill=child.Kill(why=child.Limit()))):
@@ -184,14 +200,18 @@ def credentials(environment: Mapping[str, str]) -> Credentials | Missing:
     if client_id and client_secret:
         return Credentials(client_id, client_secret)
     missing = " and ".join(name for name in CREDENTIALS if not environment.get(name, "").strip())
-    return Missing(f"searching Spotify needs {missing} in hands' environment: a Spotify developer app's, made at https://developer.spotify.com/dashboard")
+    return Missing(
+        f"searching Spotify needs {missing} in hands' environment: a Spotify developer app's, made at https://developer.spotify.com/dashboard"
+    )
 
 
 class Catalogue:
     """Spotify's catalogue, searched as a developer app: a client-credentials token, fetched when there is none or it
     has run out, and held until then."""
 
-    def __init__(self, held: Credentials | Missing, clock: Clock, token_url: str = TOKEN_URL, search_url: str = SEARCH_URL) -> None:
+    def __init__(
+        self, held: Credentials | Missing, clock: Clock, token_url: str = TOKEN_URL, search_url: str = SEARCH_URL
+    ) -> None:
         self._held = held
         self._clock = clock
         self._token_url = token_url
@@ -208,7 +228,11 @@ class Catalogue:
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=SEARCH_SECONDS)) as http:
                 token = await self._token_for(http, held)
-                async with http.get(self._search_url, params={"q": query, "type": kind, "limit": str(SEARCH_LIMIT)}, headers={"Authorization": f"Bearer {token}"}) as response:
+                async with http.get(
+                    self._search_url,
+                    params={"q": query, "type": kind, "limit": str(SEARCH_LIMIT)},
+                    headers={"Authorization": f"Bearer {token}"},
+                ) as response:
                     if response.status != 200:
                         raise Refused(f"Spotify's search answered {response.status}: {(await response.text()).strip()}")
                     answered = await response.json()
@@ -222,9 +246,15 @@ class Catalogue:
         if self._token is not None and now < self._token[1]:
             annotate(spotify_token="held")
             return self._token[0]
-        async with http.post(self._token_url, data={"grant_type": "client_credentials"}, headers={"Authorization": aiohttp.BasicAuth(held.client_id, held.client_secret).encode()}) as response:
+        async with http.post(
+            self._token_url,
+            data={"grant_type": "client_credentials"},
+            headers={"Authorization": aiohttp.BasicAuth(held.client_id, held.client_secret).encode()},
+        ) as response:
             if response.status != 200:
-                raise Refused(f"Spotify refused hands' developer app credentials ({response.status}): {(await response.text()).strip()}")
+                raise Refused(
+                    f"Spotify refused hands' developer app credentials ({response.status}): {(await response.text()).strip()}"
+                )
             granted = await response.json()
         annotate(spotify_token="fetched")
         # Fetched again a minute early, so a search never goes out on a token that runs out on the way.
@@ -236,7 +266,11 @@ def _found(kind: Kind, item: Mapping[str, object]) -> Found:
     match kind:
         case "track" | "album":
             artists = cast(list[Mapping[str, object]], item["artists"])
-            return Found(cast(str, item["name"]), ", ".join(cast(str, artist["name"]) for artist in artists), cast(str, item["uri"]))
+            return Found(
+                cast(str, item["name"]),
+                ", ".join(cast(str, artist["name"]) for artist in artists),
+                cast(str, item["uri"]),
+            )
         case "artist":
             return Found(cast(str, item["name"]), None, cast(str, item["uri"]))
         case "playlist":

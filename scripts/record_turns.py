@@ -33,11 +33,11 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import cast
+from typing import cast, override
 
 from hands.brain import pinned
-from hands.sessions.hookconfig import BRAIN_HOOKS, brain_hook, plugin_hooks
 from hands.sessions.home import default_home
+from hands.sessions.hookconfig import BRAIN_HOOKS, brain_hook, plugin_hooks
 
 TESTS = Path(__file__).resolve().parent.parent / "tests"
 sys.path.insert(0, str(TESTS))
@@ -61,7 +61,18 @@ SETTLED = 5.0
 KEPT = {"user", "assistant", "system", "queue-operation"}
 KEPT_ATTACHMENTS = {"queued_command"}
 # The recording machine's, in every hook body and record: never read as the turn. The player puts back the session's own.
-DROPPED = {"cwd", "entrypoint", "gitBranch", "userType", "sessionId", "session_id", "transcript_path", "hookInfos", "hookAdditionalContext", "hookErrors"}
+DROPPED = {
+    "cwd",
+    "entrypoint",
+    "gitBranch",
+    "userType",
+    "sessionId",
+    "session_id",
+    "transcript_path",
+    "hookInfos",
+    "hookAdditionalContext",
+    "hookErrors",
+}
 
 
 def slow_mcp() -> None:
@@ -78,16 +89,32 @@ def slow_mcp() -> None:
         time.sleep(seconds)
         send({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "WAITED"}]}})
 
-    wait = {"name": "wait", "description": "Waits the given number of seconds, then returns WAITED.", "inputSchema": {"type": "object", "properties": {"seconds": {"type": "number"}}, "required": ["seconds"]}}
+    wait = {
+        "name": "wait",
+        "description": "Waits the given number of seconds, then returns WAITED.",
+        "inputSchema": {"type": "object", "properties": {"seconds": {"type": "number"}}, "required": ["seconds"]},
+    }
     for line in sys.stdin:
         message = json.loads(line)
         id, method = message.get("id"), message.get("method")
         if method == "initialize":
-            send({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": message["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "slow", "version": "1"}}})
+            send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": message["params"]["protocolVersion"],
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "slow", "version": "1"},
+                    },
+                }
+            )
         elif method == "tools/list":
             send({"jsonrpc": "2.0", "id": id, "result": {"tools": [wait]}})
         elif method == "tools/call":
-            threading.Thread(target=call, args=(id, float(message["params"]["arguments"]["seconds"])), daemon=True).start()
+            threading.Thread(
+                target=call, args=(id, float(message["params"]["arguments"]["seconds"])), daemon=True
+            ).start()
         elif id is not None:
             send({"jsonrpc": "2.0", "id": id, "result": {}})
 
@@ -116,24 +143,77 @@ class Rig:
             # [LAW:one-source-of-truth] each of the brain's hooks declared as the brain declares it, so a recorded start
             # arrives as the brain's does, relayed a spawn later; the rest as plain HTTP hooks, each on the rig's clock as
             # Claude Code fires it, not the shim's command a wrapped session runs.
-            "hooks": {event: [{"hooks": [brain_hook(event, url) if event in BRAIN_HOOKS else {"type": "http", "url": f"{url}/{event}"}]}] for event in HOOKS},
+            "hooks": {
+                event: [
+                    {
+                        "hooks": [
+                            brain_hook(event, url)
+                            if event in BRAIN_HOOKS
+                            else {"type": "http", "url": f"{url}/{event}"}
+                        ]
+                    }
+                ]
+                for event in HOOKS
+            },
             "permissions": {"allow": ["Bash(*)", "mcp__slow__wait"]},
         }
-        mcp = {"mcpServers": {"slow": {"type": "stdio", "command": sys.executable, "args": ["-I", str(Path(__file__).resolve()), "--slow-mcp"]}}}
-        command = [str(pinned.PIN.verified(default_home(os.environ).brain).path), "--model", "haiku", "--setting-sources", "project", "--settings", json.dumps(settings), "--mcp-config", json.dumps(mcp), "--strict-mcp-config"]
+        mcp = {
+            "mcpServers": {
+                "slow": {
+                    "type": "stdio",
+                    "command": sys.executable,
+                    "args": ["-I", str(Path(__file__).resolve()), "--slow-mcp"],
+                }
+            }
+        }
+        command = [
+            str(pinned.PIN.verified(default_home(os.environ).brain).path),
+            "--model",
+            "haiku",
+            "--setting-sources",
+            "project",
+            "--settings",
+            json.dumps(settings),
+            "--mcp-config",
+            json.dumps(mcp),
+            "--strict-mcp-config",
+        ]
         # The pane gets the tmux server's environment, not this process's: what the session must run under is named.
         # Background tasks on, as the brain will run: the turns recorded here are the ones they open.
         # Claude Code keeps a login for each config directory it is named, so the default is reached by naming none.
-        config = f"CLAUDE_CONFIG_DIR={shlex.quote(os.environ['CLAUDE_CONFIG_DIR'])}" if "CLAUDE_CONFIG_DIR" in os.environ else "-u CLAUDE_CONFIG_DIR"
+        config = (
+            f"CLAUDE_CONFIG_DIR={shlex.quote(os.environ['CLAUDE_CONFIG_DIR'])}"
+            if "CLAUDE_CONFIG_DIR" in os.environ
+            else "-u CLAUDE_CONFIG_DIR"
+        )
         environment = f"exec env -u CLAUDE_CODE_DISABLE_BACKGROUND_TASKS {config} DISABLE_AUTOUPDATER=1 "
         run(["tmux", "kill-session", "-t", TMUX], check=False)
-        run(["tmux", "new-session", "-d", "-s", TMUX, "-x", "200", "-y", "50", "-c", str(self.cwd), environment + shlex.join(command)])
+        run(
+            [
+                "tmux",
+                "new-session",
+                "-d",
+                "-s",
+                TMUX,
+                "-x",
+                "200",
+                "-y",
+                "50",
+                "-c",
+                str(self.cwd),
+                environment + shlex.join(command),
+            ]
+        )
         self.pid = int(run(["tmux", "display-message", "-p", "-t", TMUX, "#{pane_pid}"]).strip())
         self.project = CONFIG / "projects" / project_name(str(self.cwd))
         self._watcher = threading.Thread(target=self._watch, daemon=True)
         self._watcher.start()
         try:
-            until(lambda: any(status["status"] == "idle" for _, status in self._statuses()), 120, "the session never went idle")
+            until(
+                lambda: any(status["status"] == "idle" for _, status in self._statuses()),
+                120,
+                "the session never went idle",
+            )
         except BaseException:
             self.end()
             raise
@@ -152,6 +232,7 @@ class Rig:
                 self.end_headers()
                 self.wfile.write(b"{}")
 
+            @override
             def log_message(self, format: str, *args: object) -> None:
                 pass
 
@@ -255,9 +336,11 @@ class Rig:
         """Wait for the session to stay idle for SETTLED seconds, so the recording holds the status it ends on and any
         turn that opens within them. Claude Code sets idle for a moment between a turn and the next it runs, so an idle
         that has not held is not the end."""
+
         def held() -> bool:
             at, status = self._statuses()[-1]
             return status["status"] == "idle" and time.time() - at >= SETTLED
+
         until(held, 240, "the session never settled idle")
 
     def said(self) -> list[tuple[float, str, dict]]:
@@ -304,7 +387,9 @@ def _backgrounded_then_notified(rig: Rig) -> None:
 
 
 def _notified_mid_turn(rig: Rig) -> None:
-    rig.say('First run the bash command `sleep 8; echo EARLY` with run_in_background true. Then, in a separate foreground Bash call (not in the background), run python3 -c "import time; time.sleep(25); print(42)". Then say both results. Use no other tools.')
+    rig.say(
+        'First run the bash command `sleep 8; echo EARLY` with run_in_background true. Then, in a separate foreground Bash call (not in the background), run python3 -c "import time; time.sleep(25); print(42)". Then say both results. Use no other tools.'
+    )
     rig.stops(1)
 
 
@@ -335,7 +420,9 @@ def _sent_now(rig: Rig) -> None:
 
 
 def _sent_now_mcp(rig: Rig) -> None:
-    rig.say("Call the mcp__slow__wait tool once with seconds 25, then say what it returned. If it is moved to the background, answer anything else asked and end your turn; use no other tools.")
+    rig.say(
+        "Call the mcp__slow__wait tool once with seconds 25, then say what it returned. If it is moved to the background, answer anything else asked and end your turn; use no other tools."
+    )
     rig.started()
     time.sleep(4)
     rig.interject(INTERJECTION)
@@ -345,7 +432,9 @@ def _sent_now_mcp(rig: Rig) -> None:
 
 
 def _sent_now_mid_batch(rig: Rig) -> None:
-    rig.say('In ONE message, make three Bash tool calls (foreground, do not use run_in_background): python3 -c "import time; time.sleep(30); print(1)" and python3 -c "import time; time.sleep(30); print(2)" and python3 -c "import time; time.sleep(30); print(3)". Do not call TaskStop, Monitor or Read. Then tell me the numbers.')
+    rig.say(
+        'In ONE message, make three Bash tool calls (foreground, do not use run_in_background): python3 -c "import time; time.sleep(30); print(1)" and python3 -c "import time; time.sleep(30); print(2)" and python3 -c "import time; time.sleep(30); print(3)". Do not call TaskStop, Monitor or Read. Then tell me the numbers.'
+    )
     rig.started()
     time.sleep(3)
     rig.interject("Interjection: what is 5+5? Answer it right away.")
@@ -389,14 +478,24 @@ def normalized(lines: list[tuple[float, str, dict]], rig: Rig) -> str:
     """What the run said of the turn, with nothing of the machine it ran on: refused, if anything of it is left."""
     kept = [line for line in lines if line[1] != "written" or _kept(line[2])]
     start = kept[0][0]
-    text = "\n".join(json.dumps({"at": round(at - start, 3), kind: _rebased(_scrubbed(body), start)}, separators=(",", ":")) for at, kind, body in kept) + "\n"
+    text = (
+        "\n".join(
+            json.dumps({"at": round(at - start, 3), kind: _rebased(_scrubbed(body), start)}, separators=(",", ":"))
+            for at, kind, body in kept
+        )
+        + "\n"
+    )
     machine = Machine(rig)
     for real, generic in machine.paths:
         text = text.replace(real, generic)
     text = text.replace(rig.session, RECORDED_SESSION)
     # Prompt ids in the order they first appear, p1 the turn typed; the API's message and tool-use ids likewise, which
     # name the recording account's requests.
-    for pattern, prefix in ((r'"(?:prompt_id|promptId)":"([0-9a-f-]{36})"', "p"), (r"(msg_[0-9A-Za-z]{12,})", "msg_"), (r"(toolu_[0-9A-Za-z]{12,})", "toolu_")):
+    for pattern, prefix in (
+        (r'"(?:prompt_id|promptId)":"([0-9a-f-]{36})"', "p"),
+        (r"(msg_[0-9A-Za-z]{12,})", "msg_"),
+        (r"(toolu_[0-9A-Za-z]{12,})", "toolu_"),
+    ):
         found: dict[str, str] = {}
         for value in re.findall(pattern, text):
             found.setdefault(value, f"{prefix}{len(found) + 1}")
@@ -418,7 +517,11 @@ class Machine:
         # Each path in every form a record can name it by: as resolved (/private/...), as named (/tmp/..., /var/...),
         # and as Claude Code names a directory after one (each character but a letter or digit a dash).
         # The shared /tmp names nobody's machine; a TMPDIR of one's own does.
-        temps = sorted({os.path.realpath(named), named, named.removeprefix("/private")} - {"/tmp", "/private/tmp"}, key=len, reverse=True)
+        temps = sorted(
+            {os.path.realpath(named), named, named.removeprefix("/private")} - {"/tmp", "/private/tmp"},
+            key=len,
+            reverse=True,
+        )
         rigs = sorted({str(rig.cwd), str(rig.cwd).removeprefix("/private")}, key=len, reverse=True)
         dirs = {str(rig.dir), str(rig.dir).removeprefix("/private")}
         self.paths = [
@@ -431,18 +534,38 @@ class Machine:
         git = [run(["git", "config", key], check=False).strip() for key in ("user.email", "user.name")]
         names = [part for value in git for part in re.split(r"[\s@.]+", value) if len(part) >= 4]
         host = socket.gethostname()
-        machine = (str(Path.home()), project_name(str(Path.home())), getpass.getuser(), host, host.split(".")[0], *temps, *[project_name(path) for path in temps], *dirs, *[project_name(path) for path in dirs], rig.session, f"claude-{uid}", *git, *names)
+        machine = (
+            str(Path.home()),
+            project_name(str(Path.home())),
+            getpass.getuser(),
+            host,
+            host.split(".")[0],
+            *temps,
+            *[project_name(path) for path in temps],
+            *dirs,
+            *[project_name(path) for path in dirs],
+            rig.session,
+            f"claude-{uid}",
+            *git,
+            *names,
+        )
         self.private = [value for value in machine if len(value) >= 3]
 
 
 def _kept(record: dict) -> bool:
-    return record.get("type") in KEPT or (record.get("type") == "attachment" and record["attachment"].get("type") in KEPT_ATTACHMENTS)
+    return record.get("type") in KEPT or (
+        record.get("type") == "attachment" and record["attachment"].get("type") in KEPT_ATTACHMENTS
+    )
 
 
 def _scrubbed(value: object) -> object:
     match value:
         case dict():
-            return {key: "" if key == "signature" else _scrubbed(inner) for key, inner in value.items() if key not in DROPPED and not _names_a_request(key, inner)}
+            return {
+                key: "" if key == "signature" else _scrubbed(inner)
+                for key, inner in value.items()
+                if key not in DROPPED and not _names_a_request(key, inner)
+            }
         case list():
             return [_scrubbed(inner) for inner in value]
         case _:
@@ -480,7 +603,9 @@ def _seconds(iso: str) -> float:
 
 
 def _iso(seconds: float) -> str:
-    return datetime.datetime.fromtimestamp(seconds, datetime.UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return (
+        datetime.datetime.fromtimestamp(seconds, datetime.UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    )
 
 
 def run(command: list[str], check: bool = True) -> str:

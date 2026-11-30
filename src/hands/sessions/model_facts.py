@@ -36,7 +36,16 @@ class ModelActedUntold:
     went. Whether what it did worked is the model's to know, never this fact's."""
 
 
-ModelFact = ModelUnreachable | UsageLimitReached | ModelFailed | ModelReplyEmpty | ModelUnanswered | ModelActedUntold | LoginExpired | StopFailed
+ModelFact = (
+    ModelUnreachable
+    | UsageLimitReached
+    | ModelFailed
+    | ModelReplyEmpty
+    | ModelUnanswered
+    | ModelActedUntold
+    | LoginExpired
+    | StopFailed
+)
 
 
 class ModelFault(Exception):

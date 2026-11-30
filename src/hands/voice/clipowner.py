@@ -16,9 +16,10 @@ bounds of its own, so no two can disagree about them.
 """
 
 import asyncio
+import contextlib
 from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, cast, override
 
 from pipecat.frames.frames import CancelFrame, EndFrame, ErrorFrame, Frame, InputAudioRawFrame, StartFrame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
@@ -27,10 +28,32 @@ from pipecat.transcriptions.language import Language
 from hands.clock import Clock
 from hands.sessions.audit import Record
 from hands.sessions.wide import Begun, Fact, annotate, begun, continuing, ended, since, unit
-from hands.voice.clips import LANGUAGE, RATE, Clip, Fate, Hearing, Hearings, Listener, Recording, Sound, Transcriber, voices
+from hands.voice.clips import (
+    LANGUAGE,
+    RATE,
+    Clip,
+    Fate,
+    Hearing,
+    Hearings,
+    Listener,
+    Recording,
+    Sound,
+    Transcriber,
+    voices,
+)
 from hands.voice.ptt import Gate, GateWritten, KeyedAudio
 from hands.voice.trigger import turn_start
-from hands.voice.turnstop import ClipDiscarded, ClipSent, KeyOpened, SpeechHeard, TurnOpened, TurnResolved, TurnUnheard, Typed, Words
+from hands.voice.turnstop import (
+    ClipDiscarded,
+    ClipSent,
+    KeyOpened,
+    SpeechHeard,
+    TurnOpened,
+    TurnResolved,
+    TurnUnheard,
+    Typed,
+    Words,
+)
 from hands.voice.voiceturn import TurnId
 
 # What every clip is said in, as Pipecat names it.
@@ -44,6 +67,7 @@ TRANSCRIBING_SECONDS = 60.0
 # is given what is left of its own. The streaming recognizer hears 20 ms of a clip open in about 8 ms, so a minute is a
 # hearing that is not coming back.
 HEARING_SECONDS = 60.0
+
 
 def _transcribing_seconds(length: float) -> float:
     """The longest a clip `length` seconds long may take to transcribe before it fails: a minute, or the clip's own length.
@@ -102,9 +126,16 @@ def _facts(ending: "_Spoken | _Written") -> dict[str, Fact]:
     outcome, duration and levels."""
     match ending:
         case _Written(clip=clip):
-            return dict(clip=clip.number, opener=clip.opener)
+            return {"clip": clip.number, "opener": clip.opener}
         case _Spoken(clip=clip, turn=turn, fate=fate, sound=sound):
-            return dict(clip=clip.number, opener=clip.opener, turn=turn, fate=fate, seconds=round(sound.seconds, 3), levels=sound.levels)
+            return {
+                "clip": clip.number,
+                "opener": clip.opener,
+                "turn": turn,
+                "fate": fate,
+                "seconds": round(sound.seconds, 3),
+                "levels": sound.levels,
+            }
 
 
 class ClipOwner(FrameProcessor):
@@ -117,7 +148,7 @@ class ClipOwner(FrameProcessor):
     """
 
     def __init__(self, clock: Clock, transcriber: Transcriber, listeners: Sequence[Listener], record: Record) -> None:
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]  (Pipecat's **kwargs is untyped)
+        super().__init__()  # (Pipecat's **kwargs is untyped)
         self._clock = clock
         self._transcriber = transcriber
         self._listeners = tuple(listeners)
@@ -137,9 +168,12 @@ class ClipOwner(FrameProcessor):
         # The clips that cut hands off while they were open, until each is resolved: their close has no cut to wait for.
         self._cut = set[Clip]()
         self._ended: asyncio.Queue[_Spoken | _Written | None] = asyncio.Queue()
-        self._hearings: tuple[asyncio.Queue[tuple[Clip, Hearing, Begun]], ...] = tuple(asyncio.Queue() for _ in self._listeners)
+        self._hearings: tuple[asyncio.Queue[tuple[Clip, Hearing, Begun]], ...] = tuple(
+            asyncio.Queue() for _ in self._listeners
+        )
         self._lanes: _Lanes | _Unstarted = _Unstarted()
 
+    @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         match frame:
@@ -148,7 +182,10 @@ class ClipOwner(FrameProcessor):
                 self._lanes = _Lanes(
                     self._task(self._push(), "the clip owner's pushes"),
                     self._task(self._resolve(), "the clips' resolution"),
-                    tuple(self._task(self._hear(listener, hearings), f"{listener.name}'s hearings") for listener, hearings in zip(self._listeners, self._hearings, strict=True)),
+                    tuple(
+                        self._task(self._hear(listener, hearings), f"{listener.name}'s hearings")
+                        for listener, hearings in zip(self._listeners, self._hearings, strict=True)
+                    ),
                 )
             case EndFrame():
                 # As Pipecat's segmented transcription stops: every clip ended is resolved, and pushed, before the
@@ -171,7 +208,9 @@ class ClipOwner(FrameProcessor):
             case InputAudioRawFrame():
                 # [LAW:parse-dont-validate] every frame a clip is cut from is a `KeyedAudio`, framed under the gate by
                 # the keyed microphone.
-                raise TypeError(f"{type(frame).__name__} is not the keyed microphone's, which makes every frame a clip is cut from")
+                raise TypeError(
+                    f"{type(frame).__name__} is not the keyed microphone's, which makes every frame a clip is cut from"
+                )
             case _:
                 await self.push_frame(frame, direction)
 
@@ -185,8 +224,9 @@ class ClipOwner(FrameProcessor):
 
     def _task(self, lane: Coroutine[Any, Any, None], name: str) -> "asyncio.Task[None]":
         """A lane, as a task of Pipecat's, which its task manager knows by `name`."""
-        return cast("asyncio.Task[None]", self.create_task(lane, name))  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        return cast("asyncio.Task[None]", self.create_task(lane, name))  # (untyped in Pipecat)
 
+    @override
     async def cleanup(self) -> None:
         await self._stop()
         await super().cleanup()
@@ -209,14 +249,22 @@ class ClipOwner(FrameProcessor):
             case _OpenClip(clip=clip, turn=turn):
                 # [LAW:nothing-unseen] a clip the gate never ended is still one event: cancelled, with no `fate`.
                 self._open = None
-                ended("clip", self._record, begun(self._clock), asyncio.CancelledError(), clip=clip.number, opener=clip.opener, turn=turn)
+                ended(
+                    "clip",
+                    self._record,
+                    begun(self._clock),
+                    asyncio.CancelledError(),
+                    clip=clip.number,
+                    opener=clip.opener,
+                    turn=turn,
+                )
             case None:
                 pass
         match self._lanes:
             case _Lanes(pushing=pushing, resolving=resolving, hearing=hearing):
                 self._lanes = _Unstarted()
                 for lane in (resolving, *hearing, pushing):
-                    await self.cancel_task(lane)  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+                    await self.cancel_task(lane)  # (untyped in Pipecat)
             case _Unstarted():
                 pass
         while not self._ended.empty():
@@ -228,7 +276,9 @@ class ClipOwner(FrameProcessor):
         for listener, hearings in zip(self._listeners, self._hearings, strict=True):
             while not hearings.empty():
                 clip, _, began = hearings.get_nowait()
-                ended("hearing", self._record, began, asyncio.CancelledError(), listener=listener.name, clip=clip.number)
+                ended(
+                    "hearing", self._record, began, asyncio.CancelledError(), listener=listener.name, clip=clip.number
+                )
 
     async def _typed(self, text: str) -> None:
         """A clip that opens and ends at once, and is resolved in line behind the clips ended ahead of it, as one the key
@@ -270,7 +320,9 @@ class ClipOwner(FrameProcessor):
 
     async def _captured(self, frame: KeyedAudio) -> None:
         if (frame.sample_rate, frame.num_channels) != (RATE, 1):
-            raise ValueError(f"a frame came as {frame.num_channels} channel(s) at {frame.sample_rate} Hz; every clip is mono at {RATE} Hz")
+            raise ValueError(
+                f"a frame came as {frame.num_channels} channel(s) at {frame.sample_rate} Hz; every clip is mono at {RATE} Hz"
+            )
         match self._gate.turn_open, self._open:
             case True, None:
                 self._clips += 1
@@ -412,7 +464,9 @@ class ClipOwner(FrameProcessor):
         except Exception as error:
             # [LAW:no-silent-failure] a failed transcription is heard: the pipeline says an ErrorFrame from here aloud.
             why = f"nothing after {seconds:g} s" if bound.expired() else f"{type(error).__name__}: {error}"
-            self._out.put_nowait(ErrorFrame(error=f"Clip {clip.number} could not be transcribed: {why}", exception=error))
+            self._out.put_nowait(
+                ErrorFrame(error=f"Clip {clip.number} could not be transcribed: {why}", exception=error)
+            )
             facts["transcript"] = "failed"
             return ()
         match said:
@@ -428,11 +482,9 @@ class ClipOwner(FrameProcessor):
         """Run one listener's hearings in the order it returned them, each as one `hearing` event."""
         while True:
             clip, hearing, began = await hearings.get()
-            try:
+            # [LAW:no-silent-failure] said already, on its `hearing` event, failed with what raised: the lane hears on.
+            with contextlib.suppress(Exception):
                 await self._heard(listener, clip, hearing, began)
-            except Exception:
-                # [LAW:no-silent-failure] said already, on its `hearing` event, failed with what raised: the lane hears on.
-                pass
 
     async def _heard(self, listener: Listener, clip: Clip, hearing: Hearing, began: Begun) -> None:
         """One hearing, bounded, and what came of it: a speaker who says words in the clip still open cuts hands off."""

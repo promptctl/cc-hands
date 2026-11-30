@@ -11,7 +11,7 @@ did is left to the words of the session that did it.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from hands.core.delta import Branched, Committed, Delta, GitChange, PullRequested, Pushed
 from hands.core.spoken import counted, spoken, spoken_ref
@@ -110,7 +110,7 @@ class Segment:
     topic: Topic
     text: str
     covers: tuple[Happening, ...] = ()
-    delta: Delta = Delta()
+    delta: Delta = field(default_factory=Delta)
 
     @property
     def refs(self) -> tuple[Ref, ...]:
@@ -184,7 +184,11 @@ def narration(turn: Turn, delta: Delta, subagents: tuple[Subagent, ...]) -> Narr
         # Said by the types, for the reason the repository is: whether the turn was stopped is a fact its record holds,
         # and a model asked for it can drop it [LAW:one-source-of-truth]. Said of a turn that ends on one: a queued
         # message that cut a tool off mid-turn let the turn go on, and it is a step.
-        interrupted=tuple(Segment(THE_INTERRUPTION, "You interrupted it.", (step,)) for step in _acted(turn)[-1:] if isinstance(step, Interruption)),
+        interrupted=tuple(
+            Segment(THE_INTERRUPTION, "You interrupted it.", (step,))
+            for step in _acted(turn)[-1:]
+            if isinstance(step, Interruption)
+        ),
         repository=_repository(delta, changes),
         questions=_questions(waiting),
         settled=tuple(
@@ -204,7 +208,11 @@ def _own_work(subagent: Subagent) -> Segment:
     """One subagent's work, a part of its own named by the job it was given: two subagents in one turn are opened one at
     a time, each as deep as it was asked for. Named in lower case, as a part is asked for."""
     topic = Topic(f"the subagent's work on {subagent.description.lower()}", "step")
-    return Segment(topic, f"A subagent's own work on {subagent.description}: {counted(len(subagent.steps), 'step')}.", subagent.steps)
+    return Segment(
+        topic,
+        f"A subagent's own work on {subagent.description}: {counted(len(subagent.steps), 'step')}.",
+        subagent.steps,
+    )
 
 
 @dataclass(frozen=True)
@@ -250,7 +258,13 @@ def open_questions(turn: Turn) -> tuple[Open, ...]:
         for question in step.questions
         if question.answer is None
     ]
-    closing = [InText(step, " ".join(asked)) for step in acted[-1:] if isinstance(step, Said) for asked in [asked_in(step.text)] if asked]
+    closing = [
+        InText(step, " ".join(asked))
+        for step in acted[-1:]
+        if isinstance(step, Said)
+        for asked in [asked_in(step.text)]
+        if asked
+    ]
     return (*unanswered, *closing)
 
 
@@ -297,7 +311,9 @@ _RECOMMENDED = re.compile(r"\s*\(recommended\)", re.IGNORECASE)
 # an emphasised aside is written about rather than asked; one with a word straight after it is inside an address's
 # query or a name; and one an arrow follows was answered on its own line. Each is muted rather than removed, so the
 # sentence around it keeps its words.
-_FENCED = re.compile(r"^[ \t]*(?P<run>(?P<mark>[`~])(?P=mark){2,}).*?(?:^[ \t]*(?P=run)(?P=mark)*[ \t]*$|\Z)", re.MULTILINE | re.DOTALL)
+_FENCED = re.compile(
+    r"^[ \t]*(?P<run>(?P<mark>[`~])(?P=mark){2,}).*?(?:^[ \t]*(?P=run)(?P=mark)*[ \t]*$|\Z)", re.MULTILINE | re.DOTALL
+)
 _SPANS = r"`[^`\n]*`|\"[^\"\n]*\"|“[^”\n]*”|(?<![\w*])\*[^*\n]+\*(?![\w*])|(?<!\w)_[^_\n]+_(?!\w)"
 _QUOTED = re.compile(rf"{_SPANS}|\?(?=[\w=&/%])|\?(?=\s*(?:→|->|=>))")
 # The same spans, taken out before a sentence is read for an offer: "should it" quoted is somebody else's question.
@@ -316,11 +332,16 @@ _SENTENCE = re.compile(r"(?<=[.!?])(?<!\be\.g\.)(?<!\bi\.e\.)\s+|(?<=[.!?][*_)\"
 _CLOSERS = "*_)\"'”’ "
 # A question put to the listener outright, which is asked wherever in the text it stands.
 # Asked of the session as "it" too: "Want it to carry on?"
-_ADDRESSED = re.compile(r"\b(?:you|your|yours|want (?:me|it) to|should (?:I|it)|shall (?:I|it)|may I|can I|do I)\b", re.IGNORECASE)
+_ADDRESSED = re.compile(
+    r"\b(?:you|your|yours|want (?:me|it) to|should (?:I|it)|shall (?:I|it)|may I|can I|do I)\b", re.IGNORECASE
+)
 _CHOICE = re.compile(r"\bor\b", re.IGNORECASE)
 # A sentence that looks ahead to an answer still to come, rather than giving one: to the listener, a condition on
 # what they say, or what happens once they have.
-_AHEAD = re.compile(r"\b(?:you|your|you'd|if|once|whether|unless|either|until|I'll|I will|I'd|I would|tell me|let me know)\b", re.IGNORECASE)
+_AHEAD = re.compile(
+    r"\b(?:you|your|you'd|if|once|whether|unless|either|until|I'll|I will|I'd|I would|tell me|let me know)\b",
+    re.IGNORECASE,
+)
 # An offer or a choice put without a question mark, which is asked only where the text ends on it.
 _OFFERED = re.compile(
     r"\b(?:let me know|tell me (?:which|whether|if|where|what|how|when)|say the word|your call|up to you"
@@ -352,7 +373,11 @@ def reading(text: str) -> list[tuple[bool, str]]:
     # A choice laid out as a list is asked by the sentence above it, and the text ends on the list.
     while closing > 0 and all(_LISTED.match(line) for line in paragraphs[closing].splitlines() if line.strip()):
         closing -= 1
-    return [(asks, sentence.replace(_MUTED, "?")) for at, paragraph in enumerate(paragraphs) for asks, sentence in _read(paragraph, at >= closing)]
+    return [
+        (asks, sentence.replace(_MUTED, "?"))
+        for at, paragraph in enumerate(paragraphs)
+        for asks, sentence in _read(paragraph, at >= closing)
+    ]
 
 
 def _read(paragraph: str, closing: bool) -> list[tuple[bool, str]]:
@@ -376,9 +401,11 @@ def _read(paragraph: str, closing: bool) -> list[tuple[bool, str]]:
             # A choice where the text ends is put to someone: "does it mean the suite, or also the smoke test?" was
             # followed by what each option would cost, which tells and answers nothing.
             chosen = questioned and bool(_CHOICE.search(own))
-            asks = addressed or closing and (bool(_OFFERED.search(own)) or chosen or questioned and (ahead or not told))
+            asks = addressed or (
+                closing and (bool(_OFFERED.search(own)) or chosen or (questioned and (ahead or not told)))
+            )
             told = told or not asks
-            ahead = ahead or not asks and bool(_AHEAD.search(own))
+            ahead = ahead or (not asks and bool(_AHEAD.search(own)))
             read.append((asks, sentence))
     return read[::-1]
 

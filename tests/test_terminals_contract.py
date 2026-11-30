@@ -5,14 +5,14 @@ from itertools import count
 from pathlib import Path
 
 import pytest
-
 from fakeprocesses import USER
 from faketerminals import Exited, FakeFritters, FakePane, FakeServer, FakeTerminals, Refusing, Wedged
+from terminalscontract import DRAWN, VALUE, VARIABLE, Ending, TerminalsContract
+
 from hands.core.effects import Fritter, Writer
 from hands.core.tmux import Pane
 from hands.sessions.panes import socket_directory
 from hands.sessions.terminals import Opened
-from terminalscontract import DRAWN, VALUE, VARIABLE, Ending, TerminalsContract
 
 ENVIRONMENT = {"TMUX_TMPDIR": "/private/tmp/hands-contract"}
 
@@ -42,7 +42,9 @@ class Fake:
         return socket_directory(ENVIRONMENT, USER)
 
     async def window(self, session: str, environment: Mapping[str, str] | None = None) -> Opened:
-        opened = await self.terminals.open(session, Path("/code"), ("program",), {VARIABLE: VALUE}, {**ENVIRONMENT, **(environment or {})})
+        opened = await self.terminals.open(
+            session, Path("/code"), ("program",), {VARIABLE: VALUE}, {**ENVIRONMENT, **(environment or {})}
+        )
         assert isinstance(opened, Opened)
         return opened
 

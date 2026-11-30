@@ -29,8 +29,13 @@ def held_to_one(records: Mapping[str, Mapping[str, Any]]) -> None:
     shards = sorted(record["shard"] for record in records.values())
     if len(totals) != 1 or shards != list(range(1, next(iter(totals)) + 1)):
         raise ValueError(f"the shards that recorded are {shards} of {sorted(totals)}, not each of 1 to N once")
-    if len({record["digest"] for record in records.values()}) != 1 or not all(record["digest"] for record in records.values()):
-        listing = "\n".join(f"{name}: shard {record['shard']} collected {record['digest'] or 'nothing'}" for name, record in sorted(records.items()))
+    if len({record["digest"] for record in records.values()}) != 1 or not all(
+        record["digest"] for record in records.values()
+    ):
+        listing = "\n".join(
+            f"{name}: shard {record['shard']} collected {record['digest'] or 'nothing'}"
+            for name, record in sorted(records.items())
+        )
         raise ValueError(f"the shards collected different tests, so one may run in none:\n{listing}")
 
 

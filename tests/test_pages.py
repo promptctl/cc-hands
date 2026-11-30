@@ -3,205 +3,56 @@ the route tests' fakes: a choice made on each page as a person makes it, and wha
 
 import asyncio
 import base64
-import os
 import subprocess
 import threading
-from collections.abc import AsyncGenerator, Awaitable, Callable
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import numpy as np
 import pytest
-from aiohttp import web
-from aiohttp.test_utils import BaseTestServer, TestServer
-from conftest import captured_under, consuming, events, patiently, spawned_on
-from playwright.async_api import Browser, BrowserContext, ConsoleMessage, ElementHandle, FloatRect, Locator, Page, ViewportSize, async_playwright, expect
+from conftest import captured_under, events, patiently
+from pagefixtures import FAULT_MARK, Hands, Opened
+from playwright.async_api import (
+    Browser,
+    ElementHandle,
+    FloatRect,
+    Locator,
+    Page,
+    ViewportSize,
+    expect,
+)
+from speech import RATE, quiet, spoken
+from test_backlogpage import LIT, Workspace, epic, real_lit
+from test_backlogpage import workspace as workspace  # a fixture, found by its name
+from test_brainpage import SLEEPING
+from test_conversationpage import set_trigger
 
 from hands.clock import SYSTEM
-from hands.sessions.audit import AuditLog, Entry, Replied, Transcribed
-from hands.sessions.home import Home
-from hands.sessions.summaries import Summaries
-from hands.virtualclock import VirtualClock
-from hands.voice.modelswitch import Switches
+from hands.sessions.audit import Replied, Transcribed
 from hands.voice.clips import PRE_ROLL_SECONDS, Clip
-from hands.voice.gallerypage import Gallery
-from hands.voice.keyed import UNKEYED, Handler
+from hands.voice.keyed import UNKEYED
 from hands.voice.milestone import ClipDiscarded, ClipOpened, TurnUnopened
-from hands.voice.phone import CallLeft, Phone
-from hands.voice.phoneaddress import keyed_address, phone_key
-from hands.voice.phonepage import APP_PATHS, ROW, phone_pages
-from hands.voice.pinnedfile import Fetch, Kept, Mismatch, Pin, Release
-from hands.voice.ptt import GateWritten, KeyedAudio, PushToTalk
-from hands.voice.summaries import SummaryStore
-from hands.voice.transcript import Heard
+from hands.voice.phone import CallLeft
+from hands.voice.phoneaddress import keyed_address
+from hands.voice.phonepage import APP_PATHS, ROW
+from hands.voice.pinnedfile import Fetch, Kept, Mismatch, Pin
+from hands.voice.ptt import GateWritten, KeyedAudio
 from hands.voice.tool import audited, tool
+from hands.voice.transcript import Heard
 from hands.voice.voicechoice import VOICES, Voice
 from hands.voice.wake import WakeWord
 from hands.voice.wakemodels import PRETRAINED, ROLES, Files, WakeModels
 from hands.voice.wakeword import THRESHOLD, Pretrained
-from speech import RATE, quiet, spoken
-from test_backlogpage import LIT, Workspace, epic, real_lit, workspace  # pyright: ignore[reportUnusedImport]  (a fixture, found by its name)
-from test_brainpage import SLEEPING, Brain
-from test_conversationpage import a_log, set_trigger
-from test_gallerypage import Desk, Listening, Own, Speaker, Voicing
 
 pytestmark = pytest.mark.outside
 
 # A model of two words, as openWakeWord scores them, which no wake word is: tests/test_trigger.py has it too.
 TWO_WORDS = Path(__file__).parent / "fixtures" / "two_words.onnx"
 
-# A microphone Chrome makes up, granted without asking: the phone's call takes one, and no test has a person to allow it.
-FAKE_MICROPHONE = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"]
 
 # The choice of a person who turned the phone wake word off, as the page keeps it: a page of the button alone, which the tests of the
 # button run on.
 WAKE_OFF = 'if (location.protocol.startsWith("http")) localStorage.setItem("wake word", "off")'
-
-# What starts every line a page's own code says with console.error, set before any of the page's code runs: Chrome
-# says its own lines, a failed fetch's among them, on the same console.
-FAULT_MARK = "page fault:"
-MARKED = f"const said = console.error; console.error = (...args) => said({FAULT_MARK!r}, ...args);"
-
-
-@dataclass
-class Hands:
-    """hands as its pages reach it: the routes it serves the phone, on a port of the test's own, and the fakes behind them."""
-
-    server: BaseTestServer
-    key: str
-    phone: Phone
-    brain: Brain
-    typed: list[str]
-    log: AuditLog
-    voices: Voicing
-    # The path of every request hands took, in the order it took them.
-    requests: list[str]
-    # Everything hands recorded, in the one record it keeps: the phone's entries, and the event of each page route that
-    # records one.
-    recorded: list[Entry]
-    # The gate the phone moves, which a test moves as the desk's key or the pipeline would.
-    gate: PushToTalk
-    # The pipeline's input, from the gate's first write on: each write and each frame, in order.
-    received: asyncio.Queue[GateWritten | KeyedAudio]
-
-    def address(self, path: str, **query: str) -> str:
-        """`path` on this server, carrying the phone's key as `hands phone` prints it."""
-        return keyed_address(str(self.server.make_url(path).with_query(query)), self.key)
-
-
-@pytest.fixture
-def wake_models(request: pytest.FixtureRequest, models: Path, tmp_path: Path) -> WakeModels:
-    """The models hands serves the wake word's page: the run's own, already fetched, unless a test parametrizes this with
-    the fetch it wants given the run's models, which then fetches into a directory that holds none."""
-    fetch: Callable[[Path], Fetch] | None = getattr(request, "param", None)
-    return WakeModels(models, SYSTEM) if fetch is None else WakeModels(tmp_path / "unfetched", SYSTEM, fetch(models))
-
-
-@pytest.fixture
-async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> AsyncGenerator[Hands]:
-    home = Home(tmp_path / "hands")
-    key = phone_key(SYSTEM, home)
-    recorded = list[Entry]()
-    gate = PushToTalk(SYSTEM, lambda _: None)
-    phone = Phone(SYSTEM, gate, heard_rate=16000, played_rate=24000, record=recorded.append, speaking=lambda: False)
-    brain, typed, voices = Brain(), list[str](), Voicing()
-
-    async def typing(text: str) -> None:
-        typed.append(text)
-
-    gallery = Gallery(voices=voices, levels=Listening(), desk=Desk(), own=Own(), switches=Switches(Speaker(VirtualClock())), wake=Pretrained())
-    # The environment hands was started in, as it stood: one a test changes after does not reach the page's writes.
-    pages = phone_pages(SYSTEM, spawned_on(SYSTEM), phone, brain, typing, SummaryStore(Summaries(home.summaries)), home.audit, key, recorded.append, dict(os.environ), gallery, wake_models, Release(onnx_runtime, SYSTEM))
-    requests = list[str]()
-
-    @web.middleware
-    async def taken(request: web.Request, handler: Handler) -> web.StreamResponse:
-        requests.append(request.path)
-        return await handler(request)
-
-    pages.middlewares.append(taken)
-    received: asyncio.Queue[GateWritten | KeyedAudio] = asyncio.Queue()
-    async with consuming(gate, received.put), TestServer(pages) as server:
-        yield Hands(server, key, phone, brain, typed, a_log(home.audit), voices, requests, recorded, gate, received)
-        await phone.stop()
-
-
-@dataclass
-class Opened:
-    """The pages a test opened, and every fault their own code made: an error it never caught, or one it said with
-    console.error."""
-
-    context: BrowserContext
-    faults: list[str] = field(default_factory=list[str])
-
-    @classmethod
-    async def made(cls, chrome: Browser) -> "Opened":
-        return await cls.watching(await chrome.new_context())
-
-    @classmethod
-    async def watching(cls, context: BrowserContext) -> "Opened":
-        opened = cls(context)
-        await opened.context.add_init_script(MARKED)
-        # Every page the context opens, those a page's link opens among them.
-        opened.context.on("page", opened._watched)
-        return opened
-
-    def _watched(self, page: Page) -> None:
-        page.on("pageerror", lambda error: self.faults.append(f"{page.url}: uncaught {error}"))
-
-        def said(message: ConsoleMessage) -> None:
-            if message.text.startswith(FAULT_MARK):
-                self.faults.append(f"{page.url}: console.error {message.text.removeprefix(FAULT_MARK)}")
-
-        page.on("console", said)
-
-    async def open(self, address: str) -> Page:
-        page = await self.context.new_page()
-        await page.goto(address)
-        return page
-
-    async def followed(self, page: Page, link: str) -> Page:
-        """The page `page`'s link named `link` opens beside it."""
-        async with page.expect_popup() as popup:
-            await page.get_by_role("link", name=link).click()
-        return await popup.value
-
-    async def closed(self) -> list[str]:
-        """Every fault the pages made, once each is closed: [LAW:no-ambient-temporal-coupling] Playwright delivers a page's
-        events before its close resolves, so none is still on its way."""
-        for page in self.context.pages:
-            await page.close()
-        return self.faults
-
-
-@pytest.fixture
-async def chrome(hands: Hands) -> AsyncGenerator[Browser]:
-    """The installed Google Chrome. [LAW:no-ambient-temporal-coupling] it takes `hands` so it ends first, its pages with
-    it: a page still reading hands would hold hands' server open as it closes."""
-    async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(channel="chrome", args=FAKE_MICROPHONE)
-        yield browser
-        await browser.close()
-
-
-@pytest.fixture
-async def browser(chrome: Browser) -> AsyncGenerator[Opened]:
-    """The pages a test opens, checked once it is over, passed or failed: a page fault fails it."""
-    opened = await Opened.made(chrome)
-    yield opened
-    assert await opened.closed() == []
-
-
-@pytest.fixture
-async def keeping_browser(hands: Hands, tmp_path: Path) -> AsyncGenerator[Opened]:
-    """As `browser`, with a profile on disk, as a phone's browser has: a throwaway profile keeps its cache in memory, which
-    holds no file of 15 MB. It takes `hands` so it ends first, as `chrome` does."""
-    async with async_playwright() as playwright:
-        opened = await Opened.watching(await playwright.chromium.launch_persistent_context(tmp_path / "profile", channel="chrome", args=FAKE_MICROPHONE))
-        yield opened
-        faults = await opened.closed()
-        await opened.context.close()
-    assert faults == []
 
 
 async def test_a_fault_in_a_pages_own_code_is_caught_by_the_check(chrome: Browser, hands: Hands) -> None:
@@ -293,7 +144,10 @@ if (window.isSecureContext) {
 async def until_sent(page: Page, kind: str, more: int) -> None:
     """Until the page has sent `more` messages of `kind` beyond those it had when this was called."""
     seen = await page.evaluate("timeline.length")
-    await page.wait_for_function("([seen, kind, more]) => timeline.slice(seen).filter(each => kind in each).length >= more", arg=[seen, kind, more])
+    await page.wait_for_function(
+        "([seen, kind, more]) => timeline.slice(seen).filter(each => kind in each).length >= more",
+        arg=[seen, kind, more],
+    )
 
 
 async def at_the_edge(page: Page, act: Callable[[], Awaitable[None]]) -> None:
@@ -308,7 +162,9 @@ async def at_the_edge(page: Page, act: Callable[[], Awaitable[None]]) -> None:
     await page.evaluate("drain()")
 
 
-async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_it_held_back_outside_one(browser: Opened, hands: Hands) -> None:
+async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_it_held_back_outside_one(
+    browser: Opened, hands: Hands
+) -> None:
     await browser.context.add_init_script(WAKE_OFF)
     await browser.context.add_init_script(NEVER_SILENT)
     page = await browser.open(hands.address("/"))
@@ -334,8 +190,13 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
             case {"button": "press"}:
                 opened, carried, inside = after_mark, [], True
             case {"button": "release"}:
-                assert carried and all(int(sent["first"]) > opened for sent in carried), "a block posted before the press went in the turn"
-                assert max(int(sent["last"]) for sent in carried) == after_mark, "a block posted before the release was held back from the turn"
+                assert carried, "a block posted before the press went in the turn"
+                assert all(int(sent["first"]) > opened for sent in carried), (
+                    "a block posted before the press went in the turn"
+                )
+                assert max(int(sent["last"]) for sent in carried) == after_mark, (
+                    "a block posted before the release was held back from the turn"
+                )
                 inside = False
             case {"quiet": _}:
                 assert not inside, "a count was sent inside a turn"
@@ -355,11 +216,14 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
     await hands.phone.stop()
     [event] = events(hands.recorded, "phone.call")
     ended = event.facts["ended"]
-    assert isinstance(ended, CallLeft) and ended.rejected == 0 and ended.held_back > 0
+    assert isinstance(ended, CallLeft)
+    assert ended.rejected == 0
+    assert ended.held_back > 0
 
 
-
-async def test_the_page_says_it_heard_nothing_from_a_press_hands_opened_no_clip_for_and_from_a_clip_hands_threw_away(browser: Opened, hands: Hands) -> None:
+async def test_the_page_says_it_heard_nothing_from_a_press_hands_opened_no_clip_for_and_from_a_clip_hands_threw_away(
+    browser: Opened, hands: Hands
+) -> None:
     await browser.context.add_init_script(WAKE_OFF)
     page = await browser.open(hands.address("/"))
     await page.get_by_role("button", name="Connect").click()
@@ -370,8 +234,7 @@ async def test_the_page_says_it_heard_nothing_from_a_press_hands_opened_no_clip_
     async def until_moved(count: int) -> None:
         """Until hands has taken `count` moves of the page's button, so what it tells of a press finds the press."""
         async with asyncio.timeout(10):
-            while hands.phone.moves.qsize() < count:
-                await asyncio.sleep(0.01)
+            await patiently(lambda: hands.phone.moves.qsize() >= count, lambda: hands.phone.moves.qsize())
 
     # hands numbers the call's presses as the page does: the first press opened the gate's turn 0, and says no clip came of it.
     await page.mouse.down()
@@ -417,7 +280,9 @@ async def test_words_typed_on_the_conversation_page_are_sent_to_hands(browser: O
     assert hands.typed == ["what is on the backlog"]
 
 
-async def test_a_tool_call_opened_on_the_conversation_page_stays_open_as_the_conversation_is_drawn_again(browser: Opened, hands: Hands) -> None:
+async def test_a_tool_call_opened_on_the_conversation_page_stays_open_as_the_conversation_is_drawn_again(
+    browser: Opened, hands: Hands
+) -> None:
     hands.log.record(Transcribed("switch to the wake word"))
     await audited(SYSTEM, tool(set_trigger), hands.log.record).body(trigger="wake word")
     page = await browser.open(hands.address("/conversation"))
@@ -427,7 +292,9 @@ async def test_a_tool_call_opened_on_the_conversation_page_stays_open_as_the_con
     await expect(page.locator("details")).to_have_attribute("open", "")
 
 
-async def test_use_on_the_gallery_makes_hands_speak_in_that_voice_and_the_page_says_so(browser: Opened, hands: Hands) -> None:
+async def test_use_on_the_gallery_makes_hands_speak_in_that_voice_and_the_page_says_so(
+    browser: Opened, hands: Hands
+) -> None:
     voice = VOICES[1]
     shown = voice.replace("_", " ").title()
     phone = await browser.open(hands.address("/"))
@@ -439,14 +306,22 @@ async def test_use_on_the_gallery_makes_hands_speak_in_that_voice_and_the_page_s
 
 
 @real_lit
-async def test_a_note_saved_on_the_backlog_page_is_kept_by_lit_on_its_ticket(browser: Opened, hands: Hands, workspace: Workspace) -> None:
+async def test_a_note_saved_on_the_backlog_page_is_kept_by_lit_on_its_ticket(
+    browser: Opened, hands: Hands, workspace: Workspace
+) -> None:
     _, ticket = epic(workspace, "Train a new wake word", "Hey hands", topic="wake-word")
     page = await browser.open(hands.address("/backlog", project=str(workspace.root)))
     await page.get_by_text("Train a new wake word").click()
     await page.get_by_label(f"Note on {ticket}").fill("Say which word wakes it")
     await page.locator(f'li[data-id="{ticket}"] > .card').get_by_role("button", name="Save").click()
-    await expect(page.get_by_label(f"Note on {ticket}")).to_have_attribute("placeholder", "Noted: Say which word wakes it")
-    shown = subprocess.run([str(LIT), "show", ticket], cwd=workspace.root, check=True, capture_output=True, text=True).stdout
+    await expect(page.get_by_label(f"Note on {ticket}")).to_have_attribute(
+        "placeholder", "Noted: Say which word wakes it"
+    )
+    shown = (
+        await asyncio.to_thread(
+            subprocess.run, [str(LIT), "show", ticket], cwd=workspace.root, check=True, capture_output=True, text=True
+        )
+    ).stdout
     assert "Say which word wakes it" in shown
 
 
@@ -503,7 +378,9 @@ def mac_hears_at(files: Files, audio: bytes) -> float:
     raise AssertionError("the Mac's detector never heard the wake word in this audio")
 
 
-async def test_the_phone_hears_the_wake_word_where_the_mac_does_and_asks_nothing_of_any_site_but_hands(browser: Opened, hands: Hands, models: Path) -> None:
+async def test_the_phone_hears_the_wake_word_where_the_mac_does_and_asks_nothing_of_any_site_but_hands(
+    browser: Opened, hands: Hands, models: Path
+) -> None:
     asked_of = list[str]()
     browser.context.on("request", lambda request: asked_of.append(request.url))
     page = await browser.open(hands.address("/"))
@@ -515,16 +392,34 @@ async def test_the_phone_hears_the_wake_word_where_the_mac_does_and_asks_nothing
     await page.evaluate(FEED, {"encoded": at_the_phones_rate(before + said), "piece": PIECE})
     await page.wait_for_function("events.some(each => each.kind === 'heard')")
     [ready, *_, heard] = await page.evaluate("events")
-    assert ready == {"kind": "ready", "phrase": "Hey Jarvis", "threshold": THRESHOLD, "preRollSeconds": PRE_ROLL_SECONDS}
-    assert heard["kind"] == "heard" and heard["score"] >= THRESHOLD
+    assert ready == {
+        "kind": "ready",
+        "phrase": "Hey Jarvis",
+        "threshold": THRESHOLD,
+        "preRollSeconds": PRE_ROLL_SECONDS,
+    }
+    assert heard["kind"] == "heard"
+    assert heard["score"] >= THRESHOLD
     # Not in the sentence that names Jarvis in passing, but in the one that says the word: and where the Mac hears it, to
     # within what the phone's chunks and its own resampling move it by.
     assert len(before) / (RATE * 2) < heard["at"]
-    assert abs(heard["at"] - mac_hears_at((await WakeModels(models, SYSTEM).ensured(Pretrained())).files, before + said)) < 0.5
+    assert (
+        abs(heard["at"] - mac_hears_at((await WakeModels(models, SYSTEM).ensured(Pretrained())).files, before + said))
+        < 0.5
+    )
     # Everything the page and its worker loaded came from hands, the runtime and the models among it.
     origin = str(hands.server.make_url("/"))
     assert [url for url in asked_of if not url.startswith(origin)] == []
-    wanted = {"/detector.js", "/detector-worker.js", "/wakestream.js", "/hands.js", "/wake/settings", "/ort/1.31.1/ort.wasm.bundle.min.mjs", "/ort/1.31.1/ort-wasm-simd-threaded.wasm", *(f"/wake/models/{role}" for role in ROLES)}
+    wanted = {
+        "/detector.js",
+        "/detector-worker.js",
+        "/wakestream.js",
+        "/hands.js",
+        "/wake/settings",
+        "/ort/1.31.1/ort.wasm.bundle.min.mjs",
+        "/ort/1.31.1/ort-wasm-simd-threaded.wasm",
+        *(f"/wake/models/{role}" for role in ROLES),
+    }
     assert wanted <= set(hands.requests)
 
 
@@ -552,8 +447,10 @@ class WithTwoWords:
         self._models = models
 
     async def __call__(self, directory: Path, pin: Pin, stop: threading.Event) -> Kept:
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / pin.name).write_bytes((TWO_WORDS if pin == PRETRAINED["Hey Jarvis"] else self._models / pin.name).read_bytes())
+        await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
+        source = TWO_WORDS if pin == PRETRAINED["Hey Jarvis"] else self._models / pin.name
+        data = await asyncio.to_thread(source.read_bytes)
+        await asyncio.to_thread((directory / pin.name).write_bytes, data)
         return Kept(directory / pin.name, "fetched")
 
 
@@ -573,28 +470,40 @@ def not_pinned(_models: Path) -> Fetch:
 
 
 @pytest.mark.parametrize("wake_models", [unreachable], indirect=True)
-async def test_models_hands_cannot_fetch_reach_the_page_as_why_it_waits_in_hands_words(browser: Opened, hands: Hands) -> None:
+async def test_models_hands_cannot_fetch_reach_the_page_as_why_it_waits_in_hands_words(
+    browser: Opened, hands: Hands
+) -> None:
     page = await browser.open(hands.address("/"))
     await detecting(page)
-    # Waited on, not given up: hands fetches again as it is next asked (`patiently`, tests/test_handsjs.py).
-    assert await page.evaluate("events") == [{"kind": "waiting", "why": "hands cannot get openWakeWord v0.5.1's melspectrogram.onnx: the network is down"}]
+    # Waited on, not given up: hands fetches again as it is next asked.
+    assert await page.evaluate("events") == [
+        {"kind": "waiting", "why": "hands cannot get openWakeWord v0.5.1's melspectrogram.onnx: the network is down"}
+    ]
 
 
 @pytest.mark.quarantined("promptctl-testing-c3u.sm9", until="2026-12-06")
 @pytest.mark.parametrize("wake_models", [WithTwoWords], indirect=True)
-async def test_a_model_that_scores_two_words_is_refused_by_the_phone_as_the_desk_refuses_it(browser: Opened, hands: Hands) -> None:
+async def test_a_model_that_scores_two_words_is_refused_by_the_phone_as_the_desk_refuses_it(
+    browser: Opened, hands: Hands
+) -> None:
     page = await browser.open(hands.address("/"))
     await detecting(page)
-    assert await page.evaluate("events") == [{"kind": "failed", "why": "the wake word model scores 2 words, and a wake word is one"}]
+    assert await page.evaluate("events") == [
+        {"kind": "failed", "why": "the wake word model scores 2 words, and a wake word is one"}
+    ]
 
 
 async def test_a_rate_that_is_not_a_rate_is_refused_by_the_detector_in_words(browser: Opened, hands: Hands) -> None:
     page = await browser.open(hands.address("/"))
     await detecting(page, rate=0)
-    assert await page.evaluate("events") == [{"kind": "failed", "why": "a stream's rate is a number of samples a second above zero, not 0"}]
+    assert await page.evaluate("events") == [
+        {"kind": "failed", "why": "a stream's rate is a number of samples a second above zero, not 0"}
+    ]
 
 
-async def test_a_page_opened_without_the_phones_key_is_told_so_by_hands_and_says_it_cannot_listen(browser: Opened, hands: Hands) -> None:
+async def test_a_page_opened_without_the_phones_key_is_told_so_by_hands_and_says_it_cannot_listen(
+    browser: Opened, hands: Hands
+) -> None:
     page = await browser.open(keyed_address(str(hands.server.make_url("/")), "not-the-phones-key"))
     await detecting(page)
     assert await page.evaluate("events") == [{"kind": "failed", "why": UNKEYED}]
@@ -625,11 +534,15 @@ async def the_hero_and_the_row_are_there(page: Page) -> None:
     for each in ("#state", "#count"):
         await expect(page.locator(each)).to_be_attached()
     told, views = await page.locator("#told").bounding_box(), await page.locator("#views").bounding_box()
-    assert told is not None and views is not None and views["y"] >= told["y"] + told["height"]
+    assert told is not None
+    assert views is not None
+    assert views["y"] >= told["y"] + told["height"]
     assert await page.locator("#views a").all_inner_texts() == [entry.label for entry in ROW]
 
 
-async def test_a_tap_on_a_view_and_the_back_gesture_move_between_the_views_with_the_call_still_up(browser: Opened, hands: Hands) -> None:
+async def test_a_tap_on_a_view_and_the_back_gesture_move_between_the_views_with_the_call_still_up(
+    browser: Opened, hands: Hands
+) -> None:
     page = await on_the_call(browser, hands)
     # Only the document that holds the call keeps this.
     await page.evaluate("window.theDocument = 'the same one'")
@@ -674,7 +587,9 @@ async def test_a_tap_on_a_view_and_the_back_gesture_move_between_the_views_with_
     await expect(page.locator("#transcript")).to_contain_text("said at the end")
 
 
-async def test_a_page_not_yet_moved_into_the_app_opens_in_a_tab_with_the_key_and_the_call_goes_on(browser: Opened, hands: Hands) -> None:
+async def test_a_page_not_yet_moved_into_the_app_opens_in_a_tab_with_the_key_and_the_call_goes_on(
+    browser: Opened, hands: Hands
+) -> None:
     page = await on_the_call(browser, hands)
     for name, path in (("Conversation", "/conversation"), ("Voices and options", "/gallery")):
         tab = await browser.followed(page, name)
@@ -685,22 +600,29 @@ async def test_a_page_not_yet_moved_into_the_app_opens_in_a_tab_with_the_key_and
 
 
 @pytest.mark.parametrize("path", APP_PATHS)
-async def test_every_path_of_the_app_opened_is_the_app_and_a_reload_ends_the_call_and_comes_back_to_the_same_view(browser: Opened, hands: Hands, path: str) -> None:
+async def test_every_path_of_the_app_opened_is_the_app_and_a_reload_ends_the_call_and_comes_back_to_the_same_view(
+    browser: Opened, hands: Hands, path: str
+) -> None:
     page = await on_the_call(browser, hands, path)
     await the_hero_and_the_row_are_there(page)
     await page.reload()
     await expect(page).to_have_url(hands.address(path))
     await expect(page.locator("#talk")).to_have_text("Connect")
     await the_hero_and_the_row_are_there(page)
-    await expect(page.locator("#views a[aria-current=page]")).to_have_text(next(entry.label for entry in ROW if entry.path == path))
+    await expect(page.locator("#views a[aria-current=page]")).to_have_text(
+        next(entry.label for entry in ROW if entry.path == path)
+    )
     # hands saw the page hang up as it unloaded.
     await patiently(lambda: any(events(hands.recorded, "phone.call")), lambda: len(hands.recorded))
     [event] = events(hands.recorded, "phone.call")
     ended = event.facts["ended"]
-    assert isinstance(ended, CallLeft) and ended.reason == "hung up"
+    assert isinstance(ended, CallLeft)
+    assert ended.reason == "hung up"
 
 
-async def test_the_brain_read_waiting_at_hands_ends_as_the_call_view_is_left_and_is_started_again_as_it_is_shown(browser: Opened, hands: Hands) -> None:
+async def test_the_brain_read_waiting_at_hands_ends_as_the_call_view_is_left_and_is_started_again_as_it_is_shown(
+    browser: Opened, hands: Hands
+) -> None:
     def reads() -> tuple[list[bool], int]:
         # Of each read of the brain hands ended, whether the page had seen nothing yet; and how many reads hands holds,
         # those it took and has recorded no end of.
@@ -744,7 +666,10 @@ window.drawn = [];
 
 async def scrolled_to(page: Page, y: int) -> None:
     """The document scrolled to `y`, and the frames the page draws after it drawn."""
-    await page.evaluate("y => { scrollTo(0, y); return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))); }", y)
+    await page.evaluate(
+        "y => { scrollTo(0, y); return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))); }",
+        y,
+    )
 
 
 async def without_the_snap(page: Page) -> None:
@@ -760,8 +685,11 @@ async def box_of(shown: ElementHandle | Locator) -> FloatRect:
 
 def a_circle(box: FloatRect) -> bool:
     """The box is the large round button, centred: `min(68vw, 300px)` across and as tall."""
-    return (box["width"] == pytest.approx(CIRCLE, rel=0.005) and box["height"] == pytest.approx(CIRCLE, rel=0.005)
-            and box["x"] + box["width"] / 2 == pytest.approx(PHONE_SCREEN["width"] / 2, abs=0.5))
+    return (
+        box["width"] == pytest.approx(CIRCLE, rel=0.005)
+        and box["height"] == pytest.approx(CIRCLE, rel=0.005)
+        and box["x"] + box["width"] / 2 == pytest.approx(PHONE_SCREEN["width"] / 2, abs=0.5)
+    )
 
 
 def a_bar(box: FloatRect) -> bool:
@@ -769,7 +697,9 @@ def a_bar(box: FloatRect) -> bool:
     return box["height"] == 64 and box["width"] >= PHONE_SCREEN["width"] * 3 / 5 and box["y"] == 8
 
 
-async def test_the_call_view_opens_on_the_large_circle_which_holds_near_the_top_melts_into_a_bar_past_melt_and_is_the_circle_again_at_the_top(browser: Opened, hands: Hands) -> None:
+async def test_the_call_view_opens_on_the_large_circle_which_holds_near_the_top_melts_into_a_bar_past_melt_and_is_the_circle_again_at_the_top(
+    browser: Opened, hands: Hands
+) -> None:
     await browser.context.add_init_script(FRAMES_OF_THE_BUTTON)
     page = await on_the_call(browser, hands, screen=PHONE_SCREEN)
     assert await page.evaluate("scrollY") == 0
@@ -777,7 +707,8 @@ async def test_the_call_view_opens_on_the_large_circle_which_holds_near_the_top_
     # [LAW:no-ambient-temporal-coupling] the sampler records a frame once the page draws one with the call shown: wait for the first.
     await page.wait_for_function("drawn.length > 0")
     drawn: list[float] = await page.evaluate("drawn")
-    assert drawn and 64 not in drawn
+    assert drawn
+    assert 64 not in drawn
     length = await page.evaluate("document.documentElement.scrollHeight")
     assert length - PHONE_SCREEN["height"] >= PAST_MELT, "the screen leaves the view the room to scroll past MELT"
     # The one element, followed through every shape it takes.
@@ -801,11 +732,16 @@ async def test_the_call_view_opens_on_the_large_circle_which_holds_near_the_top_
     talk = await box_of(button)
     assert a_bar(talk), talk
     assert (await box_of(hero))["y"] == 0, "the bar stays at the top as the view scrolls under it"
-    assert await page.evaluate("document.documentElement.scrollHeight") == length, "the document is as long as the bar as it was as the circle"
+    assert await page.evaluate("document.documentElement.scrollHeight") == length, (
+        "the document is as long as the bar as it was as the circle"
+    )
     told, wake = await box_of(page.locator("#told")), await box_of(page.locator("#wake"))
-    assert told["x"] >= talk["x"] + talk["width"] and wake["x"] >= told["x"] + told["width"]
+    assert told["x"] >= talk["x"] + talk["width"]
+    assert wake["x"] >= told["x"] + told["width"]
     assert wake["x"] + wake["width"] == pytest.approx(PHONE_SCREEN["width"] - 8, abs=0.5)
-    assert wake["y"] + wake["height"] / 2 == pytest.approx(talk["y"] + talk["height"] / 2, abs=0.5), "the wake word's button is level with the bar's button"
+    assert wake["y"] + wake["height"] / 2 == pytest.approx(talk["y"] + talk["height"] / 2, abs=0.5), (
+        "the wake word's button is level with the bar's button"
+    )
     await expect(page.locator("#state")).to_be_visible()
     await expect(page.get_by_role("button", name="Phone wake word")).to_be_visible()
 
@@ -816,7 +752,9 @@ async def test_the_call_view_opens_on_the_large_circle_which_holds_near_the_top_
     assert await button.evaluate("el => el === document.getElementById('talk')")
 
 
-async def test_the_buttons_shape_between_the_circle_and_the_bar_is_the_scroll_positions_alone(browser: Opened, hands: Hands) -> None:
+async def test_the_buttons_shape_between_the_circle_and_the_bar_is_the_scroll_positions_alone(
+    browser: Opened, hands: Hands
+) -> None:
     page = await on_the_call(browser, hands, screen=PHONE_SCREEN)
     await without_the_snap(page)
     # The button as far along as the scroll is, however the scroll got there: the same height each time a position is come to.
@@ -826,7 +764,9 @@ async def test_the_buttons_shape_between_the_circle_and_the_bar_is_the_scroll_po
         assert height == pytest.approx(CIRCLE + (64 - CIRCLE) * y / MELT, rel=0.005)
 
 
-async def test_a_press_begun_on_the_circle_and_held_as_the_view_scrolls_past_melt_is_one_press_and_its_release_one_release_and_one_clip_at_hands(browser: Opened, hands: Hands) -> None:
+async def test_a_press_begun_on_the_circle_and_held_as_the_view_scrolls_past_melt_is_one_press_and_its_release_one_release_and_one_clip_at_hands(
+    browser: Opened, hands: Hands
+) -> None:
     await browser.context.add_init_script(NEVER_SILENT)
     page = await on_the_call(browser, hands, screen=PHONE_SCREEN)
     held = await page.locator("#talk").element_handle()
@@ -842,9 +782,12 @@ async def test_a_press_begun_on_the_circle_and_held_as_the_view_scrolls_past_mel
     assert await page.evaluate("scrollY") >= MELT
     # Its layout, not its box, which the held button's scale(.96) changes: 64 px tall and three fifths of the screen across or more.
     across, tall = await held.evaluate("el => [el.offsetWidth, el.offsetHeight]")
-    assert tall == 64 and across >= PHONE_SCREEN["width"] * 3 / 5
+    assert tall == 64
+    assert across >= PHONE_SCREEN["width"] * 3 / 5
     bar = await box_of(held)
-    assert bar["y"] + bar["height"] < circle["y"] + circle["height"] / 2, "the press is no longer on the button, which is where the release goes"
+    assert bar["y"] + bar["height"] < circle["y"] + circle["height"] / 2, (
+        "the press is no longer on the button, which is where the release goes"
+    )
     await expect(page.locator("#talk")).to_have_class("held")
     await page.mouse.up()
     await expect(page.locator("#talk")).not_to_have_class("held")
@@ -859,7 +802,9 @@ async def test_a_press_begun_on_the_circle_and_held_as_the_view_scrolls_past_mel
     assert [each["button"] for each in timeline if "button" in each] == ["press", "release"]
 
 
-async def test_every_view_but_the_call_shows_the_bar_from_its_first_frame_and_the_call_view_shows_the_circle_each_time_it_is_opened(browser: Opened, hands: Hands) -> None:
+async def test_every_view_but_the_call_shows_the_bar_from_its_first_frame_and_the_call_view_shows_the_circle_each_time_it_is_opened(
+    browser: Opened, hands: Hands
+) -> None:
     await browser.context.add_init_script(FRAMES_OF_THE_BUTTON)
     await browser.context.add_init_script(WAKE_OFF)
     page = await browser.open(hands.address("/sessions"))
@@ -869,7 +814,8 @@ async def test_every_view_but_the_call_shows_the_bar_from_its_first_frame_and_th
     # [LAW:no-ambient-temporal-coupling] the sampler records a frame once the page draws one with the call shown: wait for the first.
     await page.wait_for_function("drawn.length > 0")
     drawn: list[float] = await page.evaluate("drawn")
-    assert drawn and set(drawn) == {64}
+    assert drawn
+    assert set(drawn) == {64}
     assert a_bar(await box_of(page.locator("#talk")))
     # The document does not scroll under it: the view is the room the bar and the row leave, scrolling by itself.
     await scrolled_to(page, 200)
@@ -899,15 +845,27 @@ async def test_every_view_but_the_call_shows_the_bar_from_its_first_frame_and_th
     assert a_circle(await box_of(page.locator("#talk")))
 
 
-async def test_with_reduced_motion_the_button_is_the_circle_or_the_bar_and_nothing_between(browser: Opened, hands: Hands) -> None:
+async def test_with_reduced_motion_the_button_is_the_circle_or_the_bar_and_nothing_between(
+    browser: Opened, hands: Hands
+) -> None:
     page = await on_the_call(browser, hands, screen=PHONE_SCREEN)
     await page.emulate_media(reduced_motion="reduce")
     await without_the_snap(page)
-    for y, expected in ((0, a_circle), (MELT // 4, a_circle), (MELT // 2 - 1, a_circle), (MELT // 2, a_bar), (MELT - 1, a_bar), (PAST_MELT, a_bar), (MELT // 2 - 1, a_circle)):
+    for y, expected in (
+        (0, a_circle),
+        (MELT // 4, a_circle),
+        (MELT // 2 - 1, a_circle),
+        (MELT // 2, a_bar),
+        (MELT - 1, a_bar),
+        (PAST_MELT, a_bar),
+        (MELT // 2 - 1, a_circle),
+    ):
         await scrolled_to(page, y)
         box = await box_of(page.locator("#talk"))
         assert expected(box), f"at {y}: {box}"
-        assert await page.locator("#hero").evaluate("el => el.style.getPropertyValue('--melt')") == ("1" if expected is a_bar else "0")
+        assert await page.locator("#hero").evaluate("el => el.style.getPropertyValue('--melt')") == (
+            "1" if expected is a_bar else "0"
+        )
 
 
 async def test_a_position_outside_the_melt_is_the_nearest_end_of_it(browser: Opened, hands: Hands) -> None:
@@ -919,12 +877,15 @@ async def test_a_position_outside_the_melt_is_the_nearest_end_of_it(browser: Ope
         assert (a_circle if melt == "0" else a_bar)(await box_of(page.locator("#talk")))
 
 
-async def test_reduced_motion_turned_on_or_off_part_way_along_the_melt_changes_the_button_at_once(browser: Opened, hands: Hands) -> None:
+async def test_reduced_motion_turned_on_or_off_part_way_along_the_melt_changes_the_button_at_once(
+    browser: Opened, hands: Hands
+) -> None:
     page = await on_the_call(browser, hands, screen=PHONE_SCREEN)
     await without_the_snap(page)
     await scrolled_to(page, MELT * 3 // 8)
     between = await box_of(page.locator("#talk"))
-    assert not a_circle(between) and not a_bar(between)
+    assert not a_circle(between)
+    assert not a_bar(between)
     # The scroll does not move; the preference does.
     await page.emulate_media(reduced_motion="reduce")
     await page.wait_for_function("document.getElementById('hero').style.getPropertyValue('--melt') === '0'")
@@ -941,11 +902,14 @@ async def test_the_call_button_is_there_when_a_view_of_the_app_fails_to_load(bro
     # The app says on its face that it has no views, and the call is still there to be made.
     await expect(page.locator("#views")).to_be_hidden()
     await expect(page.get_by_role("button", name="Connect")).to_be_visible()
-    assert len(browser.faults) == 1 and "uncaught" in browser.faults[0]
+    assert len(browser.faults) == 1
+    assert "uncaught" in browser.faults[0]
     browser.faults.clear()
 
 
-async def test_the_melt_can_finish_on_a_screen_as_tall_as_a_phones_whatever_the_call_view_holds(browser: Opened, hands: Hands) -> None:
+async def test_the_melt_can_finish_on_a_screen_as_tall_as_a_phones_whatever_the_call_view_holds(
+    browser: Opened, hands: Hands
+) -> None:
     page = await on_the_call(browser, hands, screen={"width": 390, "height": 664})
     # The view holds little: the brain idle, the transcript hidden. The document is still the screen and MELT long.
     assert await page.evaluate("document.documentElement.scrollHeight") >= 664 + MELT

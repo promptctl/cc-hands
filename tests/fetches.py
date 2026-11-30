@@ -26,16 +26,15 @@ import pytest
 from huggingface_hub.errors import RevisionResolutionError
 from huggingface_hub.utils.tqdm import disable_progress_bars
 from mlx_audio.utils import get_model_path
+from npm_registry import REGISTRY
+from sentences import INSTALL_FAILURES, PUNKT_TAB, install
 
 from hands.brain import pinned
 from hands.clock import SYSTEM
-from hands.voice import dtln, engaged, streaming, transcription, voiceprints
-from hands.voice import ortweb
+from hands.voice import dtln, engaged, ortweb, streaming, transcription, voiceprints
 from hands.voice.pinnedfile import Mismatch, Release, Unserved
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Pretrained
-from npm_registry import REGISTRY
-from sentences import INSTALL_FAILURES, PUNKT_TAB, install
 
 # The canonical mock of Anthropic's API the brain's end-to-end tests run against, at the release they were written
 # against. Moving it is one commit, and CI's cache of it is keyed on it.
@@ -104,10 +103,21 @@ class Fetches:
     @staticmethod
     def read(text: str) -> "Fetches":
         read = json.loads(text)
-        return Fetches(Path(read["nltk_data"]), Path(read["wake_word"]), Path(read["claude_code"]), Path(read["mock"]), Path(read["dtln"]), Path(read["runtime"]), read["machine"], read["unit"])
+        return Fetches(
+            Path(read["nltk_data"]),
+            Path(read["wake_word"]),
+            Path(read["claude_code"]),
+            Path(read["mock"]),
+            Path(read["dtln"]),
+            Path(read["runtime"]),
+            read["machine"],
+            read["unit"],
+        )
 
 
-def fetching[T](write: Callable[[str], object], what: str, failures: tuple[type[Exception], ...], fetch: Callable[[], T]) -> T:
+def fetching[T](
+    write: Callable[[str], object], what: str, failures: tuple[type[Exception], ...], fetch: Callable[[], T]
+) -> T:
     """What `fetch` gave, `what` it is written as it starts and how long it took once it is done, so a fetch that hangs
     is the one named last. [LAW:no-silent-failure] one that fails as a fetch does, in one of its `failures`, stops the
     run before any test, naming what it could not fetch and why, never a test timed out on it; anything else is a
@@ -129,7 +139,9 @@ def installed_mock(binary: Path, machine: Mapping[str, str]) -> Path:
     caches, the one fetch that is."""
     if not binary.is_file():
         binary.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["go", "install", f"{MOCK_MODULE}@{MOCK_RELEASE}"], check=True, env={**machine, "GOBIN": str(binary.parent)})
+        subprocess.run(
+            ["go", "install", f"{MOCK_MODULE}@{MOCK_RELEASE}"], check=True, env={**machine, "GOBIN": str(binary.parent)}
+        )
     return binary
 
 
@@ -137,19 +149,54 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
     """Every fetch the run makes, as `fetches` says, each named by `write` as it goes."""
     # The line each fetch writes says what the run is fetching; the hub's bars would break it.
     disable_progress_bars()
-    fetching(write, f"NLTK's punkt_tab sentence tokenizer at {PUNKT_TAB.sha256[:12]}", INSTALL_FAILURES, partial(asyncio.run, install(PUNKT_TAB, fetches.nltk_data, partial(pinned.download, pinned.STALL_SECONDS))))
+    fetching(
+        write,
+        f"NLTK's punkt_tab sentence tokenizer at {PUNKT_TAB.sha256[:12]}",
+        INSTALL_FAILURES,
+        partial(asyncio.run, install(PUNKT_TAB, fetches.nltk_data, partial(pinned.download, pinned.STALL_SECONDS))),
+    )
     if fetches.unit:
         return
-    fetching(write, f"DTLN-aec's models at {dtln.REVISION[:12]}", (OSError, HTTPException, Mismatch), partial(dtln.fetched, fetches.dtln))
+    fetching(
+        write,
+        f"DTLN-aec's models at {dtln.REVISION[:12]}",
+        (OSError, HTTPException, Mismatch),
+        partial(dtln.fetched, fetches.dtln),
+    )
     for weights in WEIGHTS:
         # The hub's failures are its client's, its own OSErrors, and a revision it could not resolve with nothing in the cache.
-        fetching(write, f"{weights.what} from the Hugging Face hub", (httpx.HTTPError, OSError, RevisionResolutionError), weights.fetch)
+        fetching(
+            write,
+            f"{weights.what} from the Hugging Face hub",
+            (httpx.HTTPError, OSError, RevisionResolutionError),
+            weights.fetch,
+        )
     for word in WAKE_WORDS:
-        fetching(write, f"the {word.phrase} wake word's models", (Unserved,), partial(asyncio.run, WakeModels(fetches.wake_word, SYSTEM).ensured(word)))
+        fetching(
+            write,
+            f"the {word.phrase} wake word's models",
+            (Unserved,),
+            partial(asyncio.run, WakeModels(fetches.wake_word, SYSTEM).ensured(word)),
+        )
     # The runtime the phone's page runs the wake word on, which its page test has the page fetch from hands.
-    fetching(write, f"ONNX Runtime Web {ortweb.VERSION}", (Unserved,), partial(asyncio.run, Release(fetches.runtime, SYSTEM).ensured(file.pin for file in ortweb.FILES)))
-    fetching(write, f"Claude Code {pinned.PIN.version} from npm", (pinned.Uninstallable,), partial(asyncio.run, pinned.install(fetches.claude_code, pinned.PIN, REGISTRY)))
-    fetching(write, f"{MOCK_MODULE}@{MOCK_RELEASE}", (subprocess.CalledProcessError, OSError), partial(installed_mock, fetches.mock_binary(), fetches.machine))
+    fetching(
+        write,
+        f"ONNX Runtime Web {ortweb.VERSION}",
+        (Unserved,),
+        partial(asyncio.run, Release(fetches.runtime, SYSTEM).ensured(file.pin for file in ortweb.FILES)),
+    )
+    fetching(
+        write,
+        f"Claude Code {pinned.PIN.version} from npm",
+        (pinned.Uninstallable,),
+        partial(asyncio.run, pinned.install(fetches.claude_code, pinned.PIN, REGISTRY)),
+    )
+    fetching(
+        write,
+        f"{MOCK_MODULE}@{MOCK_RELEASE}",
+        (subprocess.CalledProcessError, OSError),
+        partial(installed_mock, fetches.mock_binary(), fetches.machine),
+    )
 
 
 # The exit of a fetch process that could not fetch something, having said what and why: sysexits' "service unavailable",

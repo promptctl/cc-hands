@@ -22,11 +22,17 @@ URL = "https://example.test/pinned"
 PIN = Pin("model.bin", URL, DIGEST, "revision 1")
 
 
-def test_a_file_that_is_not_there_is_fetched_whole_from_its_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_file_that_is_not_there_is_fetched_whole_from_its_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     network = Network(monkeypatch, BODY)
     kept = fetched(tmp_path, PIN)
     assert kept == Kept(tmp_path / "model.bin", "fetched")
-    assert (kept.path.read_bytes(), network.asked, [each.name for each in tmp_path.iterdir()]) == (BODY, [URL], ["model.bin"])
+    assert (kept.path.read_bytes(), network.asked, [each.name for each in tmp_path.iterdir()]) == (
+        BODY,
+        [URL],
+        ["model.bin"],
+    )
 
 
 def test_a_file_there_with_the_digest_is_kept_and_not_fetched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -36,14 +42,18 @@ def test_a_file_there_with_the_digest_is_kept_and_not_fetched(tmp_path: Path, mo
     assert network.asked == []
 
 
-def test_a_file_there_without_the_digest_is_fetched_again_and_said_to_have_been_replaced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_file_there_without_the_digest_is_fetched_again_and_said_to_have_been_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     (tmp_path / "model.bin").write_bytes(b"changed on disk")
     network = Network(monkeypatch, BODY)
     kept = fetched(tmp_path, PIN)
     assert (kept.how, kept.path.read_bytes(), network.asked) == ("replaced", BODY, [URL])
 
 
-def test_a_download_that_is_not_the_pinned_file_is_refused_with_its_name_where_it_is_from_and_both_digests_and_leaves_no_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_download_that_is_not_the_pinned_file_is_refused_with_its_name_where_it_is_from_and_both_digests_and_leaves_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     Network(monkeypatch, b"other bytes")
     with pytest.raises(Mismatch) as refused:
         fetched(tmp_path, PIN)
@@ -52,12 +62,14 @@ def test_a_download_that_is_not_the_pinned_file_is_refused_with_its_name_where_i
     assert list(tmp_path.iterdir()) == []
 
 
-def test_a_file_that_cannot_be_put_in_its_place_leaves_no_part_file_behind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_file_that_cannot_be_put_in_its_place_leaves_no_part_file_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     Network(monkeypatch, BODY)
     # A directory in the file's place cannot be written over.
     (tmp_path / "model.bin").mkdir()
     (tmp_path / "model.bin" / "in the way").write_bytes(b"x")
-    with pytest.raises(OSError):
+    with pytest.raises(IsADirectoryError, match="Is a directory"):
         fetched(tmp_path, PIN)
     assert [each.name for each in tmp_path.iterdir()] == ["model.bin"]
 
@@ -93,30 +105,43 @@ async def test_a_held_file_that_has_gone_from_the_directory_is_fetched_again(tmp
 
 # Bytes that are not the pinned ones, an address the server refuses, and a directory hands may not write would be the
 # same fetched again; the network's failures, a read cut short, one that took too long, and the server's own may pass.
-@pytest.mark.parametrize(("failure", "passing"), [
-    (Mismatch("second.bin at release 2 is aaa, not the bbb pinned"), False),
-    (urllib.error.HTTPError("https://example.invalid/second.bin", 404, "Not Found", Message(), None), False),
-    (PermissionError("the directory is read-only"), False),
-    (urllib.error.URLError("the network is down"), True),
-    (urllib.error.HTTPError("https://example.invalid/second.bin", 503, "Service Unavailable", Message(), None), True),
-    (urllib.error.HTTPError("https://example.invalid/second.bin", 429, "Too Many Requests", Message(), None), True),
-    (IncompleteRead(b"", 10), True),
-    (TimeoutError("took too long"), True),
-])
-async def test_a_fetch_that_fails_is_unserved_with_the_reason_and_whether_it_may_pass_and_the_next_ask_fetches_again(tmp_path: Path, failure: Exception, passing: bool) -> None:
+@pytest.mark.parametrize(
+    ("failure", "passing"),
+    [
+        (Mismatch("second.bin at release 2 is aaa, not the bbb pinned"), False),
+        (urllib.error.HTTPError("https://example.invalid/second.bin", 404, "Not Found", Message(), None), False),
+        (PermissionError("the directory is read-only"), False),
+        (urllib.error.URLError("the network is down"), True),
+        (
+            urllib.error.HTTPError("https://example.invalid/second.bin", 503, "Service Unavailable", Message(), None),
+            True,
+        ),
+        (urllib.error.HTTPError("https://example.invalid/second.bin", 429, "Too Many Requests", Message(), None), True),
+        (IncompleteRead(b"", 10), True),
+        (TimeoutError("took too long"), True),
+    ],
+)
+async def test_a_fetch_that_fails_is_unserved_with_the_reason_and_whether_it_may_pass_and_the_next_ask_fetches_again(
+    tmp_path: Path, failure: Exception, passing: bool
+) -> None:
     fetching = Fetching()
     release = Release(tmp_path, VirtualClock(), fetching)
     fetching.failure = failure
     with pytest.raises(Unserved) as unserved:
         await release.path(SECOND)
-    assert (str(unserved.value).startswith("hands cannot get release 2's second.bin: "), str(failure) in str(unserved.value)) == (True, True)
+    assert (
+        str(unserved.value).startswith("hands cannot get release 2's second.bin: "),
+        str(failure) in str(unserved.value),
+    ) == (True, True)
     assert unserved.value.passing is passing
     fetching.failure = None
     assert (await release.path(SECOND)).path == tmp_path / "second.bin"
     assert len(fetching.calls) == 2
 
 
-async def test_a_fetch_that_outlasts_its_deadline_is_unserved_naming_the_deadline_and_the_next_ask_fetches_again(tmp_path: Path) -> None:
+async def test_a_fetch_that_outlasts_its_deadline_is_unserved_naming_the_deadline_and_the_next_ask_fetches_again(
+    tmp_path: Path,
+) -> None:
     clock = VirtualClock()
     fetching = Fetching()
     fetching.release.clear()
@@ -124,7 +149,9 @@ async def test_a_fetch_that_outlasts_its_deadline_is_unserved_naming_the_deadlin
     asking = asyncio.create_task(release.path(FIRST))
     await fetching.begun.wait()
     clock.advance(pinnedfile.FETCH_DEADLINE + 1)
-    with pytest.raises(Unserved, match=f"hands cannot get release 2's first.bin: it took more than {pinnedfile.FETCH_DEADLINE} s"):
+    with pytest.raises(
+        Unserved, match=f"hands cannot get release 2's first.bin: it took more than {pinnedfile.FETCH_DEADLINE} s"
+    ):
         await asking
     # The fetch is told to give up, and the lock is let go, so an ask after it is not held behind it.
     assert fetching.stops[0].is_set()
@@ -135,7 +162,7 @@ async def test_a_fetch_that_outlasts_its_deadline_is_unserved_naming_the_deadlin
 async def test_a_directory_that_cannot_be_made_is_unserved_naming_why(tmp_path: Path) -> None:
     blocked = tmp_path / "a file"
     blocked.write_bytes(b"in the way")
-    with pytest.raises(Unserved, match="hands cannot get release 2's first.bin: "):
+    with pytest.raises(Unserved, match=r"hands cannot get release 2's first\.bin: "):
         await Release(blocked / "under it", VirtualClock(), Fetching()).path(FIRST)
 
 

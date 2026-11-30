@@ -52,4 +52,4 @@ def drill(parts: tuple[Segment, ...], depth: int) -> Drilled:
     rung = min(depth, len(LADDER) - 1)
     below = min(rung + 1, len(LADDER) - 1)
     told = tuple((segment.topic.name, LADDER[rung](segment)) for segment in parts)
-    return Drilled(told, any(LADDER[below](segment) != text for segment, (_, text) in zip(parts, told)))
+    return Drilled(told, any(LADDER[below](segment) != text for segment, (_, text) in zip(parts, told, strict=True)))

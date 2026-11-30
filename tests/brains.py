@@ -3,8 +3,8 @@
 from collections.abc import Sequence
 
 import pytest
-
 from conftest import events
+
 from hands.brain.process import Asked, Brain
 from hands.core.session import Held
 from hands.sessions.audit import Entry
@@ -18,11 +18,14 @@ def unasked(asked: Asked) -> None:
 
 def permissions(recorded: Sequence[Entry]) -> list[tuple[Fact, Fact, Fact]]:
     """The permissions the brain's setup asked about, as the log says each was settled."""
-    return [(event.facts["prompt"], event.facts["tool"], event.facts["decision"]) for event in events(recorded, "brain.permission")]
+    return [
+        (event.facts["prompt"], event.facts["tool"], event.facts["decision"])
+        for event in events(recorded, "brain.permission")
+    ]
 
 
 def dialogs(brain: Brain) -> tuple[Held, ...]:
     """The dialogs the brain's model holds."""
-    held = brain._modelled()  # pyright: ignore[reportPrivateUsage]
+    held = brain._modelled()
     assert held is not None
     return held.dialogs

@@ -8,13 +8,13 @@ import signal
 from pathlib import Path
 
 import pytest
-
 from conftest import settled, taken
 from fakechildren import FakeChildren, exited
 from fakeprocesses import KILL, LAUNCHD, PROC_PID, FakeProcesses, Group, RefusingTable, Running, processes
 from fakepseudoterminals import FakePseudoterminals, Shows
+
 from hands.brain.configdir import Unstartable
-from hands.brain.process import PANE_ENDED, PANE_LOOK_SECONDS, InTmux, Unkilled, Wrote, _brain_of, _child_of  # pyright: ignore[reportPrivateUsage]
+from hands.brain.process import PANE_ENDED, PANE_LOOK_SECONDS, InTmux, Unkilled, Wrote, _brain_of, _child_of
 from hands.sessions.child import NeverStarted
 from hands.sessions.processes import START_SLACK_SECONDS, parse_pid
 from hands.sessions.pseudoterminal import STOP_SECONDS
@@ -43,11 +43,25 @@ async def _pane(clock: VirtualClock, workspace: Path, table: FakeProcesses, code
     it is stopped with None."""
     client = await FakePseudoterminals({"/bin/sh": Shows(lambda _asked: "", code)}).start(["/bin/sh"], workspace, {})
     assert not isinstance(client, NeverStarted)
-    return InTmux(FakeChildren(clock, {"tmux": exited(0)}), table, client, "tmux", workspace / "default", "hands-brain-pane", workspace)
+    return InTmux(
+        FakeChildren(clock, {"tmux": exited(0)}),
+        table,
+        client,
+        "tmux",
+        workspace / "default",
+        "hands-brain-pane",
+        workspace,
+    )
 
 
-@pytest.mark.parametrize("since", [-1.0, START_SLACK_SECONDS / 2], ids=["started before it wrote its pid", "started within the slack of its write"])
-async def test_a_pane_whose_shell_still_runs_ends_with_the_status_the_shell_writes(tmp_path: Path, since: float) -> None:
+@pytest.mark.parametrize(
+    "since",
+    [-1.0, START_SLACK_SECONDS / 2],
+    ids=["started before it wrote its pid", "started within the slack of its write"],
+)
+async def test_a_pane_whose_shell_still_runs_ends_with_the_status_the_shell_writes(
+    tmp_path: Path, since: float
+) -> None:
     clock = VirtualClock()
     table = processes(Running(SHELL, start=_written(tmp_path) + since))
     pane = await _pane(clock, tmp_path, table, 0)
@@ -59,8 +73,18 @@ async def test_a_pane_whose_shell_still_runs_ends_with_the_status_the_shell_writ
     assert await pane.exit == 3
 
 
-@pytest.mark.parametrize("shell", ["taken", "gone", "unwritten"], ids=["its pid taken by a process started after the shell wrote it", "its pid no process's", "its pid never written"])
-async def test_a_pane_whose_shell_has_ended_without_a_status_has_ended_as_its_session_was(tmp_path: Path, shell: str) -> None:
+@pytest.mark.parametrize(
+    "shell",
+    ["taken", "gone", "unwritten"],
+    ids=[
+        "its pid taken by a process started after the shell wrote it",
+        "its pid no process's",
+        "its pid never written",
+    ],
+)
+async def test_a_pane_whose_shell_has_ended_without_a_status_has_ended_as_its_session_was(
+    tmp_path: Path, shell: str
+) -> None:
     table = processes()
     if shell != "unwritten":
         # Written a minute ago: a process started half a minute ago started after the shell wrote it, though before the
@@ -70,10 +94,13 @@ async def test_a_pane_whose_shell_has_ended_without_a_status_has_ended_as_its_se
             table.add(Running(SHELL, start=written_at + 30))
     pane = await _pane(VirtualClock(), tmp_path, table, 0)
     await settled()
-    assert pane.exit.done() and pane.exit.result() == PANE_ENDED
+    assert pane.exit.done()
+    assert pane.exit.result() == PANE_ENDED
 
 
-async def test_a_pane_whose_shell_the_kernel_will_not_look_at_says_so_once_and_waits_for_its_status(tmp_path: Path, errors: list[str]) -> None:
+async def test_a_pane_whose_shell_the_kernel_will_not_look_at_says_so_once_and_waits_for_its_status(
+    tmp_path: Path, errors: list[str]
+) -> None:
     clock = VirtualClock()
     table = processes(Running(SHELL, start=_written(tmp_path) - 1, refused={PROC_PID: errno.EPERM}))
     pane = await _pane(clock, tmp_path, table, 0)
@@ -87,9 +114,15 @@ async def test_a_pane_whose_shell_the_kernel_will_not_look_at_says_so_once_and_w
     assert await pane.exit == 3
 
 
-async def test_a_pane_not_ended_within_its_stop_has_the_group_its_shell_leads_killed_and_ends_then(tmp_path: Path) -> None:
+async def test_a_pane_not_ended_within_its_stop_has_the_group_its_shell_leads_killed_and_ends_then(
+    tmp_path: Path,
+) -> None:
     clock = VirtualClock()
-    table = processes(Running(SHELL, start=_written(tmp_path) - 1), Running(FRITTER, parent=SHELL, leader=SHELL), Running(CLAUDE, parent=FRITTER))
+    table = processes(
+        Running(SHELL, start=_written(tmp_path) - 1),
+        Running(FRITTER, parent=SHELL, leader=SHELL),
+        Running(CLAUDE, parent=FRITTER),
+    )
     pane = await _pane(clock, tmp_path, table, None)
     stopping = asyncio.ensure_future(pane.stop())
     # Its client stopped and its session ended, the pane is waited on for its stop, while the shell runs on.
@@ -99,10 +132,17 @@ async def test_a_pane_not_ended_within_its_stop_has_the_group_its_shell_leads_ki
     await clock.sleeping(STOP_SECONDS + PANE_LOOK_SECONDS)
     clock.advance_to(STOP_SECONDS + PANE_LOOK_SECONDS)
     # The shell and fritter, in its group, are killed; the brain, on a terminal of its own, is fritter's to end.
-    assert (await stopping, table.signalled, sorted(table.running), pane.exit.result()) == ("killed", [(Group(SHELL), signal.SIGKILL)], [LAUNCHD, CLAUDE], PANE_ENDED)
+    assert (await stopping, table.signalled, sorted(table.running), pane.exit.result()) == (
+        "killed",
+        [(Group(SHELL), signal.SIGKILL)],
+        [LAUNCHD, CLAUDE],
+        PANE_ENDED,
+    )
 
 
-async def test_a_pane_whose_shell_ended_and_whose_pid_another_process_took_as_its_stop_ran_out_kills_no_group(tmp_path: Path) -> None:
+async def test_a_pane_whose_shell_ended_and_whose_pid_another_process_took_as_its_stop_ran_out_kills_no_group(
+    tmp_path: Path,
+) -> None:
     clock = VirtualClock()
     written_at = _written(tmp_path)
     table = processes(Running(SHELL, start=written_at - 1))
@@ -124,12 +164,22 @@ async def test_a_pane_whose_shell_ended_and_whose_pid_another_process_took_as_it
 @pytest.mark.parametrize(
     ("refused", "reason", "said"),
     [
-        ({KILL: errno.EPERM}, f"its shell's group ({SHELL}) could not be killed: [Errno 1] Operation not permitted", []),
-        ({PROC_PID: errno.EPERM}, f"whether its shell ({SHELL}) still runs could not be read, so its group was not killed: [Errno 1] sysctl could not say when pid {SHELL} started: Operation not permitted", [WAITED]),
+        (
+            {KILL: errno.EPERM},
+            f"its shell's group ({SHELL}) could not be killed: [Errno 1] Operation not permitted",
+            [],
+        ),
+        (
+            {PROC_PID: errno.EPERM},
+            f"whether its shell ({SHELL}) still runs could not be read, so its group was not killed: [Errno 1] sysctl could not say when pid {SHELL} started: Operation not permitted",
+            [WAITED],
+        ),
     ],
     ids=["its kill refused", "a look at its shell refused"],
 )
-async def test_a_pane_that_could_not_be_killed_is_let_go_of_unended_its_stop_saying_why(tmp_path: Path, errors: list[str], refused: dict[str, int], reason: str, said: list[str]) -> None:
+async def test_a_pane_that_could_not_be_killed_is_let_go_of_unended_its_stop_saying_why(
+    tmp_path: Path, errors: list[str], refused: dict[str, int], reason: str, said: list[str]
+) -> None:
     clock = VirtualClock()
     table = processes(Running(SHELL, start=_written(tmp_path) - 1, refused=refused))
     pane = await _pane(clock, tmp_path, table, None)
@@ -137,7 +187,12 @@ async def test_a_pane_that_could_not_be_killed_is_let_go_of_unended_its_stop_say
     await clock.scheduled(STOP_SECONDS)
     clock.advance_to(STOP_SECONDS)
     # Its shell runs on, and its exit is that hands let go of it.
-    assert (await stopping, table.signalled, pane.exit.result(), taken(errors)) == (Unkilled(reason), [], Unkilled(reason), said)
+    assert (await stopping, table.signalled, pane.exit.result(), taken(errors)) == (
+        Unkilled(reason),
+        [],
+        Unkilled(reason),
+        said,
+    )
 
 
 async def test_a_pane_whose_shell_is_gone_while_fritter_runs_in_its_group_has_the_group_killed(tmp_path: Path) -> None:
@@ -146,7 +201,11 @@ async def test_a_pane_whose_shell_is_gone_while_fritter_runs_in_its_group_has_th
     table = processes(Running(FRITTER, parent=LAUNCHD, leader=SHELL))
     pane = await _pane(VirtualClock(), tmp_path, table, None)
     try:
-        assert (pane._kill(), table.signalled, sorted(table.running)) == ("killed", [(Group(SHELL), signal.SIGKILL)], [LAUNCHD])  # pyright: ignore[reportPrivateUsage]
+        assert (pane._kill(), table.signalled, sorted(table.running)) == (
+            "killed",
+            [(Group(SHELL), signal.SIGKILL)],
+            [LAUNCHD],
+        )
     finally:
         # Its client runs on, which the pane's end waits on.
         pane.exit.cancel()
@@ -154,18 +213,47 @@ async def test_a_pane_whose_shell_is_gone_while_fritter_runs_in_its_group_has_th
 
 async def test_the_brain_is_the_process_fritter_started_while_fritter_is_the_process_that_wrote_its_pid() -> None:
     fritter = Wrote(parse_pid(FRITTER), 1000.0)
-    assert await _brain_of(processes(Running(FRITTER, parent=SHELL, start=999.0), Running(CLAUDE, parent=FRITTER)), fritter) == CLAUDE
+    assert (
+        await _brain_of(
+            processes(Running(FRITTER, parent=SHELL, start=999.0), Running(CLAUDE, parent=FRITTER)), fritter
+        )
+        == CLAUDE
+    )
     # A later process that took fritter's pid started none of the brain's.
-    assert await _brain_of(processes(Running(FRITTER, parent=SHELL, start=1060.0), Running(CLAUDE, parent=FRITTER)), fritter) is None
+    assert (
+        await _brain_of(
+            processes(Running(FRITTER, parent=SHELL, start=1060.0), Running(CLAUDE, parent=FRITTER)), fritter
+        )
+        is None
+    )
     # What the kernel refused to say fails the start, at once.
-    with pytest.raises(Unstartable, match=r"the brain fritter started could not be found: the processes could not be read: \[Errno 1\] kern.proc.all could not be read: Operation not permitted"):
+    with pytest.raises(
+        Unstartable,
+        match=r"the brain fritter started could not be found: the processes could not be read: \[Errno 1\] kern.proc.all could not be read: Operation not permitted",
+    ):
         await _brain_of(RefusingTable({}), fritter)
-    with pytest.raises(Unstartable, match=rf"whether fritter \({FRITTER}\) still runs could not be read: \[Errno 1\] sysctl could not say when pid {FRITTER} started: Operation not permitted"):
-        await _brain_of(processes(Running(FRITTER, parent=SHELL, start=999.0, refused={PROC_PID: errno.EPERM}), Running(CLAUDE, parent=FRITTER)), fritter)
+    with pytest.raises(
+        Unstartable,
+        match=rf"whether fritter \({FRITTER}\) still runs could not be read: \[Errno 1\] sysctl could not say when pid {FRITTER} started: Operation not permitted",
+    ):
+        await _brain_of(
+            processes(
+                Running(FRITTER, parent=SHELL, start=999.0, refused={PROC_PID: errno.EPERM}),
+                Running(CLAUDE, parent=FRITTER),
+            ),
+            fritter,
+        )
 
 
 def test_the_brain_is_the_one_process_the_table_says_fritter_started_and_several_are_refused_naming_each() -> None:
     assert _child_of(processes(Running(FRITTER, parent=SHELL)).table(), FRITTER) is None
-    assert _child_of(processes(Running(FRITTER, parent=SHELL), Running(CLAUDE, parent=FRITTER)).table(), FRITTER) == CLAUDE
+    assert (
+        _child_of(processes(Running(FRITTER, parent=SHELL), Running(CLAUDE, parent=FRITTER)).table(), FRITTER) == CLAUDE
+    )
     with pytest.raises(Unstartable, match=f"{FRITTER} started 2 processes, {CLAUDE}, 5003, where the brain is one"):
-        _child_of(processes(Running(FRITTER, parent=SHELL), Running(5003, parent=FRITTER), Running(CLAUDE, parent=FRITTER)).table(), FRITTER)
+        _child_of(
+            processes(
+                Running(FRITTER, parent=SHELL), Running(5003, parent=FRITTER), Running(CLAUDE, parent=FRITTER)
+            ).table(),
+            FRITTER,
+        )

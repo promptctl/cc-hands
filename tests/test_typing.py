@@ -94,25 +94,41 @@ def test_a_type_effect_is_typed_behind_a_space(short_dir: Path) -> None:
 @pytest.mark.parametrize(
     ("input", "sent"),
     [
-        (Command(CommandName("model"), PromptText("opus")), {"pid": 4242, "kind": "command", "command": "/model", "text": "opus"}),
+        (
+            Command(CommandName("model"), PromptText("opus")),
+            {"pid": 4242, "kind": "command", "command": "/model", "text": "opus"},
+        ),
         (Command(CommandName("clear"), None), {"pid": 4242, "kind": "command", "command": "/clear", "text": ""}),
         (Key("escape"), {"pid": 4242, "kind": "key", "key": "escape"}),
     ],
 )
-def test_a_command_is_typed_as_itself_and_a_key_is_pressed(input: Input, sent: dict[str, object], short_dir: Path) -> None:
+def test_a_command_is_typed_as_itself_and_a_key_is_pressed(
+    input: Input, sent: dict[str, object], short_dir: Path
+) -> None:
     path = short_dir / "f.sock"
-    assert asked(path, b'{"ok":true}\n', lambda _: asyncio.run(FritterSockets().type(Fritter(path, pid=4242), input))) == sent
+    assert (
+        asked(path, b'{"ok":true}\n', lambda _: asyncio.run(FritterSockets().type(Fritter(path, pid=4242), input)))
+        == sent
+    )
 
 
 @pytest.mark.outside
 def test_a_named_key_is_sent_as_a_key_and_never_as_text(short_dir: Path) -> None:
-    assert asked(short_dir / "f.sock", b'{"ok":true}\n', lambda t: t.press("escape")) == {"pid": 4242, "kind": "key", "key": "escape"}
+    assert asked(short_dir / "f.sock", b'{"ok":true}\n', lambda t: t.press("escape")) == {
+        "pid": 4242,
+        "kind": "key",
+        "key": "escape",
+    }
 
 
 @pytest.mark.outside
 def test_a_no_is_raised_as_untyped_with_what_fritter_said(short_dir: Path) -> None:
     with pytest.raises(Untyped, match="no key named f13"):
-        asked(short_dir / "f.sock", b'{"ok":false,"reason":"no key named f13"}\n', lambda t: t.type(PromptText("hello"), "enter"))
+        asked(
+            short_dir / "f.sock",
+            b'{"ok":false,"reason":"no key named f13"}\n',
+            lambda t: t.type(PromptText("hello"), "enter"),
+        )
 
 
 @pytest.mark.outside
@@ -124,7 +140,9 @@ def test_a_no_is_raised_as_untyped_with_what_fritter_said(short_dir: Path) -> No
         (b"", "hung up without saying whether it did"),
     ],
 )
-def test_anything_but_a_yes_or_a_no_is_raised_as_maybe_typed_with_what_fritter_said(short_dir: Path, answer: bytes, says: str) -> None:
+def test_anything_but_a_yes_or_a_no_is_raised_as_maybe_typed_with_what_fritter_said(
+    short_dir: Path, answer: bytes, says: str
+) -> None:
     # fritter had the request: whatever it said after, it may have typed it.
     with pytest.raises(Unconfirmed, match=re.escape(says)):
         asked(short_dir / "f.sock", answer, lambda t: t.type(PromptText("hello"), "enter"))

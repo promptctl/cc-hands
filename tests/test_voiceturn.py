@@ -12,7 +12,27 @@ from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice import voiceturn
 from hands.voice.turnlife import Life
-from hands.voice.voiceturn import Ended, Going, Judging, MaxSpeechTimeout, NoInputTimeout, Speaking, SpeechStarted, SpeechStarting, SpeechStopped, Told, Turn, TurnEnded, TurnId, Waiting, asked, closed, deadlines, opened, step
+from hands.voice.voiceturn import (
+    Ended,
+    Going,
+    Judging,
+    MaxSpeechTimeout,
+    NoInputTimeout,
+    Speaking,
+    SpeechStarted,
+    SpeechStarting,
+    SpeechStopped,
+    Told,
+    Turn,
+    TurnEnded,
+    TurnId,
+    Waiting,
+    asked,
+    closed,
+    deadlines,
+    opened,
+    step,
+)
 
 # Turn 1, opened at 1.0, and the turn the owner opened after it, which names itself apart from it.
 FIRST = TurnId(1)
@@ -53,7 +73,9 @@ SPEAKING = Speaking(FIRST, 1.0)
         (Speaking(NEXT, 1.0), MaxSpeechTimeout(FIRST), Going(Speaking(NEXT, 1.0))),
     ],
 )
-def test_a_turn_told_something_goes_on_or_ends_by_the_one_table(turn: Turn, told: Told, after: Going | Judging | Ended) -> None:
+def test_a_turn_told_something_goes_on_or_ends_by_the_one_table(
+    turn: Turn, told: Told, after: Going | Judging | Ended
+) -> None:
     assert step(turn, told) == after
 
 
@@ -148,7 +170,8 @@ class Owner:
 async def test_speech_judged_complete_ends_its_turn_and_clears_smart_turn() -> None:
     owner = Owner(VirtualClock(), ScriptedEars([True]))
     await owner.hear(b"s", b"S", b"q")
-    assert owner.ended == [Ended("stop", FIRST)] and owner.turn is None
+    assert owner.ended == [Ended("stop", FIRST)]
+    assert owner.turn is None
     assert owner.ears.cleared == 1
     assert [event.event for event in owner.events] == ["owner.judged"]
 
@@ -156,7 +179,8 @@ async def test_speech_judged_complete_ends_its_turn_and_clears_smart_turn() -> N
 async def test_a_pause_judged_a_thought_still_going_holds_the_turn_until_the_silence_after_it_ends_it() -> None:
     owner = Owner(VirtualClock(), ScriptedEars([False]))
     await owner.hear(b"s", b"S", b"q")
-    assert owner.ended == [] and owner.turn == Speaking(FIRST, 0.0)
+    assert owner.ended == []
+    assert owner.turn == Speaking(FIRST, 0.0)
     await owner.hear(b"x")
     assert owner.ended == [Ended("stop", FIRST)]
 
@@ -164,9 +188,12 @@ async def test_a_pause_judged_a_thought_still_going_holds_the_turn_until_the_sil
 async def test_a_silence_with_no_turn_open_says_nothing() -> None:
     owner = Owner(VirtualClock(), ScriptedEars([]))
     detected = await owner.life.hear(b"x", True, None)
-    assert detected.silence is None and detected.told() == ()
+    assert detected.silence is None
+    assert detected.told() == ()
     await owner.hear(b"x")
-    assert owner.ended == [] and owner.turn is None and owner.ears.cleared == 0
+    assert owner.ended == []
+    assert owner.turn is None
+    assert owner.ears.cleared == 0
 
 
 async def test_a_wake_nothing_is_asked_after_is_dropped_when_the_ask_runs_out(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -179,7 +206,8 @@ async def test_a_wake_nothing_is_asked_after_is_dropped_when_the_ask_runs_out(mo
     await clock.scheduled(1.0 + voiceturn.NO_INPUT_SECONDS)
     clock.advance_to(1.0 + voiceturn.NO_INPUT_SECONDS)
     await owner.due()
-    assert owner.ended == [Ended("drop", FIRST)] and owner.ears.cleared == 1
+    assert owner.ended == [Ended("drop", FIRST)]
+    assert owner.ears.cleared == 1
 
 
 async def test_a_turn_open_to_the_limit_is_sent_as_it_stands(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -192,7 +220,8 @@ async def test_a_turn_open_to_the_limit_is_sent_as_it_stands(monkeypatch: pytest
     await clock.scheduled(3.0)
     clock.advance_to(3.0)
     await owner.due()
-    assert owner.ended == [Ended("timeout", FIRST)] and owner.ears.cleared == 1
+    assert owner.ended == [Ended("timeout", FIRST)]
+    assert owner.ears.cleared == 1
 
 
 async def test_a_wake_that_was_asked_after_is_not_dropped_when_the_ask_runs_out() -> None:
@@ -203,7 +232,8 @@ async def test_a_wake_that_was_asked_after_is_not_dropped_when_the_ask_runs_out(
     await clock.scheduled(1.0 + voiceturn.NO_INPUT_SECONDS)
     clock.advance_to(1.0 + voiceturn.NO_INPUT_SECONDS)
     await owner.due()
-    assert owner.ended == [] and owner.turn == SPEAKING
+    assert owner.ended == []
+    assert owner.turn == SPEAKING
 
 
 async def test_a_verdict_for_a_turn_the_gate_has_since_replaced_ends_nothing() -> None:
@@ -216,7 +246,8 @@ async def test_a_verdict_for_a_turn_the_gate_has_since_replaced_ends_nothing() -
     owner.move(second)
     owner.queue.append(TurnEnded("verdict", FIRST))
     await owner.run()
-    assert owner.ended == [] and owner.turn == second
+    assert owner.ended == []
+    assert owner.turn == second
     assert ears.cleared == 1
 
 
@@ -230,7 +261,8 @@ async def test_a_verdict_is_stepped_before_what_was_heard_while_smart_turn_thoug
     owner.queue.append(SpeechStarted(2.0))
     ears.thinking.set()
     await hearing
-    assert owner.ended == [Ended("stop", FIRST)] and owner.turn == Speaking(NEXT, 2.0)
+    assert owner.ended == [Ended("stop", FIRST)]
+    assert owner.turn == Speaking(NEXT, 2.0)
 
 
 async def test_the_models_are_refused_a_use_begun_beside_another() -> None:
@@ -244,7 +276,8 @@ async def test_the_models_are_refused_a_use_begun_beside_another() -> None:
     with pytest.raises(RuntimeError, match="asked to clear while they judge"):
         owner.life.moved(SPEAKING, None)
     ears.thinking.set()
-    assert await judging and list(owner.queue) == [TurnEnded("verdict", FIRST)]
+    assert await judging
+    assert list(owner.queue) == [TurnEnded("verdict", FIRST)]
     # What was refused left the models as the judge held them: free again once it is done.
     owner.life.moved(SPEAKING, None)
     assert ears.cleared == 1

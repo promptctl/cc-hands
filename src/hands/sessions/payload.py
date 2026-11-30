@@ -144,5 +144,8 @@ class Payload:
 def _decoded(raw: bytes) -> object:
     try:
         return json.loads(raw)
-    except (ValueError, RecursionError) as error:  # a JSONDecodeError or UnicodeDecodeError, an integer too long to read, or nesting too deep
+    except (
+        ValueError,
+        RecursionError,
+    ) as error:  # a JSONDecodeError or UnicodeDecodeError, an integer too long to read, or nesting too deep
         raise NotJson(f"not JSON: {error}") from error

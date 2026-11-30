@@ -229,7 +229,11 @@ def _by_body(request: "Request", looped: Kind) -> Kind:
     # message of a long history, and offers no tools in the body.
     newest = next((index for index in reversed(range(len(messages))) if cache_marked(messages[index])), None)
     # A request does not say whether its sender runs under stellar drift: it reads as what it reads as under each.
-    readings = {kind for stellar_drift in (False, True) if (kind := _marked_by(messages, newest, stellar_drift, looped)) is not None}
+    readings = {
+        kind
+        for stellar_drift in (False, True)
+        if (kind := _marked_by(messages, newest, stellar_drift, looped)) is not None
+    }
     match tuple(readings):
         case ():
             # Marked nowhere a loop or a fork marks: a call beside the loop.
@@ -239,10 +243,14 @@ def _by_body(request: "Request", looped: Kind) -> Kind:
         case _:
             # [LAW:no-silent-failure] a marker beside a reply of whitespace text, where the loop marks under one drift and
             # a fork under the other: one reading is Claude Code's, and the request does not say which.
-            return Unknown(f"a messages request to {request.model!r} that reads as {' or '.join(sorted(type(kind).__name__ for kind in readings))} by its sender's stellar drift")
+            return Unknown(
+                f"a messages request to {request.model!r} that reads as {' or '.join(sorted(type(kind).__name__ for kind in readings))} by its sender's stellar drift"
+            )
 
 
-def _marked_by(messages: Sequence["MessageParam"], newest: int | None, stellar_drift: bool, looped: Kind) -> Kind | None:
+def _marked_by(
+    messages: Sequence["MessageParam"], newest: int | None, stellar_drift: bool, looped: Kind
+) -> Kind | None:
     """Which request marks its newest marker where this one does, under a stellar drift: the loop, on its last carrier or
     on the system message closing its turn, the one it may mark (docs/claude-code-behavior.md, "loop markers"); a fork, on
     its fork point; None when neither does, which rules that drift out."""
@@ -264,7 +272,11 @@ def _turn(billing: Mapping[str, str]) -> MainTurn:
 
 def _billing(system: "Content | None") -> Mapping[str, str]:
     """The pairs of the billing line Claude Code opens its system prompt with; none when it has no such line."""
-    line = next((text for text in content_texts(system or ()) if text.startswith(BILLING_OPENING)), "").partition("\n")[0].removeprefix(BILLING_OPENING)
+    line = (
+        next((text for text in content_texts(system or ()) if text.startswith(BILLING_OPENING)), "")
+        .partition("\n")[0]
+        .removeprefix(BILLING_OPENING)
+    )
     pairs = (pair.strip().partition("=") for pair in line.split(";"))
     return {name: value for name, sep, value in pairs if sep}
 
@@ -389,10 +401,15 @@ def read_request(body: object) -> Request:
     system = _system(fields.get("system"))
     parsed = tuple(_message_param(index, message) for index, message in enumerate(cast(list[object], messages)))
     marker = fields.get("cache_control")
-    blocks = (*content_blocks(system or ()), *(block for message in parsed for block in content_blocks(message.content)))
+    blocks = (
+        *content_blocks(system or ()),
+        *(block for message in parsed for block in content_blocks(message.content)),
+    )
     if any(not isinstance(marked.get("cache_control", {}), Mapping) for marked in (fields, *blocks)):
         raise UnreadableRequest("a cache marker on it, its system prompt or a message is not an object")
-    rest = {term: value for term, value in fields.items() if term not in ("model", "system", "messages", "cache_control")}
+    rest = {
+        term: value for term, value in fields.items() if term not in ("model", "system", "messages", "cache_control")
+    }
     return Request(model, system, parsed, None if marker is None else cast(Mapping[str, object], marker), rest)
 
 
@@ -411,10 +428,14 @@ def _message_param(index: int, message: object) -> MessageParam:
     role = fields.get("role")
     match _ROLES.get(role) if isinstance(role, str) else None, _text_or_blocks(fields.get("content")):
         case str() as role, str() | tuple() as content if content != () or role == "system":
-            return MessageParam(role, content, {term: value for term, value in fields.items() if term not in ("role", "content")})
+            return MessageParam(
+                role, content, {term: value for term, value in fields.items() if term not in ("role", "content")}
+            )
         case _:
             # Never the message itself: it is the conversation, and this is said in a log.
-            raise UnreadableRequest(f"its messages.{index} is not a user, assistant or system message of text or blocks")
+            raise UnreadableRequest(
+                f"its messages.{index} is not a user, assistant or system message of text or blocks"
+            )
 
 
 def _text_or_blocks(content: object) -> Content | None:
@@ -441,7 +462,10 @@ def _carries(message: MessageParam, stellar_drift: bool) -> bool:
             return False
         case "user":
             # Ephemeral is no field on the wire: the continuation is told by its words, a block of its own that a merge keeps.
-            return not any(text.startswith(CONTINUATION_OPENING) and text.rstrip().endswith(CONTINUATION_CLOSING) for text in content_texts(message.content))
+            return not any(
+                text.startswith(CONTINUATION_OPENING) and text.rstrip().endswith(CONTINUATION_CLOSING)
+                for text in content_texts(message.content)
+            )
         case "assistant":
             return isinstance(message.content, str) or _markable_block(message.content[-1], stellar_drift)
 
@@ -501,7 +525,9 @@ def tool_answers(body: object) -> tuple[ToolAnswer, ...]:
     for turn, message in _turned(body):
         results = [item for item in _mappings(_blocks(message)) if item.get("type") == "tool_result"]
         answers.extend(
-            ToolAnswer(call, "".join(_texts(result)), result.get("is_error") is True, turn) for result in results if isinstance(call := result.get("tool_use_id"), str)
+            ToolAnswer(call, "".join(_texts(result)), result.get("is_error") is True, turn)
+            for result in results
+            if isinstance(call := result.get("tool_use_id"), str)
         )
     return tuple(answers)
 
@@ -518,7 +544,9 @@ def _turned(body: object) -> list[tuple[int, object]]:
     turn = -1
     for message in messages:
         # A turn opens with a prompt: a message from the user that answers no call.
-        turn += _role(message) == "user" and not any(item.get("type") == "tool_result" for item in _mappings(_blocks(message)))
+        turn += _role(message) == "user" and not any(
+            item.get("type") == "tool_result" for item in _mappings(_blocks(message))
+        )
         turned.append((turn, message))
     return turned
 
@@ -530,7 +558,9 @@ def tool_calls(body: object) -> Mapping[str, "ToolUse"]:
     return {
         call: ToolUse(call, name, cast(Mapping[str, object], given))
         for use in uses
-        if isinstance(call := use.get("id"), str) and isinstance(name := use.get("name"), str) and isinstance(given := use.get("input"), Mapping)
+        if isinstance(call := use.get("id"), str)
+        and isinstance(name := use.get("name"), str)
+        and isinstance(given := use.get("input"), Mapping)
     }
 
 
@@ -715,7 +745,9 @@ def parse(frame: Frame) -> WireEvent:
     if not isinstance(data, dict):
         return Unparsed(frame, "its data is not a JSON object")
     try:
-        return _event(frame.event, cast(dict[str, object], data)) or Unparsed(frame, f"no event is named {frame.event!r} with this data")
+        return _event(frame.event, cast(dict[str, object], data)) or Unparsed(
+            frame, f"no event is named {frame.event!r} with this data"
+        )
     except (KeyError, TypeError) as error:
         return Unparsed(frame, f"a field is missing or of the wrong type: {error!r}")
 
@@ -929,9 +961,13 @@ def _fold(events: Sequence[WireEvent]) -> Message:
             case TextDelta(index=index, text=text):
                 blocks[index] = _grown(blocks, index, Text, lambda block: replace(block, text=block.text + text))
             case ThinkingDelta(index=index, thinking=thinking):
-                blocks[index] = _grown(blocks, index, Thinking, lambda block: replace(block, thinking=block.thinking + thinking))
+                blocks[index] = _grown(
+                    blocks, index, Thinking, lambda block: replace(block, thinking=block.thinking + thinking)
+                )
             case SignatureDelta(index=index, signature=signature):
-                blocks[index] = _grown(blocks, index, Thinking, lambda block: replace(block, signature=block.signature + signature))
+                blocks[index] = _grown(
+                    blocks, index, Thinking, lambda block: replace(block, signature=block.signature + signature)
+                )
             case JsonDelta(index=index, partial_json=partial):
                 building = blocks.get(index)
                 if not isinstance(building, _Open) or not isinstance(building.block, ToolUse):
@@ -957,7 +993,9 @@ def _fold(events: Sequence[WireEvent]) -> Message:
         raise _Broken("the stream ended before message_stop")
     content = tuple(block for _, block in sorted(blocks.items()) if not isinstance(block, _Open))
     if len(content) != len(blocks):
-        raise _Broken(f"blocks {sorted(index for index, block in blocks.items() if isinstance(block, _Open))} never stopped")
+        raise _Broken(
+            f"blocks {sorted(index for index, block in blocks.items() if isinstance(block, _Open))} never stopped"
+        )
     return replace(message, content=content)
 
 
@@ -1044,7 +1082,11 @@ def _streamed(message: Mapping[str, object]) -> tuple[WireEvent, ...]:
     stop = message.get("stop_reason")
     return (
         _started(message),
-        *(event for index, block in enumerate(blocks) for event in (*_block_streamed(index, block), BlockStopped(index))),
+        *(
+            event
+            for index, block in enumerate(blocks)
+            for event in (*_block_streamed(index, block), BlockStopped(index))
+        ),
         MessageDelta(stop_reason=None if stop is None else _str(stop), usage={}),
         MessageStopped(),
     )
@@ -1059,7 +1101,11 @@ def _block_streamed(index: int, block: Mapping[str, object]) -> tuple[BlockEvent
         case {"type": "text", "text": str() as text}:
             return BlockStarted(index, {**block, "text": ""}), TextDelta(index, text)
         case {"type": "thinking", "thinking": str() as thinking, "signature": str() as signature}:
-            return BlockStarted(index, {**block, "thinking": "", "signature": ""}), ThinkingDelta(index, thinking), SignatureDelta(index, signature)
+            return (
+                BlockStarted(index, {**block, "thinking": "", "signature": ""}),
+                ThinkingDelta(index, thinking),
+                SignatureDelta(index, signature),
+            )
         case {"type": "tool_use", "input": given}:
             # Whatever the input is, it streams as its JSON, so tool_input reads or refuses it as it would a stream's.
             return BlockStarted(index, {**block, "input": {}}), JsonDelta(index, json.dumps(given))
@@ -1094,12 +1140,24 @@ def serialized(written: Written) -> tuple[str, bytes]:
         *(
             frame
             for index, block in enumerate(content)
-            for frame in (*map(_frame_of, _block_streamed(index, block)),("content_block_stop", {"type": "content_block_stop", "index": index}))
+            for frame in (
+                *map(_frame_of, _block_streamed(index, block)),
+                ("content_block_stop", {"type": "content_block_stop", "index": index}),
+            )
         ),
-        ("message_delta", {"type": "message_delta", "delta": {"stop_reason": message.stop_reason, "stop_sequence": None}, "usage": dict(message.usage)}),
+        (
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": message.stop_reason, "stop_sequence": None},
+                "usage": dict(message.usage),
+            },
+        ),
         ("message_stop", {"type": "message_stop"}),
     ]
-    return "text/event-stream", b"".join(f"event: {name}\ndata: {json.dumps(data)}\n\n".encode() for name, data in events)
+    return "text/event-stream", b"".join(
+        f"event: {name}\ndata: {json.dumps(data)}\n\n".encode() for name, data in events
+    )
 
 
 def _frame_of(event: BlockEvent) -> tuple[str, Mapping[str, object]]:
@@ -1107,13 +1165,29 @@ def _frame_of(event: BlockEvent) -> tuple[str, Mapping[str, object]]:
         case BlockStarted(index=index, block=block):
             return "content_block_start", {"type": "content_block_start", "index": index, "content_block": dict(block)}
         case TextDelta(index=index, text=text):
-            return "content_block_delta", {"type": "content_block_delta", "index": index, "delta": {"type": "text_delta", "text": text}}
+            return "content_block_delta", {
+                "type": "content_block_delta",
+                "index": index,
+                "delta": {"type": "text_delta", "text": text},
+            }
         case ThinkingDelta(index=index, thinking=thinking):
-            return "content_block_delta", {"type": "content_block_delta", "index": index, "delta": {"type": "thinking_delta", "thinking": thinking}}
+            return "content_block_delta", {
+                "type": "content_block_delta",
+                "index": index,
+                "delta": {"type": "thinking_delta", "thinking": thinking},
+            }
         case SignatureDelta(index=index, signature=signature):
-            return "content_block_delta", {"type": "content_block_delta", "index": index, "delta": {"type": "signature_delta", "signature": signature}}
+            return "content_block_delta", {
+                "type": "content_block_delta",
+                "index": index,
+                "delta": {"type": "signature_delta", "signature": signature},
+            }
         case JsonDelta(index=index, partial_json=partial):
-            return "content_block_delta", {"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": partial}}
+            return "content_block_delta", {
+                "type": "content_block_delta",
+                "index": index,
+                "delta": {"type": "input_json_delta", "partial_json": partial},
+            }
 
 
 # A content-type is a stream when it names text/event-stream, whatever parameters follow.
@@ -1198,8 +1272,15 @@ def edited(body: object, changes: Sequence[Change]) -> Mapping[str, object]:
         raise ValueError("a request with no JSON object for a body has nothing to change")
     request = cast(Mapping[str, object], body)
     lines = {change.call: change.line for change in changes if isinstance(change, Stub)}
-    messages = [_edited_blocks(message, lambda block: _stubbed(block, lines)) for message in _list(request.get("messages"))]
-    stubbed = {item.get("tool_use_id") for message in messages for item in _mappings(_blocks(message)) if item.get("type") == "tool_result"}
+    messages = [
+        _edited_blocks(message, lambda block: _stubbed(block, lines)) for message in _list(request.get("messages"))
+    ]
+    stubbed = {
+        item.get("tool_use_id")
+        for message in messages
+        for item in _mappings(_blocks(message))
+        if item.get("type") == "tool_result"
+    }
     for change in changes:
         # [LAW:no-silent-failure] a change that found nothing to change is a request hands misread, said before it goes.
         match change:

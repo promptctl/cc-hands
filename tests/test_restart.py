@@ -1,8 +1,8 @@
 """The plugin's restart skill: a running daemon is started again in the same process, with the sessions it listed."""
 
 import asyncio
-import json
 import ctypes
+import json
 import os
 import select
 import subprocess
@@ -13,11 +13,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from loguru import logger
-
 from conftest import PLUGIN_PATH, skill_command, standin, unedited
 from fakeindicators import FIRST, FakeIndicators
 from fakeparties import main_on_fakes
+from loguru import logger
+
 from hands.clock import SYSTEM, Clock
 from hands.core.session import Membership, SessionId
 from hands.daemon import cli
@@ -25,12 +25,12 @@ from hands.daemon.cli import launch
 from hands.daemon.indicatorprocess import Retired, SpawnedIndicators
 from hands.daemon.restart import RESTART_SIGNAL
 from hands.daemon.starting import Ended, QuitKey, Start, Stop
-from hands.voice.listening import Levels
 from hands.sessions import audit, heartbeat
 from hands.sessions.home import Home
 from hands.sessions.membership import write_membership
 from hands.sessions.processes import Pid, parse_pid
 from hands.sessions.wide import WideEvent
+from hands.voice.listening import Levels
 
 NOW = datetime(2026, 10, 3, 12, 0, 0, tzinfo=UTC)
 EDITED = audit.SettingsEdited(path="/home/config.toml", refused=None)
@@ -47,13 +47,19 @@ def start_outcomes(recorded: list[audit.Entry]) -> list[str]:
 
 def ran(recorded: list[audit.Entry]) -> list[tuple[str, object, object]]:
     """Each hands.run event's outcome, causes, and ending."""
-    return [(entry.outcome, entry.facts["stopped_by"], entry.facts["ending"]) for entry in recorded if isinstance(entry, WideEvent) and entry.event == "hands.run"]
+    return [
+        (entry.outcome, entry.facts["stopped_by"], entry.facts["ending"])
+        for entry in recorded
+        if isinstance(entry, WideEvent) and entry.event == "hands.run"
+    ]
 
 
 def restart(home: Home, cwd: Path) -> subprocess.CompletedProcess[str]:
     """`/hands:restart` as the skill runs it: the plugin's own command line, in the session's directory."""
     environment = os.environ | {"HANDS_HOME": str(home.root), "PATH": PLUGIN_PATH}
-    return subprocess.run(skill_command("restart"), shell=True, env=environment, cwd=cwd, capture_output=True, text=True, timeout=60)
+    return subprocess.run(
+        skill_command("restart"), shell=True, env=environment, cwd=cwd, capture_output=True, text=True, timeout=60
+    )
 
 
 def running(home: Home, after: datetime, deadline: float = 10.0) -> heartbeat.Status:
@@ -64,7 +70,9 @@ def running(home: Home, after: datetime, deadline: float = 10.0) -> heartbeat.St
         if status is not None and status.pipeline == "running" and status.started_at > after:
             return status
         time.sleep(0.02)
-    raise AssertionError(f"the daemon did not say running, started after {after}, within {deadline}s: {heartbeat.read(home.status)}")
+    raise AssertionError(
+        f"the daemon did not say running, started after {after}, within {deadline}s: {heartbeat.read(home.status)}"
+    )
 
 
 @pytest.fixture
@@ -72,14 +80,18 @@ def session(tmp_path: Path) -> Iterator[Membership]:
     """A session that is running: a process, started before its membership file was written."""
     process = subprocess.Popen(["sleep", "60"])
     try:
-        yield Membership(SessionId("the-session"), pid=process.pid, cwd=tmp_path, transcript=tmp_path / "the-session.jsonl")
+        yield Membership(
+            SessionId("the-session"), pid=process.pid, cwd=tmp_path, transcript=tmp_path / "the-session.jsonl"
+        )
     finally:
         process.kill()
         process.wait()
 
 
 @pytest.mark.outside
-def test_a_restart_asked_through_the_plugin_brings_the_daemon_back_with_its_sessions(tmp_path: Path, session: Membership) -> None:
+def test_a_restart_asked_through_the_plugin_brings_the_daemon_back_with_its_sessions(
+    tmp_path: Path, session: Membership
+) -> None:
     home = Home(tmp_path / "home")
     write_membership(home, session)
     before_start = datetime.now(UTC)
@@ -101,23 +113,39 @@ def test_a_restart_asked_through_the_plugin_brings_the_daemon_back_with_its_sess
         assert done.stdout.endswith(", with 1 live session.\n")
         # Each start is one event: the first, and the restart's, in the same process, ready.
         starts = started(home)
-        assert [(line["outcome"], line["facts"]["pid"], line["facts"]["restarted"]) for line in starts] == [("ok", daemon.pid, False), ("ok", daemon.pid, True)]
+        assert [(line["outcome"], line["facts"]["pid"], line["facts"]["restarted"]) for line in starts] == [
+            ("ok", daemon.pid, False),
+            ("ok", daemon.pid, True),
+        ]
         # [LAW:nothing-unseen] and the restart asked is one command's event, which says what it saw the daemon come back as, and
         # how long that took.
-        [command] = [line for line in map(json.loads, audit.tail(home.audit, 10_000)[0]) if line.get("event") == "hands.command"]
+        [command] = [
+            line for line in map(json.loads, audit.tail(home.audit, 10_000)[0]) if line.get("event") == "hands.command"
+        ]
         outcome = command["facts"]["outcome"]
-        assert (command["outcome"], command["facts"]["command"], command["facts"]["exit_code"], outcome["type"]) == ("ok", "restart", 0, "Restarted")
-        assert (outcome["status"]["pid"], outcome["status"]["started_at"]) == (daemon.pid, after.started_at.isoformat(timespec="milliseconds"))
+        assert (command["outcome"], command["facts"]["command"], command["facts"]["exit_code"], outcome["type"]) == (
+            "ok",
+            "restart",
+            0,
+            "Restarted",
+        )
+        assert (outcome["status"]["pid"], outcome["status"]["started_at"]) == (
+            daemon.pid,
+            after.started_at.isoformat(timespec="milliseconds"),
+        )
         assert outcome["took"] > 0
     finally:
         daemon.terminate()
         daemon.wait(timeout=10)
     stopped = heartbeat.read(home.status)
-    assert stopped is not None and stopped.pipeline == "stopped"
+    assert stopped is not None
+    assert stopped.pipeline == "stopped"
 
 
 @pytest.mark.outside
-def test_an_edit_to_the_settings_brings_the_daemon_back_on_them_with_its_sessions(tmp_path: Path, session: Membership) -> None:
+def test_an_edit_to_the_settings_brings_the_daemon_back_on_them_with_its_sessions(
+    tmp_path: Path, session: Membership
+) -> None:
     home = Home(tmp_path / "home")
     write_membership(home, session)
     before_start = datetime.now(UTC)
@@ -133,16 +161,30 @@ def test_an_edit_to_the_settings_brings_the_daemon_back_on_them_with_its_session
             assert daemon.poll() is None
             assert (after.pid, after.live_sessions) == (daemon.pid, 1)
             before = after
-        said = [line for line in map(json.loads, audit.tail(home.audit, 10_000)[0]) if line["type"] == "SettingsEdited" or line.get("event") == "hands.start"]
+        said = [
+            line
+            for line in map(json.loads, audit.tail(home.audit, 10_000)[0])
+            if line["type"] == "SettingsEdited" or line.get("event") == "hands.start"
+        ]
         restarts = [step for _ in models for step in (("SettingsEdited", None, None), ("WideEvent", None, True))]
-        assert [(line["type"], line.get("refused"), line.get("facts", {}).get("restarted")) for line in said] == [("WideEvent", None, False), *restarts]
+        assert [(line["type"], line.get("refused"), line.get("facts", {}).get("restarted")) for line in said] == [
+            ("WideEvent", None, False),
+            *restarts,
+        ]
     finally:
         daemon.terminate()
         daemon.wait(timeout=10)
 
 
 async def test_settings_edited_end_a_run_as_a_restart(tmp_path: Path) -> None:
-    heart = heartbeat.Heart(tmp_path / "status.json", pid=4242, started_at=NOW, period=timedelta(milliseconds=10), kick_watchdog=lambda: None, clock=SYSTEM)
+    heart = heartbeat.Heart(
+        tmp_path / "status.json",
+        pid=4242,
+        started_at=NOW,
+        period=timedelta(milliseconds=10),
+        kick_watchdog=lambda: None,
+        clock=SYSTEM,
+    )
     edit = asyncio.Event()
 
     async def run(stop: Stop) -> Ended:
@@ -155,14 +197,35 @@ async def test_settings_edited_end_a_run_as_a_restart(tmp_path: Path) -> None:
         return EDITED
 
     recorded: list[audit.Entry] = []
-    assert await launch(lambda: run, Levels("off"), heart, lambda: (), edited, recorded.append, Start(restarted=False, clock=SYSTEM), SYSTEM) == "restart"
+    assert (
+        await launch(
+            lambda: run,
+            Levels("off"),
+            heart,
+            lambda: (),
+            edited,
+            recorded.append,
+            Start(restarted=False, clock=SYSTEM),
+            SYSTEM,
+        )
+        == "restart"
+    )
     # Told to stop before it was ready, the start ends cancelled.
-    assert recorded[0] == EDITED and start_outcomes(recorded) == ["cancelled"] and len(recorded) == 3
+    assert recorded[0] == EDITED
+    assert start_outcomes(recorded) == ["cancelled"]
+    assert len(recorded) == 3
     assert ran(recorded) == [("ok", ("settings edited",), "restart")]
 
 
 async def test_settings_edited_as_a_run_ends_are_taken_up_by_the_next_start_and_not_said(tmp_path: Path) -> None:
-    heart = heartbeat.Heart(tmp_path / "status.json", pid=4242, started_at=NOW, period=timedelta(milliseconds=10), kick_watchdog=lambda: None, clock=SYSTEM)
+    heart = heartbeat.Heart(
+        tmp_path / "status.json",
+        pid=4242,
+        started_at=NOW,
+        period=timedelta(milliseconds=10),
+        kick_watchdog=lambda: None,
+        clock=SYSTEM,
+    )
     edit = asyncio.Event()
 
     async def run(stop: Stop) -> Ended:
@@ -177,13 +240,33 @@ async def test_settings_edited_as_a_run_ends_are_taken_up_by_the_next_start_and_
         return EDITED
 
     recorded: list[audit.Entry] = []
-    assert await launch(lambda: run, Levels("off"), heart, lambda: (), edited, recorded.append, Start(restarted=False, clock=SYSTEM), SYSTEM) == "quit"
-    assert start_outcomes(recorded) == ["cancelled"] and len(recorded) == 2
+    assert (
+        await launch(
+            lambda: run,
+            Levels("off"),
+            heart,
+            lambda: (),
+            edited,
+            recorded.append,
+            Start(restarted=False, clock=SYSTEM),
+            SYSTEM,
+        )
+        == "quit"
+    )
+    assert start_outcomes(recorded) == ["cancelled"]
+    assert len(recorded) == 2
     assert ran(recorded) == [("ok", ("q key",), "quit")]
 
 
 async def test_settings_that_cannot_be_watched_stop_the_run_saying_so(tmp_path: Path) -> None:
-    heart = heartbeat.Heart(tmp_path / "status.json", pid=4242, started_at=NOW, period=timedelta(milliseconds=10), kick_watchdog=lambda: None, clock=SYSTEM)
+    heart = heartbeat.Heart(
+        tmp_path / "status.json",
+        pid=4242,
+        started_at=NOW,
+        period=timedelta(milliseconds=10),
+        kick_watchdog=lambda: None,
+        clock=SYSTEM,
+    )
 
     async def run(stop: Stop) -> Ended:
         await stop.wait()
@@ -193,11 +276,23 @@ async def test_settings_that_cannot_be_watched_stop_the_run_saying_so(tmp_path: 
         raise PermissionError("config.toml")
 
     recorded: list[audit.Entry] = []
-    with pytest.raises(PermissionError, match="config.toml"):
-        await launch(lambda: run, Levels("off"), heart, lambda: (), edited, recorded.append, Start(restarted=False, clock=SYSTEM), SYSTEM)
+    with pytest.raises(PermissionError, match=r"config.toml"):
+        await launch(
+            lambda: run,
+            Levels("off"),
+            heart,
+            lambda: (),
+            edited,
+            recorded.append,
+            Start(restarted=False, clock=SYSTEM),
+            SYSTEM,
+        )
     # The run and its start, which it ended raising, are failed, with what it raised.
     failed = "PermissionError: config.toml"
-    assert [(entry.event, entry.outcome, entry.error) for entry in recorded if isinstance(entry, WideEvent)] == [("hands.run", "failed", failed), ("hands.start", "failed", failed)]
+    assert [(entry.event, entry.outcome, entry.error) for entry in recorded if isinstance(entry, WideEvent)] == [
+        ("hands.run", "failed", failed),
+        ("hands.start", "failed", failed),
+    ]
     assert ran(recorded) == [("failed", ("settings unreadable",), "failed")]
     # As a run whose background task failed: its last heartbeat does not read as stopped.
     status = heartbeat.read(heart.path)
@@ -211,16 +306,23 @@ def test_a_daemon_that_is_not_running_is_not_asked_and_the_skill_says_why(tmp_pa
     assert (done.returncode, done.stdout) == (1, "")
     assert done.stderr == f"hands was not restarted: hands has not run: there is no heartbeat at {home.status}.\n"
     # The command's event fails with what it said, not its exit code alone.
-    [command] = [line for line in map(json.loads, audit.tail(home.audit, 10_000)[0]) if line.get("event") == "hands.command"]
+    [command] = [
+        line for line in map(json.loads, audit.tail(home.audit, 10_000)[0]) if line.get("event") == "hands.command"
+    ]
     assert (command["outcome"], command["facts"]["outcome"]["type"]) == ("failed", "NotRunning")
-    assert command["error"] == f"exited 1: hands was not restarted: hands has not run: there is no heartbeat at {home.status}."
+    assert (
+        command["error"]
+        == f"exited 1: hands was not restarted: hands has not run: there is no heartbeat at {home.status}."
+    )
 
 
 @pytest.mark.outside
 def test_a_daemon_still_starting_is_not_asked(tmp_path: Path) -> None:
     # Its pid is this test's, which a restart signal would end: being refused, it is never sent.
     home = Home(tmp_path / "home")
-    heartbeat.Heart(home.status, os.getpid(), datetime.now(UTC), heartbeat.HEARTBEAT, kick_watchdog=lambda: None, clock=SYSTEM).beat("starting", None, 0, listening=False, degraded=())
+    heartbeat.Heart(
+        home.status, os.getpid(), datetime.now(UTC), heartbeat.HEARTBEAT, kick_watchdog=lambda: None, clock=SYSTEM
+    ).beat("starting", None, 0, listening=False, degraded=())
     done = restart(home, tmp_path)
     assert done.returncode == 1
     assert done.stderr.startswith(f"hands was not restarted: hands is up: pid {os.getpid()}, ")
@@ -228,28 +330,53 @@ def test_a_daemon_still_starting_is_not_asked(tmp_path: Path) -> None:
 
 
 async def test_the_restart_signal_ends_a_run_as_a_restart_whose_last_heartbeat_says_starting(tmp_path: Path) -> None:
-    heart = heartbeat.Heart(tmp_path / "status.json", pid=4242, started_at=NOW, period=timedelta(milliseconds=10), kick_watchdog=lambda: None, clock=SYSTEM)
-    told: list[Stop] = []
+    heart = heartbeat.Heart(
+        tmp_path / "status.json",
+        pid=4242,
+        started_at=NOW,
+        period=timedelta(milliseconds=10),
+        kick_watchdog=lambda: None,
+        clock=SYSTEM,
+    )
+    asked = asyncio.Event()
 
     async def run(stop: Stop) -> Ended:
-        told.append(stop)
+        asked.set()
         await stop.wait()
         return Ended(NOW, 3)
 
     recorded: list[audit.Entry] = []
-    launched = asyncio.create_task(launch(lambda: run, Levels("off"), heart, lambda: (), unedited, recorded.append, Start(restarted=False, clock=SYSTEM), SYSTEM))
-    while not told:
-        await asyncio.sleep(0.005)
+    launched = asyncio.create_task(
+        launch(
+            lambda: run,
+            Levels("off"),
+            heart,
+            lambda: (),
+            unedited,
+            recorded.append,
+            Start(restarted=False, clock=SYSTEM),
+            SYSTEM,
+        )
+    )
+    await asked.wait()
     os.kill(os.getpid(), RESTART_SIGNAL)
     assert await launched == "restart"
     assert ran(recorded) == [("ok", ("SIGUSR1",), "restart")]
     last = heartbeat.read(heart.path)
     # Not stopped: the indicator reads the moment before the next run as starting, and posts nothing.
-    assert last is not None and (last.pipeline, last.last_audio_out, last.live_sessions) == ("starting", NOW, 3)
+    assert last is not None
+    assert (last.pipeline, last.last_audio_out, last.live_sessions) == ("starting", NOW, 3)
 
 
 async def test_a_restart_asked_while_a_quit_winds_the_run_down_does_not_start_it_again(tmp_path: Path) -> None:
-    heart = heartbeat.Heart(tmp_path / "status.json", pid=4242, started_at=NOW, period=timedelta(milliseconds=10), kick_watchdog=lambda: None, clock=SYSTEM)
+    heart = heartbeat.Heart(
+        tmp_path / "status.json",
+        pid=4242,
+        started_at=NOW,
+        period=timedelta(milliseconds=10),
+        kick_watchdog=lambda: None,
+        clock=SYSTEM,
+    )
     winding_down = asyncio.Event()
 
     async def run(stop: Stop) -> Ended:
@@ -260,14 +387,26 @@ async def test_a_restart_asked_while_a_quit_winds_the_run_down_does_not_start_it
         return Ended(None, 0)
 
     recorded: list[audit.Entry] = []
-    launched = asyncio.create_task(launch(lambda: run, Levels("off"), heart, lambda: (), unedited, recorded.append, Start(restarted=False, clock=SYSTEM), SYSTEM))
+    launched = asyncio.create_task(
+        launch(
+            lambda: run,
+            Levels("off"),
+            heart,
+            lambda: (),
+            unedited,
+            recorded.append,
+            Start(restarted=False, clock=SYSTEM),
+            SYSTEM,
+        )
+    )
     await winding_down.wait()
     os.kill(os.getpid(), RESTART_SIGNAL)
     assert await launched == "quit"
     # The restart asked is kept beside the quit, which decided.
     assert ran(recorded) == [("ok", ("q key", "SIGUSR1"), "quit")]
     last = heartbeat.read(heart.path)
-    assert last is not None and last.pipeline == "stopped"
+    assert last is not None
+    assert last.pipeline == "stopped"
 
 
 def spawned(*argv: str) -> Pid:
@@ -283,7 +422,14 @@ KINFO_PROC_SIZE = 648
 P_STAT = 36
 SZOMB = 5
 _libc = ctypes.CDLL(None, use_errno=True)
-_libc.sysctl.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
+_libc.sysctl.argtypes = [
+    ctypes.POINTER(ctypes.c_int),
+    ctypes.c_uint,
+    ctypes.c_void_p,
+    ctypes.POINTER(ctypes.c_size_t),
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+]
 
 
 def zombie(pid: int) -> bool:
@@ -294,7 +440,9 @@ def zombie(pid: int) -> bool:
     if _libc.sysctl((ctypes.c_int * 4)(1, 14, 1, pid), 4, info, ctypes.byref(size), None, 0):
         raise OSError(ctypes.get_errno(), f"sysctl of process {pid}")
     if size.value != KINFO_PROC_SIZE:
-        raise OSError(f"the process table gave {size.value} bytes for process {pid}, not a kinfo_proc of {KINFO_PROC_SIZE}")
+        raise OSError(
+            f"the process table gave {size.value} bytes for process {pid}, not a kinfo_proc of {KINFO_PROC_SIZE}"
+        )
     return info.raw[P_STAT] == SZOMB
 
 
@@ -311,7 +459,9 @@ def test_a_restart_ends_the_indicator_the_run_before_showed() -> None:
 def test_an_indicator_that_does_not_end_when_asked_is_killed_with_its_group() -> None:
     ready, said = os.pipe()
     argv = ["sh", "-c", 'trap "" TERM; sleep 60 & echo; wait']
-    stubborn = parse_pid(os.posix_spawnp("sh", argv, os.environ, file_actions=[(os.POSIX_SPAWN_DUP2, said, 1)], setsid=True))
+    stubborn = parse_pid(
+        os.posix_spawnp("sh", argv, os.environ, file_actions=[(os.POSIX_SPAWN_DUP2, said, 1)], setsid=True)
+    )
     os.close(said)
     with os.fdopen(ready) as lines:
         # Its line comes once SIGTERM is ignored, so the ask below cannot land before it is.
@@ -342,7 +492,9 @@ def test_an_indicator_that_exited_before_the_restart_is_reaped_and_said() -> Non
 
 
 @pytest.mark.outside
-def test_a_restarted_run_shows_itself_through_an_indicator_it_started(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_restarted_run_shows_itself_through_an_indicator_it_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # The run before's indicator judged the heartbeat by the code that run had; this run's is started on the code it runs.
     from hands.voice import talkkey
 
@@ -381,7 +533,9 @@ def test_a_restarted_run_shows_itself_through_an_indicator_it_started(tmp_path: 
     assert (start["facts"]["restarted"], start["facts"]["previous_indicator"]) == (True, "ended")
 
 
-def test_a_start_says_the_indicator_it_showed_and_what_became_of_the_one_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_start_says_the_indicator_it_showed_and_what_became_of_the_one_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from hands.voice import talkkey
 
     home = Home(tmp_path)

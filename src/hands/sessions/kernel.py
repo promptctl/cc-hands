@@ -10,7 +10,15 @@ from collections.abc import Callable, Collection
 from pathlib import Path
 
 from hands.darwin import libc, libproc
-from hands.sessions.processes import ControllingTerminal, Pid, Process, StartedAs, TerminalProcess, Undescribed, parse_pid
+from hands.sessions.processes import (
+    ControllingTerminal,
+    Pid,
+    Process,
+    StartedAs,
+    TerminalProcess,
+    Undescribed,
+    parse_pid,
+)
 
 
 class KernelProcesses:
@@ -40,7 +48,9 @@ class KernelProcesses:
 
     def interactive(self, process: TerminalProcess) -> bool | Undescribed | None:
         terminal = {process.tty, os.stat("/dev/tty").st_rdev}
-        return _described(process.pid, process.parent, lambda: all(_device(process.pid, fd) in terminal for fd in (0, 1)))
+        return _described(
+            process.pid, process.parent, lambda: all(_device(process.pid, fd) in terminal for fd in (0, 1))
+        )
 
     def signal_group(self, leader: Pid, signum: signal.Signals) -> bool:
         try:
@@ -73,7 +83,9 @@ class KernelProcesses:
 KERNEL = KernelProcesses()
 
 
-def _process(flag: int, stat: int, pid: int, uid: int, parent: int, group: int, tty: int, foreground: int) -> Process | None:
+def _process(
+    flag: int, stat: int, pid: int, uid: int, parent: int, group: int, tty: int, foreground: int
+) -> Process | None:
     """The process a kinfo_proc records; None for one that has exited, and is not yet reaped by its parent."""
     if stat == _SZOMB:
         return None
@@ -124,7 +136,9 @@ def _processes(mib: tuple[int, ...], call: str) -> list[Process]:
         raise OSError(refused.errno, f"{call} could not be read: {os.strerror(refused.errno)}") from None
     if len(records) % _KINFO_PROC.size:
         # A record of another size is a kernel whose struct is not the one laid out below; no errno says so.
-        raise OSError(f"{call} gave {len(records)} bytes, not a whole number of this kernel's {_KINFO_PROC.size}-byte kinfo_proc")
+        raise OSError(
+            f"{call} gave {len(records)} bytes, not a whole number of this kernel's {_KINFO_PROC.size}-byte kinfo_proc"
+        )
     return [process for fields in _KINFO_PROC.iter_unpack(records) if (process := _process(*fields)) is not None]
 
 
@@ -133,7 +147,9 @@ def _process_start(pid: int) -> float | None:
         record = _sysctl((*_KERN_PROC_PID, pid), "kern.proc.pid")
     except _Refused as refused:
         # [LAW:no-silent-failure] the kernel refusing a question it always answers is raised, never taken for "gone".
-        raise OSError(refused.errno, f"sysctl could not say when pid {pid} started: {os.strerror(refused.errno)}") from None
+        raise OSError(
+            refused.errno, f"sysctl could not say when pid {pid} started: {os.strerror(refused.errno)}"
+        ) from None
     if not record:
         return None
     seconds, microseconds, stat = _START.unpack_from(record)
@@ -168,7 +184,10 @@ def _described[T](pid: int, parent: int, read: Callable[[], T]) -> T | Undescrib
     except _Refused as refused:
         # libproc has nothing on a process that exited, or is a zombie waiting on its parent.
         probe = ctypes.create_string_buffer(_BSDINFO_SIZE)
-        if libproc.proc_pidinfo(pid, _PROC_PIDTBSDINFO, 0, probe, _BSDINFO_SIZE) <= 0 and ctypes.get_errno() == errno.ESRCH:
+        if (
+            libproc.proc_pidinfo(pid, _PROC_PIDTBSDINFO, 0, probe, _BSDINFO_SIZE) <= 0
+            and ctypes.get_errno() == errno.ESRCH
+        ):
             return None
         # [LAW:no-silent-failure] anything else is the kernel refusing a question about one of this user's own processes.
         return Undescribed(pid, parent, refused.call, refused.errno)
@@ -176,7 +195,15 @@ def _described[T](pid: int, parent: int, read: Callable[[], T]) -> T | Undescrib
 
 def _cwd(pid: int) -> Path:
     # A directory removed since the process moved into it is still named by the path it had.
-    return Path(os.fsdecode(_string(_pidinfo(pid, _PROC_PIDVNODEPATHINFO, _VNODEPATHINFO_SIZE).raw[_CWD_PATH_AT : _CWD_PATH_AT + _MAXPATHLEN])))
+    return Path(
+        os.fsdecode(
+            _string(
+                _pidinfo(pid, _PROC_PIDVNODEPATHINFO, _VNODEPATHINFO_SIZE).raw[
+                    _CWD_PATH_AT : _CWD_PATH_AT + _MAXPATHLEN
+                ]
+            )
+        )
+    )
 
 
 def _device(pid: int, fd: int) -> int | None:
@@ -190,7 +217,9 @@ def _device(pid: int, fd: int) -> int | None:
             return None
         raise _Refused(f"proc_pidfdinfo of fd {fd}", failure)
     if filled != _FDVNODEPATHINFO_SIZE:
-        raise OSError(f"proc_pidfdinfo gave {filled} bytes for fd {fd} of pid {pid}, where this kernel's struct was taken to be {_FDVNODEPATHINFO_SIZE}")
+        raise OSError(
+            f"proc_pidfdinfo gave {filled} bytes for fd {fd} of pid {pid}, where this kernel's struct was taken to be {_FDVNODEPATHINFO_SIZE}"
+        )
     # A regular file's st_rdev is 0, never a terminal's device.
     (device,) = _FD_RDEV.unpack(record.raw)
     return device
@@ -211,12 +240,18 @@ def _started_as(pid: int) -> StartedAs:
     strings = rest.lstrip(b"\0").split(b"\0")
     if not ended or not 0 <= argc <= len(strings):
         # A record of another shape is a kernel whose layout is not the one laid out above; no errno says so.
-        raise OSError(f"kern.procargs2 gave {len(raw)} bytes for pid {pid}, not argc, a path, and argc strings after it")
+        raise OSError(
+            f"kern.procargs2 gave {len(raw)} bytes for pid {pid}, not argc, a path, and argc strings after it"
+        )
     # The environment runs from after the arguments to the first empty string.
     after = strings[argc:]
     entries = after[: after.index(b"")] if b"" in after else after
     arguments = tuple(os.fsdecode(argument) for argument in strings[1:argc])
-    return StartedAs(Path(os.fsdecode(path)), arguments, {name: value for name, _, value in (os.fsdecode(entry).partition("=") for entry in entries)})
+    return StartedAs(
+        Path(os.fsdecode(path)),
+        arguments,
+        {name: value for name, _, value in (os.fsdecode(entry).partition("=") for entry in entries)},
+    )
 
 
 def _string(raw: bytes) -> bytes:
@@ -239,5 +274,7 @@ def _pidinfo(pid: int, flavor: int, size: int) -> ctypes.Array[ctypes.c_char]:
         raise _Refused(f"proc_pidinfo flavor {flavor}", ctypes.get_errno())
     if filled != size:
         # A record of another size is a kernel whose struct is not the one laid out above; no errno says so.
-        raise OSError(f"proc_pidinfo flavor {flavor} gave {filled} bytes for pid {pid}, where this kernel's struct was taken to be {size}")
+        raise OSError(
+            f"proc_pidinfo flavor {flavor} gave {filled} bytes for pid {pid}, where this kernel's struct was taken to be {size}"
+        )
     return record

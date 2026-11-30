@@ -14,8 +14,10 @@ from pathlib import Path
 import aiohttp
 import pytest
 from aiohttp import web
+from conftest import patiently
 from cryptography.hazmat.primitives import serialization
 from loguru import logger
+from test_proxy import HEADERS, REQUEST, STREAM, Serve, Wire, only_exchange, serving, streamed
 from yarl import URL
 
 from hands.clock import SYSTEM, Clock
@@ -27,7 +29,6 @@ from hands.sessions.connect import HANDSHAKE_SECONDS, REACH_SECONDS
 from hands.sessions.proxy import Proxy, serve_proxy
 from hands.sessions.wide import WideEvent, root
 from hands.virtualclock import VirtualClock
-from test_proxy import HEADERS, REQUEST, STREAM, Serve, Wire, only_exchange, serving, streamed
 
 pytestmark = pytest.mark.outside
 
@@ -37,7 +38,8 @@ ESTABLISHED = b"HTTP/1.1 200 Connection Established\r\n\r\n"
 async def established(reader: asyncio.StreamReader) -> None:
     """The proxy's grant of a CONNECT read off `reader`: its 200, with no framing, as a tunnel has none."""
     status, *lines = (await reader.readuntil(b"\r\n\r\n")).decode().split("\r\n")
-    assert status == "HTTP/1.1 200 Connection Established" and not [line for line in lines if line.lower().startswith(("content-length:", "transfer-encoding:"))], lines
+    assert status == "HTTP/1.1 200 Connection Established", lines
+    assert not [line for line in lines if line.lower().startswith(("content-length:", "transfer-encoding:"))], lines
 
 
 @pytest.fixture
@@ -54,11 +56,17 @@ def trusting(proxy: Proxy) -> ssl.SSLContext:
     return context
 
 
-async def through(proxy: Proxy, path: str = "/v1/messages?beta=true", body: bytes = REQUEST) -> tuple[int, dict[str, str], bytes]:
+async def through(
+    proxy: Proxy, path: str = "/v1/messages?beta=true", body: bytes = REQUEST
+) -> tuple[int, dict[str, str], bytes]:
     """A request to https://api.anthropic.com, the proxy the client's HTTPS proxy."""
-    async with aiohttp.ClientSession(auto_decompress=False) as client:
-        async with client.post(UPSTREAM + path, data=body, headers=HEADERS, proxy=proxy.through.url, ssl=trusting(proxy)) as response:
-            return response.status, dict(response.headers), await response.read()
+    async with (
+        aiohttp.ClientSession(auto_decompress=False) as client,
+        client.post(
+            UPSTREAM + path, data=body, headers=HEADERS, proxy=proxy.through.url, ssl=trusting(proxy)
+        ) as response,
+    ):
+        return response.status, dict(response.headers), await response.read()
 
 
 async def connected(proxy: Proxy) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
@@ -176,7 +184,8 @@ async def _more(reader: asyncio.StreamReader) -> bytes:
 async def recorded_as(recorded: asyncio.Queue[Entry], event: str) -> WideEvent:
     """The next event the proxy recorded, which is `event`."""
     entry = await recorded.get()
-    assert isinstance(entry, WideEvent) and entry.event == event, entry
+    assert isinstance(entry, WideEvent), entry
+    assert entry.event == event, entry
     return entry
 
 
@@ -195,7 +204,9 @@ async def whole(request: web.Request) -> web.Response:
     return web.json_response({"asked": request.path_qs})
 
 
-async def test_requests_inside_one_connect_are_served_by_the_proxy_kept_alive_and_each_recorded_once(serve: Serve) -> None:
+async def test_requests_inside_one_connect_are_served_by_the_proxy_kept_alive_and_each_recorded_once(
+    serve: Serve,
+) -> None:
     async def echoed(request: web.Request) -> web.Response:
         return web.json_response({"n": len(await request.read())})
 
@@ -209,7 +220,8 @@ async def test_requests_inside_one_connect_are_served_by_the_proxy_kept_alive_an
             assert await answered(reader) == (b"HTTP/1.1 200 OK", b'{"n": %d}' % len(REQUEST))
     assert [path for path, _, _ in upstream.asked] == ["/v1/messages?beta=true"] * 3
     sent = [seen for seen in wire.seen if isinstance(seen, Sent)]
-    assert len({each.exchange for each in exchanges(wire)}) == len(exchanges(wire)) == 3 and {each.exchange for each in sent} == {each.exchange for each in exchanges(wire)}
+    assert len({each.exchange for each in exchanges(wire)}) == len(exchanges(wire)) == 3
+    assert {each.exchange for each in sent} == {each.exchange for each in exchanges(wire)}
     # The CONNECT is one event of its own, said once its connection ended: where it asked for, and that the proxy ended
     # its TLS.
     event = await connect_event(wire.recorded)
@@ -232,17 +244,34 @@ async def test_a_stream_inside_tls_streams_and_is_one_classified_exchange(serve:
         return response
 
     upstream, wire = await serve(held)
-    async with aiohttp.ClientSession(auto_decompress=False) as client:
-        async with client.post(UPSTREAM + "/v1/messages?beta=true", data=REQUEST, headers=HEADERS, proxy=wire.proxy.through.url, ssl=trusting(wire.proxy)) as response:
-            got = await response.content.readany()
-            first.set()
-            got += await response.read()
+    async with (
+        aiohttp.ClientSession(auto_decompress=False) as client,
+        client.post(
+            UPSTREAM + "/v1/messages?beta=true",
+            data=REQUEST,
+            headers=HEADERS,
+            proxy=wire.proxy.through.url,
+            ssl=trusting(wire.proxy),
+        ) as response,
+    ):
+        got = await response.content.readany()
+        first.set()
+        got += await response.read()
     assert got == b"".join(STREAM)
     [(path, asked_headers, asked_body)] = upstream.asked
-    assert (path, asked_body, asked_headers["Authorization"]) == ("/v1/messages?beta=true", REQUEST, "Bearer the-clients-own")
+    assert (path, asked_body, asked_headers["Authorization"]) == (
+        "/v1/messages?beta=true",
+        REQUEST,
+        "Bearer the-clients-own",
+    )
     exchange = only_exchange(wire)
-    assert (exchange.session, exchange.kind, exchange.path) == (SessionId("s1"), MainTurn(None), "/v1/messages?beta=true")
-    assert isinstance(exchange.reply, Reached) and exchange.reply.reply_bytes == len(got)
+    assert (exchange.session, exchange.kind, exchange.path) == (
+        SessionId("s1"),
+        MainTurn(None),
+        "/v1/messages?beta=true",
+    )
+    assert isinstance(exchange.reply, Reached)
+    assert exchange.reply.reply_bytes == len(got)
 
 
 async def test_a_request_inside_tls_that_is_not_a_message_reaches_the_api_as_sent(serve: Serve) -> None:
@@ -250,9 +279,16 @@ async def test_a_request_inside_tls_that_is_not_a_message_reaches_the_api_as_sen
         return web.json_response({"asked": request.path_qs})
 
     upstream, wire = await serve(usage)
-    async with aiohttp.ClientSession() as client:
-        async with client.get(UPSTREAM + "/api/oauth/usage", headers={"Authorization": "Bearer the-clients-own"}, proxy=wire.proxy.through.url, ssl=trusting(wire.proxy)) as response:
-            assert (response.status, await response.json()) == (200, {"asked": "/api/oauth/usage"})
+    async with (
+        aiohttp.ClientSession() as client,
+        client.get(
+            UPSTREAM + "/api/oauth/usage",
+            headers={"Authorization": "Bearer the-clients-own"},
+            proxy=wire.proxy.through.url,
+            ssl=trusting(wire.proxy),
+        ) as response,
+    ):
+        assert (response.status, await response.json()) == (200, {"asked": "/api/oauth/usage"})
     [(path, asked_headers, asked_body)] = upstream.asked
     assert (path, asked_headers["Authorization"], asked_body) == ("/api/oauth/usage", "Bearer the-clients-own", b"")
 
@@ -260,7 +296,11 @@ async def test_a_request_inside_tls_that_is_not_a_message_reaches_the_api_as_sen
 async def test_a_route_changes_answers_and_refuses_inside_tls_as_at_the_proxys_origin(serve: Serve) -> None:
     async def refusing(request: web.Request) -> web.Response:
         await request.read()
-        return web.Response(status=529, body=b'{"type":"error","error":{"type":"overloaded_error"}}', headers={"Content-Type": "application/json"})
+        return web.Response(
+            status=529,
+            body=b'{"type":"error","error":{"type":"overloaded_error"}}',
+            headers={"Content-Type": "application/json"},
+        )
 
     upstream, wire = await serve(refusing)
     # Changed: the API is asked the request with hands' tail on it.
@@ -275,11 +315,15 @@ async def test_a_route_changes_answers_and_refuses_inside_tls_as_at_the_proxys_o
     asked = len(upstream.asked)
     wire.route = lambda _sent: Synthesize("(stayed silent)", root(SYSTEM))
     status, _, body = await through(wire.proxy)
-    assert status == 200 and b"(stayed silent)" in body and len(upstream.asked) == asked
+    assert status == 200
+    assert b"(stayed silent)" in body
+    assert len(upstream.asked) == asked
     assert isinstance(exchanges(wire)[-1].reply, Synthetic)
 
 
-async def test_what_a_client_sends_in_one_flight_with_its_connect_and_its_handshakes_end_is_all_served(serve: Serve) -> None:
+async def test_what_a_client_sends_in_one_flight_with_its_connect_and_its_handshakes_end_is_all_served(
+    serve: Serve,
+) -> None:
     # Its TLS hello behind the CONNECT's head, and its first request behind its handshake's last flight, each in one
     # write: the proxy has them past what it was reading for, and loses none.
     upstream, wire = await serve(whole)
@@ -296,7 +340,9 @@ async def test_what_a_client_sends_in_one_flight_with_its_connect_and_its_handsh
     assert [path for path, _, _ in upstream.asked] == ["/v1/messages?beta=true"]
 
 
-async def test_a_connect_after_a_request_on_the_same_connection_is_answered_and_both_reach_the_api(serve: Serve) -> None:
+async def test_a_connect_after_a_request_on_the_same_connection_is_answered_and_both_reach_the_api(
+    serve: Serve,
+) -> None:
     upstream, wire = await serve(whole)
     reader, writer = await connected(wire.proxy)
     try:
@@ -314,7 +360,9 @@ async def test_a_connect_after_a_request_on_the_same_connection_is_answered_and_
     assert [path for path, _, _ in upstream.asked] == ["/v1/messages?beta=true"] * 2
 
 
-async def test_whose_a_request_is_is_said_by_its_connection_and_its_form_never_by_how_its_path_reads(serve: Serve) -> None:
+async def test_whose_a_request_is_is_said_by_its_connection_and_its_form_never_by_how_its_path_reads(
+    serve: Serve,
+) -> None:
     upstream, wire = await serve(whole)
     reader, writer = await connected(wire.proxy)
     try:
@@ -340,12 +388,20 @@ async def test_a_client_that_refuses_the_proxys_tls_is_said_in_the_log_and_its_c
         # A client not given the proxy's trust file: it trusts the system's authorities alone, and refuses the proxy's.
         async with aiohttp.ClientSession() as client:
             with pytest.raises(aiohttp.ClientConnectorCertificateError):
-                await client.post(UPSTREAM + "/v1/messages", data=REQUEST, proxy=wire.proxy.through.url, ssl=ssl.create_default_context())
+                await client.post(
+                    UPSTREAM + "/v1/messages",
+                    data=REQUEST,
+                    proxy=wire.proxy.through.url,
+                    ssl=ssl.create_default_context(),
+                )
         event = await connect_event(wire.recorded)
     finally:
         logger.remove(sink)
     said = f"a client of hands' proxy did not finish TLS for {API_HOST}, so none of its requests reach the API: "
-    assert event.outcome == "failed" and event.error is not None and event.error.startswith(said) and "tls" not in event.facts
+    assert event.outcome == "failed"
+    assert event.error is not None
+    assert event.error.startswith(said)
+    assert "tls" not in event.facts
     assert [line for line in logged if line.startswith(said)] == [event.error]
     assert (upstream.asked, wire.seen) == ([], [])
 
@@ -371,22 +427,32 @@ async def elsewhere() -> AsyncIterator[tuple[str, ssl.SSLContext]]:
         await runner.cleanup()
 
 
-async def test_a_connect_to_another_host_is_a_tunnel_to_it_the_proxy_reads_nothing_of(serve: Serve, elsewhere: tuple[str, ssl.SSLContext]) -> None:
+async def test_a_connect_to_another_host_is_a_tunnel_to_it_the_proxy_reads_nothing_of(
+    serve: Serve, elsewhere: tuple[str, ssl.SSLContext]
+) -> None:
     authority, trust = elsewhere
     upstream, wire = await serve(streamed)
-    async with aiohttp.ClientSession() as client:
-        async with client.get(f"https://{authority}/", proxy=wire.proxy.through.url, ssl=trust) as response:
-            assert (response.status, await response.text()) == (200, f"hello from {authority}")
+    async with (
+        aiohttp.ClientSession() as client,
+        client.get(f"https://{authority}/", proxy=wire.proxy.through.url, ssl=trust) as response,
+    ):
+        assert (response.status, await response.text()) == (200, f"hello from {authority}")
     assert (upstream.asked, wire.seen) == ([], [])
     event = await connect_event(wire.recorded)
-    assert event.outcome == "ok" and event.facts == {"host": "localhost", "port": int(authority.rsplit(":", 1)[1]), "intercepted": False, "through": "directly"}
-    assert event.counts["tunnelled_to_host"] > 0 and event.counts["tunnelled_to_client"] > 0
+    assert event.outcome == "ok"
+    assert event.facts == {
+        "host": "localhost",
+        "port": int(authority.rsplit(":", 1)[1]),
+        "intercepted": False,
+        "through": "directly",
+    }
+    assert event.counts["tunnelled_to_host"] > 0
+    assert event.counts["tunnelled_to_client"] > 0
     # Ended by what its handler returned, its connection is let go of by aiohttp's server too, with no handler left for a
     # shutdown to wait on. The proxy's own task for it ends after the event: waited for by its condition, not a time.
     server = wire.proxy.runner.server
     assert server is not None
-    while server.connections:
-        await asyncio.sleep(0)
+    await patiently(lambda: not server.connections, lambda: len(server.connections))
 
 
 async def test_closing_the_proxy_ends_each_tunnel_still_open_and_says_so(serve: Serve) -> None:
@@ -418,13 +484,17 @@ async def test_a_host_the_proxy_cannot_reach_is_refused_saying_so(serve: Serve) 
         status, body = await answered(reader)
     finally:
         writer.close()
-    assert status == b"HTTP/1.1 502 Bad Gateway" and body.startswith(b"hands' proxy could not reach 127.0.0.1:1: ")
+    assert status == b"HTTP/1.1 502 Bad Gateway"
+    assert body.startswith(b"hands' proxy could not reach 127.0.0.1:1: ")
     event = await connect_event(wire.recorded)
-    assert event.outcome == "failed" and event.error == body.decode()
+    assert event.outcome == "failed"
+    assert event.error == body.decode()
 
 
 @pytest.mark.parametrize("target", ["nowhere", "example.com:0"])
-async def test_a_connect_naming_no_host_and_port_to_reach_is_refused_and_reaches_nothing(serve: Serve, target: str) -> None:
+async def test_a_connect_naming_no_host_and_port_to_reach_is_refused_and_reaches_nothing(
+    serve: Serve, target: str
+) -> None:
     _, wire = await serve(streamed)
     reader, writer = await connected(wire.proxy)
     try:
@@ -433,10 +503,13 @@ async def test_a_connect_naming_no_host_and_port_to_reach_is_refused_and_reaches
     finally:
         writer.close()
     # aiohttp's parser refuses it, before any handler of the proxy's is asked.
-    assert status.endswith(b" 400 Bad Request") and wire.recorded.empty()
+    assert status.endswith(b" 400 Bad Request")
+    assert wire.recorded.empty()
 
 
-async def test_a_request_for_another_origin_in_absolute_form_is_relayed_there_as_one_event_and_none_of_the_apis(serve: Serve) -> None:
+async def test_a_request_for_another_origin_in_absolute_form_is_relayed_there_as_one_event_and_none_of_the_apis(
+    serve: Serve,
+) -> None:
     other = web.Application()
 
     async def there(request: web.Request) -> web.Response:
@@ -449,10 +522,12 @@ async def test_a_request_for_another_origin_in_absolute_form_is_relayed_there_as
     origin = f"http://127.0.0.1:{runner.addresses[0][1]}"
     upstream, wire = await serve(streamed)
     try:
-        async with aiohttp.ClientSession() as client:
-            # A client given the proxy as its HTTP proxy asks it in absolute form, as aiohttp does here.
-            async with client.post(f"{origin}/mcp?x=1", data=b"hi", proxy=wire.proxy.through.url) as response:
-                assert (response.status, await response.text()) == (200, "POST /mcp?x=1 hi")
+        # A client given the proxy as its HTTP proxy asks it in absolute form, as aiohttp does here.
+        async with (
+            aiohttp.ClientSession() as client,
+            client.post(f"{origin}/mcp?x=1", data=b"hi", proxy=wire.proxy.through.url) as response,
+        ):
+            assert (response.status, await response.text()) == (200, "POST /mcp?x=1 hi")
     finally:
         await runner.cleanup()
     assert (upstream.asked, wire.seen) == ([], [])
@@ -483,13 +558,24 @@ async def listening() -> AsyncIterator[tuple[str, list[tuple[asyncio.StreamReade
         ("", "it sent no Proxy-Authorization"),
         ("Proxy-Authorization: Bearer the-runs-credential\r\n", "its Proxy-Authorization is not Basic credentials"),
         # hands:not-the-runs, as a process that guessed the user would send.
-        ("Proxy-Authorization: Basic aGFuZHM6bm90LXRoZS1ydW5z\r\n", "its Proxy-Authorization is not this run's credential"),
+        (
+            "Proxy-Authorization: Basic aGFuZHM6bm90LXRoZS1ydW5z\r\n",
+            "its Proxy-Authorization is not this run's credential",
+        ),
     ],
     ids=["none", "not-basic", "not-the-runs"],
 )
-@pytest.mark.parametrize("asked", ["CONNECT {authority}", "GET http://{authority}/", "POST /v1/messages?beta=true"], ids=["connect", "absolute-form", "origin-form"])
+@pytest.mark.parametrize(
+    "asked",
+    ["CONNECT {authority}", "GET http://{authority}/", "POST /v1/messages?beta=true"],
+    ids=["connect", "absolute-form", "origin-form"],
+)
 async def test_a_request_to_the_proxy_without_the_runs_credential_is_refused_407_and_reaches_nothing(
-    serve: Serve, listening: tuple[str, list[tuple[asyncio.StreamReader, asyncio.StreamWriter]]], authorization: str, why: str, asked: str
+    serve: Serve,
+    listening: tuple[str, list[tuple[asyncio.StreamReader, asyncio.StreamWriter]]],
+    authorization: str,
+    why: str,
+    asked: str,
 ) -> None:
     # Any process on the machine reaches the proxy's loopback port: without the run's credential it goes no further, to
     # another host or to the API, whose requests would go out on hands' way to it.
@@ -497,14 +583,18 @@ async def test_a_request_to_the_proxy_without_the_runs_credential_is_refused_407
     upstream, wire = await serve(streamed)
     reader, writer = await connected(wire.proxy)
     try:
-        writer.write(f"{asked.format(authority=authority)} HTTP/1.1\r\nHost: {authority}\r\n{authorization}\r\n".encode())
+        writer.write(
+            f"{asked.format(authority=authority)} HTTP/1.1\r\nHost: {authority}\r\n{authorization}\r\n".encode()
+        )
         lines, body = await headed(reader)
     finally:
         writer.close()
     said = f"hands' proxy answers a request on this run's credential alone, and {why}"
-    assert lines[0] == "HTTP/1.1 407 Proxy Authentication Required" and 'Proxy-Authenticate: Basic realm="hands"' in lines[1:]
+    assert lines[0] == "HTTP/1.1 407 Proxy Authentication Required"
+    assert 'Proxy-Authenticate: Basic realm="hands"' in lines[1:]
     # Nothing reached the host, nor the API, and nothing was taken for an exchange of the API's.
-    assert body.decode().startswith(said) and (reached, upstream.asked, wire.seen) == ([], [], [])
+    assert body.decode().startswith(said)
+    assert (reached, upstream.asked, wire.seen) == ([], [], [])
     event = await recorded_as(wire.recorded, "proxy.unadmitted")
     method, target = asked.format(authority=authority).split(" ")
     assert (event.outcome, event.error, event.facts) == ("failed", body.decode(), {"method": method, "target": target})
@@ -516,13 +606,16 @@ async def test_a_request_in_absolute_form_for_the_apis_origin_is_the_apis(serve:
     upstream, wire = await serve(whole)
     reader, writer = await connected(wire.proxy)
     try:
-        writer.write(posted(f"https://{API_HOST}/v1/messages?beta=true", also={"Proxy-Authorization": credential(wire.proxy)}))
+        writer.write(
+            posted(f"https://{API_HOST}/v1/messages?beta=true", also={"Proxy-Authorization": credential(wire.proxy)})
+        )
         assert await answered(reader) == (b"HTTP/1.1 200 OK", b'{"asked": "/v1/messages?beta=true"}')
     finally:
         writer.close()
     [(path, asked_headers, _)] = upstream.asked
     # The run's credential is the proxy's alone: the API is never sent it.
-    assert path == "/v1/messages?beta=true" and "Proxy-Authorization" not in asked_headers
+    assert path == "/v1/messages?beta=true"
+    assert "Proxy-Authorization" not in asked_headers
     assert len(exchanges(wire)) == 1
 
 
@@ -531,16 +624,25 @@ async def test_a_relay_to_an_origin_the_proxy_cannot_reach_is_a_502_its_event_sa
     reader, writer = await connected(wire.proxy)
     try:
         # Port 1 on loopback: nothing listens there.
-        writer.write(f"GET http://127.0.0.1:1/ HTTP/1.1\r\nHost: 127.0.0.1:1\r\nProxy-Authorization: {credential(wire.proxy)}\r\n\r\n".encode())
+        writer.write(
+            f"GET http://127.0.0.1:1/ HTTP/1.1\r\nHost: 127.0.0.1:1\r\nProxy-Authorization: {credential(wire.proxy)}\r\n\r\n".encode()
+        )
         status, body = await answered(reader)
     finally:
         writer.close()
-    assert status == b"HTTP/1.1 502 Bad Gateway" and body.startswith(b"hands' proxy could not reach http://127.0.0.1:1: ClientConnectorError: ")
+    assert status == b"HTTP/1.1 502 Bad Gateway"
+    assert body.startswith(b"hands' proxy could not reach http://127.0.0.1:1: ClientConnectorError: ")
     event = await recorded_as(wire.recorded, "proxy.relay")
-    assert (event.outcome, event.error, event.facts) == ("failed", body.decode(), {"origin": "http://127.0.0.1:1", "through": "directly"})
+    assert (event.outcome, event.error, event.facts) == (
+        "failed",
+        body.decode(),
+        {"origin": "http://127.0.0.1:1", "through": "directly"},
+    )
 
 
-async def test_what_a_client_sends_in_one_write_with_a_connect_for_a_tunnel_reaches_its_host_first(serve: Serve) -> None:
+async def test_what_a_client_sends_in_one_write_with_a_connect_for_a_tunnel_reaches_its_host_first(
+    serve: Serve,
+) -> None:
     async def echoed(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         await _piped(reader, writer)
 
@@ -574,17 +676,21 @@ async def test_a_host_that_resets_its_tunnel_ends_it_and_the_connects_event_says
         event = await connect_event(wire.recorded)
     finally:
         server.close()
-    assert (event.outcome, event.facts["reset_by"]) == ("ok", "host") and str(event.facts["reset"]).startswith("ConnectionResetError: ")
+    assert (event.outcome, event.facts["reset_by"]) == ("ok", "host")
+    assert str(event.facts["reset"]).startswith("ConnectionResetError: ")
 
 
-async def test_a_client_that_resets_its_tunnel_ends_it_and_the_connects_event_says_so(serve: Serve, listening: tuple[str, list[tuple[asyncio.StreamReader, asyncio.StreamWriter]]]) -> None:
+async def test_a_client_that_resets_its_tunnel_ends_it_and_the_connects_event_says_so(
+    serve: Serve, listening: tuple[str, list[tuple[asyncio.StreamReader, asyncio.StreamWriter]]]
+) -> None:
     authority, reached = listening
     _, wire = await serve(streamed)
     async with tunnel(wire.proxy, authority) as (_reader, writer):
         writer.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         writer.transport.abort()
         event = await connect_event(wire.recorded)
-    assert (event.outcome, event.facts["reset_by"]) == ("ok", "client") and str(event.facts["reset"]).startswith("ConnectionResetError: ")
+    assert (event.outcome, event.facts["reset_by"]) == ("ok", "client")
+    assert str(event.facts["reset"]).startswith("ConnectionResetError: ")
     # The host's end of the tunnel is ended with it.
     [(held, _)] = reached
     assert await held.read() == b""
@@ -627,7 +733,9 @@ class Outer:
         head = await reader.readuntil(b"\r\n\r\n")
         self.asked.append(head)
         if not head.startswith(b"CONNECT "):
-            writer.write(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{"outer": true}')
+            writer.write(
+                b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{"outer": true}'
+            )
             return
         match self.answer:
             case Grants(head=granted):
@@ -670,10 +778,20 @@ async def _piped(source: asyncio.StreamReader, sink: asyncio.StreamWriter) -> No
 
 
 @contextlib.asynccontextmanager
-async def proxied(tmp_path: Path, environ: Mapping[str, str], clock: Clock = SYSTEM, upstream: str = "http://127.0.0.1:1") -> AsyncGenerator[tuple[Proxy, asyncio.Queue[Entry]]]:
+async def proxied(
+    tmp_path: Path, environ: Mapping[str, str], clock: Clock = SYSTEM, upstream: str = "http://127.0.0.1:1"
+) -> AsyncGenerator[tuple[Proxy, asyncio.Queue[Entry]]]:
     """A proxy started in `environ`, hands' own environment, and what it recorded."""
     recorded: asyncio.Queue[Entry] = asyncio.Queue()
-    proxy = await serve_proxy(upstream, lambda _: None, lambda _: Send(span=root(SYSTEM)), clock, environ, tmp_path / "trusted.pem", recorded.put_nowait)
+    proxy = await serve_proxy(
+        upstream,
+        lambda _: None,
+        lambda _: Send(span=root(SYSTEM)),
+        clock,
+        environ,
+        tmp_path / "trusted.pem",
+        recorded.put_nowait,
+    )
     try:
         yield proxy, recorded
     finally:
@@ -681,23 +799,39 @@ async def proxied(tmp_path: Path, environ: Mapping[str, str], clock: Clock = SYS
 
 
 @pytest.mark.parametrize("granted", [ESTABLISHED, b"HTTP/1.0 299 Fine\r\nVia: corp\r\n\r\n"], ids=["200", "any-2xx"])
-async def test_a_tunnel_goes_through_the_outer_proxy_hands_environment_names(tmp_path: Path, elsewhere: tuple[str, ssl.SSLContext], granted: bytes) -> None:
+async def test_a_tunnel_goes_through_the_outer_proxy_hands_environment_names(
+    tmp_path: Path, elsewhere: tuple[str, ssl.SSLContext], granted: bytes
+) -> None:
     authority, trust = elsewhere
-    async with outer_proxy(Grants(granted)) as outer, proxied(tmp_path, {"https_proxy": outer.url}) as (proxy, recorded):
-        async with aiohttp.ClientSession() as client:
-            async with client.get(f"https://{authority}/", proxy=proxy.through.url, ssl=trust) as response:
-                assert (response.status, await response.text()) == (200, f"hello from {authority}")
+    async with (
+        outer_proxy(Grants(granted)) as outer,
+        proxied(tmp_path, {"https_proxy": outer.url}) as (proxy, recorded),
+    ):
+        async with (
+            aiohttp.ClientSession() as client,
+            client.get(f"https://{authority}/", proxy=proxy.through.url, ssl=trust) as response,
+        ):
+            assert (response.status, await response.text()) == (200, f"hello from {authority}")
         assert (await connect_event(recorded)).facts["through"] == outer.url.replace("u:p@", "")
     # Its own CONNECT, with the credentials the outer proxy's url carries.
-    assert outer.asked == [f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Authorization: Basic dTpw\r\n\r\n".encode()]
+    assert outer.asked == [
+        f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Authorization: Basic dTpw\r\n\r\n".encode()
+    ]
 
 
-async def test_a_host_no_proxy_names_is_reached_directly_past_the_outer_proxy(tmp_path: Path, elsewhere: tuple[str, ssl.SSLContext]) -> None:
+async def test_a_host_no_proxy_names_is_reached_directly_past_the_outer_proxy(
+    tmp_path: Path, elsewhere: tuple[str, ssl.SSLContext]
+) -> None:
     authority, trust = elsewhere
-    async with outer_proxy() as outer, proxied(tmp_path, {"HTTPS_PROXY": outer.url, "NO_PROXY": "example.com,localhost"}) as (proxy, recorded):
-        async with aiohttp.ClientSession() as client:
-            async with client.get(f"https://{authority}/", proxy=proxy.through.url, ssl=trust) as response:
-                assert (response.status, await response.text()) == (200, f"hello from {authority}")
+    async with (
+        outer_proxy() as outer,
+        proxied(tmp_path, {"HTTPS_PROXY": outer.url, "NO_PROXY": "example.com,localhost"}) as (proxy, recorded),
+    ):
+        async with (
+            aiohttp.ClientSession() as client,
+            client.get(f"https://{authority}/", proxy=proxy.through.url, ssl=trust) as response,
+        ):
+            assert (response.status, await response.text()) == (200, f"hello from {authority}")
         assert (await connect_event(recorded)).facts["through"] == "directly"
     assert outer.asked == []
 
@@ -711,7 +845,9 @@ async def test_a_host_no_proxy_names_is_reached_directly_past_the_outer_proxy(tm
     ],
     ids=["refused", "unanswered", "too-long"],
 )
-async def test_an_outer_proxy_that_does_not_grant_a_tunnel_is_a_502_saying_how(tmp_path: Path, answer: Says | Closes, said: str) -> None:
+async def test_an_outer_proxy_that_does_not_grant_a_tunnel_is_a_502_saying_how(
+    tmp_path: Path, answer: Says | Closes, said: str
+) -> None:
     async with outer_proxy(answer) as outer, proxied(tmp_path, {"HTTPS_PROXY": outer.url}) as (proxy, recorded):
         reader, writer = await connected(proxy)
         try:
@@ -721,8 +857,10 @@ async def test_an_outer_proxy_that_does_not_grant_a_tunnel_is_a_502_saying_how(t
             writer.close()
         event = await connect_event(recorded)
     told = f"hands' proxy could not reach example.com:443: OuterRefused: the outer proxy at {outer.url.replace('u:p@', '')} {said}"
-    assert status == b"HTTP/1.1 502 Bad Gateway" and body.decode().startswith(told)
-    assert event.outcome == "failed" and event.error == body.decode()
+    assert status == b"HTTP/1.1 502 Bad Gateway"
+    assert body.decode().startswith(told)
+    assert event.outcome == "failed"
+    assert event.error == body.decode()
 
 
 async def test_an_outer_proxy_that_never_answers_is_given_up_on_at_the_deadline(tmp_path: Path) -> None:
@@ -736,43 +874,67 @@ async def test_an_outer_proxy_that_never_answers_is_given_up_on_at_the_deadline(
             status, body = await answered(reader)
         finally:
             writer.close()
-    assert (status, body) == (b"HTTP/1.1 502 Bad Gateway", b"hands' proxy could not reach example.com:443: TimeoutError: ")
+    assert (status, body) == (
+        b"HTTP/1.1 502 Bad Gateway",
+        b"hands' proxy could not reach example.com:443: TimeoutError: ",
+    )
 
 
 async def test_a_request_to_the_api_goes_through_the_outer_proxy_hands_environment_names(tmp_path: Path) -> None:
-    async with outer_proxy() as outer, proxied(tmp_path, {"http_proxy": outer.url}, upstream="http://api.example:8080") as (proxy, _):
-        async with aiohttp.ClientSession() as client:
-            async with client.post(proxy.through.origin + "/v1/messages?beta=true", data=REQUEST, headers={**HEADERS, "Proxy-Authorization": credential(proxy)}) as response:
-                assert (response.status, await response.json()) == (200, {"outer": True})
+    async with (
+        outer_proxy() as outer,
+        proxied(tmp_path, {"http_proxy": outer.url}, upstream="http://api.example:8080") as (proxy, _),
+        aiohttp.ClientSession() as client,
+        client.post(
+            proxy.through.origin + "/v1/messages?beta=true",
+            data=REQUEST,
+            headers={**HEADERS, "Proxy-Authorization": credential(proxy)},
+        ) as response,
+    ):
+        assert (response.status, await response.json()) == (200, {"outer": True})
     [head] = outer.asked
     # With the outer proxy's credentials alone: the run's is the proxy's, taken off before it goes on.
-    assert head.startswith(b"POST http://api.example:8080/v1/messages?beta=true HTTP/1.1\r\n") and head.count(b"Proxy-Authorization:") == 1 and b"\r\nProxy-Authorization: Basic dTpw\r\n" in head
+    assert head.startswith(b"POST http://api.example:8080/v1/messages?beta=true HTTP/1.1\r\n")
+    assert head.count(b"Proxy-Authorization:") == 1
+    assert b"\r\nProxy-Authorization: Basic dTpw\r\n" in head
 
 
-async def test_a_request_in_absolute_form_for_another_port_of_the_apis_host_is_relayed_and_none_of_the_apis(tmp_path: Path) -> None:
+async def test_a_request_in_absolute_form_for_another_port_of_the_apis_host_is_relayed_and_none_of_the_apis(
+    tmp_path: Path,
+) -> None:
     # http://api.anthropic.com:8080 is another origin than the API's (`Authority.intercepts`): relayed there as asked,
     # through the outer proxy, and never sent to the API in its place.
     async with outer_proxy() as outer, proxied(tmp_path, {"http_proxy": outer.url}) as (proxy, recorded):
-        async with aiohttp.ClientSession() as client:
-            async with client.get(f"http://{API_HOST}:8080/x", proxy=proxy.through.url) as response:
-                assert (response.status, await response.json()) == (200, {"outer": True})
+        async with (
+            aiohttp.ClientSession() as client,
+            client.get(f"http://{API_HOST}:8080/x", proxy=proxy.through.url) as response,
+        ):
+            assert (response.status, await response.json()) == (200, {"outer": True})
         event = await recorded_as(recorded, "proxy.relay")
     assert (event.outcome, event.facts["origin"]) == ("ok", f"http://{API_HOST}:8080")
     [head] = outer.asked
     assert head.startswith(f"GET http://{API_HOST}:8080/x HTTP/1.1\r\n".encode())
 
 
-
-async def test_a_relay_goes_through_the_outer_proxy_hands_environment_names_and_its_event_says_so(tmp_path: Path) -> None:
+async def test_a_relay_goes_through_the_outer_proxy_hands_environment_names_and_its_event_says_so(
+    tmp_path: Path,
+) -> None:
     async with outer_proxy() as outer, proxied(tmp_path, {"http_proxy": outer.url}) as (proxy, recorded):
-        async with aiohttp.ClientSession() as client:
-            async with client.get("http://example.com/mcp", proxy=proxy.through.url) as response:
-                assert (response.status, await response.json()) == (200, {"outer": True})
+        async with (
+            aiohttp.ClientSession() as client,
+            client.get("http://example.com/mcp", proxy=proxy.through.url) as response,
+        ):
+            assert (response.status, await response.json()) == (200, {"outer": True})
         event = await recorded_as(recorded, "proxy.relay")
-    assert (event.outcome, event.facts) == ("ok", {"origin": "http://example.com", "through": outer.url.replace("u:p@", ""), "status": 200})
+    assert (event.outcome, event.facts) == (
+        "ok",
+        {"origin": "http://example.com", "through": outer.url.replace("u:p@", ""), "status": 200},
+    )
     # Asked with the outer proxy's credentials, and never the run's, which are the proxy's alone.
     [head] = outer.asked
-    assert head.startswith(b"GET http://example.com/mcp HTTP/1.1\r\n") and head.count(b"Proxy-Authorization:") == 1 and b"\r\nProxy-Authorization: Basic dTpw\r\n" in head
+    assert head.startswith(b"GET http://example.com/mcp HTTP/1.1\r\n")
+    assert head.count(b"Proxy-Authorization:") == 1
+    assert b"\r\nProxy-Authorization: Basic dTpw\r\n" in head
 
 
 async def test_a_client_that_never_finishes_its_handshake_is_given_up_on_at_the_deadline(tmp_path: Path) -> None:
@@ -789,4 +951,5 @@ async def test_a_client_that_never_finishes_its_handshake_is_given_up_on_at_the_
             writer.close()
         event = await connect_event(recorded)
     said = f"a client of hands' proxy did not finish TLS for {API_HOST}, so none of its requests reach the API: its handshake took longer than 10 seconds"
-    assert (event.outcome, event.error) == ("failed", said) and "tls" not in event.facts
+    assert (event.outcome, event.error) == ("failed", said)
+    assert "tls" not in event.facts

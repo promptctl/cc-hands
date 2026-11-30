@@ -8,6 +8,7 @@ in is done, so no clip's words are left out of it, and a clip with no words ends
 """
 
 from dataclasses import dataclass
+from typing import override
 
 from pipecat.frames.frames import (
     DataFrame,
@@ -103,12 +104,13 @@ class KeyTurnStop(BaseUserTurnStopStrategy):
     """Ends the user turn when every clip opened in it has been resolved."""
 
     def __init__(self) -> None:
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]  (Pipecat's **kwargs is untyped)
+        super().__init__()  # (Pipecat's **kwargs is untyped)
         # [LAW:one-source-of-truth] the clip owner opens and resolves the clips; this is the set it has opened and not yet
         # resolved. A set, because typed words are a clip that opens and ends at once, so it resolves ahead of a clip of the
         # key's that opened before it and is still open.
         self._open: set[Clip] = set()
 
+    @override
     async def process_frame(self, frame: Frame) -> ProcessFrameResult:
         match frame:
             case TurnOpened(clip=clip):

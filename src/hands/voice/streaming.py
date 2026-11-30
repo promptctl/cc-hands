@@ -259,7 +259,9 @@ class Stream:
             added += [Said(speaker, new)] if new else []
         # [LAW:single-enforcer] the one rule of who cuts hands off: a speaker who says words. A sound the diarizer took for
         # a speaker with no words in it, a cough, cuts nothing.
-        barge_in_at = min((clip.first_heard[said.speaker] for said in added if said.speaker in clip.first_heard), default=None)
+        barge_in_at = min(
+            (clip.first_heard[said.speaker] for said in added if said.speaker in clip.first_heard), default=None
+        )
         return Since(tuple(added), barge_in_at)
 
     def ended(self) -> Ended:
@@ -447,8 +449,8 @@ class Paired:
         def pushed(mel: Any, probs: Any, *, final: bool = False) -> Any:
             # Imported where a chunk is taken, not where this is built: mlx-audio's import costs ~1.8 s, which a `Paired`
             # that takes no chunk (the unit tests') need not pay.
-            import mlx.core as mx  # pyright: ignore[reportMissingTypeStubs]
-            from mlx_audio.stt.models.nemotron_asr.speaker_streaming import speaker_activity  # pyright: ignore[reportMissingTypeStubs, reportUnknownVariableType]
+            import mlx.core as mx
+            from mlx_audio.stt.models.nemotron_asr.speaker_streaming import speaker_activity
 
             first, pending = session._mel_offset, session._probs
             updates = push(mel, probs, final=final)
@@ -460,7 +462,10 @@ class Paired:
                 case _:
                     heard = mx.concatenate([pending, probs], axis=0)[:taken]
                     frames, speakers = np.nonzero(np.array(speaker_activity(heard, session.factor, session.threshold)))
-                    self._active += [Active(int(each), first // session.factor + int(frame)) for frame, each in zip(frames, speakers, strict=True)]
+                    self._active += [
+                        Active(int(each), first // session.factor + int(frame))
+                        for frame, each in zip(frames, speakers, strict=True)
+                    ]
                     return updates
 
         session._push_features = pushed
@@ -495,7 +500,7 @@ class Paired:
         [LAW:locality-or-seam] exception: mlx-audio closes only the whole session (`feed(final=True)`, the diarizer
         with it), so this reaches its per-speaker state, here alone, on the version pyproject pins exactly;
         promptctl-voice-i15t.qg8.35b proposes the close upstream."""
-        import mlx.core as mx  # pyright: ignore[reportMissingTypeStubs]
+        import mlx.core as mx
 
         assert not self._pending, "`through` ends every clip on a step: samples left over would land in the next clip"
         session, last = self.session, list[Said]()
@@ -506,7 +511,12 @@ class Paired:
         # speaker "Wall.", four "Walk.", where one gives them none.
         floor = mx.full((1, session.chunk_mel, config.features), math.log(config.log_zero_guard_value))
         for number in sorted(speakers):
-            encoder, decoder, start, text = session._encoders.pop(number), session._decoders.pop(number), session._mel_offset // session.factor, ""
+            encoder, decoder, start, text = (
+                session._encoders.pop(number),
+                session._decoders.pop(number),
+                session._mel_offset // session.factor,
+                "",
+            )
             for encoded in encoder.push(floor, final=True):
                 prompted = session.model.apply_prompt(encoded, session.language)
                 encoder.materialize(prompted)
@@ -523,23 +533,35 @@ def diarizer(on: OnMLX, weights: Path) -> Any:
     [LAW:parse-dont-validate] a diarizer that cuts the run other than `steps` says is refused here, so no hearing is timed
     on a grid it does not commit on."""
     # mlx-audio ships no types.
-    from mlx_audio.utils import get_model_name_parts  # pyright: ignore[reportMissingTypeStubs, reportUnknownVariableType]
-    from mlx_audio.vad import load as loaded  # pyright: ignore[reportMissingTypeStubs, reportUnknownVariableType]
+    from mlx_audio.utils import get_model_name_parts
+    from mlx_audio.vad import load as loaded
 
     # [LAW:one-source-of-truth] the model's class is told by its repository's name, as a load by that name tells it.
     model = cast(Any, loaded(weights, model_name_parts=get_model_name_parts(DIARIZATION)))
     model.set_streaming_config(PRESET)
-    modules, processor, factor = model.config.modules_config, model.config.processor_config, model.config.encoder_config.subsampling_factor
-    cut = (processor.sampling_rate, processor.hop_length, processor.n_fft, modules.chunk_len * factor, modules.chunk_right_context * factor)
+    modules, processor, factor = (
+        model.config.modules_config,
+        model.config.processor_config,
+        model.config.encoder_config.subsampling_factor,
+    )
+    cut = (
+        processor.sampling_rate,
+        processor.hop_length,
+        processor.n_fft,
+        modules.chunk_len * factor,
+        modules.chunk_right_context * factor,
+    )
     if cut != (RATE, MEL_HOP, N_FFT, STEP, AHEAD):
-        raise ValueError(f"{DIARIZATION} at {PRESET} cuts the run as (rate, mel hop, FFT, step, look-ahead) {cut}; hands times its hearings on {(RATE, MEL_HOP, N_FFT, STEP, AHEAD)}")
+        raise ValueError(
+            f"{DIARIZATION} at {PRESET} cuts the run as (rate, mel hop, FFT, step, look-ahead) {cut}; hands times its hearings on {(RATE, MEL_HOP, N_FFT, STEP, AHEAD)}"
+        )
     return model
 
 
 def fetched(gating: int) -> Callable[[OnMLX], Paired]:
     """The pair, fetched into the hub's cache now unless it is there already: what makes the run's session of it at
     `gating` (`load`) from the directories fetched, on the MLX thread, which a download never holds up."""
-    from mlx_audio.utils import get_model_path  # pyright: ignore[reportMissingTypeStubs, reportUnknownVariableType]
+    from mlx_audio.utils import get_model_path
 
     # [LAW:one-source-of-truth] fetched as mlx-audio's loads fetch them.
     recognizer = get_model_path(MODEL, revision=REVISION)
@@ -552,18 +574,24 @@ def load(on: OnMLX, recognizer: Path, diarization: Path, gating: int) -> Paired:
     `gating` chunks from the last the diarizer heard them in: a few seconds on this Mac, on MLX's default device, which is
     the CPU where there is no Metal. [LAW:types-are-the-program] a load given a directory reads it alone, so a load never
     asks the hub."""
-    from mlx_audio.stt import load as loaded  # pyright: ignore[reportMissingTypeStubs, reportUnknownVariableType]
-    from mlx_audio.utils import get_model_name_parts  # pyright: ignore[reportMissingTypeStubs, reportUnknownVariableType]
+    from mlx_audio.stt import load as loaded
+    from mlx_audio.utils import get_model_name_parts
 
     model = cast(Any, loaded(recognizer, model_name_parts=get_model_name_parts(MODEL)))
     # [LAW:parse-dont-validate] the session checks the two models hear the same rate and hop, and `diarizer` that they
     # are hands'; this, the recognizer's own FFT, which places a clip's last mel frame for `through`, and the chunk
     # GATING counts in.
     if model.preprocessor_config.n_fft != N_FFT:
-        raise ValueError(f"{MODEL} frames the run with an FFT of {model.preprocessor_config.n_fft}; hands places a clip's last mel frame on {N_FFT}")
+        raise ValueError(
+            f"{MODEL} frames the run with an FFT of {model.preprocessor_config.n_fft}; hands places a clip's last mel frame on {N_FFT}"
+        )
     session = model.create_speaker_streaming_session(
-        diarizer(on, diarization), att_context_size=[model.default_att_context_size[0], LOOKAHEAD], cache_gating_buffer_size=gating
+        diarizer(on, diarization),
+        att_context_size=[model.default_att_context_size[0], LOOKAHEAD],
+        cache_gating_buffer_size=gating,
     )
     if session.chunk_mel != CHUNK:
-        raise ValueError(f"{MODEL}'s session takes chunks of {session.chunk_mel} mel frames; hands gates speakers in chunks of {CHUNK}")
+        raise ValueError(
+            f"{MODEL}'s session takes chunks of {session.chunk_mel} mel frames; hands gates speakers in chunks of {CHUNK}"
+        )
     return Paired(session)

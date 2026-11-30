@@ -60,7 +60,9 @@ class VirtualClock:
         # Off any loop, nothing waits on this clock's sleeps to be woken: the time moves, and no real second passes. A
         # sleep or call a loop waits on would come due unwoken, so a clock shared that way is refused, not run.
         if self.waking or any(call.live for call in self._calls):
-            raise RuntimeError("sleep_blocking moves a clock a loop is waiting on; that loop's test moves it with advance")
+            raise RuntimeError(
+                "sleep_blocking moves a clock a loop is waiting on; that loop's test moves it with advance"
+            )
         self._move(self.at + seconds)
 
     def take[T](self, source: queue.Queue[T] | queue.SimpleQueue[T], seconds: float) -> T:
@@ -190,7 +192,12 @@ class _VirtualTimeout:
         self._exited = True
         # As `asyncio.Timeout` does: the cancel it sent is taken back whenever it expired, and is the block's own
         # TimeoutError only when no other cancellation, older than the block or sent within it, is still pending.
-        if self._expired and self._task is not None and self._task.uncancel() <= self._cancelling and kind is asyncio.CancelledError:
+        if (
+            self._expired
+            and self._task is not None
+            and self._task.uncancel() <= self._cancelling
+            and kind is asyncio.CancelledError
+        ):
             raise TimeoutError from error
 
     def reschedule(self, when: float | None) -> None:

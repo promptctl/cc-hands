@@ -52,7 +52,9 @@ def watching(path: Path, after: timedelta) -> Generator[Watchdog]:
     except FileNotFoundError:
         tracebacks = ""
     if tracebacks:
-        logger.error(f"the run before stopped beating, and its watchdog ended it; where every thread was:\n{tracebacks}")
+        logger.error(
+            f"the run before stopped beating, and its watchdog ended it; where every thread was:\n{tracebacks}"
+        )
     with path.open("w", encoding="utf-8") as dump:
         watchdog = Watchdog(after, dump)
         try:

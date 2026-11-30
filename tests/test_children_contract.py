@@ -4,9 +4,9 @@ import errno
 from pathlib import Path
 
 import pytest
-
 from childrencontract import VARIABLE, ChildrenContract
 from fakechildren import NOT_THERE, Answer, Answers, Asked, FakeChildren, Hung, Refused, exited
+
 from hands.virtualclock import VirtualClock
 
 
@@ -71,9 +71,19 @@ def test_a_program_answered_in_a_coroutine_cannot_be_run_blocking(world: Fake) -
 
 
 async def test_every_run_is_kept_as_its_program_is_handed_it(world: Fake) -> None:
-    await world.children.run(world.program("speaks", 0, b"", b""), "an argument", limit=60, cwd=world.folder, env={VARIABLE: "x"}, given=b"typed")
+    await world.children.run(
+        world.program("speaks", 0, b"", b""),
+        "an argument",
+        limit=60,
+        cwd=world.folder,
+        env={VARIABLE: "x"},
+        given=b"typed",
+    )
     world.children.run_blocking(world.unfound(), limit=5)
-    assert world.fake.asked == [Asked(("speaks", "an argument"), world.folder, {VARIABLE: "x"}, b"typed", 60), Asked(("absent",), None, None, None, 5)]
+    assert world.fake.asked == [
+        Asked(("speaks", "an argument"), world.folder, {VARIABLE: "x"}, b"typed", 60),
+        Asked(("absent",), None, None, None, 5),
+    ]
 
 
 def test_a_program_the_test_does_not_stand_in_for_is_the_tests_mistake(world: Fake) -> None:

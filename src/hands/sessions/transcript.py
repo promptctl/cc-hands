@@ -13,7 +13,18 @@ from hands.core.events import Dequeued, Removed, Unqueuing
 from hands.core.session import ESCAPES, PromptId
 from hands.core.status import Stamp
 from hands.core.steps import launched
-from hands.core.turn import AgentId, AgentTask, Asked, Commanded, Interruption, Notified, Opening, Ref, Reported, Shelled
+from hands.core.turn import (
+    AgentId,
+    AgentTask,
+    Asked,
+    Commanded,
+    Interruption,
+    Notified,
+    Opening,
+    Ref,
+    Reported,
+    Shelled,
+)
 from hands.sessions.payload import Payload, Rejected
 
 # Records are written without spaces, so this finds every title record cheaply.
@@ -78,7 +89,14 @@ class Titles:
 # A command the user ran, and what it printed, are written as either a user record or a system local_command one; a
 # background task's notification that arrived while the session was working, as an attachment (`reported_of`); and the
 # records Claude Code writes as a turn ends (`Ended`).
-_TURN_RECORDS = (b'"type":"user"', b'"type":"assistant"', b'"subtype":"local_command"', b'"commandMode":"task-notification"', b'"subtype":"stop_hook_summary"', b'"subtype":"turn_duration"')
+_TURN_RECORDS = (
+    b'"type":"user"',
+    b'"type":"assistant"',
+    b'"subtype":"local_command"',
+    b'"commandMode":"task-notification"',
+    b'"subtype":"stop_hook_summary"',
+    b'"subtype":"turn_duration"',
+)
 # The records Claude Code writes when a turn ends, one after the other: what its Stop hooks did, and how long the turn
 # took. Written for the turn that launched a subagent in the background too, though the session stays busy until the
 # subagent's report is answered. The second is missing from about one stop in five.
@@ -106,7 +124,9 @@ def unqueuing(line: bytes) -> Unqueuing | None:
         case "queue-operation", ("remove" | "popAll"), str() as content:
             return Removed(content)
         case "queue-operation", ("remove" | "popAll") as operation, other:
-            raise Rejected(f"a queue {operation} record should name the message it took out, got {type(other).__name__}")
+            raise Rejected(
+                f"a queue {operation} record should name the message it took out, got {type(other).__name__}"
+            )
         case "queue-operation", operation, _:
             raise Rejected(f"a queue-operation record's operation {operation!r} is not one hands knows")
         case _:
@@ -130,7 +150,7 @@ def turn_record(line: bytes) -> Payload | None:
             raise Rejected(f"a local_command record's content should be a string, got {type(other).__name__}")
         case "system", str() as subtype, _ if subtype in _ENDED:
             return record
-        case ("user" | "assistant"), _, _:
+        case (("user" | "assistant"), _, _):
             pass
         case "attachment", _, _:
             # Shaped here for the reason a message is, below.
@@ -141,7 +161,9 @@ def turn_record(line: bytes) -> Payload | None:
     # reading a turn out of it cannot raise halfway through a record its reader has already begun to consume.
     shaped = message(record)
     # Claude Code's own stand-in for a reply that never came, not something Claude said.
-    return None if shaped.get("model") == "<synthetic>" and result_text(shaped.get("content")) == _NO_RESPONSE else record
+    return (
+        None if shaped.get("model") == "<synthetic>" and result_text(shaped.get("content")) == _NO_RESPONSE else record
+    )
 
 
 def reported_of(record: Payload) -> Reported | None:
@@ -303,10 +325,17 @@ _AGENT = re.compile(r'<summary>Agent "([^<]+)" [^"<]*</summary>')
 # The markup Claude Code writes, at the start of a record of the user's side, for what the user ran rather than wrote:
 # a slash command (its name first when Claude Code carries it out, its message first when it hands Claude a skill),
 # a `!` command, and what either printed.
-_RAN = re.compile(r"\s*<(command-name|command-message|bash-input|local-command-stdout|local-command-stderr|bash-stdout|bash-stderr)>")
+_RAN = re.compile(
+    r"\s*<(command-name|command-message|bash-input|local-command-stdout|local-command-stderr|bash-stdout|bash-stderr)>"
+)
 # Each output tag, and how what it holds is told: what went to stderr is marked, so a command that failed is not told as
 # one that printed its answer.
-_OUTPUTS = (("local-command-stdout", ""), ("bash-stdout", ""), ("local-command-stderr", "stderr: "), ("bash-stderr", "stderr: "))
+_OUTPUTS = (
+    ("local-command-stdout", ""),
+    ("bash-stdout", ""),
+    ("local-command-stderr", "stderr: "),
+    ("bash-stderr", "stderr: "),
+)
 # A command written as the words typed: /compact ahead of the compaction it asks for, and a skill run in a fork of its own.
 _TYPED = re.compile(r"(/[A-Za-z][\w:.-]*)(?:\s+(.*))?", re.DOTALL)
 
@@ -325,7 +354,9 @@ def _ran(ref: Ref | None, text: str, parent: Ref | None) -> Commanded | Shelled 
         case found if found.group(1) == "bash-input":
             return Shelled(ref, _tagged(text, "bash-input"))
         case _:
-            return Printed(parent, "\n".join(f"{mark}{output}" for tag, mark in _OUTPUTS if (output := _tagged(text, tag))))
+            return Printed(
+                parent, "\n".join(f"{mark}{output}" for tag, mark in _OUTPUTS if (output := _tagged(text, tag)))
+            )
 
 
 def _typed(record: Payload, text: str) -> Typed | None:

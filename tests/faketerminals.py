@@ -8,13 +8,14 @@ from dataclasses import dataclass, field
 from itertools import count
 from pathlib import Path
 
+from fakeprocesses import USER
+
 from hands.core.effects import Command, Fritter, Input, Key, Text
 from hands.core.front import FrontUnread
 from hands.core.session import Keystroke
 from hands.core.tmux import Listed, Pane, Server, Unanswered
-from hands.sessions.screen import FrontApp, FrontTab
-from fakeprocesses import USER
 from hands.sessions.panes import socket_directory
+from hands.sessions.screen import FrontApp, FrontTab
 from hands.sessions.terminals import Opened, PaneState, Unconfirmed, Unopened, Untyped
 
 # How a program that asked for bracketed paste reads a paste, as tmux and fritter bracket it.
@@ -113,11 +114,18 @@ class FakeTerminals:
     pick, started there where none listens, handed to `opened` with what it runs and the environment it was opened in,
     for a test to put its process in a fake table."""
 
-    def __init__(self, servers: Mapping[Path, FakeServer] | None = None, opened: Callable[[FakePane, Sequence[str], Mapping[str, str]], None] = ignored, user: int = USER) -> None:
+    def __init__(
+        self,
+        servers: Mapping[Path, FakeServer] | None = None,
+        opened: Callable[[FakePane, Sequence[str], Mapping[str, str]], None] = ignored,
+        user: int = USER,
+    ) -> None:
         self.servers = dict(servers or {})
         self._opened = opened
         self._user = user
-        self._ids = count(max((int(pane.id[1:]) + 1 for server in self.servers.values() for pane in server.panes), default=0))
+        self._ids = count(
+            max((int(pane.id[1:]) + 1 for server in self.servers.values() for pane in server.panes), default=0)
+        )
         self._ttys = count(0x10000100)
         self._pids = count(7000)
 
@@ -131,7 +139,9 @@ class FakeTerminals:
             case None:
                 return Listed({})
             case FakeServer(panes=panes):
-                return Listed({pane.terminal: Pane(socket, pane.id, pane.session, pane.window) for pane in panes if not pane.dead})
+                return Listed(
+                    {pane.terminal: Pane(socket, pane.id, pane.session, pane.window) for pane in panes if not pane.dead}
+                )
 
     async def clients(self, socket: Path) -> Mapping[int, int] | Unanswered:
         match self._asked(socket, "list-clients"):
@@ -140,7 +150,11 @@ class FakeTerminals:
             case None:
                 return {}
             case FakeServer() as server:
-                return {client: shown.terminal for client, id in server.clients.items() if (shown := server.pane(id)) is not None}
+                return {
+                    client: shown.terminal
+                    for client, id in server.clients.items()
+                    if (shown := server.pane(id)) is not None
+                }
 
     async def shown(self, socket: Path, pane: str) -> str | Unanswered:
         match self._shown(socket, pane):
@@ -152,7 +166,9 @@ class FakeTerminals:
     async def tail(self, socket: Path, pane: str, lines: int) -> str | Unanswered:
         match self._shown(socket, pane):
             case FakePane(history=history, screen=screen):
-                return "\n".join([line for part in (history, screen) for line in part.split("\n") if line.strip()][-lines:])
+                return "\n".join(
+                    [line for part in (history, screen) for line in part.split("\n") if line.strip()][-lines:]
+                )
             case Unanswered() as unanswered:
                 return unanswered
 
@@ -169,7 +185,14 @@ class FakeTerminals:
                     case FakePane(dead=dead):
                         return "dead" if dead else "running"
 
-    async def open(self, session: str, folder: Path, command: Sequence[str], window: Mapping[str, str], environment: Mapping[str, str]) -> Opened | Unopened | Unanswered:
+    async def open(
+        self,
+        session: str,
+        folder: Path,
+        command: Sequence[str],
+        window: Mapping[str, str],
+        environment: Mapping[str, str],
+    ) -> Opened | Unopened | Unanswered:
         socket = reached(environment, self._user)
         match self.servers.get(socket):
             case FakeServer(answering=Refusing(said=said)):
@@ -185,17 +208,38 @@ class FakeTerminals:
     async def type(self, pane: Pane, input: Input) -> None:
         match self.servers.get(pane.socket):
             case FakeServer(answering=Wedged(said=said)):
-                raise Unconfirmed(f"tmux at {pane.socket} was asked to type into pane {pane.id} and never said whether it did: tmux {said}")
-            case FakeServer(answering=Answering()) as server if (typed := server.pane(pane.id)) is not None and typed.dead:
+                raise Unconfirmed(
+                    f"tmux at {pane.socket} was asked to type into pane {pane.id} and never said whether it did: tmux {said}"
+                )
+            case FakeServer(answering=Answering()) as server if (
+                typed := server.pane(pane.id)
+            ) is not None and typed.dead:
                 raise Untyped(f"tmux at {pane.socket} did not type into pane {pane.id}: its program has exited")
             case FakeServer(answering=Answering()) as server if (typed := server.pane(pane.id)) is not None:
                 typed.read += keyed(input)
             case server:
-                raise Untyped(f"tmux at {pane.socket} did not type into pane {pane.id}: {_refused(pane.socket, pane.id, server)}")
+                raise Untyped(
+                    f"tmux at {pane.socket} did not type into pane {pane.id}: {_refused(pane.socket, pane.id, server)}"
+                )
 
-    def _window(self, socket: Path, server: FakeServer, session: str, command: Sequence[str], window: Mapping[str, str], environment: Mapping[str, str]) -> Opened:
+    def _window(
+        self,
+        socket: Path,
+        server: FakeServer,
+        session: str,
+        command: Sequence[str],
+        window: Mapping[str, str],
+        environment: Mapping[str, str],
+    ) -> Opened:
         windows = [pane.window for pane in server.panes if pane.session == session]
-        pane = FakePane(f"%{next(self._ids)}", next(self._ttys), session, max(windows, default=-1) + 1, next(self._pids), environment=dict(window))
+        pane = FakePane(
+            f"%{next(self._ids)}",
+            next(self._ttys),
+            session,
+            max(windows, default=-1) + 1,
+            next(self._pids),
+            environment=dict(window),
+        )
         server.panes.append(pane)
         self._opened(pane, command, environment)
         return Opened(not windows, socket, pane.id, pane.pid)
@@ -250,9 +294,13 @@ class FakeFritters:
 
     async def type(self, fritter: Fritter, input: Input) -> None:
         if self.listening.get(fritter.socket) != fritter.pid:
-            raise Untyped(f"cannot talk to the fritter wrapping {fritter.pid} at {fritter.socket}: [Errno 2] No such file or directory")
+            raise Untyped(
+                f"cannot talk to the fritter wrapping {fritter.pid} at {fritter.socket}: [Errno 2] No such file or directory"
+            )
         if fritter.socket in self.wedged:
-            raise Unconfirmed(f"the fritter wrapping {fritter.pid} at {fritter.socket} was asked to type and never said whether it did: timed out")
+            raise Unconfirmed(
+                f"the fritter wrapping {fritter.pid} at {fritter.socket} was asked to type and never said whether it did: timed out"
+            )
         self.read[fritter.socket] = self.read.get(fritter.socket, "") + keyed(input)
 
 
@@ -271,7 +319,7 @@ def keyed(input: Input) -> str:
 
 
 def chord(key: Keystroke) -> str:
-    """The bytes a program on a terminal in raw mode reads `key` as: pyright holds every Keystroke to one."""
+    """The bytes a program on a terminal in raw mode reads `key` as: pyrefly holds every Keystroke to one."""
     match key:
         case "escape":
             return "\x1b"

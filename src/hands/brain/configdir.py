@@ -6,9 +6,9 @@ Claude Code policy, which every config directory on it is started under.
 exception that discards the fields parsed beside it, so every refusal is read off the values and none hides another.
 """
 
+import getpass
 import os
 import plistlib
-import getpass
 from dataclasses import dataclass
 from pathlib import Path
 from xml.parsers.expat import ExpatError
@@ -135,7 +135,9 @@ def read(config_dir: Path, pin: pinned.Pin, machine: Machine) -> ConfigDir:
         claude = error
     # realpath, not resolve: a link loop is a directory Claude Code trusts none of, never a raise.
     here = Path(os.path.realpath(cwd(config_dir)))
-    return ConfigDir(config_dir, here, claude, _settings(config_dir / SETTINGS), _state(config_dir / STATE, here), _policies(machine))
+    return ConfigDir(
+        config_dir, here, claude, _settings(config_dir / SETTINGS), _state(config_dir / STATE, here), _policies(machine)
+    )
 
 
 def _settings(path: Path) -> Settings | Unread:
@@ -146,7 +148,9 @@ def _settings(path: Path) -> Settings | Unread:
         return Settings(KEPT_OUT, None, Env(None, ()))
     except (OSError, Rejected) as error:
         return Unread(str(error))
-    return Settings(tuple(switch for switch in KEPT_OUT if said.fields.get(switch) is not False), _mode(said), _env(said))
+    return Settings(
+        tuple(switch for switch in KEPT_OUT if said.fields.get(switch) is not False), _mode(said), _env(said)
+    )
 
 
 def _mode(said: Payload) -> PermissionMode | UnknownMode | Unread | None:
@@ -183,7 +187,11 @@ def _key(env: Payload) -> str | Unread | None:
 def _policies(machine: Machine) -> tuple[Policy, ...]:
     # Claude Code reads every one of them, the plist of the account the brain runs as among them; a variable any of them
     # sets is put over hands' way to the API.
-    files = (machine.folder / "managed-settings.json", *sorted((machine.folder / "managed-settings.d").glob("*.json")), machine.preferences / _PLIST)
+    files = (
+        machine.folder / "managed-settings.json",
+        *sorted((machine.folder / "managed-settings.d").glob("*.json")),
+        machine.preferences / _PLIST,
+    )
     return (*(policy for file in files for policy in _policy(file)), *_account_policy(machine))
 
 
@@ -191,7 +199,11 @@ def _account_policy(machine: Machine) -> tuple[Policy, ...]:
     match machine.account:
         case Unread(reason=reason):
             # [LAW:no-silent-failure] an account that cannot be told is a plist that cannot be read.
-            return (Policy(machine.preferences, Unread(f"the plist of the account the brain runs as is under it, and {reason}")),)
+            return (
+                Policy(
+                    machine.preferences, Unread(f"the plist of the account the brain runs as is under it, and {reason}")
+                ),
+            )
         case str() as account:
             return _policy(machine.preferences / account / _PLIST)
 
@@ -250,7 +262,11 @@ def _flag(said: Payload, key: str) -> bool | Unread:
 def _trusted(said: Payload, cwd: Path) -> bool | Unread:
     try:
         projects = Payload.of(said.fields.get("projects", {}), "its projects").fields
-        return any(Payload.of(projects[place], place).optional_flag("hasTrustDialogAccepted") for place in map(str, (cwd, *cwd.parents)) if place in projects)
+        return any(
+            Payload.of(projects[place], place).optional_flag("hasTrustDialogAccepted")
+            for place in map(str, (cwd, *cwd.parents))
+            if place in projects
+        )
     except Rejected as error:
         return Unread(str(error))
 
@@ -258,7 +274,11 @@ def _trusted(said: Payload, cwd: Path) -> bool | Unread:
 def _answered(said: Payload) -> frozenset[str] | Unread:
     try:
         responses = Payload.of(said.fields.get("customApiKeyResponses", {}), "its API key answers")
-        return frozenset(key for key in (*responses.optional_items("approved"), *responses.optional_items("rejected")) if isinstance(key, str))
+        return frozenset(
+            key
+            for key in (*responses.optional_items("approved"), *responses.optional_items("rejected"))
+            if isinstance(key, str)
+        )
     except Rejected as error:
         return Unread(str(error))
 
@@ -286,7 +306,11 @@ def around_proxy(config: ConfigDir) -> tuple[str, ...]:
         case Unread():
             # Refused by runnable: what settings that cannot be read set is not known.
             own = ()
-    return tuple(refusal for env, path in (*own, *((policy.env, policy.path) for policy in config.policy)) for refusal in _routed(env, path))
+    return tuple(
+        refusal
+        for env, path in (*own, *((policy.env, policy.path) for policy in config.policy))
+        for refusal in _routed(env, path)
+    )
 
 
 def _routed(env: Env | Unread, path: Path) -> tuple[str, ...]:
@@ -297,7 +321,9 @@ def _routed(env: Env | Unread, path: Path) -> tuple[str, ...]:
             return ()
         case Env(routing=routing):
             said = "; ".join(f"{name} {ROUTING[name]}" for name in routing)
-            return (f"{path} sets {', '.join(routing)} in its env, which Claude Code puts over the environment hands starts the brain in: {said}: remove them from it",)
+            return (
+                f"{path} sets {', '.join(routing)} in its env, which Claude Code puts over the environment hands starts the brain in: {said}: remove them from it",
+            )
 
 
 def _pinned(claude: PinnedClaude | pinned.Unpinned) -> tuple[str, ...]:
@@ -388,4 +414,8 @@ def _keyed(answered: frozenset[str] | Unread, settings: Settings | Unread, state
 def first_screens(config: ConfigDir) -> tuple[str, ...]:
     """Why the brain would not start on `config` past Claude Code's first screens, naming `hands login`, which answers them."""
     why = unanswered(config)
-    return (f"the brain has not been through Claude Code's first screens ({'; '.join(why)}): `hands login` answers them",) if why else ()
+    return (
+        (f"the brain has not been through Claude Code's first screens ({'; '.join(why)}): `hands login` answers them",)
+        if why
+        else ()
+    )

@@ -20,7 +20,9 @@ HOLD = Path(__file__).resolve().parent / "fixtures" / "footprint_hold.py"
 @pytest.mark.outside
 @pytest.mark.parametrize("hold", ["numpy", "mlx"])
 def test_the_footprint_grows_by_the_memory_the_process_holds(hold: str) -> None:
-    ran = subprocess.run([sys.executable, str(HOLD), hold, str(HELD_MB * MEGABYTE)], stdout=subprocess.PIPE, text=True, check=True)
+    ran = subprocess.run(
+        [sys.executable, str(HOLD), hold, str(HELD_MB * MEGABYTE)], stdout=subprocess.PIPE, text=True, check=True
+    )
     grew = float(ran.stdout)
     assert HELD_MB - 10 < grew < HELD_MB * 1.3, f"a {hold} hold of {HELD_MB} MB grew the footprint {grew:.1f} MB"
 

@@ -1,4 +1,3 @@
-# pyright: basic, reportAttributeAccessIssue=false
 """The Mac's screen as LaunchServices and the app in front say it: the one real adapter of
 `hands.sessions.screen.Screen`. LaunchServices names the app in front; an app that can say which of its tabs is in front
 by AppleScript is asked."""
@@ -21,7 +20,10 @@ from hands.threads import SerialThread
 # app that does not answer, or on the user deciding whether hands may ask it at all.
 _FRONT_TAB: Mapping[str, str] = {
     bundle: f'with timeout of 2 seconds\ntell application id "{bundle}" to {asked}\nend timeout'
-    for bundle, asked in (("com.googlecode.iterm2", "tty of current session of current window"), ("com.apple.Terminal", "tty of selected tab of front window"))
+    for bundle, asked in (
+        ("com.googlecode.iterm2", "tty of current session of current window"),
+        ("com.apple.Terminal", "tty of selected tab of front window"),
+    )
 }
 
 _LSAPPINFO = "/usr/bin/lsappinfo"
@@ -94,7 +96,10 @@ class LaunchServices:
         """The app in front, as LaunchServices names it: read through lsappinfo alone, which asks no app anything."""
         try:
             serial = _known(serial_of(await self._ran(_LSAPPINFO, "front")))
-            return launched(serial, await self._ran(_LSAPPINFO, "info", "-only", "pid", "-only", "bundleid", "-only", "name", serial))
+            return launched(
+                serial,
+                await self._ran(_LSAPPINFO, "info", "-only", "pid", "-only", "bundleid", "-only", "name", serial),
+            )
         except _Unread as unread:
             return FrontUnread(str(unread))
 
@@ -111,7 +116,9 @@ class LaunchServices:
             self._scripts[source] = NSAppleScript.alloc().initWithSource_(source)
         answer, error = self._scripts[source].executeAndReturnError_(None)
         if answer is None:
-            raise _Unread(f"{app} did not say which tab is in front: {error.get('NSAppleScriptErrorMessage', error) if error else 'no answer'}")
+            raise _Unread(
+                f"{app} did not say which tab is in front: {error.get('NSAppleScriptErrorMessage', error) if error else 'no answer'}"
+            )
         # [LAW:no-silent-failure] an answer that is no text, as `missing value` for a window with no session, names no tab.
         if (tty := answer.stringValue()) is None:
             raise _Unread(f"{app} answered which tab is in front with no terminal: {answer.description()}")

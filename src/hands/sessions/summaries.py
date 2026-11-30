@@ -18,7 +18,9 @@ class Summaries:
         path.parent.mkdir(parents=True, exist_ok=True)
         # Autocommit: each keep is on disk when it returns, so a summary made is never made again after a crash.
         self._db = sqlite3.connect(path, isolation_level=None)
-        self._db.execute("create table if not exists summaries (digest text primary key, summary text not null, made_at text not null default current_timestamp)")
+        self._db.execute(
+            "create table if not exists summaries (digest text primary key, summary text not null, made_at text not null default current_timestamp)"
+        )
 
     def known(self, digest: Digest) -> str | None:
         row = self._db.execute("select summary from summaries where digest = ?", (digest,)).fetchone()

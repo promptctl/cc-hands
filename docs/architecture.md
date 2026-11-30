@@ -2804,5 +2804,5 @@ model is the brain: Claude Code of hands' own, through hands' proxy. Measured on
 voice-to-voice with Qwen3-30B-A3B on inferno, since retired: a turn with a tool call had
 first audio 4.3 s after key release; a plain turn 1.4 s.
 
-Python, `uv`, pyright strict. State types are discriminated unions: frozen dataclasses
+Python, `uv`, pyrefly strict. State types are discriminated unions: frozen dataclasses
 with a `Literal` kind or a union of frozen dataclasses.

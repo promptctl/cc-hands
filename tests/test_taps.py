@@ -46,7 +46,10 @@ def command(at: float) -> list[KeyEvent]:
         # A third press past the second from the first starts a new count, which the next two complete.
         ([*shift(1.0), *shift(1.5), *shift(1.0 + TAP_SECONDS + 0.1), *shift(2.2), *shift(2.3)], ["right shift"]),
         # Six presses are two taps, not one held open.
-        ([*command(1.0), *command(1.1), *command(1.2), *command(1.3), *command(1.4), *command(1.5)], ["right command", "right command"]),
+        (
+            [*command(1.0), *command(1.1), *command(1.2), *command(1.3), *command(1.4), *command(1.5)],
+            ["right command", "right command"],
+        ),
     ],
 )
 def test_a_triple_tap_is_three_presses_alone_inside_a_second(events: list[KeyEvent], made: list[TapKey]) -> None:

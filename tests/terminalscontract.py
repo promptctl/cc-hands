@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Literal, Protocol, get_args
 
 import pytest
-
 from faketerminals import DEAD, keyed
+
 from hands.core.effects import Command, Fritter, Input, Key, Text, Writer
 from hands.core.session import CommandName, Keystroke, PromptText
 from hands.core.tmux import Listed, Pane, Unanswered
@@ -24,7 +24,12 @@ DRAWN = "hello from the pane"
 # The variable each window is opened with, beyond its server's environment, and its value.
 VARIABLE, VALUE = "HANDS_CONTRACT_WINDOW", "the window's own"
 # Each kind of input a session is typed: a prompt, its newline kept in it; a command, with arguments and without; every chord.
-INPUTS = [Text(PromptText("first\nsecond")), Command(CommandName("model"), PromptText("opus")), Command(CommandName("clear"), None), *(Key(key) for key in get_args(Keystroke))]
+INPUTS = [
+    Text(PromptText("first\nsecond")),
+    Command(CommandName("model"), PromptText("opus")),
+    Command(CommandName("clear"), None),
+    *(Key(key) for key in get_args(Keystroke)),
+]
 TYPED = ["text", "command", "bare command", *get_args(Keystroke)]
 # How a pane's program ends: its pane kept by remain-on-exit, or its window closed with it.
 Ending = Literal["dead", "closed"]
@@ -111,18 +116,27 @@ class World(Protocol):
 
 
 class TerminalsContract:
-    async def test_a_window_opened_makes_its_session_once_and_runs_its_program_in_a_pane_its_server_lists(self, world: World) -> None:
+    async def test_a_window_opened_makes_its_session_once_and_runs_its_program_in_a_pane_its_server_lists(
+        self, world: World
+    ) -> None:
         first, second = await world.window("work"), await world.window("work")
         assert (first.made, second.made) == (True, False)
         # In the server tmux picks outside tmux, named as tmux and the socket's directory name it.
         assert (first.socket, second.socket) == (world.socket, world.socket)
         assert world.terminals.sockets(world.directory) == [world.socket]
         assert [first.pid, second.pid] == [world.pid(first), world.pid(second)]
-        assert await world.terminals.panes(world.socket) == Listed({world.device(first): Pane(world.socket, first.pane, "work", 0), world.device(second): Pane(world.socket, second.pane, "work", 1)})
+        assert await world.terminals.panes(world.socket) == Listed(
+            {
+                world.device(first): Pane(world.socket, first.pane, "work", 0),
+                world.device(second): Pane(world.socket, second.pane, "work", 1),
+            }
+        )
 
     async def test_a_window_opened_inside_tmux_opens_in_the_server_its_tmux_names(self, world: World) -> None:
         await world.window("work")
-        inside = await world.window("play", {"TMUX": f"{world.socket},1,0", "TMUX_TMPDIR": str(world.directory / "elsewhere")})
+        inside = await world.window(
+            "play", {"TMUX": f"{world.socket},1,0", "TMUX_TMPDIR": str(world.directory / "elsewhere")}
+        )
         assert (inside.socket, inside.made) == (world.socket, True)
         # tmux reads an empty $TMUX as none, so a window opened under one is in the default server.
         assert (await world.window("rest", {"TMUX": ""})).socket == world.socket
@@ -135,13 +149,21 @@ class TerminalsContract:
         assert await world.terminals.shown(world.socket, window.pane) == DRAWN
         assert await world.terminals.tail(world.socket, window.pane, 5) == DRAWN
 
-    async def test_a_pane_runs_until_its_program_ends_then_is_dead_where_kept_and_closed_where_not(self, world: World) -> None:
+    async def test_a_pane_runs_until_its_program_ends_then_is_dead_where_kept_and_closed_where_not(
+        self, world: World
+    ) -> None:
         # A third window, so its server outlives the two that end.
         kept, closed, running = await world.window("work"), await world.window("work"), await world.window("work")
-        assert [await world.terminals.state(world.socket, window.pane) for window in (kept, closed)] == ["running", "running"]
+        assert [await world.terminals.state(world.socket, window.pane) for window in (kept, closed)] == [
+            "running",
+            "running",
+        ]
         await world.end(kept, "dead")
         await world.end(closed, "closed")
-        assert [await world.terminals.state(world.socket, window.pane) for window in (kept, closed)] == ["dead", "closed"]
+        assert [await world.terminals.state(world.socket, window.pane) for window in (kept, closed)] == [
+            "dead",
+            "closed",
+        ]
         # A dead pane runs nothing and is listed as none.
         match await world.terminals.panes(world.socket):
             case Listed(panes=panes):
@@ -150,13 +172,20 @@ class TerminalsContract:
                 pytest.fail(f"listed as {other}")
         assert isinstance(await world.terminals.shown(world.socket, closed.pane), Unanswered)
 
-    async def test_a_dead_pane_shows_tmuxs_notice_in_place_of_what_its_program_drew_which_its_tail_keeps(self, world: World) -> None:
+    async def test_a_dead_pane_shows_tmuxs_notice_in_place_of_what_its_program_drew_which_its_tail_keeps(
+        self, world: World
+    ) -> None:
         window, _ = await world.window("work"), await world.window("work")
         await world.end(window, "dead")
-        match await world.terminals.shown(world.socket, window.pane), await world.terminals.tail(world.socket, window.pane, 5):
+        match (
+            await world.terminals.shown(world.socket, window.pane),
+            await world.terminals.tail(world.socket, window.pane, 5),
+        ):
             case str(shown), str(tail):
-                assert shown.split("\n")[-1].startswith(DEAD) and DRAWN not in shown
-                assert tail.split("\n")[0] == DRAWN and tail.split("\n")[-1].startswith(DEAD)
+                assert shown.split("\n")[-1].startswith(DEAD)
+                assert DRAWN not in shown
+                assert tail.split("\n")[0] == DRAWN
+                assert tail.split("\n")[-1].startswith(DEAD)
                 assert await world.terminals.tail(world.socket, window.pane, 1) == tail.split("\n")[-1]
             case other:
                 pytest.fail(f"read as {other}")
@@ -166,30 +195,54 @@ class TerminalsContract:
         await world.attach(window)
         await world.stop()
         assert world.terminals.sockets(world.directory) == [world.socket]
-        assert (await world.terminals.panes(world.socket), await world.terminals.clients(world.socket)) == (Listed({}), {})
+        assert (await world.terminals.panes(world.socket), await world.terminals.clients(world.socket)) == (
+            Listed({}),
+            {},
+        )
         assert await world.terminals.state(world.socket, window.pane) == "closed"
         # A window opened there starts a server again, at the socket left behind.
         again = await world.window("work")
         assert (again.socket, again.made) == (world.socket, True)
 
-    async def test_a_server_whose_socket_refuses_answers_nothing_says_why_and_opens_no_window(self, world: World) -> None:
+    async def test_a_server_whose_socket_refuses_answers_nothing_says_why_and_opens_no_window(
+        self, world: World
+    ) -> None:
         window = await world.window("work")
         await world.refuse()
-        asked = await asyncio.gather(world.terminals.panes(world.socket), world.terminals.clients(world.socket), world.terminals.shown(world.socket, window.pane), world.terminals.tail(world.socket, window.pane, 5), world.terminals.state(world.socket, window.pane))
+        asked = await asyncio.gather(
+            world.terminals.panes(world.socket),
+            world.terminals.clients(world.socket),
+            world.terminals.shown(world.socket, window.pane),
+            world.terminals.tail(world.socket, window.pane, 5),
+            world.terminals.state(world.socket, window.pane),
+        )
         assert [type(answer) for answer in asked] == [Unanswered] * 5
         assert all(str(world.socket) in answer.reason for answer in asked if isinstance(answer, Unanswered))
-        assert isinstance(await world.terminals.open("work", world.directory, ("true",), {}, world.environment), Unopened)
+        assert isinstance(
+            await world.terminals.open("work", world.directory, ("true",), {}, world.environment), Unopened
+        )
         with pytest.raises(Untyped, match=re.escape(f"did not type into pane {window.pane}")):
             await world.terminals.type(Pane(world.socket, window.pane, "work", 0), Text(PromptText("hello")))
 
-    async def test_a_wedged_server_answers_nothing_so_what_it_was_asked_to_do_may_have_been_done(self, world: World) -> None:
+    async def test_a_wedged_server_answers_nothing_so_what_it_was_asked_to_do_may_have_been_done(
+        self, world: World
+    ) -> None:
         window = await world.window("work")
         await world.wedge()
         pane = Pane(world.socket, window.pane, "work", 0)
-        asked = await asyncio.gather(world.terminals.panes(world.socket), world.terminals.clients(world.socket), world.terminals.shown(world.socket, window.pane), world.terminals.state(world.socket, window.pane), world.terminals.type(pane, Text(PromptText("hello"))), return_exceptions=True)
+        asked = await asyncio.gather(
+            world.terminals.panes(world.socket),
+            world.terminals.clients(world.socket),
+            world.terminals.shown(world.socket, window.pane),
+            world.terminals.state(world.socket, window.pane),
+            world.terminals.type(pane, Text(PromptText("hello"))),
+            return_exceptions=True,
+        )
         assert [type(answer) for answer in asked] == [Unanswered] * 4 + [Unconfirmed]
         assert all(str(world.socket) in str(answer) for answer in asked)
-        assert isinstance(await world.terminals.open("work", world.directory, ("true",), {}, world.environment), Unanswered)
+        assert isinstance(
+            await world.terminals.open("work", world.directory, ("true",), {}, world.environment), Unanswered
+        )
 
     async def test_a_client_is_listed_by_its_terminal_with_the_pane_it_shows(self, world: World) -> None:
         _, shown = await world.window("work"), await world.window("work")
@@ -197,7 +250,9 @@ class TerminalsContract:
         assert await world.terminals.clients(world.socket) == {client: world.device(shown)}
 
     @pytest.mark.parametrize("input", INPUTS, ids=TYPED)
-    async def test_each_input_typed_into_a_pane_reaches_its_program_as_its_keys(self, world: World, input: Input) -> None:
+    async def test_each_input_typed_into_a_pane_reaches_its_program_as_its_keys(
+        self, world: World, input: Input
+    ) -> None:
         window = await world.window("work")
         pane = Pane(world.socket, window.pane, "work", 0)
         await world.terminals.type(pane, input)
@@ -205,7 +260,9 @@ class TerminalsContract:
 
     @pytest.mark.parametrize("ending", get_args(Ending))
     @pytest.mark.parametrize("input", INPUTS, ids=TYPED)
-    async def test_typing_into_a_pane_whose_program_ended_raises_untyped_naming_the_pane(self, world: World, ending: Ending, input: Input) -> None:
+    async def test_typing_into_a_pane_whose_program_ended_raises_untyped_naming_the_pane(
+        self, world: World, ending: Ending, input: Input
+    ) -> None:
         # A dead pane takes keys without a word and refuses a paste: neither is typed, whatever tmux exits with.
         window, _ = await world.window("work"), await world.window("work")
         await world.end(window, ending)
@@ -213,17 +270,23 @@ class TerminalsContract:
             await world.terminals.type(Pane(world.socket, window.pane, "work", 0), input)
 
     @pytest.mark.parametrize("input", INPUTS, ids=TYPED)
-    async def test_each_input_typed_into_a_fritter_reaches_the_program_it_wrapped_as_its_keys(self, world: World, input: Input) -> None:
+    async def test_each_input_typed_into_a_fritter_reaches_the_program_it_wrapped_as_its_keys(
+        self, world: World, input: Input
+    ) -> None:
         fritter = await world.wrapped()
         await world.fritters.type(fritter, input)
         assert await world.reads(fritter, keyed(input)) == keyed(input)
 
-    async def test_typing_into_a_fritter_nobody_listens_for_raises_untyped_naming_its_address(self, world: World) -> None:
+    async def test_typing_into_a_fritter_nobody_listens_for_raises_untyped_naming_its_address(
+        self, world: World
+    ) -> None:
         fritter = world.unheard()
         with pytest.raises(Untyped, match=re.escape(str(fritter.socket))):
             await world.fritters.type(fritter, Text(PromptText("hello")))
 
-    async def test_typing_into_a_fritter_that_never_answers_raises_unconfirmed_naming_its_address(self, world: World) -> None:
+    async def test_typing_into_a_fritter_that_never_answers_raises_unconfirmed_naming_its_address(
+        self, world: World
+    ) -> None:
         fritter = await world.wrapped()
         await world.stall(fritter)
         with pytest.raises(Unconfirmed, match=re.escape(str(fritter.socket))):

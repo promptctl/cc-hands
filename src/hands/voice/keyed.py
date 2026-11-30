@@ -9,16 +9,18 @@ from collections.abc import Awaitable, Callable
 from aiohttp import web
 
 from hands.clock import Clock
+from hands.core.bearer import bears
 from hands.sessions.audit import Record
 from hands.sessions.wide import begun, fail, unit
-from hands.core.bearer import bears
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
 UNKEYED = "this page's address is missing the phone's key; open it from the address `hands phone` prints"
 
 
-def keyed(clock: Clock, event: str, record: Record, key: str, counts: tuple[str, ...] = ()) -> Callable[[Handler], Handler]:
+def keyed(
+    clock: Clock, event: str, record: Record, key: str, counts: tuple[str, ...] = ()
+) -> Callable[[Handler], Handler]:
     """`handler` run as the unit of work `event` for a request that carries the phone's key; one that does not is
     refused with a 401, and its event says so.
 

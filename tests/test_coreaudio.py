@@ -1,8 +1,8 @@
-# pyright: basic, reportAttributeAccessIssue=false
 # [LAW:types-are-the-program] exception: PyObjC ships no type stubs, as in coreaudio.py.
 """CoreAudio's adapter: how it tells the Mac's own microphone and speakers, on devices of the test's own and against
 the system's."""
 
+import contextlib
 import struct
 import threading
 from collections.abc import Iterator
@@ -10,9 +10,9 @@ from typing import NamedTuple
 
 import CoreAudio
 import pytest
+from conftest import Contended
 from loguru import logger
 
-from conftest import Contended
 from hands.voice import coreaudio
 
 _TRANSPORT = coreaudio._address(CoreAudio.kAudioDevicePropertyTransportType)
@@ -54,8 +54,17 @@ def _read(device: int, address: object) -> tuple[int, bytes]:
 
 def test_a_device_is_the_macs_own_microphone_or_speakers_only_on_their_data_source() -> None:
     built_ins = coreaudio._built_ins(_read)
-    read = {device: (built_ins.microphone(device), built_ins.speakers(device)) for device in (1, 2, 3, 4, 5, _TORN_DOWN)}
-    assert read == {1: (True, False), 2: (False, True), 3: (False, False), 4: (False, False), 5: (False, False), _TORN_DOWN: (False, False)}
+    read = {
+        device: (built_ins.microphone(device), built_ins.speakers(device)) for device in (1, 2, 3, 4, 5, _TORN_DOWN)
+    }
+    assert read == {
+        1: (True, False),
+        2: (False, True),
+        3: (False, False),
+        4: (False, False),
+        5: (False, False),
+        _TORN_DOWN: (False, False),
+    }
 
 
 def test_a_data_source_coreaudio_will_not_say_is_an_error() -> None:
@@ -111,15 +120,24 @@ def test_each_device_of_the_systems_has_a_name_it_is_found_by() -> None:
         try:
             name = coreaudio._name(device)
             assert name, f"device {device} is named nothing"
-            for scope, find in ((coreaudio._INPUT_STREAMS, hardware.inputs), (coreaudio._OUTPUT_STREAMS, hardware.outputs)):
+            for scope, find in (
+                (coreaudio._INPUT_STREAMS, hardware.inputs),
+                (coreaudio._OUTPUT_STREAMS, hardware.outputs),
+            ):
                 # The first device of that name on this side: this one, or another of the same name and side.
-                if coreaudio._has_streams(device, scope) and ((found := find(name)) is None or coreaudio._name(found) != name or not coreaudio._has_streams(found, scope)):
+                if coreaudio._has_streams(device, scope) and (
+                    (found := find(name)) is None
+                    or coreaudio._name(found) != name
+                    or not coreaudio._has_streams(found, scope)
+                ):
                     unfound.append((device, name))
         except coreaudio._Gone:
             continue  # torn down while it was read: whether it was found says nothing
     # A device is unfound only where it has gone since: read from one listing, taken after every find.
     listed = coreaudio._devices()
-    assert not [(device, name) for device, name in unfound if device in listed], f"not found by their names (device, name): {unfound}"
+    assert not [(device, name) for device, name in unfound if device in listed], (
+        f"not found by their names (device, name): {unfound}"
+    )
 
 
 def test_a_device_the_system_does_not_have_is_neither() -> None:
@@ -144,7 +162,11 @@ def listened(monkeypatch: pytest.MonkeyPatch) -> _Listened:
         calls.removed.append((address, token))
         return next((status for refused, status in calls.refusing if refused is address), 0)
 
-    monkeypatch.setattr(coreaudio.CoreAudio, "AudioObjectAddPropertyListener", lambda _object, address, _listener, token: calls.added.append((address, token)) or 0)
+    monkeypatch.setattr(
+        coreaudio.CoreAudio,
+        "AudioObjectAddPropertyListener",
+        lambda _object, address, _listener, token: calls.added.append((address, token)) or 0,
+    )
     monkeypatch.setattr(coreaudio.CoreAudio, "AudioObjectRemovePropertyListener", remove)
     monkeypatch.setattr(coreaudio, "_targets", {})
     return calls
@@ -154,7 +176,11 @@ def listened(monkeypatch: pytest.MonkeyPatch) -> _Listened:
 def said() -> Iterator[list[tuple[str, str]]]:
     """What the adapter logs, as each line's level and message."""
     lines: list[tuple[str, str]] = []
-    sink = logger.add(lambda message: lines.append((message.record["level"].name, message.record["message"])), level="WARNING", filter="hands.voice.coreaudio")
+    sink = logger.add(
+        lambda message: lines.append((message.record["level"].name, message.record["message"])),
+        level="WARNING",
+        filter="hands.voice.coreaudio",
+    )
     yield lines
     logger.remove(sink)
 
@@ -166,7 +192,9 @@ def _notice(token: int) -> None:
 _LATE = ("WARNING", "a change to the audio devices came after listening for them had stopped")
 
 
-def test_a_change_reaches_who_listens_until_listening_stops_and_one_after_is_said(listened: _Listened, said: list[tuple[str, str]]) -> None:
+def test_a_change_reaches_who_listens_until_listening_stops_and_one_after_is_said(
+    listened: _Listened, said: list[tuple[str, str]]
+) -> None:
     changes: list[str] = []
     with coreaudio.device_changes(lambda: changes.append("changed")):
         token = listened.added[0][1]
@@ -176,7 +204,9 @@ def test_a_change_reaches_who_listens_until_listening_stops_and_one_after_is_sai
     assert (listened.added, listened.removed, changes, said) == (listening, listening, ["changed"], [_LATE])
 
 
-def test_a_listener_coreaudio_would_not_remove_is_said_and_calls_nobody(listened: _Listened, said: list[tuple[str, str]]) -> None:
+def test_a_listener_coreaudio_would_not_remove_is_said_and_calls_nobody(
+    listened: _Listened, said: list[tuple[str, str]]
+) -> None:
     listened.refusing.append((coreaudio._DEVICES, -50))
     changes: list[str] = []
     with coreaudio.device_changes(lambda: changes.append("changed")):
@@ -186,19 +216,27 @@ def test_a_listener_coreaudio_would_not_remove_is_said_and_calls_nobody(listened
     assert said == [("ERROR", "CoreAudio would not stop listening for changes to the device list: OSStatus -50"), _LATE]
 
 
-def test_a_stop_whose_removal_raises_still_calls_nobody(listened: _Listened, said: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_stop_whose_removal_raises_still_calls_nobody(
+    listened: _Listened, said: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
     def raising(*_: object) -> int:
         raise RuntimeError("removal raised")
 
     changes: list[str] = []
-    with pytest.raises(RuntimeError, match="removal raised"), coreaudio.device_changes(lambda: changes.append("changed")):
+    with contextlib.ExitStack() as listening:
+        listening.enter_context(coreaudio.device_changes(lambda: changes.append("changed")))
         token = listened.added[0][1]
         monkeypatch.setattr(coreaudio.CoreAudio, "AudioObjectRemovePropertyListener", raising)
+        # The removal raises as the context closes, so the close is the one statement that is expected to raise.
+        with pytest.raises(RuntimeError, match="removal raised"):
+            listening.close()
     _notice(token)
     assert (changes, said) == ([], [_LATE])
 
 
-def test_a_stop_waits_for_a_change_being_passed_on_so_none_is_passed_on_once_it_has_stopped(listened: _Listened, said: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_stop_waits_for_a_change_being_passed_on_so_none_is_passed_on_once_it_has_stopped(
+    listened: _Listened, said: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
     # [LAW:no-ambient-temporal-coupling] the interleaving forced, not hoped for: a change is held in who listens while
     # the stop runs, and is let go only once the stop has either waited for it or finished without it.
     waited_or_stopped, passing, let_go = threading.Event(), threading.Event(), threading.Event()
@@ -231,7 +269,9 @@ def test_a_stop_waits_for_a_change_being_passed_on_so_none_is_passed_on_once_it_
     assert (while_held, happened, said) == ([], ["passed on", "stopped"], [])
 
 
-def test_a_change_who_listens_cannot_take_is_said_where_it_happened(listened: _Listened, said: list[tuple[str, str]]) -> None:
+def test_a_change_who_listens_cannot_take_is_said_where_it_happened(
+    listened: _Listened, said: list[tuple[str, str]]
+) -> None:
     def broken() -> None:
         raise RuntimeError("Event loop is closed")
 

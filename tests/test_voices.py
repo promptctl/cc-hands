@@ -6,26 +6,25 @@ from collections.abc import AsyncGenerator
 from pathlib import Path
 
 import pytest
+from conftest import running
 from pipecat.frames.frames import Frame, InterruptionFrame, TTSSpeakFrame
 from pipecat.services.pocket_tts.tts import PocketTTSSettings
 from pipecat.services.tts_service import TTSService
 from pipecat.transcriptions.language import Language
 
-from conftest import running
 from hands.clock import SYSTEM
-from hands.sessions.audit import Entry
-from hands.sessions.wide import WideEvent
 from hands.daemon.config import Config, SampleLines, Settings
+from hands.sessions.audit import Entry
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
-from hands.voice import voices
-from hands.voice import voicechoice
-from hands.voice.player import Player
-from hands.voice.tools import voice_tools
-from hands.voice.tool import audited
+from hands.sessions.wide import WideEvent
+from hands.voice import voicechoice, voices
 from hands.voice.library import Library
-from hands.voice.voices import Voices, sample
+from hands.voice.player import Player
+from hands.voice.tool import audited
+from hands.voice.tools import voice_tools
 from hands.voice.voicechoice import DEFAULT, VOICES, Chosen, LibraryVoice, Saved, Voice, chosen, parse_voice
+from hands.voice.voices import Voices, sample
 
 
 class Speaker(TTSService):
@@ -33,7 +32,7 @@ class Speaker(TTSService):
     in, with the service's settings moved by the same frames that move pocket-tts's."""
 
     def __init__(self, voice: Voice) -> None:
-        super().__init__(settings=PocketTTSSettings(model=None, voice=voice, language=Language.EN))  # pyright: ignore[reportUnknownMemberType]
+        super().__init__(settings=PocketTTSSettings(model=None, voice=voice, language=Language.EN))
         self.said: list[tuple[str, str]] = []
         self.spoke = asyncio.Event()
 
@@ -73,9 +72,9 @@ def unlisted() -> Library:
 
 
 def test_the_voices_on_offer_are_the_ones_the_installed_pocket_tts_resolves_by_name() -> None:
-    from pocket_tts.utils.utils import _ORIGINS_OF_PREDEFINED_VOICES  # pyright: ignore[reportPrivateUsage]
+    from pocket_tts.utils.utils import _ORIGINS_OF_PREDEFINED_VOICES
 
-    assert VOICES == tuple(_ORIGINS_OF_PREDEFINED_VOICES)
+    assert tuple(_ORIGINS_OF_PREDEFINED_VOICES) == VOICES
 
 
 def test_a_voice_is_named_as_a_person_says_it_and_one_hands_does_not_have_is_refused() -> None:
@@ -117,7 +116,12 @@ def test_a_choice_that_is_not_text_is_refused_by_name(tmp_path: Path) -> None:
 async def test_a_voice_that_cannot_be_fetched_is_neither_heard_nor_kept(tmp_path: Path) -> None:
     home = Home(tmp_path)
     lines, speaker = Player(lambda _: None).lines, Speaker(DEFAULT)
-    tools = {tool.name: tool for tool in voice_tools(Voices(home, lines, offline, unlisted(), voicechoice.DEFAULT, SampleLines(home, _NO_FILE)))}
+    tools = {
+        tool.name: tool
+        for tool in voice_tools(
+            Voices(home, lines, offline, unlisted(), voicechoice.DEFAULT, SampleLines(home, _NO_FILE))
+        )
+    }
     async with running([lines, speaker]) as run:
         assert "cannot reach the hub for mary" in str((await tools["hear_voices"].body(names=["Mary"]))["error"])
         assert "cannot reach the hub for mary" in str((await tools["use_voice"].body(name="Mary"))["error"])
@@ -126,14 +130,20 @@ async def test_a_voice_that_cannot_be_fetched_is_neither_heard_nor_kept(tmp_path
     assert not home.voice.exists()
 
 
-async def test_the_voices_heard_each_say_their_line_in_their_own_voice_and_the_next_line_is_in_the_kept_one(tmp_path: Path) -> None:
+async def test_the_voices_heard_each_say_their_line_in_their_own_voice_and_the_next_line_is_in_the_kept_one(
+    tmp_path: Path,
+) -> None:
     home = Home(tmp_path)
     lines, speaker = Player(lambda _: None).lines, Speaker(DEFAULT)
     chosen_voices = Voices(home, lines, ready, unlisted(), voicechoice.DEFAULT, SampleLines(home, _NO_FILE))
     async with running([lines, speaker]) as run:
         assert await chosen_voices.hear((Voice("mary"), Voice("bill_boerst"))) == DEFAULT
         await run.worker.queue_frame(TTSSpeakFrame("Back to you."))
-        assert await speaker.until(3) == [("mary", sample(Voice("mary"))), ("bill_boerst", sample(Voice("bill_boerst"))), (DEFAULT, "Back to you.")]
+        assert await speaker.until(3) == [
+            ("mary", sample(Voice("mary"))),
+            ("bill_boerst", sample(Voice("bill_boerst"))),
+            (DEFAULT, "Back to you."),
+        ]
 
         await chosen_voices.use(Voice("mary"))
         await run.worker.queue_frame(TTSSpeakFrame("Like this."))
@@ -145,10 +155,13 @@ async def test_a_library_voice_chosen_is_told_by_what_the_tts_service_is_handed(
     # One string names the voice to the TTS service and to the speaker's SpeakingIn.
     lines, speaker = Player(lambda _: None).lines, Speaker(DEFAULT)
     async with running([lines, speaker]) as run:
-        await Voices(Home(tmp_path), lines, ready, unlisted(), voicechoice.DEFAULT, SampleLines(Home(tmp_path), _NO_FILE)).use(LibraryVoice("vctk/p225_023_enhanced"))
+        await Voices(
+            Home(tmp_path), lines, ready, unlisted(), voicechoice.DEFAULT, SampleLines(Home(tmp_path), _NO_FILE)
+        ).use(LibraryVoice("vctk/p225_023_enhanced"))
         await run.worker.queue_frame(TTSSpeakFrame("In the library's voice."))
         [(spoke_in, _)] = await speaker.until(1)
-    assert spoke_in == voices.source(LibraryVoice("vctk/p225_023_enhanced")) and spoke_in.startswith("hf://")
+    assert spoke_in == voices.source(LibraryVoice("vctk/p225_023_enhanced"))
+    assert spoke_in.startswith("hf://")
 
 
 async def test_a_hearing_and_a_choice_called_together_each_run_whole(tmp_path: Path) -> None:
@@ -157,10 +170,16 @@ async def test_a_hearing_and_a_choice_called_together_each_run_whole(tmp_path: P
     chosen_voices = Voices(home, lines, downloading, unlisted(), voicechoice.DEFAULT, SampleLines(home, _NO_FILE))
     async with running([lines, speaker]) as run:
         # As Pipecat runs two calls of one reply: side by side.
-        await asyncio.gather(chosen_voices.hear((Voice("alba"), Voice("bill_boerst"))), chosen_voices.use(Voice("mary")))
+        await asyncio.gather(
+            chosen_voices.hear((Voice("alba"), Voice("bill_boerst"))), chosen_voices.use(Voice("mary"))
+        )
         await run.worker.queue_frame(TTSSpeakFrame("After both."))
         said = await speaker.until(3)
-    assert said == [("alba", sample(Voice("alba"))), ("bill_boerst", sample(Voice("bill_boerst"))), ("mary", "After both.")]
+    assert said == [
+        ("alba", sample(Voice("alba"))),
+        ("bill_boerst", sample(Voice("bill_boerst"))),
+        ("mary", "After both."),
+    ]
     assert chosen(home) == "mary"
 
 
@@ -177,22 +196,37 @@ async def test_a_hearing_cut_short_still_ends_in_the_voice_hands_speaks_in(tmp_p
     assert said[-1] == (DEFAULT, "After the barge-in.")
 
 
-async def test_each_voice_tool_answers_with_the_voice_spoken_in_after_it_and_refuses_a_voice_hands_lacks(tmp_path: Path) -> None:
+async def test_each_voice_tool_answers_with_the_voice_spoken_in_after_it_and_refuses_a_voice_hands_lacks(
+    tmp_path: Path,
+) -> None:
     recorded: list[Entry] = []
     lines, speaker = Player(lambda _: None).lines, Speaker(DEFAULT)
-    tools = {tool.name: audited(SYSTEM, tool, recorded.append) for tool in voice_tools(Voices(Home(tmp_path), lines, ready, unlisted(), voicechoice.DEFAULT, SampleLines(Home(tmp_path), _NO_FILE)))}
+    tools = {
+        tool.name: audited(SYSTEM, tool, recorded.append)
+        for tool in voice_tools(
+            Voices(Home(tmp_path), lines, ready, unlisted(), voicechoice.DEFAULT, SampleLines(Home(tmp_path), _NO_FILE))
+        )
+    }
     async with running([lines, speaker]):
         assert await tools["voices_on_offer"].body() == {"speaking_in": DEFAULT, "voices": VOICES}
         assert await tools["hear_voices"].body(names=["Eve"]) == {"heard": ["eve"], "speaking_in": "charles"}
-        assert await tools["use_voice"].body(name="Eve") == {"speaking_in": "eve", "readback": "This is Eve, and I'll speak in this voice from now on."}
+        assert await tools["use_voice"].body(name="Eve") == {
+            "speaking_in": "eve",
+            "readback": "This is Eve, and I'll speak in this voice from now on.",
+        }
         assert (await tools["voices_on_offer"].body())["speaking_in"] == "eve"
         refused = await tools["use_voice"].body(name="Zed!")
         assert "no voice called 'Zed!'" in str(refused["error"])
-    assert [(entry.event, entry.outcome) for entry in recorded if isinstance(entry, WideEvent)] == [("tool.run", "ok")] * 4 + [("tool.run", "failed")] and len(recorded) == 5
+    assert [(entry.event, entry.outcome) for entry in recorded if isinstance(entry, WideEvent)] == [
+        ("tool.run", "ok")
+    ] * 4 + [("tool.run", "failed")]
+    assert len(recorded) == 5
     assert chosen(Home(tmp_path)) == "eve"
 
 
-async def test_the_voice_spoken_in_is_the_one_the_speaker_was_handed_and_not_a_file_edited_by_hand(tmp_path: Path) -> None:
+async def test_the_voice_spoken_in_is_the_one_the_speaker_was_handed_and_not_a_file_edited_by_hand(
+    tmp_path: Path,
+) -> None:
     home = Home(tmp_path)
     lines, speaker = Player(lambda _: None).lines, Speaker(DEFAULT)
     chosen_voices = Voices(home, lines, ready, unlisted(), Voice("alba"), SampleLines(home, _NO_FILE))
@@ -206,16 +240,22 @@ async def test_the_voice_spoken_in_is_the_one_the_speaker_was_handed_and_not_a_f
     assert chosen_voices.speaking_in() == "mary"
 
 
-async def test_a_voice_heard_says_the_line_config_toml_gives_it_and_a_voice_given_none_says_hands_own(tmp_path: Path) -> None:
+async def test_a_voice_heard_says_the_line_config_toml_gives_it_and_a_voice_given_none_says_hands_own(
+    tmp_path: Path,
+) -> None:
     home = Home(tmp_path)
     home.config.write_text('[sample_lines]\nmary = "Mary here, with your news."\n')
     lines, speaker = Player(lambda _: None).lines, Speaker(DEFAULT)
     async with running([lines, speaker]):
-        await Voices(home, lines, ready, unlisted(), DEFAULT, SampleLines(home, _NO_FILE)).hear((Voice("mary"), Voice("alba")))
+        await Voices(home, lines, ready, unlisted(), DEFAULT, SampleLines(home, _NO_FILE)).hear(
+            (Voice("mary"), Voice("alba"))
+        )
         assert await speaker.until(2) == [("mary", "Mary here, with your news."), ("alba", sample(Voice("alba")))]
 
 
-async def test_a_line_previewed_is_said_in_its_voice_and_kept_nowhere_and_a_blank_one_is_hands_own(tmp_path: Path) -> None:
+async def test_a_line_previewed_is_said_in_its_voice_and_kept_nowhere_and_a_blank_one_is_hands_own(
+    tmp_path: Path,
+) -> None:
     home = Home(tmp_path)
     lines, speaker = Player(lambda _: None).lines, Speaker(DEFAULT)
     chosen_voices = Voices(home, lines, ready, unlisted(), DEFAULT, SampleLines(home, _NO_FILE))
@@ -223,20 +263,33 @@ async def test_a_line_previewed_is_said_in_its_voice_and_kept_nowhere_and_a_blan
         assert await chosen_voices.preview(Voice("mary"), "Not saved yet.") == DEFAULT
         await chosen_voices.preview(Voice("mary"), "  ")
         await run.worker.queue_frame(TTSSpeakFrame("Back to you."))
-        assert await speaker.until(3) == [("mary", "Not saved yet."), ("mary", sample(Voice("mary"))), (DEFAULT, "Back to you.")]
+        assert await speaker.until(3) == [
+            ("mary", "Not saved yet."),
+            ("mary", sample(Voice("mary"))),
+            (DEFAULT, "Back to you."),
+        ]
     assert not home.config.exists()
 
 
-async def test_a_line_kept_is_said_from_the_next_hearing_on_and_a_blank_one_goes_back_to_hands_own(tmp_path: Path) -> None:
+async def test_a_line_kept_is_said_from_the_next_hearing_on_and_a_blank_one_goes_back_to_hands_own(
+    tmp_path: Path,
+) -> None:
     home = Home(tmp_path)
     lines, speaker = Player(lambda _: None).lines, Speaker(DEFAULT)
     chosen_voices = Voices(home, lines, ready, unlisted(), DEFAULT, SampleLines(home, _NO_FILE))
     async with running([lines, speaker]):
-        assert await chosen_voices.keep_line(Voice("bill_boerst"), " Bill, at your service. ") == Saved("bill_boerst", "Bill, at your service.")
+        assert await chosen_voices.keep_line(Voice("bill_boerst"), " Bill, at your service. ") == Saved(
+            "bill_boerst", "Bill, at your service."
+        )
         await chosen_voices.hear((Voice("bill_boerst"),))
-        assert await chosen_voices.keep_line(Voice("bill_boerst"), "") == Saved("bill_boerst", sample(Voice("bill_boerst")))
+        assert await chosen_voices.keep_line(Voice("bill_boerst"), "") == Saved(
+            "bill_boerst", sample(Voice("bill_boerst"))
+        )
         await chosen_voices.hear((Voice("bill_boerst"),))
-        assert await speaker.until(2) == [("bill_boerst", "Bill, at your service."), ("bill_boerst", sample(Voice("bill_boerst")))]
+        assert await speaker.until(2) == [
+            ("bill_boerst", "Bill, at your service."),
+            ("bill_boerst", sample(Voice("bill_boerst"))),
+        ]
 
 
 async def test_a_line_kept_over_a_hand_written_key_for_the_voice_is_the_line_it_says_when_heard(tmp_path: Path) -> None:
@@ -245,13 +298,17 @@ async def test_a_line_kept_over_a_hand_written_key_for_the_voice_is_the_line_it_
     lines, speaker = Player(lambda _: None).lines, Speaker(DEFAULT)
     chosen_voices = Voices(home, lines, ready, unlisted(), DEFAULT, SampleLines(home, _NO_FILE))
     async with running([lines, speaker]):
-        assert await chosen_voices.keep_line(Voice("bill_boerst"), "Saved from the page.") == Saved("Bill Boerst", "Saved from the page.")
+        assert await chosen_voices.keep_line(Voice("bill_boerst"), "Saved from the page.") == Saved(
+            "Bill Boerst", "Saved from the page."
+        )
         await chosen_voices.hear((Voice("bill_boerst"),))
         assert await speaker.until(1) == [("bill_boerst", "Saved from the page.")]
     assert home.config.read_text() == '[sample_lines]\n"Bill Boerst" = "Saved from the page."\n'
 
 
-async def test_a_file_whose_sample_line_key_names_no_voice_or_one_voice_twice_refuses_the_hearing_naming_it(tmp_path: Path) -> None:
+async def test_a_file_whose_sample_line_key_names_no_voice_or_one_voice_twice_refuses_the_hearing_naming_it(
+    tmp_path: Path,
+) -> None:
     home = Home(tmp_path)
     chosen_voices = Voices(home, Player(lambda _: None).lines, ready, unlisted(), DEFAULT, SampleLines(home, _NO_FILE))
     home.config.write_text('[sample_lines]\n"Zed!" = "Who?"\n')

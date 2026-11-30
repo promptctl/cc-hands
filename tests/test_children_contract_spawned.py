@@ -4,10 +4,12 @@ outside, since it starts processes."""
 import asyncio
 import queue
 from pathlib import Path
+from typing import override
 
 import pytest
-
 from childrencontract import VARIABLE, ChildrenContract
+from conftest import patiently
+
 from hands.clock import SystemClock
 from hands.sessions import wide
 from hands.sessions.child import SpawnedChildren
@@ -27,14 +29,18 @@ class AfterWriting(SystemClock):
     def __init__(self) -> None:
         self.written: list[Path] = []
 
+    @override
     def sleep(self, seconds: float) -> asyncio.Future[None]:
         return asyncio.ensure_future(self._after_writing(seconds))
 
     async def _after_writing(self, seconds: float) -> None:
-        while not all(marker.exists() for marker in self.written):
-            await asyncio.sleep(LOOK)
+        await patiently(
+            lambda: all(marker.exists() for marker in self.written),
+            lambda: sum(marker.exists() for marker in self.written),
+        )
         await super().sleep(seconds)
 
+    @override
     def take[T](self, source: queue.Queue[T] | queue.SimpleQueue[T], seconds: float) -> T:
         while not all(marker.exists() for marker in self.written):
             try:
@@ -69,17 +75,22 @@ class Real:
     def program(self, name: str, code: int, out: bytes, err: bytes) -> str:
         (self.bin / f"{name}.out").write_bytes(out)
         (self.bin / f"{name}.err").write_bytes(err)
-        return self._script(name, f"/bin/cat '{self.bin}/{name}.out'\n/bin/cat '{self.bin}/{name}.err' >&2\nexit {code}\n")
+        return self._script(
+            name, f"/bin/cat '{self.bin}/{name}.out'\n/bin/cat '{self.bin}/{name}.err' >&2\nexit {code}\n"
+        )
 
     def echoing(self, name: str) -> str:
-        return self._script(name, f"/bin/pwd -P\nprintf '%s\\n' \"${VARIABLE}\" \"$TRACEPARENT\"\nexec /bin/cat\n")
+        return self._script(name, f'/bin/pwd -P\nprintf \'%s\\n\' "${VARIABLE}" "$TRACEPARENT"\nexec /bin/cat\n')
 
     def hung(self, name: str, out: bytes, err: bytes) -> str:
         (self.bin / f"{name}.out").write_bytes(out)
         (self.bin / f"{name}.err").write_bytes(err)
         written = self.bin / f"{name}.written"
         self.clock.written.append(written)
-        return self._script(name, f"/bin/cat '{self.bin}/{name}.out'\n/bin/cat '{self.bin}/{name}.err' >&2\n/usr/bin/touch '{written}'\nexec /bin/sleep 60\n")
+        return self._script(
+            name,
+            f"/bin/cat '{self.bin}/{name}.out'\n/bin/cat '{self.bin}/{name}.err' >&2\n/usr/bin/touch '{written}'\nexec /bin/sleep 60\n",
+        )
 
     def unfound(self) -> str:
         return str(self.bin / "absent")

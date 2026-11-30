@@ -71,7 +71,7 @@ async def tailnet_name(children: Children) -> str | Untailed:
     # [LAW:no-silent-failure] a certificate name is read only off a Tailscale connected to the tailnet; one that is not
     # says its state, whatever names it still lists.
     match described:
-        case {"BackendState": "Running", "CertDomains": [str(name), *_]}:  # pyright: ignore[reportUnknownVariableType]  (the first name is all that is read)
+        case {"BackendState": "Running", "CertDomains": [str(name), *_]}:  # (the first name is all that is read)
             return name
         case {"BackendState": "Running"}:
             return Untailed("the tailnet has HTTPS certificates turned off, so Tailscale issues none for this machine")
@@ -165,12 +165,24 @@ def own_certificate(clock: Clock, home: Home) -> tuple[Path, Path]:
         .not_valid_before(now - datetime.timedelta(days=1))
         # As long as a browser lets a certificate it was asked to accept live; a new one is a new prompt on the phone.
         .not_valid_after(now + datetime.timedelta(days=397))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName("hands"), x509.IPAddress(ipaddress.IPv4Address("127.0.0.1"))]), critical=False)
+        .add_extension(
+            x509.SubjectAlternativeName([x509.DNSName("hands"), x509.IPAddress(ipaddress.IPv4Address("127.0.0.1"))]),
+            critical=False,
+        )
         .sign(private, hashes.SHA256())
     )
     # The key goes in first: a start stopped between the two leaves the old certificate, near its end, which the next
     # start makes again, key and all.
-    os.replace(_private(clock, key, private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())), key)
+    os.replace(
+        _private(
+            clock,
+            key,
+            private.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            ),
+        ),
+        key,
+    )
     os.replace(_private(clock, cert, made.public_bytes(serialization.Encoding.PEM)), cert)
     return cert, key
 

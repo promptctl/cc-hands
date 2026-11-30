@@ -4,13 +4,14 @@ import asyncio
 from pathlib import Path
 
 from aiohttp import web
+
 from hands.core import loopback
 from hands.core.events import Prompted, Stopped
 from hands.core.session import Membership, RequestId
-from hands.sessions.home import Home
 from hands.sessions.audit import Record
+from hands.sessions.home import Home
 from hands.sessions.hooks import PermissionHook, hook_output, name_output, parse_display, parse_hook
-from hands.sessions.names import Due, Finished, NameGiven, NameUnread, NameWithheld, Names
+from hands.sessions.names import Due, Finished, NameGiven, Names, NameUnread, NameWithheld
 from hands.sessions.onloopback import on_loopback
 from hands.sessions.payload import Rejected
 from hands.sessions.reader import Reader
@@ -34,7 +35,9 @@ async def serve_hooks(home: Home, sessions: Sessions, names: Names, record: Reco
 
     async def answer(body: bytes) -> web.Response:
         try:
-            said = parse_hook(body, home=home, at=sessions.now(), heard=sessions.stamp(), request=RequestId(sessions.clock.uuid()))
+            said = parse_hook(
+                body, home=home, at=sessions.now(), heard=sessions.stamp(), request=RequestId(sessions.clock.uuid())
+            )
         except Rejected as error:
             # The shim prints this reply, so the session that sent the hook shows why.
             fail(f"rejected hook: {error}")
@@ -73,7 +76,9 @@ async def serve_hooks(home: Home, sessions: Sessions, names: Names, record: Reco
                             # [LAW:no-silent-failure] a title hands cannot read may be one the user set: the name is
                             # not given over it, and the event says why.
                             annotate(name=NameUnread(due.name, due.against))
-                            fail(f"cannot read the name of session {prompted.session} from {transcript}, so {due.name!r} is not given: {error}")
+                            fail(
+                                f"cannot read the name of session {prompted.session} from {transcript}, so {due.name!r} is not given: {error}"
+                            )
                             return web.Response(status=204)
                         if held != due.against:
                             # The latest name set wins: one set since this was decided is newer than the decision.
@@ -130,7 +135,9 @@ async def serve_display(sessions: Sessions, port: int, path: str, record: Record
     try:
         await on_loopback(runner, port)
     except OSError as error:
-        raise RuntimeError(f"cannot listen for the text Claude Code displays on {loopback.HOST}:{port}: {error}") from error
+        raise RuntimeError(
+            f"cannot listen for the text Claude Code displays on {loopback.HOST}:{port}: {error}"
+        ) from error
     return runner
 
 

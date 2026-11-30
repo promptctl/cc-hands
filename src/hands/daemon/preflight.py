@@ -64,7 +64,13 @@ class Preflight:
 
     def facts(self) -> dict[str, str]:
         """What the start's event records of them: the settings it refused are named, and none is said as none."""
-        return {"fritter": _fact(self.fritter), "shim": _fact(self.shim), "claude_code": self.claude_code, "hands_settings": ", ".join(self.stray) or "none", "unread_policy": "; ".join(self.unread_policy) or "none"}
+        return {
+            "fritter": _fact(self.fritter),
+            "shim": _fact(self.shim),
+            "claude_code": self.claude_code,
+            "hands_settings": ", ".join(self.stray) or "none",
+            "unread_policy": "; ".join(self.unread_policy) or "none",
+        }
 
 
 def _fact(state: FritterState | ShimState) -> str:
@@ -103,7 +109,15 @@ def preflight(home: Home, pin: pinned.Pin, machine: configdir.Machine, environme
         case Runnable(), (str() | voicechoice.LibraryVoice()) as kept if not refusals:
             return Preflight(fritter, shim, pin.version, stray, unread_policy, environment, Startable(brain, kept))
         case _:
-            return Preflight(fritter, shim, pin.version, stray, unread_policy, environment, Refused(refusals, brain if isinstance(brain, Runnable) else None))
+            return Preflight(
+                fritter,
+                shim,
+                pin.version,
+                stray,
+                unread_policy,
+                environment,
+                Refused(refusals, brain if isinstance(brain, Runnable) else None),
+            )
 
 
 def beside(checked: Preflight, unread: Rejected) -> tuple[str, ...]:
@@ -131,7 +145,9 @@ def _environment_refusals(home: Home, stray: tuple[str, ...]) -> tuple[str, ...]
     # [LAW:no-silent-failure] a setting in the environment would be one silently not applied: settings are the home's
     # config.toml, and HANDS_HOME, where that is, is the one variable of hands' own that is read.
     if names := ", ".join(stray):
-        return (f"{names} set, and hands reads no setting from the environment: unset {names}, and put the setting in {home.config}",)
+        return (
+            f"{names} set, and hands reads no setting from the environment: unset {names}, and put the setting in {home.config}",
+        )
     return ()
 
 
@@ -156,9 +172,13 @@ def _fritter_refusals(home: Home, state: FritterState) -> tuple[str, ...]:
     # carries none, is the survey's to say.
     match state:
         case Unread(reason=reason):
-            return (f"cannot tell whether {home.fritter} is the fritter this hands carries ({reason}): run `hands install-fritter` to copy it again",)
+            return (
+                f"cannot tell whether {home.fritter} is the fritter this hands carries ({reason}): run `hands install-fritter` to copy it again",
+            )
         case "stale":
-            return (f"{home.fritter} is not the fritter this hands carries, {wrapper.PACKAGED}, so sessions started under it may not do what this hands asks of them: run `hands install-fritter`",)
+            return (
+                f"{home.fritter} is not the fritter this hands carries, {wrapper.PACKAGED}, so sessions started under it may not do what this hands asks of them: run `hands install-fritter`",
+            )
         case "current" | "absent" | "unpackaged":
             return ()
 
@@ -181,9 +201,13 @@ def _shim_refusals(home: Home, state: ShimState) -> tuple[str, ...]:
     # not this home's shim is the survey's to say.
     match state:
         case Unread(reason=reason):
-            return (f"cannot tell whether {home.shim} is the shim this hands writes ({reason}): run `hands install-fritter` to write it again",)
+            return (
+                f"cannot tell whether {home.shim} is the shim this hands writes ({reason}): run `hands install-fritter` to write it again",
+            )
         case "stale":
-            return (f"{home.shim} is not the shim this hands writes, so sessions started through it may not do what this hands asks of them: run `hands install-fritter`",)
+            return (
+                f"{home.shim} is not the shim this hands writes, so sessions started through it may not do what this hands asks of them: run `hands install-fritter`",
+            )
         case "current" | "not-a-shim":
             return ()
 
@@ -195,4 +219,6 @@ def _voice(home: Home) -> voicechoice.Chosen | Unread:
     except Rejected as error:
         return Unread(str(error))
     except OSError as error:
-        return Unread(f"{home.voice} could not be read ({error}): correct it, or remove it to speak in {voicechoice.spoken(voicechoice.DEFAULT)}")
+        return Unread(
+            f"{home.voice} could not be read ({error}): correct it, or remove it to speak in {voicechoice.spoken(voicechoice.DEFAULT)}"
+        )

@@ -69,7 +69,9 @@ _VOICES = "v2.0.0"  # the piper-sample-generator release GENERATOR is fetched fr
 # a model what is not the wake word.
 TRAINING_FEATURES = Asset(
     f"features-{_FEATURES[:8]}/openwakeword_features_ACAV100M_2000_hrs_16bit.npy",
-    Download(f"{_HUGGING_FACE}/davidscripka/openwakeword_features/resolve/{_FEATURES}/openwakeword_features_ACAV100M_2000_hrs_16bit.npy"),
+    Download(
+        f"{_HUGGING_FACE}/davidscripka/openwakeword_features/resolve/{_FEATURES}/openwakeword_features_ACAV100M_2000_hrs_16bit.npy"
+    ),
 )
 # About 11 hours of speech, music and noise, as features: what the trainer counts false wakes per hour on.
 VALIDATION_FEATURES = Asset(
@@ -77,7 +79,9 @@ VALIDATION_FEATURES = Asset(
     Download(f"{_HUGGING_FACE}/davidscripka/openwakeword_features/resolve/{_FEATURES}/validation_set_features.npy"),
 )
 # MIT's room impulse responses, which make a clean synthetic clip sound said in a real room.
-IMPULSES = Asset(f"impulses-{_IMPULSES[:8]}", Folder("davidscripka/MIT_environmental_impulse_responses", _IMPULSES, "16khz"))
+IMPULSES = Asset(
+    f"impulses-{_IMPULSES[:8]}", Folder("davidscripka/MIT_environmental_impulse_responses", _IMPULSES, "16khz")
+)
 # Four of AudioSet's balanced training shards, about 2,000 ten-second clips of everyday sound, mixed under the clips.
 BACKGROUND = Asset(
     f"audioset-{_AUDIOSET[:8]}",
@@ -89,7 +93,12 @@ PIPER = Asset(
     f"piper-sample-generator-{_PIPER[:8]}-{_VOICES}-{GENERATOR.removesuffix('.pt')}",
     Source(
         f"https://codeload.github.com/rhasspy/piper-sample-generator/tar.gz/{_PIPER}",
-        ((f"models/{GENERATOR}", f"https://github.com/rhasspy/piper-sample-generator/releases/download/{_VOICES}/{GENERATOR}"),),
+        (
+            (
+                f"models/{GENERATOR}",
+                f"https://github.com/rhasspy/piper-sample-generator/releases/download/{_VOICES}/{GENERATOR}",
+            ),
+        ),
     ),
 )
 

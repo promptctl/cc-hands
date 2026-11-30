@@ -19,10 +19,10 @@ from collections import Counter
 from pathlib import Path
 
 import numpy as np
+from measuring import AMI_AUDIO, RATE, Live, fetched, meeting_turns, mono
 from scipy.optimize import linear_sum_assignment
 
 from hands.voice import mlxthread, streaming
-from measuring import AMI_AUDIO, RATE, Live, fetched, meeting_turns, mono
 
 LIBRIVOX = "https://archive.org/download/invisibleman_1209_librivox_cb/invisibleman_{:02d}_wells_64kb.mp3"
 MEETINGS = ("ES2004a", "IS1009a")
@@ -42,7 +42,7 @@ def pauses(audio: np.ndarray) -> list[tuple[int, int]]:
     level = 10 * np.log10((power[starts + 1024] - power[starts]) / 1024 + 1e-20)
     loud = np.concatenate([[False], level > level.max() - 35, [False]])
     edges = np.flatnonzero(np.diff(loud.astype(np.int8)))
-    return [(start * 160, min(end * 160, len(audio))) for start, end in zip(edges[0::2], edges[1::2])]
+    return [(start * 160, min(end * 160, len(audio))) for start, end in zip(edges[0::2], edges[1::2], strict=True)]
 
 
 def one_person(directory: Path) -> None:
@@ -77,8 +77,10 @@ def meeting(directory: Path, name: str) -> None:
         heard.append((turn.person, said.most_common(1)[0][0] if said else None, turn.end - turn.start))
     people = sorted({who for who, _, _ in heard})
     speakers = sorted({first for _, first, _ in heard if first is not None})
-    together = np.array([[sum(1 for w, first, _ in heard if (w, first) == (who, speaker)) for speaker in speakers] for who in people])
-    paired = dict(zip(*linear_sum_assignment(-together)))
+    together = np.array(
+        [[sum(1 for w, first, _ in heard if (w, first) == (who, speaker)) for speaker in speakers] for who in people]
+    )
+    paired = dict(zip(*linear_sum_assignment(-together), strict=True))
     mapped = {who: speakers[paired[row]] if row in paired else None for row, who in enumerate(people)}
     right = [who for who, first, _ in heard if first is not None and first == mapped[who]]
     short = [(who, first) for who, first, length in heard if length < 2]

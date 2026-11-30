@@ -15,7 +15,9 @@ def test_the_app_in_front_is_the_serial_lsappinfo_names_and_none_is_when_it_name
 def test_an_app_is_its_pid_bundle_and_name_and_one_with_no_bundle_is_still_named() -> None:
     info = '"pid"=449\n"CFBundleIdentifier"="com.apple.loginwindow"\n"LSDisplayName"="loginwindow"\n'
     assert launched(SERIAL, info) == Launched(449, "com.apple.loginwindow", "loginwindow")
-    assert launched(SERIAL, '"pid"=97\n"CFBundleIdentifier"=[ NULL ] \n"LSDisplayName"="tool"\n') == Launched(97, None, "tool")
+    assert launched(SERIAL, '"pid"=97\n"CFBundleIdentifier"=[ NULL ] \n"LSDisplayName"="tool"\n') == Launched(
+        97, None, "tool"
+    )
 
 
 def test_an_app_gone_since_it_was_named_in_front_is_left_unread() -> None:

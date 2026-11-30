@@ -23,7 +23,10 @@ Playing = asyncio.Queue[tuple[Progress, Amount, Utterance]]
 
 
 async def keep_playing(
-    playing: Playing, live_session: Callable[[SessionId], Session | None], queue_frame: Callable[[Frame], Awaitable[None]], explain: Summariser
+    playing: Playing,
+    live_session: Callable[[SessionId], Session | None],
+    queue_frame: Callable[[Frame], Awaitable[None]],
+    explain: Summariser,
 ) -> None:
     """Hand each progress routed to be played to the floor, in the order it settled, once its text is summarised, until
     cancelled. Each summary is begun as its progress is routed, so a burst waits on its own summary and never on the
@@ -33,12 +36,16 @@ async def keep_playing(
     it did as the summary is ready, and progress of a turn that has ended is not played, since that turn's result is
     told instead.
     """
-    summarising: asyncio.Queue[tuple[Progress, Amount, Utterance, asyncio.Task[tuple[Doing | None, str | None]]]] = asyncio.Queue()
+    summarising: asyncio.Queue[tuple[Progress, Amount, Utterance, asyncio.Task[tuple[Doing | None, str | None]]]] = (
+        asyncio.Queue()
+    )
 
     async def begin(group: asyncio.TaskGroup) -> None:
         while True:
             progress, amount, utterance = await playing.get()
-            summarising.put_nowait((progress, amount, utterance, group.create_task(_explained(progress, explain, utterance))))
+            summarising.put_nowait(
+                (progress, amount, utterance, group.create_task(_explained(progress, explain, utterance)))
+            )
 
     async with asyncio.TaskGroup() as group:
         group.create_task(begin(group))
@@ -87,6 +94,7 @@ async def _explained(progress: Progress, explain: Summariser, utterance: Utteran
                     return explained(await explain(text)), None
             except SummaryFailed as error:
                 # [LAW:no-silent-failure] the burst is still said, its text as written and never as what it says.
-                logger.error(f"the text session {progress.session} wrote could not be summarised, so it is said to have been written: {type(error).__name__}: {error}")
+                logger.error(
+                    f"the text session {progress.session} wrote could not be summarised, so it is said to have been written: {type(error).__name__}: {error}"
+                )
                 return Doing(WRITING, None), f"{type(error).__name__}: {error}"
-

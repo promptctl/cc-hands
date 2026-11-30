@@ -34,8 +34,15 @@ FEATURES = ("positive_features_train", "positive_features_test", "negative_featu
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="train-wake-word", description="Train a wake word for hands to listen for.")
     parser.add_argument("phrase", help='what is said to wake hands, such as "Hey Hands"')
-    parser.add_argument("--work", type=Path, default=Path.home() / "wake" / "train", help="where the corpus, each word's clips and features, and the run logs live (default: ~/wake/train)")
-    parser.add_argument("--to", type=Path, default=Path.home() / "wake", help="where the trained model goes (default: ~/wake)")
+    parser.add_argument(
+        "--work",
+        type=Path,
+        default=Path.home() / "wake" / "train",
+        help="where the corpus, each word's clips and features, and the run logs live (default: ~/wake/train)",
+    )
+    parser.add_argument(
+        "--to", type=Path, default=Path.home() / "wake", help="where the trained model goes (default: ~/wake)"
+    )
     args = parser.parse_args(argv)
     try:
         chosen = word(args.phrase)
@@ -79,12 +86,16 @@ def main(argv: list[str] | None = None) -> int:
 def _fetch(corpus: Corpus, asset: Asset) -> dict[str, Fact]:
     fetched = fetch(corpus, asset)
     at = corpus.at(asset)
-    return {"asset": asset.path, "fetched": int(fetched), "bytes": sum(path.stat().st_size for path in (at, *at.rglob("*")) if path.is_file())}
+    return {
+        "asset": asset.path,
+        "fetched": int(fetched),
+        "bytes": sum(path.stat().st_size for path in (at, *at.rglob("*")) if path.is_file()),
+    }
 
 
 def _feature_models() -> dict[str, Fact]:
     # The trainer computes features with the melspectrogram and embedding models installed beside openwakeword.
-    openwakeword.utils.download_models()  # pyright: ignore[reportUnknownMemberType]  (untyped in openWakeWord)
+    openwakeword.utils.download_models()  # (untyped in openWakeWord)
     return {}
 
 
@@ -117,7 +128,10 @@ def _trained(run: Path, chosen: Word) -> dict[str, Fact]:
 
 
 def _train(run: Path, step: str) -> None:
-    subprocess.run([sys.executable, "-m", "wake_training.trainer", "--training_config", str(run / "training.yaml"), f"--{step}"], check=True)
+    subprocess.run(
+        [sys.executable, "-m", "wake_training.trainer", "--training_config", str(run / "training.yaml"), f"--{step}"],
+        check=True,
+    )
 
 
 def _clips(made: Sequence[Path]) -> dict[str, Fact]:

@@ -59,7 +59,15 @@ class Life:
     orders them, as the desk's loop does by awaiting each use before the next; an owner whose judge runs beside its next
     buffer keeps them apart itself."""
 
-    def __init__(self, clock: Clock, ears: Ears, later: Callable[[Told], None], first: Callable[[Told], None], emit: Callable[[WideEvent], None], name: str) -> None:
+    def __init__(
+        self,
+        clock: Clock,
+        ears: Ears,
+        later: Callable[[Told], None],
+        first: Callable[[Told], None],
+        emit: Callable[[WideEvent], None],
+        name: str,
+    ) -> None:
         self._clock = clock
         self._ears = ears
         self._later = later
@@ -126,7 +134,11 @@ class Life:
         with self._using("judge"), unit(f"{self._name}.judged", self._emit, wide.begun(self._clock)):
             complete, metrics = await self._ears.judge()
             # [LAW:nothing-unseen] the verdict, and how sure of it the model was; no metrics is a segment with no audio in it.
-            annotate(complete=complete, probability=None if metrics is None else metrics.probability, inference_ms=None if metrics is None else metrics.e2e_processing_time_ms)
+            annotate(
+                complete=complete,
+                probability=None if metrics is None else metrics.probability,
+                inference_ms=None if metrics is None else metrics.e2e_processing_time_ms,
+            )
         if complete:
             self._first(TurnEnded("verdict", turn.id))
         return complete

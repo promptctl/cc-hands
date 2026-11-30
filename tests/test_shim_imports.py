@@ -26,7 +26,11 @@ def _imported(path: Path, package: str) -> set[str]:
                 names.add(module)
                 names.update(f"{module}.{alias.name}" for alias in node.names)
             case ast.ImportFrom(module=module, level=level):
-                names.add(".".join([*package.split(".")[: len(package.split(".")) - level + 1], *([module] if module else [])]))
+                names.add(
+                    ".".join(
+                        [*package.split(".")[: len(package.split(".")) - level + 1], *([module] if module else [])]
+                    )
+                )
             case _:
                 pass
     return names

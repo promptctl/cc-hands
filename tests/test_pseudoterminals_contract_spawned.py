@@ -5,11 +5,11 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+from pseudoterminalcontract import VARIABLE, PseudoterminalsContract
 
 from hands.clock import SystemClock
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.pseudoterminal import SpawnedPseudoterminals
-from pseudoterminalcontract import VARIABLE, PseudoterminalsContract
 
 pytestmark = pytest.mark.outside
 
@@ -37,7 +37,7 @@ class SpawnedWorld:
         return self._script(name, f"/bin/cat '{self.bin}/{name}.shown'\nexit {code}\n")
 
     def echoing(self, name: str) -> str:
-        return self._script(name, f"/bin/pwd -P\nprintf '%s\\n' \"${VARIABLE}\" \"$TERM\"\n")
+        return self._script(name, f'/bin/pwd -P\nprintf \'%s\\n\' "${VARIABLE}" "$TERM"\n')
 
     def hung(self, name: str) -> str:
         return self._script(name, "exec /bin/sleep 60\n")

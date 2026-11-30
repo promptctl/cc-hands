@@ -20,12 +20,38 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-
-from hands.sessions.backlog import LIT_TIMEOUT_SECONDS, Backlog, Described, Failure, Inherited, Lit, LitFailed, Move, NewEpic, Person, Place, Reasoned, Unexplained, Workspace, adopt, comment, file_ticket, lookup, make_epic, rank, read_backlog, read_described, read_done, read_workspace
-from hands.sessions.child import Children, Exited, Ran
-from fakechildren import Answer as Ended, exited
+from fakechildren import Answer as Ended
+from fakechildren import exited
 from fixtures import litevents
 from fixtures.litevents import CODES, refused
+
+from hands.sessions.backlog import (
+    LIT_TIMEOUT_SECONDS,
+    Backlog,
+    Described,
+    Failure,
+    Inherited,
+    Lit,
+    LitFailed,
+    Move,
+    NewEpic,
+    Person,
+    Place,
+    Reasoned,
+    Unexplained,
+    Workspace,
+    adopt,
+    comment,
+    file_ticket,
+    lookup,
+    make_epic,
+    rank,
+    read_backlog,
+    read_described,
+    read_done,
+    read_workspace,
+)
+from hands.sessions.child import Children, Exited, Ran
 
 SIGNER = Person("hands-contract")
 
@@ -71,7 +97,18 @@ async def delete(lit: Lit, project: Path, ticket: str) -> None:
 
 async def _unmade(lit: Lit, project: Path, command: str, ticket: str) -> None:
     """lit run for a write hands makes none of, so the contract runs it as hands runs lit."""
-    match await lit.children.run("lit", command, ticket, "--reason", "Landed.", "--by", SIGNER.name, limit=LIT_TIMEOUT_SECONDS, cwd=project, env=lit.environment):
+    match await lit.children.run(
+        "lit",
+        command,
+        ticket,
+        "--reason",
+        "Landed.",
+        "--by",
+        SIGNER.name,
+        limit=LIT_TIMEOUT_SECONDS,
+        cwd=project,
+        env=lit.environment,
+    ):
         case Ran(ending=Exited(code=0)):
             pass
         case ran:
@@ -91,7 +128,9 @@ class LitContract:
         """lit as hands runs it, by the holder's `children`, in the test's own environment."""
         return Lit(children, os.environ)
 
-    async def test_an_epic_made_is_at_the_bottom_of_its_frame_and_found_by_its_title_and_topic(self, project: Path, lit: Lit) -> None:
+    async def test_an_epic_made_is_at_the_bottom_of_its_frame_and_found_by_its_title_and_topic(
+        self, project: Path, lit: Lit
+    ) -> None:
         train = await made(lit, project, "Train a new wake word")
         high = await made(lit, project, "wake word - high")
         backlog = await read(lit, project)
@@ -114,9 +153,12 @@ class LitContract:
         said = await rank(lit, project, move, SIGNER)
         assert said.split()[0] == second
         backlog = await read(lit, project)
-        assert backlog.landed(move) and backlog.children[epic] == (first, second)
+        assert backlog.landed(move)
+        assert backlog.children[epic] == (first, second)
 
-    async def test_lit_lists_its_tree_and_a_ticket_inside_what_it_lists_not_where_that_was(self, project: Path, lit: Lit) -> None:
+    async def test_lit_lists_its_tree_and_a_ticket_inside_what_it_lists_not_where_that_was(
+        self, project: Path, lit: Lit
+    ) -> None:
         shelf = await made(lit, project, "Old wake words")
         gone = await made(lit, project, "Wake words nobody asked for")
         last = await made(lit, project, "Many wake words")
@@ -131,7 +173,9 @@ class LitContract:
         # lists the shelved one where its archived epic was, and the orphan at its own rank among the roots.
         assert (await read(lit, project)).roots() == (shelved, last, orphan)
 
-    async def test_a_move_keeps_the_tickets_rank_and_the_same_move_again_already_holds(self, project: Path, lit: Lit) -> None:
+    async def test_a_move_keeps_the_tickets_rank_and_the_same_move_again_already_holds(
+        self, project: Path, lit: Lit
+    ) -> None:
         epic = await made(lit, project, "Train a new wake word")
         ticket = await filed(lit, project, epic, "Hey hands")
         high = await made(lit, project, "wake word - high")
@@ -140,7 +184,8 @@ class LitContract:
         assert said.split()[0] == ticket
         backlog = await read(lit, project)
         # It keeps the rank it had, ahead of the one filed into its new epic after it, so it is not last there.
-        assert backlog.above(ticket) == backlog.tickets[high] and backlog.children[high] == (ticket, later)
+        assert backlog.above(ticket) == backlog.tickets[high]
+        assert backlog.children[high] == (ticket, later)
         with pytest.raises(LitFailed, match="exited 6") as again:
             await adopt(lit, project, ticket, high, SIGNER)
         assert again.value.failure == Reasoned("state_already_holds")
@@ -153,16 +198,23 @@ class LitContract:
             # A relative XDG_STATE_HOME is taken from the directory lit runs in.
             ({"XDG_STATE_HOME": "state"}, Reasoned("state_already_holds")),
             # With neither, lit keeps no line, nor finds the mirror a write needs, and hands looks for no line.
-            ({"XDG_STATE_HOME": "", "HOME": ""}, Unexplained("lit had no XDG_STATE_HOME or HOME to keep its events line under")),
+            (
+                {"XDG_STATE_HOME": "", "HOME": ""},
+                Unexplained("lit had no XDG_STATE_HOME or HOME to keep its events line under"),
+            ),
         ],
         ids=["under HOME", "under XDG_STATE_HOME", "under a relative XDG_STATE_HOME", "under neither"],
     )
-    async def test_a_refusal_s_reason_is_read_off_lit_s_line_wherever_lit_keeps_it(self, project: Path, lit: Lit, tmp_path: Path, state: dict[str, str], failure: Failure) -> None:
+    async def test_a_refusal_s_reason_is_read_off_lit_s_line_wherever_lit_keeps_it(
+        self, project: Path, lit: Lit, tmp_path: Path, state: dict[str, str], failure: Failure
+    ) -> None:
         epic = await made(lit, project, "Train a new wake word")
         ticket = await filed(lit, project, epic, "Hey hands")
         high = await made(lit, project, "wake word - high")
         await adopt(lit, project, ticket, high, SIGNER)
-        keeping = Lit(lit.children, {**lit.environment, **{name: value.format(tmp=tmp_path) for name, value in state.items()}})
+        keeping = Lit(
+            lit.children, {**lit.environment, **{name: value.format(tmp=tmp_path) for name, value in state.items()}}
+        )
         with pytest.raises(LitFailed) as again:
             await adopt(keeping, project, ticket, high, SIGNER)
         assert again.value.failure == failure
@@ -175,7 +227,9 @@ class LitContract:
         [note] = (await workspace(lit, project)).comments[ticket]
         assert (note.by, note.body) == (SIGNER.name, "Split it")
 
-    async def test_a_finished_ticket_is_out_of_the_backlog_and_an_epic_is_finished_once_its_every_ticket_is(self, project: Path, lit: Lit) -> None:
+    async def test_a_finished_ticket_is_out_of_the_backlog_and_an_epic_is_finished_once_its_every_ticket_is(
+        self, project: Path, lit: Lit
+    ) -> None:
         epic = await made(lit, project, "Train a new wake word")
         emptied = await made(lit, project, "wake word - high", inside=epic)
         ticket = await filed(lit, project, epic, "Hey | hands")
@@ -183,10 +237,14 @@ class LitContract:
         backlog = await read(lit, project)
         # lit counts the tickets in an epic, at every depth: an epic with none in it is open, and the one holding it and
         # a closed ticket is closed, so it is listed no more and frames the open one as a root.
-        assert tuple(backlog.tickets) == (emptied,) and backlog.roots() == (emptied,) and backlog.above(emptied) == backlog.outside[epic]
+        assert tuple(backlog.tickets) == (emptied,)
+        assert backlog.roots() == (emptied,)
+        assert backlog.above(emptied) == backlog.outside[epic]
         assert {id: str(row.state) for id, row in backlog.outside.items()} == {epic: "closed"}
         found = await lookup(lit, project, (ticket, "probe-nope"))
-        assert {id: (str(row.state), row.title, row.parent) for id, row in found.items()} == {ticket: ("closed", "Hey | hands", epic)}
+        assert {id: (str(row.state), row.title, row.parent) for id, row in found.items()} == {
+            ticket: ("closed", "Hey | hands", epic)
+        }
         assert await read_done(lit, project, backlog, (epic, emptied)) == {epic: 1, emptied: 0}
 
     async def test_an_archived_ticket_counts_for_none_of_its_epics_state(self, project: Path, lit: Lit) -> None:

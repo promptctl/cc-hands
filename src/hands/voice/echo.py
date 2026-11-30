@@ -16,7 +16,7 @@ import numpy as np
 import soxr
 from livekit import rtc
 
-from hands.voice.clips import Reference, Playhead
+from hands.voice.clips import Playhead, Reference
 from hands.voice.dtln import MAX_DELAY, SAMPLE_RATE, Dtln, Stages
 
 # The canceller works on 10 ms frames, in both directions.
@@ -122,7 +122,11 @@ def referenced(reference: rtc.AudioFrame, playheads: tuple[Playhead, ...], reach
             return None
         case _:
             audio = bytes(reference.data.cast("B"))
-            return None if audio.count(0) == len(audio) else Reference(audio, reference.sample_rate, reference.num_channels, playheads, reached)
+            return (
+                None
+                if audio.count(0) == len(audio)
+                else Reference(audio, reference.sample_rate, reference.num_channels, playheads, reached)
+            )
 
 
 def mono(audio: bytes, channels: int) -> np.ndarray:
@@ -216,7 +220,11 @@ class EchoPath:
         if not tts:
             return Peak(0.0, 0.0), False
         captured = np.concatenate(self._captured)
-        alone = len(self._captured) == _PATH_FRAMES and 2 * len(tts) >= _PATH_FRAMES and float(np.mean(captured**2)) < 10 ** (_QUIET / 10)
+        alone = (
+            len(self._captured) == _PATH_FRAMES
+            and 2 * len(tts) >= _PATH_FRAMES
+            and float(np.mean(captured**2)) < 10 ** (_QUIET / 10)
+        )
         silence = np.zeros(len(tts[0]))
         played = np.concatenate([silence if frame is None else frame for frame in self._played])
         return echo_path(captured, len(self._captured[0]) * _FRAMES_PER_SECOND, played), alone
@@ -286,7 +294,10 @@ class EchoCanceller:
         whole = len(pending) - len(pending) % size
         carried = tuple(dict.fromkeys((*self._unplayed_playheads, *playheads))) if self._unplayed else playheads
         frames = [
-            (rtc.AudioFrame(pending[start : start + size], sample_rate, channels, sample_rate // _FRAMES_PER_SECOND), carried if start == 0 else playheads)
+            (
+                rtc.AudioFrame(pending[start : start + size], sample_rate, channels, sample_rate // _FRAMES_PER_SECOND),
+                carried if start == 0 else playheads,
+            )
             for start in range(0, whole, size)
         ]
         self._unplayed = pending[whole:]
@@ -327,7 +338,11 @@ class EchoCanceller:
             without = self._dtln.cancel(microphone, sixteen, delay)
             line = self._line + captured
             as_captured, self._line = line[:size], line[size:]
-            cleaned += np.clip(np.rint(without * 32768), -32768, 32767).astype(np.int16).tobytes() if reading == "there" else as_captured
+            cleaned += (
+                np.clip(np.rint(without * 32768), -32768, 32767).astype(np.int16).tobytes()
+                if reading == "there"
+                else as_captured
+            )
             self._counts["unreached"] += tts is not None and reading == "none"
             self._counts["unread"] += tts is not None and reading == "unread"
         self._counts["heard"] += len(audio) // size

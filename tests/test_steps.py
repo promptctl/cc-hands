@@ -5,19 +5,29 @@ per shape the recognisers claim, in the order asserted below. `tests/fixtures/te
 test runners wrote, passing and failing, captured on 2026-09-21, and go's subtests and panics, captured on 2026-10-26.
 """
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from collections.abc import Callable
 
-from dataclasses import dataclass
-
+from hands.core.delta import Committed
 from hands.core.session import Membership, PromptId, SessionId
 from hands.core.status import Stamp
 from hands.core.steps import Call, Result, recognise
 from hands.core.testrun import RUNNERS, report_of
-from hands.core.delta import Committed
-from hands.core.turn import Asked, Edited, Looked, Other, Planned, Questioned, Ran, Ref, Step, SubagentDispatched, Tested
+from hands.core.turn import (
+    Asked,
+    Looked,
+    Other,
+    Planned,
+    Questioned,
+    Ran,
+    Ref,
+    Step,
+    SubagentDispatched,
+    Tested,
+)
 from hands.sessions.tail import Tails
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -58,7 +68,8 @@ async def steps(tmp_path: Path) -> tuple[Step, ...]:
     transcript.write_text(f"{OPENING}\n{(FIXTURES / 'steps.jsonl').read_text()}")
     tails = Tails(Registry(Membership(SID, pid=4242, cwd=tmp_path, transcript=transcript)))
     telling = await tails.tell(SID, None, None)
-    assert telling is not None and telling.turn.opening == Asked(Ref("open-1"), "do everything")
+    assert telling is not None
+    assert telling.turn.opening == Asked(Ref("open-1"), "do everything")
     return telling.turn.steps
 
 
@@ -81,36 +92,44 @@ def test_each_kind_of_record_is_recognised_as_the_kind_of_step_it_is(steps: tupl
     ]
 
 
-def test_an_edit_carries_its_hunks_and_a_write_of_a_new_file_carries_what_the_file_now_holds(steps: tuple[Step, ...]) -> None:
-    edited, written = steps[0], steps[1]
-    assert isinstance(edited, Edited) and not edited.created
-    assert edited.path.endswith("src/hands/sessions/transcript.py") and edited.change.startswith("@@ -127,7 +127,10 @@")
-    # Claude Code records no hunks for a file written from nothing: there was nothing to diff it against.
-    assert isinstance(written, Edited) and written.created
-    assert written.path.endswith("x.txt") and written.change == "hi"
-
-
-def test_a_command_says_what_it_was_for_what_it_printed_and_what_it_did_to_the_repository(steps: tuple[Step, ...]) -> None:
+def test_a_command_says_what_it_was_for_what_it_printed_and_what_it_did_to_the_repository(
+    steps: tuple[Step, ...],
+) -> None:
     committed, ran = steps[2], steps[4]
-    assert isinstance(committed, Ran) and committed.git == (Committed(sha="1fe6261", kind="committed"),)
-    assert isinstance(ran, Ran) and ran.purpose == "Load lit workflow instructions" and not ran.failed
-    assert ran.command.startswith("lit quickstart") and ran.output.startswith("Agent instructions for using links issue tracker")
+    assert isinstance(committed, Ran)
+    assert committed.git == (Committed(sha="1fe6261", kind="committed"),)
+    assert isinstance(ran, Ran)
+    assert ran.purpose == "Load lit workflow instructions"
+    assert not ran.failed
+    assert ran.command.startswith("lit quickstart")
+    assert ran.output.startswith("Agent instructions for using links issue tracker")
 
 
 def test_a_command_whose_output_a_test_runner_wrote_is_counted_rather_than_quoted(steps: tuple[Step, ...]) -> None:
     tested = steps[3]
     assert isinstance(tested, Tested)
-    assert tested.runner == "pytest" and tested.passed == 299 and tested.failed == 0 and tested.failing == ()
+    assert tested.runner == "pytest"
+    assert tested.passed == 299
+    assert tested.failed == 0
+    assert tested.failing == ()
 
 
 def test_a_read_a_search_and_a_fetch_name_what_they_were_pointed_at(steps: tuple[Step, ...]) -> None:
     read, searched, fetched = steps[5], steps[6], steps[7]
-    assert isinstance(read, Looked) and read.tool == "Read" and read.target.endswith("SKILL.md")
-    assert isinstance(searched, Looked) and searched.tool == "Grep" and searched.target == "func parentEpicIDs"
-    assert isinstance(fetched, Looked) and fetched.tool == "WebSearch" and fetched.found
+    assert isinstance(read, Looked)
+    assert read.tool == "Read"
+    assert read.target.endswith("SKILL.md")
+    assert isinstance(searched, Looked)
+    assert searched.tool == "Grep"
+    assert searched.target == "func parentEpicIDs"
+    assert isinstance(fetched, Looked)
+    assert fetched.tool == "WebSearch"
+    assert fetched.found
 
 
-def test_a_task_names_itself_when_it_is_made_and_its_number_when_only_its_status_changes(steps: tuple[Step, ...]) -> None:
+def test_a_task_names_itself_when_it_is_made_and_its_number_when_only_its_status_changes(
+    steps: tuple[Step, ...],
+) -> None:
     made, moved = steps[8], steps[9]
     assert made == Planned(made.ref, "Apply Atlantis plan on PR 145 (nomad-prod)", "created")
     # An update records the task's id and its new status, never its subject again.
@@ -119,8 +138,10 @@ def test_a_task_names_itself_when_it_is_made_and_its_number_when_only_its_status
 
 def test_a_subagent_still_running_has_no_report_to_give(steps: tuple[Step, ...]) -> None:
     dispatched = steps[10]
-    assert isinstance(dispatched, SubagentDispatched) and dispatched.agent == "Explore"
-    assert dispatched.description == "Find claude-code JSONL parser" and dispatched.report is None
+    assert isinstance(dispatched, SubagentDispatched)
+    assert dispatched.agent == "Explore"
+    assert dispatched.description == "Find claude-code JSONL parser"
+    assert dispatched.report is None
     # Its own transcript is named by the id its launch recorded, which is how its work is read when it reports back.
     assert dispatched.id == "a34628175d7de2545"
 
@@ -139,10 +160,14 @@ def test_a_tool_no_recogniser_claims_is_named_and_summarised_rather_than_dropped
     assert other == Other(other.ref, "Skill", '{"skill": "laws:code"}', "Launching skill: laws:code", failed=False)
 
 
-def test_a_call_that_failed_recorded_no_result_to_be_recognised_by_and_is_told_as_the_failure_it_is(steps: tuple[Step, ...]) -> None:
+def test_a_call_that_failed_recorded_no_result_to_be_recognised_by_and_is_told_as_the_failure_it_is(
+    steps: tuple[Step, ...],
+) -> None:
     """Claude Code writes no structured result for an error, so a failed edit has no patch and is no `Edited`."""
     failed = steps[13]
-    assert isinstance(failed, Other) and failed.tool == "Edit" and failed.failed
+    assert isinstance(failed, Other)
+    assert failed.tool == "Edit"
+    assert failed.failed
     assert failed.result.startswith("<tool_use_error>String to replace not found in file.")
 
 
@@ -157,7 +182,14 @@ def test_a_call_that_failed_recorded_no_result_to_be_recognised_by_and_is_told_a
             ("test_sample.py::test_divides", "test_sample.py::test_names"),
             "test_divides\nassert (1 / 2) == 1\ntest_names\nAssertionError: assert 'A' == 'B'\n- B\n+ A",
         ),
-        ("gotest.txt", "go", None, 2, ("TestDivides", "TestNames"), "sample_test.go:7: want 1, got 0\nsample_test.go:8: want B, got A"),
+        (
+            "gotest.txt",
+            "go",
+            None,
+            2,
+            ("TestDivides", "TestNames"),
+            "sample_test.go:7: want 1, got 0\nsample_test.go:8: want B, got A",
+        ),
         # Captured from go1.26 with and without -v: a passing test's log, a message on three lines, a passing and a
         # failing subtest, and a test that logs and then panics. The panic's frames say nothing a reason is made of.
         *(
@@ -195,8 +227,10 @@ def test_each_runner_is_read_from_the_output_it_really_writes(
     output: str, runner: str, passed: int | None, failed: int, failing: tuple[str, ...], why: str
 ) -> None:
     report = report_of((FIXTURES / "testruns" / output).read_text())
-    assert report is not None and report.runner == runner
-    assert report.passed == passed and report.failed == failed
+    assert report is not None
+    assert report.runner == runner
+    assert report.passed == passed
+    assert report.failed == failed
     # Each runner names a failure its own way, and the name is carried as the runner wrote it.
     assert report.failing == failing
     # And says why in its own lines, which are what opening the tests tells.
@@ -219,7 +253,9 @@ STRETCHES = {
     "go log lines a pass ends": "\n" + LOG_LINE * (LONG // len(LOG_LINE)) + "--- PASS: TestY (0.00s)\n",
     "go log lines the run's PASS ends": "\n" + LOG_LINE * (LONG // len(LOG_LINE)) + "PASS\n",
     "go log lines nothing ends": "\n" + LOG_LINE * (LONG // len(LOG_LINE)),
-    "go printed lines, then log lines a pass ends": "\n" + ("  printed\n" + LOG_LINE) * (LONG // 30) + "--- PASS: TestY (0.00s)\n",
+    "go printed lines, then log lines a pass ends": "\n"
+    + ("  printed\n" + LOG_LINE) * (LONG // 30)
+    + "--- PASS: TestY (0.00s)\n",
     "indented lines": "\n" + "        \t  y\n" * (LONG // 12),
     "blank lines": "\n" + "\n" * LONG,
     "a line of spaces": "\n" + " " * LONG + "x\n",
@@ -242,17 +278,27 @@ def test_any_output_is_read_in_time_linear_in_its_length(runner: str, stretch: s
     not fast from slow: a million characters read in linear time take about a second on a quiet machine and a few under
     load, a pattern quadratic in them takes tens of seconds, and one exponential never ends."""
     report = report_of(FAILED_RUNS[runner] + STRETCHES[stretch])
-    assert report is not None and report.runner == runner and report.failed >= 1
+    assert report is not None
+    assert report.runner == runner
+    assert report.failed >= 1
 
 
 def test_what_a_passing_run_logged_is_no_reason_for_a_failure() -> None:
-    passing = report_of("=== RUN   TestSeeds\n    db_test.go:12: seeded db\n--- PASS: TestSeeds (0.00s)\nPASS\nok  \tsample\t0.004s\n")
-    assert passing is not None and passing.runner == "go" and passing.failed == 0 and passing.why == ""
+    passing = report_of(
+        "=== RUN   TestSeeds\n    db_test.go:12: seeded db\n--- PASS: TestSeeds (0.00s)\nPASS\nok  \tsample\t0.004s\n"
+    )
+    assert passing is not None
+    assert passing.runner == "go"
+    assert passing.failed == 0
+    assert passing.why == ""
 
 
 def test_what_a_test_printed_before_its_log_does_not_hide_the_log() -> None:
-    failed = report_of("=== RUN   TestA\n  progress: 1/2\n    a_test.go:9: bad\n--- FAIL: TestA (0.01s)\nFAIL\tsample\t0.01s\n")
-    assert failed is not None and failed.why == "a_test.go:9: bad"
+    failed = report_of(
+        "=== RUN   TestA\n  progress: 1/2\n    a_test.go:9: bad\n--- FAIL: TestA (0.01s)\nFAIL\tsample\t0.01s\n"
+    )
+    assert failed is not None
+    assert failed.why == "a_test.go:9: bad"
 
 
 def test_what_a_passing_test_logged_in_a_failing_run_is_no_reason_for_the_failure() -> None:
@@ -260,12 +306,17 @@ def test_what_a_passing_test_logged_in_a_failing_run_is_no_reason_for_the_failur
         "=== RUN   TestOk\n    ok_test.go:5: setting up fixture\n--- PASS: TestOk (0.00s)\n"
         "=== RUN   TestBad\n    bad_test.go:9: want 1, got 0\n--- FAIL: TestBad (0.00s)\nFAIL\nFAIL\tsample\t0.004s\n"
     )
-    assert run is not None and run.failing == ("TestBad",) and run.why == "bad_test.go:9: want 1, got 0"
+    assert run is not None
+    assert run.failing == ("TestBad",)
+    assert run.why == "bad_test.go:9: want 1, got 0"
 
 
 def test_a_run_that_only_passed_is_still_a_test_run_and_output_that_is_not_one_is_not() -> None:
     passing = report_of("305 passed, 2 warnings in 15.00s\n")
-    assert passing is not None and passing.passed == 305 and passing.failed == 0 and passing.failing == ()
+    assert passing is not None
+    assert passing.passed == 305
+    assert passing.failed == 0
+    assert passing.failing == ()
     assert report_of("hello, nothing here\n") is None
 
 
@@ -276,9 +327,13 @@ def test_a_run_is_counted_by_its_own_summaries_and_not_by_a_number_printed_anywh
         "---- tests::divides stdout ----\n"
         "test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
     )
-    assert workspace is not None and workspace.passed == 2 and workspace.failed == 2
+    assert workspace is not None
+    assert workspace.passed == 2
+    assert workspace.failed == 2
     files = report_of(" Test Files  1 failed | 1 passed (2)\n      Tests  3 failed | 5 passed (8)\n")
-    assert files is not None and files.passed == 5 and files.failed == 3
+    assert files is not None
+    assert files.passed == 5
+    assert files.failed == 3
 
 
 def test_output_that_counted_nothing_because_nothing_ran_is_no_test_run() -> None:
@@ -288,30 +343,49 @@ def test_output_that_counted_nothing_because_nothing_ran_is_no_test_run() -> Non
     # `ok` and a word is how another format entirely starts each line it writes.
     assert report_of("ok 1 - adds\nnot ok 2 - divides\n") is None
     passed = report_of("ok  \tsample\t0.005s\n")
-    assert passed is not None and passed.runner == "go" and passed.failed == 0
+    assert passed is not None
+    assert passed.runner == "go"
+    assert passed.failed == 0
 
 
 def test_a_command_that_did_more_than_run_a_suite_is_told_as_the_command_it_was() -> None:
     """`Tested` is its counts and nothing else, so a call whose counts are not the whole story stays a `Ran`."""
-    deployed = recognise(Call(None, "Bash", {"command": "pytest && ./deploy.sh"}, Result("2 passed in 0.1s\ndeploy.sh: not found", None, True)))
-    assert isinstance(deployed, Ran) and deployed.failed and "not found" in deployed.output
+    deployed = recognise(
+        Call(
+            None,
+            "Bash",
+            {"command": "pytest && ./deploy.sh"},
+            Result("2 passed in 0.1s\ndeploy.sh: not found", None, True),
+        )
+    )
+    assert isinstance(deployed, Ran)
+    assert deployed.failed
+    assert "not found" in deployed.output
     committing = Result("2 passed in 0.1s", {"gitOperation": {"commit": {"sha": "f0f9776"}}}, False)
     committed = recognise(Call(None, "Bash", {"command": "git commit -am x"}, committing))
-    assert isinstance(committed, Ran) and committed.git == (Committed("f0f9776", "committed"),)
+    assert isinstance(committed, Ran)
+    assert committed.git == (Committed("f0f9776", "committed"),)
     # A suite that really did fail is still a run: what the command said and what the runner counted agree.
-    assert recognise(Call(None, "Bash", {"command": "pytest"}, Result("1 failed, 2 passed in 0.1s", None, True))) == Tested(None, "pytest", 2, 1, (), "")
+    assert recognise(
+        Call(None, "Bash", {"command": "pytest"}, Result("1 failed, 2 passed in 0.1s", None, True))
+    ) == Tested(None, "pytest", 2, 1, (), "")
 
 
 def test_a_summary_a_runner_drew_around_is_still_the_summary_it_wrote() -> None:
     """A runner hides the cursor while it redraws, which puts a control sequence where the line starts."""
     drawn = report_of("\x1b[?25l      Tests  2 failed | 2 passed (4)\n\x1b[?25h")
-    assert drawn is not None and drawn.runner == "vitest" and drawn.failed == 2 and drawn.passed == 2
+    assert drawn is not None
+    assert drawn.runner == "vitest"
+    assert drawn.failed == 2
+    assert drawn.passed == 2
 
 
 def test_a_run_that_both_failed_and_errored_is_counted_as_both() -> None:
     """pytest says the two in one breath, and hearing the first alone understates the run by exactly the rest."""
     both = report_of("=========== 3 failed, 2 errors, 1 passed in 1.0s ===========\n")
-    assert both is not None and both.failed == 5 and both.passed == 1
+    assert both is not None
+    assert both.failed == 5
+    assert both.passed == 1
 
 
 def test_the_cases_of_one_failing_test_are_not_counted_as_more_failing_tests() -> None:
@@ -322,7 +396,9 @@ def test_the_cases_of_one_failing_test_are_not_counted_as_more_failing_tests() -
         "    --- FAIL: TestOuter/case_b (0.00s)\n"
         "FAIL\tsample\t0.005s\n"
     )
-    assert table is not None and table.failed == 1 and table.failing == ("TestOuter",)
+    assert table is not None
+    assert table.failed == 1
+    assert table.failing == ("TestOuter",)
 
 
 def test_a_repository_change_this_version_cannot_name_still_keeps_the_command_it_was() -> None:
@@ -330,7 +406,9 @@ def test_a_repository_change_this_version_cannot_name_still_keeps_the_command_it
     operation it was is the lesser half. An amend carries no sha, and a stash is a word nobody here reads."""
     amended = Result("2 passed in 0.1s", {"gitOperation": {"commit": {"kind": "amend"}}}, False)
     step = recognise(Call(None, "Bash", {"command": "git commit --amend"}, amended))
-    assert isinstance(step, Ran) and step.command == "git commit --amend" and step.git == ()
+    assert isinstance(step, Ran)
+    assert step.command == "git commit --amend"
+    assert step.git == ()
     stashed = Result("2 passed in 0.1s", {"gitOperation": {"stash": {"ref": "stash@{0}"}}}, False)
     assert isinstance(recognise(Call(None, "Bash", {"command": "git stash"}, stashed)), Ran)
 

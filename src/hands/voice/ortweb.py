@@ -28,8 +28,14 @@ def _file(name: str, digest: str, content_type: str) -> File:
 
 
 # [LAW:one-source-of-truth] the files the page loads: each is served at one route, by its name.
-SCRIPT = _file("ort.wasm.bundle.min.mjs", "51bd7168175767324ab0acfcfc4ca94a096a3826e3ebac9ccc4f195eb865f8dd", "text/javascript")
-WASM = _file("ort-wasm-simd-threaded.wasm", "4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d", "application/wasm")
+SCRIPT = _file(
+    "ort.wasm.bundle.min.mjs", "51bd7168175767324ab0acfcfc4ca94a096a3826e3ebac9ccc4f195eb865f8dd", "text/javascript"
+)
+WASM = _file(
+    "ort-wasm-simd-threaded.wasm",
+    "4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d",
+    "application/wasm",
+)
 FILES = (SCRIPT, WASM)
 # Where the page asks for them. The version is in the name, so a browser keeps the 14.8 MB file for as long as hands runs
 # this version, and a page that asks for another version finds none.

@@ -10,13 +10,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Never
 
+import conftest
 import huggingface_hub
 import pytest
-from huggingface_hub.errors import OfflineModeIsEnabled
-
-import conftest
 from conftest import executable, hermetic, without_claude
 from fetches import CANNOT_FETCH, Fetches, failed, fetching
+from huggingface_hub.errors import OfflineModeIsEnabled
+
 from hands.voice.engaged import SMART_TURN
 
 
@@ -76,7 +76,14 @@ def test_the_hermetic_environment_keeps_nothing_else_of_the_machine_s() -> None:
         "TMUX": "/private/tmp/tmux-501/default,1,0",
     }
 
-    tested = hermetic(machine, "/links/0:/usr/bin", "/Users/developer/.cache/huggingface/hub", Path("/run/sentences"), Path("/tmp/home"), Path("/tmp/sockets"))
+    tested = hermetic(
+        machine,
+        "/links/0:/usr/bin",
+        "/Users/developer/.cache/huggingface/hub",
+        Path("/run/sentences"),
+        Path("/tmp/home"),
+        Path("/tmp/sockets"),
+    )
 
     assert tested == {
         "PATH": "/links/0:/usr/bin",
@@ -111,7 +118,9 @@ def wider() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if not name.startswith("PYTEST_")}
 
 
-def test_a_fixture_wider_than_a_test_runs_in_the_hermetic_environment_too(wider: dict[str, str], environment: dict[str, str], machine: dict[str, str]) -> None:
+def test_a_fixture_wider_than_a_test_runs_in_the_hermetic_environment_too(
+    wider: dict[str, str], environment: dict[str, str], machine: dict[str, str]
+) -> None:
     # Of the machine's names, what a test sees, each test's own HOME and tmux sockets apart. A library may add names of
     # its own as it is imported, torch's inductor its cache directory among them, which are no developer's.
     def machine_s(names: dict[str, str]) -> dict[str, str]:
@@ -135,7 +144,11 @@ def test_a_test_reaches_no_hub_for_a_weight() -> None:
 
 @pytest.mark.outside
 def test_a_child_reaches_no_hub_for_a_weight_either() -> None:
-    asked = subprocess.run([sys.executable, "-c", f"import huggingface_hub; huggingface_hub.HfApi().model_info({SMART_TURN!r})"], capture_output=True, text=True)
+    asked = subprocess.run(
+        [sys.executable, "-c", f"import huggingface_hub; huggingface_hub.HfApi().model_info({SMART_TURN!r})"],
+        capture_output=True,
+        text=True,
+    )
 
     assert asked.returncode != 0
     assert "OfflineModeIsEnabled" in asked.stderr, asked.stderr
@@ -162,7 +175,7 @@ def broken() -> Never:
 
 def test_a_fetch_that_fails_stops_the_run_naming_what_and_why() -> None:
     written: list[str] = []
-    with pytest.raises(pytest.UsageError, match="^the run cannot fetch the models: ConnectionRefusedError: refused$"):
+    with pytest.raises(pytest.UsageError, match=r"^the run cannot fetch the models: ConnectionRefusedError: refused$"):
         fetching(written.append, "the models", (OSError,), refused)
     assert written == ["fetching the models: ", "failed\n"]
 
@@ -175,7 +188,15 @@ def test_a_defect_in_a_fetch_is_raised_as_itself() -> None:
 
 
 def test_what_the_fetches_need_reaches_their_process_as_it_was_given() -> None:
-    fetches = Fetches(Path("/cache/nltk-data"), Path("/cache/wake-word"), Path("/cache/claude-code"), Path("/cache/mock-anthropic"), Path("/cache/dtln-aec"), Path("/cache/onnxruntime-web"), {"PATH": "/usr/bin", "GOPATH": "/go"})
+    fetches = Fetches(
+        Path("/cache/nltk-data"),
+        Path("/cache/wake-word"),
+        Path("/cache/claude-code"),
+        Path("/cache/mock-anthropic"),
+        Path("/cache/dtln-aec"),
+        Path("/cache/onnxruntime-web"),
+        {"PATH": "/usr/bin", "GOPATH": "/go"},
+    )
 
     assert Fetches.read(fetches.written()) == fetches
 
@@ -196,7 +217,15 @@ def test_a_fetch_process_that_fails_is_said_to_have_failed_as_it_did(returncode:
 @pytest.mark.outside
 def test_a_run_with_pytest_s_cache_off_stops_saying_it_fetches_into_it(pytester: pytest.Pytester) -> None:
     pytester.makepyfile("def test_passed():\n    pass\n")
-    ran = pytester.runpytest_inprocess("-p", "no:cacheprovider", "-p", "no:asyncio", plugins=[SimpleNamespace(pytest_configure=conftest.pytest_configure)])
+    ran = pytester.runpytest_inprocess(
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "no:asyncio",
+        plugins=[SimpleNamespace(pytest_configure=conftest.pytest_configure)],
+    )
 
     assert ran.ret == pytest.ExitCode.USAGE_ERROR
-    ran.stderr.fnmatch_lines(["*the run fetches what its tests need into pytest's cache, and the cache provider is off*"])
+    ran.stderr.fnmatch_lines(
+        ["*the run fetches what its tests need into pytest's cache, and the cache provider is off*"]
+    )

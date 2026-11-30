@@ -7,32 +7,41 @@ hand on an installed Mac, not here."""
 import asyncio
 import json
 import os
-from aiortc import RTCPeerConnection
-from aiortc.exceptions import InvalidStateError
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
-
+from aiortc import RTCPeerConnection
+from aiortc.exceptions import InvalidStateError
 from fakeparties import main_on_fakes
+from fakeprocesses import FakeProcesses, Running, processes
 from fakepseudoterminals import FakePseudoterminals, Shows
+
 from hands.clock import SYSTEM
-from hands.core.effects import Fritter, Summarise, Text, Type, ToldByStop
+from hands.core.effects import Fritter, Summarise, Text, ToldByStop, Type
 from hands.core.session import PromptId, PromptText, SessionId
 from hands.core.trace import Span
-from hands.sessions.child import Children
-from hands.sessions.startsession import joined
-from hands.sessions.liveness import live
 from hands.daemon.smoke import FOLDER, QUIET_SECS, WORDS, Caller, Ear, Line, NotReached, parsed, proof
 from hands.sessions import heartbeat
-from hands.sessions.audit import ClipHeard, Typing, TypingConfirmed, TypingFailed, TypingUnconfirmed, Unsaid, encoded, segment
+from hands.sessions.audit import (
+    ClipHeard,
+    Typing,
+    TypingConfirmed,
+    TypingFailed,
+    TypingUnconfirmed,
+    Unsaid,
+    encoded,
+    segment,
+)
+from hands.sessions.child import Children
 from hands.sessions.home import Home
+from hands.sessions.liveness import live
+from hands.sessions.startsession import joined
+from hands.sessions.wide import Fact, Outcome, WideEvent
 from hands.voice import transcription
 from hands.voice.mlxthread import OnMLX
-from hands.sessions.wide import Fact, Outcome, WideEvent
-from fakeprocesses import FakeProcesses, Running, processes
 
 SESSION = SessionId("5086f176-e3cf-4222-bdb9-d7993c507d33")
 OTHER = SessionId("33a1f45e-fc95-41ca-98d0-a9310ab422fe")
@@ -82,66 +91,95 @@ def stop(session: SessionId) -> Line:
 
 def test_a_clip_is_heard_once_whisper_took_words_from_it() -> None:
     assert proof("heard", [], SESSION) is None
-    assert proof("heard", [as_logged(ClipHeard(2, "tell the smoke session", ()))], SESSION) == "heard 'tell the smoke session'"
+    assert (
+        proof("heard", [as_logged(ClipHeard(2, "tell the smoke session", ()))], SESSION)
+        == "heard 'tell the smoke session'"
+    )
 
 
 def test_a_clip_whisper_took_no_words_from_is_never_heard_and_says_so() -> None:
     nothing = as_logged(ClipHeard(1, None, (Unsaid("Thank you.", 2.9, -1.2, 0.02),)))
     with pytest.raises(NotReached) as raised:
         proof("heard", [nothing], SESSION)
-    assert (raised.value.stage, raised.value.why) == ("heard", "Whisper took no words from the clip; it dropped 1 segment(s)")
+    assert (raised.value.stage, raised.value.why) == (
+        "heard",
+        "Whisper took no words from the clip; it dropped 1 segment(s)",
+    )
 
 
 def utterance(session: SessionId, fate: str, outcome: Outcome = "ok", error: str | None = None) -> Line:
-    heard = Summarise(session, PromptId("8dc206d5-ceb8-4cf1-887e-e00c5c57a55c"), ToldByStop("falcon.txt"), ids=frozenset({PromptId("8dc206d5-ceb8-4cf1-887e-e00c5c57a55c")}))
+    heard = Summarise(
+        session,
+        PromptId("8dc206d5-ceb8-4cf1-887e-e00c5c57a55c"),
+        ToldByStop("falcon.txt"),
+        ids=frozenset({PromptId("8dc206d5-ceb8-4cf1-887e-e00c5c57a55c")}),
+    )
     return event("utterance", outcome=outcome, error=error, session=session, heard=heard, fate=fate)
 
 
 def test_the_session_s_turn_is_settled_once_its_utterance_is_held_or_played_to_its_end() -> None:
     assert proof("told", [stop(SESSION), utterance(OTHER, "played")], SESSION) is None
     assert proof("told", [utterance(SESSION, "noted")], SESSION) == f"hands' telling of session {SESSION}'s turn: noted"
-    assert proof("told", [utterance(SESSION, "played")], SESSION) == f"hands' telling of session {SESSION}'s turn: played"
+    assert (
+        proof("told", [utterance(SESSION, "played")], SESSION) == f"hands' telling of session {SESSION}'s turn: played"
+    )
 
 
 def test_a_telling_cut_off_is_never_settled_and_says_so() -> None:
     with pytest.raises(NotReached) as raised:
         proof("told", [utterance(SESSION, "barged_in")], SESSION)
-    assert (raised.value.stage, raised.value.why) == ("told", f"hands' telling of session {SESSION}'s turn was cut off before the question was asked")
+    assert (raised.value.stage, raised.value.why) == (
+        "told",
+        f"hands' telling of session {SESSION}'s turn was cut off before the question was asked",
+    )
 
 
 def test_a_turn_hands_could_not_read_is_never_told_and_says_why() -> None:
     failed = utterance(SESSION, "played", "failed", "the turn could not be read: OSError: gone")
     with pytest.raises(NotReached) as raised:
         proof("told", [failed], SESSION)
-    assert (raised.value.stage, raised.value.why) == ("told", f"hands could not tell session {SESSION}'s turn: the turn could not be read: OSError: gone")
+    assert (raised.value.stage, raised.value.why) == (
+        "told",
+        f"hands could not tell session {SESSION}'s turn: the turn could not be read: OSError: gone",
+    )
 
 
 def test_a_session_that_asks_permission_never_finishes_and_says_so() -> None:
     assert proof("finished", [hook("PermissionRequest", OTHER)], SESSION) is None
     with pytest.raises(NotReached) as raised:
         proof("finished", [hook("PermissionRequest", SESSION)], SESSION)
-    assert raised.value.stage == "finished" and raised.value.why.startswith(f"session {SESSION} asked permission to use a tool")
+    assert raised.value.stage == "finished"
+    assert raised.value.why.startswith(f"session {SESSION} asked permission to use a tool")
 
 
 def test_a_send_is_typed_only_once_its_typist_said_it_typed_it() -> None:
     # The Typing line is written before the typing: alone, it says the send is under way, not that it landed. Nor does
     # the unit of work that typed it ending, which it does however its send ended.
     assert proof("typed", [typing(SESSION), ended()], SESSION) is None
-    assert proof("typed", [typing(SESSION), confirmed(SESSION), ended()], SESSION) == f"typed 'Reply with the file.' into session {SESSION}"
+    assert (
+        proof("typed", [typing(SESSION), confirmed(SESSION), ended()], SESSION)
+        == f"typed 'Reply with the file.' into session {SESSION}"
+    )
 
 
 def test_a_send_that_failed_is_never_typed_and_says_why() -> None:
     failed = as_logged(TypingFailed(sent(SESSION), "this socket types into process 45443"))
     with pytest.raises(NotReached) as raised:
         proof("typed", [typing(SESSION), failed, ended()], SESSION)
-    assert (raised.value.stage, raised.value.why) == ("typed", f"hands could not type into session {SESSION}: this socket types into process 45443")
+    assert (raised.value.stage, raised.value.why) == (
+        "typed",
+        f"hands could not type into session {SESSION}: this socket types into process 45443",
+    )
 
 
 def test_a_send_never_confirmed_is_never_typed_and_says_why() -> None:
     unconfirmed = as_logged(TypingUnconfirmed(sent(SESSION), "the fritter never answered"))
     with pytest.raises(NotReached) as raised:
         proof("typed", [typing(SESSION), unconfirmed, ended()], SESSION)
-    assert (raised.value.stage, raised.value.why) == ("typed", f"hands was never told whether what it typed into session {SESSION} arrived: the fritter never answered")
+    assert (raised.value.stage, raised.value.why) == (
+        "typed",
+        f"hands was never told whether what it typed into session {SESSION} arrived: the fritter never answered",
+    )
 
 
 def test_only_the_smoke_session_counts_for_its_send_and_its_finish() -> None:
@@ -152,7 +190,9 @@ def test_only_the_smoke_session_counts_for_its_send_and_its_finish() -> None:
 
 
 def test_a_torn_line_is_no_evidence_and_breaks_none_of_the_rest() -> None:
-    assert parsed(['{"type": "ClipHe', json.dumps({"type": "ClipHeard", "said": "hi"}), "[1]"]) == [{"type": "ClipHeard", "said": "hi"}]
+    assert parsed(['{"type": "ClipHe', json.dumps({"type": "ClipHeard", "said": "hi"}), "[1]"]) == [
+        {"type": "ClipHeard", "said": "hi"}
+    ]
 
 
 def frame(level: int) -> bytes:
@@ -180,12 +220,15 @@ class Dropped:
 
 async def test_a_call_that_drops_stops_the_stage_being_said_and_says_why() -> None:
     peer = RTCPeerConnection()
-    caller = Caller(peer, Dropped(), SYSTEM)  # pyright: ignore[reportArgumentType]  (the channel's send is all the caller uses)
+    caller = Caller(peer, Dropped(), SYSTEM)  # (the channel's send is all the caller uses)
     caller.tasks.append(asyncio.create_task(caller.keep_sending(), name="the smoke test's voice"))
     try:
         with pytest.raises(NotReached) as raised:
             await asyncio.wait_for(caller.say("typed", frame(3000)), 5)
-        assert (raised.value.stage, raised.value.why) == ("typed", "the smoke test's voice stopped: InvalidStateError('RTCDataChannel is not open')")
+        assert (raised.value.stage, raised.value.why) == (
+            "typed",
+            "the smoke test's voice stopped: InvalidStateError('RTCDataChannel is not open')",
+        )
     finally:
         await peer.close()
 
@@ -198,7 +241,12 @@ def test_the_smoke_session_is_the_one_that_joined_under_its_process(tmp_path: Pa
     table = processes(Running(started), Running(other))
 
     def member(session: SessionId, pid: int) -> None:
-        record = {"pid": pid, "cwd": str(tmp_path), "transcript_path": f"/t/{session}.jsonl", "fritter_socket": "/tmp/f/session.sock"}
+        record = {
+            "pid": pid,
+            "cwd": str(tmp_path),
+            "transcript_path": f"/t/{session}.jsonl",
+            "fritter_socket": "/tmp/f/session.sock",
+        }
         home.membership(session).write_text(json.dumps(record))
 
     # A session of another process's in the same folder, and one being written.
@@ -207,22 +255,39 @@ def test_the_smoke_session_is_the_one_that_joined_under_its_process(tmp_path: Pa
     assert joined(live(table, home)[0], started, table.table()) is None
     member(SESSION, started)
     found = joined(live(table, home)[0], started, table.table())
-    assert found is not None and (found.id, found.fritter) == (SESSION, Path("/tmp/f/session.sock"))
+    assert found is not None
+    assert (found.id, found.fritter) == (SESSION, Path("/tmp/f/session.sock"))
 
 
 def events(home: Home) -> list[dict[str, Any]]:
-    return [line for line in map(json.loads, segment(home.audit, 0).read_text().splitlines()) if line["type"] == "WideEvent"]
+    return [
+        line for line in map(json.loads, segment(home.audit, 0).read_text().splitlines()) if line["type"] == "WideEvent"
+    ]
 
 
-def test_with_hands_not_running_the_run_stops_at_up_and_its_event_says_so(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_with_hands_not_running_the_run_stops_at_up_and_its_event_says_so(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     home = Home(tmp_path / "home")
     assert main_on_fakes(["--home", str(home.root), "smoke"]) == 1
-    assert capsys.readouterr().out == f"FAILED up: hands has not run: there is no heartbeat at {home.status}; start it with `hands run`\n"
+    assert (
+        capsys.readouterr().out
+        == f"FAILED up: hands has not run: there is no heartbeat at {home.status}; start it with `hands run`\n"
+    )
     [command] = events(home)
-    assert (command["event"], command["outcome"], command["facts"]["command"], command["facts"]["failed_at"]) == ("hands.command", "failed", "smoke", "up")
+    assert (command["event"], command["outcome"], command["facts"]["command"], command["facts"]["failed_at"]) == (
+        "hands.command",
+        "failed",
+        "smoke",
+        "up",
+    )
     # The event says why, as the run said it: the stage it stopped at, and what it found there.
-    assert command["error"] == f"exited 1: up: hands has not run: there is no heartbeat at {home.status}; start it with `hands run`"
-    assert "reached" not in command["facts"] and "model" not in command["facts"]
+    assert (
+        command["error"]
+        == f"exited 1: up: hands has not run: there is no heartbeat at {home.status}; start it with `hands run`"
+    )
+    assert "reached" not in command["facts"]
+    assert "model" not in command["facts"]
 
 
 def test_a_run_that_stops_after_up_says_on_its_event_what_it_reached_and_why_it_stopped(
@@ -231,20 +296,27 @@ def test_a_run_that_stops_after_up_says_on_its_event_what_it_reached_and_why_it_
     home = Home(tmp_path / "home")
     now = datetime.now(UTC)
     home.root.mkdir()
-    heartbeat.write(home.status, heartbeat.Status(HANDS, now, now, heartbeat.HEARTBEAT, "running", None, 0, False, (), None))
+    heartbeat.write(
+        home.status, heartbeat.Status(HANDS, now, now, heartbeat.HEARTBEAT, "running", None, 0, False, (), None)
+    )
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     assert main_on_fakes(["--home", str(home.root), "smoke"], processes=up(now)) == 1
     assert capsys.readouterr().out.splitlines()[-1] == "FAILED joined: there is no `claude` on PATH"
     [command] = events(home)
     facts = command["facts"]
-    assert facts["word"] in WORDS and facts["folder"] == str((home.root / FOLDER).resolve())
+    assert facts["word"] in WORDS
+    assert facts["folder"] == str((home.root / FOLDER).resolve())
     assert facts["model"] == transcription.MODEL
     assert (facts["reached"], facts["failed_at"], facts["daemon_errors"]) == ("up", "joined", [])
     assert command["error"] == "exited 1: joined: there is no `claude` on PATH"
-    assert isinstance(facts["up_ms"], int) and facts["up"].startswith(f"hands is up: pid {HANDS}") and "joined_ms" not in facts
+    assert isinstance(facts["up_ms"], int)
+    assert facts["up"].startswith(f"hands is up: pid {HANDS}")
+    assert "joined_ms" not in facts
 
 
-def stand_in_run(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, cwd: Path, written_at: float) -> tuple[str, list[dict[str, str]]]:
+def stand_in_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, cwd: Path, written_at: float
+) -> tuple[str, list[dict[str, str]]]:
     """A smoke run against a hands that is up, whose claude is a stand-in that stops it at joined, with CLAUDE a session
     of hands in `cwd`, its membership file written at `written_at`. The run's last line, and the
     environment of each claude it started."""
@@ -253,8 +325,15 @@ def stand_in_run(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch
     home = Home(tmp_path / "home")
     now = datetime.now(UTC)
     home.memberships.mkdir(parents=True)
-    heartbeat.write(home.status, heartbeat.Status(HANDS, now, now, heartbeat.HEARTBEAT, "running", None, 0, False, (), None))
-    record = {"pid": CLAUDE, "cwd": str(cwd), "transcript_path": f"/t/{OTHER}.jsonl", "fritter_socket": "/tmp/f/session.sock"}
+    heartbeat.write(
+        home.status, heartbeat.Status(HANDS, now, now, heartbeat.HEARTBEAT, "running", None, 0, False, (), None)
+    )
+    record = {
+        "pid": CLAUDE,
+        "cwd": str(cwd),
+        "transcript_path": f"/t/{OTHER}.jsonl",
+        "fritter_socket": "/tmp/f/session.sock",
+    }
     home.membership(OTHER).write_text(json.dumps(record))
     os.utime(home.membership(OTHER), (written_at, written_at))
     real = tmp_path / "real" / "claude"
@@ -262,6 +341,7 @@ def stand_in_run(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch
     real.write_text("#!/bin/sh\n")
     real.chmod(0o755)
     monkeypatch.setenv("PATH", str(real.parent))
+
     def unloaded(_on: OnMLX, _weights: Path) -> None:
         pass
 
@@ -273,7 +353,12 @@ def stand_in_run(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch
     # The stand-in claude exits at once, so the run stops at joined.
     terminals = FakePseudoterminals({str(real): Shows(lambda _asked: "a stand-in", 0)})
     monkeypatch.setattr(smoke, "_synthesized", synthesized)
-    assert main_on_fakes(["--home", str(home.root), "smoke"], processes=up(now), pseudoterminals_on=lambda _clock, _emit: terminals) == 1
+    assert (
+        main_on_fakes(
+            ["--home", str(home.root), "smoke"], processes=up(now), pseudoterminals_on=lambda _clock, _emit: terminals
+        )
+        == 1
+    )
     [failed] = [line for line in capsys.readouterr().out.splitlines() if line.startswith("FAILED")]
     return failed, [dict(asked.environment) for asked in terminals.asked]
 
@@ -283,7 +368,9 @@ def stopped_by_the_stand_in(tmp_path: Path) -> str:
     return f"FAILED joined: `{tmp_path / 'real' / 'claude'}` started in {(tmp_path / 'home' / FOLDER).resolve()} exited 0 before it joined hands; it showed:"
 
 
-def test_the_claude_the_smoke_run_starts_runs_with_its_auto_updater_off(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_claude_the_smoke_run_starts_runs_with_its_auto_updater_off(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     # The claude on PATH here is no shim, so nothing but the smoke run itself switches its auto-updater off.
     monkeypatch.setenv("DISABLE_AUTOUPDATER", "0")
     last, started = stand_in_run(tmp_path, capsys, monkeypatch, tmp_path / "elsewhere", datetime.now(UTC).timestamp())
@@ -308,10 +395,13 @@ def test_a_live_session_in_a_folder_hands_also_calls_smoke_stops_the_run_before_
         " then run `hands smoke` again"
     )
     # Refused before the smoke folder was emptied and before a claude was started.
-    assert (smoke_folder / "kept.txt").exists() and started == []
+    assert (smoke_folder / "kept.txt").exists()
+    assert started == []
 
 
-@pytest.mark.parametrize(("folder", "ago"), [("home/smoke", 1e9), ("code/smokey", 0.0)], ids=["exited", "named-otherwise"])
+@pytest.mark.parametrize(
+    ("folder", "ago"), [("home/smoke", 1e9), ("code/smokey", 0.0)], ids=["exited", "named-otherwise"]
+)
 def test_a_session_hands_does_not_call_smoke_does_not_stop_the_run(
     folder: str, ago: float, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

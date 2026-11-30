@@ -4,17 +4,19 @@ that is hookconfig's table and nothing else."""
 import http.server
 import importlib.util
 import json
-import socket
-import threading
 import shlex
+import socket
 import subprocess
 import sys
+import threading
 import tomllib
 from pathlib import Path
-from typing import cast
+from typing import cast, override
 
+import pytest
 from conftest import PLUGIN, skill_command
-from hands.core.effects import AllowWith, Allow, Deny, DenyAndInterrupt, Withdraw
+
+from hands.core.effects import Allow, AllowWith, Deny, DenyAndInterrupt, Withdraw
 from hands.core.reducer import UNTOLD
 from hands.sessions.hookconfig import (
     BRAIN_HOOKS,
@@ -33,7 +35,6 @@ from hands.sessions.hookconfig import (
     rendered,
 )
 from hands.sessions.hooks import hook_output
-import pytest
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 
@@ -51,7 +52,10 @@ def test_every_subscribed_hook_runs_the_shim_the_permission_hook_waits_and_tool_
             "PostToolUse": background,
             "PostToolUseFailure": background,
             # Only passed on, so nothing in the session waits on what hands makes of them.
-            **{passed: background for passed in ("PermissionDenied", "SubagentStart", "SubagentStop", "TaskCompleted", "ConfigChange", "PreCompact")},
+            **dict.fromkeys(
+                ("PermissionDenied", "SubagentStart", "SubagentStop", "TaskCompleted", "ConfigChange", "PreCompact"),
+                background,
+            ),
         }.get(event, {})
         # Claude Code's internal agents fire the subagent hooks under the empty name, which ".+" never matches.
         matched = {"matcher": ".+"} if event in ("SubagentStart", "SubagentStop") else {}
@@ -62,10 +66,20 @@ def test_every_command_the_plugin_runs_is_a_script_the_wheel_installs() -> None:
     # The plugin is a plain directory, so nothing renders its commands: a hook or skill naming a script pyproject does not
     # define (renamed in one place, not the other) fails in every session, and only here is that seen before a release.
     scripts = set(tomllib.loads((REPOSITORY / "pyproject.toml").read_text())["project"]["scripts"])
-    hooks = cast(dict[str, list[dict[str, list[dict[str, str]]]]], json.loads((PLUGIN / HOOKS_FILE).read_text())["hooks"])
-    run = {hook["command"] for groups in hooks.values() for group in groups for hook in group["hooks"] if hook["type"] == "command"}
+    hooks = cast(
+        dict[str, list[dict[str, list[dict[str, str]]]]], json.loads((PLUGIN / HOOKS_FILE).read_text())["hooks"]
+    )
+    run = {
+        hook["command"]
+        for groups in hooks.values()
+        for group in groups
+        for hook in group["hooks"]
+        if hook["type"] == "command"
+    }
     run |= {shlex.split(skill_command(skill.parent.name))[0] for skill in PLUGIN.glob("skills/*/SKILL.md")}
-    assert run and run <= scripts, f"{sorted(run - scripts)} are run by the plugin and not defined in pyproject's [project.scripts]"
+    message = f"{sorted(run - scripts)} are run by the plugin and not defined in pyproject's [project.scripts]"
+    assert run, message
+    assert run <= scripts, message
 
 
 def test_the_checked_in_hooks_json_is_what_hookconfig_declares() -> None:
@@ -76,7 +90,9 @@ def test_the_checked_in_hooks_json_is_what_hookconfig_declares() -> None:
 
 @pytest.mark.outside
 def test_the_module_prints_the_hooks_json() -> None:
-    printed = subprocess.run([sys.executable, "-m", "hands.sessions.hookconfig"], capture_output=True, text=True, check=True)
+    printed = subprocess.run(
+        [sys.executable, "-m", "hands.sessions.hookconfig"], capture_output=True, text=True, check=True
+    )
     assert printed.stdout == rendered()
     assert set(json.loads(printed.stdout)["hooks"]) == {*SUBSCRIBED, "MessageDisplay"}
 
@@ -95,14 +111,25 @@ def test_the_shim_waits_a_whole_day_as_claude_code_holds_the_hook_and_only_the_b
 def test_a_reply_is_printed_in_the_shape_claude_code_reads() -> None:
     decided = {"hookEventName": "PermissionRequest"}
     assert hook_output(Allow()) == {"hookSpecificOutput": {**decided, "decision": {"behavior": "allow"}}}
-    assert hook_output(Deny("not on main")) == {"hookSpecificOutput": {**decided, "decision": {"behavior": "deny", "message": "not on main"}}}
-    assert hook_output(DenyAndInterrupt("hands stopped this turn")) == {"hookSpecificOutput": {**decided, "decision": {"behavior": "deny", "message": "hands stopped this turn", "interrupt": True}}}
+    assert hook_output(Deny("not on main")) == {
+        "hookSpecificOutput": {**decided, "decision": {"behavior": "deny", "message": "not on main"}}
+    }
+    assert hook_output(DenyAndInterrupt("hands stopped this turn")) == {
+        "hookSpecificOutput": {
+            **decided,
+            "decision": {"behavior": "deny", "message": "hands stopped this turn", "interrupt": True},
+        }
+    }
     assert hook_output(Withdraw()) is None
     answered: dict[str, object] = {"questions": [{"question": "Which?", "options": []}], "answers": {"Which?": "this"}}
-    assert hook_output(AllowWith(answered)) == {"hookSpecificOutput": {**decided, "decision": {"behavior": "allow", "updatedInput": answered}}}
+    assert hook_output(AllowWith(answered)) == {
+        "hookSpecificOutput": {**decided, "decision": {"behavior": "allow", "updatedInput": answered}}
+    }
 
 
-def test_the_plugin_id_is_the_plugin_s_name_at_the_marketplace_s_whose_entry_is_a_directory_of_this_repository() -> None:
+def test_the_plugin_id_is_the_plugin_s_name_at_the_marketplace_s_whose_entry_is_a_directory_of_this_repository() -> (
+    None
+):
     marketplace = json.loads((REPOSITORY / ".claude-plugin" / "marketplace.json").read_text())
     plugin = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
     assert f"{plugin['name']}@{marketplace['name']}" == PLUGIN_ID
@@ -113,7 +140,8 @@ def test_the_plugin_id_is_the_plugin_s_name_at_the_marketplace_s_whose_entry_is_
 def test_the_recording_rig_takes_every_hook_the_brain_posts() -> None:
     # Imported, as nothing else in the suite does: the rig is run by hand, so a name it lost would wait for that run.
     spec = importlib.util.spec_from_file_location("record_turns", REPOSITORY / "scripts" / "record_turns.py")
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     rig = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rig)
     assert set(BRAIN_HOOKS) <= set(rig.HOOKS)
@@ -131,13 +159,16 @@ class _Answering(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    @override
     def log_message(self, format: str, *args: object) -> None:
         pass
 
 
 def _run(hook: dict[str, object], payload: bytes) -> subprocess.CompletedProcess[bytes]:
     # As Claude Code runs a command hook in exec form: the payload on its stdin, its stdout the hook's output.
-    return subprocess.run([cast(str, hook["command"]), *cast(list[str], hook["args"])], input=payload, capture_output=True)
+    return subprocess.run(
+        [cast(str, hook["command"]), *cast(list[str], hook["args"])], input=payload, capture_output=True
+    )
 
 
 @pytest.mark.outside
@@ -151,11 +182,16 @@ def test_a_relayed_hook_prints_hands_answer_and_fails_showing_any_other_or_none(
     try:
         url = f"http://127.0.0.1:{server.server_address[1]}"
         answered = _run(relayed(f"{url}/ok", 5), b'{"hook_event_name": "SessionStart"}')
-        assert (answered.returncode, json.loads(answered.stdout)) == (0, {"posted": {"hook_event_name": "SessionStart"}})
+        assert (answered.returncode, json.loads(answered.stdout)) == (
+            0,
+            {"posted": {"hook_event_name": "SessionStart"}},
+        )
         broken = _run(relayed(f"{url}/broken", 5), b"{}")
-        assert broken.returncode != 0 and broken.stdout == b"hands broke"
+        assert broken.returncode != 0
+        assert broken.stdout == b"hands broke"
         unanswered = _run(relayed(f"http://127.0.0.1:{silent.getsockname()[1]}/SessionStart", 1), b"{}")
-        assert unanswered.returncode != 0 and unanswered.stderr
+        assert unanswered.returncode != 0
+        assert unanswered.stderr
     finally:
         server.shutdown()
         silent.close()

@@ -46,7 +46,7 @@ def _cells(styled: list[str]) -> list[list[_Cell]]:
         cells: list[_Cell] = []
         drawn = 0
         for escape in _ESCAPE.finditer(row):
-            cells += [(char, dim, inverse) for char in row[drawn:escape.start()]]
+            cells += [(char, dim, inverse) for char in row[drawn : escape.start()]]
             drawn = escape.end()
             if escape[1] is not None:
                 dim, inverse = _styled(escape[1], dim, inverse)
@@ -107,13 +107,25 @@ def typable(shown: str) -> Box | None:
     if not found:
         return None
     at, pointer = found[-1]
-    if pointer != "❯" or at == 0 or not rows[at - 1].lstrip(" ").startswith("─") or any(_TAKEN.match(row) for row in rows[at + 1:]):
+    if (
+        pointer != "❯"
+        or at == 0
+        or not rows[at - 1].lstrip(" ").startswith("─")
+        or any(_TAKEN.match(row) for row in rows[at + 1 :])
+    ):
         return None
     # The input's rows run from the prompt row to the box's closing rule, drawn in the prompt's column, where a draft's
     # own rows are indented past the prompt's `❯` and so never end it, whatever they start with.
     column = rows[at].index(pointer)
-    end = next((below for below in range(at + 1, len(rows)) if rows[below][column:].startswith("─") and not rows[below][:column].strip(" ")), len(rows))
+    end = next(
+        (
+            below
+            for below in range(at + 1, len(rows))
+            if rows[below][column:].startswith("─") and not rows[below][:column].strip(" ")
+        ),
+        len(rows),
+    )
     # The prompt's own `❯` and U+00A0 are dropped by their columns, wherever an SGR falls among them.
     cells = _cells(styled)
-    drafted = any(_drafted(row) for row in [cells[at][column + 2:], *cells[at + 1:end]])
-    return Box("\n".join(rows[at - 1:]), end - at, drafted)
+    drafted = any(_drafted(row) for row in [cells[at][column + 2 :], *cells[at + 1 : end]])
+    return Box("\n".join(rows[at - 1 :]), end - at, drafted)

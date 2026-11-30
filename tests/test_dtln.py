@@ -9,13 +9,27 @@ import pytest
 from fakedtln import BINS, passing, recording, referencing
 from fakefetch import Network
 
-from hands.voice.dtln import MAX_DELAY, SHIFT, Dtln, Stages, fetched, pretrained
+from hands.voice.dtln import (  # (the constants the plumbing is held to)
+    _EARLY,
+    _REPLAYED,
+    _SETTLED,
+    MAX_DELAY,
+    SHIFT,
+    Dtln,
+    Stages,
+    fetched,
+    pretrained,
+)
 from hands.voice.pinnedfile import Mismatch
-from hands.voice.dtln import _EARLY, _REPLAYED, _SETTLED  # pyright: ignore[reportPrivateUsage]  (the constants the plumbing is held to)
 
 
 def streamed(dtln: Dtln, microphone: np.ndarray, reference: np.ndarray, delay: int | None, frame: int) -> np.ndarray:
-    return np.concatenate([dtln.cancel(microphone[at : at + frame], reference[at : at + frame], delay) for at in range(0, len(microphone), frame)])
+    return np.concatenate(
+        [
+            dtln.cancel(microphone[at : at + frame], reference[at : at + frame], delay)
+            for at in range(0, len(microphone), frame)
+        ]
+    )
 
 
 @pytest.mark.parametrize("frame", [160, 128, 100, 640, 1])
@@ -85,7 +99,9 @@ def test_the_model_begun_afresh_reads_the_last_of_the_microphone_again_before_th
     assert len(calls) == _REPLAYED + 4 + 4
 
 
-def test_the_model_begun_afresh_reads_the_microphone_again_from_silence_not_from_the_end_of_the_stream_it_left() -> None:
+def test_the_model_begun_afresh_reads_the_microphone_again_from_silence_not_from_the_end_of_the_stream_it_left() -> (
+    None
+):
     first: list[float] = []
 
     def mask(microphone: np.ndarray, reference: np.ndarray, state: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -114,9 +130,11 @@ def test_a_frame_of_microphone_and_a_frame_of_reference_of_different_lengths_is_
         Dtln(passing()).cancel(np.zeros(160, np.float32), np.zeros(159, np.float32), 0)
 
 
-def test_a_download_that_is_not_the_pinned_file_is_refused_by_name_and_leaves_no_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_download_that_is_not_the_pinned_file_is_refused_by_name_and_leaves_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     Network(monkeypatch, b"not the model")
-    with pytest.raises(Mismatch, match="dtln_aec_512_1.tflite"):
+    with pytest.raises(Mismatch, match=r"dtln_aec_512_1.tflite"):
         fetched(tmp_path)
     assert list(tmp_path.iterdir()) == []
 

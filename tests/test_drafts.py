@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from hands.core import status
 from hands.core.drafts import (
     AmendDraft,
     Decidable,
@@ -29,14 +30,13 @@ from hands.core.session import (
     Registry,
     RequestId,
     Resolution,
+    Running,
     Session,
     SessionId,
     SessionState,
     Staged,
     Unreported,
-    Running,
 )
-from hands.core import status
 from hands.core.status import Busy, Going, Shell, Stamp, UnknownReason, Waiting
 from hands.core.tmux import NotInTmux, Pane
 
@@ -49,7 +49,10 @@ BETTER = Staged(PromptText("fix the token helper"), ())
 WRAPPED = replace(ONE, fritter=Path("/tmp/fritter-1/session.sock"))
 
 
-def running(going: Going = Busy()) -> Running:
+BUSY = Busy()
+
+
+def running(going: Going = BUSY) -> Running:
     return Running(going, Stamp(1), idled=Stamp(1))
 
 
@@ -61,7 +64,9 @@ IDLE = Idle(status.Idle(), Stamp(1), after=None)
 SHELLING = Idle(Shell(), Stamp(1), after=None)
 
 
-def registry(state: SessionState = IDLE, drafts: dict[SessionId, Staged] | None = None, member: Membership = ONE) -> Registry:
+def registry(
+    state: SessionState = IDLE, drafts: dict[SessionId, Staged] | None = None, member: Membership = ONE
+) -> Registry:
     return Registry(sessions={ONE.id: Session(member, state, mode=None)}, drafts=drafts or {})
 
 
@@ -79,11 +84,17 @@ def test_staging_holds_the_draft(state: SessionState) -> None:
 
 
 def test_staging_over_a_draft_replaces_it_and_says_so() -> None:
-    assert decide(staged(), StageDraft(ONE.id, BETTER)) == (registry(drafts={ONE.id: BETTER}), DraftStaged(ONE.id, BETTER, replaced=FIX))
+    assert decide(staged(), StageDraft(ONE.id, BETTER)) == (
+        registry(drafts={ONE.id: BETTER}),
+        DraftStaged(ONE.id, BETTER, replaced=FIX),
+    )
 
 
 def test_amending_replaces_the_draft_and_keeps_both_versions_for_the_readback() -> None:
-    assert decide(staged(), AmendDraft(ONE.id, BETTER)) == (registry(drafts={ONE.id: BETTER}), DraftAmended(ONE.id, before=FIX, after=BETTER))
+    assert decide(staged(), AmendDraft(ONE.id, BETTER)) == (
+        registry(drafts={ONE.id: BETTER}),
+        DraftAmended(ONE.id, before=FIX, after=BETTER),
+    )
 
 
 @pytest.mark.parametrize("request_", [AmendDraft(ONE.id, BETTER), DiscardDraft(ONE.id)])
@@ -119,7 +130,9 @@ def wrapped(state: SessionState = IDLE, drafts: dict[SessionId, Staged] | None =
 
 
 @pytest.mark.parametrize("state", [IDLE, running(), SHELLING, Unreported()])
-def test_a_send_is_typed_into_the_fritter_that_wrapped_the_session_and_the_draft_is_gone_at_once(state: SessionState) -> None:
+def test_a_send_is_typed_into_the_fritter_that_wrapped_the_session_and_the_draft_is_gone_at_once(
+    state: SessionState,
+) -> None:
     typed = Type(ONE.id, Fritter(Path("/tmp/fritter-1/session.sock"), pid=1), input=Text(FIX.text))
     assert decide(wrapped(state, {ONE.id: FIX}), Sending(ONE.id, NotInTmux())) == (wrapped(state), typed)
 
@@ -133,9 +146,14 @@ def test_a_session_nobody_wrapped_is_refused_by_name_and_keeps_its_draft() -> No
 
 
 @pytest.mark.parametrize("state", [IDLE, running(), Unreported()])
-def test_a_send_to_a_session_nobody_wrapped_is_typed_into_its_tmux_pane_and_the_draft_is_gone_at_once(state: SessionState) -> None:
+def test_a_send_to_a_session_nobody_wrapped_is_typed_into_its_tmux_pane_and_the_draft_is_gone_at_once(
+    state: SessionState,
+) -> None:
     pane = Pane(Path("/tmp/tmux-501/default"), "%3", "work", 1)
-    assert decide(registry(state, {ONE.id: FIX}), Sending(ONE.id, pane)) == (registry(state), Type(ONE.id, pane, Text(FIX.text)))
+    assert decide(registry(state, {ONE.id: FIX}), Sending(ONE.id, pane)) == (
+        registry(state),
+        Type(ONE.id, pane, Text(FIX.text)),
+    )
 
 
 @pytest.mark.parametrize("state", [AT_DIALOG, running(Waiting(UnknownReason("a dialog this version does not know")))])

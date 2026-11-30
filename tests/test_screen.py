@@ -16,7 +16,10 @@ NBSP = " "
         pytest.param(f"● Done.\n\n{RULE}\n❯{NBSP}fix the tests\n  and run them\n{RULE}", id="a prompt holding a draft"),
         pytest.param(f"{'─' * 3} plan mode {'─' * 20}\n❯{NBSP}\n{RULE}", id="a top rule carrying a label"),
         pytest.param(f"{RULE}\n❯{NBSP}", id="a prompt row that captures as the pointer and U+00A0 alone"),
-        pytest.param(f"> earlier text\n❯{NBSP}quoted in the transcript\n\n{RULE}\n❯{NBSP}\n{RULE}", id="the transcript imitating a prompt above the real one"),
+        pytest.param(
+            f"> earlier text\n❯{NBSP}quoted in the transcript\n\n{RULE}\n❯{NBSP}\n{RULE}",
+            id="the transcript imitating a prompt above the real one",
+        ),
     ],
 )
 def test_a_turn_goes_into_the_prompt(shown: str) -> None:
@@ -26,11 +29,20 @@ def test_a_turn_goes_into_the_prompt(shown: str) -> None:
 @pytest.mark.parametrize(
     "shown",
     [
-        pytest.param(" Write file\n Do you want to create notes.txt?\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently", id="a permission dialog"),
-        pytest.param(f"{RULE}\n❯{NBSP}/com\n{RULE}\n ❯ /compact   Clear history but keep a summary\n   /config", id="autocomplete below the prompt"),
+        pytest.param(
+            " Write file\n Do you want to create notes.txt?\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently",
+            id="a permission dialog",
+        ),
+        pytest.param(
+            f"{RULE}\n❯{NBSP}/com\n{RULE}\n ❯ /compact   Clear history but keep a summary\n   /config",
+            id="autocomplete below the prompt",
+        ),
         pytest.param(f"{RULE}\n❯{NBSP}fix\n{RULE}\n search prompts: fix", id="history search"),
         pytest.param(f"{RULE}\n❯{NBSP}\n{RULE}\n no matching prompt: zz", id="history search finding nothing"),
-        pytest.param(f"● Earlier:\n❯{NBSP}a prompt quoted in the transcript\n Do you want to proceed?\n ❯ 1. Yes\n   2. No", id="transcript text imitating the prompt above a dialog"),
+        pytest.param(
+            f"● Earlier:\n❯{NBSP}a prompt quoted in the transcript\n Do you want to proceed?\n ❯ 1. Yes\n   2. No",
+            id="transcript text imitating the prompt above a dialog",
+        ),
         pytest.param(f"some output\n❯{NBSP}\n{RULE}", id="a prompt row with no rule above it"),
         pytest.param(f"❯{NBSP}\n{RULE}", id="a prompt row on the screen's first row"),
         pytest.param(f"{RULE}\n❯ hello\n{RULE}", id="the pointer followed by an ordinary space"),
@@ -44,7 +56,11 @@ def test_a_turn_does_not_go_into_the_prompt(shown: str) -> None:
 
 def test_the_box_is_what_settles_while_a_turn_draws_above_it() -> None:
     box = f"{RULE}\n❯{NBSP}\n{RULE}\n  esc to interrupt"
-    assert typable(f"✻ Thinking… (3s)\n● streamed\n{box}") == typable(f"✽ Thinking… (4s)\n● streamed more\n{box}") == Box(box, 1, drafted=False)
+    assert (
+        typable(f"✻ Thinking… (3s)\n● streamed\n{box}")
+        == typable(f"✽ Thinking… (4s)\n● streamed more\n{box}")
+        == Box(box, 1, drafted=False)
+    )
 
 
 DIM, INVERSE, RESET = "\x1b[2m", "\x1b[7m", "\x1b[0m"
@@ -57,20 +73,25 @@ def _boxed(*rows: str) -> str:
 @pytest.mark.parametrize(
     "row",
     [
-        pytest.param(f"❯{NBSP}{INVERSE}T{RESET}{DIM}ry \"fix lint errors\"{RESET}", id="the placeholder, with the cursor on it"),
-        pytest.param(f"❯{NBSP}{DIM}Try \"fix lint errors\"{RESET}", id="the placeholder, unfocused"),
+        pytest.param(
+            f'❯{NBSP}{INVERSE}T{RESET}{DIM}ry "fix lint errors"{RESET}', id="the placeholder, with the cursor on it"
+        ),
+        pytest.param(f'❯{NBSP}{DIM}Try "fix lint errors"{RESET}', id="the placeholder, unfocused"),
         pytest.param(f"{DIM}❯{NBSP}Try{RESET}", id="dim set before the pointer"),
         pytest.param(f"❯{NBSP}{INVERSE} {RESET}", id="the cursor alone"),
         pytest.param(f"❯{NBSP}", id="nothing drawn"),
         pytest.param(f"❯{NBSP}\x1b[38;2;2;7;2m{DIM}Try{RESET}", id="a colour whose numbers read as dim and inverse"),
         pytest.param(f"❯{NBSP}\x1b[58:5:3;2mTry{RESET}", id="dim behind a colon-joined colour"),
         pytest.param(f"\x1b[38;5;4m❯{RESET}{NBSP}{DIM}Try{RESET}", id="the pointer styled apart from its space"),
-        pytest.param(f"❯{NBSP}\x1b]8;;file:///a\x1b\\{DIM}Try{RESET}\x1b]8;;\x1b\\", id="a hyperlink, which draws nothing"),
+        pytest.param(
+            f"❯{NBSP}\x1b]8;;file:///a\x1b\\{DIM}Try{RESET}\x1b]8;;\x1b\\", id="a hyperlink, which draws nothing"
+        ),
     ],
 )
 def test_an_empty_input_holds_no_words(row: str) -> None:
     box = typable(_boxed(row))
-    assert box is not None and not box.drafted
+    assert box is not None
+    assert not box.drafted
 
 
 @pytest.mark.parametrize(
@@ -81,25 +102,32 @@ def test_an_empty_input_holds_no_words(row: str) -> None:
         pytest.param([f"❯{NBSP}{INVERSE}a{RESET}"], id="one character, the cursor on it"),
         pytest.param([f"❯{NBSP}", f"  second line{INVERSE} {RESET}"], id="words on a later row only"),
         pytest.param([f"❯{NBSP}\x1b[38;5;2mcoloured{RESET}"], id="words in a colour"),
-        pytest.param([f"❯{NBSP}", f"  ─── notes", f"  words{INVERSE} {RESET}"], id="a draft row that starts with a rule"),
+        pytest.param(
+            [f"❯{NBSP}", "  ─── notes", f"  words{INVERSE} {RESET}"], id="a draft row that starts with a rule"
+        ),
     ],
 )
 def test_words_in_the_input_are_drafted(rows: list[str]) -> None:
     box = typable(_boxed(*rows))
-    assert box is not None and box.drafted
+    assert box is not None
+    assert box.drafted
 
 
 def test_the_box_s_rows_are_plain_text() -> None:
     box = typable(_boxed(f"❯{NBSP}{DIM}Try{RESET}"))
-    assert box is not None and "\x1b" not in box.rows and plain(f"{DIM}a{RESET}b") == "ab"
+    assert box is not None
+    assert "\x1b" not in box.rows
+    assert plain(f"{DIM}a{RESET}b") == "ab"
 
 
 def test_the_box_counts_the_rows_its_input_fills() -> None:
     box = typable(_boxed(f"❯{NBSP}one", "  ─── two", "  three"))
-    assert box is not None and box.input == 3
+    assert box is not None
+    assert box.input == 3
 
 
 def test_attributes_carry_across_rows_as_tmux_writes_them() -> None:
     # tmux writes no SGR where a row starts in the attributes the row above ended in.
     box = typable("\n".join([f"{DIM}{RULE}", f"❯{NBSP}Try", f"{RESET}{RULE}"]))
-    assert box is not None and not box.drafted
+    assert box is not None
+    assert not box.drafted

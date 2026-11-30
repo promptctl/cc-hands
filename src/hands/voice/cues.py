@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Protocol
 
-
 import numpy as np
 from loguru import logger
 

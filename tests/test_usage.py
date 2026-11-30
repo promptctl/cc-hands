@@ -6,21 +6,39 @@ from hands.brain.session import BrainSession
 from hands.brain.usage import InContext, Spent, Tally, Usage
 from hands.clock import SYSTEM
 from hands.core.session import SessionId
-from hands.core.wire import Compaction, Exchanged, Heard, Kind, MainTurn, MessageDelta, MessageStarted, Message, Reached, Sent, Written
+from hands.core.wire import (
+    Compaction,
+    Exchanged,
+    Heard,
+    Kind,
+    MainTurn,
+    Message,
+    MessageDelta,
+    MessageStarted,
+    Reached,
+    Sent,
+    Written,
+)
 from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, root
-from hands.voice.tools import usage_tool
 from hands.voice.tool import Called, audited
+from hands.voice.tools import usage_tool
 
 BRAIN = SessionId("brain")
+MAIN_TURN = MainTurn(None)
 
 
-def sent(exchange: str, kind: Kind = MainTurn(None), session: SessionId = BRAIN) -> Sent:
+def sent(exchange: str, kind: Kind = MAIN_TURN, session: SessionId = BRAIN) -> Sent:
     return Sent(exchange, session, kind, None, {})
 
 
 def started(exchange: str, input: int, cached: int = 0, created: int = 0, model: str = "claude-opus-5-5") -> Heard:
-    usage = {"input_tokens": input, "cache_read_input_tokens": cached, "cache_creation_input_tokens": created, "output_tokens": 1}
+    usage = {
+        "input_tokens": input,
+        "cache_read_input_tokens": cached,
+        "cache_creation_input_tokens": created,
+        "output_tokens": 1,
+    }
     return Heard(exchange, MessageStarted(f"msg_{exchange}", model, usage))
 
 
@@ -28,9 +46,23 @@ def delta(exchange: str, output: int) -> Heard:
     return Heard(exchange, MessageDelta("end_turn", {"output_tokens": output}))
 
 
-def whole(exchange: str, kind: Kind = MainTurn(None)) -> Exchanged:
+def whole(exchange: str, kind: Kind = MAIN_TURN) -> Exchanged:
     message = Message("m", "claude-opus-5-5", (), "end_turn", {})
-    return Exchanged(exchange, BRAIN, kind, None, "POST", "/v1/messages", 1, (), 0.0, 0.0, Reached(200, 0.0, 0.0, 1, Written(message, True)), False, root(SYSTEM))
+    return Exchanged(
+        exchange,
+        BRAIN,
+        kind,
+        None,
+        "POST",
+        "/v1/messages",
+        1,
+        (),
+        0.0,
+        0.0,
+        Reached(200, 0.0, 0.0, 1, Written(message, True)),
+        False,
+        root(SYSTEM),
+    )
 
 
 def heard(usage: Usage, *observed: Sent | Heard | Exchanged) -> Usage:
@@ -50,7 +82,15 @@ def test_the_context_is_the_latest_main_turn_request_with_its_reply_however_it_w
 
 def test_a_reply_still_streaming_is_counted_so_a_tool_called_in_it_reads_its_own_request() -> None:
     # The tool runs once the reply ends in its call; its Exchanged comes after the last byte, so it may not be whole yet.
-    usage = heard(Usage(lambda: BRAIN), sent("a"), started("a", 10, cached=1000), delta("a", 5), whole("a"), sent("b"), started("b", 3, cached=1015))
+    usage = heard(
+        Usage(lambda: BRAIN),
+        sent("a"),
+        started("a", 10, cached=1000),
+        delta("a", 5),
+        whole("a"),
+        sent("b"),
+        started("b", 3, cached=1015),
+    )
     reading = usage.reading()
     assert cast(InContext, reading.in_context).tokens == 3 + 1015 + 1
     assert reading.spent == Spent(10 + 1000 + 3 + 1015, 5 + 1, 2)
@@ -59,8 +99,14 @@ def test_a_reply_still_streaming_is_counted_so_a_tool_called_in_it_reads_its_own
 def test_a_compaction_is_spent_but_is_not_the_conversation_and_the_turn_after_it_is() -> None:
     usage = heard(
         Usage(lambda: BRAIN),
-        sent("a"), started("a", 1, cached=90000), delta("a", 10), whole("a"),
-        sent("c", Compaction()), started("c", 1, cached=90010), delta("c", 2000), whole("c", Compaction()),
+        sent("a"),
+        started("a", 1, cached=90000),
+        delta("a", 10),
+        whole("a"),
+        sent("c", Compaction()),
+        started("c", 1, cached=90010),
+        delta("c", 2000),
+        whole("c", Compaction()),
     )
     assert cast(InContext, usage.reading().in_context).tokens == 1 + 90000 + 10
     heard(usage, sent("b"), started("b", 2500), delta("b", 20))
@@ -80,7 +126,9 @@ def test_a_late_frame_of_an_earlier_main_turn_does_not_stand_for_the_conversatio
     assert cast(InContext, usage.reading().in_context).tokens == 200 + 1
 
 
-def test_a_conversation_the_brain_moves_to_holds_nothing_until_its_own_first_reply_and_what_both_spent_is_counted() -> None:
+def test_a_conversation_the_brain_moves_to_holds_nothing_until_its_own_first_reply_and_what_both_spent_is_counted() -> (
+    None
+):
     held = BrainSession(BRAIN)
     usage = heard(Usage(held.id), sent("a"), started("a", 10), whole("a"))
     entered = SessionId("cleared")
@@ -100,14 +148,25 @@ async def test_each_call_is_one_event_holding_what_it_reported() -> None:
     context_usage = audited(SYSTEM, usage_tool(usage), recorded.append)
     assert await context_usage.body() == {"error": "No reply has been counted yet."}
     heard(usage, sent("a"), started("a", 2, cached=14800, created=98), delta("a", 40))
-    reported = {"model": "claude-opus-5-5", "in_context_tokens": 14940, "spent": {"input_tokens": 14900, "output_tokens": 40, "replies": 1}}
+    reported = {
+        "model": "claude-opus-5-5",
+        "in_context_tokens": 14940,
+        "spent": {"input_tokens": 14900, "output_tokens": 40, "replies": 1},
+    }
     assert await context_usage.body() == reported
     events = [entry for entry in recorded if isinstance(entry, WideEvent)]
-    assert [cast(Called, event.facts["called"]).result for event in events] == [{"error": "No reply has been counted yet."}, reported]
+    assert [cast(Called, event.facts["called"]).result for event in events] == [
+        {"error": "No reply has been counted yet."},
+        reported,
+    ]
 
 
 async def test_after_a_move_what_the_brain_spent_is_still_said_though_its_new_conversation_holds_nothing_yet() -> None:
     held = BrainSession(BRAIN)
     usage = heard(Usage(held.id), sent("a"), started("a", 10), whole("a"))
     held.enter(SessionId("cleared"))
-    assert await usage_tool(usage).body() == {"model": None, "in_context_tokens": None, "spent": {"input_tokens": 10, "output_tokens": 1, "replies": 1}}
+    assert await usage_tool(usage).body() == {
+        "model": None,
+        "in_context_tokens": None,
+        "spent": {"input_tokens": 10, "output_tokens": 1, "replies": 1},
+    }

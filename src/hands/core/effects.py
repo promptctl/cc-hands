@@ -8,8 +8,17 @@ from typing import Literal
 from hands.core.events import SessionEvent, Unqueuing
 from hands.core.occurrences import Occurrence
 from hands.core.progress import Doing
+from hands.core.session import (
+    Blocker,
+    CommandName,
+    DenyAndInterrupt,
+    Keystroke,
+    PromptId,
+    PromptText,
+    RequestId,
+    SessionId,
+)
 from hands.core.stopfailure import StopFailed
-from hands.core.session import Blocker, CommandName, DenyAndInterrupt, Keystroke, PromptId, PromptText, RequestId, SessionId
 from hands.core.tmux import Pane
 from hands.core.turn import AgentId, AgentTask
 
@@ -127,7 +136,21 @@ class Unbaselined:
     waiting: int
 
 
-AuditRecord = Unregistered | AfterEnd | Unmatched | Unclosed | Holding | HoldingBehind | Unsettled | Overtaken | Unfiled | Resumed | QueuedBehind | NoneBehind | Unbaselined
+AuditRecord = (
+    Unregistered
+    | AfterEnd
+    | Unmatched
+    | Unclosed
+    | Holding
+    | HoldingBehind
+    | Unsettled
+    | Overtaken
+    | Unfiled
+    | Resumed
+    | QueuedBehind
+    | NoneBehind
+    | Unbaselined
+)
 
 
 @dataclass(frozen=True)

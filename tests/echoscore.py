@@ -31,9 +31,9 @@ import echoes
 import numpy as np
 from listening import Live, tapped
 
-from hands.voice.dtln import pretrained
 from hands.voice import mlxthread
 from hands.voice.clips import RATE, SLOT, Playhead, decoded
+from hands.voice.dtln import pretrained
 from hands.voice.streaming import CHUNK, MEL_HOP, Said
 
 # How late the pair dates a word, at most: the chunk the encoder was pushed. A word spoken at t is dated in [t, t + LATE].
@@ -62,7 +62,9 @@ class Take:
     def __post_init__(self) -> None:
         # [LAW:types-are-the-program] a take is the same stretch of time three ways: samples captured, samples played, and 10 ms slots.
         if not len(self.captured) == len(self.reference) == len(self.playheads) * SLOT:
-            raise ValueError(f"{self.name}: {len(self.captured)} samples captured, {len(self.reference)} played and {len(self.playheads)} slots of {SLOT} are not one stretch")
+            raise ValueError(
+                f"{self.name}: {len(self.captured)} samples captured, {len(self.reference)} played and {len(self.playheads)} slots of {SLOT} are not one stretch"
+            )
 
     def played(self, first: float, last: float) -> bool:
         """Whether hands played anything in the stretch from `first` to `last` seconds into the take."""
@@ -79,7 +81,9 @@ def recorded(fixture: Path) -> Take:
     """The take of scripts/record-double-talk.py at `fixture`, as it was recorded."""
     captured, reference, playheads = echoes.take(fixture)
     lines = json.loads(fixture.with_suffix(".json").read_text())["other"]
-    return Take(fixture.name, captured, reference, playheads, tuple(Line(line["text"], line["start"]) for line in lines))
+    return Take(
+        fixture.name, captured, reference, playheads, tuple(Line(line["text"], line["start"]) for line in lines)
+    )
 
 
 # The takes recorded so far, each with hands out of the speaker as at the desk and out of none as in headphones.
@@ -142,7 +146,12 @@ def words_of(tokens: Iterable[tuple[int, float, str]], closing: Iterable[Said], 
         else:
             spelled[last[speaker]] = (spelled[last[speaker]][0], spelled[last[speaker]][1] + piece)
     dated = [(start, text) for start, spelling in spelled for text in normal(spelling)]
-    return tuple(Word(text, start) for start, text in sorted(dated + [(closed_at, text) for said in closing for text in normal(said.text)], key=lambda pair: pair[0]))
+    return tuple(
+        Word(text, start)
+        for start, text in sorted(
+            dated + [(closed_at, text) for said in closing for text in normal(said.text)], key=lambda pair: pair[0]
+        )
+    )
 
 
 def heard_words(pair: Any, samples: np.ndarray) -> tuple[Word, ...]:
@@ -156,7 +165,9 @@ def heard_words(pair: Any, samples: np.ndarray) -> tuple[Word, ...]:
     # [LAW:no-silent-failure] a word dated past the clip's own length means the pair was not begun afresh: every date, and
     # every verdict that rests on one, would be off by the length of what it heard before.
     if heard and heard[-1].start > ended.seconds + LATE:
-        raise ValueError(f"a word dated {heard[-1].start:.2f} s in a clip of {ended.seconds:.2f} s: the pair did not begin afresh")
+        raise ValueError(
+            f"a word dated {heard[-1].start:.2f} s in a clip of {ended.seconds:.2f} s: the pair did not begin afresh"
+        )
     return heard
 
 
@@ -184,7 +195,9 @@ def erle(take: Take, cleaned: np.ndarray) -> float | None:
 
     def energy(samples: np.ndarray) -> float:
         # A floor far below any sound, so a side held to digital silence has an energy to divide by.
-        return max(float(np.square(samples[: before * SLOT].reshape(before, SLOT)[playing], dtype=np.float64).sum()), 1e-20)
+        return max(
+            float(np.square(samples[: before * SLOT].reshape(before, SLOT)[playing], dtype=np.float64).sum()), 1e-20
+        )
 
     return float(10 * np.log10(energy(decoded(take.captured.tobytes())) / energy(cleaned)))
 
@@ -194,7 +207,9 @@ def judged(take: Take, heard: tuple[Word, ...]) -> tuple[tuple[str, ...], tuple[
     mine = [word for word in heard if word.start >= take.cut_in]
     said = [word for line in take.person for word in normal(line.text)]
     lost, others = list[str](), [word for word in heard if word.start < take.cut_in]
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, said, [word.text for word in mine], autojunk=False).get_opcodes():
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
+        None, said, [word.text for word in mine], autojunk=False
+    ).get_opcodes():
         # A word heard in place of one said is that one misheard: lost, and none of hands'. What it is longer by is not theirs.
         lost += said[i1:i2] if tag != "equal" else []
         others += mine[j1 + (i2 - i1) if tag == "replace" else j1 : j2] if tag in ("replace", "insert") else []
@@ -205,7 +220,9 @@ def judged(take: Take, heard: tuple[Word, ...]) -> tuple[tuple[str, ...], tuple[
 def scored(take: Take, cleaned: np.ndarray, heard: tuple[Word, ...]) -> Score:
     """A take's `heard` words, as the recognizer decoded them from `cleaned`, against what was said and played."""
     lost, leaked, stray = judged(take, heard)
-    return Score(take.name, sum(len(normal(line.text)) for line in take.person), lost, leaked, stray, erle(take, cleaned))
+    return Score(
+        take.name, sum(len(normal(line.text)) for line in take.person), lost, leaked, stray, erle(take, cleaned)
+    )
 
 
 def summary(score: Score) -> str:

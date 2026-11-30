@@ -31,5 +31,5 @@ def _added(parser: argparse.ArgumentParser, *names: str, **settings: Any) -> arg
 if __name__ == "__main__":
     os.environ["PYTORCH_JIT"] = "0"  # read once, as torch is imported, which the trainer is about to do
     multiprocessing.set_start_method("fork")
-    argparse.ArgumentParser.add_argument = _added  # pyright: ignore[reportAttributeAccessIssue]
+    argparse.ArgumentParser.add_argument = _added
     runpy.run_module("openwakeword.train", run_name="__main__", alter_sys=True)

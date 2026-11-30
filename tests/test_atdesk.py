@@ -15,21 +15,29 @@ from conftest import patiently
 from speech import quiet, spoken
 
 from hands.clock import SYSTEM, Clock
+from hands.fanout import Fanout
 from hands.sessions.audit import Entry, Played
 from hands.sessions.wide import WideEvent
 from hands.voice.atdesk import serve_desk
-from hands.fanout import Fanout
-from hands.voice.cues import ENGAGED, OFF, ANSWER_WINDOW, WAKE_WORD, Cue
+from hands.voice.cues import ANSWER_WINDOW, ENGAGED, OFF, WAKE_WORD, Cue
 from hands.voice.handsvoice import HandsQuiet, HandsVoice
 from hands.voice.keys import tapped
-from hands.voice.ptt import PushToTalk
-from hands.voice.shortcut import LONG_PRESS_SECONDS, CommandPressed, CommandReleased, KeyEvent, Move, OtherInput, Pressed, Released
-from hands.voice.tools import listening_tools
 from hands.voice.listening import Levels
+from hands.voice.ptt import PushToTalk
+from hands.voice.shortcut import (
+    LONG_PRESS_SECONDS,
+    CommandPressed,
+    CommandReleased,
+    KeyEvent,
+    Move,
+    OtherInput,
+    Pressed,
+    Released,
+)
+from hands.voice.tools import listening_tools
 from hands.voice.wake import SAMPLE_RATE
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Pretrained
-
 
 pytestmark = pytest.mark.outside
 
@@ -103,13 +111,25 @@ class Keyboard:
 
     def triple_tap(self, command: bool) -> None:
         for _ in range(3):
-            self.press(*((CommandPressed(time.monotonic()), CommandReleased()) if command else (Pressed(time.monotonic()), Released())))
+            self.press(
+                *(
+                    (CommandPressed(time.monotonic()), CommandReleased())
+                    if command
+                    else (Pressed(time.monotonic()), Released())
+                )
+            )
 
 
 async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_hears_each_level(models: Path) -> None:
     events: list[WideEvent] = []
     entries: list[Entry] = []
-    key, levels, speaker, microphone, keyboard = PushToTalk(SYSTEM, entries.append), Levels("off"), Speaker(), Microphone(), Keyboard()
+    key, levels, speaker, microphone, keyboard = (
+        PushToTalk(SYSTEM, entries.append),
+        Levels("off"),
+        Speaker(),
+        Microphone(),
+        Keyboard(),
+    )
     taken: list[Move] = []
     beats: list[None] = []
 
@@ -121,7 +141,7 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
 
     def record(event: WideEvent) -> None:
         events.append(event)
-        if LOADS <= {each.event for each in events if each.outcome == "ok"}:
+        if {each.event for each in events if each.outcome == "ok"} >= LOADS:
             ready.set()
 
     ask = "create a ticket to read session history."
@@ -130,7 +150,23 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
     level, choose = listening_tools(levels, lambda: None, Pretrained())
     # Whether hands' voice is in what a turn would keep, and the desk is on the Mac's own microphone and speakers.
     echoed = [False]
-    serving = asyncio.create_task(serve_desk(key=key, levels=levels, tapped=keyboard.tapped, microphone=microphone, speaker=lambda: speaker, over_hands=lambda: echoed[0], built_in=lambda: echoed[0], models=WakeModels(models, SYSTEM), word=Pretrained(), taken=took, beat=partial(beats.append, None), record=record, clock=SYSTEM))
+    serving = asyncio.create_task(
+        serve_desk(
+            key=key,
+            levels=levels,
+            tapped=keyboard.tapped,
+            microphone=microphone,
+            speaker=lambda: speaker,
+            over_hands=lambda: echoed[0],
+            built_in=lambda: echoed[0],
+            models=WakeModels(models, SYSTEM),
+            word=Pretrained(),
+            taken=took,
+            beat=partial(beats.append, None),
+            record=record,
+            clock=SYSTEM,
+        )
+    )
 
     async def alongside(waiting: Awaitable[object]) -> None:
         """`waiting`, beside the desk: a desk that ended is the failure itself, raised, never a wait that runs out on it."""
@@ -166,7 +202,8 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
     await until(lambda: taken[-1] == "stop")
     assert taken == ["arm", "start", "stop"]
     await settled()
-    assert taken == ["arm", "start", "stop"] and key.gate.key == "up"
+    assert taken == ["arm", "start", "stop"]
+    assert key.gate.key == "up"
 
     # Right Shift typing a capital opens nothing.
     keyboard.press(Pressed(time.monotonic()), OtherInput())
@@ -181,7 +218,8 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
     # Right Command's triple tap: the wake word, cued, the level its owner and the tool say, and the desk listening.
     keyboard.triple_tap(command=True)
     await until(lambda: levels.level == "wake word")
-    assert speaker.cues == [WAKE_WORD] and key.gate.key == "listening"
+    assert speaker.cues == [WAKE_WORD]
+    assert key.gate.key == "listening"
     assert str((await level.body())["readback"]).startswith("The wake word: say Hey Jarvis")
     await settled()
     del taken[:]
@@ -191,7 +229,11 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
     microphone.say(quiet(0.5) + wake + quiet(1.0))
     await settled()
     assert taken == []
-    hearings = [(event.facts["over_hands"], event.facts["built_in"]) for event in events if event.event == "desk.wake_word_heard"]
+    hearings = [
+        (event.facts["over_hands"], event.facts["built_in"])
+        for event in events
+        if event.event == "desk.wake_word_heard"
+    ]
     assert hearings == [(True, True)]
     echoed[0] = False
 
@@ -206,20 +248,24 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
     assert chosen["was"] == "wake word"
     # The choice is answered as it is dequeued, before its step cues it.
     await until(lambda: len(speaker.cues) == 2)
-    assert speaker.cues == [WAKE_WORD, ENGAGED] and levels.level == "engaged" and (await level.body())["level"] == "engaged"
+    assert speaker.cues == [WAKE_WORD, ENGAGED]
+    assert levels.level == "engaged"
+    assert (await level.body())["level"] == "engaged"
     await settled()
     del taken[:]
 
     # Engaged, speech alone opens a turn, and its end sends it.
     microphone.say(quiet(0.5) + engaged + quiet(4.0))
     await until(lambda: "stop" in taken)
-    assert "start" in taken and taken.index("start") < taken.index("stop")
+    assert "start" in taken
+    assert taken.index("start") < taken.index("stop")
 
     # Right Shift's triple tap from engaged: off, cued, and the desk deaf to the room again.
     await settled()
     keyboard.triple_tap(command=False)
     await until(lambda: levels.level == "off")
-    assert speaker.cues == [WAKE_WORD, ENGAGED, OFF] and key.gate.key == "up"
+    assert speaker.cues == [WAKE_WORD, ENGAGED, OFF]
+    assert key.gate.key == "up"
     await settled()
     del taken[:]
     microphone.say(deaf + quiet(3.0))
@@ -240,8 +286,10 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
     assert len(beats) == 3, "each change of level is beaten, so the indicator reads it at once"
     fetched = [event for event in events if event.event == "desk.fetched"]
     # The files are the run's own, already kept: none is said to have been fetched, or written over.
-    assert [(event.outcome, event.facts["files"], event.facts["fetched"], event.facts["replaced"]) for event in fetched] == [
-        ("ok", "melspectrogram.onnx, embedding_model.onnx, hey_jarvis_v0.1.onnx", "", "")
+    assert [
+        (event.outcome, event.facts["files"], event.facts["fetched"], event.facts["replaced"]) for event in fetched
+    ] == [("ok", "melspectrogram.onnx, embedding_model.onnx, hey_jarvis_v0.1.onnx", "", "")]
+    leveled = [
+        (event.facts["was"], event.facts["now"], event.facts["by"]) for event in events if event.event == "desk.leveled"
     ]
-    leveled = [(event.facts["was"], event.facts["now"], event.facts["by"]) for event in events if event.event == "desk.leveled"]
     assert leveled == [("off", "wake word", "tap"), ("wake word", "engaged", "tool"), ("engaged", "off", "tap")]

@@ -10,7 +10,9 @@ import pytest
 from conftest import patiently
 
 
-async def test_a_step_that_holds_the_loop_past_the_patience_is_not_counted_against_it(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_step_that_holds_the_loop_past_the_patience_is_not_counted_against_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(conftest, "PATIENCE_SECS", 0.1)
     finished: list[None] = []
 
@@ -22,19 +24,25 @@ async def test_a_step_that_holds_the_loop_past_the_patience_is_not_counted_again
     await patiently(lambda: bool(finished), lambda: 0)
 
 
-async def test_a_wait_whose_end_comes_on_the_look_that_spends_its_patience_ends_there(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_wait_whose_end_comes_on_the_look_that_spends_its_patience_ends_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(conftest, "PATIENCE_SECS", 0.05)
     looks = itertools.count()
     await patiently(lambda: next(looks) == round(conftest.PATIENCE_SECS / conftest.LOOK_SECS), lambda: 0)
 
 
-async def test_a_wait_on_a_free_loop_where_nothing_moves_fails_once_its_patience_is_spent(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_wait_on_a_free_loop_where_nothing_moves_fails_once_its_patience_is_spent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(conftest, "PATIENCE_SECS", 0.1)
     with pytest.raises(TimeoutError, match=r"nothing moved through 0\.1s of looking, \d+\.\ds on the clock, at 0"):
         await patiently(lambda: False, lambda: 0)
 
 
-async def test_a_stall_says_where_each_thread_was_and_where_in_its_await_chain_each_task_waited(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_stall_says_where_each_thread_was_and_where_in_its_await_chain_each_task_waited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(conftest, "PATIENCE_SECS", 0.05)
     entered, released, opened = threading.Event(), threading.Event(), asyncio.Event()
 
@@ -69,6 +77,7 @@ async def test_a_stall_says_where_each_thread_was_and_where_in_its_await_chain_e
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     [where] = stall.value.__notes__
-    assert "thread the held thread:" in where and "in held_on_its_thread" in where
+    assert "thread the held thread:" in where
+    assert "in held_on_its_thread" in where
     chain = where[where.index("outermost() running at") :]
     assert chain.index("in outermost") < chain.index("in between") < chain.index("in deepest")

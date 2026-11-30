@@ -4,8 +4,10 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from typing import override
 
 import pytest
+from conftest import Running, patiently, running
 from pipecat.frames.frames import (
     Frame,
     InterruptionFrame,
@@ -22,7 +24,6 @@ from pipecat.services.pocket_tts.tts import PocketTTSSettings
 from pipecat.services.tts_service import TTSService
 from pipecat.transcriptions.language import Language
 
-from conftest import Running, patiently, running
 from hands.sessions.audit import Entry, Replied
 from hands.voice.conversation import AssistantTurns, record_turns, turns
 from hands.voice.player import Marker, Markers
@@ -34,12 +35,15 @@ class Speaker(TTSService):
 
     def __init__(self) -> None:
         # Pipecat's own idle time before a context's TTSStoppedFrame, as PocketTTSService is made with it.
-        super().__init__(  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
-            push_start_frame=True, push_stop_frames=True, settings=PocketTTSSettings(model=None, voice="alba", language=Language.EN)
+        super().__init__(  # (untyped in Pipecat)
+            push_start_frame=True,
+            push_stop_frames=True,
+            settings=PocketTTSSettings(model=None, voice="alba", language=Language.EN),
         )
         # How many frames it has handed on: what a test's wait sees move while the pipeline works through what it was sent.
         self.pushed = 0
 
+    @override
     async def push_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
         self.pushed += 1
         await super().push_frame(frame, direction)
@@ -80,7 +84,9 @@ class Conversation:
 async def conversing() -> AsyncGenerator[Conversation]:
     user, assistant = turns(LLMUserAggregatorParams())
     speaker = Speaker()
-    async with running([LLMTextProcessor(text_aggregator=FenceAggregator()), speaker, assistant, Markers()]) as pipeline:
+    async with running(
+        [LLMTextProcessor(text_aggregator=FenceAggregator()), speaker, assistant, Markers()]
+    ) as pipeline:
         conversation = Conversation(pipeline, assistant, speaker)
         record_turns(user, assistant, conversation.recorded.append)
         yield conversation
@@ -90,9 +96,17 @@ async def test_a_line_hands_says_after_the_models_reply_is_written_as_heard_whol
     """hands-readback-ddk, hands-readback-v6m: it was written only at the next key press, as cut off, however long
     before it had been heard."""
     async with conversing() as conversation:
-        await conversation.said(LLMFullResponseStartFrame(), LLMTextFrame("Staging it now."), LLMFullResponseEndFrame(), TTSSpeakFrame("Draft for bananas: cherry."))
+        await conversation.said(
+            LLMFullResponseStartFrame(),
+            LLMTextFrame("Staging it now."),
+            LLMFullResponseEndFrame(),
+            TTSSpeakFrame("Draft for bananas: cherry."),
+        )
 
-        assert await conversation.replies(2) == [Replied("Staging it now.", interrupted=False), Replied("Draft for bananas: cherry.", interrupted=False)]
+        assert await conversation.replies(2) == [
+            Replied("Staging it now.", interrupted=False),
+            Replied("Draft for bananas: cherry.", interrupted=False),
+        ]
 
 
 async def test_a_question_hands_asks_in_the_middle_of_a_reply_is_written_between_the_two_halves_of_it() -> None:
@@ -117,7 +131,9 @@ async def test_a_question_hands_asks_in_the_middle_of_a_reply_is_written_between
 
 async def test_a_line_kept_out_of_the_context_is_no_reply() -> None:
     async with conversing() as conversation:
-        await conversation.said(TTSSpeakFrame("api: reading files.", append_to_context=False), TTSSpeakFrame("The session api is gone."))
+        await conversation.said(
+            TTSSpeakFrame("api: reading files.", append_to_context=False), TTSSpeakFrame("The session api is gone.")
+        )
 
         assert await conversation.replies(1) == [Replied("The session api is gone.", interrupted=False)]
 
@@ -128,16 +144,29 @@ async def test_a_reply_started_again_after_a_barge_in_it_goes_on_through_is_writ
     async with conversing() as conversation:
         await conversation.said(LLMFullResponseStartFrame())
         await conversation.barge_in()
-        await conversation.said(LLMFullResponseStartFrame(), LLMTextFrame("It opened pull request 68. "), LLMTextFrame("Nothing else changed."), LLMFullResponseEndFrame())
+        await conversation.said(
+            LLMFullResponseStartFrame(),
+            LLMTextFrame("It opened pull request 68. "),
+            LLMTextFrame("Nothing else changed."),
+            LLMFullResponseEndFrame(),
+        )
 
-        assert (await conversation.replies(2))[-1] == Replied("It opened pull request 68. Nothing else changed.", interrupted=False)
+        assert (await conversation.replies(2))[-1] == Replied(
+            "It opened pull request 68. Nothing else changed.", interrupted=False
+        )
+
 
 async def test_over_many_replies_the_assistant_side_keeps_none_of_them() -> None:
     """hands-brain-80y: every line hands spoke was appended to a message list nothing read, for as long as the daemon ran.
     The brain keeps its own transcript; the audit log is hands' record."""
     async with conversing() as conversation:
         for n in range(20):
-            await conversation.said(LLMFullResponseStartFrame(), LLMTextFrame(f"Reply {n}."), LLMFullResponseEndFrame(), TTSSpeakFrame(f"Line {n}."))
+            await conversation.said(
+                LLMFullResponseStartFrame(),
+                LLMTextFrame(f"Reply {n}."),
+                LLMFullResponseEndFrame(),
+                TTSSpeakFrame(f"Line {n}."),
+            )
 
         assert len(await conversation.replies(40)) == 40
         assert conversation.assistant.messages == []
@@ -148,4 +177,4 @@ async def test_a_turn_ended_not_to_be_asked_is_an_error_not_words_asked() -> Non
     would hand the brain them twice."""
     user, _ = turns(LLMUserAggregatorParams())
     with pytest.raises(ValueError, match="speculative"):
-        await user._push_aggregation(run_llm=False)  # pyright: ignore[reportPrivateUsage]  (Pipecat's seam UserTurns overrides)
+        await user._push_aggregation(run_llm=False)  # (Pipecat's seam UserTurns overrides)

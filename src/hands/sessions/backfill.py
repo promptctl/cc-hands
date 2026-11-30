@@ -108,7 +108,9 @@ def _settled(happenings: list[Happening], waiting: set[int]) -> int:
     killed mid-tool — and nothing will ever answer those; the other 22 have only calls and results after them,
     and are the ones still running.
     """
-    moved_on = max((index for index, happening in enumerate(happenings) if isinstance(happening, _MOVED_ON)), default=-1)
+    moved_on = max(
+        (index for index, happening in enumerate(happenings) if isinstance(happening, _MOVED_ON)), default=-1
+    )
     return min((index for index in waiting if index > moved_on), default=len(happenings))
 
 

@@ -16,7 +16,7 @@ from typing import Any, cast
 
 import mlx_whisper
 import numpy as np
-from huggingface_hub import is_offline_mode, snapshot_download  # pyright: ignore[reportUnknownVariableType]  (partly untyped in huggingface_hub)
+from huggingface_hub import is_offline_mode, snapshot_download  # (partly untyped in huggingface_hub)
 from huggingface_hub.errors import LocalEntryNotFoundError
 
 from hands.voice.clips import LANGUAGE, decoded
@@ -96,7 +96,12 @@ def _transcribe(on: OnMLX, weights: Path, audio: np.ndarray, prompt: str | None)
     after it, the back half of a 600 s clip of spoken prose; decoded on their own, 180 s and 600 s lost none
     (promptctl-voice-je8.d20). MLX Whisper then primes only the first window with `prompt`.
     """
-    transcribed: dict[str, Any] = mlx_whisper.transcribe(  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  (untyped in mlx_whisper)
-        audio, path_or_hf_repo=str(weights), temperature=0.0, language=LANGUAGE, initial_prompt=prompt, condition_on_previous_text=False
+    transcribed: dict[str, Any] = mlx_whisper.transcribe(  # (untyped in mlx_whisper)
+        audio,
+        path_or_hf_repo=str(weights),
+        temperature=0.0,
+        language=LANGUAGE,
+        initial_prompt=prompt,
+        condition_on_previous_text=False,
     )
     return cast("list[dict[str, Any]]", transcribed["segments"])

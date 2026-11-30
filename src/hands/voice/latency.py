@@ -12,6 +12,7 @@ holding it. It performs no other effect.
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import override
 
 from loguru import logger
 from pipecat.frames.frames import (
@@ -81,7 +82,7 @@ class LatencyObserver(BaseObserver):
 
     def __init__(self, clock: Clock, clips: FrameProcessor, told: Callable[[Told], None]) -> None:
         # Pipecat's observer base takes untyped **kwargs; nothing is passed.
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]
+        super().__init__()
         self._clock = clock
         self._clips = clips
         self._told = told
@@ -94,6 +95,7 @@ class LatencyObserver(BaseObserver):
         # [LAW:one-source-of-truth].
         self._speaking = False
 
+    @override
     async def on_push_frame(self, data: FramePushed) -> None:
         now = self._clock.now()
         frame = data.frame

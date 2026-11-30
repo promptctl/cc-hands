@@ -1,4 +1,3 @@
-# pyright: basic, reportAttributeAccessIssue=false
 # PyObjC ships no type stubs and loads its names lazily, so a static check cannot see them; this file is the only one
 # that touches AppKit.
 """`hands indicator`: the daemon's verdict as a menu-bar status item, in a process of its own.
@@ -19,12 +18,12 @@ from Foundation import NSRunLoop, NSRunLoopCommonModes, NSTimer
 from loguru import logger
 from PyObjCTools import AppHelper, MachSignals
 
-from hands.sessions.processes import Processes
-from hands.sessions.child import Children
 from hands.daemon import indicator
-from hands.sessions import heartbeat
 from hands.daemon.notify import post_notification
+from hands.sessions import heartbeat
+from hands.sessions.child import Children
 from hands.sessions.home import Home
+from hands.sessions.processes import Processes
 
 # How often the heartbeat is looked at: a turn opening, or a daemon dying, is shown within this of the file saying so.
 LOOK_SECONDS = 0.2
@@ -111,7 +110,9 @@ def show(children: Children, processes: Processes, home: Home, run: int) -> Lite
 def post(children: Children, notice: str) -> None:
     """Post off the main thread: osascript takes a moment, and the status item must keep up meanwhile."""
     # post_notification logs its own failure; nothing here waits on it.
-    threading.Thread(target=lambda: asyncio.run(post_notification(notice, children)), name="notice", daemon=True).start()
+    threading.Thread(
+        target=lambda: asyncio.run(post_notification(notice, children)), name="notice", daemon=True
+    ).start()
 
 
 async def post_last(children: Children, notice: str) -> None:
@@ -120,4 +121,6 @@ async def post_last(children: Children, notice: str) -> None:
         async with children.clock.timeout(LAST_POST_SECONDS):
             await post_notification(notice, children)
     except TimeoutError:
-        logger.error(f"osascript did not post {notice!r} within {LAST_POST_SECONDS:.0f}s; the indicator exits without it")
+        logger.error(
+            f"osascript did not post {notice!r} within {LAST_POST_SECONDS:.0f}s; the indicator exits without it"
+        )

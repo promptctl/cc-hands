@@ -5,105 +5,183 @@ import os
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-
+from typing import override
 
 import pytest
+from conftest import patiently, running
+from fakechildren import FakeChildren
+from fakeprocesses import Running, processes
 from loguru import logger
 from pipecat.frames.frames import ErrorFrame, Frame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.utils.errors import ErrorCategory
 
-from conftest import running
-from fakechildren import FakeChildren
-from hands.virtualclock import VirtualClock
 from hands.clock import SYSTEM
-from hands.sessions import child, heartbeat
-from hands.daemon.cli import crashed_before
-from hands.sessions.audit import Announced, Entry
-from hands.daemon import notify
-from hands.daemon.notify import notification_command, post_notification
-from hands.sessions.home import Home
-from hands.voice.player import LineFrame, Lines, Player
 from hands.core.runningon import LaunchedOn, RunningOn
 from hands.core.spoken import spoken
 from hands.core.stopfailure import LoginExpired
-from hands.voice.system import (
-    MicrophoneOff,
-    NoMicrophone,
-    StopFailed,
-    TurnTimedOut,
-    told,
-    AudioMoved,
-    THROTTLE_SECONDS,
-    ModelFailed,
-    ModelFault,
-    UsageLimitReached,
-    ModelReplyEmpty,
-    ModelUnanswered,
-    ModelActedUntold,
-    ModelUnreachable,
-    Post,
-    Say,
-    Started,
-    SystemChannel,
-    SystemFact,
-    TranscriptionFailed,
-    Unrouted,
-    alarm,
-    system_text,
-)
+from hands.daemon import notify
+from hands.daemon.cli import crashed_before
+from hands.daemon.notify import notification_command, post_notification
+from hands.sessions import child, heartbeat
+from hands.sessions.audit import Announced, Entry
+from hands.sessions.home import Home
+from hands.virtualclock import VirtualClock
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip, Sound
 from hands.voice.devicechoice import Instead, Missing, Off
 from hands.voice.microphone import Devices
+from hands.voice.player import LineFrame, Lines, Player
 from hands.voice.ptt import Gate, GateWritten
 from hands.voice.shortcut import Move
+from hands.voice.system import (
+    THROTTLE_SECONDS,
+    AudioMoved,
+    MicrophoneOff,
+    ModelActedUntold,
+    ModelFailed,
+    ModelFault,
+    ModelReplyEmpty,
+    ModelUnanswered,
+    ModelUnreachable,
+    NoMicrophone,
+    Post,
+    Say,
+    Started,
+    StopFailed,
+    SystemChannel,
+    SystemFact,
+    TranscriptionFailed,
+    TurnTimedOut,
+    Unrouted,
+    UsageLimitReached,
+    alarm,
+    system_text,
+    told,
+)
 from hands.voice.turnstop import TurnResolved, Words
-from fakeprocesses import Running, processes
-
 
 BUILT_IN = Devices(input="MacBook Pro Microphone", output="MacBook Pro Speakers")
 DEAF = Devices(input=None, output="Mac mini Speakers")
 # The devices config.toml names are missing, so each side is on the default instead.
-STAND_INS = Devices(input=Instead("MacBook Pro Microphone", "AirPods"), output=Instead("MacBook Pro Speakers", "AirPods"))
+STAND_INS = Devices(
+    input=Instead("MacBook Pro Microphone", "AirPods"), output=Instead("MacBook Pro Speakers", "AirPods")
+)
 OPUS = RunningOn("claude-opus-5-5", 45_231)
 
 
 @pytest.mark.parametrize(
     ("fact", "said"),
     [
-        (Started(after_crash=False, running_on=OPUS, devices=BUILT_IN), "hands is up on claude-opus-5-5, with 45231 tokens of context used."),
-        (Started(after_crash=True, running_on=OPUS, devices=BUILT_IN), "hands is back on claude-opus-5-5 after a crash, with 45231 tokens of context used."),
+        (
+            Started(after_crash=False, running_on=OPUS, devices=BUILT_IN),
+            "hands is up on claude-opus-5-5, with 45231 tokens of context used.",
+        ),
+        (
+            Started(after_crash=True, running_on=OPUS, devices=BUILT_IN),
+            "hands is back on claude-opus-5-5 after a crash, with 45231 tokens of context used.",
+        ),
         # A count of zero is said as one, and of one as one.
-        (Started(after_crash=False, running_on=RunningOn("claude-opus-5-5", 0), devices=BUILT_IN), "hands is up on claude-opus-5-5, with no tokens of context used."),
-        (Started(after_crash=False, running_on=RunningOn("claude-opus-5-5", 1), devices=BUILT_IN), "hands is up on claude-opus-5-5, with one token of context used."),
+        (
+            Started(after_crash=False, running_on=RunningOn("claude-opus-5-5", 0), devices=BUILT_IN),
+            "hands is up on claude-opus-5-5, with no tokens of context used.",
+        ),
+        (
+            Started(after_crash=False, running_on=RunningOn("claude-opus-5-5", 1), devices=BUILT_IN),
+            "hands is up on claude-opus-5-5, with one token of context used.",
+        ),
         # Where Claude Code reported no count, none is said.
-        (Started(after_crash=False, running_on=RunningOn("claude-sonnet-5-5", None), devices=BUILT_IN), "hands is up on claude-sonnet-5-5, its context used not known."),
-        (Started(after_crash=False, running_on=RunningOn("claude-sonnet-5-5", None), devices=DEAF), "hands is up on claude-sonnet-5-5, its context used not known, but there is no microphone, so it cannot hear you."),
-        (Started(after_crash=False, running_on=LaunchedOn("claude-sonnet-5-5", "late"), devices=BUILT_IN), "hands is up, launched on claude-sonnet-5-5, though Claude Code had not said what it runs on as hands started."),
-        (Started(after_crash=False, running_on=LaunchedOn("claude-sonnet-5-5", "unparsed"), devices=BUILT_IN), "hands is up, launched on claude-sonnet-5-5, though what Claude Code said it runs on could not be read."),
-        (Started(after_crash=True, running_on=LaunchedOn("claude-sonnet-5-5", "late"), devices=DEAF), "hands is back after a crash, launched on claude-sonnet-5-5, though Claude Code had not said what it runs on as hands started, but there is no microphone, so it cannot hear you."),
-        (Started(after_crash=False, running_on=OPUS, devices=DEAF), "hands is up on claude-opus-5-5, with 45231 tokens of context used, but there is no microphone, so it cannot hear you."),
-        (Started(after_crash=True, running_on=OPUS, devices=DEAF), "hands is back on claude-opus-5-5 after a crash, with 45231 tokens of context used, but there is no microphone, so it cannot hear you."),
+        (
+            Started(after_crash=False, running_on=RunningOn("claude-sonnet-5-5", None), devices=BUILT_IN),
+            "hands is up on claude-sonnet-5-5, its context used not known.",
+        ),
+        (
+            Started(after_crash=False, running_on=RunningOn("claude-sonnet-5-5", None), devices=DEAF),
+            "hands is up on claude-sonnet-5-5, its context used not known, but there is no microphone, so it cannot hear you.",
+        ),
+        (
+            Started(after_crash=False, running_on=LaunchedOn("claude-sonnet-5-5", "late"), devices=BUILT_IN),
+            "hands is up, launched on claude-sonnet-5-5, though Claude Code had not said what it runs on as hands started.",
+        ),
+        (
+            Started(after_crash=False, running_on=LaunchedOn("claude-sonnet-5-5", "unparsed"), devices=BUILT_IN),
+            "hands is up, launched on claude-sonnet-5-5, though what Claude Code said it runs on could not be read.",
+        ),
+        (
+            Started(after_crash=True, running_on=LaunchedOn("claude-sonnet-5-5", "late"), devices=DEAF),
+            "hands is back after a crash, launched on claude-sonnet-5-5, though Claude Code had not said what it runs on as hands started, but there is no microphone, so it cannot hear you.",
+        ),
+        (
+            Started(after_crash=False, running_on=OPUS, devices=DEAF),
+            "hands is up on claude-opus-5-5, with 45231 tokens of context used, but there is no microphone, so it cannot hear you.",
+        ),
+        (
+            Started(after_crash=True, running_on=OPUS, devices=DEAF),
+            "hands is back on claude-opus-5-5 after a crash, with 45231 tokens of context used, but there is no microphone, so it cannot hear you.",
+        ),
         (AudioMoved(DEAF), "No microphone: hands cannot hear you. Speaking on Mac mini Speakers."),
-        (Started(after_crash=False, running_on=OPUS, devices=STAND_INS), "hands is up on claude-opus-5-5, with 45231 tokens of context used, listening on AirPods in place of the missing MacBook Pro Microphone, speaking on AirPods in place of the missing MacBook Pro Speakers."),
-        (Started(after_crash=False, running_on=OPUS, devices=Devices(input="MacBook Pro Microphone", output=Instead("MacBook Pro Speakers", "AirPods"))), "hands is up on claude-opus-5-5, with 45231 tokens of context used, speaking on AirPods in place of the missing MacBook Pro Speakers."),
-        (Started(after_crash=False, running_on=OPUS, devices=Devices(input=Missing("MacBook Pro Microphone"), output="Mac mini Speakers")), "hands is up on claude-opus-5-5, with 45231 tokens of context used, but MacBook Pro Microphone is missing and there is no other microphone, so it cannot hear you."),
-        (AudioMoved(Devices(input="MacBook Pro Microphone", output=Instead("MacBook Pro Speakers", "AirPods"))), "Audio moved: listening on MacBook Pro Microphone, speaking on AirPods in place of the missing MacBook Pro Speakers."),
-        (AudioMoved(Devices(input=Missing("MacBook Pro Microphone"), output="Mac mini Speakers")), "No microphone: MacBook Pro Microphone is missing, so hands cannot hear you. Speaking on Mac mini Speakers."),
+        (
+            Started(after_crash=False, running_on=OPUS, devices=STAND_INS),
+            "hands is up on claude-opus-5-5, with 45231 tokens of context used, listening on AirPods in place of the missing MacBook Pro Microphone, speaking on AirPods in place of the missing MacBook Pro Speakers.",
+        ),
+        (
+            Started(
+                after_crash=False,
+                running_on=OPUS,
+                devices=Devices(input="MacBook Pro Microphone", output=Instead("MacBook Pro Speakers", "AirPods")),
+            ),
+            "hands is up on claude-opus-5-5, with 45231 tokens of context used, speaking on AirPods in place of the missing MacBook Pro Speakers.",
+        ),
+        (
+            Started(
+                after_crash=False,
+                running_on=OPUS,
+                devices=Devices(input=Missing("MacBook Pro Microphone"), output="Mac mini Speakers"),
+            ),
+            "hands is up on claude-opus-5-5, with 45231 tokens of context used, but MacBook Pro Microphone is missing and there is no other microphone, so it cannot hear you.",
+        ),
+        (
+            AudioMoved(Devices(input="MacBook Pro Microphone", output=Instead("MacBook Pro Speakers", "AirPods"))),
+            "Audio moved: listening on MacBook Pro Microphone, speaking on AirPods in place of the missing MacBook Pro Speakers.",
+        ),
+        (
+            AudioMoved(Devices(input=Missing("MacBook Pro Microphone"), output="Mac mini Speakers")),
+            "No microphone: MacBook Pro Microphone is missing, so hands cannot hear you. Speaking on Mac mini Speakers.",
+        ),
         (NoMicrophone(), "There is no microphone, so hands cannot hear you."),
         (MicrophoneOff(), "The microphone is off in config.toml, so hands cannot hear you."),
-        (Started(after_crash=False, running_on=OPUS, devices=Devices(input=Off(), output="Mac mini Speakers")), "hands is up on claude-opus-5-5, with 45231 tokens of context used, but the microphone is off in config.toml, so it cannot hear you."),
-        (Started(after_crash=False, running_on=OPUS, devices=Devices(input="MacBook Pro Microphone", output=Off())), "hands is up on claude-opus-5-5, with 45231 tokens of context used, the speaker is off in config.toml."),
-        (AudioMoved(Devices(input=Off(), output="Mac mini Speakers")), "The microphone is off in config.toml, so hands cannot hear you. Speaking on Mac mini Speakers."),
-        (AudioMoved(Devices(input=None, output=Off())), "No microphone: hands cannot hear you. The speaker is off in config.toml."),
-        (AudioMoved(Devices(input="MacBook Pro Microphone", output=Off())), "Audio moved: listening on MacBook Pro Microphone, the speaker is off in config.toml."),
+        (
+            Started(after_crash=False, running_on=OPUS, devices=Devices(input=Off(), output="Mac mini Speakers")),
+            "hands is up on claude-opus-5-5, with 45231 tokens of context used, but the microphone is off in config.toml, so it cannot hear you.",
+        ),
+        (
+            Started(after_crash=False, running_on=OPUS, devices=Devices(input="MacBook Pro Microphone", output=Off())),
+            "hands is up on claude-opus-5-5, with 45231 tokens of context used, the speaker is off in config.toml.",
+        ),
+        (
+            AudioMoved(Devices(input=Off(), output="Mac mini Speakers")),
+            "The microphone is off in config.toml, so hands cannot hear you. Speaking on Mac mini Speakers.",
+        ),
+        (
+            AudioMoved(Devices(input=None, output=Off())),
+            "No microphone: hands cannot hear you. The speaker is off in config.toml.",
+        ),
+        (
+            AudioMoved(Devices(input="MacBook Pro Microphone", output=Off())),
+            "Audio moved: listening on MacBook Pro Microphone, the speaker is off in config.toml.",
+        ),
         (ModelUnreachable(), "The language model is unreachable."),
         (ModelFailed(ErrorCategory.RATE_LIMIT), "The language model failed: rate limit."),
         # In hands' words and with hands' fix, never Claude Code's, which names its own /login.
-        (LoginExpired(StopFailed("invalid_request", "Login expired · Run /login to sign in again")), "The brain's login has expired, so every turn fails: `hands login`, then `hands restart`."),
+        (
+            LoginExpired(StopFailed("invalid_request", "Login expired · Run /login to sign in again")),
+            "The brain's login has expired, so every turn fails: `hands login`, then `hands restart`.",
+        ),
         (StopFailed("invalid_request", "Prompt is too long"), "The brain failed: Prompt is too long."),
-        (StopFailed("server_error", "API Error: Request timed out."), "The brain failed: API Error: Request timed out."),
+        (
+            StopFailed("server_error", "API Error: Request timed out."),
+            "The brain failed: API Error: Request timed out.",
+        ),
         (StopFailed("authentication_failed", None), "The brain failed: authentication failed."),
         (StopFailed(None, None), "The brain failed, and Claude Code did not say why."),
         (ModelReplyEmpty(), "The language model sent back nothing."),
@@ -136,13 +214,20 @@ def test_each_fact_is_said_from_its_template(fact: SystemFact, said: str) -> Non
         ("start", STAND_INS, ()),
     ],
 )
-def test_a_move_the_tone_alone_would_leave_unexplained_is_said(move: Move, devices: Devices, said: tuple[SystemFact, ...]) -> None:
+def test_a_move_the_tone_alone_would_leave_unexplained_is_said(
+    move: Move, devices: Devices, said: tuple[SystemFact, ...]
+) -> None:
     assert told(move, devices) == said
 
 
 class Services:
     def __init__(self) -> None:
-        self.stt, self.llm, self.tts, self.transport = FrameProcessor(), FrameProcessor(), FrameProcessor(), FrameProcessor()
+        self.stt, self.llm, self.tts, self.transport = (
+            FrameProcessor(),
+            FrameProcessor(),
+            FrameProcessor(),
+            FrameProcessor(),
+        )
 
     def alarm(self, error: ErrorFrame) -> object:
         return alarm(error, stt=self.stt, llm=self.llm, tts=self.tts)
@@ -163,9 +248,13 @@ RETURNS = datetime(2026, 10, 1, tzinfo=UTC).timestamp()
         (RuntimeError("overloaded"), ErrorCategory.SERVER, ModelFailed(ErrorCategory.SERVER)),
     ],
 )
-def test_a_fault_the_brains_stage_read_is_said_as_itself_and_any_other_failure_by_its_category(exception: Exception, category: ErrorCategory, fact: SystemFact) -> None:
+def test_a_fault_the_brains_stage_read_is_said_as_itself_and_any_other_failure_by_its_category(
+    exception: Exception, category: ErrorCategory, fact: SystemFact
+) -> None:
     services = Services()
-    error = ErrorFrame(f"Unknown error occurred: {exception}", exception=exception, processor=services.llm, category=category)
+    error = ErrorFrame(
+        f"Unknown error occurred: {exception}", exception=exception, processor=services.llm, category=category
+    )
     assert services.alarm(error) == Say(fact)
 
 
@@ -175,7 +264,10 @@ def test_the_limit_is_said_to_lift_in_the_listeners_own_time() -> None:
     os.environ["TZ"] = "America/Denver"
     time.tzset()
     try:
-        assert system_text(UsageLimitReached(RETURNS)) == "The language model's usage limit is reached, until September 30 at 6:00 PM."
+        assert (
+            system_text(UsageLimitReached(RETURNS))
+            == "The language model's usage limit is reached, until September 30 at 6:00 PM."
+        )
     finally:
         if before is None:
             del os.environ["TZ"]
@@ -186,12 +278,16 @@ def test_the_limit_is_said_to_lift_in_the_listeners_own_time() -> None:
 
 def test_an_error_is_told_by_the_processor_that_raised_it() -> None:
     services = Services()
-    assert services.alarm(ErrorFrame("bad key", processor=services.llm, category=ErrorCategory.AUTHENTICATION)) == Say(ModelFailed(ErrorCategory.AUTHENTICATION))
+    assert services.alarm(ErrorFrame("bad key", processor=services.llm, category=ErrorCategory.AUTHENTICATION)) == Say(
+        ModelFailed(ErrorCategory.AUTHENTICATION)
+    )
     assert services.alarm(ErrorFrame("boom", processor=services.stt)) == Say(TranscriptionFailed())
     assert services.alarm(ErrorFrame("no voice", processor=services.tts)) == Post("no voice")
     # An error that names no processor is not the model's.
     assert services.alarm(ErrorFrame("lost")) == Unrouted("no processor", "lost")
-    assert services.alarm(ErrorFrame("device gone", processor=services.transport)) == Unrouted(str(services.transport), "device gone")
+    assert services.alarm(ErrorFrame("device gone", processor=services.transport)) == Unrouted(
+        str(services.transport), "device gone"
+    )
 
 
 class Recorder(Lines):
@@ -201,7 +297,10 @@ class Recorder(Lines):
         super().__init__(Player(lambda _: None))
         self.frames: list[Frame] = []
 
-    async def queue_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM, callback: object = None) -> None:  # pyright: ignore[reportIncompatibleMethodOverride]
+    @override
+    async def queue_frame(
+        self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM, callback: object = None
+    ) -> None:
         await asyncio.sleep(0)  # a real processor's queue is awaited, and the channel must hold across it
         self.frames.append(frame)
 
@@ -217,14 +316,17 @@ async def test_a_fact_goes_to_speech_while_it_works_and_to_the_screen_when_it_do
     channel = SystemChannel(tts, tts, notify, recorded.append, SYSTEM)
     await channel.say(ModelUnreachable())
     # Kept out of the model's context: there it would read as the model's own reply.
-    assert [(type(frame), getattr(frame, "text", None), getattr(frame, "append_to_context", None)) for frame in tts.frames] == [
-        (LineFrame, "The language model is unreachable.", False)
-    ]
+    assert [
+        (type(frame), getattr(frame, "text", None), getattr(frame, "append_to_context", None)) for frame in tts.frames
+    ] == [(LineFrame, "The language model is unreachable.", False)]
     await tts.set_usable(False)
     await channel.say(TranscriptionFailed())
     await channel.sound(Post("no voice"))
     assert len(tts.frames) == 1
-    assert posted == ["hands cannot speak, so: Speech recognition failed for that turn.", "hands cannot speak: no voice"]
+    assert posted == [
+        "hands cannot speak, so: Speech recognition failed for that turn.",
+        "hands cannot speak: no voice",
+    ]
     assert recorded == [
         Announced("The language model is unreachable.", "speech"),
         Announced("Speech recognition failed for that turn.", "screen"),
@@ -279,7 +381,12 @@ async def test_an_expired_login_is_said_once_through_its_burst_in_either_wording
     Code ended a turn with."""
     clock = VirtualClock()
     tts, _, channel = speaking(clock)
-    for stop in (StopFailed("invalid_request", "Login expired · Run /login to sign in again, or re-authenticate your Anthropic profile"), StopFailed("authentication_failed", "Login expired · Please run /login")) * 3:
+    for stop in (
+        StopFailed(
+            "invalid_request", "Login expired · Run /login to sign in again, or re-authenticate your Anthropic profile"
+        ),
+        StopFailed("authentication_failed", "Login expired · Please run /login"),
+    ) * 3:
         await channel.say(LoginExpired(stop))
         clock.advance(0.43)
     assert said(tts) == ["The brain's login has expired, so every turn fails: `hands login`, then `hands restart`."]
@@ -287,7 +394,10 @@ async def test_an_expired_login_is_said_once_through_its_burst_in_either_wording
     await channel.say(LoginExpired(StopFailed("authentication_failed", "Login expired · Please run /login")))
     assert said(tts) == ["The brain's login has expired, so every turn fails: `hands login`, then `hands restart`."] * 2
     # Heard as the code spans' words, naming hands' commands and none of Claude Code's.
-    assert spoken(str(said(tts)[0])).text == "The brain's login has expired, so every turn fails: hands login, then hands restart."
+    assert (
+        spoken(str(said(tts)[0])).text
+        == "The brain's login has expired, so every turn fails: hands login, then hands restart."
+    )
 
 
 async def test_a_fault_that_is_still_happening_is_said_again_once_its_burst_has_passed() -> None:
@@ -324,7 +434,11 @@ async def test_two_model_failures_of_different_kinds_are_both_heard() -> None:
     """The facts carry what differs, so sameness is the type's answer and not a comparison of sentences."""
     clock = VirtualClock()
     tts, _, channel = speaking(clock)
-    for fact in (ModelFailed(ErrorCategory.CONNECTIVITY), ModelFailed(ErrorCategory.CONNECTIVITY), ModelFailed(ErrorCategory.RATE_LIMIT)):
+    for fact in (
+        ModelFailed(ErrorCategory.CONNECTIVITY),
+        ModelFailed(ErrorCategory.CONNECTIVITY),
+        ModelFailed(ErrorCategory.RATE_LIMIT),
+    ):
         await channel.say(fact)
     assert len(tts.frames) == 2
     for fact in (UsageLimitReached(RETURNS), UsageLimitReached(RETURNS)):
@@ -382,7 +496,9 @@ async def test_a_burst_that_arrives_all_at_once_is_still_said_once() -> None:
         return True
 
     channel = SystemChannel(tts, tts, notify, lambda _: None, VirtualClock())
-    await asyncio.gather(*(channel.sound(Post(f"TTS context 0000-{turn:04d} completed with no audio")) for turn in range(200)))
+    await asyncio.gather(
+        *(channel.sound(Post(f"TTS context 0000-{turn:04d} completed with no audio")) for turn in range(200))
+    )
     assert posted == ["hands cannot speak: TTS context 0000-0000 completed with no audio"]
     await asyncio.gather(*(channel.say(TranscriptionFailed()) for _ in range(200)))
     assert said(tts) == ["Speech recognition failed for that turn."]
@@ -391,7 +507,7 @@ async def test_a_burst_that_arrives_all_at_once_is_still_said_once() -> None:
 class Said:
     """A transcriber that says, for each clip in turn, the words given, nothing, or fails."""
 
-    def __init__(self, *said: str | None | Exception) -> None:
+    def __init__(self, *said: str | Exception | None) -> None:
         self.said = list(said)
 
     async def transcribed(self, clip: Clip, sound: Sound) -> str | None:
@@ -406,9 +522,10 @@ class Told(FrameProcessor):
     """What comes out of the clip owner for the turn: each clip's frames from its words, if any, to its resolution."""
 
     def __init__(self) -> None:
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        super().__init__()  # (untyped in Pipecat)
         self.clips: list[list[type[Frame]]] = [[]]
 
+    @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         match frame:
@@ -422,22 +539,30 @@ class Told(FrameProcessor):
 
 
 async def test_the_clip_owner_is_done_with_every_clip_and_says_nothing_of_one_it_heard_nothing_in() -> None:
-    owner, told = ClipOwner(SYSTEM, Said(None, "what time is it", RuntimeError("model failed")), (), lambda _: None), Told()
+    owner, told = (
+        ClipOwner(SYSTEM, Said(None, "what time is it", RuntimeError("model failed")), (), lambda _: None),
+        Told(),
+    )
     async with running([owner, told]) as run:
         # Three turns sent, one for each transcription.
         gate = Gate()
         for _ in range(3):
-            for gate in (gate.after("start", "shortcut"), gate.after("start", "shortcut").after("stop", "shortcut")):
-                await run.worker.queue_frames([GateWritten(gate=gate), gate.framed(b"\x00\x00", b"\x00\x00", None, 16000, 1)])
+            options = (gate.after("start", "shortcut"), gate.after("start", "shortcut").after("stop", "shortcut"))
+            for gate in options:
+                await run.worker.queue_frames(
+                    [GateWritten(gate=gate), gate.framed(b"\x00\x00", b"\x00\x00", None, 16000, 1)]
+                )
         async with asyncio.timeout(10):
-            while len(told.clips) < 4:
-                await asyncio.sleep(0.01)
+            await patiently(lambda: len(told.clips) >= 4, lambda: len(told.clips))
         # Every transcription ends with the owner done with its clip, and one it heard nothing in yields nothing else: no
         # frame that could reach the speaker; one that failed is said aloud as an error from the owner.
         assert told.clips[:3] == [[TurnResolved], [Words, TurnResolved], [TurnResolved]]
         [failed] = run.errors
-        assert failed.processor is owner and "Clip 3 could not be transcribed: RuntimeError: model failed" == failed.error
-        assert failed.category is not None and not failed.category.is_permanent and owner.is_usable
+        assert failed.processor is owner
+        assert failed.error == "Clip 3 could not be transcribed: RuntimeError: model failed"
+        assert failed.category is not None
+        assert not failed.category.is_permanent
+        assert owner.is_usable
 
 
 def test_the_notification_text_is_an_argument_not_part_of_the_script() -> None:
@@ -447,14 +572,18 @@ def test_the_notification_text_is_an_argument_not_part_of_the_script() -> None:
 
 
 async def test_a_notification_osascript_never_posts_is_refused_and_said() -> None:
-    stuck = child.Ran(child.Killed(child.Kill(child.Limit(notify.POST_TIMEOUT_SECONDS))), child.Captured(b""), child.Captured(b""))
+    stuck = child.Ran(
+        child.Killed(child.Kill(child.Limit(notify.POST_TIMEOUT_SECONDS))), child.Captured(b""), child.Captured(b"")
+    )
     errors: list[str] = []
     sink = logger.add(lambda message: errors.append(message.record["message"]), level="ERROR")
     try:
         assert await post_notification("hello", FakeChildren(VirtualClock(), {"osascript": stuck})) is False
     finally:
         logger.remove(sink)
-    assert errors == [f"osascript did not post 'hello': osascript was killed with SIGKILL, because it ran past {notify.POST_TIMEOUT_SECONDS:.1f}s"]
+    assert errors == [
+        f"osascript did not post 'hello': osascript was killed with SIGKILL, because it ran past {notify.POST_TIMEOUT_SECONDS:.1f}s"
+    ]
 
 
 # A run's pid, which a process started long before its heartbeat holds, and one no process holds.
@@ -478,7 +607,12 @@ def test_a_run_crashed_when_its_last_heartbeat_was_not_a_stop_and_it_is_not_beat
     home = Home(tmp_path)
     now = datetime.now(UTC)
     if pipeline is not None:
-        heartbeat.write(home.status, heartbeat.Status(pid, now, now - timedelta(seconds=written_ago), heartbeat.HEARTBEAT, pipeline, None, 0, False, (), None))
+        heartbeat.write(
+            home.status,
+            heartbeat.Status(
+                pid, now, now - timedelta(seconds=written_ago), heartbeat.HEARTBEAT, pipeline, None, 0, False, (), None
+            ),
+        )
     assert crashed_before(SYSTEM, processes(Running(RUNS)), home) is crashed
 
 
@@ -486,11 +620,15 @@ def test_a_heartbeat_whose_pid_a_later_process_took_is_a_crash(tmp_path: Path) -
     home = Home(tmp_path)
     day_ago = datetime.now(UTC) - timedelta(days=1)
     # A process holds the pid, but it started long after the run that wrote the heartbeat.
-    heartbeat.write(home.status, heartbeat.Status(RUNS, day_ago, day_ago, heartbeat.HEARTBEAT, "running", None, 0, False, (), None))
+    heartbeat.write(
+        home.status, heartbeat.Status(RUNS, day_ago, day_ago, heartbeat.HEARTBEAT, "running", None, 0, False, (), None)
+    )
     assert crashed_before(SYSTEM, processes(Running(RUNS, start=datetime.now(UTC).timestamp())), home) is True
 
 
-def test_a_heartbeat_that_does_not_parse_is_not_taken_for_a_crash(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_heartbeat_that_does_not_parse_is_not_taken_for_a_crash(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     home = Home(tmp_path)
     home.status.write_text("{")
     assert crashed_before(SYSTEM, processes(), home) is False

@@ -17,6 +17,7 @@ own lanes behind it. The system voice is not in it: it reports the model's own f
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from typing import override
 
 from pipecat.frames.frames import DataFrame, Frame, UserStoppedSpeakingFrame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
@@ -55,12 +56,13 @@ class Floor(FrameProcessor):
         live: Callable[[], Mapping[SessionId, Session]],
         clock: Clock,
     ) -> None:
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        super().__init__()  # (untyped in Pipecat)
         self._names = names
         self._live = live
         self._now = clock.now
         self._taken: _Taken | None = None
 
+    @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         match frame, self._taken:

@@ -9,27 +9,54 @@ from pathlib import Path
 from loguru import logger
 
 from hands.core.tmux import InPane, Keyboard, PaneUnread, Server, Unanswered, keyboard_of, pane_of
-from hands.sessions.processes import Process, Processes, StartedAs, TableRefused, Undescribed, ancestor_terminals, ancestors, foreground_terminal, still_running, table_of
+from hands.sessions.processes import (
+    Process,
+    Processes,
+    StartedAs,
+    TableRefused,
+    Undescribed,
+    ancestor_terminals,
+    ancestors,
+    foreground_terminal,
+    still_running,
+    table_of,
+)
 from hands.sessions.terminals import Terminals
 
 # $TMUX as tmux sets it in a pane: its server's socket, the server's pid, and the session's index.
 _TMUX = re.compile(r"(?P<socket>.+),(?P<server>\d+),\d+")
 
 
-async def panes(terminals: Terminals, processes: Processes, pids: Sequence[int], environment: Mapping[str, str]) -> list[InPane]:
+async def panes(
+    terminals: Terminals, processes: Processes, pids: Sequence[int], environment: Mapping[str, str]
+) -> list[InPane]:
     """The tmux pane each of `pids` runs in, from one read of the processes and of each tmux server that may hold it;
     `environment` says where tmux keeps its sockets."""
-    return await _read(terminals, processes, pids, environment, lambda pid, table, read: pane_of(ancestor_terminals(pid, table), read))
+    return await _read(
+        terminals, processes, pids, environment, lambda pid, table, read: pane_of(ancestor_terminals(pid, table), read)
+    )
 
 
-async def keyboards(terminals: Terminals, processes: Processes, pids: Sequence[int], environment: Mapping[str, str]) -> list[Keyboard]:
+async def keyboards(
+    terminals: Terminals, processes: Processes, pids: Sequence[int], environment: Mapping[str, str]
+) -> list[Keyboard]:
     """The tmux pane whose keys reach each of `pids`, from one read of the processes and of each tmux server that may
     hold it."""
-    return await _read(terminals, processes, pids, environment, lambda pid, table, read: keyboard_of(foreground_terminal(pid, table), ancestor_terminals(pid, table), read))
+    return await _read(
+        terminals,
+        processes,
+        pids,
+        environment,
+        lambda pid, table, read: keyboard_of(foreground_terminal(pid, table), ancestor_terminals(pid, table), read),
+    )
 
 
 async def _read[P](
-    terminals: Terminals, processes: Processes, pids: Sequence[int], environment: Mapping[str, str], of: Callable[[int, Mapping[int, Process], list[Server]], P]
+    terminals: Terminals,
+    processes: Processes,
+    pids: Sequence[int],
+    environment: Mapping[str, str],
+    of: Callable[[int, Mapping[int, Process], list[Server]], P],
 ) -> list[P | PaneUnread]:
     try:
         table = await table_of(processes)
@@ -45,7 +72,12 @@ async def _read[P](
 
 
 async def across[T](
-    terminals: Terminals, processes: Processes, environment: Mapping[str, str], pids: Sequence[int], table: Mapping[int, Process], ask: Callable[[Path], Awaitable[T | Unanswered]]
+    terminals: Terminals,
+    processes: Processes,
+    environment: Mapping[str, str],
+    pids: Sequence[int],
+    table: Mapping[int, Process],
+    ask: Callable[[Path], Awaitable[T | Unanswered]],
 ) -> list[T | Unanswered]:
     """What `ask` answers of each tmux server that may hold a pane of one of `pids`, as `sockets` finds them in `table`,
     and why any could not be found."""
@@ -54,7 +86,13 @@ async def across[T](
     return [*unfound, *await asyncio.gather(*(ask(socket) for socket in at if isinstance(socket, Path)))]
 
 
-def sockets(terminals: Terminals, processes: Processes, environment: Mapping[str, str], pids: Sequence[int], table: Mapping[int, Process]) -> list[Path | Unanswered]:
+def sockets(
+    terminals: Terminals,
+    processes: Processes,
+    environment: Mapping[str, str],
+    pids: Sequence[int],
+    table: Mapping[int, Process],
+) -> list[Path | Unanswered]:
     """The socket of every tmux server that may hold a pane of one of `pids`: each in the directory `environment` names,
     and each named by $TMUX on a line of ancestors of `pids`, which is the only word of a server started with `-S`
     elsewhere, or under another $TMUX_TMPDIR; or why one process on such a line could not be read.
@@ -65,10 +103,22 @@ def sockets(terminals: Terminals, processes: Processes, environment: Mapping[str
     # Only the user's own processes are read, and only their own can be a server of theirs.
     mine = {process.pid: process for process in table.values() if process.uid == processes.user}
     # A pane's $TMUX is on the processes at its terminal; the tmux server, and the app and launchd above it, are at none.
-    lines = {process.pid: process for pid in pids for process in ancestors(pid, table) if process.pid in mine and process.terminal is not None}
+    lines = {
+        process.pid: process
+        for pid in pids
+        for process in ancestors(pid, table)
+        if process.pid in mine and process.terminal is not None
+    }
     # tmux names its directory by its real uid, which hands, set-uid to no one, runs as its effective one.
     directory = socket_directory(environment, processes.user)
-    return list(dict.fromkeys([*terminals.sockets(directory), *(socket for process in lines.values() for socket in _named(processes, process, mine))]))
+    return list(
+        dict.fromkeys(
+            [
+                *terminals.sockets(directory),
+                *(socket for process in lines.values() for socket in _named(processes, process, mine)),
+            ]
+        )
+    )
 
 
 def _named(processes: Processes, process: Process, mine: Mapping[int, Process]) -> list[Path | Unanswered]:

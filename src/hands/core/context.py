@@ -39,7 +39,10 @@ def results(body: object) -> tuple[Result, ...]:
     answers = tool_answers(body)
     if unanswered := [answer.call for answer in answers if answer.call not in calls]:
         raise ValueError(f"tool results answer calls the history does not hold: {unanswered}")
-    return tuple(Result(answer.call, calls[answer.call].name, calls[answer.call].input, answer.text, answer.turn) for answer in answers)
+    return tuple(
+        Result(answer.call, calls[answer.call].name, calls[answer.call].input, answer.text, answer.turn)
+        for answer in answers
+    )
 
 
 def boundary(held: int, every: int) -> int:

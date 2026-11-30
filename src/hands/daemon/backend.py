@@ -16,7 +16,9 @@ from hands.sessions.payload import Rejected
 from hands.voice.backends import ClaudeCodeBackend
 
 
-def backend(children: Children, llm: Claude, home: Home, environment: Mapping[str, str], brain: Runnable) -> ClaudeCodeBackend:
+def backend(
+    children: Children, llm: Claude, home: Home, environment: Mapping[str, str], brain: Runnable
+) -> ClaudeCodeBackend:
     """The brain on the model the settings name, run with what the start's preflight passed, given the login it reaches
     its model with; raises Rejected naming what it cannot have, and Unstartable where its Claude Code could not be asked,
     which says nothing of its login."""

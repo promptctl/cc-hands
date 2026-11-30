@@ -8,24 +8,46 @@ from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import override
 
 import numpy as np
 import pytest
+from conftest import Running, patiently, running, unprimed
 from pipecat.frames.frames import Frame, InputAudioRawFrame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
-from conftest import Running, running, unprimed
 from hands.clock import SYSTEM, Clock
 from hands.sessions.audit import Entry, Levels
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice import clipowner, transcription
 from hands.voice.clipowner import ClipOwner
-from hands.voice.clips import Clip, Fate, Heard, Hearings, Recording, Reference, Sound, Playhead, Synthesis, Transcriber, voices
+from hands.voice.clips import (
+    Clip,
+    Fate,
+    Heard,
+    Hearings,
+    Playhead,
+    Recording,
+    Reference,
+    Sound,
+    Synthesis,
+    Transcriber,
+    voices,
+)
+from hands.voice.mlxthread import OnMLX
 from hands.voice.ptt import Gate, GateWritten
 from hands.voice.trigger import Trigger, by_hand
-from hands.voice.turnstop import ClipDiscarded, ClipSent, SpeechHeard, TurnOpened, TurnResolved, TurnUnheard, Typed, Words
-from hands.voice.mlxthread import OnMLX
+from hands.voice.turnstop import (
+    ClipDiscarded,
+    ClipSent,
+    SpeechHeard,
+    TurnOpened,
+    TurnResolved,
+    TurnUnheard,
+    Typed,
+    Words,
+)
 from hands.voice.whisper import Whisper
 
 
@@ -59,7 +81,9 @@ class Heeding:
 class Scripted:
     """A transcriber that says, for each clip in turn, what it was given: words, nothing, a failure, or to wait."""
 
-    said: list[str | None | Exception | asyncio.Event] = field(default_factory=list[str | None | Exception | asyncio.Event])
+    said: list[str | Exception | asyncio.Event | None] = field(
+        default_factory=list[str | Exception | asyncio.Event | None]
+    )
     # What each clip's transcription was given: the clip as heard, and what hands played over it.
     given: list[Sound] = field(default_factory=list[Sound])
 
@@ -79,7 +103,7 @@ class Seen(FrameProcessor):
     """What leaves the owner, in order, as (kind, clip number or words)."""
 
     def __init__(self) -> None:
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        super().__init__()  # (untyped in Pipecat)
         self.seen: list[tuple[object, ...]] = []
         # How each turn the gate ended was said to end, as (kind, clip or turn number), in the order it was said.
         self.ends: list[tuple[str, int]] = []
@@ -92,6 +116,7 @@ class Seen(FrameProcessor):
             self._left.clear()
             await self._left.wait()
 
+    @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         match frame:
@@ -134,7 +159,14 @@ class Rig:
         await self.write(gate)
         await self.run.worker.queue_frame(gate.framed(sound, sound, played_with(sound, voices, reached), 16000, 1))
 
-    async def clip(self, sounds: Sequence[bytes], fate: Fate = "sent", by: Trigger = "engaged conversation", voices: tuple[str, ...] = (), reached: bool = True) -> None:
+    async def clip(
+        self,
+        sounds: Sequence[bytes],
+        fate: Fate = "sent",
+        by: Trigger = "engaged conversation",
+        voices: tuple[str, ...] = (),
+        reached: bool = True,
+    ) -> None:
         """A clip opened by `by`, a frame of each sound captured while it is open, hands playing in `voices` over it, its
         voice `reached` the microphone or not, then sent or thrown away by the gate's write alone, with no frame after it."""
         down = started(self.gate, by)
@@ -147,12 +179,13 @@ class Rig:
 
     async def until(self, what: Callable[[], bool]) -> None:
         async with asyncio.timeout(10):
-            while not what():
-                await asyncio.sleep(0.01)
+            await patiently(what, moved=lambda: (len(self.seen.seen), len(self.seen.ends), self.owner.holds_hands()))
 
 
 @asynccontextmanager
-async def rigged(transcriber: Transcriber, listeners: Sequence[Heeding] = (), clock: Clock = SYSTEM) -> AsyncGenerator[Rig]:
+async def rigged(
+    transcriber: Transcriber, listeners: Sequence[Heeding] = (), clock: Clock = SYSTEM
+) -> AsyncGenerator[Rig]:
     recorded: list[Entry] = []
     owner, seen = ClipOwner(clock, transcriber, listeners, recorded.append), Seen()
     async with running([owner, seen]) as run:
@@ -178,10 +211,14 @@ def played_with(sound: bytes, voices: tuple[str, ...] = (), reached: bool = True
     """What the speaker played over `sound`, as the canceller hands it on, one reference for each 10 ms: the same sound,
     a sentence of hands' TTS in each of `voices`, that `reached` the microphone or not."""
     syntheses = tuple(Playhead(Synthesis(voice, "The parser is fixed.", begun(SYSTEM)), 0.0) for voice in voices)
-    return tuple(Reference(sound[start : start + 320], 16000, 1, syntheses, reached) for start in range(0, len(sound), 320))
+    return tuple(
+        Reference(sound[start : start + 320], 16000, 1, syntheses, reached) for start in range(0, len(sound), 320)
+    )
 
 
-async def test_every_listener_is_given_the_same_samples_in_capture_order_what_the_clip_kept_from_before_it_included() -> None:
+async def test_every_listener_is_given_the_same_samples_in_capture_order_what_the_clip_kept_from_before_it_included() -> (
+    None
+):
     first, second = Heeding("first"), Heeding("second")
     async with rigged(Scripted([None]), (first, second)) as rig:
         # The desk listening, then speech opening the clip: what it heard while arming is the clip's start.
@@ -195,17 +232,22 @@ async def test_every_listener_is_given_the_same_samples_in_capture_order_what_th
         await rig.frame(down.after("stop", "engaged conversation"), frame_of(5))
         await rig.until(lambda: ("resolved", 1) in rig.seen.seen)
     clip = Clip(1, "engaged conversation")
+
     def sound(*levels: int) -> Sound:
         audio = b"".join(map(frame_of, levels))
         return Sound(audio, audio, played_with(audio))
 
     # And as it ends, the whole of it, with what the speaker played over every 10 ms of it.
-    assert first.given == second.given == [
-        ("opened", (clip, sound(1, 2))),
-        ("heard", sound(3)),
-        ("heard", sound(4)),
-        ("ended", (clip, "sent", sound(1, 2, 3, 4))),
-    ]
+    assert (
+        first.given
+        == second.given
+        == [
+            ("opened", (clip, sound(1, 2))),
+            ("heard", sound(3)),
+            ("heard", sound(4)),
+            ("ended", (clip, "sent", sound(1, 2, 3, 4))),
+        ]
+    )
 
 
 def test_the_second_a_clip_keeps_from_before_it_keeps_what_was_played_over_that_second_and_no_more() -> None:
@@ -251,7 +293,13 @@ async def test_the_transcribers_words_go_on_in_the_order_the_clips_ended_and_a_t
         assert [seen for seen in rig.seen.seen if seen[0] != "opened"] == []
         go.set()
         await rig.until(lambda: ("resolved", 3) in rig.seen.seen)
-        assert [seen for seen in rig.seen.seen if seen[0] != "opened"] == [("resolved", 1), ("words", "typed after"), ("resolved", 2), ("words", "and the tests"), ("resolved", 3)]
+        assert [seen for seen in rig.seen.seen if seen[0] != "opened"] == [
+            ("resolved", 1),
+            ("words", "typed after"),
+            ("resolved", 2),
+            ("words", "and the tests"),
+            ("resolved", 3),
+        ]
 
 
 def worded(words: str) -> Callable[[Clip, Sound], Hearings]:
@@ -291,7 +339,13 @@ async def test_words_heard_once_their_clip_closed_cut_nothing_and_never_land_beh
         go.set()
         await rig.until(lambda: len(rig.events("hearing")) == 1)
         [hearing] = rig.events("hearing")
-        assert (hearing.outcome, hearing.facts["listener"], hearing.facts["clip"], hearing.facts["heard"], hearing.facts["barge_in"]) == ("ok", "late", 1, "words", False)
+        assert (
+            hearing.outcome,
+            hearing.facts["listener"],
+            hearing.facts["clip"],
+            hearing.facts["heard"],
+            hearing.facts["barge_in"],
+        ) == ("ok", "late", 1, "words", False)
         assert ("barge_in", 1, 0.0) not in rig.seen.seen
 
 
@@ -316,7 +370,12 @@ async def test_a_listeners_work_after_its_clip_ends_is_a_hearing_of_its_own() ->
         await rig.clip([frame_of(3)])
         await rig.until(lambda: len(rig.events("hearing")) == 1)
         [hearing] = rig.events("hearing")
-        assert (hearing.outcome, hearing.facts["clip"], hearing.facts["heard"], hearing.facts["barge_in"]) == ("ok", 1, "nothing", False)
+        assert (hearing.outcome, hearing.facts["clip"], hearing.facts["heard"], hearing.facts["barge_in"]) == (
+            "ok",
+            1,
+            "nothing",
+            False,
+        )
 
 
 async def test_a_hearing_that_never_returns_fails_on_its_event_and_the_listener_hears_on() -> None:
@@ -335,7 +394,10 @@ async def test_a_hearing_that_never_returns_fails_on_its_event_and_the_listener_
         await rig.frame(down, frame_of(3))
         await rig.until(lambda: ("barge_in", 1, 0.0) in rig.seen.seen)
         failed, heard = rig.events("hearing")
-        assert (failed.outcome, failed.error) == ("failed", f"TimeoutError: nothing after {clipowner.HEARING_SECONDS:g} s")
+        assert (failed.outcome, failed.error) == (
+            "failed",
+            f"TimeoutError: nothing after {clipowner.HEARING_SECONDS:g} s",
+        )
         assert heard.outcome == "ok"
 
 
@@ -377,7 +439,12 @@ async def test_a_hearing_queued_behind_a_hung_one_is_given_what_is_left_of_its_o
         ]
         # The late one never ran. The third's words are heard, half its bound after it was returned, and cut hands off.
         assert ran == []
-        assert (heard.outcome, heard.facts["heard"], heard.duration_ms, heard.facts["queued_ms"]) == ("ok", "words", bound / 2 * 1000, bound / 2 * 1000)
+        assert (heard.outcome, heard.facts["heard"], heard.duration_ms, heard.facts["queued_ms"]) == (
+            "ok",
+            "words",
+            bound / 2 * 1000,
+            bound / 2 * 1000,
+        )
         assert [entry for entry in rig.seen.seen if entry[0] == "barge_in"] == [("barge_in", 1, 0.5)]
 
 
@@ -395,7 +462,9 @@ def unkeyed(_gate: Gate) -> Frame:
 
 
 @pytest.mark.parametrize(("framed", "why"), [(at_48k, "at 48000 Hz"), (unkeyed, "is not the keyed microphone's")])
-async def test_a_frame_no_clip_can_be_cut_from_fails_as_it_arrives_and_no_listener_hears_it(framed: Callable[[Gate], Frame], why: str) -> None:
+async def test_a_frame_no_clip_can_be_cut_from_fails_as_it_arrives_and_no_listener_hears_it(
+    framed: Callable[[Gate], Frame], why: str
+) -> None:
     listener = Heeding("given")
     async with rigged(Scripted([]), (listener,)) as rig:
         down = started(rig.gate, "engaged conversation")
@@ -407,7 +476,9 @@ async def test_a_frame_no_clip_can_be_cut_from_fails_as_it_arrives_and_no_listen
         assert (listener.given, rig.seen.seen) == ([], [])
 
 
-async def test_a_record_that_ends_an_earlier_turn_while_a_later_turns_clip_is_open_fails_and_files_nothing_unheard() -> None:
+async def test_a_record_that_ends_an_earlier_turn_while_a_later_turns_clip_is_open_fails_and_files_nothing_unheard() -> (
+    None
+):
     """[LAW:no-silent-failure] the gate ends its turns in order, so an end that passes the open clip by contradicts the
     record: the owner fails, and the clip's turn is never told unheard."""
     async with rigged(Scripted([])) as rig:
@@ -431,7 +502,12 @@ async def test_a_listener_that_raises_as_it_is_told_fails_its_own_hearing_and_th
         await rig.until(lambda: ("resolved", 1) in rig.seen.seen)
         assert ("words", "still sent") in rig.seen.seen
         [hearing] = rig.events("hearing")
-        assert (hearing.outcome, hearing.error, hearing.facts["listener"], hearing.facts["clip"]) == ("failed", "RuntimeError: listener broke", "broken", 1)
+        assert (hearing.outcome, hearing.error, hearing.facts["listener"], hearing.facts["clip"]) == (
+            "failed",
+            "RuntimeError: listener broke",
+            "broken",
+            1,
+        )
 
 
 async def test_a_clip_sent_by_a_move_to_the_phone_is_measured_over_its_own_audio() -> None:
@@ -457,7 +533,16 @@ async def test_each_clip_is_one_event_sent_dropped_typed_and_failed() -> None:
         await rig.clip([frame_of(16384)], by="shortcut")
         await rig.clip([frame_of(16384)], by="shortcut")
         await rig.until(lambda: len(rig.events("clip")) == 5)
-        told = [(event.outcome, event.facts["clip"], event.facts["opener"], event.facts.get("fate"), event.facts.get("transcript")) for event in rig.events("clip")]
+        told = [
+            (
+                event.outcome,
+                event.facts["clip"],
+                event.facts["opener"],
+                event.facts.get("fate"),
+                event.facts.get("transcript"),
+            )
+            for event in rig.events("clip")
+        ]
         assert told == [
             ("ok", 1, "shortcut", "sent", "none"),
             ("ok", 2, "shortcut", "dropped", None),
@@ -465,7 +550,8 @@ async def test_each_clip_is_one_event_sent_dropped_typed_and_failed() -> None:
             ("ok", 4, "shortcut", "sent", "failed"),
             ("ok", 5, "shortcut", "sent", "words"),
         ]
-        assert rig.events("clip")[0].facts["levels"] == Levels(-6.0, -6.0) and rig.events("clip")[0].facts["seconds"] == 0.02
+        assert rig.events("clip")[0].facts["levels"] == Levels(-6.0, -6.0)
+        assert rig.events("clip")[0].facts["seconds"] == 0.02
 
 
 async def test_clips_still_to_be_resolved_as_the_pipeline_stops_end_cancelled() -> None:
@@ -475,7 +561,10 @@ async def test_clips_still_to_be_resolved_as_the_pipeline_stops_end_cancelled() 
         await rig.clip([frame_of(3)], by="shortcut")
         await rig.until(lambda: ("opened", 2) in rig.seen.seen)
         await asyncio.sleep(0.05)
-    assert [(event.outcome, event.facts["clip"], event.facts["fate"]) for event in rig.events("clip")] == [("cancelled", 1, "sent"), ("cancelled", 2, "sent")]
+    assert [(event.outcome, event.facts["clip"], event.facts["fate"]) for event in rig.events("clip")] == [
+        ("cancelled", 1, "sent"),
+        ("cancelled", 2, "sent"),
+    ]
 
 
 async def test_hearings_still_to_run_as_the_pipeline_stops_end_cancelled() -> None:
@@ -492,7 +581,9 @@ async def test_hearings_still_to_run_as_the_pipeline_stops_end_cancelled() -> No
         await rig.frame(down, frame_of(3))
         await rig.until(lambda: len(listener.given) == 3)
         await asyncio.sleep(0.05)
-    assert [(event.outcome, event.facts["listener"], event.facts["clip"]) for event in rig.events("hearing")] == [("cancelled", "stuck", 1)] * 2
+    assert [(event.outcome, event.facts["listener"], event.facts["clip"]) for event in rig.events("hearing")] == [
+        ("cancelled", "stuck", 1)
+    ] * 2
 
 
 def hands_words(_clip: Clip, _sound: Sound) -> Hearings:
@@ -508,7 +599,9 @@ def barge_ins(rig: Rig) -> list[tuple[object, ...]]:
     return [seen for seen in rig.seen.seen if seen[0] == "barge_in"]
 
 
-async def test_a_clip_with_no_speech_left_in_it_after_the_canceller_cuts_nothing_whatever_hands_played_over_it() -> None:
+async def test_a_clip_with_no_speech_left_in_it_after_the_canceller_cuts_nothing_whatever_hands_played_over_it() -> (
+    None
+):
     # The whole clip hands' own reading, taken out of the sound: the transcriber hears nobody in it.
     transcriber = Scripted([None])
     async with rigged(transcriber, (Heeding("streaming", hearings=hands_words),)) as rig:
@@ -529,19 +622,29 @@ async def test_a_clip_with_no_speech_left_in_it_after_the_canceller_cuts_nothing
     [((), "wake word"), (("charles",), "wake word"), (("charles",), "engaged conversation")],
     ids=["nothing played", "hands played, wake word", "hands played, engaged"],
 )
-async def test_a_voice_opened_clip_nothing_cut_while_open_cuts_on_the_transcribers_words_as_it_closes_ahead_of_them(played: tuple[str, ...], by: Trigger) -> None:
+async def test_a_voice_opened_clip_nothing_cut_while_open_cuts_on_the_transcribers_words_as_it_closes_ahead_of_them(
+    played: tuple[str, ...], by: Trigger
+) -> None:
     # A wake phrase said alone, too brief for the recognizer to say its words before the clip closed.
     async with rigged(Scripted(["hey hands"]), (Heeding("streaming", hearings=hands_words),)) as rig:
         await rig.clip([frame_of(3)], by=by, voices=played)
         await rig.until(lambda: ("resolved", 1) in rig.seen.seen)
-        assert [seen for seen in rig.seen.seen if seen[0] != "opened"] == [("barge_in", 1, 0.0), ("words", "hey hands"), ("resolved", 1)]
+        assert [seen for seen in rig.seen.seen if seen[0] != "opened"] == [
+            ("barge_in", 1, 0.0),
+            ("words", "hey hands"),
+            ("resolved", 1),
+        ]
 
 
 async def test_a_clip_that_cut_while_it_was_open_is_not_cut_again_as_it_closes() -> None:
     async with rigged(Scripted(["stop there"]), (Heeding("streaming", hearings=worded("stop")),)) as rig:
         await rig.clip([frame_of(3)], by="engaged conversation", voices=("charles",))
         await rig.until(lambda: ("resolved", 1) in rig.seen.seen)
-        assert [seen for seen in rig.seen.seen if seen[0] != "opened"] == [("barge_in", 1, 0.0), ("words", "stop there"), ("resolved", 1)]
+        assert [seen for seen in rig.seen.seen if seen[0] != "opened"] == [
+            ("barge_in", 1, 0.0),
+            ("words", "stop there"),
+            ("resolved", 1),
+        ]
 
 
 async def test_a_clip_the_voice_opened_that_the_transcriber_heard_nobody_in_cuts_nothing_as_it_closes() -> None:
@@ -552,7 +655,9 @@ async def test_a_clip_the_voice_opened_that_the_transcriber_heard_nobody_in_cuts
         assert barge_ins(rig) == []
 
 
-async def test_a_clip_the_voice_opened_whose_transcription_does_not_return_is_given_up_on_at_the_bound_and_cuts_nothing() -> None:
+async def test_a_clip_the_voice_opened_whose_transcription_does_not_return_is_given_up_on_at_the_bound_and_cuts_nothing() -> (
+    None
+):
     # Nothing was heard while the clip was open, so hands talks on until its transcription returns: `_closing` cuts on the
     # words of one that does. One that does not is given up on at the bound, the most hands talks on.
     clock, bound, transcriber = VirtualClock(), clipowner.TRANSCRIBING_SECONDS, Scripted([asyncio.Event()])
@@ -567,7 +672,8 @@ async def test_a_clip_the_voice_opened_whose_transcription_does_not_return_is_gi
         assert (clip.facts["transcript"], "cut" in clip.facts, clip.duration_ms) == ("failed", False, bound * 1000)
         # [LAW:no-silent-failure] the owner says it, as the error the system speaks.
         [failed] = rig.run.errors
-        assert failed.processor is rig.owner and failed.error == f"Clip 1 could not be transcribed: nothing after {bound:g} s"
+        assert failed.processor is rig.owner
+        assert failed.error == f"Clip 1 could not be transcribed: nothing after {bound:g} s"
 
 
 async def test_a_transcription_given_up_on_is_not_run_beside_the_next(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -615,7 +721,9 @@ async def test_a_clip_the_hand_opened_was_cut_as_it_opened_so_its_close_cuts_not
         assert voices(given) == ("charles",)
 
 
-async def test_a_turn_that_opens_and_ends_with_no_frame_captured_while_open_is_said_unheard_once_and_the_next_clip_is_numbered_as_ever() -> None:
+async def test_a_turn_that_opens_and_ends_with_no_frame_captured_while_open_is_said_unheard_once_and_the_next_clip_is_numbered_as_ever() -> (
+    None
+):
     async with rigged(Scripted([None])) as rig:
         await rig.frame(rig.gate, frame_of(1))
         await rig.frame(tap(rig.gate), frame_of(2))
@@ -627,7 +735,9 @@ async def test_a_turn_that_opens_and_ends_with_no_frame_captured_while_open_is_s
     assert [(event.facts["turn"], event.facts["fate"]) for event in rig.events("turn.unheard")] == [(0, "sent")]
 
 
-async def test_every_turn_one_write_of_the_gate_ended_is_said_unheard_in_the_order_it_ended_with_no_frame_after_it() -> None:
+async def test_every_turn_one_write_of_the_gate_ended_is_said_unheard_in_the_order_it_ended_with_no_frame_after_it() -> (
+    None
+):
     async with rigged(Scripted([])) as rig:
         await rig.frame(rig.gate, frame_of(1))
         await rig.write(tap(tap(rig.gate)))
@@ -635,7 +745,9 @@ async def test_every_turn_one_write_of_the_gate_ended_is_said_unheard_in_the_ord
     assert rig.seen.ends == [("unheard", 0), ("unheard", 1)]
 
 
-async def test_a_clip_thrown_away_is_said_discarded_and_never_sent_though_a_turn_ended_beside_it_in_the_same_write() -> None:
+async def test_a_clip_thrown_away_is_said_discarded_and_never_sent_though_a_turn_ended_beside_it_in_the_same_write() -> (
+    None
+):
     """The clip open is dropped, and a tap opens and ends, in one write and with no frame after it: the record says in order
     how each ended, so the clip is not taken for the one the totals alone would call sent."""
     async with rigged(Scripted([])) as rig:
@@ -647,7 +759,9 @@ async def test_a_clip_thrown_away_is_said_discarded_and_never_sent_though_a_turn
 
 
 @pytest.mark.parametrize(("fate", "said"), [("sent", "sent"), ("dropped", "discarded")])
-async def test_a_clip_ends_as_the_gate_writes_its_end_and_no_frame_after_it_is_waited_for(fate: Fate, said: str) -> None:
+async def test_a_clip_ends_as_the_gate_writes_its_end_and_no_frame_after_it_is_waited_for(
+    fate: Fate, said: str
+) -> None:
     """[LAW:no-ambient-temporal-coupling] the microphone may never send again: the place it is at went quiet, or its call
     went. The write of the turn's end is the clip's end, and it is resolved on that alone."""
     listener = Heeding("given")
@@ -655,9 +769,14 @@ async def test_a_clip_ends_as_the_gate_writes_its_end_and_no_frame_after_it_is_w
         await rig.clip([frame_of(3)], fate=fate, by="shortcut")
         await rig.until(lambda: ("resolved", 1) in rig.seen.seen)
         assert rig.seen.ends == [(said, 1)]
-        assert listener.given[-1] == ("ended", (Clip(1, "shortcut"), fate, Sound(frame_of(3), frame_of(3), played_with(frame_of(3)))))
+        assert listener.given[-1] == (
+            "ended",
+            (Clip(1, "shortcut"), fate, Sound(frame_of(3), frame_of(3), played_with(frame_of(3)))),
+        )
         # [LAW:nothing-unseen] the clip's event names the gate's turn it was the clip of.
-        assert [(event.facts["clip"], event.facts["turn"], event.facts["fate"]) for event in rig.events("clip")] == [(1, 0, fate)]
+        assert [(event.facts["clip"], event.facts["turn"], event.facts["fate"]) for event in rig.events("clip")] == [
+            (1, 0, fate)
+        ]
 
 
 async def test_a_turn_opened_and_pressed_over_with_no_frame_between_keeps_nothing_the_key_heard_while_up() -> None:
@@ -678,7 +797,9 @@ async def test_a_turn_opened_and_pressed_over_with_no_frame_between_keeps_nothin
         await rig.until(lambda: ("resolved", 1) in rig.seen.seen)
         assert rig.seen.ends == [("unheard", 0), ("sent", 1)]
         # The clip keeps what its press heard, and nothing from before it.
-        assert [given for given in listener.given if given[0] == "opened"] == [("opened", (Clip(1, "shortcut"), Sound(frame_of(2), frame_of(2), played_with(frame_of(2)))))]
+        assert [given for given in listener.given if given[0] == "opened"] == [
+            ("opened", (Clip(1, "shortcut"), Sound(frame_of(2), frame_of(2), played_with(frame_of(2)))))
+        ]
 
 
 async def test_a_clip_open_as_the_pipeline_stops_is_still_one_clip_event_cancelled_with_no_fate() -> None:

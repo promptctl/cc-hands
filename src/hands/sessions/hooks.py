@@ -8,9 +8,50 @@ from typing import get_args, overload
 from loguru import logger
 
 from hands.core.effects import Allow, AllowWith, Approve, Deny, DenyAndInterrupt, HookReply, ModeAfterPlan, Withdraw
-from hands.core.events import Displayed, Ended, EndReason, Hooked, Joined, Located, Occurred, PermissionRequested, Prompted, StartSource, Stopped, ToolFinished, UnknownSource
-from hands.core.occurrences import AutoDenied, CompactTrigger, Compacting, ConfigChanged, ConfigSource, SubagentStarted, SubagentStopped, TaskCompleted, Unrecognised
-from hands.core.session import AskedQuestion, Blocker, Instant, Membership, Mode, Option, PERMISSION_MODES, Permission, Plan, PlanApproved, PromptId, Question, FinishedCall, RequestId, SessionId, UnknownMode
+from hands.core.events import (
+    Displayed,
+    Ended,
+    EndReason,
+    Hooked,
+    Joined,
+    Located,
+    Occurred,
+    PermissionRequested,
+    Prompted,
+    StartSource,
+    Stopped,
+    ToolFinished,
+    UnknownSource,
+)
+from hands.core.occurrences import (
+    AutoDenied,
+    Compacting,
+    CompactTrigger,
+    ConfigChanged,
+    ConfigSource,
+    SubagentStarted,
+    SubagentStopped,
+    TaskCompleted,
+    Unrecognised,
+)
+from hands.core.session import (
+    PERMISSION_MODES,
+    AskedQuestion,
+    Blocker,
+    FinishedCall,
+    Instant,
+    Membership,
+    Mode,
+    Option,
+    Permission,
+    Plan,
+    PlanApproved,
+    PromptId,
+    Question,
+    RequestId,
+    SessionId,
+    UnknownMode,
+)
 from hands.core.status import Stamp
 from hands.core.stopfailure import StopFailed
 from hands.sessions.home import Home
@@ -53,10 +94,20 @@ def parse_hook(raw: bytes, *, home: Home, at: Instant, heard: Stamp, request: Re
     payload = Payload.parse(raw)
     session = payload.session_id()
     # The shim writes the membership file before it posts, so a start reads it.
-    return _parsed(payload, session, lambda: read_membership(home, session), lambda: _located(recorded_membership(home, session)), at, heard, request)
+    return _parsed(
+        payload,
+        session,
+        lambda: read_membership(home, session),
+        lambda: _located(recorded_membership(home, session)),
+        at,
+        heard,
+        request,
+    )
 
 
-def parse_own_hook(raw: bytes, *, pid: int, cwd: Path, at: Instant, heard: Stamp, request: RequestId) -> Hook | PermissionHook:
+def parse_own_hook(
+    raw: bytes, *, pid: int, cwd: Path, at: Instant, heard: Stamp, request: RequestId
+) -> Hook | PermissionHook:
     """A hook of a Claude Code hands started itself, the brain, whose process and directory hands knows: no shim wrote a
     file for it, so it joins, and is found where it works now, by the transcript the hook names. Raises Rejected as
     parse_hook does."""
@@ -70,7 +121,13 @@ def parse_own_hook(raw: bytes, *, pid: int, cwd: Path, at: Instant, heard: Stamp
 
 
 def _parsed(
-    payload: Payload, session: SessionId, membership: Callable[[], Membership], joining: Callable[[], Located | None], at: Instant, heard: Stamp, request: RequestId
+    payload: Payload,
+    session: SessionId,
+    membership: Callable[[], Membership],
+    joining: Callable[[], Located | None],
+    at: Instant,
+    heard: Stamp,
+    request: RequestId,
 ) -> Hook | PermissionHook:
     """[LAW:parse-dont-validate] the one parser of a hook's JSON, whoever posted it: `membership` is the session a start
     joins as, and `joining` where any other hook finds it, as its poster knows them."""
@@ -88,10 +145,14 @@ def _located(recorded: Membership | None) -> Located | None:
     return None if recorded is None else Located(recorded)
 
 
-def _hook(payload: Payload, name: str, session: SessionId, joining: Located | None, happened: Hooked | PermissionRequested) -> Hook | PermissionHook:
+def _hook(
+    payload: Payload, name: str, session: SessionId, joining: Located | None, happened: Hooked | PermissionRequested
+) -> Hook | PermissionHook:
     match happened:
         case PermissionRequested() as asked:
-            return PermissionHook(name, session, joining, payload.optional_text("prompt_id"), payload.text("tool_name"), asked)
+            return PermissionHook(
+                name, session, joining, payload.optional_text("prompt_id"), payload.text("tool_name"), asked
+            )
         case _:
             return Hook(name, session, joining, happened)
 
@@ -111,17 +172,29 @@ def parse_display(raw: bytes, *, at: Instant) -> Displayed:
             raise Rejected(f"hook event {other!r} is not taken here: only MessageDisplay is posted to this route")
 
 
-def _happened(payload: Payload, session: SessionId, at: Instant, heard: Stamp, request: RequestId) -> Hooked | PermissionRequested:
+def _happened(
+    payload: Payload, session: SessionId, at: Instant, heard: Stamp, request: RequestId
+) -> Hooked | PermissionRequested:
     """What a hook of a running session says happened in it."""
     match payload.text("hook_event_name"):
         case "UserPromptSubmit":
             return Prompted(session, at, _mode(payload), _prompt(payload), payload.text("prompt"))
         case "Stop":
-            return Stopped(session, narration(payload, "last_assistant_message"), _mode(payload), _prompt(payload), payload.flag("stop_hook_active"), heard, request)
+            return Stopped(
+                session,
+                narration(payload, "last_assistant_message"),
+                _mode(payload),
+                _prompt(payload),
+                payload.flag("stop_hook_active"),
+                heard,
+                request,
+            )
         case "StopFailure":
             # Fired in place of Stop when the API failed the turn: the turn its prompt_id names is over as at a Stop, never
             # one another Stop hook blocked, and what failed it stands in for a closing reply.
-            failure = StopFailed(narration(payload, "error") or None, narration(payload, "last_assistant_message") or None)
+            failure = StopFailed(
+                narration(payload, "error") or None, narration(payload, "last_assistant_message") or None
+            )
             return Stopped(session, None, _mode(payload), _prompt(payload), False, heard, request, failure)
         case "PermissionRequest":
             return PermissionRequested(session, at, request, called(payload), _mode(payload))
@@ -129,20 +202,39 @@ def _happened(payload: Payload, session: SessionId, at: Instant, heard: Stamp, r
             return ToolFinished(session, at, _ran(payload), _mode(payload))
         # What a hook hands only passes on says happened, in the fields its reference names (code.claude.com/docs/en/hooks).
         case "PermissionDenied":
-            return Occurred(session, AutoDenied(payload.text("tool_name"), payload.text("reason"), payload.mapping("tool_input")))
+            return Occurred(
+                session, AutoDenied(payload.text("tool_name"), payload.text("reason"), payload.mapping("tool_input"))
+            )
         case "SubagentStart":
             return Occurred(session, SubagentStarted(payload.text("agent_type")))
         case "SubagentStop":
-            return Occurred(session, SubagentStopped(payload.text("agent_type"), payload.optional_text("last_assistant_message") or None))
+            return Occurred(
+                session,
+                SubagentStopped(payload.text("agent_type"), payload.optional_text("last_assistant_message") or None),
+            )
         case "TaskCompleted":
-            completed = TaskCompleted(payload.text("task_subject"), payload.optional_text("task_description") or None, payload.optional_text("teammate_name") or None)
+            completed = TaskCompleted(
+                payload.text("task_subject"),
+                payload.optional_text("task_description") or None,
+                payload.optional_text("teammate_name") or None,
+            )
             return Occurred(session, completed)
         case "ConfigChange":
-            return Occurred(session, ConfigChanged(_config_source(payload.text("source")), _path(payload.optional_text("file_path") or None)))
+            return Occurred(
+                session,
+                ConfigChanged(
+                    _config_source(payload.text("source")), _path(payload.optional_text("file_path") or None)
+                ),
+            )
         case "PreCompact":
-            return Occurred(session, Compacting(_trigger(payload.text("trigger")), payload.optional_text("custom_instructions") or None))
+            return Occurred(
+                session,
+                Compacting(_trigger(payload.text("trigger")), payload.optional_text("custom_instructions") or None),
+            )
         case other:
-            raise Rejected(f"hook event {other!r} is not one hands handles; a session that loaded hands' hooks before hands stopped hooking it takes the current ones with /reload-plugins")
+            raise Rejected(
+                f"hook event {other!r} is not one hands handles; a session that loaded hands' hooks before hands stopped hooking it takes the current ones with /reload-plugins"
+            )
 
 
 # A value hands does not know is kept and said, as an unknown permission mode is: a hook hands only passes on is never
@@ -222,7 +314,9 @@ def narration(payload: Payload, key: str) -> str | None:
             # Not refused, as a hook that names no turn is: the prompt_id says which turn ended, and this field only
             # how that turn is narrated. Refusing the hook over the narration would lose the turn's end, so the turn
             # is taken and the loud line says why it will be told without this field.
-            logger.error(f"{payload.fields.get('hook_event_name')} carried {key} as {type(other).__name__}, not a string, so its turn is told without it")
+            logger.error(
+                f"{payload.fields.get('hook_event_name')} carried {key} as {type(other).__name__}, not a string, so its turn is told without it"
+            )
             return None
 
 
@@ -243,7 +337,9 @@ def _mode(payload: Payload) -> Mode | None:
             logger.error(f"{event} carried no permission_mode, so the session keeps the mode it last reported")
             return None
         case (_, other):
-            logger.error(f"{event} carried permission_mode as {type(other).__name__}, not a string, so the session keeps the mode it last reported")
+            logger.error(
+                f"{event} carried permission_mode as {type(other).__name__}, not a string, so the session keeps the mode it last reported"
+            )
             return None
 
 

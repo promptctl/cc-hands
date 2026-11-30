@@ -6,14 +6,27 @@ from contextlib import aclosing
 from typing import cast, get_args
 
 import pytest
-
 from conftest import Contended, events
+
 from hands.core.place import Place
-from hands.virtualclock import VirtualClock
-from hands.voice.clips import Fate, Trigger as TriggerType
-from hands.voice.shortcut import Beginning, Ending, Move
 from hands.sessions.audit import Entry
-from hands.voice.ptt import Arming, Framed, Gate, GateEnded, GateOpened, GateWritten, KeyedAudio, Open, Position, PushToTalk, Resting
+from hands.virtualclock import VirtualClock
+from hands.voice.clips import Fate
+from hands.voice.clips import Trigger as TriggerType
+from hands.voice.ptt import (
+    Arming,
+    Framed,
+    Gate,
+    GateEnded,
+    GateOpened,
+    GateWritten,
+    KeyedAudio,
+    Open,
+    Position,
+    PushToTalk,
+    Resting,
+)
+from hands.voice.shortcut import Beginning, Ending, Move
 from hands.voice.tools import modality_tool
 from hands.voice.trigger import Trigger, by_hand, place_of
 from hands.voice.voiceturn import TurnId
@@ -50,11 +63,19 @@ def test_a_press_is_heard_before_it_means_talk_and_silence_once_it_is_shift() ->
 
 
 def test_every_turn_is_counted_sent_or_thrown_away_and_the_key_rests_after_either() -> None:
-    assert Gate().after("start", "shortcut").after("stop", "shortcut") == Gate(Resting("shortcut"), "desk", ended=("sent",))
-    assert Gate().after("start", "shortcut").after("drop", "shortcut") == Gate(Resting("shortcut"), "desk", ended=("dropped",))
-    assert Gate().after("start", "shortcut").after("timeout", "shortcut") == Gate(Resting("shortcut"), "desk", ended=("sent",))  # sent, as it stood
+    assert Gate().after("start", "shortcut").after("stop", "shortcut") == Gate(
+        Resting("shortcut"), "desk", ended=("sent",)
+    )
+    assert Gate().after("start", "shortcut").after("drop", "shortcut") == Gate(
+        Resting("shortcut"), "desk", ended=("dropped",)
+    )
+    assert Gate().after("start", "shortcut").after("timeout", "shortcut") == Gate(
+        Resting("shortcut"), "desk", ended=("sent",)
+    )  # sent, as it stood
     # A turn ended and the next opened before a frame is captured: the count says the first was sent.
-    assert Gate().after("start", "shortcut").after("stop", "shortcut").after("arm", "shortcut").after("start", "shortcut") == Gate(Open("shortcut"), "desk", ended=("sent",))
+    assert Gate().after("start", "shortcut").after("stop", "shortcut").after("arm", "shortcut").after(
+        "start", "shortcut"
+    ) == Gate(Open("shortcut"), "desk", ended=("sent",))
 
 
 def test_an_engaged_desk_is_heard_between_turns_and_each_turn_ends_back_to_listening() -> None:
@@ -66,20 +87,28 @@ def test_an_engaged_desk_is_heard_between_turns_and_each_turn_ends_back_to_liste
     assert turn.after("stop", "engaged conversation").key == "listening"
     assert engaged.after("arm", "engaged conversation").after("disarm", "engaged conversation").key == "listening"
     # And listens on; the turn the limit sent was opened by the voice.
-    assert turn.after("timeout", "engaged conversation") == Gate(Resting("engaged conversation"), "desk", DESK, ended=("sent",))
+    assert turn.after("timeout", "engaged conversation") == Gate(
+        Resting("engaged conversation"), "desk", DESK, ended=("sent",)
+    )
 
 
 @pytest.mark.parametrize(
     ("position", "after"),
     [(Resting("shortcut"), "up"), (Arming("shortcut", "shortcut"), "arming"), (Open("shortcut"), "down")],
 )
-def test_disengaging_stops_the_desk_listening_and_leaves_a_hands_press_or_turn_to_end_as_it_ends(position: Position, after: str) -> None:
+def test_disengaging_stops_the_desk_listening_and_leaves_a_hands_press_or_turn_to_end_as_it_ends(
+    position: Position, after: str
+) -> None:
     gate = Gate(position, "desk", DESK).after("deafen", "engaged conversation")
     assert (gate.key, gate.listening, gate.position) == (after, frozenset(), position)
 
 
-@pytest.mark.parametrize(("voice", "place"), [("wake word", "desk"), ("engaged conversation", "desk"), ("phone wake word", "phone")])
-def test_a_place_going_deaf_sends_the_clip_its_voice_has_open_and_lets_go_of_the_press_it_armed(voice: Trigger, place: Place) -> None:
+@pytest.mark.parametrize(
+    ("voice", "place"), [("wake word", "desk"), ("engaged conversation", "desk"), ("phone wake word", "phone")]
+)
+def test_a_place_going_deaf_sends_the_clip_its_voice_has_open_and_lets_go_of_the_press_it_armed(
+    voice: Trigger, place: Place
+) -> None:
     listening = Gate(Resting("shortcut"), place, frozenset({place}))
     turn = listening.after("arm", voice).after("start", voice)
     assert turn.took("deafen", voice) == ("stop", "deafen")
@@ -98,7 +127,11 @@ def test_each_place_listens_by_its_own_level_and_neither_moves_the_other() -> No
     assert at_the_phone.moved("desk").key == "listening"
     # And the reverse: the phone listening, the desk not.
     phone_listens = Gate().moved("phone").after("listen", "phone wake word")
-    assert (phone_listens.key, phone_listens.audible(LOUD), phone_listens.phone_level) == ("listening", LOUD, "wake word")
+    assert (phone_listens.key, phone_listens.audible(LOUD), phone_listens.phone_level) == (
+        "listening",
+        LOUD,
+        "wake word",
+    )
     assert phone_listens.moved("desk").key == "up"
     # Either listens on its own, wherever hands is.
     assert Gate().moved("phone").after("listen", "wake word").key == "up"
@@ -111,15 +144,25 @@ def test_a_call_that_comes_or_goes_leaves_the_phone_not_listening_and_the_key_fo
     assert (gate.key, gate.at_phone) == ("listening", "wake word")
     # A call coming where hands already is: the level is the call's, so it starts off, and the key at rest says so.
     moves, again = gate.called("phone")
-    assert (moves, again.key, again.listening, again.refusal("phone wake word"), again.at_phone) == ((), "up", frozenset(), "deaf", "off")
+    assert (moves, again.key, again.listening, again.refusal("phone wake word"), again.at_phone) == (
+        (),
+        "up",
+        frozenset(),
+        "deaf",
+        "off",
+    )
     # Going: hands is at the desk, and the desk's own listening is untouched.
-    assert Gate(Resting("shortcut"), "phone", DESK | PHONE).called("desk") == ((), Gate(Resting("shortcut"), "desk", DESK))
+    assert Gate(Resting("shortcut"), "phone", DESK | PHONE).called("desk") == (
+        (),
+        Gate(Resting("shortcut"), "desk", DESK),
+    )
 
 
 def test_a_turn_opened_at_the_other_place_moves_the_gate_there() -> None:
     gate = Gate().after("start", "phone button")
     assert (gate.key, gate.place) == ("down", "phone")
-    assert gate.hears("phone") and not gate.hears("desk")
+    assert gate.hears("phone")
+    assert not gate.hears("desk")
 
 
 @pytest.mark.parametrize("move", ["arm", "disarm", "stop", "drop", "timeout"])
@@ -132,12 +175,21 @@ def test_the_other_place_cannot_touch_a_turn_but_by_opening_one(move: Move) -> N
 
 def test_leaving_a_place_mid_clip_sends_the_clip_as_it_stands() -> None:
     assert Gate().after("start", "phone button").moved("desk") == Gate(Resting("phone button"), "desk", ended=("sent",))
-    assert Gate().after("arm", "shortcut").moved("phone") == Gate(Resting("shortcut"), "phone")  # no turn open, so none sent
+    assert Gate().after("arm", "shortcut").moved("phone") == Gate(
+        Resting("shortcut"), "phone"
+    )  # no turn open, so none sent
     assert Gate().moved("phone") == Gate(Resting("shortcut"), "phone")
     assert Gate(Open("phone button"), "phone").moved("phone") == Gate(Open("phone button"), "phone")
 
 
-@pytest.mark.parametrize("held", [Gate(Arming("shortcut", "shortcut"), "desk"), Gate().after("start", "shortcut"), Gate(Resting("shortcut"), "desk", DESK).after("arm", "wake word").after("start", "wake word")])
+@pytest.mark.parametrize(
+    "held",
+    [
+        Gate(Arming("shortcut", "shortcut"), "desk"),
+        Gate().after("start", "shortcut"),
+        Gate(Resting("shortcut"), "desk", DESK).after("arm", "wake word").after("start", "wake word"),
+    ],
+)
 def test_a_call_that_comes_never_cuts_off_a_press_or_a_clip_at_the_desk(held: Gate) -> None:
     # The page called again by itself while the user talks at the desk: hands stays, and the phone's first press takes it.
     assert held.called("phone") == ((), held)
@@ -145,10 +197,16 @@ def test_a_call_that_comes_never_cuts_off_a_press_or_a_clip_at_the_desk(held: Ga
 
 
 def test_a_call_that_goes_sends_its_clip_and_one_that_comes_to_a_quiet_desk_takes_hands() -> None:
-    assert Gate().after("start", "phone button").called("desk") == (("stop",), Gate(Resting("phone button"), "desk", ended=("sent",)))
+    assert Gate().after("start", "phone button").called("desk") == (
+        ("stop",),
+        Gate(Resting("phone button"), "desk", ended=("sent",)),
+    )
     assert Gate().after("listen", "wake word").called("phone") == ((), Gate(Resting("shortcut"), "phone", DESK))
     # A press at the place a call leaves is let go, and the gate says so.
-    assert Gate(Arming("phone wake word", "shortcut"), "phone", PHONE).called("desk") == (("disarm",), Gate(Resting("shortcut"), "desk"))
+    assert Gate(Arming("phone wake word", "shortcut"), "phone", PHONE).called("desk") == (
+        ("disarm",),
+        Gate(Resting("shortcut"), "desk"),
+    )
 
 
 def test_every_move_of_the_place_is_recorded_once_by_what_made_it() -> None:
@@ -164,7 +222,8 @@ def test_every_move_of_the_place_is_recorded_once_by_what_made_it() -> None:
         {"before": "desk", "after": "phone", "by": "phone button", "sent": True},
         {"before": "phone", "after": "desk", "by": "call", "sent": False},
     ]
-    assert all(move.outcome == "ok" for move in events(recorded, "place.moved")) and len(recorded) == 2
+    assert all(move.outcome == "ok" for move in events(recorded, "place.moved"))
+    assert len(recorded) == 2
 
 
 @pytest.mark.parametrize("held", [Arming("shortcut", "shortcut"), Open("shortcut")])
@@ -178,7 +237,12 @@ def test_a_hand_at_the_other_place_takes_hands_there_and_sends_the_clip_open_whe
     key = PushToTalk(VirtualClock(), recorded.append)
     key.move("start", "phone button")
     assert key.move("start", "shortcut") == ("stop", "start")
-    assert events(recorded, "place.moved")[-1].facts == {"before": "phone", "after": "desk", "by": "shortcut", "sent": True}
+    assert events(recorded, "place.moved")[-1].facts == {
+        "before": "phone",
+        "after": "desk",
+        "by": "shortcut",
+        "sent": True,
+    }
 
 
 @pytest.mark.parametrize("voice", ["engaged conversation", "wake word", "phone wake word"])
@@ -192,13 +256,20 @@ def test_a_voice_never_takes_hands_to_its_place(voice: Trigger) -> None:
 
 
 @pytest.mark.parametrize(("voice", "hand"), [("wake word", "shortcut"), ("phone wake word", "phone button")])
-def test_a_voice_arms_only_where_hands_is_and_listens_with_nothing_pressed_or_open(voice: Trigger, hand: Trigger) -> None:
+def test_a_voice_arms_only_where_hands_is_and_listens_with_nothing_pressed_or_open(
+    voice: Trigger, hand: Trigger
+) -> None:
     place = place_of(voice)
     listening = Gate(Resting("shortcut"), place, frozenset({place}))
     armed = listening.after("arm", voice)
     assert (listening.refusal(voice), armed.key, armed.after("start", voice).key) == (None, "arming", "down")
     # Deaf, or with a press or a turn open, the voice arms nothing, and the gate says why.
-    for refused, why in ((Gate(Resting("shortcut"), place), "deaf"), (armed, "busy"), (Gate(Arming(hand, "shortcut"), place), "busy"), (Gate(Open(hand), place), "busy")):
+    for refused, why in (
+        (Gate(Resting("shortcut"), place), "deaf"),
+        (armed, "busy"),
+        (Gate(Arming(hand, "shortcut"), place), "busy"),
+        (Gate(Open(hand), place), "busy"),
+    ):
         assert (refused.refusal(voice), refused.took("arm", voice), refused.after("arm", voice)) == (why, (), refused)
     other: Place = "phone" if place == "desk" else "desk"
     assert Gate(Resting("shortcut"), other, frozenset({place})).refusal(voice) == "elsewhere"
@@ -210,13 +281,16 @@ def test_a_voice_starts_only_what_it_armed(voice: Trigger, hand: Trigger) -> Non
     listening = Gate(Resting("shortcut"), place, frozenset({place}))
     # What nobody armed, what a hand armed, and a hand's open clip: none is the voice's to start.
     for unarmed in (listening, listening.after("arm", hand), Gate(Resting("shortcut"), place), Gate(Open(hand), place)):
-        assert unarmed.took("start", voice) == () and unarmed.after("start", voice) == unarmed
+        assert unarmed.took("start", voice) == ()
+        assert unarmed.after("start", voice) == unarmed
     if place == "desk":
         assert listening.after("arm", "engaged conversation").took("start", voice) == ()
 
 
 @pytest.mark.parametrize(("voice", "hand"), [("wake word", "shortcut"), ("phone wake word", "phone button")])
-def test_a_hands_arm_or_start_sends_the_clip_another_trigger_has_open_and_a_hands_own_goes_on(voice: Trigger, hand: Trigger) -> None:
+def test_a_hands_arm_or_start_sends_the_clip_another_trigger_has_open_and_a_hands_own_goes_on(
+    voice: Trigger, hand: Trigger
+) -> None:
     place = place_of(voice)
     wake = Gate(Resting("shortcut"), place, frozenset({place})).after("arm", voice).after("start", voice)
     taken = wake.after("start", hand)
@@ -225,10 +299,15 @@ def test_a_hands_arm_or_start_sends_the_clip_another_trigger_has_open_and_a_hand
     # The voice's own end now ends nothing, and the hand's ends its clip.
     assert (taken.took("stop", voice), taken.took("stop", hand)) == ((), ("stop",))
     # The same trigger's press over its own clip goes on with it.
-    assert taken.took("start", hand) == () and taken.after("start", hand) == taken
+    assert taken.took("start", hand) == ()
+    assert taken.after("start", hand) == taken
     # A press over the voice's clip sends it, then arms.
     pressed = wake.after("arm", hand)
-    assert (wake.took("arm", hand), pressed.position, pressed.ended) == (("stop", "arm"), Arming(hand, voice), ("sent",))
+    assert (wake.took("arm", hand), pressed.position, pressed.ended) == (
+        ("stop", "arm"),
+        Arming(hand, voice),
+        ("sent",),
+    )
     # A hand's press takes the arming a voice made, which the voice then cannot start.
     armed = Gate(Resting("shortcut"), place, frozenset({place})).after("arm", voice).after("arm", hand)
     assert (armed.position, armed.took("start", voice)) == (Arming(hand, "shortcut"), ())
@@ -252,7 +331,8 @@ def test_a_clip_is_ended_by_the_trigger_that_opened_it_once() -> None:
         for how in get_args(Ending):
             assert wake.after(how, ender) == wake
     sent = wake.after("stop", "phone wake word")
-    assert sent.turn == wake.turn + 1 and sent.took("stop", "phone wake word") == ()
+    assert sent.turn == wake.turn + 1
+    assert sent.took("stop", "phone wake word") == ()
 
 
 @pytest.mark.parametrize("ending", ["stop", "timeout"])
@@ -297,12 +377,14 @@ def test_no_move_by_any_trigger_loses_a_turn_makes_a_clip_two_triggers_or_lets_a
         context = (gate, move, by, after)
         grew = len(after.ended) - len(gate.ended)
         # The record only grows, by the turns the moves ended, and each ending move is one of them.
-        assert after.ended[: len(gate.ended)] == gate.ended and grew in (0, 1), context
+        assert after.ended[: len(gate.ended)] == gate.ended, context
+        assert grew in (0, 1), context
         assert grew == sum(1 for made in moves if made in get_args(Ending)), context
         # A turn open before is open after only as the same turn of the same trigger; otherwise it was ended, once.
         match gate.position, after.position:
             case Open(by=was), Open(by=now) if after.turn == gate.turn:
-                assert was == now and grew == 0, context
+                assert was == now, context
+                assert grew == 0, context
             case Open(), _:
                 assert grew == 1, context
             case _:
@@ -323,7 +405,8 @@ def test_no_move_by_any_trigger_loses_a_turn_makes_a_clip_two_triggers_or_lets_a
         if "start" in moves:
             assert after.position == Open(by), context
         if "arm" in moves:
-            assert isinstance(after.position, Arming) and after.position.by == by, context
+            assert isinstance(after.position, Arming), context
+            assert after.position.by == by, context
         # A voice moves neither the hand's press nor the hand's clip, and starts only what it armed.
         if not by_hand(by):
             match gate.position:
@@ -334,7 +417,9 @@ def test_no_move_by_any_trigger_loses_a_turn_makes_a_clip_two_triggers_or_lets_a
             if "start" in moves:
                 assert gate.position == Arming(by, gate.opened), context
         # The key at rest follows what listens; it says nothing a place does not.
-        assert (after.key == "listening") == (isinstance(after.position, Resting) and after.place in after.listening), context
+        assert (after.key == "listening") == (isinstance(after.position, Resting) and after.place in after.listening), (
+            context
+        )
 
 
 def test_the_gate_tells_those_who_watch_each_turn_it_opens_and_ends_in_order_and_what_ended_it() -> None:
@@ -366,7 +451,9 @@ def test_the_gate_tells_those_who_watch_each_turn_it_opens_and_ends_in_order_and
     assert len(told) == 8
 
 
-def test_a_place_going_deaf_ends_the_turn_its_voice_has_open_as_the_level_and_the_level_is_recorded_whoever_changed_it() -> None:
+def test_a_place_going_deaf_ends_the_turn_its_voice_has_open_as_the_level_and_the_level_is_recorded_whoever_changed_it() -> (
+    None
+):
     recorded: list[Entry] = []
     key = PushToTalk(VirtualClock(), recorded.append)
     told: list[GateOpened | GateEnded] = []
@@ -398,23 +485,26 @@ def test_every_turn_the_gate_opens_is_ended_once_before_the_next_opens_whatever_
         key.watch(told.append)
         for move, by in sequence:
             if move == "go":
-                key.go(by)  # type: ignore[arg-type]
+                key.go(by)
             elif move in get_args(Ending):
-                key.end(key.gate.turn, move, by)  # type: ignore[arg-type]
+                key.end(key.gate.turn, move, by)
             else:
-                key.move(move, by)  # type: ignore[arg-type]
+                key.move(move, by)
         # Openings and endings alternate, numbered as the gate numbers them, and the open one is the last told.
         expected = 0
         open_now = False
         for each in told:
             match each:
                 case GateOpened(turn=turn):
-                    assert not open_now and turn == expected, (sequence, told)
+                    assert not open_now, (sequence, told)
+                    assert turn == expected, (sequence, told)
                     open_now = True
                 case GateEnded(turn=turn):
-                    assert open_now and turn == expected, (sequence, told)
+                    assert open_now, (sequence, told)
+                    assert turn == expected, (sequence, told)
                     open_now, expected = False, expected + 1
-        assert open_now == key.gate.turn_open and len(key.gate.ended) == expected, (sequence, told)
+        assert open_now == key.gate.turn_open, (sequence, told)
+        assert len(key.gate.ended) == expected, (sequence, told)
 
 
 def test_the_way_the_user_talks_sets_whether_they_can_see_a_screen() -> None:
@@ -484,7 +574,9 @@ async def frames(key: PushToTalk, count: int) -> list[Gate | KeyedAudio]:
     """The first `count` items of the pipeline's input from `key`, in order: each audio frame, and the gate of each
     write, since every Pipecat frame carries its own id, so no two compare equal."""
     async with aclosing(key.frames()) as received:
-        return [written.gate if isinstance(written := await anext(received), GateWritten) else written for _ in range(count)]
+        return [
+            written.gate if isinstance(written := await anext(received), GateWritten) else written for _ in range(count)
+        ]
 
 
 def framed(captured: Framed | None) -> Framed:
@@ -493,7 +585,9 @@ def framed(captured: Framed | None) -> Framed:
     return captured
 
 
-async def test_the_pipeline_receives_each_gate_write_ahead_of_every_frame_captured_under_it_and_only_where_hands_is() -> None:
+async def test_the_pipeline_receives_each_gate_write_ahead_of_every_frame_captured_under_it_and_only_where_hands_is() -> (
+    None
+):
     key = PushToTalk(VirtualClock(), lambda _: None)
     desk = framed(key.captured("desk", LOUD, LOUD, None, 16000, 1))
     key.move("start", "shortcut")
@@ -501,10 +595,18 @@ async def test_the_pipeline_receives_each_gate_write_ahead_of_every_frame_captur
     assert key.captured("phone", LOUD, LOUD, None, 16000, 1) is None
     talking = framed(key.captured("desk", LOUD, LOUD, None, 16000, 1))
     key.end(key.gate.turn, "stop", "shortcut")
-    assert await frames(key, 4) == [desk.frame, Gate(Open("shortcut")), talking.frame, Gate(Resting("shortcut"), ended=("sent",))]
+    assert await frames(key, 4) == [
+        desk.frame,
+        Gate(Open("shortcut")),
+        talking.frame,
+        Gate(Resting("shortcut"), ended=("sent",)),
+    ]
     # Each frame comes back with the gate it was captured under, muted as that gate mutes it: silence with the key up,
     # intact while it is down.
-    assert [(each.gate, each.frame.audio) for each in (desk, talking)] == [(Gate(), QUIET), (Gate(Open("shortcut")), LOUD)]
+    assert [(each.gate, each.frame.audio) for each in (desk, talking)] == [
+        (Gate(), QUIET),
+        (Gate(Open("shortcut")), LOUD),
+    ]
 
 
 class HeldInside:
@@ -528,7 +630,9 @@ class HeldInside:
         self._lock.__exit__()
 
 
-async def test_a_frame_captured_as_the_gate_is_written_is_delivered_under_the_gate_it_was_captured_under_and_ahead_of_the_write() -> None:
+async def test_a_frame_captured_as_the_gate_is_written_is_delivered_under_the_gate_it_was_captured_under_and_ahead_of_the_write() -> (
+    None
+):
     """[LAW:no-ambient-temporal-coupling] the desk's capture thread frames a buffer as the loop writes the gate: the
     write waits for the frame to be enqueued, so the frame is delivered ahead of it, muted as the gate it was captured
     under mutes it. A write that does not wait is delivered first; a capture that does not take the lock never gets
@@ -536,7 +640,9 @@ async def test_a_frame_captured_as_the_gate_is_written_is_delivered_under_the_ga
     held = HeldInside()
     key = PushToTalk(VirtualClock(), lambda _: None, lock=lambda: held)
     captured: list[Framed | None] = []
-    capture = threading.Thread(target=lambda: captured.append(key.captured("desk", LOUD, LOUD, None, 16000, 1)), daemon=True)
+    capture = threading.Thread(
+        target=lambda: captured.append(key.captured("desk", LOUD, LOUD, None, 16000, 1)), daemon=True
+    )
     capture.start()
     try:
         held.inside.wait()

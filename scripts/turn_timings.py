@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
-from turns import RECORDINGS, Posted, Recording, StatusSet, Written  # noqa: E402  [LAW:one-source-of-truth] the recordings' reader
+from turns import RECORDINGS, Posted, Recording, StatusSet, Written
 
 
 def _hooks(recording: Recording, event: str) -> list[Posted]:
@@ -26,12 +26,32 @@ def timings(recording: Recording) -> dict[str, list[float]]:
             # Words sent into a running turn: that turn's, not one it opens.
             continue
         opened.add(prompt)
-        gaps["record"] += [next(line.at for line in recording if isinstance(line, Written) and line.record.get("type") == "user" and line.record.get("promptId") == prompt) - hook.at]
+        gaps["record"] += [
+            next(
+                line.at
+                for line in recording
+                if isinstance(line, Written)
+                and line.record.get("type") == "user"
+                and line.record.get("promptId") == prompt
+            )
+            - hook.at
+        ]
         gaps["busy"] += [min((at - hook.at for at in busy), key=abs)]
     for stop in _hooks(recording, "Stop"):
         prompt = stop.body["prompt_id"]
-        gaps["stop"] += [next(line.at for line in recording if isinstance(line, Written) and line.at >= stop.at and line.record.get("subtype") == "stop_hook_summary") - stop.at]
-        gaps["display"] += [max(line.at for line in _hooks(recording, "MessageDisplay") if line.body["prompt_id"] == prompt) - stop.at]
+        gaps["stop"] += [
+            next(
+                line.at
+                for line in recording
+                if isinstance(line, Written)
+                and line.at >= stop.at
+                and line.record.get("subtype") == "stop_hook_summary"
+            )
+            - stop.at
+        ]
+        gaps["display"] += [
+            max(line.at for line in _hooks(recording, "MessageDisplay") if line.body["prompt_id"] == prompt) - stop.at
+        ]
     return gaps
 
 

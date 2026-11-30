@@ -34,7 +34,8 @@ from loguru import logger
 
 if TYPE_CHECKING:
     # Defined only in loguru's type stubs.
-    from loguru import Message, Record as LogRecord
+    from loguru import Message
+    from loguru import Record as LogRecord
 
 from hands.core.effects import Input, Type
 from hands.core.session import SessionId
@@ -179,7 +180,6 @@ class Announced:
     via: Literal["speech", "screen"]
 
 
-
 # Where a cue went: the phone, the desk's speaker, or nowhere, with no desk speaker attached to play it on.
 Played = Literal["phone", "desk", "unattached"]
 
@@ -195,9 +195,6 @@ class Cued:
     played: Played
 
 
-
-
-
 RefocusOutcome = Literal["moved", "ended", "failed"]
 
 
@@ -210,8 +207,6 @@ class Refocused:
     session: SessionId
     outcome: RefocusOutcome
     failed: str | None
-
-
 
 
 @dataclass(frozen=True)
@@ -313,7 +308,7 @@ def level(entry: Entry) -> Level:
     warning; an exchange the API refused or never answered, whose stream hands could not read, or whose copy broke off."""
     # [LAW:one-source-of-truth] the one place a line is judged an error, so a reader finds every error by one field and
     # never by an "error" deep in a body the API sent. [LAW:types-are-the-program] every kind of line is named here,
-    # so a record added to Entry is judged here before pyright passes, rather than read as info by default.
+    # so a record added to Entry is judged here before pyrefly passes, rather than read as info by default.
     match entry:
         case Logged(level=logged):
             return logged
@@ -332,8 +327,18 @@ def level(entry: Entry) -> Level:
         case LoginReported(expired=expired):
             return "info" if expired is None else "warning"
         case (
-            Typing() | TypingConfirmed() | Exported() | CopiesLost()
-            | Transcribed() | ClipHeard() | Replied() | BargeIn() | UserTurn() | Announced() | Cued() | Rolled()
+            Typing()
+            | TypingConfirmed()
+            | Exported()
+            | CopiesLost()
+            | Transcribed()
+            | ClipHeard()
+            | Replied()
+            | BargeIn()
+            | UserTurn()
+            | Announced()
+            | Cued()
+            | Rolled()
         ):
             return "info"
         case _:
@@ -408,7 +413,11 @@ class AuditLog:
                 bases = segments(self._directory)
                 active = max(bases, default=0)
                 size = _size(segment(self._directory, active))
-                rolled = Rolled(active + size, tuple(bases[:-1])) if size > 0 and size + len(line) > self._segment_bytes else None
+                rolled = (
+                    Rolled(active + size, tuple(bases[:-1]))
+                    if size > 0 and size + len(line) > self._segment_bytes
+                    else None
+                )
                 if rolled is not None:
                     active, line = rolled.base, _stamped(_body(rolled), at) + line
                 # Opened for each line, so a line is on disk when record returns.
@@ -420,7 +429,9 @@ class AuditLog:
         except OSError as error:
             # [LAW:no-silent-failure] said on the terminal alone: written to the log, it would go back to the log that
             # just failed, and the sink writing it would be logging from inside itself.
-            logger.bind(**{_UNLOGGED: True}).warning(f"the audit log {self._directory} failed at a {type(entry).__name__} line: {error}")
+            logger.bind(**{_UNLOGGED: True}).warning(
+                f"the audit log {self._directory} failed at a {type(entry).__name__} line: {error}"
+            )
 
 
 @contextmanager
@@ -471,7 +482,10 @@ def encoded(value: object) -> dict[str, object]:
     # [LAW:dataflow-not-control-flow] one encoding for every entry, event, and effect, so a new variant needs no code here.
     if not is_dataclass(value) or isinstance(value, type):
         raise TypeError(f"an audit entry is a dataclass, not {type(value).__name__}")
-    return {"type": type(value).__name__, **{field.name: jsonable(getattr(value, field.name)) for field in fields(value)}}
+    return {
+        "type": type(value).__name__,
+        **{field.name: jsonable(getattr(value, field.name)) for field in fields(value)},
+    }
 
 
 def jsonable(value: object) -> object:
@@ -536,7 +550,11 @@ def logged_to(record: Record, shown: "Callable[[LogRecord], bool]") -> int:
     def sink(message: "Message") -> None:
         logged = message.record
         exception = logged["exception"]
-        detail = "" if exception is None or exception.value is None else f": {type(exception.value).__name__}: {exception.value}"
+        detail = (
+            ""
+            if exception is None or exception.value is None
+            else f": {type(exception.value).__name__}: {exception.value}"
+        )
         record(
             Logged(
                 level="error" if logged["level"].no >= error else "warning",

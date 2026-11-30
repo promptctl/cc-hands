@@ -1,4 +1,3 @@
-# pyright: basic, reportAttributeAccessIssue=false
 # [LAW:types-are-the-program] exception: PyObjC ships no type stubs and loads its names lazily, so a static check
 # cannot see them.
 """The system's audio devices, from CoreAudio: the defaults and the names of those there are, and word when they change.
@@ -46,7 +45,11 @@ _INTERNAL_SPEAKERS = int.from_bytes(b"ispk")
 def hardware() -> Hardware:
     """The default devices, and how to find a device by name. The devices are listed and named only when a side names
     one: reading them is no part of following the defaults, and a device mid-teardown can fail the read."""
-    return Hardware(DefaultDevices(_device(_INPUT), _device(_OUTPUT)), partial(_found, _INPUT_STREAMS), partial(_found, _OUTPUT_STREAMS))
+    return Hardware(
+        DefaultDevices(_device(_INPUT), _device(_OUTPUT)),
+        partial(_found, _INPUT_STREAMS),
+        partial(_found, _OUTPUT_STREAMS),
+    )
 
 
 def _found(scope: object, name: str) -> int | None:
@@ -129,7 +132,10 @@ def _on_source(read: _Read, address: object, source: int, device: int) -> bool:
 
 def _built_ins(read: _Read) -> BuiltIns:
     """The Mac's own microphone and speakers, by the data source each device is on as `read` reads it."""
-    return BuiltIns(partial(_on_source, read, _INPUT_SOURCE, _INTERNAL_MICROPHONE), partial(_on_source, read, _OUTPUT_SOURCE, _INTERNAL_SPEAKERS))
+    return BuiltIns(
+        partial(_on_source, read, _INPUT_SOURCE, _INTERNAL_MICROPHONE),
+        partial(_on_source, read, _OUTPUT_SOURCE, _INTERNAL_SPEAKERS),
+    )
 
 
 BUILT_INS = _built_ins(_read)
@@ -185,7 +191,10 @@ def device_changes(changed: Callable[[], object]) -> Iterator[None]:
     listening: list[tuple[str, object]] = []
     try:
         for name, address in _LISTENED:
-            _check(CoreAudio.AudioObjectAddPropertyListener(_SYSTEM, address, _listener, token), "listen for changes to the audio devices")
+            _check(
+                CoreAudio.AudioObjectAddPropertyListener(_SYSTEM, address, _listener, token),
+                "listen for changes to the audio devices",
+            )
             listening.append((name, address))
         yield
     finally:

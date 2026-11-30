@@ -1,10 +1,9 @@
-# pyright: basic, reportAttributeAccessIssue=false
 """LaunchServices held to the real lsappinfo (lsappinfo of macOS 26): the app it reads in front is the app AppKit knows."""
 
 import AppKit
 import pytest
-
 from conftest import spawned_on
+
 from hands.clock import SYSTEM
 from hands.sessions.launchservices import Launched, LaunchServices
 

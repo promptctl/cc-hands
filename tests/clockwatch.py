@@ -29,9 +29,9 @@ from pathlib import Path
 from types import CodeType
 
 import pytest
+from test_clock_boundary import offenders, reached, written
 
 from hands.clock import SystemClock
-from test_clock_boundary import offenders, reached, written
 
 # The clock's own tests, which prove the adapter against the machine it reads, and the two checks', whose samples
 # reach it: their reaches are the adapter's, not a test's.
@@ -118,7 +118,6 @@ TO_MOVE = frozenset({
     "test_tail.py",
     "test_talking_over.py",
     "test_tap.py",
-    "test_timeouts.py",
     "test_tool_runs.py",
     "test_transcript.py",
     "test_transcription_weights.py",
@@ -139,8 +138,12 @@ TO_MOVE = frozenset({
 })  # fmt: skip
 
 REAL_CLAUDE_CODE = "it runs a real Claude Code, and nothing tells it when Claude Code has done what it waits on"
-REAL_CHROME = "its verdict waits on a real Chrome drawing the pages on the machine's time, as the routes behind them run on it"
-REAL_WHISPER = "numba compiles the real Whisper's word timing as the model loads, and times each compile by the machine's clock"
+REAL_CHROME = (
+    "its verdict waits on a real Chrome drawing the pages on the machine's time, as the routes behind them run on it"
+)
+REAL_WHISPER = (
+    "numba compiles the real Whisper's word timing as the model loads, and times each compile by the machine's clock"
+)
 
 # [LAW:no-ambient-temporal-coupling] exception: test modules that test hands against a real party that runs on the
 # machine's time, each with why a clock the test advances cannot stand in for it. They are never moved, and a run that
@@ -163,7 +166,17 @@ PERMANENT = {
 }  # fmt: skip
 
 # Facilities the code scan finds in tests/, as it names them.
-SCANNED = frozenset({"datetime.datetime.now()", "datetime.datetime.utcnow()", "datetime.datetime.today()", "datetime.date.today()", ".acquire(timeout=)", ".acquire(seconds)", ".get(timeout=)"})
+SCANNED = frozenset(
+    {
+        "datetime.datetime.now()",
+        "datetime.datetime.utcnow()",
+        "datetime.datetime.today()",
+        "datetime.date.today()",
+        ".acquire(timeout=)",
+        ".acquire(seconds)",
+        ".get(timeout=)",
+    }
+)
 
 # The machine's time, ids, and randomness, each read by the module function a test or a library calls.
 FACILITIES: dict[str, tuple[object, tuple[str, ...]]] = {
@@ -178,7 +191,13 @@ FACILITIES: dict[str, tuple[object, tuple[str, ...]]] = {
 GIVEN = {"time.localtime": 0, "time.gmtime": 0, "time.ctime": 0, "time.asctime": 0, "time.strftime": 1}
 
 # Waits handed their seconds at a place or by a keyword, which wait on none when handed none: a sleep of none is a yield.
-POLLED = {"time.sleep": (0, "secs"), "threading.Timer": (1, "interval"), "SystemClock.sleep": (1, "seconds"), "SystemClock.sleep_blocking": (1, "seconds"), "SystemClock.take": (2, "seconds")}
+POLLED = {
+    "time.sleep": (0, "secs"),
+    "threading.Timer": (1, "interval"),
+    "SystemClock.sleep": (1, "seconds"),
+    "SystemClock.sleep_blocking": (1, "seconds"),
+    "SystemClock.take": (2, "seconds"),
+}
 
 # Waits handed a timeout, each with the place its timeout is passed: one reach when it waits, and none when it polls with
 # a timeout of none, whatever clock it reads inside, as a Semaphore's reads Python's even to poll, which is how a thread
@@ -197,7 +216,14 @@ ORIGIN: contextvars.ContextVar[str] = contextvars.ContextVar("clockwatch.origin"
 class Watch:
     """The record of one run: each module under `tests` with the facilities its run reached."""
 
-    def __init__(self, tests: Path, patch: pytest.MonkeyPatch, to_move: frozenset[str], permanent: Mapping[str, str], outside: Callable[[pytest.Item], bool]) -> None:
+    def __init__(
+        self,
+        tests: Path,
+        patch: pytest.MonkeyPatch,
+        to_move: frozenset[str],
+        permanent: Mapping[str, str],
+        outside: Callable[[pytest.Item], bool],
+    ) -> None:
         self.tests = tests
         # Every module that may reach the machine's time, held to move or for good: a run that sees any other reach it fails.
         self.held = to_move.union(permanent)
@@ -237,12 +263,16 @@ class Watch:
         pytest's own frame directly through anything but a test or a fixture of the item's own, as a hook or a finalizer
         is. A task or a thread, entered from the event loop or the thread's start, is the code that started it. None
         with no frame under tests/."""
-        frame, innermost, harness = sys._getframe(), "", False  # pyright: ignore[reportPrivateUsage]
+        frame, innermost, harness = sys._getframe(), "", False
         while frame is not None and (module := self._module(frame.f_code.co_filename)) is not None:
             if module:
                 innermost = innermost or module
                 caller = frame.f_back
-                harness = caller is not None and self._module(caller.f_code.co_filename) is None and frame.f_code not in self._tests
+                harness = (
+                    caller is not None
+                    and self._module(caller.f_code.co_filename) is None
+                    and frame.f_code not in self._tests
+                )
             frame = frame.f_back
         return (innermost, harness) if innermost else None
 
@@ -255,7 +285,15 @@ class Watch:
         innermost, harness = entered
         return innermost if harness else ORIGIN.get(innermost)
 
-    def _through(self, facility: str, charged: Callable[[], str | None], function: Callable[..., object], /, *args: object, **kwargs: object) -> object:
+    def _through(
+        self,
+        facility: str,
+        charged: Callable[[], str | None],
+        function: Callable[..., object],
+        /,
+        *args: object,
+        **kwargs: object,
+    ) -> object:
         """`function` called, as a reach of `facility` by the module `charged` names unless it is made inside another
         facility: a uuid4 reads os.urandom and an Event's wait a Condition's, and the reach is the call the test made,
         not its parts. Only the outer call walks the stack."""
@@ -276,8 +314,16 @@ class Watch:
 
         @functools.wraps(function)
         def reached(*args: object, **kwargs: object) -> object:
-            reads = (given is None or len(args) <= given or args[given] is None) and (polled is None or (args[polled[0]] if len(args) > polled[0] else kwargs.get(polled[1])) != 0)
-            return self._through(facility, functools.partial(self._charged, carried) if reads else lambda: None, function, *args, **kwargs)
+            reads = (given is None or len(args) <= given or args[given] is None) and (
+                polled is None or (args[polled[0]] if len(args) > polled[0] else kwargs.get(polled[1])) != 0
+            )
+            return self._through(
+                facility,
+                functools.partial(self._charged, carried) if reads else lambda: None,
+                function,
+                *args,
+                **kwargs,
+            )
 
         return reached
 
@@ -289,7 +335,14 @@ class Watch:
             timeout = args[at] if len(args) > at else kwargs.get(keyword)
             # A wait of no seconds is a poll, as a sleep of none is a yield: it waits on no time.
             waits = isinstance(timeout, int | float) and timeout > 0
-            return self._through(facility, functools.partial(self._charged, False) if waits else lambda: None, method, owner, *args, **kwargs)
+            return self._through(
+                facility,
+                functools.partial(self._charged, False) if waits else lambda: None,
+                method,
+                owner,
+                *args,
+                **kwargs,
+            )
 
         return waited
 
@@ -309,7 +362,9 @@ class Watch:
                 originals[id(original)] = self.wrap(f"{name}.{function}", original, carried=False)
                 patch.setattr(module, function, originals[id(original)])
         for method in ("now", "wall", "sleep", "call_at", "timeout", "token", "uuid", "sleep_blocking", "take"):
-            patch.setattr(SystemClock, method, self.wrap(f"SystemClock.{method}", getattr(SystemClock, method), carried=True))
+            patch.setattr(
+                SystemClock, method, self.wrap(f"SystemClock.{method}", getattr(SystemClock, method), carried=True)
+            )
         for facility, (owner, method, at, keyword) in TIMED.items():
             patch.setattr(owner, method, self.timed(facility, getattr(owner, method), at, keyword))
         timer = threading.Timer.__init__
@@ -318,13 +373,15 @@ class Watch:
 
         def started(thread: threading.Thread) -> None:
             # The instance's run, which a subclass's override is, made to carry the origin of the code starting it.
-            thread.run = self.carrying(thread.run)  # pyright: ignore[reportAttributeAccessIssue]
+            thread.run = self.carrying(thread.run)
             start(thread)
 
         patch.setattr(threading.Thread, "start", started)
         submit = ThreadPoolExecutor.submit
 
-        def submitted(pool: ThreadPoolExecutor, fn: Callable[..., object], /, *args: object, **kwargs: object) -> Future[object]:
+        def submitted(
+            pool: ThreadPoolExecutor, fn: Callable[..., object], /, *args: object, **kwargs: object
+        ) -> Future[object]:
             return submit(pool, self.carrying(fn), *args, **kwargs)
 
         patch.setattr(ThreadPoolExecutor, "submit", submitted)
@@ -346,9 +403,14 @@ class Watch:
             return (yield)
         self._ran.add(module)
         if isinstance(item, pytest.Function):
-            functions: list[Callable[..., object]] = [item.function]  # pyright: ignore[reportUnknownMemberType]
+            functions: list[Callable[..., object]] = [item.function]
             # A fixture of a wider scope is set up and torn down for whichever test comes first or last: the harness's.
-            functions += (definition.func for definitions in item._fixtureinfo.name2fixturedefs.values() for definition in definitions if definition.scope == "function")  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
+            functions += (
+                definition.func
+                for definitions in item._fixtureinfo.name2fixturedefs.values()
+                for definition in definitions
+                if definition.scope == "function"
+            )
             self._tests.update(code for function in functions for code in layers(function))
         token = ORIGIN.set(module)
         try:
@@ -376,14 +438,18 @@ class Watch:
         whole = session.exitstatus == 0 and not self._skipped and not self._deselected and modules <= self._ran
         for module, found in scanned(self.tests).items():
             self.record[module] |= found
-        self.new, self.stale = verdict({module: found for module, found in dict(self.record).items() if found}, self.held, whole)
+        self.new, self.stale = verdict(
+            {module: found for module, found in dict(self.record).items() if found}, self.held, whole
+        )
         # Only a run that would pass fails for the watch: an interrupted or empty one keeps its own status.
         if (self.new or self.stale or self.unmarked) and session.exitstatus == pytest.ExitCode.OK:
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
     def pytest_terminal_summary(self, terminalreporter: pytest.TerminalReporter) -> None:
         if self.new:
-            terminalreporter.section("reached the machine's time, in neither TO_MOVE nor PERMANENT (tests/clockwatch.py)", red=True)
+            terminalreporter.section(
+                "reached the machine's time, in neither TO_MOVE nor PERMANENT (tests/clockwatch.py)", red=True
+            )
             for module, facilities in sorted(self.new.items()):
                 terminalreporter.line(f"{module}: {sorted(facilities)}")
         if self.stale:
@@ -408,7 +474,9 @@ def verdict(record: dict[str, set[str]], held: frozenset[str], whole: bool) -> t
     """Each module a run saw reach the machine's time that is not `held`, with what it reached, and, from a run of the
     whole suite, each held that never did. A part of the suite sees only its part's reaches, so only the whole
     can prove an entry stale."""
-    return {module: found for module, found in record.items() if module not in held}, set(held - record.keys()) if whole else set()
+    return {module: found for module, found in record.items() if module not in held}, set(
+        held - record.keys()
+    ) if whole else set()
 
 
 def layers(function: Callable[..., object]) -> Iterator[CodeType]:
@@ -429,11 +497,15 @@ def scanned(tests: Path) -> dict[str, set[str]]:
     for path in tests.rglob("*.py"):
         if (module := path.relative_to(tests).as_posix()) not in exempt:
             source = path.read_text()
-            found.setdefault(module, set()).update(written(source) | (reached(source) if module.startswith("fixtures/") else set()))
+            found.setdefault(module, set()).update(
+                written(source) | (reached(source) if module.startswith("fixtures/") else set())
+            )
     return {module: facilities for module, facilities in found.items() if facilities}
 
 
-def register(config: pytest.Config, to_move: frozenset[str], permanent: Mapping[str, str], outside: Callable[[pytest.Item], bool]) -> None:
+def register(
+    config: pytest.Config, to_move: frozenset[str], permanent: Mapping[str, str], outside: Callable[[pytest.Item], bool]
+) -> None:
     """The watch on this run, holding the modules `to_move` and the ones `permanent` holds for good, whose tests must each be
     one `outside` says needs the outside."""
     if both := sorted(to_move & permanent.keys()):

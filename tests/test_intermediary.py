@@ -9,30 +9,47 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from conftest import new_sessions
+from served import every_act
 
-from hands.virtualclock import VirtualClock
 from hands.core.session import SessionId
 from hands.core.wire import Exchanged, MainTurn, Unreached
 from hands.sessions.audit import SEGMENT_GLOB, AuditLog, Transcribed, segment
-from hands.sessions.wide import annotate, begun, fail, root, unit
 from hands.sessions.home import Home
 from hands.sessions.registry import Sessions
+from hands.sessions.wide import annotate, begun, fail, root, unit
+from hands.virtualclock import VirtualClock
+from hands.voice.braindoor import brain_door
 from hands.voice.briefing import tail
 from hands.voice.intermediary_instruction import brain_instruction
 from hands.voice.modelswitch import Switches
 from hands.voice.player import Player
 from hands.voice.refocus import Refocus
-from hands.voice.braindoor import brain_door
-from conftest import new_sessions
-from served import every_act
 
-AUTH = {"id": "5b0e2f4e-3c1a-4d8e-9f21-7a6c0d9e1b34", "name": "cc-hands, auth refactor", "state": "idle", "mode": "manual mode"}
-FRESH = {"id": "c7d1a9e2-8f40-4b6a-a2d3-1e5f9c0b7a68", "name": "cc-hands", "state": "working", "mode": "not reported yet"}
+AUTH = {
+    "id": "5b0e2f4e-3c1a-4d8e-9f21-7a6c0d9e1b34",
+    "name": "cc-hands, auth refactor",
+    "state": "idle",
+    "mode": "manual mode",
+}
+FRESH = {
+    "id": "c7d1a9e2-8f40-4b6a-a2d3-1e5f9c0b7a68",
+    "name": "cc-hands",
+    "state": "working",
+    "mode": "not reported yet",
+}
 
 
 def names(sessions: Sessions) -> list[str]:
     with tempfile.TemporaryDirectory() as home:
-        turn = brain_door(sessions, Home(Path(home)), Player(lambda _entry: None), Refocus(sessions, Home(Path(home)), lambda _entry: None), lambda: None, Switches(Player(lambda _entry: None)))
+        turn = brain_door(
+            sessions,
+            Home(Path(home)),
+            Player(lambda _entry: None),
+            Refocus(sessions, Home(Path(home)), lambda _entry: None),
+            lambda: None,
+            Switches(Player(lambda _entry: None)),
+        )
         return [served.tool.name for served in turn.serve(every_act(sessions, Home(Path(home))))]
 
 
@@ -40,11 +57,15 @@ def test_the_tail_names_each_session_by_name_state_and_mode_with_the_id_for_the_
     told = tail([AUTH], None)
     assert told.startswith("[hands] ")
     assert f'"cc-hands, auth refactor" (id {AUTH["id"]}), idle, permission mode: manual mode' in told
-    assert "as this message is sent" in told and "Mention this only if the user asks." in told
+    assert "as this message is sent" in told
+    assert "Mention this only if the user asks." in told
 
 
 def test_the_tail_with_nothing_running_says_so() -> None:
-    assert tail([], None) == "[hands] No Claude Code sessions are running now. No session is focused. Mention this only if the user asks."
+    assert (
+        tail([], None)
+        == "[hands] No Claude Code sessions are running now. No session is focused. Mention this only if the user asks."
+    )
 
 
 def test_the_prompt_names_no_tool_the_daemon_does_not_give() -> None:
@@ -59,7 +80,9 @@ def test_the_prompt_names_no_tool_the_daemon_does_not_give() -> None:
 
 
 def test_the_brain_is_told_of_the_log_of_lit_and_of_its_own_setup_and_it_keeps_the_closing_words_last() -> None:
-    told = brain_instruction(Path("/my home/audit"), Path("/my home/brain"), "'/my python' -P -m hands.daemon --home '/my home'", None)
+    told = brain_instruction(
+        Path("/my home/audit"), Path("/my home/brain"), "'/my python' -P -m hands.daemon --home '/my home'", None
+    )
     # Working a tracker is done from a shell, and the brain works one with lit.
     assert "lit quickstart" in told
     # Asked to install a skill and told nothing of its setup, the brain made it in ~/.claude/skills, the user's own
@@ -74,11 +97,15 @@ def test_the_brain_is_told_of_the_log_of_lit_and_of_its_own_setup_and_it_keeps_t
 
 
 def test_a_personality_the_user_chose_is_told_last_before_the_closing_words() -> None:
-    own, chosen = brain_instruction(Path("/a"), Path("/b"), "hands", None), brain_instruction(Path("/a"), Path("/b"), "hands", "Dry and wry.")
+    own, chosen = (
+        brain_instruction(Path("/a"), Path("/b"), "hands", None),
+        brain_instruction(Path("/a"), Path("/b"), "hands", "Dry and wry."),
+    )
     # In hands' own personality there is no section for one; a chosen one is its own section, and the rest is as it was.
     assert "# How you come across" not in own
     before, _, after = own.rpartition("\n\n# Above all")
-    assert chosen.startswith(before + "\n\n# How you come across\n") and chosen.endswith("\n\n# Above all" + after)
+    assert chosen.startswith(before + "\n\n# How you come across\n")
+    assert chosen.endswith("\n\n# Above all" + after)
     assert "\n\nDry and wry.\n\n" in chosen
 
 
@@ -92,27 +119,54 @@ def test_the_commands_the_brain_is_shown_find_in_a_log_hands_wrote_what_they_say
     # A line cut short, as a write that failed part way leaves it: the lines after it are still read.
     with segment(path, 0).open("a", encoding="utf-8") as torn:
         torn.write('{"at": "2026-10-03T00:00:00.000+00:00", "level": "err\n')
-    log.record(Exchanged("x", SessionId("s1"), MainTurn(None), None, "POST", "/v1/messages", 2, (), 0.0, 0.0, Unreached("no route", 0.0), True, root(clock)))
+    log.record(
+        Exchanged(
+            "x",
+            SessionId("s1"),
+            MainTurn(None),
+            None,
+            "POST",
+            "/v1/messages",
+            2,
+            (),
+            0.0,
+            0.0,
+            Unreached("no route", 0.0),
+            True,
+            root(clock),
+        )
+    )
     with unit("tool.run", log.record, begun(clock)):
         annotate(tool="list_sessions")
     with unit("summary.backlog", log.record, begun(clock)):
         fail("lit exited 3")
     # A file that is no segment is no part of the log.
     (path / "audit.jsonl").write_text(json.dumps({"level": "error", "type": "Stray"}) + "\n")
-    shown = [line[2:].partition(": ") for line in brain_instruction(path, tmp_path / "brain", "hands", None).splitlines() if line.startswith("- ")]
+    shown = [
+        line[2:].partition(": ")
+        for line in brain_instruction(path, tmp_path / "brain", "hands", None).splitlines()
+        if line.startswith("- ")
+    ]
     commands = {label: command for label, _, command in shown if " | jq " in command}
     assert len(commands) == 4
 
     def found(label: str) -> list[str]:
         ran = subprocess.run(commands[label], shell=True, capture_output=True, text=True, check=True)
-        return [line["event"] if line["type"] == "WideEvent" else line["type"] for line in map(json.loads, ran.stdout.splitlines())]
+        return [
+            line["event"] if line["type"] == "WideEvent" else line["type"]
+            for line in map(json.loads, ran.stdout.splitlines())
+        ]
 
     assert found("the latest errors") == ["Exchanged", "summary.backlog"]
     assert found("what happened lately") == ["Transcribed", "tool.run", "summary.backlog"]
     assert found("one kind of line") == ["Transcribed"]
     assert found("the tools called lately") == ["tool.run"]
     # Once the log has rolled, what the closed segment holds is found too, before what came after.
-    with unit("tool.run", AuditLog(path, clock=lambda: datetime(2026, 10, 3, tzinfo=UTC), segment_bytes=1).record, begun(clock)):
+    with unit(
+        "tool.run",
+        AuditLog(path, clock=lambda: datetime(2026, 10, 3, tzinfo=UTC), segment_bytes=1).record,
+        begun(clock),
+    ):
         annotate(tool="list_sessions")
     assert found("the tools called lately") == ["tool.run", "tool.run"]
     assert found("the latest errors") == ["Exchanged", "summary.backlog"]

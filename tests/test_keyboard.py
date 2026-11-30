@@ -5,11 +5,12 @@ from pathlib import Path
 
 import pytest
 
+from hands.core import status
 from hands.core.effects import Command, Fritter, Key, Type
 from hands.core.events import Launched, Prompted, StatusReported, Stopped
 from hands.core.keyboard import InBackground, Interrupt, KeyboardRequest, NothingRunning, SendCommand, decide
-from hands.core.reducer import reduce
 from hands.core.reach import AtItsDialog, SessionEnded, UnknownSession, Unwrapped
+from hands.core.reducer import reduce
 from hands.core.session import (
     CommandName,
     Gone,
@@ -22,18 +23,17 @@ from hands.core.session import (
     PromptText,
     Registry,
     RequestId,
+    Running,
     Session,
     SessionId,
     SessionState,
     Told,
     Turn,
     Unreported,
-    Running,
 )
-from hands.core import status
 from hands.core.status import Busy, Going, Report, Shell, Stamp, UnknownReason, Waiting
-from hands.core.turn import AgentId
 from hands.core.tmux import NotInTmux, Pane
+from hands.core.turn import AgentId
 
 SOCKET = Path("/tmp/fritter-1/session.sock")
 ONE = Membership(SessionId("s1"), pid=1, cwd=Path("/code/a"), transcript=Path("/t/s1.jsonl"), fritter=SOCKET)
@@ -42,7 +42,10 @@ PANE = Pane(Path("/tmp/tmux-501/default"), "%3", "work", 1)
 COMPACT = Command(CommandName("compact"), None)
 
 
-def running(going: Going = Busy()) -> Running:
+BUSY = Busy()
+
+
+def running(going: Going = BUSY) -> Running:
     return Running(going, Stamp(1), idled=Stamp(1))
 
 
@@ -54,7 +57,10 @@ IDLE = Idle(status.Idle(), Stamp(1), after=None)
 SHELLING = Idle(Shell(), Stamp(1), after=None)
 
 
-def registry(state: SessionState, member: Membership = ONE, turn: Turn = Told()) -> Registry:
+TOLD = Told()
+
+
+def registry(state: SessionState, member: Membership = ONE, turn: Turn = TOLD) -> Registry:
     return Registry(sessions={ONE.id: Session(member, state, mode=None, turn=turn)}, drafts={})
 
 
@@ -87,7 +93,9 @@ def test_a_session_at_its_prompt_with_no_turn_open_has_nothing_to_interrupt(stat
 def test_a_turn_opened_before_the_status_says_busy_is_interrupted(state: SessionState) -> None:
     """A turn opens on its prompt's hook, and Claude Code sets busy before that hook runs but hands may read the status
     after it: the turn runs whatever the status still says (docs/claude-code-behavior.md)."""
-    assert decide(registry(state, turn=Opened(PromptId("p1"))), Interrupt(ONE.id), NotInTmux()) == Type(ONE.id, FRITTER, Key("escape"))
+    assert decide(registry(state, turn=Opened(PromptId("p1"))), Interrupt(ONE.id), NotInTmux()) == Type(
+        ONE.id, FRITTER, Key("escape")
+    )
 
 
 def test_an_interrupt_presses_escape_at_a_dialog_hands_holds_whatever_the_status_says() -> None:
@@ -111,7 +119,9 @@ def test_an_ended_session_is_typed_nothing_wrapped_or_not(request_: KeyboardRequ
 
 @pytest.mark.parametrize("request_", [SendCommand(ONE.id, COMPACT), Interrupt(ONE.id)])
 def test_a_session_nobody_wrapped_is_refused_by_name(request_: KeyboardRequest) -> None:
-    assert decide(registry(running(), replace(ONE, fritter=None)), request_, NotInTmux()) == Unwrapped(ONE.id, NotInTmux())
+    assert decide(registry(running(), replace(ONE, fritter=None)), request_, NotInTmux()) == Unwrapped(
+        ONE.id, NotInTmux()
+    )
 
 
 def test_a_session_nobody_wrapped_is_typed_into_through_its_tmux_pane() -> None:
@@ -121,7 +131,9 @@ def test_a_session_nobody_wrapped_is_typed_into_through_its_tmux_pane() -> None:
 
 
 def test_a_session_in_a_pane_at_a_dialog_is_sent_no_command_and_one_at_its_prompt_no_interrupt() -> None:
-    assert decide(registry(AT_DIALOG, replace(ONE, fritter=None)), SendCommand(ONE.id, COMPACT), PANE) == AtItsDialog(ONE.id)
+    assert decide(registry(AT_DIALOG, replace(ONE, fritter=None)), SendCommand(ONE.id, COMPACT), PANE) == AtItsDialog(
+        ONE.id
+    )
     assert decide(registry(IDLE, replace(ONE, fritter=None)), Interrupt(ONE.id), PANE) == NothingRunning(ONE.id)
 
 
@@ -145,7 +157,9 @@ def delegating() -> Registry:
         Prompted(ONE.id, at=2.0, mode=None, prompt=turn, text=""),
         StatusReported(ONE.id, Report(Busy(), Stamp(1000)), at=2.1),
         Launched(ONE.id, AgentId("a1"), Stamp(1200)),
-        Stopped(ONE.id, "Started it.", mode=None, prompt=turn, again=False, heard=Stamp(1500), request=RequestId("stop")),
+        Stopped(
+            ONE.id, "Started it.", mode=None, prompt=turn, again=False, heard=Stamp(1500), request=RequestId("stop")
+        ),
     ):
         held, _ = reduce(held, event)
     return held

@@ -10,14 +10,29 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from hands.sessions.backlog import events_file, rotated as rotation
+from hands.sessions.backlog import events_file
+from hands.sessions.backlog import rotated as rotation
 
 # [LAW:one-source-of-truth] the code lit gives each reason a fake of lit refuses on (docs/cli-reference.md in links,
 # "Every reason"): each of the first two may follow a commit, and code 6 is a write whose asked state already holds.
-CODES = {"command_failed": 1, "workspace_busy": 1, "workspace_not_initialized": 3, "outside_git_workspace": 3, "state_already_holds": 6}
+CODES = {
+    "command_failed": 1,
+    "workspace_busy": 1,
+    "workspace_not_initialized": 3,
+    "outside_git_workspace": 3,
+    "state_already_holds": 6,
+}
 
 
-def refused(environment: Mapping[str, str], cwd: Path, command: str, reason: str, *, worker: str | None = None, rotated: bool = False) -> int:
+def refused(
+    environment: Mapping[str, str],
+    cwd: Path,
+    command: str,
+    reason: str,
+    *,
+    worker: str | None = None,
+    rotated: bool = False,
+) -> int:
     """Append lit's line for a run of `command` in `cwd` refused on `reason`, under the trace `environment` hands it, to
     the events file lit keeps there (`backlog.events_file`), or to the `.1` it rotated it to, and none where lit keeps
     none; the code lit exits on. With `worker`, the line is instead that of a worker the run spawned, under that span."""
@@ -26,7 +41,14 @@ def refused(environment: Mapping[str, str], cwd: Path, command: str, reason: str
         case Path() as events:
             events = rotation(events) if rotated else events
             events.parent.mkdir(parents=True, exist_ok=True)
-            line = {"event": command, "trace_id": trace, "parent_span_id": worker or span, "exit_code": CODES[reason], "outcome": "error", "reason": reason}
+            line = {
+                "event": command,
+                "trace_id": trace,
+                "parent_span_id": worker or span,
+                "exit_code": CODES[reason],
+                "outcome": "error",
+                "reason": reason,
+            }
             with events.open("a") as lines:
                 lines.write(json.dumps(line) + "\n")
         case _:

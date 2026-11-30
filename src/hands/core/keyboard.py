@@ -41,7 +41,14 @@ class InBackground:
     subagents: int
 
 
-KeyboardOutcome = Unreached | NothingRunning | InBackground | Typed[Command | Key] | NotTyped[Command | Key] | MaybeTyped[Command | Key]
+KeyboardOutcome = (
+    Unreached
+    | NothingRunning
+    | InBackground
+    | Typed[Command | Key]
+    | NotTyped[Command | Key]
+    | MaybeTyped[Command | Key]
+)
 
 
 def decide(registry: Registry, request: KeyboardRequest, pane: Keyboard) -> KeyboardOutcome | Type[Command | Key]:

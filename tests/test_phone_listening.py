@@ -11,21 +11,33 @@ from dataclasses import dataclass
 from typing import cast
 
 import pytest
-
 from conftest import Running, events, running
+from test_clipowner import Heeding, Scripted
+from test_phone import LOUD, Call, calling, quiet_message
+
+from hands.clock import SYSTEM
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import WideEvent
-from hands.clock import SYSTEM
-from hands.voice.clips import Clip, Sound
 from hands.voice.clipowner import ClipOwner
+from hands.voice.clips import Clip, Sound
 from hands.voice.latency import LatencyObserver
 from hands.voice.milestone import ClipOpened
-from hands.voice.phone import DetectorAnswered, DetectorFailed, DetectorLoaded, DetectorWaiting, Ignored, Level, ScreenKept, ScreenUnkept, Unreadable, Wake, parse_said
+from hands.voice.phone import (
+    DetectorAnswered,
+    DetectorFailed,
+    DetectorLoaded,
+    DetectorWaiting,
+    Ignored,
+    Level,
+    ScreenKept,
+    ScreenUnkept,
+    Unreadable,
+    Wake,
+    parse_said,
+)
 from hands.voice.ptt import GateWritten, KeyedAudio
 from hands.voice.trigger import PHONE_WAKE
 from hands.voice.wakeword import THRESHOLD
-from test_clipowner import Heeding, Scripted
-from test_phone import LOUD, Call, calling, quiet_message
 
 # The quiet the page sends outside a turn, and the pre-roll it keeps ahead of a wake.
 QUIET = quiet_message(960)
@@ -41,7 +53,9 @@ def level_message(level: str) -> str:
 
 
 def detector_message(state: str, why: str | None = None) -> str:
-    return json.dumps({"kind": "detector", "state": state, "browser": "Safari 26", **({} if why is None else {"why": why})})
+    return json.dumps(
+        {"kind": "detector", "state": state, "browser": "Safari 26", **({} if why is None else {"why": why})}
+    )
 
 
 @pytest.mark.parametrize(
@@ -53,12 +67,18 @@ def detector_message(state: str, why: str | None = None) -> str:
         (level_message("wake word"), Level("wake word")),
         (level_message("off"), Level("off")),
         (detector_message("loaded"), DetectorLoaded("Safari 26")),
-        (detector_message("waiting", "hands did not answer within 60 s"), DetectorWaiting("Safari 26", "hands did not answer within 60 s")),
+        (
+            detector_message("waiting", "hands did not answer within 60 s"),
+            DetectorWaiting("Safari 26", "hands did not answer within 60 s"),
+        ),
         (detector_message("answered"), DetectorAnswered("Safari 26")),
         (detector_message("failed", "out of memory"), DetectorFailed("Safari 26", "out of memory")),
         (json.dumps({"kind": "ignored", "score": 0.8}), Ignored(0.8)),
         (json.dumps({"kind": "screen", "state": "kept"}), ScreenKept()),
-        (json.dumps({"kind": "screen", "state": "unkept", "why": "this browser has no screen wake lock"}), ScreenUnkept("this browser has no screen wake lock")),
+        (
+            json.dumps({"kind": "screen", "state": "unkept", "why": "this browser has no screen wake lock"}),
+            ScreenUnkept("this browser has no screen wake lock"),
+        ),
     ],
 )
 def test_what_the_page_says_of_its_detector_and_its_level_is_read(said: str, read: object) -> None:
@@ -152,11 +172,15 @@ async def test_a_wake_opens_a_turn_at_the_phone_made_by_no_hand_that_starts_with
         # The clip was opened with what the phone sent while it listened: the pre-roll, before the wake.
         match heard.heeding.given[0]:
             case ("opened", (Clip() as clip, Sound() as before)):
-                assert clip == Clip(1, PHONE_WAKE) and any(before.heard)
+                assert clip == Clip(1, PHONE_WAKE)
+                assert any(before.heard)
             case other:
                 pytest.fail(f"the listener was not first told of an opened clip: {other}")
         [event] = wakes(call)
-        assert (event.outcome, event.facts) == ("ok", {"score": 0.93, "threshold": 0.5, "while_speaking": False, "opened": True, "press": 1})
+        assert (event.outcome, event.facts) == (
+            "ok",
+            {"score": 0.93, "threshold": 0.5, "while_speaking": False, "opened": True, "press": 1},
+        )
 
 
 @pytest.mark.outside
@@ -188,14 +212,20 @@ async def test_a_wake_at_off_or_over_an_open_turn_opens_nothing_and_is_the_pages
     async with calling() as call:
         call.page.send(wake_message())
         await call.until(lambda: len(call.page.told) == 1)
-        assert told(call) == [{"kind": "unopened", "press": 1, "reason": "deaf", "why": "the phone is not listening for the wake word"}]
+        assert told(call) == [
+            {"kind": "unopened", "press": 1, "reason": "deaf", "why": "the phone is not listening for the wake word"}
+        ]
         call.page.send(level_message("wake word"))
         call.page.send("press")
         await call.until(lambda: call.key.gate.key == "down")
         call.page.send(wake_message())
         await call.until(lambda: len(wakes(call)) == 2)
-        assert call.key.gate.opened == "phone button" and call.key.gate.ended == ()
-        assert [(event.outcome, event.facts["opened"]) for event in wakes(call)] == [("failed", False), ("failed", False)]
+        assert call.key.gate.opened == "phone button"
+        assert call.key.gate.ended == ()
+        assert [(event.outcome, event.facts["opened"]) for event in wakes(call)] == [
+            ("failed", False),
+            ("failed", False),
+        ]
         assert [event.error for event in wakes(call)] == [
             "the page's wake opened nothing: the phone is not listening for the wake word",
             "the page's wake opened nothing: a turn is open",
@@ -203,7 +233,9 @@ async def test_a_wake_at_off_or_over_an_open_turn_opens_nothing_and_is_the_pages
 
 
 @pytest.mark.outside
-async def test_a_wake_whose_score_is_unreadable_is_counted_answered_unopened_and_failed_and_the_next_press_keeps_its_number() -> None:
+async def test_a_wake_whose_score_is_unreadable_is_counted_answered_unopened_and_failed_and_the_next_press_keeps_its_number() -> (
+    None
+):
     async with calling() as call:
         call.page.send(level_message("wake word"))
         call.page.send(wake_message("loud"))
@@ -215,18 +247,28 @@ async def test_a_wake_whose_score_is_unreadable_is_counted_answered_unopened_and
         # The press is the page's second: it is told under that number.
         call.phone.tell(ClipOpened(Clip(1, "phone button"), call.key.gate.turn))
         await call.until(lambda: len(call.page.told) == 2)
-        assert told(call)[0]["press"] == 1 and told(call)[1] == {"kind": "opened", "press": 2, "clip": 1}
+        assert told(call)[0]["press"] == 1
+        assert told(call)[1] == {"kind": "opened", "press": 2, "clip": 1}
 
 
 @pytest.mark.outside
 async def test_the_phone_listens_where_its_page_says_and_each_change_is_an_event_and_a_call_starts_at_off() -> None:
     async with calling() as call:
         assert call.key.gate.at_phone == "off"
-        for said in [level_message("wake word"), level_message("wake word"), level_message("off"), level_message("wake word")]:
+        for said in [
+            level_message("wake word"),
+            level_message("wake word"),
+            level_message("off"),
+            level_message("wake word"),
+        ]:
             call.page.send(said)
         await call.until(lambda: len(events(call.recorded, "phone.leveled")) == 3)
         assert (call.key.gate.key, call.key.gate.at_phone) == ("listening", "wake word")
-        assert [event.facts for event in events(call.recorded, "phone.leveled")] == [{"was": "off", "now": "wake word", "by": "level"}, {"was": "wake word", "now": "off", "by": "level"}, {"was": "off", "now": "wake word", "by": "level"}]
+        assert [event.facts for event in events(call.recorded, "phone.leveled")] == [
+            {"was": "off", "now": "wake word", "by": "level"},
+            {"was": "wake word", "now": "off", "by": "level"},
+            {"was": "off", "now": "wake word", "by": "level"},
+        ]
         # The call ending takes the listening with it, and a call that comes starts at off.
         await call.phone.hang_up("hung up")
         assert call.key.gate.phone_level == "off"
@@ -257,12 +299,17 @@ async def test_the_level_going_off_during_a_wakes_turn_sends_it_and_the_page_is_
         call.page.send(level_message("off"))
         call.page.send(QUIET)
         await call.until(lambda: len(call.page.told) == 2)
-        assert told(call) == [{"kind": "opened", "press": 1, "clip": 1}, {"kind": "milestone", "milestone": "released", "clip": 1}]
+        assert told(call) == [
+            {"kind": "opened", "press": 1, "clip": 1},
+            {"kind": "milestone", "milestone": "released", "clip": 1},
+        ]
         assert (call.key.gate.key, call.key.gate.ended) == ("up", ("sent",))
 
 
 @pytest.mark.outside
-async def test_a_press_over_a_wakes_turn_sends_it_and_opens_the_buttons_own_each_answered_and_ended_under_its_own_number() -> None:
+async def test_a_press_over_a_wakes_turn_sends_it_and_opens_the_buttons_own_each_answered_and_ended_under_its_own_number() -> (
+    None
+):
     async with calling() as call, hearing(call):
         call.page.send(level_message("wake word"))
         for said in [QUIET, wake_message(), LOUD, "press", LOUD, "release", QUIET]:
@@ -283,7 +330,9 @@ async def test_a_hand_at_the_desk_taking_hands_during_a_wakes_turn_sends_it_and_
         call.page.send(level_message("wake word"))
         for said in [QUIET, wake_message(), LOUD, LOUD]:
             call.page.send(said)
-        await call.until(lambda: call.key.gate.key == "down")
+        # The turn is open at the clip owner, which tells the page, before the hand takes it: a hand that takes it any sooner
+        # takes a turn the owner has heard none of.
+        await call.until(lambda: len(call.page.told) == 1)
         # The hand's move alone sends the wake's turn: no desk frame arrives after it.
         call.key.move("start", "shortcut")
         await call.until(lambda: len(call.page.told) == 2)
@@ -304,22 +353,42 @@ async def test_the_call_ending_during_a_wakes_turn_sends_it_and_tells_the_page_n
 
 
 @pytest.mark.outside
-async def test_what_became_of_a_detector_is_an_event_with_the_browser_the_page_is_in_and_a_waiting_one_is_not_a_failed_one() -> None:
+async def test_what_became_of_a_detector_is_an_event_with_the_browser_the_page_is_in_and_a_waiting_one_is_not_a_failed_one() -> (
+    None
+):
     async with calling() as call:
-        for said in [detector_message("waiting", "hands did not answer within 60 s"), detector_message("answered"), detector_message("loaded"), detector_message("failed", "out of memory")]:
+        for said in [
+            detector_message("waiting", "hands did not answer within 60 s"),
+            detector_message("answered"),
+            detector_message("loaded"),
+            detector_message("failed", "out of memory"),
+        ]:
             call.page.send(said)
         await call.until(lambda: len(events(call.recorded, "phone.detector")) == 4)
         waiting, answered, loaded, failed = events(call.recorded, "phone.detector")
-        assert (waiting.outcome, waiting.facts) == ("ok", {"browser": "Safari 26", "state": "waiting", "why": "hands did not answer within 60 s"})
+        assert (waiting.outcome, waiting.facts) == (
+            "ok",
+            {"browser": "Safari 26", "state": "waiting", "why": "hands did not answer within 60 s"},
+        )
         assert (answered.outcome, answered.facts) == ("ok", {"browser": "Safari 26", "state": "answered"})
         assert (loaded.outcome, loaded.facts) == ("ok", {"browser": "Safari 26", "state": "loaded"})
-        assert (failed.outcome, failed.error, failed.facts) == ("failed", "out of memory", {"browser": "Safari 26", "state": "failed"})
+        assert (failed.outcome, failed.error, failed.facts) == (
+            "failed",
+            "out of memory",
+            {"browser": "Safari 26", "state": "failed"},
+        )
 
 
 @pytest.mark.outside
-async def test_a_word_the_page_heard_and_opened_no_turn_for_is_an_event_with_its_score_and_so_is_the_screen_it_could_not_keep_on() -> None:
+async def test_a_word_the_page_heard_and_opened_no_turn_for_is_an_event_with_its_score_and_so_is_the_screen_it_could_not_keep_on() -> (
+    None
+):
     async with calling() as call:
-        for said in [json.dumps({"kind": "ignored", "score": 0.8}), json.dumps({"kind": "screen", "state": "kept"}), json.dumps({"kind": "screen", "state": "unkept", "why": "no lock"})]:
+        for said in [
+            json.dumps({"kind": "ignored", "score": 0.8}),
+            json.dumps({"kind": "screen", "state": "kept"}),
+            json.dumps({"kind": "screen", "state": "unkept", "why": "no lock"}),
+        ]:
             call.page.send(said)
         await call.until(lambda: len(events(call.recorded, "phone.screen")) == 2)
         [ignored] = events(call.recorded, "phone.ignored")

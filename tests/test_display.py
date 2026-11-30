@@ -6,15 +6,15 @@ import socket
 import aiohttp
 import pytest
 
-from hands.virtualclock import VirtualClock
 from hands.core.events import Displayed, Event
 from hands.core.session import PromptId, SessionId
+from hands.sessions.audit import Entry
 from hands.sessions.hookconfig import DISPLAY_TIMEOUT_SECONDS, DISPLAY_URL, plugin_hooks
 from hands.sessions.hooks import parse_display
-from hands.sessions.audit import Entry
 from hands.sessions.payload import Rejected
 from hands.sessions.server import serve_display
 from hands.sessions.wide import WideEvent
+from hands.virtualclock import VirtualClock
 
 SID = SessionId("9a07bdf1-5512-402c-a1ea-4b3d10f6a73d")
 
@@ -35,7 +35,9 @@ DISPLAYED: dict[str, object] = {
 
 
 def test_a_displayed_batch_is_its_lines_in_the_turn_its_prompt_names() -> None:
-    assert parse_display(json.dumps(DISPLAYED).encode(), at=7.0) == Displayed(SID, (PromptId("ec58f7d1-9dad-4171-877d-8026f2961d81"),), LINE, 7.0)
+    assert parse_display(json.dumps(DISPLAYED).encode(), at=7.0) == Displayed(
+        SID, (PromptId("ec58f7d1-9dad-4171-877d-8026f2961d81"),), LINE, 7.0
+    )
 
 
 def test_the_display_route_takes_no_other_hook() -> None:
@@ -46,7 +48,9 @@ def test_the_display_route_takes_no_other_hook() -> None:
 def test_the_plugin_posts_message_display_to_the_route_and_runs_no_process_for_it() -> None:
     hooks = plugin_hooks()["hooks"]
     assert isinstance(hooks, dict)
-    assert hooks["MessageDisplay"] == [{"hooks": [{"type": "http", "url": DISPLAY_URL, "timeout": DISPLAY_TIMEOUT_SECONDS}]}]
+    assert hooks["MessageDisplay"] == [
+        {"hooks": [{"type": "http", "url": DISPLAY_URL, "timeout": DISPLAY_TIMEOUT_SECONDS}]}
+    ]
 
 
 class Applying:
@@ -66,12 +70,16 @@ async def test_the_route_applies_what_was_displayed_and_refuses_anything_else() 
     sessions = Applying()
     port = _free_port()
     recorded: list[Entry] = []
-    runner = await serve_display(sessions, port, "/hands/display", recorded.append)  # pyright: ignore[reportArgumentType]  (only now() and apply() are asked)
+    runner = await serve_display(
+        sessions, port, "/hands/display", recorded.append
+    )  # (only now() and apply() are asked)
     try:
         async with aiohttp.ClientSession() as client:
             async with client.post(f"http://127.0.0.1:{port}/hands/display", json=DISPLAYED) as taken:
                 assert taken.status == 204
-            async with client.post(f"http://127.0.0.1:{port}/hands/display", json={**DISPLAYED, "hook_event_name": "Stop"}) as refused:
+            async with client.post(
+                f"http://127.0.0.1:{port}/hands/display", json={**DISPLAYED, "hook_event_name": "Stop"}
+            ) as refused:
                 assert refused.status == 400
             async with client.post(f"http://127.0.0.1:{port}/hook", json=DISPLAYED) as elsewhere:
                 assert elsewhere.status == 404
@@ -79,9 +87,14 @@ async def test_the_route_applies_what_was_displayed_and_refuses_anything_else() 
         await runner.cleanup()
     assert sessions.applied == [parse_display(json.dumps(DISPLAYED).encode(), at=7.0)]
     # [LAW:nothing-unseen] each post, taken or refused.
-    posts = [(entry.event, entry.outcome, entry.error, dict(entry.facts)) for entry in recorded if isinstance(entry, WideEvent)]
+    posts = [
+        (entry.event, entry.outcome, entry.error, dict(entry.facts))
+        for entry in recorded
+        if isinstance(entry, WideEvent)
+    ]
     refused = "rejected display: hook event 'Stop' is not taken here: only MessageDisplay is posted to this route"
-    assert posts == [("hook", "ok", None, {"hook": "MessageDisplay", "session": SID}), ("hook", "failed", refused, {})] and len(recorded) == 2
+    assert posts == [("hook", "ok", None, {"hook": "MessageDisplay", "session": SID}), ("hook", "failed", refused, {})]
+    assert len(recorded) == 2
 
 
 @pytest.mark.outside
@@ -91,7 +104,7 @@ async def test_a_daemon_that_cannot_take_the_port_does_not_start() -> None:
         held.listen()
         port = held.getsockname()[1]
         with pytest.raises(RuntimeError, match=f"127.0.0.1:{port}"):
-            await serve_display(Applying(), port, "/hands/display", lambda _: None)  # pyright: ignore[reportArgumentType]
+            await serve_display(Applying(), port, "/hands/display", lambda _: None)
 
 
 def _free_port() -> int:

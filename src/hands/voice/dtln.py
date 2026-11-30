@@ -92,7 +92,15 @@ def fetched(directory: Path) -> dict[str, Kept]:
     nothing to say why, so a file that is not the one pinned is refused by name (`hands.voice.pinnedfile`)."""
     directory.mkdir(parents=True, exist_ok=True)
     return {
-        name: pinnedfile.fetched(directory, Pin(name, f"https://raw.githubusercontent.com/{REPOSITORY}/{REVISION}/pretrained_models/{name}", digest, REVISION))
+        name: pinnedfile.fetched(
+            directory,
+            Pin(
+                name,
+                f"https://raw.githubusercontent.com/{REPOSITORY}/{REVISION}/pretrained_models/{name}",
+                digest,
+                REVISION,
+            ),
+        )
         for name, digest in PARTS
     }
 
@@ -110,7 +118,9 @@ def _part(path: Path) -> tuple[Part, tuple[int, ...]]:
         interpreter.set_tensor(inputs[2]["index"], reference.reshape(1, 1, -1))
         interpreter.set_tensor(inputs[1]["index"], state)
         interpreter.invoke()
-        return np.asarray(interpreter.get_tensor(outputs[0]["index"])), np.asarray(interpreter.get_tensor(outputs[1]["index"]))
+        return np.asarray(interpreter.get_tensor(outputs[0]["index"])), np.asarray(
+            interpreter.get_tensor(outputs[1]["index"])
+        )
 
     return run, tuple(int(size) for size in inputs[1]["shape"])
 
@@ -176,14 +186,18 @@ class Dtln:
         if delay is not None and not 0 <= delay <= MAX_DELAY:
             raise ValueError(f"a reference delay of {delay} samples is not within 0 to {MAX_DELAY}")
         began = self._align(delay)
-        self._reference = np.concatenate((self._reference, reference))[-(MAX_DELAY + (_REPLAYED + 1) * SHIFT + len(reference)) :]
+        self._reference = np.concatenate((self._reference, reference))[
+            -(MAX_DELAY + (_REPLAYED + 1) * SHIFT + len(reference)) :
+        ]
         self._received += len(reference)
         if began and delay is not None:
             self._replay(delay)
         pending = np.concatenate((self._pending, microphone))
         hops = len(pending) // SHIFT
         self._pending = pending[hops * SHIFT :]
-        cleaned = np.concatenate((self._cleaned, *(self._hop(pending[hop * SHIFT : (hop + 1) * SHIFT], delay) for hop in range(hops))))
+        cleaned = np.concatenate(
+            (self._cleaned, *(self._hop(pending[hop * SHIFT : (hop + 1) * SHIFT], delay) for hop in range(hops)))
+        )
         self._cleaned = cleaned[len(microphone) :]
         return cleaned[: len(microphone)]
 
@@ -230,7 +244,9 @@ class Dtln:
             return self._microphone_block[:SHIFT].copy()
         spectrum = np.fft.rfft(self._microphone_block).astype("complex64")
         reference_magnitude = np.abs(np.fft.rfft(self._reference_block)).astype("float32")
-        mask, self._mask_state = self._stages.mask(np.abs(spectrum).astype("float32"), reference_magnitude, self._mask_state)
+        mask, self._mask_state = self._stages.mask(
+            np.abs(spectrum).astype("float32"), reference_magnitude, self._mask_state
+        )
         masked = np.fft.irfft(spectrum * mask.reshape(-1)).astype("float32")
         block, self._refine_state = self._stages.refine(masked, self._reference_block, self._refine_state)
         self._overlap = np.concatenate((self._overlap[SHIFT:], np.zeros(SHIFT, np.float32))) + block.reshape(-1)

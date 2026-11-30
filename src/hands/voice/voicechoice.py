@@ -61,7 +61,9 @@ def _predefined() -> tuple[Voice, ...]:
             case _:
                 pass
     # [LAW:no-silent-failure] a pocket_tts that keeps its voices elsewhere is one hands was not written against.
-    raise ImportError(f"{source} names no _ORIGINS_OF_PREDEFINED_VOICES, where the pocket_tts hands was written against keeps its voices")
+    raise ImportError(
+        f"{source} names no _ORIGINS_OF_PREDEFINED_VOICES, where the pocket_tts hands was written against keeps its voices"
+    )
 
 
 # [LAW:one-source-of-truth] the voices on offer are the ones the installed pocket_tts resolves by name itself, each to
@@ -87,7 +89,9 @@ def parse_voice(name: str) -> Chosen:
     path = name.strip()
     if LIBRARY_PATH.fullmatch(path) and ".." not in path:
         return LibraryVoice(path)
-    raise Rejected(f"hands has no voice called {name!r}; it has {', '.join(VOICES)}, or any voice in Kyutai's voice library by its path")
+    raise Rejected(
+        f"hands has no voice called {name!r}; it has {', '.join(VOICES)}, or any voice in Kyutai's voice library by its path"
+    )
 
 
 def spoken(voice: Chosen) -> str:
@@ -109,10 +113,11 @@ def chosen(home: Home) -> Chosen:
     try:
         return parse_voice(written.decode())
     except (UnicodeDecodeError, Rejected) as error:
-        raise Rejected(f"{home.voice} says {written.decode(errors='replace')!r}, which names no voice hands has; choose another, or remove the file to speak in {spoken(DEFAULT)}") from error
+        raise Rejected(
+            f"{home.voice} says {written.decode(errors='replace')!r}, which names no voice hands has; choose another, or remove the file to speak in {spoken(DEFAULT)}"
+        ) from error
 
 
 def keep(home: Home, voice: Chosen) -> None:
     # [LAW:no-ambient-temporal-coupling] replaced whole, so a reader never sees half a name.
     replace_whole(home.voice, f"{voice}\n", 0o644)
-

@@ -95,7 +95,10 @@ class Placement:
 
 def placed(choices: Choices, hardware: Hardware) -> Placement:
     """Where `choices` put the sides on `hardware`."""
-    return Placement(_place(choices.input, hardware.defaults.input, hardware.inputs), _place(choices.output, hardware.defaults.output, hardware.outputs))
+    return Placement(
+        _place(choices.input, hardware.defaults.input, hardware.inputs),
+        _place(choices.output, hardware.defaults.output, hardware.outputs),
+    )
 
 
 def _place(choice: Choice, default: int, find: Find) -> Place:

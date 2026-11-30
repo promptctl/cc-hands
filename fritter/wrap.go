@@ -96,7 +96,9 @@ func (w *Wrapped) run(stdin *os.File, stdout io.Writer, killed <-chan os.Signal)
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
-		_, _ = io.Copy(io.MultiWriter(&screen{out: stdout}, w.paste), w.master)
+		// [LAW:no-ambient-temporal-coupling] the mode is known before what announced it is on the screen, so whoever
+		// sees the announcement drawn, a test among them, finds the mode already read.
+		_, _ = io.Copy(io.MultiWriter(w.paste, &screen{out: stdout}), w.master)
 	}()
 	// [LAW:no-silent-failure] cmd.Wait returns the moment the child is reaped, which is
 	// before the last of what it printed has been copied out - `fritter -- sh -c 'echo

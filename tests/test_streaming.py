@@ -12,26 +12,41 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import echoes
+import echoscore
 import numpy as np
 import pytest
+import recordings
 import soundfile
+from conftest import CALLED, PAIRS, model_facts
+from echoes import replayed
+from listening import LEAD, SHAPES, Live, Timed, turn
 from loguru import logger
 
-import recordings
-import echoes
-from echoes import replayed
-from conftest import CALLED, PAIRS, model_facts
-from listening import LEAD, SHAPES, Live, Timed, turn
-import echoscore
-from hands.voice.dtln import pretrained
 from hands.clock import SYSTEM
 from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
 from hands.voice import engaged, mlxthread, streaming
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip, Fate, Sound, decoded
+from hands.voice.dtln import pretrained
 from hands.voice.mlxthread import OnMLX
-from hands.voice.streaming import CHUNK, MEL_HOP, STEP, Active, Closed, Decoded, Ended, Said, Samples, Session, Spoken, StreamingRecognizer, steps, through
+from hands.voice.streaming import (
+    CHUNK,
+    MEL_HOP,
+    STEP,
+    Active,
+    Closed,
+    Decoded,
+    Ended,
+    Said,
+    Samples,
+    Session,
+    Spoken,
+    StreamingRecognizer,
+    steps,
+    through,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -88,7 +103,11 @@ STEPPED = STEP * MEL_HOP
 
 
 def hearings(recorded: list[Entry]) -> list[WideEvent]:
-    return [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "hearing" and entry.facts["listener"] == "streaming"]
+    return [
+        entry
+        for entry in recorded
+        if isinstance(entry, WideEvent) and entry.event == "hearing" and entry.facts["listener"] == "streaming"
+    ]
 
 
 @dataclass
@@ -103,7 +122,7 @@ class Rig:
         for hearing in told:
             # As the owner's hearing lane runs each: one that fails is said on its event, and the lane hears on.
             with contextlib.suppress(Exception):
-                await self.owned._heard(self.listener, clip, hearing, begun(SYSTEM))  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+                await self.owned._heard(self.listener, clip, hearing, begun(SYSTEM))
 
     async def opened(self, clip: Clip, before: Samples) -> None:
         await self.run(clip, self.listener.opened(clip, Sound(pcm(before), pcm(before), None)))
@@ -120,7 +139,10 @@ class Rig:
     def told(self) -> list[tuple[object, object, object]]:
         """What each hearing came to: its outcome, what it heard, and the words on its event: those each speaker added
         while the clip was open, and each speaker's whole as it ended."""
-        return [(event.outcome, event.facts["heard"], event.facts.get("added", event.facts.get("words"))) for event in hearings(self.recorded)]
+        return [
+            (event.outcome, event.facts["heard"], event.facts.get("added", event.facts.get("words")))
+            for event in hearings(self.recorded)
+        ]
 
 
 def rigged(session: Session) -> Rig:
@@ -170,8 +192,12 @@ async def test_each_speakers_words_are_kept_apart_as_they_are_heard_and_as_the_c
     await rig.heard(CLIP, sound(seconds(3 * STEPPED)))
     await rig.ended(CLIP, "sent")
     # What cuts is every speaker's words; which speaker said them is on the event.
-    assert [(event.facts["heard"], event.facts.get("added", event.facts.get("words"))) for event in hearings(rig.recorded)] == [
-        ("words", said("is it", (1, "yes"))), ("words", said("done")), ("words", said("is it done", (1, "yes"))),
+    assert [
+        (event.facts["heard"], event.facts.get("added", event.facts.get("words"))) for event in hearings(rig.recorded)
+    ] == [
+        ("words", said("is it", (1, "yes"))),
+        ("words", said("done")),
+        ("words", said("is it done", (1, "yes"))),
     ]
 
 
@@ -203,12 +229,20 @@ async def test_each_clip_is_heard_from_what_it_kept_before_it_opened_to_the_sile
     # What the stream heard, in order: each clip, and the silence after it until the diarizer has committed the chunk
     # holding its last sample; the second clip starts where that silence ended.
     assert [(len(fed), round(float(fed[0]), 2)) for fed in session.fed] == [
-        (8_000, 0.25), (3_200, 0.25), (5_536, 0.0), (1_600, 0.5), (3_200, 0.5), (2_880, 0.0)
+        (8_000, 0.25),
+        (3_200, 0.25),
+        (5_536, 0.0),
+        (1_600, 0.5),
+        (3_200, 0.5),
+        (2_880, 0.0),
     ]
     # The first clip's full stop is its own, decoded in the silence after it, and only its end says it.
     assert rig.told() == [
-        ("ok", "nothing", ()), ("ok", "words", said("turn it")), ("ok", "words", said("turn it.")),
-        ("ok", "words", said("and the")), ("ok", "words", said("and the")),
+        ("ok", "nothing", ()),
+        ("ok", "words", said("turn it")),
+        ("ok", "words", said("turn it.")),
+        ("ok", "words", said("and the")),
+        ("ok", "words", said("and the")),
     ]
 
 
@@ -219,7 +253,12 @@ async def test_a_clip_that_ends_is_heard_through_the_silence_after_it_and_told_w
     await rig.ended(CLIP, "sent")
     *_, whole = hearings(rig.recorded)
     # The words after it closed cut nothing: the clip is no longer open.
-    assert (whole.facts["fate"], whole.facts["words"], whole.facts["seconds"], whole.facts["barge_in"]) == ("sent", said("the parser is fixed"), 0.48, False)
+    assert (whole.facts["fate"], whole.facts["words"], whole.facts["seconds"], whole.facts["barge_in"]) == (
+        "sent",
+        said("the parser is fixed"),
+        0.48,
+        False,
+    )
     # The clip's last sample is in the run's fourth chunk, so the silence runs to the step that commits it: the run fed
     # through 12896 samples.
     assert whole.facts["silence"] == 0.326
@@ -228,18 +267,29 @@ async def test_a_clip_that_ends_is_heard_through_the_silence_after_it_and_told_w
 async def test_a_clips_close_ends_it_with_its_last_words_and_none_of_them_come_out_in_the_next() -> None:
     # The close decodes each stream's last token, which feeding alone leaves pending: speaker 0's " done", and a word
     # of speaker 1, who said nothing else in the clip.
-    rig = rigged(Scripted([(), (), said("is it"), (), (), (), said("stop")], closing=[Closed(frozenset({0, 1}), said(" done", (1, "yes")))]))
+    rig = rigged(
+        Scripted(
+            [(), (), said("is it"), (), (), (), said("stop")],
+            closing=[Closed(frozenset({0, 1}), said(" done", (1, "yes")))],
+        )
+    )
     for clip in (Clip(1, "engaged conversation"), Clip(2, "engaged conversation")):
         await rig.opened(clip, sound(0))
         await rig.heard(clip, sound(seconds(2 * STEPPED)))
         await rig.ended(clip, "sent")
     assert rig.told() == [
-        ("ok", "words", said("is it")), ("ok", "words", said("is it done", (1, "yes"))),
-        ("ok", "nothing", ()), ("ok", "words", said("stop")), ("ok", "words", said("stop")),
+        ("ok", "words", said("is it")),
+        ("ok", "words", said("is it done", (1, "yes"))),
+        ("ok", "nothing", ()),
+        ("ok", "words", said("stop")),
+        ("ok", "words", said("stop")),
     ]
     # [LAW:nothing-unseen] each clip's end says whose streams it closed and what the close, not the feed, decoded.
-    assert [(event.facts["closed"], event.facts["closing"]) for event in hearings(rig.recorded) if "closed" in event.facts] == [
-        (frozenset({0, 1}), said(" done", (1, "yes"))), (frozenset(), ()),
+    assert [
+        (event.facts["closed"], event.facts["closing"]) for event in hearings(rig.recorded) if "closed" in event.facts
+    ] == [
+        (frozenset({0, 1}), said(" done", (1, "yes"))),
+        (frozenset(), ()),
     ]
 
 
@@ -269,7 +319,13 @@ async def test_decoding_that_fails_breaks_the_runs_stream_and_each_clip_from_it_
     assert broke["exception"].value.args == ("Metal ran out of memory",)
     failed = ("failed", "RuntimeError: decoding failed: RuntimeError: Metal ran out of memory")
     # The second clip, further along the run's grid, completes two steps.
-    assert [(event.outcome, event.error) for event in hearings(rig.recorded)] == [("ok", None), failed, ("ok", None), ("ok", None), failed]
+    assert [(event.outcome, event.error) for event in hearings(rig.recorded)] == [
+        ("ok", None),
+        failed,
+        ("ok", None),
+        ("ok", None),
+        failed,
+    ]
     # Nothing is fed to the models once they broke.
     assert len(session.fed) == 3
 
@@ -299,7 +355,8 @@ def test_a_speaker_marked_only_where_the_clip_has_no_samples_was_first_heard_now
     mlxthread.call(lambda on: stream.opened(on, sound(0), 0))
     mlxthread.call(lambda on: stream.heard(on, sound(seconds(2 * STEPPED))))
     since = stream.said()
-    assert since.added == said("stop") and since.barge_in_at is None
+    assert since.added == said("stop")
+    assert since.barge_in_at is None
 
 
 def loaded(recorded: list[Entry]) -> list[WideEvent]:
@@ -319,7 +376,11 @@ async def test_clips_spoken_while_the_models_load_are_heard_once_they_have() -> 
     try:
         # The clip, given while the fetch holds the load up: the session that hears its words is made only after it.
         await rig.opened(CLIP, sound(0))
-        given = [hearing for _ in range(2) for hearing in listener.heard(Sound(pcm(sound(seconds(STEPPED))), pcm(sound(seconds(STEPPED))), None))]
+        given = [
+            hearing
+            for _ in range(2)
+            for hearing in listener.heard(Sound(pcm(sound(seconds(STEPPED))), pcm(sound(seconds(STEPPED))), None))
+        ]
         assert (loaded(recorded), rig.told()) == ([], [])
     finally:
         # A fetch never let go of would hold the stream's line for the rest of the run.
@@ -330,8 +391,13 @@ async def test_clips_spoken_while_the_models_load_are_heard_once_they_have() -> 
     assert (load.outcome, model_facts(load)) == (
         "ok",
         {
-            "model": streaming.MODEL, "revision": streaming.REVISION, "diarization": streaming.DIARIZATION,
-            "diarization_revision": streaming.DIARIZATION_REVISION, "preset": "ultra_low", "gating": streaming.GATING, "transcription_delay_ms": 160,
+            "model": streaming.MODEL,
+            "revision": streaming.REVISION,
+            "diarization": streaming.DIARIZATION,
+            "diarization_revision": streaming.DIARIZATION_REVISION,
+            "preset": "ultra_low",
+            "gating": streaming.GATING,
+            "transcription_delay_ms": 160,
         },
     )
 
@@ -349,15 +415,23 @@ async def test_models_that_fail_to_load_fail_each_clip_once_saying_why() -> None
         await rig.heard(Clip(number, "engaged conversation"), sound(seconds(2 * STEPPED)))
         await rig.ended(Clip(number, "engaged conversation"), "sent")
     failed = ("failed", "RuntimeError: the models did not load: OSError: the hub is unreachable")
-    assert [(event.outcome, event.error) for event in hearings(recorded)] == [("ok", None), failed, ("ok", None), ("ok", None), failed]
+    assert [(event.outcome, event.error) for event in hearings(recorded)] == [
+        ("ok", None),
+        failed,
+        ("ok", None),
+        ("ok", None),
+        failed,
+    ]
     [load] = loaded(recorded)
     assert (load.outcome, load.error) == ("failed", "OSError: the hub is unreachable")
 
 
-def test_a_recognizer_that_frames_the_run_with_another_fft_is_refused_before_a_session_is_made(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_recognizer_that_frames_the_run_with_another_fft_is_refused_before_a_session_is_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # `through` places a clip's last mel frame by the recognizer's FFT, which the session does not check against the
     # diarizer's.
-    import mlx_audio.stt  # pyright: ignore[reportMissingTypeStubs]
+    import mlx_audio.stt
 
     def recognizer(*_args: object, **_kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(preprocessor_config=SimpleNamespace(n_fft=400))
@@ -408,7 +482,7 @@ def real(request: pytest.FixtureRequest, pair: Any) -> Iterator[Callable[[str], 
 
     yield of
     # pytest types `node` as unknown on a fixture request, whatever the fixture's scope.
-    called = cast(pytest.Item, request.node).stash.get(CALLED, None)  # pyright: ignore[reportUnknownMemberType]
+    called = cast(pytest.Item, request.node).stash.get(CALLED, None)
     if request.config.getoption("record_decodes") and called is not None and called.passed:
         for name, recorder in recorders.items():
             recordings.write(name, recorder.recording())
@@ -424,14 +498,18 @@ def session(request: pytest.FixtureRequest) -> Callable[[str], Session]:
 
 
 def fixture_clips(name: str) -> list[Samples]:
-    audio, rate = cast(tuple[Samples, int], soundfile.read(FIXTURES / name, dtype="float32"))  # pyright: ignore[reportUnknownMemberType]  (untyped in soundfile)
+    audio, rate = cast(tuple[Samples, int], soundfile.read(FIXTURES / name, dtype="float32"))  # (untyped in soundfile)
     assert rate == streaming.RATE
     # Every window of GAP samples that is all exact zeros, from the running count of zeros: a sliding window's sum in one pass.
     zeros = np.concatenate([[0], np.cumsum(audio == 0)])
     silent = zeros[GAP:] - zeros[:-GAP] == GAP
     gaps = np.flatnonzero(np.diff(np.concatenate([[False], silent, [False]]).astype(np.int8)))
-    edges = [0, *(edge + offset for edge, offset in zip(gaps, [0, GAP - 1] * (len(gaps) // 2))), len(audio)]
-    return [audio[start:end] for start, end in zip(edges[0::2], edges[1::2])]
+    edges = [
+        0,
+        *(edge + offset for edge, offset in zip(gaps, [0, GAP - 1] * (len(gaps) // 2), strict=True)),
+        len(audio),
+    ]
+    return [audio[start:end] for start, end in zip(edges[0::2], edges[1::2], strict=True)]
 
 
 def spoken_words(spoken: Spoken) -> list[tuple[int, str]]:
@@ -463,9 +541,9 @@ def test_the_session_is_fed_nothing_until_a_feed_completes_a_step_and_then_all_o
     # Each diarizer step costs the session a feed, and a feed reads the GPU, so 20 ms frames between steps must not.
     run = np.arange(32000, dtype=np.float32)
     frames = [run[start : start + 320] for start in range(0, len(run), 320)]
-    told = [mlxthread.call(lambda on: paired.decoded(on, frame)) for frame in frames]
+    told = [mlxthread.call(lambda on, frame=frame: paired.decoded(on, frame)) for frame in frames]
     ends = [len(frame) + index * 320 for index, frame in enumerate(frames)]
-    completing = [end for end, before in zip(ends, [0, *ends]) if steps(end) > steps(before)]
+    completing = [end for end, before in zip(ends, [0, *ends], strict=False) if steps(end) > steps(before)]
     assert list(itertools.accumulate(map(len, session.fed))) == completing
     assert np.array_equal(np.concatenate(session.fed), run[: completing[-1]])
     assert all(decoded == Decoded((), ()) for decoded in told)
@@ -498,7 +576,9 @@ READER = "one_reader_quiet.flac"
 STOP = np.zeros(round(engaged.STOP_SECS * streaming.RATE), np.float32)
 
 
-def test_every_clip_engaged_conversation_would_close_has_words_heard_while_it_was_open(session: Callable[[str], Session]) -> None:
+def test_every_clip_engaged_conversation_would_close_has_words_heard_while_it_was_open(
+    session: Callable[[str], Session],
+) -> None:
     live = Live(session("reader-first-8"))
     heard = [live.spoken(np.concatenate([samples, STOP])) for samples in fixture_clips(READER)[:8]]
     assert all(open_ for open_, _ in heard), heard
@@ -508,16 +588,29 @@ def test_every_clip_engaged_conversation_would_close_has_words_heard_while_it_wa
     assert heard[0][1].words[0].text.rstrip(".") == "Door was ajar"
 
 
-def test_each_clip_opens_on_its_own_first_word_not_the_last_of_the_clip_before(session: Callable[[str], Session]) -> None:
+def test_each_clip_opens_on_its_own_first_word_not_the_last_of_the_clip_before(
+    session: Callable[[str], Session],
+) -> None:
     # Clips 3 to 10 of the reading, each followed by the stop, as engaged conversation closes them. Their source text:
     # "...and found the bottle as he had been directed. But returning with the bottle, he noticed that the bolts of the
     # front door had been shot back, that the door was in fact simply on the latch. And with a flash of inspiration he
     # connected this with the stranger's room upstairs..." Clip 5 is heard and not asserted: its cut falls inside "he
     # noticed that", so the text does not say which word opens it.
     live = Live(session("reader-3-10"))
-    first = {number: spoken_words(live.spoken(np.concatenate([samples, STOP]))[1].words)[0] for number, samples in enumerate(fixture_clips(READER)[2:10], 3)}
+    first = {
+        number: spoken_words(live.spoken(np.concatenate([samples, STOP]))[1].words)[0]
+        for number, samples in enumerate(fixture_clips(READER)[2:10], 3)
+    }
     del first[5]
-    assert first == {3: (0, "and"), 4: (0, "but"), 6: (0, "that"), 7: (0, "simply"), 8: (0, "and"), 9: (0, "he"), 10: (0, "the")}
+    assert first == {
+        3: (0, "and"),
+        4: (0, "but"),
+        6: (0, "that"),
+        7: (0, "simply"),
+        8: (0, "and"),
+        9: (0, "he"),
+        10: (0, "the"),
+    }
 
 
 # A woman coughing three times ("Woman coughing three times.wav", Ashe (OwlStorm on Freesound), CC0, from Wikimedia
@@ -536,7 +629,9 @@ def test_a_clip_with_no_speech_in_it_has_no_words_so_it_cuts_nothing(session: Ca
     assert [(open_, whole.words) for open_, whole in map(live.spoken, clips)] == [((), ())] * len(clips)
 
 
-def test_each_word_is_the_speaker_who_said_it_and_each_clip_closes_its_own_speakers_streams(session: Callable[[str], Session]) -> None:
+def test_each_word_is_the_speaker_who_said_it_and_each_clip_closes_its_own_speakers_streams(
+    session: Callable[[str], Session],
+) -> None:
     # Clips of two women, each speaking alone, in the order they spoke: AMI Meeting Corpus ES2004a, mixed headsets,
     # speakers FEE013 and FEE016 (CC BY 4.0, University of Edinburgh). Each clip's speaker is the one the transformers
     # path diarizing on the CPU gave it, which every word's speaker matched over all 16 clips, the run started at five
@@ -586,13 +681,22 @@ def each_persons_words(whole: Ended, alone: tuple[int, ...], joined: tuple[int, 
 # Each woman heard alone first, then one clip of a turn of each, joined. One more clip of FEE013 before FEE016's first
 # is what gives each her own in 12 then 3 (the next test).
 TWO_PEOPLE = pytest.mark.parametrize(
-    ("name", "alone", "joined"), [("ami-known-once", (1, 4), (3, 12)), ("ami-known-twice", (1, 2, 4), (12, 3))], ids=["known-once", "known-twice"]
+    ("name", "alone", "joined"),
+    [("ami-known-once", (1, 4), (3, 12)), ("ami-known-twice", (1, 2, 4), (12, 3))],
+    ids=["known-once", "known-twice"],
 )
 
 
 @pytest.mark.outside
 @TWO_PEOPLE
-def test_two_people_in_one_clip_come_out_as_each_persons_words_on_the_real_pair(real: Callable[[str], Session], pair: Any, monkeypatch: pytest.MonkeyPatch, name: str, alone: tuple[int, ...], joined: tuple[int, int]) -> None:
+def test_two_people_in_one_clip_come_out_as_each_persons_words_on_the_real_pair(
+    real: Callable[[str], Session],
+    pair: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    alone: tuple[int, ...],
+    joined: tuple[int, int],
+) -> None:
     # Decided on when each word starts, not on its text, which is about 20% wrong on AMI. The tap goes on the pair's own
     # session, in place: a copy of the pair (`dataclasses.replace`) wraps the session's step again, and only its first
     # decode would carry the diarizer's frames, so a recording made through it would not be the pair's.
@@ -611,18 +715,26 @@ def test_two_people_in_one_clip_come_out_as_each_persons_words_on_the_real_pair(
     # dated past it, and the second's first cannot be dated before it.
     late = seconds(CHUNK * MEL_HOP)
     assert {speaker for speaker, _ in words} == set(speakers), words
-    assert [(speaker, start) for speaker, start in words if not (start < boundary + late if speaker == speakers[0] else boundary <= start)] == [], (boundary, words)
+    assert [
+        (speaker, start)
+        for speaker, start in words
+        if not (start < boundary + late if speaker == speakers[0] else boundary <= start)
+    ] == [], (boundary, words)
 
 
 @TWO_PEOPLE
-def test_a_recording_of_two_people_in_one_clip_comes_out_as_each_persons_words(name: str, alone: tuple[int, ...], joined: tuple[int, int]) -> None:
+def test_a_recording_of_two_people_in_one_clip_comes_out_as_each_persons_words(
+    name: str, alone: tuple[int, ...], joined: tuple[int, int]
+) -> None:
     live = Live(recordings.read(name))
     spoken_alone(live, alone)
     whole, _ = spoken_joined(live, joined)
     each_persons_words(whole, alone, joined)
 
 
-def test_a_newcomer_first_in_a_clip_after_one_of_the_voice_the_run_knows_is_given_that_voice_s_speaker(session: Callable[[str], Session]) -> None:
+def test_a_newcomer_first_in_a_clip_after_one_of_the_voice_the_run_knows_is_given_that_voice_s_speaker(
+    session: Callable[[str], Session],
+) -> None:
     # The miss docs/features.md states ("Who said each word"), pinned so that a change to it fails here and the claim is
     # measured again: after FEE013's clip 1 and FEE016's clip 4, 12 then 3 gives FEE016's words, heard first, FEE013's
     # speaker. What becomes of FEE013's few words after them differs between Metal and MLX's CPU.
@@ -634,7 +746,9 @@ def test_a_newcomer_first_in_a_clip_after_one_of_the_voice_the_run_knows_is_give
     assert whole.words[0].speaker == 0, whole.words
 
 
-def test_a_clip_whose_last_chunk_is_committed_by_the_last_step_of_its_silence_keeps_its_last_word(session: Callable[[str], Session]) -> None:
+def test_a_clip_whose_last_chunk_is_committed_by_the_last_step_of_its_silence_keeps_its_last_word(
+    session: Callable[[str], Session],
+) -> None:
     # Clip 15 of the reading, "There was no answer.", runs to its last sample, and its length is the worst phase of the
     # grid: the step that commits the chunk holding its last sample commits nothing past it, so a silence one step
     # shorter leaves "answer" undecoded at the close, and it comes out in the next clip, "It was as he expected."
@@ -664,12 +778,17 @@ KNOWN = [
 
 
 @pytest.mark.parametrize("shape", SHAPES)
-def test_a_turn_that_ends_in_silence_ends_on_its_last_words_and_only_its_speaker_says_them(session: Callable[[str], Session], shape: str) -> None:
+def test_a_turn_that_ends_in_silence_ends_on_its_last_words_and_only_its_speaker_says_them(
+    session: Callable[[str], Session], shape: str
+) -> None:
     # GATING decides how a clip's last words come out. At 4, four of these end otherwise in this run: "yeah" alone,
     # "concept", "but uh", "bit better", and in engaged conversation a second speaker says "But it breaks." after the first.
     live = Live(session(f"turns-{shape}"))
     # Each fixture clip opens LEAD before its turn's first word.
-    clips = [turn(samples, LEAD, LEAD + end - start, SHAPES[shape]) for samples, (start, end, _) in zip(fixture_clips(TURNS), KNOWN, strict=True)]
+    clips = [
+        turn(samples, LEAD, LEAD + end - start, SHAPES[shape])
+        for samples, (start, end, _) in zip(fixture_clips(TURNS), KNOWN, strict=True)
+    ]
     heard = [spoken_words(live.spoken(clip)[1].words) for clip in clips]
     # Its last two words, or the one of the turn that has one.
     ends = [(len({speaker for speaker, _ in words}), [word for _, word in words][-2:]) for words in heard]
@@ -687,8 +806,12 @@ def test_the_diarizer_commits_on_exactly_the_feeds_steps_names(paired: Any) -> N
     for start in range(0, len(audio), 320):
         committed = state.frames_processed
         _, state = model.feed(audio[start : start + 320], state)
-        moved.append((steps(start + len(audio[start : start + 320])) > steps(start), state.frames_processed > committed))
-    assert all(timed == stepped for timed, stepped in moved), [at for at, (timed, stepped) in enumerate(moved) if timed != stepped]
+        moved.append(
+            (steps(start + len(audio[start : start + 320])) > steps(start), state.frames_processed > committed)
+        )
+    assert all(timed == stepped for timed, stepped in moved), [
+        at for at, (timed, stepped) in enumerate(moved) if timed != stepped
+    ]
     assert sum(stepped for _, stepped in moved) > 5
 
 
@@ -719,7 +842,9 @@ class Overheard:
             self.samples += len(piece)
             if steps(self.samples) > steps(self.samples - len(piece)):
                 since = stream.said()
-                self.barge_ins += [] if since.barge_in_at is None else [((start + len(piece)) / streaming.RATE, since.barge_in_at)]
+                self.barge_ins += (
+                    [] if since.barge_in_at is None else [((start + len(piece)) / streaming.RATE, since.barge_in_at)]
+                )
         silence = through(self.samples) - self.samples
         stream.silence(on, silence)
         self.samples += silence
@@ -749,16 +874,28 @@ def desk_heard(fixture: Path) -> tuple[echoscore.Take, Samples]:
 
 @pytest.mark.outside
 @pytest.mark.parametrize("fixture", echoscore.TAKES, ids=lambda fixture: fixture.name)
-def test_hands_alone_cuts_nothing_on_any_recorded_take_heard_whole_as_one_clip(overheard: Overheard, fixture: Path) -> None:
+def test_hands_alone_cuts_nothing_on_any_recorded_take_heard_whole_as_one_clip(
+    overheard: Overheard, fixture: Path
+) -> None:
     recorded, heard = desk_heard(fixture)
     overheard.held(heard)
     # A cut asked for before the person's first word is hands' own voice or the room cutting hands off.
-    assert [cut for cut in overheard.barge_ins if cut[0] < recorded.cut_in] == [], (fixture.name, overheard.barge_ins, recorded.cut_in)
+    assert [cut for cut in overheard.barge_ins if cut[0] < recorded.cut_in] == [], (
+        fixture.name,
+        overheard.barge_ins,
+        recorded.cut_in,
+    )
 
 
 @pytest.mark.outside
-@pytest.mark.parametrize("fixture", [fixture for fixture in echoscore.TAKES if echoscore.recorded(fixture).person], ids=lambda fixture: fixture.name)
-def test_a_person_over_hands_cuts_it_off_within_two_seconds_of_each_line_they_say_or_has_it_heard_whole_as_their_clip_closes(overheard: Overheard, fixture: Path) -> None:
+@pytest.mark.parametrize(
+    "fixture",
+    [fixture for fixture in echoscore.TAKES if echoscore.recorded(fixture).person],
+    ids=lambda fixture: fixture.name,
+)
+def test_a_person_over_hands_cuts_it_off_within_two_seconds_of_each_line_they_say_or_has_it_heard_whole_as_their_clip_closes(
+    overheard: Overheard, fixture: Path
+) -> None:
     recorded, heard = desk_heard(fixture)
     ends = [*[line.start - 0.3 for line in recorded.person[1:]], len(heard) / streaming.RATE]
     for line, end in zip(recorded.person, ends, strict=True):
@@ -780,7 +917,9 @@ def test_a_person_over_hands_cuts_it_off_within_two_seconds_of_each_line_they_sa
 @pytest.mark.parametrize("fixture", echoscore.TAKES, ids=lambda fixture: fixture.name)
 def test_the_real_pair_hears_a_take_with_each_word_dated_by_its_own_token_inside_it(pair: Any, fixture: Path) -> None:
     take = echoscore.recorded(fixture)
-    heard = echoscore.heard_words(pair, echoscore.raw(take))  # raises where a word is dated past the clip: a pair not begun afresh
+    heard = echoscore.heard_words(
+        pair, echoscore.raw(take)
+    )  # raises where a word is dated past the clip: a pair not begun afresh
     assert heard, f"{take.name}: the pair decoded nothing"
     # Dated by its own token and not all at the close, and heard on into where the person speaks, or past the middle of a take with no one.
     assert len({word.start for word in heard}) > len(heard) // 2

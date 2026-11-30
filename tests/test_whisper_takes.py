@@ -6,15 +6,15 @@ the same two numbers are read here undated, over the stretch hands played alone 
 from difflib import SequenceMatcher
 from pathlib import Path
 
-import pytest
-
 import echoes
+import pytest
 from echoscore import TAKES, Line, Take, normal, recorded
 from listening import LEAD
-from hands.voice.dtln import pretrained
+
 from hands.virtualclock import VirtualClock
 from hands.voice import vocabulary
 from hands.voice.clips import RATE, SLOT, Clip, Sound
+from hands.voice.dtln import pretrained
 from hands.voice.whisper import Whisper
 
 pytestmark = pytest.mark.outside
@@ -28,10 +28,46 @@ def no_whisper_weights() -> None:
 # A vocabulary as hands primes with one (see tests/test_whisper_recorded.py).
 VOCABULARY = vocabulary.prompt(
     [
-        *"atdesk backends backlogpage brainpage briefing clipowner clips conversation conversationpage coreaudio cues".split(),
-        *"devicechoice engaged floor gallerypage keyed longpoll microphone milestone modelswitch narrator phoneaddress".split(),
-        *"readback recorder refocus summarising synthesis talkkey taps transcript turnstart turnstop utterance".split(),
-        *"voiceprints wakeword whisper working houdini-mcp macklebox phosphene".split(),
+        *[
+            "atdesk",
+            "backends",
+            "backlogpage",
+            "brainpage",
+            "briefing",
+            "clipowner",
+            "clips",
+            "conversation",
+            "conversationpage",
+            "coreaudio",
+            "cues",
+        ],
+        *[
+            "devicechoice",
+            "engaged",
+            "floor",
+            "gallerypage",
+            "keyed",
+            "longpoll",
+            "microphone",
+            "milestone",
+            "modelswitch",
+            "narrator",
+            "phoneaddress",
+        ],
+        *[
+            "readback",
+            "recorder",
+            "refocus",
+            "summarising",
+            "synthesis",
+            "talkkey",
+            "taps",
+            "transcript",
+            "turnstart",
+            "turnstop",
+            "utterance",
+        ],
+        *["voiceprints", "wakeword", "whisper", "working", "houdini-mcp", "macklebox", "phosphene"],
     ]
 )
 
@@ -39,8 +75,14 @@ VOCABULARY = vocabulary.prompt(
 def desk(take: Take, first: float, last: float) -> Sound:
     """The stretch of a take from `first` to `last` seconds, as the desk hears it: through the echo canceller."""
     sound = echoes.replayed(pretrained().stages(), take.captured, take.reference, take.playheads)
-    start, stop = (round(min(max(second, 0.0), len(take.playheads) * SLOT / RATE) * RATE / SLOT) for second in (first, last))
-    return Sound(sound.heard[2 * SLOT * start : 2 * SLOT * stop], sound.captured[2 * SLOT * start : 2 * SLOT * stop], (sound.played or ())[start:stop])
+    start, stop = (
+        round(min(max(second, 0.0), len(take.playheads) * SLOT / RATE) * RATE / SLOT) for second in (first, last)
+    )
+    return Sound(
+        sound.heard[2 * SLOT * start : 2 * SLOT * stop],
+        sound.captured[2 * SLOT * start : 2 * SLOT * stop],
+        (sound.played or ())[start:stop],
+    )
 
 
 async def sent(sound: Sound) -> list[str]:
@@ -49,7 +91,9 @@ async def sent(sound: Sound) -> list[str]:
     async def primed() -> str | None:
         return VOCABULARY
 
-    said = await Whisper(clock=VirtualClock(), prompt=primed, record=lambda _: None).transcribed(Clip(1, "shortcut"), sound)
+    said = await Whisper(clock=VirtualClock(), prompt=primed, record=lambda _: None).transcribed(
+        Clip(1, "shortcut"), sound
+    )
     return normal(said or "")
 
 
@@ -70,7 +114,9 @@ async def test_hands_alone_sends_nothing_on_any_recorded_take(fixture: Path) -> 
     assert await sent(desk(take, 0.0, take.cut_in)) == []
 
 
-@pytest.mark.parametrize("fixture", [fixture for fixture in TAKES if recorded(fixture).person], ids=lambda fixture: fixture.name)
+@pytest.mark.parametrize(
+    "fixture", [fixture for fixture in TAKES if recorded(fixture).person], ids=lambda fixture: fixture.name
+)
 async def test_a_person_over_hands_is_sent_whole_and_hands_is_not_on_any_recorded_take(fixture: Path) -> None:
     take = recorded(fixture)
     ends = [*[line.start - 0.3 for line in take.person[1:]], float("inf")]

@@ -21,20 +21,19 @@ from hands.core.place import Modality
 from hands.sessions.audit import Record
 from hands.sessions.payload import Rejected, one_of
 from hands.sessions.wide import annotate, fail
-from hands.voice.listening import LEVELS, Level, Listening, parse_level
+from hands.voice.answered import answered_then
 from hands.voice.keyed import keyed
+from hands.voice.library import Found
+from hands.voice.listening import LEVELS, Level, Listening, parse_level
 from hands.voice.longpoll import page_left, version_of, waited
 from hands.voice.modelswitch import OwnModel, Switches, chosen
 from hands.voice.offeredmodels import OFFERED_MODELS, OfferedModel, parse_model
-from hands.voice.answered import answered_then
 from hands.voice.trigger import described
-from hands.voice.library import Found
 from hands.voice.voicechoice import VOICES, Chosen, Saved, Voice, parse_voice
 from hands.voice.wakeword import Word
 
 # [LAW:one-source-of-truth] the modalities are the ones Modality names; the page offers and accepts exactly those.
 MODALITIES: tuple[Modality, ...] = get_args(Modality)
-
 
 
 class Voicing(Protocol):
@@ -138,10 +137,14 @@ def gallery_routes(clock: Clock, gallery: Gallery, key: str, record: Record) -> 
 
     async def look() -> tuple[str, Shown]:
         state: Shown = {
-            "voices": VOICES, "speaking_in": str(gallery.voices.speaking_in()),
-            "levels": LEVELS, "level": gallery.levels.level,
-            "modalities": MODALITIES, "modality": gallery.desk.modality,
-            "models": OFFERED_MODELS, "running_on": gallery.own.running(),
+            "voices": VOICES,
+            "speaking_in": str(gallery.voices.speaking_in()),
+            "levels": LEVELS,
+            "level": gallery.levels.level,
+            "modalities": MODALITIES,
+            "modality": gallery.desk.modality,
+            "models": OFFERED_MODELS,
+            "running_on": gallery.own.running(),
         }
         return version_of(state), state
 
@@ -152,7 +155,12 @@ def gallery_routes(clock: Clock, gallery: Gallery, key: str, record: Record) -> 
     async def read_state(request: web.Request) -> web.Response:
         read = await waited(clock, look, request.query.get("seen"), partial(page_left, request))
         state = read["shown"]
-        annotate(speaking_in=state["speaking_in"], level=state["level"], modality=state["modality"], running_on=state["running_on"])
+        annotate(
+            speaking_in=state["speaking_in"],
+            level=state["level"],
+            modality=state["modality"],
+            running_on=state["running_on"],
+        )
         return web.json_response(read)
 
     @keyed(clock, "gallery.hear", record, key)
@@ -222,7 +230,9 @@ def gallery_routes(clock: Clock, gallery: Gallery, key: str, record: Record) -> 
         except OSError as error:
             return _refusal(error)
         annotate(query=query, matches=len(found.names), listed_at=found.listed_at, from_cache=found.from_cache)
-        return web.json_response({"voices": list(found.names), "listed_at": found.listed_at, "from_cache": found.from_cache})
+        return web.json_response(
+            {"voices": list(found.names), "listed_at": found.listed_at, "from_cache": found.from_cache}
+        )
 
     @keyed(clock, "gallery.level", record, key)
     async def choose_level(request: web.Request) -> web.Response:

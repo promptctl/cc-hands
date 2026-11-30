@@ -64,18 +64,34 @@ def mint(host: str, clock: Clock) -> Authority:
     now = clock.wall()
     key = ec.generate_private_key(ec.SECP256R1())
     named = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"hands' proxy {os.getpid()}")])
-    root = _signed(clock, now, named, key.public_key(), named, key, (
-        (x509.BasicConstraints(ca=True, path_length=0), True),
-        (x509.KeyUsage(False, False, False, False, False, True, True, False, False), True),
-        (x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False),
-    ))
+    root = _signed(
+        clock,
+        now,
+        named,
+        key.public_key(),
+        named,
+        key,
+        (
+            (x509.BasicConstraints(ca=True, path_length=0), True),
+            (x509.KeyUsage(False, False, False, False, False, True, True, False, False), True),
+            (x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False),
+        ),
+    )
     leaf_key = ec.generate_private_key(ec.SECP256R1())
-    leaf = _signed(clock, now, x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)]), leaf_key.public_key(), named, key, (
-        (x509.SubjectAlternativeName([x509.DNSName(host)]), False),
-        (x509.KeyUsage(True, False, False, False, False, False, False, False, False), True),
-        (x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False),
-        (x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), False),
-    ))
+    leaf = _signed(
+        clock,
+        now,
+        x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)]),
+        leaf_key.public_key(),
+        named,
+        key,
+        (
+            (x509.SubjectAlternativeName([x509.DNSName(host)]), False),
+            (x509.KeyUsage(True, False, False, False, False, False, False, False, False), True),
+            (x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False),
+            (x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), False),
+        ),
+    )
     answer = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     answer.set_alpn_protocols([ALPN])
     # [LAW:effects-at-boundaries] exception: Python's ssl loads a key from a file alone. The leaf's is written for the
@@ -84,11 +100,19 @@ def mint(host: str, clock: Clock) -> Authority:
     try:
         with tempfile.NamedTemporaryFile(prefix="hands-proxy-", suffix=".pem") as loaded:
             loaded.write(leaf.public_bytes(serialization.Encoding.PEM))
-            loaded.write(leaf_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.BestAvailableEncryption(password)))
+            loaded.write(
+                leaf_key.private_bytes(
+                    serialization.Encoding.PEM,
+                    serialization.PrivateFormat.PKCS8,
+                    serialization.BestAvailableEncryption(password),
+                )
+            )
             loaded.flush()
             answer.load_cert_chain(loaded.name, password=password)
     except OSError as error:
-        raise Uninterceptable(f"cannot load the certificate hands' proxy answers {host} with, through a file of its own: {error}") from error
+        raise Uninterceptable(
+            f"cannot load the certificate hands' proxy answers {host} with, through a file of its own: {error}"
+        ) from error
     return Authority(host, root, answer)
 
 
@@ -132,15 +156,21 @@ def also_trusted(environ: Mapping[str, str], path: Path) -> tuple[x509.Certifica
         return ()
     file = Path(named)
     if not file.is_absolute():
-        raise Uninterceptable(f"{TRUST} names {named}, a path relative to a directory hands does not know: name the file of certificates by its whole path")
+        raise Uninterceptable(
+            f"{TRUST} names {named}, a path relative to a directory hands does not know: name the file of certificates by its whole path"
+        )
     try:
         # [LAW:no-silent-failure] the proxy's own file from before names an authority whose key is gone, and what it
         # holds besides is not known.
         if path.exists() and file.samefile(path):
-            raise Uninterceptable(f"{TRUST} names {named}, the file hands' proxy gives its clients in its place: it is to name the certificates they trust besides the proxy's")
+            raise Uninterceptable(
+                f"{TRUST} names {named}, the file hands' proxy gives its clients in its place: it is to name the certificates they trust besides the proxy's"
+            )
         return tuple(x509.load_pem_x509_certificates(file.read_bytes()))
     except (OSError, ValueError) as error:
-        raise Uninterceptable(f"cannot read the certificates {TRUST} names, which hands trusts besides the system's: {error}") from error
+        raise Uninterceptable(
+            f"cannot read the certificates {TRUST} names, which hands trusts besides the system's: {error}"
+        ) from error
 
 
 def trusted(authority: Authority, also: tuple[x509.Certificate, ...], path: Path) -> Path:
@@ -148,7 +178,9 @@ def trusted(authority: Authority, also: tuple[x509.Certificate, ...], path: Path
     names: a snapshot of `also`, the certificates that one held as the proxy started, and the authority, readable by the
     user alone. Raises Uninterceptable when it cannot be written."""
     # [LAW:one-source-of-truth] the client trusts what it would have without the proxy, and the proxy's authority besides.
-    written = "".join(certificate.public_bytes(serialization.Encoding.PEM).decode() for certificate in (*also, authority.certificate))
+    written = "".join(
+        certificate.public_bytes(serialization.Encoding.PEM).decode() for certificate in (*also, authority.certificate)
+    )
     try:
         replace_whole(path, written, 0o600)
     except OSError as error:
@@ -165,5 +197,7 @@ def onward_trust(also: tuple[x509.Certificate, ...]) -> ssl.SSLContext:
         for certificate in also:
             trust.load_verify_locations(cadata=certificate.public_bytes(serialization.Encoding.DER))
     except ssl.SSLError as error:
-        raise Uninterceptable(f"cannot trust the certificates {TRUST} names, which hands trusts besides the system's: {error}") from error
+        raise Uninterceptable(
+            f"cannot trust the certificates {TRUST} names, which hands trusts besides the system's: {error}"
+        ) from error
     return trust

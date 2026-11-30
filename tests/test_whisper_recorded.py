@@ -6,14 +6,14 @@ from difflib import SequenceMatcher
 
 import numpy as np
 import pytest
+from echoes import CANCELLED, CANCELLED_ALONE, NO_ECHO, OPENING, OVER_CANCELLED, cut_in, played, replayed, take
+from speech import RATE, quiet, spoken
 
-from hands.voice.dtln import pretrained
 from hands.virtualclock import VirtualClock
 from hands.voice import vocabulary
 from hands.voice.clips import SLOT, Clip, Sound
+from hands.voice.dtln import pretrained
 from hands.voice.whisper import Whisper
-from echoes import CANCELLED, CANCELLED_ALONE, NO_ECHO, OPENING, OVER_CANCELLED, cut_in, played, replayed, take
-from speech import RATE, quiet, spoken
 
 pytestmark = pytest.mark.outside
 
@@ -27,10 +27,46 @@ def no_whisper_weights() -> None:
 # projects, 40 words in all (hands.voice.vocabulary), as promptctl-voice-i15t.a5s.8z9 measured the release pass with.
 VOCABULARY = vocabulary.prompt(
     [
-        *"atdesk backends backlogpage brainpage briefing clipowner clips conversation conversationpage coreaudio cues".split(),
-        *"devicechoice engaged floor gallerypage keyed longpoll microphone milestone modelswitch narrator phoneaddress".split(),
-        *"readback recorder refocus summarising synthesis talkkey taps transcript turnstart turnstop utterance".split(),
-        *"voiceprints wakeword whisper working houdini-mcp macklebox phosphene".split(),
+        *[
+            "atdesk",
+            "backends",
+            "backlogpage",
+            "brainpage",
+            "briefing",
+            "clipowner",
+            "clips",
+            "conversation",
+            "conversationpage",
+            "coreaudio",
+            "cues",
+        ],
+        *[
+            "devicechoice",
+            "engaged",
+            "floor",
+            "gallerypage",
+            "keyed",
+            "longpoll",
+            "microphone",
+            "milestone",
+            "modelswitch",
+            "narrator",
+            "phoneaddress",
+        ],
+        *[
+            "readback",
+            "recorder",
+            "refocus",
+            "summarising",
+            "synthesis",
+            "talkkey",
+            "taps",
+            "transcript",
+            "turnstart",
+            "turnstop",
+            "utterance",
+        ],
+        *["voiceprints", "wakeword", "whisper", "working", "houdini-mcp", "macklebox", "phosphene"],
     ]
 )
 
@@ -65,6 +101,7 @@ PROSE = [
 # The pauses between a dictation's sentences, in seconds, in turn: a person stopping to think.
 PAUSES = [1.0, 3.0, 2.0, 5.0, 1.5, 4.0]
 
+
 def whisper(prompt: str | None) -> Whisper:
     async def primed() -> str | None:
         return prompt
@@ -91,11 +128,14 @@ def room(seconds: float, dbfs: float) -> bytes:
 async def test_a_name_dictated_comes_back_spelled_as_the_vocabulary_spells_it(text: str) -> None:
     said = await whisper(VOCABULARY).transcribed(Clip(1, "shortcut"), held(spoken(text)))
 
-    assert said is not None and NAMED[text] <= set(words(said)), said
+    assert said is not None, said
+    assert NAMED[text] <= set(words(said)), said
 
 
 # The user's silent holds were digital silence, -103 to -118 dBFS; a room is louder.
-@pytest.mark.parametrize("audio", [quiet(3), quiet(10), room(3, -60)], ids=["3 s of silence", "10 s of silence", "3 s of a quiet room"])
+@pytest.mark.parametrize(
+    "audio", [quiet(3), quiet(10), room(3, -60)], ids=["3 s of silence", "10 s of silence", "3 s of a quiet room"]
+)
 @pytest.mark.parametrize("prompt", [None, VOCABULARY], ids=["unprimed", "primed"])
 async def test_a_hold_nobody_spoke_in_sends_nothing(audio: bytes, prompt: str | None) -> None:
     # Whisper heard "Thank you." in each unprimed, and primed, read back the vocabulary's last words.
@@ -108,7 +148,8 @@ async def test_a_hold_held_on_after_the_words_sends_only_the_words() -> None:
 
     said = await whisper(VOCABULARY).transcribed(Clip(1, "shortcut"), held(spoken(text) + quiet(35)))
 
-    assert said is not None and words(said) == words(text), said
+    assert said is not None, said
+    assert words(said) == words(text), said
 
 
 # Over a clip hands played over, Whisper times each word, which moves where each window after the first begins.
@@ -119,7 +160,9 @@ async def test_a_long_dictation_comes_back_whole(over: float) -> None:
     sentences = [*NAMED, *PROSE]
     audio = b"".join(spoken(text) + quiet(PAUSES[index % len(PAUSES)]) for index, text in enumerate(sentences))
 
-    said = await whisper(VOCABULARY).transcribed(Clip(1, "shortcut"), Sound(audio, audio, played((0.0,), over, 0.0, len(audio) / (2 * RATE))))
+    said = await whisper(VOCABULARY).transcribed(
+        Clip(1, "shortcut"), Sound(audio, audio, played((0.0,), over, 0.0, len(audio) / (2 * RATE)))
+    )
 
     assert said is not None
     # Every sentence is there, in order, near enough word for word: a window lost loses whole sentences, while Whisper
@@ -127,8 +170,12 @@ async def test_a_long_dictation_comes_back_whole(over: float) -> None:
     spoken_words = [(index, word) for index, text in enumerate(sentences) for word in words(text)]
     matcher = SequenceMatcher(None, [word for _, word in spoken_words], words(said), autojunk=False)
     heard = {position for block in matcher.get_matching_blocks() for position in range(block.a, block.a + block.size)}
-    kept = [sum(position in heard for position, (index, _) in enumerate(spoken_words) if index == sentence) / len(words(text)) for sentence, text in enumerate(sentences)]
-    assert min(kept) >= 0.75, (said, list(zip(sentences, kept)))
+    kept = [
+        sum(position in heard for position, (index, _) in enumerate(spoken_words) if index == sentence)
+        / len(words(text))
+        for sentence, text in enumerate(sentences)
+    ]
+    assert min(kept) >= 0.75, (said, list(zip(sentences, kept, strict=True)))
 
 
 async def test_hands_heard_alone_through_the_canceller_sends_nothing() -> None:
@@ -143,14 +190,16 @@ async def test_a_person_saying_hands_words_over_hands_through_the_canceller_is_s
     # "the build is" and "Say the next step", said where hands says them: the person's, whatever hands says.
     said = await whisper(VOCABULARY).transcribed(Clip(1, "shortcut"), replayed(pretrained().stages(), *take(CANCELLED)))
 
-    assert said is not None and words(said) == words(" ".join(OVER_CANCELLED)), said
+    assert said is not None, said
+    assert words(said) == words(" ".join(OVER_CANCELLED)), said
 
 
 async def test_a_person_saying_hands_words_over_hands_in_headphones_is_sent_every_word() -> None:
     # No echo of hands' reached the microphone: the canceller, reading so, passes on what it captured, unducked.
     said = await whisper(VOCABULARY).transcribed(Clip(1, "shortcut"), replayed(pretrained().stages(), *take(NO_ECHO)))
 
-    assert said is not None and words(said) == words(" ".join(OVER_CANCELLED)), said
+    assert said is not None, said
+    assert words(said) == words(" ".join(OVER_CANCELLED)), said
 
 
 async def test_hands_heard_alone_over_each_replys_opening_on_the_desks_speaker_sends_nothing() -> None:

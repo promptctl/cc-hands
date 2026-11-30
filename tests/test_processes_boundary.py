@@ -5,9 +5,10 @@ another process past it is in an adapter, or marked as the exception it is."""
 import ast
 from pathlib import Path
 
-import hands
 from imports import imported, qualified
 from test_clock_boundary import ROOTS
+
+import hands
 
 KERNEL = "hands.sessions.kernel"
 # The calls that reach another process past Processes: a signal to it, and the uid whose processes are the user's; and
@@ -43,10 +44,22 @@ def unmarked_reaches(root: Path) -> list[str]:
         tree = ast.parse(source)
         named = imported(tree, ".".join([root.name, *path.relative_to(root).parent.parts]))
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-        reaching = (node for node in ast.walk(tree) if isinstance(node, ast.Name | ast.Attribute) and _reaches(qualified(node, named)))
-        return sorted({f"{path.relative_to(root).as_posix()}:{node.lineno}" for node in reaching if not marked(node, parents, source.splitlines())})
+        reaching = (
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Name | ast.Attribute) and _reaches(qualified(node, named))
+        )
+        return sorted(
+            {
+                f"{path.relative_to(root).as_posix()}:{node.lineno}"
+                for node in reaching
+                if not marked(node, parents, source.splitlines())
+            }
+        )
 
-    return sorted(each for path in root.rglob("*.py") if path.relative_to(root).as_posix() not in ADAPTERS for each in found(path))
+    return sorted(
+        each for path in root.rglob("*.py") if path.relative_to(root).as_posix() not in ADAPTERS for each in found(path)
+    )
 
 
 def _reaches(name: str) -> bool:
@@ -97,8 +110,15 @@ def test_the_reach_check_finds_each_reach_left_unmarked(tmp_path: Path) -> None:
         "own.py": "import os\nos.getpid()\n",
     }.items():
         (root / "sessions" / name).write_text(source)
-    (root / "darwin.py").write_text("import ctypes\nlibproc = ctypes.CDLL('libproc')\nlibproc.proc_pidinfo(1, 3, 0, None, 0)\n")
-    assert unmarked_reaches(root) == ["sessions/aliased.py:2", "sessions/bare.py:2", "sessions/named.py:2", "sessions/table.py:2"]
+    (root / "darwin.py").write_text(
+        "import ctypes\nlibproc = ctypes.CDLL('libproc')\nlibproc.proc_pidinfo(1, 3, 0, None, 0)\n"
+    )
+    assert unmarked_reaches(root) == [
+        "sessions/aliased.py:2",
+        "sessions/bare.py:2",
+        "sessions/named.py:2",
+        "sessions/table.py:2",
+    ]
 
 
 def test_the_check_finds_each_way_of_reaching_the_kernel(tmp_path: Path) -> None:

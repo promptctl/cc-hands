@@ -22,6 +22,7 @@ import os
 import queue
 import select
 import signal
+
 # [LAW:single-enforcer] exception: SpawnedChildren's own start, the one every other child of hands goes through.
 import subprocess
 import tempfile
@@ -61,14 +62,22 @@ class Command:
     def __post_init__(self) -> None:
         if not self.argv:
             raise ValueError("a command needs a program to run")
-        parts = (*self.argv, *(() if self.cwd is None else (str(self.cwd),)), *(part for pair in (self.env or {}).items() for part in pair))
+        parts = (
+            *self.argv,
+            *(() if self.cwd is None else (str(self.cwd),)),
+            *(part for pair in (self.env or {}).items() for part in pair),
+        )
         if any("\0" in part for part in parts):
-            raise ValueError(f"{self.program} cannot be handed a NUL in its arguments, its directory or its environment")
+            raise ValueError(
+                f"{self.program} cannot be handed a NUL in its arguments, its directory or its environment"
+            )
         try:
             for part in parts:
                 os.fsencode(part)
         except UnicodeEncodeError as error:
-            raise ValueError(f"{self.program} cannot be handed {error.object[error.start:error.end]!r}, which no file name can encode") from None
+            raise ValueError(
+                f"{self.program} cannot be handed {error.object[error.start : error.end]!r}, which no file name can encode"
+            ) from None
         unnameable = [name for name in self.env or {} if not name or "=" in name]
         if unnameable:
             raise ValueError(f"{self.program} cannot be handed an environment variable named {unnameable[0]!r}")
@@ -549,13 +558,22 @@ class Children(Protocol):
     @property
     def clock(self) -> Clock: ...
 
-    async def run(self, *argv: str, limit: float, cwd: Path | None = None, env: Mapping[str, str] | Traced | None = None, given: bytes | None = None) -> Outcome:
+    async def run(
+        self,
+        *argv: str,
+        limit: float,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | Traced | None = None,
+        given: bytes | None = None,
+    ) -> Outcome:
         """Run `argv` to its end, within `limit`, from a coroutine, in `cwd` and `env`, the caller's own where None, with
         `given` on its stdin, or none: raises ValueError for a command no OS can be handed or a limit that is no time,
         and what ended the wait early, once it is killed."""
         ...
 
-    def run_blocking(self, *argv: str, limit: float, cwd: Path | None = None, env: Mapping[str, str] | None = None) -> Outcome:
+    def run_blocking(
+        self, *argv: str, limit: float, cwd: Path | None = None, env: Mapping[str, str] | None = None
+    ) -> Outcome:
         """`run`, waited on by the calling thread, for code that runs off any event loop."""
         ...
 
@@ -576,17 +594,28 @@ class SpawnedChildren:
     clock: Clock
     emit: Callable[[wide.WideEvent], None]
 
-    async def run(self, *argv: str, limit: float, cwd: Path | None = None, env: Mapping[str, str] | Traced | None = None, given: bytes | None = None) -> Outcome:
+    async def run(
+        self,
+        *argv: str,
+        limit: float,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | Traced | None = None,
+        given: bytes | None = None,
+    ) -> Outcome:
         bound = Limit(limit)
         loop = asyncio.get_running_loop()
         ended: asyncio.Future[Ran | Lost] = loop.create_future()
         began, handed = _as(env, self.clock)
-        started = self._captured(began, Command(argv, cwd, handed), limit, lambda result: tell(loop, ended.set_result, result), given)
+        started = self._captured(
+            began, Command(argv, cwd, handed), limit, lambda result: tell(loop, ended.set_result, result), given
+        )
         if isinstance(started, NeverStarted):
             return started
         return await _awaited(_bounded(bound), started, ended, self.clock)
 
-    def run_blocking(self, *argv: str, limit: float, cwd: Path | None = None, env: Mapping[str, str] | None = None) -> Outcome:
+    def run_blocking(
+        self, *argv: str, limit: float, cwd: Path | None = None, env: Mapping[str, str] | None = None
+    ) -> Outcome:
         bound = Limit(limit)
         ended: queue.SimpleQueue[Ran | Lost] = queue.SimpleQueue()
         started = self._captured(wide.begun(self.clock), Command(argv, cwd, env), limit, ended.put)
@@ -602,10 +631,24 @@ class SpawnedChildren:
         def finish(ended_as: Ending) -> tuple[Ending, dict[str, wide.Fact]]:
             return ended_as, self._after(stdio)
 
-        started = self._spawned(Command(tuple(argv), cwd, env), _streams(stdio), wide.begun(self.clock), None, finish, lambda result: tell(loop, ended.set_result, result))
+        started = self._spawned(
+            Command(tuple(argv), cwd, env),
+            _streams(stdio),
+            wide.begun(self.clock),
+            None,
+            finish,
+            lambda result: tell(loop, ended.set_result, result),
+        )
         return started if isinstance(started, NeverStarted) else Running(started.pid, ended, started, self.clock)
 
-    def _captured(self, began: wide.Begun, parsed: Command, limit: float, settle: Callable[[Ran | Lost], None], given: bytes | None = None) -> _Supervised | NeverStarted:
+    def _captured(
+        self,
+        began: wide.Begun,
+        parsed: Command,
+        limit: float,
+        settle: Callable[[Ran | Lost], None],
+        given: bytes | None = None,
+    ) -> _Supervised | NeverStarted:
         """`parsed` started as `began` with `given` on its stdin, or none, and its outputs to files hands reads once it is
         reaped, and `settle` given what it wrote."""
         # The file `given` is read from is the child's own once it is started: hands' is closed on every path.
@@ -613,14 +656,23 @@ class SpawnedChildren:
             try:
                 out = unstarted.enter_context(tempfile.TemporaryFile())
                 err = unstarted.enter_context(tempfile.TemporaryFile())
-                stdin = subprocess.DEVNULL if given is None else _holding(handing.enter_context(tempfile.TemporaryFile()), given)
+                stdin = (
+                    subprocess.DEVNULL
+                    if given is None
+                    else _holding(handing.enter_context(tempfile.TemporaryFile()), given)
+                )
             except OSError as error:
                 return self._never(began, parsed, limit, error)
 
             def finish(ended: Ending) -> tuple[Ran | Lost, dict[str, wide.Fact]]:
                 with out, err:
                     (wrote, out_cut), (complained, err_cut) = _read(out), _read(err)
-                sizes: dict[str, wide.Fact] = {"out_bytes": len(wrote), "out_cut": out_cut, "err_bytes": len(complained), "err_cut": err_cut}
+                sizes: dict[str, wide.Fact] = {
+                    "out_bytes": len(wrote),
+                    "out_cut": out_cut,
+                    "err_bytes": len(complained),
+                    "err_cut": err_cut,
+                }
                 if out_cut:
                     return Lost(f"it wrote more than the {CAPTURE_BYTES} bytes hands reads of its output"), sizes
                 return Ran(ended, Captured(wrote), Captured(complained)), sizes
@@ -631,7 +683,15 @@ class SpawnedChildren:
                 unstarted.pop_all()
             return started
 
-    def _spawned[T](self, parsed: Command, streams: tuple[int | IO[bytes], int | IO[bytes], int | IO[bytes]], began: wide.Begun, limit: float | None, finish: _Finish[T], settle: Callable[[T | Lost], None]) -> _Supervised | NeverStarted:
+    def _spawned[T](
+        self,
+        parsed: Command,
+        streams: tuple[int | IO[bytes], int | IO[bytes], int | IO[bytes]],
+        began: wide.Begun,
+        limit: float | None,
+        finish: _Finish[T],
+        settle: Callable[[T | Lost], None],
+    ) -> _Supervised | NeverStarted:
         """`parsed` started as the leader of a session of its own, and handed to a thread of its own that follows it to
         its end. [LAW:no-ambient-temporal-coupling] the thread is started first, so nothing that can fail comes between
         the start of a child and the hold its thread takes of it: the watch on its exit, and the thread, are made first."""
@@ -641,7 +701,12 @@ class SpawnedChildren:
         except OSError as error:
             return self._never(began, parsed, limit, error)
         try:
-            threading.Thread(target=_supervise, args=(watch, handed, finish, partial(self._event, began, parsed, limit), settle), name=f"a child: {parsed.program}", daemon=True).start()
+            threading.Thread(
+                target=_supervise,
+                args=(watch, handed, finish, partial(self._event, began, parsed, limit), settle),
+                name=f"a child: {parsed.program}",
+                daemon=True,
+            ).start()
         except BaseException:
             # No thread, so no child: the watch is closed, and hands' failure to make one goes on up.
             watch.close()
@@ -649,7 +714,17 @@ class SpawnedChildren:
         child: _Supervised | None = None
         try:
             stdin, stdout, stderr = streams
-            child = _Supervised(subprocess.Popen(parsed.argv, cwd=parsed.cwd, env=parsed.env, stdin=stdin, stdout=stdout, stderr=stderr, start_new_session=True))
+            child = _Supervised(
+                subprocess.Popen(
+                    parsed.argv,
+                    cwd=parsed.cwd,
+                    env=parsed.env,
+                    stdin=stdin,
+                    stdout=stdout,
+                    stderr=stderr,
+                    start_new_session=True,
+                )
+            )
             return child
         except OSError as error:
             return self._never(began, parsed, limit, error)
@@ -674,12 +749,37 @@ class SpawnedChildren:
             case Null():
                 return {}
 
-    def _event(self, began: wide.Begun, parsed: Command, limit: float | None, raised: BaseException | None, failure: str | None, /, **told: wide.Fact) -> None:
+    def _event(
+        self,
+        began: wide.Begun,
+        parsed: Command,
+        limit: float | None,
+        raised: BaseException | None,
+        failure: str | None,
+        /,
+        **told: wide.Fact,
+    ) -> None:
         """[LAW:nothing-unseen] the one `child.run` event each child writes, as it is reaped or as it fails to start."""
-        wide.ended("child.run", self.emit, began, raised, failure, program=parsed.program, argv=parsed.argv, limit=limit, **told)
+        wide.ended(
+            "child.run",
+            self.emit,
+            began,
+            raised,
+            failure,
+            program=parsed.program,
+            argv=parsed.argv,
+            limit=limit,
+            **told,
+        )
 
 
-def _supervise[T](watch: select.kqueue, handed: queue.SimpleQueue[_Supervised | None], finish: _Finish[T], event: _Event, settle: Callable[[T | Lost], None]) -> None:
+def _supervise[T](
+    watch: select.kqueue,
+    handed: queue.SimpleQueue[_Supervised | None],
+    finish: _Finish[T],
+    event: _Event,
+    settle: Callable[[T | Lost], None],
+) -> None:
     """Follow the child handed to this thread to its end: reaped, its event written, and its caller settled."""
     with closing(watch):
         match handed.get():
@@ -704,7 +804,15 @@ def _supervise[T](watch: select.kqueue, handed: queue.SimpleQueue[_Supervised | 
     lost = told if isinstance(told, Lost) else None
     try:
         # [LAW:nothing-unseen] the loss is on the event however the child ended, beside what decides its outcome.
-        event(*_how(ended, lost), pid=child.pid, kills=tuple(_token(each) for each in sent), leftovers=left, lost=None if lost is None else lost.why, **facts(ended), **more)
+        event(
+            *_how(ended, lost),
+            pid=child.pid,
+            kills=tuple(_token(each) for each in sent),
+            leftovers=left,
+            lost=None if lost is None else lost.why,
+            **facts(ended),
+            **more,
+        )
     finally:
         settle(told)
 
@@ -715,7 +823,9 @@ def _exited(watch: select.kqueue, pid: int) -> None:
     macOS attaches no `NOTE_EXIT` to a process that has exited and is not yet reaped: it answers ESRCH, as for a process
     that is gone. hands alone reaps its children, so its child answering so is one that has exited already."""
     try:
-        watch.control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT, select.KQ_NOTE_EXIT)], 0)
+        watch.control(
+            [select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT, select.KQ_NOTE_EXIT)], 0
+        )
     except ProcessLookupError:
         return
     watch.control(None, 1)

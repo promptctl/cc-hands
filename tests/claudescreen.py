@@ -67,7 +67,9 @@ class ClaudeScreen:
             case _Dialog(amended=str() as amended) as dialog:
                 dialog.amended = amended + text
             case _:
-                raise AssertionError(f"the fake Claude Code models no text typed at a dialog with no field open: {text!r}")
+                raise AssertionError(
+                    f"the fake Claude Code models no text typed at a dialog with no field open: {text!r}"
+                )
 
     def key(self, name: str) -> None:
         match (self.dialog, name):
@@ -98,14 +100,19 @@ class ClaudeScreen:
                 # The chord at a dialog answers nothing: the contract's claim.
                 pass
             case _:
-                raise AssertionError(f"the fake Claude Code models no {name!r} at {'a dialog' if self.dialog else 'the prompt'}")
+                raise AssertionError(
+                    f"the fake Claude Code models no {name!r} at {'a dialog' if self.dialog else 'the prompt'}"
+                )
 
     def shown(self) -> str:
         match self.dialog:
             case None:
                 return "\n".join(["─" * 40, "❯\u00a0" + "".join(shown for shown, _ in self.draft), "─" * 40])
             case _Dialog(focus=focus, amended=amended):
-                rows = [f"{'❯' if at == focus else ' '} {at}. {label}{'' if at != 1 or amended is None else ': ' + amended}" for at, label in enumerate(CHOICES, start=1)]
+                rows = [
+                    f"{'❯' if at == focus else ' '} {at}. {label}{'' if at != 1 or amended is None else ': ' + amended}"
+                    for at, label in enumerate(CHOICES, start=1)
+                ]
                 return "\n".join(["Bash command", QUESTION, *rows])
 
     def took(self, words: Sequence[str]) -> bool:

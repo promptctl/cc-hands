@@ -4,7 +4,6 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-
 from fakepseudoterminals import NOT_FOUND, NOT_RUNNABLE, Asked, FakePseudoterminals, Shows
 from pseudoterminalcontract import VARIABLE, PseudoterminalsContract
 

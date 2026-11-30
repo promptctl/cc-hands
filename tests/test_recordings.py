@@ -2,8 +2,8 @@
 
 import numpy as np
 import pytest
-
 import recordings
+
 from hands.voice import mlxthread
 from hands.voice.mlxthread import OnMLX
 from hands.voice.streaming import Active, Closed, Decoded, Said, Samples
@@ -46,7 +46,10 @@ def made() -> recordings.Recording:
 def test_a_recording_serves_the_run_it_was_made_from_as_the_pair_answered_it() -> None:
     replay = recordings.Replay("run", made())
     answers = [mlxthread.call(lambda on: replay.decoded(on, audio(100))) for _ in range(7)]
-    assert [(a.words, a.active) for a in answers if a.words or a.active] == [((Said(0, "hello"),), (Active(0, 3),)), ((Said(1, " there"),), ())]
+    assert [(a.words, a.active) for a in answers if a.words or a.active] == [
+        ((Said(0, "hello"),), (Active(0, 3),)),
+        ((Said(1, " there"),), ()),
+    ]
     assert mlxthread.call(replay.closed) == Closed(frozenset({0, 1}), (Said(1, "."),))
 
 

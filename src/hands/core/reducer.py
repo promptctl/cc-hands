@@ -10,32 +10,32 @@ from dataclasses import replace
 
 from hands.core.effects import (
     AfterEnd,
+    Asking,
     Audit,
     AuditRecord,
+    Compare,
     Effect,
-    Narrate,
-    Progress,
-    Asking,
     Holding,
     HoldingBehind,
+    Narrate,
     NoneBehind,
     Overtaken,
+    Progress,
     QueuedBehind,
-    Resumed,
-    Unfiled,
-    Unbaselined,
     Reply,
+    Resumed,
     SessionGone,
-    Compare,
     Snapshot,
-    ToldByRecord,
-    ToldByStop,
-    TurnEnding,
     Submitted,
     Summarise,
     Tell,
-    Unmatched,
+    ToldByRecord,
+    ToldByStop,
+    TurnEnding,
+    Unbaselined,
     Unclosed,
+    Unfiled,
+    Unmatched,
     Unregistered,
     Unsettled,
     Withdraw,
@@ -43,45 +43,78 @@ from hands.core.effects import (
 from hands.core.events import (
     Abandoned,
     Attached,
+    CarriedOut,
+    Closed,
+    Continued,
+    Dequeued,
     Died,
+    Displayed,
     Ended,
     Ending,
     EndReason,
+    Event,
+    Interrupted,
+    Joined,
+    Launched,
+    Located,
     MovedOn,
     Moving,
     Occurred,
-    Event,
-    Interrupted,
-    CarriedOut,
-    Continued,
-    Closed,
-    Taken,
-    Joined,
-    Located,
-    Launched,
-    Read,
-    ReportedBack,
-    Displayed,
     PermissionRequested,
-    Prompted,
     Progressed,
+    Prompted,
+    Read,
+    Removed,
+    ReportedBack,
     SessionEvent,
     StartSource,
-    UnknownSource,
     StatusReported,
     Stopped,
+    Taken,
     Tick,
     ToolFinished,
-    Dequeued,
+    UnknownSource,
     Unqueued,
     Unqueuing,
-    Removed,
 )
 from hands.core.occurrences import Cleared
 from hands.core.progress import Doing, Gathering
-from hands.core.stopfailure import StopFailed
-from hands.core.session import followed, ids, Blocker, DenyAndInterrupt, Gone, Held, Idle, Instant, Known, Membership, Mode, Opened, Plan, PlanApproved, PromptId, Question, FinishedCall, Registry, RequestId, Running, Session, SessionId, SessionState, Told, Turn, Behind, HeldStop, Unnamed, Unreported, Untold, holds, status_stamp
+from hands.core.session import (
+    Behind,
+    Blocker,
+    DenyAndInterrupt,
+    FinishedCall,
+    Gone,
+    Held,
+    HeldStop,
+    Idle,
+    Instant,
+    Known,
+    Membership,
+    Mode,
+    Opened,
+    Plan,
+    PlanApproved,
+    PromptId,
+    Question,
+    Registry,
+    RequestId,
+    Running,
+    Session,
+    SessionId,
+    SessionState,
+    Told,
+    Turn,
+    Unnamed,
+    Unreported,
+    Untold,
+    followed,
+    holds,
+    ids,
+    status_stamp,
+)
 from hands.core.status import AtPrompt, Going, Report, Stamp
+from hands.core.stopfailure import StopFailed
 from hands.core.turn import AgentId, AgentTask
 
 # How long past the idle Claude Code set a turn waits to be told for the record of how it ended, and past a Stop hands
@@ -103,7 +136,11 @@ def reduce(registry: Registry, event: Event) -> tuple[Registry, list[Effect]]:
             # A Stop held in the process before is let go: its transcript is read afresh from here, as history.
             held = previous.stops if isinstance(previous, Session) else ()
             waiting = previous.turn.waiting if isinstance(previous, Session) else ()
-            return joined, [*_unsettled(membership.id, [stop for stop in held if stop not in started.stops], waiting), *effects, *_said_at_start(membership.id, source)]
+            return joined, [
+                *_unsettled(membership.id, [stop for stop in held if stop not in started.stops], waiting),
+                *effects,
+                *_said_at_start(membership.id, source),
+            ]
         case Attached(membership=membership) | Located(membership=membership) if membership.id not in registry.sessions:
             # A membership file says nothing of the mode; the session's next hook will.
             return registry.put(Session(membership, Unreported(), mode=None)), []
@@ -136,7 +173,9 @@ def _located(registry: Registry, membership: Membership) -> Registry:
     """
     match registry.sessions[membership.id]:
         case Session() as session:
-            return registry.put(replace(session, membership=replace(session.membership, transcript=membership.transcript)))
+            return registry.put(
+                replace(session, membership=replace(session.membership, transcript=membership.transcript))
+            )
         case Gone():
             return registry
 
@@ -186,7 +225,12 @@ def _end(registry: Registry, was: Session, membership: Membership, said: list[Ef
     """The session is over, however that was heard: the hook it was held on is let go, and a turn ended and not told yet
     is told before the session is said to be gone, since it happened first."""
     _, telling = _told(membership.id, was.turn)
-    return registry.put(Gone(membership)), [*_dialogs(membership.id, was.dialogs, ()), *telling, *_unsettled(membership.id, was.stops, was.turn.waiting), *said]
+    return registry.put(Gone(membership)), [
+        *_dialogs(membership.id, was.dialogs, ()),
+        *telling,
+        *_unsettled(membership.id, was.stops, was.turn.waiting),
+        *said,
+    ]
 
 
 def _unsettled(session: SessionId, held: Iterable[HeldStop], waiting: tuple[str, ...]) -> list[Effect]:
@@ -265,14 +309,30 @@ def _moved(registry: Registry, was: Session, event: Moving) -> tuple[Registry, l
     # is heard at the session's next hook, whatever that hook moves the session to.
     mode = held if reported is None else reported
     background, overtaken = _backgrounded(event, was)
-    moved = replace(was, state=_stated(event, was), mode=mode, turn=turn, dialogs=_dialog(event, was), ending=_still_ending(event, was), background=background)
+    moved = replace(
+        was,
+        state=_stated(event, was),
+        mode=mode,
+        turn=turn,
+        dialogs=_dialog(event, was),
+        ending=_still_ending(event, was),
+        background=background,
+    )
     moved, stopped = _stopped(moved, event)
     after, settled = _settled(moved, event)
     # [LAW:single-enforcer] a turn another replaces was told as it was replaced, so its ids are earlier from here on.
     after = replace(after, earlier=was.earlier | (ids(was.turn) - ids(after.turn)))
     # A turn left untold is told before what the event calls for, so before a prompt baselines the next, and before the
     # prompt's words are said to be taken: a telling the prompt decides is never theirs.
-    return registry.put(after), [*_refused(event, was.ending), *_transition(was, after), *told, *_submitted(was, event), *stopped, *settled, *overtaken]
+    return registry.put(after), [
+        *_refused(event, was.ending),
+        *_transition(was, after),
+        *told,
+        *_submitted(was, event),
+        *stopped,
+        *settled,
+        *overtaken,
+    ]
 
 
 def _submitted(was: Session, event: Moving) -> list[Effect]:
@@ -293,9 +353,13 @@ def _stopped(session: Session, event: Moving) -> tuple[Session, list[Effect]]:
             match _stopping(session, stop):
                 case None:
                     # Its hook is held with it, so what its deciding calls for is done before Claude Code goes on.
-                    return replace(session, stops=(*session.stops, stop)), [Audit(Holding(session.membership.id, prompt))]
+                    return replace(session, stops=(*session.stops, stop)), [
+                        Audit(Holding(session.membership.id, prompt))
+                    ]
                 case (turn, effects):
-                    ended, behind = _told_behind(replace(session, turn=turn), Behind(prompt, stop.fired, request), event)
+                    ended, behind = _told_behind(
+                        replace(session, turn=turn), Behind(prompt, stop.fired, request), event
+                    )
                     return ended, [*effects, *behind]
         case _:
             return session, []
@@ -315,7 +379,9 @@ def _settled(session: Session, event: Moving) -> tuple[Session, list[Effect]]:
                 settled, behind = _behind(settled, stop, event)
                 effects += behind
             case (Unnamed(), _) if (ended := _ends(settled, stop)) is not None:
-                settled, behind = _told_behind(replace(settled, turn=ended[0]), Behind(stop.prompt, stop.fired, stop.hook), event)
+                settled, behind = _told_behind(
+                    replace(settled, turn=ended[0]), Behind(stop.prompt, stop.fired, stop.hook), event
+                )
                 effects += [*ended[1], *behind]
             case (Unnamed(), Read(through=through)) if through >= stop.fired + UNTOLD:
                 effects += [Audit(Unmatched(id, stop.prompt)), *_let_go(id, stop)]
@@ -332,7 +398,11 @@ def _told_behind(session: Session, stop: Behind, event: Moving) -> tuple[Session
             return session, _let_go(session.membership.id, stop)
         case _:
             after, effects = _behind(session, stop, event)
-            held = [Audit(HoldingBehind(session.membership.id, stop.prompt, len(session.turn.waiting)))] if stop in after.stops else []
+            held = (
+                [Audit(HoldingBehind(session.membership.id, stop.prompt, len(session.turn.waiting)))]
+                if stop in after.stops
+                else []
+            )
             return after, [*effects, *held]
 
 
@@ -349,7 +419,11 @@ def _behind(session: Session, stop: Behind, event: Moving) -> tuple[Session, lis
             # [LAW:nothing-unseen] queue records took them all out before it fired: delivered into the turn, or pulled back.
             return session, [Audit(NoneBehind(id, stop.prompt)), *_let_go(id, stop)]
         case Told(waiting=waiting) as told if _names(told, stop.prompt) and _read_through(session, event, stop.fired):
-            return session, [Audit(QueuedBehind(id, stop.prompt, len(waiting))), Snapshot(id, session.membership.cwd), *_let_go(id, stop)]
+            return session, [
+                Audit(QueuedBehind(id, stop.prompt, len(waiting))),
+                Snapshot(id, session.membership.cwd),
+                *_let_go(id, stop),
+            ]
         case Told() as told if _names(told, stop.prompt):
             return replace(session, stops=(*session.stops, stop)), []
         case _:
@@ -371,14 +445,18 @@ def _stated(event: Moving, was: Session) -> SessionState:
     """
     match (event, was.state):
         # [LAW:one-source-of-truth] which statuses are at the prompt is status.AtPrompt's to say, never these patterns'.
-        case (StatusReported(report=Report(status=at, stamp=stamp)), Idle(after=after) as idle) if isinstance(at, AtPrompt) and was.turn.turn == after:
+        case (StatusReported(report=Report(status=at, stamp=stamp)), Idle(after=after) as idle) if (
+            isinstance(at, AtPrompt) and was.turn.turn == after
+        ):
             # Set idle again with no turn heard since: the same idle period, though a background shell began or ended in
             # it. One with a turn heard since, as a prompt cancelled during its hooks or a turn over between two reads,
             # is a new period, below.
             return replace(idle, status=at, stamp=stamp)
         case (StatusReported(report=Report(status=at, stamp=stamp)), _) if isinstance(at, AtPrompt):
             return Idle(at, stamp, after=was.turn.turn)
-        case (StatusReported(report=Report(status=going, stamp=stamp)), Running() as running) if isinstance(going, Going):
+        case (StatusReported(report=Report(status=going, stamp=stamp)), Running() as running) if isinstance(
+            going, Going
+        ):
             return replace(running, status=going, stamp=stamp)
         case (StatusReported(report=Report(status=going, stamp=stamp)), Idle(stamp=idled)) if isinstance(going, Going):
             return Running(going, stamp, idled=idled)
@@ -490,7 +568,9 @@ def _turned(event: Moving, was: Session) -> tuple[Turn, list[Effect]]:
             # cancelled by an Escape during its hooks ends here too, and is told as itself if it ran. It is told once the
             # transcript says how it ended: see Untold.
             return Untold(opened.turn, opened.others, Stamp(stamp + UNTOLD), opened.waiting), []
-        case (StatusReported(report=Report(status=going)), Untold(turn=prompt, others=others, waiting=waiting)) if isinstance(going, Going):
+        case (StatusReported(report=Report(status=going)), Untold(turn=prompt, others=others, waiting=waiting)) if (
+            isinstance(going, Going)
+        ):
             # Claude Code set it going again after the idle that made the turn wait, with no Stop of it heard, as when send
             # now moves a running call to the background and it sets shell for a few ms: open again, so what it does is
             # gathered and its deadline gone. Whether this turn goes on or one after it runs, only what ends it says, its
@@ -598,7 +678,9 @@ def _turned(event: Moving, was: Session) -> tuple[Turn, list[Effect]]:
             return turn, []
 
 
-def _ending(was: Session, prompt: PromptId, closing: str | None, failure: StopFailed | None, again: bool) -> tuple[Turn, list[Effect]] | None:
+def _ending(
+    was: Session, prompt: PromptId, closing: str | None, failure: StopFailed | None, again: bool
+) -> tuple[Turn, list[Effect]] | None:
     """The turn the id names, ended with its reply, whether its Stop or the wire heard that; None when it names no turn
     it can end."""
     id = was.membership.id
@@ -607,7 +689,9 @@ def _ending(was: Session, prompt: PromptId, closing: str | None, failure: StopFa
             # Compared before the turn is handed over to be summarised, never after: see Compare. A turn queued behind it
             # is baselined by its Stop (see _behind), however the turn was told. Read against its prompt's baseline even when the
             # Stop is one again: a first Stop hands never heard told nothing, so no reading left off anywhere for this turn.
-            return _telling(id, Told(opened.turn, opened.others, opened.waiting), prompt, ToldByStop(closing, failure), again=False)
+            return _telling(
+                id, Told(opened.turn, opened.others, opened.waiting), prompt, ToldByStop(closing, failure), again=False
+            )
         case Untold(turn=turn, others=others, waiting=waiting) as untold if _names(untold, prompt):
             # Its Stop fired after Claude Code set idle, as an Escape's can: told with the reply it carries, under the id
             # it names.
@@ -620,13 +704,19 @@ def _ending(was: Session, prompt: PromptId, closing: str | None, failure: StopFa
             return None
 
 
-def _alone(was: Session, prompt: PromptId, closing: str | None, failure: StopFailed | None, again: bool) -> tuple[Turn, list[Effect]]:
+def _alone(
+    was: Session, prompt: PromptId, closing: str | None, failure: StopFailed | None, again: bool
+) -> tuple[Turn, list[Effect]]:
     """The ending told as a turn that goes by its id alone. The words waiting behind the session's last turn still wait,
     behind this one: no queue record has taken them out."""
-    return _telling(was.membership.id, Told(prompt, frozenset(), was.turn.waiting), prompt, ToldByStop(closing, failure), again)
+    return _telling(
+        was.membership.id, Told(prompt, frozenset(), was.turn.waiting), prompt, ToldByStop(closing, failure), again
+    )
 
 
-def _telling(session: SessionId, told: Told, prompt: PromptId | None, ending: TurnEnding, again: bool) -> tuple[Turn, list[Effect]]:
+def _telling(
+    session: SessionId, told: Told, prompt: PromptId | None, ending: TurnEnding, again: bool
+) -> tuple[Turn, list[Effect]]:
     """The turn told: compared before it is handed over to be summarised, never after (see Compare), and said with how
     its end was heard and what still waits behind it as it is told. [LAW:single-enforcer] every telling is made here."""
     return told, [Compare(session, again), Summarise(session, prompt, ending, told.waiting, ids(told))]
@@ -690,7 +780,18 @@ def _reported(event: Moving) -> Mode | None:
     match event:
         case Prompted(mode=mode) | Stopped(mode=mode) | PermissionRequested(mode=mode) | ToolFinished(mode=mode):
             return mode
-        case Closed() | Taken() | Interrupted() | CarriedOut() | Continued() | Unqueued() | Launched() | ReportedBack() | Read() | StatusReported():
+        case (
+            Closed()
+            | Taken()
+            | Interrupted()
+            | CarriedOut()
+            | Continued()
+            | Unqueued()
+            | Launched()
+            | ReportedBack()
+            | Read()
+            | StatusReported()
+        ):
             return None
 
 
@@ -759,7 +860,18 @@ def _same_call(asked: Blocker, call: FinishedCall) -> bool:
 def _unheard(event: SessionEvent, record: AuditRecord) -> list[Effect]:
     """What an event for a session the registry does not hold live calls for."""
     match event:
-        case Taken() | Interrupted() | CarriedOut() | Continued() | Unqueued() | Launched() | ReportedBack() | Progressed() | Read() | Displayed():
+        case (
+            Taken()
+            | Interrupted()
+            | CarriedOut()
+            | Continued()
+            | Unqueued()
+            | Launched()
+            | ReportedBack()
+            | Progressed()
+            | Read()
+            | Displayed()
+        ):
             # Read from a transcript the tail goes on reading a moment after its session ends, or displayed after it:
             # behind, not wrong.
             return []
@@ -784,7 +896,9 @@ def _abandoned(registry: Registry, session: SessionId, request: RequestId) -> Re
             return registry.put(replace(was, dialogs=tuple(held for held in dialogs if held.request != request)))
         case Session(stops=stops) as was if any(stop.hook == request for stop in stops):
             # A held Stop's hook stopped waiting: the Stop still tells its turn once decided, and answers no hook.
-            return registry.put(replace(was, stops=tuple(replace(stop, hook=None) if stop.hook == request else stop for stop in stops)))
+            return registry.put(
+                replace(was, stops=tuple(replace(stop, hook=None) if stop.hook == request else stop for stop in stops))
+            )
         case _:
             return registry
 
@@ -819,7 +933,9 @@ def _gathered(turn: Turn, event: Progressed | Displayed) -> Turn:
             # Blank lines alone are nothing said, so they begin no burst: one would be told as the session's name and
             # nothing after it. Within a burst they part its paragraphs.
             return turn
-        case Opened(gathering=gathering), Progressed(of=tuple() as of) | Displayed(turn=of) if not ids(turn).isdisjoint(of):
+        case Opened(gathering=gathering), Progressed(of=tuple() as of) | Displayed(turn=of) if not ids(turn).isdisjoint(
+            of
+        ):
             began = Gathering((), "", event.at, event.at) if gathering is None else gathering
             match event:
                 case Progressed(doings=doings):
@@ -830,7 +946,9 @@ def _gathered(turn: Turn, event: Progressed | Displayed) -> Turn:
             return turn
 
 
-def _helped(subagents: Mapping[AgentTask, Gathering], agent: AgentTask, doings: tuple[Doing, ...], at: Instant) -> Mapping[AgentTask, Gathering]:
+def _helped(
+    subagents: Mapping[AgentTask, Gathering], agent: AgentTask, doings: tuple[Doing, ...], at: Instant
+) -> Mapping[AgentTask, Gathering]:
     """The subagent's calls gathered with what it did before them that nobody has been told of yet."""
     began = subagents.get(agent, Gathering((), "", at, at))
     return {**subagents, agent: began.joined(doings, at)}
@@ -845,7 +963,10 @@ def _ticked(registry: Registry, at: Instant) -> tuple[Registry, list[Effect]]:
         due = {agent: gathering for agent, gathering in session.subagents.items() if at >= gathering.due()}
         subagents = {agent: gathering for agent, gathering in session.subagents.items() if agent not in due}
         after = after.put(replace(session, turn=turn, subagents=subagents))
-        effects += [*settled, *(Progress(id, agent, gathering.doings, gathering.written) for agent, gathering in due.items())]
+        effects += [
+            *settled,
+            *(Progress(id, agent, gathering.doings, gathering.written) for agent, gathering in due.items()),
+        ]
     return after, effects
 
 

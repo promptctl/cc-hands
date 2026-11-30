@@ -10,9 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
 from conftest import SYSTEM_PATH, executable
-
 
 pytestmark = pytest.mark.outside
 
@@ -76,7 +74,13 @@ class Merged:
     calls: list[str]
 
 
-def merge(tmp_path: Path, *answers: dict[str, Any], merge_exit: int = 0, disable_exit: int = 0, args: tuple[str, ...] = (PR, "0")) -> Merged:
+def merge(
+    tmp_path: Path,
+    *answers: dict[str, Any],
+    merge_exit: int = 0,
+    disable_exit: int = 0,
+    args: tuple[str, ...] = (PR, "0"),
+) -> Merged:
     """The script run on `args` against a gh that answers with `answers` in turn; what it said is its stderr's lines."""
     gh = executable(tmp_path / "gh" / "gh", GH).parent
     (gh / "merge-exit").write_text(str(merge_exit))
@@ -92,7 +96,15 @@ def merge(tmp_path: Path, *answers: dict[str, Any], merge_exit: int = 0, disable
 def test_a_pr_that_merges_through_the_queue_exits_0_having_said_each_place_it_was(tmp_path: Path) -> None:
     pending = (check("test", None),)
     passed = (check("test", "SUCCESS"),)
-    ran = merge(tmp_path, pull(), pull(auto=True, checks=pending), pull(auto=True, checks=pending), pull(position=2, checks=passed), pull(position=1, checks=passed), pull("MERGED"))
+    ran = merge(
+        tmp_path,
+        pull(),
+        pull(auto=True, checks=pending),
+        pull(auto=True, checks=pending),
+        pull(position=2, checks=passed),
+        pull(position=1, checks=passed),
+        pull("MERGED"),
+    )
     assert ran.code == 0, ran.said
     # A place it is still in is said once.
     assert ran.said == [
@@ -109,7 +121,9 @@ def test_a_pr_that_merges_through_the_queue_exits_0_having_said_each_place_it_wa
     [(check("test", "FAILURE"),), (check("lint", "SUCCESS"), check("test", "TIMED_OUT")), (status("test", "ERROR"),)],
     ids=["its check run failed", "one of its check runs timed out", "its commit status errored"],
 )
-def test_a_required_check_that_fails_before_the_queue_ends_the_wait_and_the_auto_merge(tmp_path: Path, checks: tuple[dict[str, Any], ...]) -> None:
+def test_a_required_check_that_fails_before_the_queue_ends_the_wait_and_the_auto_merge(
+    tmp_path: Path, checks: tuple[dict[str, Any], ...]
+) -> None:
     """GitHub keeps waiting to queue it, and nothing would ever end the wait but this."""
     ran = merge(tmp_path, pull(), pull(auto=True, checks=checks))
     assert ran.code == 1
@@ -128,7 +142,10 @@ def test_a_check_that_is_not_required_failing_does_not_end_the_wait(tmp_path: Pa
     ("checks", "said"),
     [
         ((check("test", "CANCELLED", run=1), check("test", None, run=2)), "WAITING for its checks before it is queued"),
-        ((check("test", "SUCCESS", run=1), check("test", "FAILURE", run=2)), "WILL NOT MERGE: its required test failed"),
+        (
+            (check("test", "SUCCESS", run=1), check("test", "FAILURE", run=2)),
+            "WILL NOT MERGE: its required test failed",
+        ),
     ],
     ids=["a run a later one replaced", "a run that a later one failed after"],
 )
@@ -165,7 +182,10 @@ def test_a_removal_before_this_auto_merge_was_enabled_does_not_end_the_wait(tmp_
 @pytest.mark.parametrize(
     ("answer", "said"),
     [
-        (pull(removed=("2026-10-29T10:20:00Z", "FAILED_CHECKS")), "NOT QUEUED: removed from the merge queue: FAILED_CHECKS"),
+        (
+            pull(removed=("2026-10-29T10:20:00Z", "FAILED_CHECKS")),
+            "NOT QUEUED: removed from the merge queue: FAILED_CHECKS",
+        ),
         (pull(), "NOT QUEUED: never in the merge queue"),
         (pull("CLOSED"), "CLOSED"),
     ],
@@ -190,7 +210,9 @@ def test_a_pr_gh_will_not_merge_exits_1_without_waiting(tmp_path: Path) -> None:
     [(pull(position=3), "QUEUED at position 3"), (pull(auto=True), "WAITING for its checks before it is queued")],
     ids=["queued", "set to merge"],
 )
-def test_a_pr_already_being_merged_is_waited_on_not_merged_again(tmp_path: Path, first: dict[str, Any], said: str) -> None:
+def test_a_pr_already_being_merged_is_waited_on_not_merged_again(
+    tmp_path: Path, first: dict[str, Any], said: str
+) -> None:
     """So a wait that exits 2 when GitHub cannot be asked is taken up again by running the script again."""
     ran = merge(tmp_path, first, pull("MERGED"))
     assert ran.code == 0, ran.said
@@ -234,7 +256,9 @@ def test_an_auto_merge_gh_cannot_disable_fails(tmp_path: Path) -> None:
     [(), (PR, "0", "extra"), ("#7",), ("https://github.com/o/r/pull/7",), ("",), (PR, "30s")],
     ids=["no PR", "too many", "a PR with its #", "a PR's URL", "an empty PR", "an interval with its unit"],
 )
-def test_arguments_that_are_not_a_pr_number_and_interval_fail_before_asking_anything(tmp_path: Path, args: tuple[str, ...]) -> None:
+def test_arguments_that_are_not_a_pr_number_and_interval_fail_before_asking_anything(
+    tmp_path: Path, args: tuple[str, ...]
+) -> None:
     ran = merge(tmp_path, args=args)
     assert ran.code == 2
     assert "merge-pr: usage: merge-pr.sh PR [INTERVAL]" in ran.said[0]

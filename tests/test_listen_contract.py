@@ -3,10 +3,10 @@
 from collections.abc import Mapping
 
 import pytest
-
 from fakelistener import FakeListener
-from hands.brain.hooklistener import HookListener, Listen
 from listencontract import ListenContract
+
+from hands.brain.hooklistener import HookListener, Listen
 
 
 class Fake:

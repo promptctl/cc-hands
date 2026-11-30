@@ -21,16 +21,47 @@ room (`hears`), which trigger has the turn, and whether the key is down are each
 are never open together, and the gate is told the desk hears exactly while it does (`step`).
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from hands.voice import voiceturn
 from hands.voice.clips import Trigger
 from hands.voice.handsvoice import HandsQuiet, HandsSpeaking, HandsVoice
 from hands.voice.listening import Asker, Level, Listens
-from hands.voice.shortcut import Arming as KeyArming, Idle, Instant, KeyEvent, Move, Shortcut, Talking as KeyTalking, Typing, step as shortcut_step
+from hands.voice.shortcut import (
+    Arming as KeyArming,
+)
+from hands.voice.shortcut import (
+    Idle,
+    Instant,
+    KeyEvent,
+    Move,
+    Shortcut,
+    Typing,
+)
+from hands.voice.shortcut import (
+    Talking as KeyTalking,
+)
+from hands.voice.shortcut import (
+    step as shortcut_step,
+)
 from hands.voice.taps import TapKey, Taps, counted
-from hands.voice.voiceturn import Ended, Going, Judging, MaxSpeechTimeout, NoInputTimeout, Speaking, SpeechStarted, SpeechStarting, SpeechStopped, Told, Turn, TurnEnded, TurnId, Waiting
+from hands.voice.voiceturn import (
+    Ended,
+    Going,
+    Judging,
+    MaxSpeechTimeout,
+    NoInputTimeout,
+    Speaking,
+    SpeechStarted,
+    SpeechStarting,
+    SpeechStopped,
+    Told,
+    Turn,
+    TurnEnded,
+    TurnId,
+    Waiting,
+)
 
 # Who chose a level: the start, the level the run starts at; a triple tap, toggling it; or whoever asked for it by name.
 Chooser = Literal["start", "tap"] | Asker
@@ -116,7 +147,7 @@ class InWindow:
     """The answer window, `window`, open with nothing yet said in it."""
 
     window: AnswerWindow
-    key: VoiceKey = Idle()
+    key: VoiceKey = field(default_factory=Idle)
 
 
 @dataclass(frozen=True)
@@ -125,7 +156,7 @@ class Starting:
     answer begun in it: the microphone is armed and the turn is not open."""
 
     by: Literal["engaged"] | AnswerWindow | Answer
-    key: VoiceKey = Idle()
+    key: VoiceKey = field(default_factory=Idle)
 
 
 @dataclass(frozen=True)
@@ -133,7 +164,7 @@ class Woke:
     """The wake word opened a turn, which waits for what is asked to start (`hands.voice.voiceturn`)."""
 
     turn: Waiting
-    key: VoiceKey = Idle()
+    key: VoiceKey = field(default_factory=Idle)
 
     @property
     def by(self) -> Literal["wake word"]:
@@ -147,7 +178,7 @@ class Voiced:
 
     by: Listens | Answer
     turn: Speaking
-    key: VoiceKey = Idle()
+    key: VoiceKey = field(default_factory=Idle)
 
 
 KeyDown = KeyArming | KeyTalking | Typing
@@ -171,7 +202,7 @@ class Loading:
 
     chosen: Level
     by: Chooser
-    key: Shortcut = Idle()
+    key: Shortcut = field(default_factory=Idle)
 
 
 @dataclass(frozen=True)
@@ -191,8 +222,8 @@ class Desk:
     """
 
     models: Loading | Loaded
-    taps: Taps = Taps()
-    turns: TurnId = TurnId(0)
+    taps: Taps = field(default_factory=Taps)
+    turns: TurnId = field(default_factory=lambda: TurnId(0))
 
     @classmethod
     def starting(cls, level: Level) -> "Desk":
@@ -365,7 +396,7 @@ def anew(was: Phase, now: Phase) -> Anew | None:
         return None
     if not hears(was) or level_of(was) != level_of(now):
         return "afresh"
-    if isinstance(was, Keyed) and not isinstance(now, Keyed) or _window(was) is None and _window(now) is not None:
+    if (isinstance(was, Keyed) and not isinstance(now, Keyed)) or (_window(was) is None and _window(now) is not None):
         return "under way"
     return None
 
@@ -566,12 +597,21 @@ def _heard(phase: Phase, heard: Heard, next_turn: TurnId) -> tuple[Phase, tuple[
             # on hands' own word and send the brain hands' voice as the user's.
             return phase, ()
         # Between turns, and in the window or what started in it, which is the wake word's turn once it is said.
-        case Resting() | InWindow() | Starting(by=AnswerWindow() | Answer()) as over, Woken(at=at) if level_of(over) == "wake word":
-            return Woke(Waiting(next_turn, at), over.key), (*_left(over), Made("arm", "wake word"), Made("start", "wake word"))
+        case Resting() | InWindow() | Starting(by=AnswerWindow() | Answer()) as over, Woken(at=at) if (
+            level_of(over) == "wake word"
+        ):
+            return Woke(Waiting(next_turn, at), over.key), (
+                *_left(over),
+                Made("arm", "wake word"),
+                Made("start", "wake word"),
+            )
         case Resting(level="engaged"), SpeechStarting():
             return Starting("engaged"), (Made("arm", "engaged conversation"),)
         case Resting(level="engaged"), SpeechStarted(at=at):
-            return Voiced("engaged", Speaking(next_turn, at)), (Made("arm", "engaged conversation"), Made("start", "engaged conversation"))
+            return Voiced("engaged", Speaking(next_turn, at)), (
+                Made("arm", "engaged conversation"),
+                Made("start", "engaged conversation"),
+            )
         case _, HandsQuiet(to="phone" | "deaf desk" as to):
             return phase, (NoAnswerWindow(to),)
         case Resting(level="off" | "wake word" as level), HandsQuiet(at=at):
@@ -584,8 +624,13 @@ def _heard(phase: Phase, heard: Heard, next_turn: TurnId) -> tuple[Phase, tuple[
         case InWindow(window=window, key=key), SpeechStarting():
             return Starting(window, key), (Made("arm", "answer window"),)
         case InWindow(window=AnswerWindow(level=level), key=key), SpeechStarted(at=at):
-            return Voiced(Answer(level), Speaking(next_turn, at), key), (Made("arm", "answer window"), Made("start", "answer window"))
-        case InWindow(window=window) | Starting(by=AnswerWindow() as window) as over, HandsSpeaking() | AnswerWindowOver() if _closes(window, heard):
+            return Voiced(Answer(level), Speaking(next_turn, at), key), (
+                Made("arm", "answer window"),
+                Made("start", "answer window"),
+            )
+        case InWindow(window=window) | Starting(
+            by=AnswerWindow() as window
+        ) as over, HandsSpeaking() | AnswerWindowOver() if _closes(window, heard):
             return _shut(over, window)
         case Starting(by="engaged", key=key), SpeechStarted(at=at):
             return Voiced("engaged", Speaking(next_turn, at), key), (Made("start", "engaged conversation"),)
@@ -596,7 +641,10 @@ def _heard(phase: Phase, heard: Heard, next_turn: TurnId) -> tuple[Phase, tuple[
             return InWindow(window, key), (Made("disarm", "answer window"),)
         case Starting(by="engaged" | Answer() as by, key=key) as starting, SpeechStopped():
             return _rest(_level(by), key, *_left(starting))
-        case Woke() | Voiced(), SpeechStarting() | SpeechStarted() | SpeechStopped() | TurnEnded() | MaxSpeechTimeout() | NoInputTimeout():
+        case (
+            Woke() | Voiced(),
+            SpeechStarting() | SpeechStarted() | SpeechStopped() | TurnEnded() | MaxSpeechTimeout() | NoInputTimeout(),
+        ):
             return _in_turn(phase, heard)
         case _:
             return phase, ()
@@ -631,4 +679,3 @@ def turn_of(phase: Phase) -> Turn | None:
             return turn
         case _:
             return None
-

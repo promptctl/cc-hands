@@ -18,7 +18,7 @@ import asyncio
 import concurrent.futures
 import threading
 from collections.abc import Callable
-from typing import final
+from typing import final, override
 
 from hands.threads import SerialThread
 
@@ -61,6 +61,7 @@ def waiting() -> int:
 class _Executor(concurrent.futures.Executor):
     """The MLX thread as an executor, for a library that runs its model on one it is given."""
 
+    @override
     def submit[**P, T](self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> concurrent.futures.Future[T]:
         return _THREAD.submit(lambda: fn(*args, **kwargs))
 

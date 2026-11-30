@@ -19,13 +19,21 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pipecat.frames.frames import ErrorFrame, Frame, InterruptionFrame, UserStartedSpeakingFrame, UserStoppedSpeakingFrame
-
-from conftest import spawned_brain, spawned_on, new_sessions, placed, RUN, running, unread
+from conftest import RUN, new_sessions, placed, running, spawned_brain, spawned_on, unread
+from fixtures.fakemachine import UNMANAGED
+from pipecat.frames.frames import (
+    ErrorFrame,
+    Frame,
+    InterruptionFrame,
+    UserStartedSpeakingFrame,
+    UserStoppedSpeakingFrame,
+)
 from spoken import Received, Spoken
+
 from hands.brain import configdir, pinned
 from hands.brain.mcp import SERVER_NAME
 from hands.brain.process import starting_settings, workdir
+from hands.brain.stage import BrainStage
 from hands.clock import SYSTEM
 from hands.core.attention import Attention
 from hands.core.runningon import FoundOn
@@ -37,18 +45,16 @@ from hands.sessions.home import Home
 from hands.sessions.proxy import Wire, serve_proxy
 from hands.sessions.summaries import Summaries
 from hands.sessions.tmux import TmuxExit, ran_at
-from hands.brain.stage import BrainStage
+from hands.sessions.wide import WideEvent
 from hands.voice import voicechoice
-from hands.voice.modelswitch import Switches
 from hands.voice.backends import Account, ClaudeCodeBackend
+from hands.voice.braindoor import BrainDoor, stay_silent_tool
 from hands.voice.conversation import UserWords
+from hands.voice.modelswitch import Switches
 from hands.voice.pipeline import VoiceConfig
+from hands.voice.player import Player
 from hands.voice.refocus import Refocus
 from hands.voice.summaries import SummaryStore
-from hands.voice.player import Player
-from hands.voice.braindoor import BrainDoor, stay_silent_tool
-from hands.sessions.wide import WideEvent
-from fixtures.fakemachine import UNMANAGED
 
 # A turn of the real Claude Code against the mock takes a few seconds; a minute is a hang. The one wait the pinned Claude
 # Code's screen forces: nothing tells a test its screen changed, so it is read until it shows what the test waits for.
@@ -76,7 +82,9 @@ class MockApi:
     ca: Path
     scenarios: Path
 
-    def script(self, name: str, match: dict[str, list[str]], *content: dict[str, object], stop: str = "end_turn") -> None:
+    def script(
+        self, name: str, match: dict[str, list[str]], *content: dict[str, object], stop: str = "end_turn"
+    ) -> None:
         """The model's reply to every Messages request `match` accepts: `content` blocks, ending on `stop`. Scripts are
         tried in the order of their names, so a narrower match is named ahead of a wider one. Claude Code's own calls
         beside a turn (a title, the auto mode classifier, which allows) are the mock's built-in answers."""
@@ -96,7 +104,16 @@ async def mock_api(tmp_path: Path, mock_binary: Path) -> AsyncGenerator[MockApi]
     scenarios.mkdir()
     log = tmp_path / "mock.log"
     with log.open("w") as stderr:
-        served = await asyncio.create_subprocess_exec(str(mock_binary), "serve", "--port", "0", "--scenarios", str(scenarios), stdout=asyncio.subprocess.PIPE, stderr=stderr)
+        served = await asyncio.create_subprocess_exec(
+            str(mock_binary),
+            "serve",
+            "--port",
+            "0",
+            "--scenarios",
+            str(scenarios),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=stderr,
+        )
     assert served.stdout is not None
     try:
         # [LAW:no-silent-failure] a mock that never says where it listens, or says it unreadably, fails the test with what it
@@ -169,14 +186,18 @@ class Hands:
                     assert not self.errors, self.errors
                     for watch in self.watches:
                         if watch.done():
-                            raise AssertionError(f"{watch.get_name()} ended") from (None if watch.cancelled() else watch.exception())
+                            raise AssertionError(f"{watch.get_name()} ended") from (
+                                None if watch.cancelled() else watch.exception()
+                            )
                     await asyncio.sleep(0.05)
         except TimeoutError:
             # Only the wait's own running out is reported as one; any other TimeoutError is its own failure.
             if not patience.expired():
                 raise
             # [LAW:no-silent-failure] a wait that runs out says where hands was: what it said, and what the brain was doing.
-            raise AssertionError(f"waited {PATIENCE_SECONDS:g}s: hands said {self.out.said()!r}, the brain's work {self.stage.work()!r}, after {len(self.sent)} requests through hands' proxy, the brain's screen:\n{self.shown()}") from None
+            raise AssertionError(
+                f"waited {PATIENCE_SECONDS:g}s: hands said {self.out.said()!r}, the brain's work {self.stage.work()!r}, after {len(self.sent)} requests through hands' proxy, the brain's screen:\n{self.shown()}"
+            ) from None
 
     async def say(self, words: str) -> None:
         """The user's words, spoken once they have heard all hands handed the speaker, its marks played: behind the cut
@@ -197,35 +218,57 @@ class Hands:
     async def connected(self) -> None:
         """Waits until the brain has listed hands' tools over MCP. Claude Code connects to hands' server after it starts, not
         before, so a turn typed sooner goes to the model without them, and whether it does is a race the test must not have."""
-        await self.until(lambda: any(isinstance(entry, WideEvent) and entry.event == "mcp.request" and entry.facts.get("method") == "tools/list" for entry in self.recorded))
+        await self.until(
+            lambda: any(
+                isinstance(entry, WideEvent)
+                and entry.event == "mcp.request"
+                and entry.facts.get("method") == "tools/list"
+                for entry in self.recorded
+            )
+        )
 
     def shown(self) -> str:
         """The last lines the brain's terminal showed."""
-        return self._claude().shown()  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        return self._claude().shown()
 
     def held(self) -> tuple[object, ...]:
         """The dialogs the brain's model holds now: what Claude Code has stacked, the first on its screen."""
-        session = self.stage._brain._modelled()  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
+        session = self.stage._brain._modelled()
         # Before the brain's first hook there is no session, and nothing is held: a wait on this is for that to change.
-        return () if session is None else session.dialogs  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        return () if session is None else session.dialogs
 
     async def at_the_pane(self, *command: str) -> None:
         """A tmux command run against the brain's pane, as a terminal attached to it types: tmux writes the keys to the
         pane, and the pane's fritter forwards them to Claude Code byte for byte."""
         claude = self._claude()
-        ran = await ran_at(spawned_on(SYSTEM), Path(claude._tmux), claude._socket, command)  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType, reportPrivateUsage]
-        assert isinstance(ran, TmuxExit) and ran.code == 0, ran
+        ran = await ran_at(spawned_on(SYSTEM), Path(claude._tmux), claude._socket, command)
+        assert isinstance(ran, TmuxExit), ran
+        assert ran.code == 0, ran
 
     async def keyed(self, *keys: str) -> None:
         """`keys`, as tmux's send-keys names them, typed into the brain's pane."""
-        await self.at_the_pane("send-keys", "-t", self._claude()._session, *keys)  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType, reportPrivateUsage]
+        await self.at_the_pane("send-keys", "-t", self._claude()._session, *keys)
 
     async def pasted(self, text: str) -> None:
         """`text` pasted into the brain's pane in one bracketed paste by tmux, its newlines kept."""
-        await self.at_the_pane("set-buffer", "-b", "pasted", text, ";", "paste-buffer", "-p", "-r", "-d", "-b", "pasted", "-t", self._claude()._session)  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType, reportPrivateUsage]
+        await self.at_the_pane(
+            "set-buffer",
+            "-b",
+            "pasted",
+            text,
+            ";",
+            "paste-buffer",
+            "-p",
+            "-r",
+            "-d",
+            "-b",
+            "pasted",
+            "-t",
+            self._claude()._session,
+        )
 
     def _claude(self) -> Any:
-        return self.stage._brain._claude  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
+        return self.stage._brain._claude
 
 
 def _runnable(brain: Path) -> Runnable:
@@ -268,27 +311,84 @@ async def hands(tmp_path: Path, mock_api: MockApi, mock_binary: Path, claude_cod
     # test fails on it); the marketplace is no part of what these tests prove, so the switch keeps the clone out of the run.
     # ALL_PROXY, which hands does not replace for the brain, names a proxy nothing listens at: a Claude Code that took it
     # over the HTTPS_PROXY hands gives it would reach no API at all (docs/claude-code-behavior.md).
-    environment = os.environ | {"HOME": str(home), "HTTPS_PROXY": mock_api.url, "HTTP_PROXY": mock_api.url, "NODE_EXTRA_CA_CERTS": str(mock_api.ca), "NO_PROXY": "127.0.0.1,localhost", "ALL_PROXY": DEAD, "all_proxy": DEAD, "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1"}
+    environment = os.environ | {
+        "HOME": str(home),
+        "HTTPS_PROXY": mock_api.url,
+        "HTTP_PROXY": mock_api.url,
+        "NODE_EXTRA_CA_CERTS": str(mock_api.ca),
+        "NO_PROXY": "127.0.0.1,localhost",
+        "ALL_PROXY": DEAD,
+        "all_proxy": DEAD,
+        "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1",
+    }
     # [LAW:effects-at-boundaries] the change from the run's own wiring, beside the pinned claude: the upstream hands' proxy
     # forwards to.
-    proxy = await serve_proxy(mock_api.url, wire.observe, wire.route, SYSTEM, environment, tmp_path / "trusted.pem", recorded.append)
+    proxy = await serve_proxy(
+        mock_api.url, wire.observe, wire.route, SYSTEM, environment, tmp_path / "trusted.pem", recorded.append
+    )
     try:
         refocus = Refocus(new_sessions(clock=SYSTEM, record=recorded.append), Home(tmp_path / "hands"), recorded.append)
-        config = VoiceConfig(llm=ClaudeCodeBackend(model="claude-sonnet-5-5", config_dir=brain, account=ACCOUNT, brain=_runnable(brain)), voice=voicechoice.DEFAULT)
+        config = VoiceConfig(
+            llm=ClaudeCodeBackend(model="claude-sonnet-5-5", config_dir=brain, account=ACCOUNT, brain=_runnable(brain)),
+            voice=voicechoice.DEFAULT,
+        )
         out = Spoken()
         store = SummaryStore(Summaries(tmp_path / "summaries.db"))
-        async with mind(SYSTEM, spawned_brain, config, [], BrainDoor({}, [stay_silent_tool()], Home(tmp_path / "hands"), lambda: None, Switches(Player(lambda _entry: None))), lambda: "", unread, lambda: "screen", lambda: "shortcut", refocus, proxy.through, wire, store, tmp_path / "audit", "hands", recorded.append, environment, out.next_barge_in, Attention) as minded:
-            async with running([minded.llm, out]) as run:
-                watches = [asyncio.create_task(watch.run(), name=watch.name) for watch in minded.watches]
-                try:
-                    yield Hands(minded.llm, out, run.worker.queue_frame, recorded, sent, exchanged, watches, run.errors, workdir(brain), minded.running_on)
-                finally:
-                    for watch in watches:
-                        watch.cancel()
-                    # [LAW:no-silent-failure] a watch that failed, or an error raised, after the test's last wait fails it here.
-                    failed = [ended for ended in await asyncio.gather(*watches, return_exceptions=True) if isinstance(ended, Exception)]
-                    assert not failed, failed
-                    assert not run.errors, run.errors
+        async with (
+            mind(
+                SYSTEM,
+                spawned_brain,
+                config,
+                [],
+                BrainDoor(
+                    {},
+                    [stay_silent_tool()],
+                    Home(tmp_path / "hands"),
+                    lambda: None,
+                    Switches(Player(lambda _entry: None)),
+                ),
+                lambda: "",
+                unread,
+                lambda: "screen",
+                lambda: "shortcut",
+                refocus,
+                proxy.through,
+                wire,
+                store,
+                tmp_path / "audit",
+                "hands",
+                recorded.append,
+                environment,
+                out.next_barge_in,
+                Attention,
+            ) as minded,
+            running([minded.llm, out]) as run,
+        ):
+            watches = [asyncio.create_task(watch.run(), name=watch.name) for watch in minded.watches]
+            try:
+                yield Hands(
+                    minded.llm,
+                    out,
+                    run.worker.queue_frame,
+                    recorded,
+                    sent,
+                    exchanged,
+                    watches,
+                    run.errors,
+                    workdir(brain),
+                    minded.running_on,
+                )
+            finally:
+                for watch in watches:
+                    watch.cancel()
+                # [LAW:no-silent-failure] a watch that failed, or an error raised, after the test's last wait fails it here.
+                failed = [
+                    ended
+                    for ended in await asyncio.gather(*watches, return_exceptions=True)
+                    if isinstance(ended, Exception)
+                ]
+                assert not failed, failed
+                assert not run.errors, run.errors
     finally:
         await proxy.close()
         # What the brain sent is kept beside the mock's log, for a failure to be read from.

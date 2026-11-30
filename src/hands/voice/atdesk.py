@@ -11,15 +11,15 @@ from loguru import logger
 from hands.clock import Clock
 from hands.sessions.wide import WideEvent, annotate, begun, unit
 from hands.voice import wake
-from hands.voice.wakemodels import WakeModels
 from hands.voice.cues import ANSWER_WINDOW, Cue, Played, level_cue
 from hands.voice.desk import AnswerWindowOpened, Leveled, Made, Served
 from hands.voice.engaged import Hears, drive, loaded
 from hands.voice.handsvoice import HandsVoice
+from hands.voice.listening import Driving
 from hands.voice.ptt import PushToTalk
 from hands.voice.shortcut import KeyEvent, Move
-from hands.voice.listening import Driving
 from hands.voice.turnlife import Ears
+from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Word
 
 
@@ -100,7 +100,12 @@ async def serve_desk(
             ensured = await models.ensured(word)
             files = ensured.files
             annotate(**ensured.facts())
-        async with loaded(clock, rate, record, "desk.loaded") as ears, wake.loaded(clock, rate, files, word, record) as heard:
+        async with (
+            loaded(clock, rate, record, "desk.loaded") as ears,
+            wake.loaded(clock, rate, files, word, record) as heard,
+        ):
             yield ears, wake.listening(clock, heard, over_hands, built_in, record)
 
-    await drive(clock, partial(tapped, clock), microphone.overheard, hearing, lambda: speaker().spoken(), levels, served, record)
+    await drive(
+        clock, partial(tapped, clock), microphone.overheard, hearing, lambda: speaker().spoken(), levels, served, record
+    )

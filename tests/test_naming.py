@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from hands.virtualclock import VirtualClock
 from hands.core.session import Membership, SessionId
 from hands.sessions.audit import Entry
-from hands.sessions.wide import WideEvent
 from hands.sessions.names import Due, Finished, Names
+from hands.sessions.wide import WideEvent
+from hands.virtualclock import VirtualClock
 from hands.voice.naming import NAME_ASKED, Judged, NotAName, asked, judge, parsed
 from hands.voice.summary import SummaryFailed
 
@@ -39,12 +39,16 @@ def answering(reply: str, heard: list[str] | None = None):
     return name
 
 
-async def judged(path: Path, reply: str, names: Names, heard: list[str] | None = None, beside: tuple[Membership, ...] = ()) -> WideEvent:
+async def judged(
+    path: Path, reply: str, names: Names, heard: list[str] | None = None, beside: tuple[Membership, ...] = ()
+) -> WideEvent:
     recorded: list[Entry] = []
     turn = Finished(member(path), "I fixed how sessions are named.")
     await judge(VirtualClock(), turn, names, (turn.membership, *beside), answering(reply, heard), recorded.append)
     [line] = recorded
-    assert isinstance(line, WideEvent) and line.event == "name.judged" and line.facts["session"] == SID
+    assert isinstance(line, WideEvent)
+    assert line.event == "name.judged"
+    assert line.facts["session"] == SID
     return line
 
 
@@ -52,11 +56,17 @@ async def test_a_session_whose_work_moved_on_is_given_a_new_name_at_its_next_pro
     names = Names()
     heard: list[str] = []
     line = await judged(transcript(tmp_path, "auth refactor"), '"Naming fix."', names, heard)
-    assert (line.outcome, line.facts["judged"], line.facts["before"], line.facts["name"]) == ("ok", Judged.RENAMED, "auth refactor", "Naming fix")
+    assert (line.outcome, line.facts["judged"], line.facts["before"], line.facts["name"]) == (
+        "ok",
+        Judged.RENAMED,
+        "auth refactor",
+        "Naming fix",
+    )
     assert names.due(SID) == Due("Naming fix", "auth refactor")
     # The model is shown the name the session has now, and the last thing it said.
     assert heard == [asked("auth refactor", [], "I fixed how sessions are named.")]
-    assert "Its name now: auth refactor" in heard[0] and "I fixed how sessions are named." in heard[0]
+    assert "Its name now: auth refactor" in heard[0]
+    assert "I fixed how sessions are named." in heard[0]
 
 
 async def test_a_session_with_no_name_yet_is_given_its_first(tmp_path: Path) -> None:
@@ -77,7 +87,11 @@ async def test_a_name_that_still_fits_is_kept_and_nothing_is_given(tmp_path: Pat
 async def test_a_reply_longer_than_three_words_is_refused_and_the_session_keeps_its_name(tmp_path: Path) -> None:
     names = Names()
     line = await judged(transcript(tmp_path, "auth refactor"), "fixing the session naming bug", names)
-    assert (line.outcome, line.facts["judged"], line.facts["reply"]) == ("failed", Judged.REFUSED, "fixing the session naming bug")
+    assert (line.outcome, line.facts["judged"], line.facts["reply"]) == (
+        "failed",
+        Judged.REFUSED,
+        "fixing the session naming bug",
+    )
     assert "name" not in line.facts
     assert names.due(SID) is None
 
@@ -89,9 +103,18 @@ async def test_a_model_that_fails_leaves_the_name_as_it_is_and_says_why(tmp_path
     async def failing(_text: str) -> str:
         raise SummaryFailed("the model returned no summary")
 
-    await judge(VirtualClock(), Finished(member(transcript(tmp_path, "auth refactor")), "done"), names, (), failing, recorded.append)
+    await judge(
+        VirtualClock(),
+        Finished(member(transcript(tmp_path, "auth refactor")), "done"),
+        names,
+        (),
+        failing,
+        recorded.append,
+    )
     [line] = recorded
-    assert isinstance(line, WideEvent) and (line.outcome, line.facts["judged"]) == ("failed", Judged.FAILED) and "no summary" in (line.error or "")
+    assert isinstance(line, WideEvent)
+    assert (line.outcome, line.facts["judged"]) == ("failed", Judged.FAILED)
+    assert "no summary" in (line.error or "")
     assert names.due(SID) is None
 
 
@@ -100,7 +123,8 @@ async def test_a_name_that_cannot_be_read_is_not_judged(tmp_path: Path) -> None:
     path.write_text('{"type":"custom-title"}\n')
     heard: list[str] = []
     line = await judged(path, "naming fix", Names(), heard)
-    assert (line.outcome, line.facts["judged"]) == ("failed", Judged.UNREAD) and heard == []
+    assert (line.outcome, line.facts["judged"]) == ("failed", Judged.UNREAD)
+    assert heard == []
 
 
 async def test_a_later_name_replaces_one_not_yet_given(tmp_path: Path) -> None:
@@ -128,7 +152,11 @@ async def test_a_rename_since_a_decision_is_the_name_judged(tmp_path: Path) -> N
     await judged(transcript(tmp_path, "auth refactor"), "naming fix", names)
     heard: list[str] = []
     line = await judged(transcript(tmp_path, "auth refactor", "my own name"), "my own name", names, heard)
-    assert (line.facts["judged"], line.facts["before"], line.facts["pending"]) == (Judged.KEPT, "my own name", Due("naming fix", "auth refactor"))
+    assert (line.facts["judged"], line.facts["before"], line.facts["pending"]) == (
+        Judged.KEPT,
+        "my own name",
+        Due("naming fix", "auth refactor"),
+    )
     assert "Its name now: my own name" in heard[0]
 
 
@@ -154,7 +182,8 @@ async def test_the_model_is_shown_the_names_of_the_other_sessions_in_the_project
 
 def test_the_model_is_shown_the_end_of_a_long_closing_where_the_overview_is_then_asked_for_the_name() -> None:
     shown = asked(None, [], "detail " * 400 + "Where it stands: the naming fix is merged.")
-    assert shown.endswith("Where it stands: the naming fix is merged.\n</said>\n\n" + NAME_ASKED) and "(the start cut)" in shown
+    assert shown.endswith("Where it stands: the naming fix is merged.\n</said>\n\n" + NAME_ASKED)
+    assert "(the start cut)" in shown
 
 
 # The last three are replies the naming model gave in the audit: two summaries of the session's closing, and its status.

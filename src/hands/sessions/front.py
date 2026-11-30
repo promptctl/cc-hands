@@ -18,7 +18,13 @@ from hands.sessions.screen import FrontApp, FrontTab, Screen
 from hands.sessions.terminals import Terminals
 
 
-async def read_front(screen: Screen, terminals: Terminals, processes: Processes, sessions: Mapping[SessionId, tuple[int, str]], environment: Mapping[str, str]) -> InFront:
+async def read_front(
+    screen: Screen,
+    terminals: Terminals,
+    processes: Processes,
+    sessions: Mapping[SessionId, tuple[int, str]],
+    environment: Mapping[str, str],
+) -> InFront:
     """What is in front now, among `sessions`, each a session's pid and its name as it is spoken; `environment` is the
     run's, which says where tmux keeps its sockets. A screen that could not be read is said why, which the turn's event
     keeps as its asker's."""
@@ -32,7 +38,11 @@ async def read_front(screen: Screen, terminals: Terminals, processes: Processes,
         on_screen = _on_screen(app, table)
         # A tmux client is on screen only in a terminal the app in front shows: none is asked while none is shown, so
         # a server that does not answer keeps no turn waiting while the user is in an app with no terminal.
-        clients = await _clients(terminals, processes, environment, [pid for pid, _ in sessions.values()], table) if on_screen.terminals else {}
+        clients = (
+            await _clients(terminals, processes, environment, [pid for pid, _ in sessions.values()], table)
+            if on_screen.terminals
+            else {}
+        )
     except Exception as error:
         # [LAW:no-silent-failure] a read broken by a fault of its own is logged with where: the screen is a fact the
         # turn can go without, never one that ends the brain's turns.
@@ -42,7 +52,10 @@ async def read_front(screen: Screen, terminals: Terminals, processes: Processes,
         case Unanswered(reason=reason):
             return FrontUnread(reason)
         case _:
-            candidates = [Candidate(session, name, frozenset(ancestor_terminals(pid, table))) for session, (pid, name) in sessions.items()]
+            candidates = [
+                Candidate(session, name, frozenset(ancestor_terminals(pid, table)))
+                for session, (pid, name) in sessions.items()
+            ]
             return in_front(on_screen, clients, candidates)
 
 
@@ -51,7 +64,10 @@ def _on_screen(app: FrontTab | FrontApp, table: Mapping[int, Process]) -> OnScre
         case FrontTab(name=name, terminal=terminal):
             return OnScreen(name, frozenset(() if terminal is None else (terminal,)))
         case FrontApp(pid=pid, name=name):
-            return OnScreen(name, frozenset(process.terminal.device for process in _under(pid, table) if process.terminal is not None))
+            return OnScreen(
+                name,
+                frozenset(process.terminal.device for process in _under(pid, table) if process.terminal is not None),
+            )
 
 
 def _under(pid: int, table: Mapping[int, Process]) -> Iterator[Process]:
@@ -66,7 +82,13 @@ def _under(pid: int, table: Mapping[int, Process]) -> Iterator[Process]:
         stack.extend(children.get(process.pid, ()))
 
 
-async def _clients(terminals: Terminals, processes: Processes, environment: Mapping[str, str], pids: Sequence[int], table: Mapping[int, Process]) -> dict[int, int] | Unanswered:
+async def _clients(
+    terminals: Terminals,
+    processes: Processes,
+    environment: Mapping[str, str],
+    pids: Sequence[int],
+    table: Mapping[int, Process],
+) -> dict[int, int] | Unanswered:
     """Each tmux client's terminal, and the terminal of the pane it shows, from each server that may hold a pane of one
     of `pids`; or why one of them could not be read, which might have shown the session in front."""
     answers = await panes.across(terminals, processes, environment, pids, table, terminals.clients)

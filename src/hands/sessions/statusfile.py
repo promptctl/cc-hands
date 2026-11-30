@@ -88,7 +88,9 @@ class Statuses:
         self._clock = clock
         self._unread: dict[SessionId, _Unread | _Said] = {}
 
-    def read(self, live: Collection[SessionId], session: Callable[[SessionId], Session | None]) -> Iterator[StatusReported]:
+    def read(
+        self, live: Collection[SessionId], session: Callable[[SessionId], Session | None]
+    ) -> Iterator[StatusReported]:
         """A report for each live session whose status was set since the one the registry holds.
 
         [LAW:no-ambient-temporal-coupling] each file is read only as its report is asked for, from the registry as it
@@ -138,7 +140,9 @@ class Statuses:
         match self._unread.setdefault(member.id, _Unread(now)):
             case _Unread(since=since) if now - since >= UNREAD_SECONDS:
                 self._unread[member.id] = _Said()
-                logger.error(f"no status for session {member.id} in {now - since:.1f}s: {why}, so its transcript is read only when a Stop tells a turn, and a turn stopped with Escape or gone on under a queued message is not heard")
+                logger.error(
+                    f"no status for session {member.id} in {now - since:.1f}s: {why}, so its transcript is read only when a Stop tells a turn, and a turn stopped with Escape or gone on under a queued message is not heard"
+                )
             case _Unread() | _Said():
                 pass
 

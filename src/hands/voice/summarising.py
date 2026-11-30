@@ -32,6 +32,7 @@ TEXT_LIMIT = 4000
 # The time a slim Claude Code takes to write BATCH lines of about thirty words each.
 SUMMARIES_TIMEOUT_SECONDS = 180.0
 
+
 async def keep_summarising(clock: Clock, store: SummaryStore, summarise: Summariser, record: Record, lit: Lit) -> None:
     """Say each wanted backlog and each session's wanted turns, one at a time, until cancelled."""
     while True:
@@ -73,7 +74,9 @@ def _pass(clock: Clock, event: str, record: Record, counts: tuple[str, ...], **f
             annotate(left_out=tuple(missed.left_out), errors=tuple(missed.errors))
 
 
-async def _say(due: Sequence[Due], store: SummaryStore, summarise: Summariser, missed: _Missed, batch: int) -> list[str]:
+async def _say(
+    due: Sequence[Due], store: SummaryStore, summarise: Summariser, missed: _Missed, batch: int
+) -> list[str]:
     """Ask the summariser for a summary for each of `due`, a batch at a time, keep what comes back, and say which."""
     said: list[str] = []
     for asked in itertools.batched(due, batch):
@@ -95,7 +98,9 @@ async def _say(due: Sequence[Due], store: SummaryStore, summarise: Summariser, m
     return said
 
 
-async def summarise_turns(clock: Clock, turns: Turns, store: SummaryStore, summarise: Summariser, record: Record, batch: int = BATCH) -> None:
+async def summarise_turns(
+    clock: Clock, turns: Turns, store: SummaryStore, summarise: Summariser, record: Record, batch: int = BATCH
+) -> None:
     """Make a summary for each turn asked for, as one unit of work."""
     # [LAW:nothing-unseen] `known` is what was said since the turns were queued, `asked` what this pass asked for; a
     # pass that found everything said is one of zeros.
@@ -107,7 +112,15 @@ async def summarise_turns(clock: Clock, turns: Turns, store: SummaryStore, summa
         await _say(unsaid, store, summarise, missed, batch)
 
 
-async def summarise_backlog(clock: Clock, lit: Lit, project: Path, store: SummaryStore, summarise: Summariser, record: Record, batch: int = BATCH) -> None:
+async def summarise_backlog(
+    clock: Clock,
+    lit: Lit,
+    project: Path,
+    store: SummaryStore,
+    summarise: Summariser,
+    record: Record,
+    batch: int = BATCH,
+) -> None:
     """Make every summary the backlog `lit` holds for `project` is missing under its current content, as
     one unit of work."""
     # [LAW:nothing-unseen] `unsaid` is what is still without a summary when the pass ends: what the summariser failed
@@ -115,7 +128,9 @@ async def summarise_backlog(clock: Clock, lit: Lit, project: Path, store: Summar
     # counts the reply lines that named nothing asked, so a model that skips items reads apart from one whose calls
     # failed. The `items` counts are the same of the work items alone, the tickets and epics, and `overview` is the
     # backlog's own summary: what the terminal is told of the pass.
-    with _pass(clock, BACKLOG_PASS, record, ("things", "known", "unsaid", "rounds", *ITEM_COUNTS), project=project) as missed:
+    with _pass(
+        clock, BACKLOG_PASS, record, ("things", "known", "unsaid", "rounds", *ITEM_COUNTS), project=project
+    ) as missed:
         try:
             backlog = await read_described(lit, project)
         except (LitFailed, Rejected) as error:
@@ -147,7 +162,12 @@ async def summarise_backlog(clock: Clock, lit: Lit, project: Path, store: Summar
         count(unsaid=len(reckoning.due) + reckoning.waiting)
         items = _work_items(thing)
         said_items = items & reckoning.said.keys()
-        count(items=len(items), items_said=len(items & set(made)), items_known=len(said_items - set(made)), items_unsaid=len(items - said_items))
+        count(
+            items=len(items),
+            items_said=len(items & set(made)),
+            items_known=len(said_items - set(made)),
+            items_unsaid=len(items - said_items),
+        )
         annotate(overview=_overview(items, made, reckoning.said.keys()))
 
 
@@ -174,14 +194,19 @@ def told(event: WideEvent) -> str:
     project, counts, overview = event.facts["project"], event.counts, event.facts["overview"]
     if not counts["rounds"]:
         return f"the backlog of {project} is already fully summarised: {_work(counts['items_known'])}"
-    unsaid = [*([_work(counts["items_unsaid"])] if counts["items_unsaid"] else []), *(["the backlog's overview"] if overview == "unsaid" else [])]
-    return "".join((
-        f"summarised {_work(counts['items_said'])}",
-        " and the backlog's overview" if overview == "said" else "",
-        f" for {project}",
-        f", {counts['items_known']} already were" if counts["items_known"] else "",
-        f"; {' and '.join(unsaid)} still unsaid" if unsaid else "",
-    ))
+    unsaid = [
+        *([_work(counts["items_unsaid"])] if counts["items_unsaid"] else []),
+        *(["the backlog's overview"] if overview == "unsaid" else []),
+    ]
+    return "".join(
+        (
+            f"summarised {_work(counts['items_said'])}",
+            " and the backlog's overview" if overview == "said" else "",
+            f" for {project}",
+            f", {counts['items_known']} already were" if counts["items_known"] else "",
+            f"; {' and '.join(unsaid)} still unsaid" if unsaid else "",
+        )
+    )
 
 
 def _work(items: int) -> str:

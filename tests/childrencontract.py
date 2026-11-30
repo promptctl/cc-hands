@@ -107,12 +107,23 @@ class ChildrenContract:
 
     def test_a_blocking_run_past_its_limit_is_killed_for_it_with_what_it_wrote(self, world: World) -> None:
         program = world.hung("hangs", b"out\n", b"err\n")
-        assert world.children.run_blocking(program, limit=LIMIT) == Ran(Killed(Kill(Limit(LIMIT))), Captured(b"out\n"), Captured(b"err\n"))
+        assert world.children.run_blocking(program, limit=LIMIT) == Ran(
+            Killed(Kill(Limit(LIMIT))), Captured(b"out\n"), Captured(b"err\n")
+        )
 
-    @pytest.mark.parametrize(("argv", "limit"), [(("echo", "a\0b"), 60.0), (("echo",), 0.0), ((), 60.0)], ids=["a NUL", "no time", "no program"])
-    async def test_what_no_os_can_be_handed_is_refused_before_anything_runs(self, world: World, argv: tuple[str, ...], limit: float) -> None:
-        with pytest.raises(ValueError):
+    @pytest.mark.parametrize(
+        ("argv", "limit", "refused"),
+        [
+            (("echo", "a\0b"), 60.0, "cannot be handed a NUL"),
+            (("echo",), 0.0, "a child's limit is a finite time after it starts"),
+            ((), 60.0, "a command needs a program to run"),
+        ],
+        ids=["a NUL", "no time", "no program"],
+    )
+    async def test_what_no_os_can_be_handed_is_refused_before_anything_runs(
+        self, world: World, argv: tuple[str, ...], limit: float, refused: str
+    ) -> None:
+        with pytest.raises(ValueError, match=refused):
             await world.children.run(*argv, limit=limit)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=refused):
             world.children.run_blocking(*argv, limit=limit)
-

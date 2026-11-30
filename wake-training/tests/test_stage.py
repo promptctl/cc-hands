@@ -15,10 +15,27 @@ def test_a_stage_is_one_line_of_how_long_it_took_and_what_it_made(tmp_path: Path
     record(log, word("Hey Hands"), Stage("install", 0.01, {"model": "/w/hey_hands.onnx"}), AT)
     lines = [json.loads(text) for text in log.read_text().splitlines()]
     assert lines == [
-        {"at": "2026-10-23T19:00:00+00:00", "word": "Hey Hands", "stage": "generate_clips", "seconds": 612.0, "positive_train": 20000},
-        {"at": "2026-10-23T19:00:00+00:00", "word": "Hey Hands", "stage": "install", "seconds": 0.0, "model": "/w/hey_hands.onnx"},
+        {
+            "at": "2026-10-23T19:00:00+00:00",
+            "word": "Hey Hands",
+            "stage": "generate_clips",
+            "seconds": 612.0,
+            "positive_train": 20000,
+        },
+        {
+            "at": "2026-10-23T19:00:00+00:00",
+            "word": "Hey Hands",
+            "stage": "install",
+            "seconds": 0.0,
+            "model": "/w/hey_hands.onnx",
+        },
     ]
-    assert json.loads(line(word("Hey Hands"), Stage("recipe", 0, {}), AT)) == {"at": "2026-10-23T19:00:00+00:00", "word": "Hey Hands", "stage": "recipe", "seconds": 0}
+    assert json.loads(line(word("Hey Hands"), Stage("recipe", 0, {}), AT)) == {
+        "at": "2026-10-23T19:00:00+00:00",
+        "word": "Hey Hands",
+        "stage": "recipe",
+        "seconds": 0,
+    }
 
 
 def test_an_evaluation_counts_wakes_at_hands_threshold() -> None:

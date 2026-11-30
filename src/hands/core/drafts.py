@@ -74,7 +74,16 @@ class NothingStaged:
     session: SessionId
 
 
-DraftOutcome =DraftStaged | DraftAmended | DraftDiscarded | NothingStaged | Unreached | Typed[Text] | NotTyped[Text] | MaybeTyped[Text]
+DraftOutcome = (
+    DraftStaged
+    | DraftAmended
+    | DraftDiscarded
+    | NothingStaged
+    | Unreached
+    | Typed[Text]
+    | NotTyped[Text]
+    | MaybeTyped[Text]
+)
 
 
 def decide(registry: Registry, request: Decidable) -> tuple[Registry, DraftOutcome | Type[Text]]:
@@ -88,7 +97,9 @@ def decide(registry: Registry, request: Decidable) -> tuple[Registry, DraftOutco
             return _decide(registry, request, known, registry.drafts.get(request.session))
 
 
-def _decide(registry: Registry, request: Decidable, session: Known, staged: Staged | None) -> tuple[Registry, DraftOutcome | Type[Text]]:
+def _decide(
+    registry: Registry, request: Decidable, session: Known, staged: Staged | None
+) -> tuple[Registry, DraftOutcome | Type[Text]]:
     id = request.session
     match (request, staged, session):
         case (AmendDraft() | DiscardDraft() | Sending(), None, _):

@@ -10,34 +10,39 @@ from collections.abc import AsyncIterator, Iterator, Mapping
 from pathlib import Path
 
 import pytest
+from conftest import new_sessions, patiently
 from loguru import logger
+from test_narrator import rendered
+from test_shim import STARTED
 
-from hands.virtualclock import VirtualClock
-from hands.core.effects import Allow, Heard, HookReply, Narrate, Withdraw, Asking
+from hands.core.effects import Allow, Asking, Heard, HookReply, Narrate, Withdraw
 from hands.core.events import Joined, Located, PermissionRequested, StatusReported, Tick, ToolFinished
 from hands.core.session import AskedQuestion, Held, Membership, Option, Permission, Plan, Question, RequestId, SessionId
 from hands.core.status import Busy, Idle, Report, Stamp
 from hands.sessions.audit import Entry
 from hands.sessions.home import Home
 from hands.sessions.hooks import PermissionHook
-from hands.sessions.registry import Sessions
 from hands.sessions.names import Names
 from hands.sessions.reader import Reader
+from hands.sessions.registry import Sessions
 from hands.sessions.server import serve_hooks
 from hands.sessions.tail import Tails
 from hands.sessions.wide import WideEvent
+from hands.virtualclock import VirtualClock
 from hands.voice.speech import Narrated
-
-from test_shim import STARTED
-from test_narrator import rendered
 from hands.voice.tool import Result, Tool
 from hands.voice.tools import DENIED_BY_VOICE, SENT_BACK_BY_VOICE, permission_tools
-from conftest import new_sessions
 
 SID = SessionId("0f1e2d3c-aaaa-bbbb-cccc-000000000002")
 COMMON = {"session_id": SID, "transcript_path": "/nowhere/t.jsonl", "cwd": "/code/cc-hands"}
 START = {**COMMON, "hook_event_name": "SessionStart", "source": "startup"}
-ASK: dict[str, object] = {**COMMON, "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "rm -r build"}, "permission_suggestions": []}
+ASK: dict[str, object] = {
+    **COMMON,
+    "hook_event_name": "PermissionRequest",
+    "tool_name": "Bash",
+    "tool_input": {"command": "rm -r build"},
+    "permission_suggestions": [],
+}
 PROMPT = {**COMMON, "hook_event_name": "UserPromptSubmit", "prompt": "clean the build", "prompt_id": "p"}
 # Past where the deadline hands no longer keeps stood, and a whole day of Claude Code's hook on.
 LATE = 86400.0
@@ -63,7 +68,9 @@ def clock() -> VirtualClock:
 @pytest.fixture
 async def sessions(home: Home, clock: VirtualClock) -> AsyncIterator[Sessions]:
     registry = new_sessions(clock=clock)
-    runner = await serve_hooks(home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply))
+    runner = await serve_hooks(
+        home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply)
+    )
     yield registry
     await runner.cleanup()
 
@@ -77,8 +84,13 @@ class Shim:
     @classmethod
     async def run(cls, home: Home, payload: Mapping[str, object]) -> "Shim":
         process = await asyncio.create_subprocess_exec(
-            sys.executable, "-m", "hands.sessions.shim", env={**os.environ, "HANDS_HOME": str(home.root)},
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            sys.executable,
+            "-m",
+            "hands.sessions.shim",
+            env={**os.environ, "HANDS_HOME": str(home.root)},
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
         assert process.stdin is not None
         process.stdin.write(json.dumps(payload).encode())
@@ -92,8 +104,18 @@ class Shim:
 
 QUESTIONS: dict[str, object] = {
     "questions": [
-        {"question": "Which color?", "header": "Color", "options": [{"label": "red", "description": "warm"}, {"label": "green", "description": "cool"}], "multiSelect": False},
-        {"question": "Which fruits?", "header": "Fruits", "options": [{"label": "pear", "description": ""}, {"label": "plum", "description": ""}], "multiSelect": True},
+        {
+            "question": "Which color?",
+            "header": "Color",
+            "options": [{"label": "red", "description": "warm"}, {"label": "green", "description": "cool"}],
+            "multiSelect": False,
+        },
+        {
+            "question": "Which fruits?",
+            "header": "Fruits",
+            "options": [{"label": "pear", "description": ""}, {"label": "plum", "description": ""}],
+            "multiSelect": True,
+        },
     ]
 }
 QUESTION: dict[str, object] = {**ASK, "tool_name": "AskUserQuestion", "tool_input": QUESTIONS}
@@ -104,7 +126,11 @@ QUESTIONS_ASKED = (
 
 
 PLAN_TEXT = "# Plan\n\n1. Create hello.txt.\n2. Write hi into it.\n"
-PLAN: dict[str, object] = {**ASK, "tool_name": "ExitPlanMode", "tool_input": {"plan": PLAN_TEXT, "planFilePath": "/nowhere/plan.md"}}
+PLAN: dict[str, object] = {
+    **ASK,
+    "tool_name": "ExitPlanMode",
+    "tool_input": {"plan": PLAN_TEXT, "planFilePath": "/nowhere/plan.md"},
+}
 
 
 async def asked(home: Home, sessions: Sessions, payload: Mapping[str, object] = ASK) -> tuple[Shim, Asking]:
@@ -135,7 +161,9 @@ def decision(stdout: str) -> object:
 @pytest.mark.outside
 async def test_a_voice_allow_is_what_the_waiting_hook_prints(home: Home, sessions: Sessions) -> None:
     shim, moment = await asked(home, sessions)
-    assert [[(held.on, held.request) for held in listing.session.dialogs] for listing in sessions.live()] == [[(moment.on, moment.request)]]
+    assert [[(held.on, held.request) for held in listing.session.dialogs] for listing in sessions.live()] == [
+        [(moment.on, moment.request)]
+    ]
     assert shim.process.returncode is None, "the hook returned before anyone answered"
 
     tool = named(sessions, "answer_permission")
@@ -149,14 +177,22 @@ async def test_a_voice_allow_is_what_the_waiting_hook_prints(home: Home, session
 
 
 @pytest.mark.outside
-async def test_a_permission_hook_is_one_event_saying_what_it_was_answered_or_that_its_session_closed_it(home: Home, clock: VirtualClock) -> None:
+async def test_a_permission_hook_is_one_event_saying_what_it_was_answered_or_that_its_session_closed_it(
+    home: Home, clock: VirtualClock
+) -> None:
     recorded: list[Entry] = []
 
     def asks() -> list[WideEvent]:
-        return [entry for entry in recorded if isinstance(entry, WideEvent) and entry.facts.get("hook") == "PermissionRequest"]
+        return [
+            entry
+            for entry in recorded
+            if isinstance(entry, WideEvent) and entry.facts.get("hook") == "PermissionRequest"
+        ]
 
     sessions = new_sessions(clock=clock)
-    runner = await serve_hooks(home, sessions, Names(), recorded.append, Reader(sessions, Tails(sessions), sessions.apply))
+    runner = await serve_hooks(
+        home, sessions, Names(), recorded.append, Reader(sessions, Tails(sessions), sessions.apply)
+    )
     try:
         shim, moment = await asked(home, sessions)
         await call(named(sessions, "answer_permission"), request=moment.request, decision="allow")
@@ -169,15 +205,16 @@ async def test_a_permission_hook_is_one_event_saying_what_it_was_answered_or_tha
         # [LAW:no-ambient-temporal-coupling] the daemon has noticed the closed connection once the hook's event is out,
         # and before shutdown, which would let the hook go instead.
         async with asyncio.timeout(WAIT_SECONDS):
-            while len(asks()) < 2:
-                await asyncio.sleep(0.01)
+            await patiently(lambda: len(asks()) >= 2, lambda: len(asks()))
     finally:
         await runner.cleanup()
     assert [(entry.outcome, entry.facts.get("reply")) for entry in asks()] == [("ok", Allow()), ("cancelled", None)]
 
 
 @pytest.mark.outside
-async def test_voice_answers_to_a_question_are_what_the_waiting_hook_prints_in_its_input(home: Home, sessions: Sessions) -> None:
+async def test_voice_answers_to_a_question_are_what_the_waiting_hook_prints_in_its_input(
+    home: Home, sessions: Sessions
+) -> None:
     shim, moment = await asked(home, sessions, QUESTION)
     assert shim.process.returncode is None, "the hook returned before anyone answered"
     assert await call(named(sessions, "answer_question"), request=moment.request, answers=["green", "pear, plum"]) == {
@@ -203,7 +240,9 @@ async def test_an_answer_that_does_not_fit_the_question_sends_nothing_and_it_sti
     assert readback in str((await call(named(sessions, tool), request=moment.request, **arguments))["readback"])
     await asyncio.sleep(0.2)
     assert shim.process.returncode is None, "the hook was answered with something that does not answer it"
-    assert [[(held.on, held.request) for held in listing.session.dialogs] for listing in sessions.live()] == [[(moment.on, moment.request)]]
+    assert [[(held.on, held.request) for held in listing.session.dialogs] for listing in sessions.live()] == [
+        [(moment.on, moment.request)]
+    ]
     await call(named(sessions, "answer_question"), request=moment.request, answers=["red", "pear"])
     await shim.finished()
 
@@ -215,7 +254,10 @@ async def test_an_empty_answer_leaves_its_question_unanswered(home: Home, sessio
         "readback": "Answered green; nothing for cc-hands."
     }
     _, stdout, _ = await shim.finished()
-    assert decision(stdout) == {"behavior": "allow", "updatedInput": {**QUESTIONS, "answers": {"Which color?": "green", "Which fruits?": ""}}}
+    assert decision(stdout) == {
+        "behavior": "allow",
+        "updatedInput": {**QUESTIONS, "answers": {"Which color?": "green", "Which fruits?": ""}},
+    }
 
 
 @pytest.mark.outside
@@ -228,8 +270,11 @@ async def test_answers_that_do_not_parse_are_refused_out_loud(sessions: Sessions
 
 
 def test_the_brain_takes_what_a_session_asks_as_a_turn_of_its_own_after_the_users() -> None:
-    [narrated] = rendered(Narrate(Asking(SID, RequestId("r-1"), Permission("Bash", {"command": "ls"}))), names=lambda id: id)
-    assert isinstance(narrated, Narrated) and "is waiting for permission to use Bash" in narrated.text
+    [narrated] = rendered(
+        Narrate(Asking(SID, RequestId("r-1"), Permission("Bash", {"command": "ls"}))), names=lambda id: id
+    )
+    assert isinstance(narrated, Narrated)
+    assert "is waiting for permission to use Bash" in narrated.text
     # Said as written if the brain cannot take it, so a session waiting on the user is still heard waiting.
     assert narrated.unsaid == f"{SID} is waiting on you about Bash."
     # Told the user once the brain takes it, so what they say next is taken as their answer to it.
@@ -244,27 +289,36 @@ def test_a_question_reaches_the_model_whole_with_its_options_and_request_id() ->
         AskedQuestion("Name it?", (), several=False),
     )
     [narrated] = rendered(Narrate(Asking(SID, RequestId("q-7"), Question(asked, {}))), names=lambda id: id)
-    assert isinstance(narrated, Narrated) and narrated.session == SID
+    assert isinstance(narrated, Narrated)
+    assert narrated.session == SID
     content = narrated.text
     assert f"1. Which color? Options: red ({long}); green." in content
     assert f"2. Which fruits? Options: pear ({long}); plum ({long}). More than one may be chosen." in content
     assert "3. Name it? Answered in the user's own words." in content
-    assert "Request id: q-7" in content and "answer_question" in content and "cut short" not in content
+    assert "Request id: q-7" in content
+    assert "answer_question" in content
+    assert "cut short" not in content
 
 
 @pytest.mark.outside
-@pytest.mark.parametrize(("message", "agent_reads"), [("use git clean instead", "use git clean instead"), ("", DENIED_BY_VOICE)])
-async def test_a_voice_deny_carries_its_message_to_the_agent(home: Home, sessions: Sessions, message: str, agent_reads: str) -> None:
+@pytest.mark.parametrize(
+    ("message", "agent_reads"), [("use git clean instead", "use git clean instead"), ("", DENIED_BY_VOICE)]
+)
+async def test_a_voice_deny_carries_its_message_to_the_agent(
+    home: Home, sessions: Sessions, message: str, agent_reads: str
+) -> None:
     shim, moment = await asked(home, sessions)
-    assert await call(named(sessions, "answer_permission"), request=moment.request, decision="deny", message=message) == {
-        "readback": "Denied Bash for cc-hands."
-    }
+    assert await call(
+        named(sessions, "answer_permission"), request=moment.request, decision="deny", message=message
+    ) == {"readback": "Denied Bash for cc-hands."}
     code, stdout, _ = await shim.finished()
     assert (code, decision(stdout)) == (0, {"behavior": "deny", "message": agent_reads})
 
 
 @pytest.mark.outside
-async def test_a_request_nobody_answers_waits_past_any_clock_and_a_voice_answer_still_reaches_it(home: Home, sessions: Sessions, clock: VirtualClock) -> None:
+async def test_a_request_nobody_answers_waits_past_any_clock_and_a_voice_answer_still_reaches_it(
+    home: Home, sessions: Sessions, clock: VirtualClock
+) -> None:
     """The user, 2026-10-19: no answer is timed. Ticks well past where the old deadline stood, and past a day of them,
     neither deny it nor say anything of it, and the user's answer then is the one the hook prints."""
     shim, moment = await asked(home, sessions)
@@ -273,7 +327,9 @@ async def test_a_request_nobody_answers_waits_past_any_clock_and_a_voice_answer_
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(sessions.heard(), 0.1)
     assert shim.process.returncode is None
-    assert await call(named(sessions, "answer_permission"), request=moment.request, decision="allow") == {"readback": "Allowed Bash for cc-hands."}
+    assert await call(named(sessions, "answer_permission"), request=moment.request, decision="allow") == {
+        "readback": "Allowed Bash for cc-hands."
+    }
     code, stdout, _ = await shim.finished()
     assert (code, decision(stdout)) == (0, {"behavior": "allow"})
 
@@ -288,7 +344,9 @@ async def test_a_session_that_moves_on_lets_its_hook_return_undecided(home: Home
 
 
 @pytest.mark.outside
-async def test_a_hook_that_went_away_is_neither_answered_nor_spoken_of(home: Home, sessions: Sessions, clock: VirtualClock) -> None:
+async def test_a_hook_that_went_away_is_neither_answered_nor_spoken_of(
+    home: Home, sessions: Sessions, clock: VirtualClock
+) -> None:
     logged: list[str] = []
     sink = logger.add(lambda message: logged.append(message.record["message"]), level="INFO")
     try:
@@ -302,7 +360,9 @@ async def test_a_hook_that_went_away_is_neither_answered_nor_spoken_of(home: Hom
         logger.remove(sink)
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(sessions.heard(), 0.1)
-    assert [line for line in logged if moment.request in line] == [f"the hook for session {moment.session} request {moment.request} closed"]
+    assert [line for line in logged if moment.request in line] == [
+        f"the hook for session {moment.session} request {moment.request} closed"
+    ]
 
 
 async def asking_in_process(home: Home, sessions: Sessions) -> tuple[PermissionRequested, asyncio.Task[HookReply]]:
@@ -332,12 +392,16 @@ async def test_a_reply_decided_as_the_hook_closes_is_logged_as_never_delivered(h
 
 async def waits_on_its_reply(handler: asyncio.Task[HookReply], sessions: Sessions, request: RequestId) -> None:
     """Return once the started handler is past applying its request: the future it is suspended on is its reply's."""
-    while handler._fut_waiter is not sessions._waiting.get(request):  # pyright: ignore[reportAttributeAccessIssue, reportPrivateUsage, reportUnknownMemberType]  (asyncio keeps what a task waits on private)
-        await asyncio.sleep(0)
+    await patiently(
+        lambda: handler._fut_waiter is sessions._waiting.get(request),  # (asyncio keeps what a task waits on private)
+        lambda: None,
+    )
 
 
 @pytest.mark.outside
-async def test_a_reply_decided_while_a_closed_hooks_cancellation_is_in_flight_is_dropped(home: Home, sessions: Sessions) -> None:
+async def test_a_reply_decided_while_a_closed_hooks_cancellation_is_in_flight_is_dropped(
+    home: Home, sessions: Sessions
+) -> None:
     logged: list[str] = []
     sink = logger.add(lambda message: logged.append(message.record["message"]), level="INFO")
     try:
@@ -354,7 +418,9 @@ async def test_a_reply_decided_while_a_closed_hooks_cancellation_is_in_flight_is
 
 
 @pytest.mark.outside
-async def test_a_reply_decided_after_shutdown_let_its_hook_go_is_logged_as_never_delivered(home: Home, sessions: Sessions) -> None:
+async def test_a_reply_decided_after_shutdown_let_its_hook_go_is_logged_as_never_delivered(
+    home: Home, sessions: Sessions
+) -> None:
     logged: list[str] = []
     sink = logger.add(lambda message: logged.append(message.record["message"]), level="INFO")
     try:
@@ -365,13 +431,20 @@ async def test_a_reply_decided_after_shutdown_let_its_hook_go_is_logged_as_never
         assert await waiting == Withdraw()
     finally:
         logger.remove(sink)
-    assert f"reply Allow() for session {SID} request r1 was never delivered: its hook was already given Withdraw()" in logged
+    assert (
+        f"reply Allow() for session {SID} request r1 was never delivered: its hook was already given Withdraw()"
+        in logged
+    )
 
 
 @pytest.mark.outside
-async def test_a_daemon_shutting_down_lets_a_waiting_hook_go_instead_of_waiting_out_its_day(home: Home, clock: VirtualClock) -> None:
+async def test_a_daemon_shutting_down_lets_a_waiting_hook_go_instead_of_waiting_out_its_day(
+    home: Home, clock: VirtualClock
+) -> None:
     registry = new_sessions(clock=clock)
-    runner = await serve_hooks(home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply))
+    runner = await serve_hooks(
+        home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply)
+    )
     shim, _ = await asked(home, registry)
     await asyncio.wait_for(runner.cleanup(), WAIT_SECONDS)
     # Empty output decides nothing: Claude Code's own dialog stands.
@@ -399,18 +472,24 @@ async def test_tool_calls_from_a_session_that_never_joined_are_not_warned_about(
 
 
 @pytest.mark.outside
-async def test_a_request_from_a_session_this_daemon_never_met_joins_it_and_is_answered_aloud(home: Home, sessions: Sessions) -> None:
+async def test_a_request_from_a_session_this_daemon_never_met_joins_it_and_is_answered_aloud(
+    home: Home, sessions: Sessions
+) -> None:
     # A session running since before the plugin was: no SessionStart ever fired, so the request is where it joins.
     shim = await Shim.run(home, ASK)
     heard = await asyncio.wait_for(sessions.heard(), WAIT_SECONDS)
     assert isinstance(heard, Narrate)
-    assert await call(named(sessions, "answer_permission"), request=heard.moment.request, decision="allow") == {"readback": "Allowed Bash for cc-hands."}
+    assert await call(named(sessions, "answer_permission"), request=heard.moment.request, decision="allow") == {
+        "readback": "Allowed Bash for cc-hands."
+    }
     code, stdout, _ = await shim.finished()
     assert (code, decision(stdout)) == (0, {"behavior": "allow"})
 
 
 @pytest.mark.outside
-async def test_a_voice_answer_after_the_hook_went_away_is_told_nothing_was_answered(home: Home, sessions: Sessions, clock: VirtualClock) -> None:
+async def test_a_voice_answer_after_the_hook_went_away_is_told_nothing_was_answered(
+    home: Home, sessions: Sessions, clock: VirtualClock
+) -> None:
     shim, moment = await asked(home, sessions)
     shim.process.kill()
     await shim.process.wait()
@@ -424,7 +503,14 @@ async def test_a_voice_answer_after_the_hook_went_away_is_told_nothing_was_answe
 @pytest.mark.outside
 async def test_the_tool_running_after_a_keyboard_answer_lets_the_hook_go(home: Home, sessions: Sessions) -> None:
     shim, _ = await asked(home, sessions)
-    finished = {**COMMON, "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "rm -r build"}, "tool_use_id": "t", "tool_response": {}}
+    finished = {
+        **COMMON,
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "rm -r build"},
+        "tool_use_id": "t",
+        "tool_response": {},
+    }
     assert await (await Shim.run(home, finished)).finished() == (0, "", "")
     assert await shim.finished() == (0, "", "")
 
@@ -438,14 +524,20 @@ async def test_the_tool_running_after_a_keyboard_answer_lets_the_hook_go(home: H
         ({"request": "", "decision": "allow"}, "request should be the request id string"),
     ],
 )
-async def test_an_answer_that_does_not_parse_is_refused_out_loud(sessions: Sessions, arguments: dict[str, object], error: str) -> None:
+async def test_an_answer_that_does_not_parse_is_refused_out_loud(
+    sessions: Sessions, arguments: dict[str, object], error: str
+) -> None:
     assert error in str((await call(named(sessions, "answer_permission"), **arguments))["error"])
 
 
 @pytest.mark.outside
 def test_the_tools_say_their_arguments(sessions: Sessions) -> None:
     tools = permission_tools(sessions)
-    assert [(tool.name, tool.required) for tool in tools] == [("answer_permission", ("request", "decision")), ("answer_question", ("request", "answers")), ("answer_plan", ("request", "decision"))]
+    assert [(tool.name, tool.required) for tool in tools] == [
+        ("answer_permission", ("request", "decision")),
+        ("answer_question", ("request", "answers")),
+        ("answer_plan", ("request", "decision")),
+    ]
 
 
 def test_a_request_reaches_the_model_with_its_tool_input_and_request_id() -> None:
@@ -454,10 +546,14 @@ def test_a_request_reaches_the_model_with_its_tool_input_and_request_id() -> Non
     assert isinstance(narrated, Narrated)
     content = narrated.text
     assert "session 0f1e2d3c-aaaa-bbbb-cccc-000000000002 is waiting for permission to use Bash" in content
-    assert '{"command": "rm -r build"}' in content and "Request id: r-42" in content
+    assert '{"command": "rm -r build"}' in content
+    assert "Request id: r-42" in content
 
 
-SET_MODE = [{"type": "setMode", "mode": "acceptEdits", "destination": "session"}], [{"type": "setMode", "mode": "default", "destination": "session"}]
+SET_MODE = (
+    [{"type": "setMode", "mode": "acceptEdits", "destination": "session"}],
+    [{"type": "setMode", "mode": "default", "destination": "session"}],
+)
 
 
 @pytest.mark.outside
@@ -482,12 +578,16 @@ async def test_a_plan_approved_by_voice_leaves_plan_mode_for_the_mode_chosen(
 
 
 @pytest.mark.outside
-@pytest.mark.parametrize(("message", "agent_reads"), [("split step 2 in two", "split step 2 in two"), ("", SENT_BACK_BY_VOICE)])
-async def test_a_plan_sent_back_by_voice_tells_the_agent_what_to_change(home: Home, sessions: Sessions, message: str, agent_reads: str) -> None:
+@pytest.mark.parametrize(
+    ("message", "agent_reads"), [("split step 2 in two", "split step 2 in two"), ("", SENT_BACK_BY_VOICE)]
+)
+async def test_a_plan_sent_back_by_voice_tells_the_agent_what_to_change(
+    home: Home, sessions: Sessions, message: str, agent_reads: str
+) -> None:
     shim, moment = await asked(home, sessions, PLAN)
-    assert await call(named(sessions, "answer_plan"), request=moment.request, decision="keep planning", message=message) == {
-        "readback": "Sent its plan back to keep planning for cc-hands."
-    }
+    assert await call(
+        named(sessions, "answer_plan"), request=moment.request, decision="keep planning", message=message
+    ) == {"readback": "Sent its plan back to keep planning for cc-hands."}
     code, stdout, _ = await shim.finished()
     assert (code, decision(stdout)) == (0, {"behavior": "deny", "message": agent_reads})
 
@@ -495,7 +595,9 @@ async def test_a_plan_sent_back_by_voice_tells_the_agent_what_to_change(home: Ho
 @pytest.mark.outside
 async def test_a_plan_allowed_as_a_permission_sends_nothing_and_it_still_waits(home: Home, sessions: Sessions) -> None:
     shim, moment = await asked(home, sessions, PLAN)
-    assert "that request is a plan" in str((await call(named(sessions, "answer_permission"), request=moment.request, decision="allow"))["readback"])
+    assert "that request is a plan" in str(
+        (await call(named(sessions, "answer_permission"), request=moment.request, decision="allow"))["readback"]
+    )
     await asyncio.sleep(0.2)
     assert shim.process.returncode is None, "a plain allow would leave plan mode for a mode nobody chose"
     await call(named(sessions, "answer_plan"), request=moment.request, decision="keep planning")
@@ -503,9 +605,15 @@ async def test_a_plan_allowed_as_a_permission_sends_nothing_and_it_still_waits(h
 
 
 @pytest.mark.outside
-async def test_feedback_for_a_plan_sent_to_a_permission_sends_nothing_and_it_still_waits(home: Home, sessions: Sessions) -> None:
+async def test_feedback_for_a_plan_sent_to_a_permission_sends_nothing_and_it_still_waits(
+    home: Home, sessions: Sessions
+) -> None:
     shim, moment = await asked(home, sessions)
-    assert "that request is a permission" in str((await call(named(sessions, "answer_plan"), request=moment.request, decision="keep planning", message="x"))["readback"])
+    assert "that request is a permission" in str(
+        (await call(named(sessions, "answer_plan"), request=moment.request, decision="keep planning", message="x"))[
+            "readback"
+        ]
+    )
     await asyncio.sleep(0.2)
     assert shim.process.returncode is None, "a tool was refused with feedback meant for a plan"
     await call(named(sessions, "answer_permission"), request=moment.request, decision="deny")
@@ -516,26 +624,37 @@ async def test_feedback_for_a_plan_sent_to_a_permission_sends_nothing_and_it_sti
 @pytest.mark.parametrize(
     ("arguments", "error"),
     [
-        ({"decision": "yes"}, "decision should be 'approve', 'auto-accept edits', 'manually approve edits', or 'keep planning'"),
+        (
+            {"decision": "yes"},
+            "decision should be 'approve', 'auto-accept edits', 'manually approve edits', or 'keep planning'",
+        ),
         ({"decision": "approve", "message": "go"}, "a message goes only with keep planning"),
         ({"decision": "approve", "message": 3}, "message should be a string"),
         ({"decision": "keep planning", "message": 3}, "message should be a string"),
     ],
 )
-async def test_plan_answers_that_do_not_parse_are_refused_out_loud(sessions: Sessions, arguments: dict[str, object], error: str) -> None:
+async def test_plan_answers_that_do_not_parse_are_refused_out_loud(
+    sessions: Sessions, arguments: dict[str, object], error: str
+) -> None:
     assert error in str((await call(named(sessions, "answer_plan"), request="r", **arguments))["error"])
 
 
 def test_a_plan_reaches_the_model_whole_with_its_request_id() -> None:
-    long = "\n".join(f"{step}. A step described at length so the plan runs past what a tool input is shown." for step in range(1, 30))
+    long = "\n".join(
+        f"{step}. A step described at length so the plan runs past what a tool input is shown." for step in range(1, 30)
+    )
     [narrated] = rendered(Narrate(Asking(SID, RequestId("p-3"), Plan(long))), names=lambda id: id)
     assert isinstance(narrated, Narrated)
     content = narrated.text
-    assert long in content and "Request id: p-3" in content and "answer_plan" in content
+    assert long in content
+    assert "Request id: p-3" in content
+    assert "answer_plan" in content
 
 
 @pytest.mark.outside
-async def test_a_permission_request_is_held_in_the_model_before_reader_asked_returns_with_its_session_joined(home: Home, sessions: Sessions) -> None:
+async def test_a_permission_request_is_held_in_the_model_before_reader_asked_returns_with_its_session_joined(
+    home: Home, sessions: Sessions
+) -> None:
     """[LAW:no-ambient-temporal-coupling] held as its hook arrives: nothing is awaited between the post and the hold, so no
     hook still being applied and no read of Claude Code through now comes first."""
     member = Membership(SID, pid=os.getpid(), cwd=Path("/code/a"), transcript=Path("/nowhere.jsonl"))
@@ -543,9 +662,11 @@ async def test_a_permission_request_is_held_in_the_model_before_reader_asked_ret
     reader = Reader(sessions, Tails(sessions), sessions.apply)
     replying = reader.asked(PermissionHook("PermissionRequest", SID, Located(member), "p1", "Bash", asked))
     held = sessions.live_session(SID)
-    assert held is not None and held.dialogs == (Held(on=asked.on, request=asked.request, asked=asked.at),)
+    assert held is not None
+    assert held.dialogs == (Held(on=asked.on, request=asked.request, asked=asked.at),)
     sessions.answer(asked.request, Allow())
-    assert replying.done() and replying.result() == Allow()
+    assert replying.done()
+    assert replying.result() == Allow()
 
 
 @pytest.mark.outside
@@ -554,10 +675,13 @@ async def test_an_answer_has_replied_to_its_hook_by_the_time_it_returns(home: Ho
     asked = PermissionRequested(SID, at=0.0, request=RequestId("r1"), on=Permission("Bash", {}), mode=None)
     replying = sessions.hold(asked)
     sessions.answer(asked.request, Allow())
-    assert replying.done() and replying.result() == Allow()
+    assert replying.done()
+    assert replying.result() == Allow()
 
 
-async def test_a_hold_the_model_could_not_decide_raises_and_leaves_nothing_for_shutdown_to_let_go(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_hold_the_model_could_not_decide_raises_and_leaves_nothing_for_shutdown_to_let_go(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     def broken(*_: object) -> None:
         raise RuntimeError("the reducer broke")
 
@@ -578,11 +702,14 @@ async def test_a_hold_the_model_could_not_decide_raises_and_leaves_nothing_for_s
 async def test_a_held_request_s_reply_is_never_an_error_though_performing_what_its_hold_decided_failed() -> None:
     """The hold's future resolves only with a reply: what failed performing the rest of what was decided is the
     registry's to say, on its applied event and its line."""
+
     def failing(_: Heard) -> None:
         raise RuntimeError("the narration sink broke")
 
     sessions = new_sessions(clock=VirtualClock(), heard_sink=failing)
-    await sessions.apply(Joined(Membership(SID, pid=os.getpid(), cwd=Path("/code/a"), transcript=Path("/nowhere.jsonl")), "startup"))
+    await sessions.apply(
+        Joined(Membership(SID, pid=os.getpid(), cwd=Path("/code/a"), transcript=Path("/nowhere.jsonl")), "startup")
+    )
     asked = PermissionRequested(SID, at=0.0, request=RequestId("r1"), on=Permission("Bash", {}), mode=None)
     replying = sessions.hold(asked)
     for _ in range(5):

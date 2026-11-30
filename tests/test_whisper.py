@@ -8,9 +8,9 @@ from pathlib import Path
 import mlx_whisper
 import numpy as np
 import pytest
-
 from conftest import events, model_facts
 from speech import spoken
+
 from hands.clock import SYSTEM
 from hands.sessions.audit import ClipHeard, Entry
 from hands.voice import transcription
@@ -24,8 +24,12 @@ class Model:
     """mlx_whisper's transcription as these tests answer it: what it was asked, and the segments it gives, oldest first,
     each heard over the whole of the audio."""
 
-    answers: list[list[tuple[str, float, float]] | Exception] = field(default_factory=list[list[tuple[str, float, float]] | Exception])
-    asked: list[tuple[np.ndarray, dict[str, object]]] = field(default_factory=list[tuple[np.ndarray, dict[str, object]]])
+    answers: list[list[tuple[str, float, float]] | Exception] = field(
+        default_factory=list[list[tuple[str, float, float]] | Exception]
+    )
+    asked: list[tuple[np.ndarray, dict[str, object]]] = field(
+        default_factory=list[tuple[np.ndarray, dict[str, object]]]
+    )
 
     def transcribe(self, audio: np.ndarray, **options: object) -> dict[str, object]:
         self.asked.append((audio, options))
@@ -33,7 +37,18 @@ class Model:
             case Exception() as error:
                 raise error
             case segments:
-                return {"segments": [{"text": text, "start": 0.0, "end": len(audio) / 16_000, "compression_ratio": ratio, "avg_logprob": logprob} for text, ratio, logprob in segments]}
+                return {
+                    "segments": [
+                        {
+                            "text": text,
+                            "start": 0.0,
+                            "end": len(audio) / 16_000,
+                            "compression_ratio": ratio,
+                            "avg_logprob": logprob,
+                        }
+                        for text, ratio, logprob in segments
+                    ]
+                }
 
 
 @pytest.fixture
@@ -83,11 +98,20 @@ async def test_whisper_has_loaded_the_model_its_clips_transcribe_with_once_built
     await whisper.transcribed(clip(1), as_heard(SILENCE))
 
     [(heard, loaded), (_, transcribed)] = model.asked
-    assert transcribed == {"path_or_hf_repo": str(transcription.weights()), "temperature": 0.0, "language": "en", "initial_prompt": None, "condition_on_previous_text": False}
+    assert transcribed == {
+        "path_or_hf_repo": str(transcription.weights()),
+        "temperature": 0.0,
+        "language": "en",
+        "initial_prompt": None,
+        "condition_on_previous_text": False,
+    }
     assert (loaded, bool(np.abs(heard).max() > 0.1)) == (transcribed, True)
     # The load is a unit of work of its own, saying which model the start waited on.
     [event] = events(recorded, "whisper.loaded")
-    assert (event.outcome, model_facts(event)) == ("ok", {"model": transcription.MODEL, "revision": transcription.REVISION})
+    assert (event.outcome, model_facts(event)) == (
+        "ok",
+        {"model": transcription.MODEL, "revision": transcription.REVISION},
+    )
 
 
 async def test_each_clip_is_transcribed_from_its_samples_primed_with_the_vocabulary_as_it_is_then(model: Model) -> None:
@@ -99,7 +123,10 @@ async def test_each_clip_is_transcribed_from_its_samples_primed_with_the_vocabul
 
     transcribed = model.asked[1:]
     # The clip's own samples, then the silence a segment is heard with after its last word.
-    assert all(np.array_equal(audio, np.concatenate([samples.astype(np.float32) / 32768.0, TRAILING])) for audio, _ in transcribed)
+    assert all(
+        np.array_equal(audio, np.concatenate([samples.astype(np.float32) / 32768.0, TRAILING]))
+        for audio, _ in transcribed
+    )
     assert [options["initial_prompt"] for _, options in transcribed] == ["authMiddleware", None, "sessionStore"]
 
 
@@ -125,7 +152,14 @@ async def test_a_segment_whisper_repeated_itself_in_or_only_guessed_at_is_not_sa
     # Each clip is recorded with what was dropped from it and why, so a clip that sent nothing can be looked into.
     # Spoken in, as Silero hears each: dropped for Whisper's scores alone.
     heard = [entry for entry in recorded if isinstance(entry, ClipHeard)]
-    assert [(entry.clip, entry.said, [(unsaid.text, unsaid.compression_ratio, unsaid.avg_logprob) for unsaid in entry.dropped]) for entry in heard] == [
+    assert [
+        (
+            entry.clip,
+            entry.said,
+            [(unsaid.text, unsaid.compression_ratio, unsaid.avg_logprob) for unsaid in entry.dropped],
+        )
+        for entry in heard
+    ] == [
         (1, None, []),
         (2, None, [(".", 0.11, -0.5)]),
         (3, None, [("and slow-talking.", 0.68, -2.84)]),
@@ -135,7 +169,9 @@ async def test_a_segment_whisper_repeated_itself_in_or_only_guessed_at_is_not_sa
     assert all(unsaid.voiced >= 0.25 for entry in heard for unsaid in entry.dropped)
 
 
-async def test_a_clip_whisper_looped_in_primed_is_heard_again_unprimed_and_what_it_hears_then_is_said(model: Model) -> None:
+async def test_a_clip_whisper_looped_in_primed_is_heard_again_unprimed_and_what_it_hears_then_is_said(
+    model: Model,
+) -> None:
     # "the build is green" through the desk's canceller, primed with the vocabulary: read three times over, at 20.8.
     model.answers += [[], [("the build is green", 20.8, -0.43)], [("The build is green.", 0.7, -0.52)]]
     recorded: list[Entry] = []
@@ -165,7 +201,9 @@ async def test_a_clip_whisper_loops_in_unprimed_too_says_nothing_and_records_bot
 async def test_a_clip_whisper_did_not_loop_in_is_decoded_once(model: Model) -> None:
     model.answers += [[], [("The build is green.", 0.7, -0.52)]]
 
-    await Whisper(clock=SYSTEM, prompt=primed("authMiddleware"), record=lambda _: None).transcribed(clip(1), as_heard(SPOKEN))
+    await Whisper(clock=SYSTEM, prompt=primed("authMiddleware"), record=lambda _: None).transcribed(
+        clip(1), as_heard(SPOKEN)
+    )
 
     assert len(model.asked[1:]) == 1
 
@@ -184,18 +222,25 @@ async def test_what_whisper_hears_where_nobody_spoke_is_not_said(model: Model) -
     recorded: list[Entry] = []
     whisper = Whisper(clock=SYSTEM, prompt=primed(None, None), record=recorded.append)
 
-    assert [await whisper.transcribed(clip(number), as_heard(audio)) for number, audio in ((1, SILENCE), (2, SPOKEN))] == [None, "Thank you."]
+    assert [
+        await whisper.transcribed(clip(number), as_heard(audio)) for number, audio in ((1, SILENCE), (2, SPOKEN))
+    ] == [None, "Thank you."]
     # Recorded with how sure Silero was that anyone spoke, so a turn that sent nothing says why.
     [[unsaid], []] = [entry.dropped for entry in recorded if isinstance(entry, ClipHeard)]
     assert (unsaid.text, unsaid.voiced < 0.1) == ("Thank you.", True)
 
 
-async def test_a_segment_is_heard_as_spoken_in_only_where_it_was_heard(model: Model, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_segment_is_heard_as_spoken_in_only_where_it_was_heard(
+    model: Model, monkeypatch: pytest.MonkeyPatch
+) -> None:
     recorded: list[Entry] = []
     whisper = Whisper(clock=SYSTEM, prompt=primed(None), record=recorded.append)
     # Spoken in, then held on in silence: Whisper's "Thank you." heard after the speech (promptctl-voice-i15t.a5s.x48).
     spoke = len(SPOKEN) / 2 / 16_000
-    heard = [transcription.Segment("Create a ticket.", 0.0, spoke, 0.8, -0.3), transcription.Segment("Thank you.", spoke + 0.1, spoke + 0.5, 0.56, -0.28)]
+    heard = [
+        transcription.Segment("Create a ticket.", 0.0, spoke, 0.8, -0.3),
+        transcription.Segment("Thank you.", spoke + 0.1, spoke + 0.5, 0.56, -0.28),
+    ]
 
     def segments(_on: OnMLX, _weights: Path, _samples: np.ndarray, _prompt: str | None) -> list[transcription.Segment]:
         return heard
@@ -207,7 +252,9 @@ async def test_a_segment_is_heard_as_spoken_in_only_where_it_was_heard(model: Mo
     assert (unsaid.text, unsaid.voiced < 0.1) == ("Thank you.", True)
 
 
-async def test_a_quiet_stretch_longer_than_half_a_second_is_cut_to_it_before_whisper_hears_the_clip(model: Model) -> None:
+async def test_a_quiet_stretch_longer_than_half_a_second_is_cut_to_it_before_whisper_hears_the_clip(
+    model: Model,
+) -> None:
     """Primed with the vocabulary, Whisper answers a long quiet lead with the vocabulary's own words, 0.0 to 30.0 s, and the
     person's words are lost (promptctl-voice-i15t.65f.qem): it is not given the lead, nor any pause that long."""
     whisper = Whisper(clock=SYSTEM, prompt=primed("authMiddleware", "authMiddleware"), record=lambda _: None)
@@ -221,7 +268,10 @@ async def test_a_quiet_stretch_longer_than_half_a_second_is_cut_to_it_before_whi
     # little added.
     assert (len(lead) <= len(spoken_in) + 3 * 8_000, len(pause) <= 2 * len(spoken_in) + 3 * 8_000) == (True, True)
     # The speech is kept whole: only silence, which has no sample to lose, is cut.
-    assert (loudness(lead), loudness(pause)) == (pytest.approx(loudness(spoken_in), rel=1e-6), pytest.approx(2 * loudness(spoken_in), rel=1e-6))
+    assert (loudness(lead), loudness(pause)) == (
+        pytest.approx(loudness(spoken_in), rel=1e-6),
+        pytest.approx(2 * loudness(spoken_in), rel=1e-6),
+    )
 
 
 async def test_a_quiet_stretch_of_a_quarter_second_is_heard_as_it_was(model: Model) -> None:

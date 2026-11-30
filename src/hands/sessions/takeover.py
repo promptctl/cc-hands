@@ -26,7 +26,7 @@ import ssl
 from asyncio import sslproto
 from collections.abc import Generator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, cast, override
 
 from aiohttp import web
 
@@ -102,22 +102,28 @@ class _Inside(asyncio.Protocol):
         self.made = False
         self.ended: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
+    @override
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         self.made = True
         self._served.connection_made(transport)
 
+    @override
     def data_received(self, data: bytes) -> None:
         self._served.data_received(data)
 
+    @override
     def eof_received(self) -> bool | None:
         return self._served.eof_received()
 
+    @override
     def pause_writing(self) -> None:
         self._served.pause_writing()
 
+    @override
     def resume_writing(self) -> None:
         self._served.resume_writing()
 
+    @override
     def connection_lost(self, exc: Exception | None) -> None:
         self._served.connection_lost(exc)
         self.ended.set_result(None)

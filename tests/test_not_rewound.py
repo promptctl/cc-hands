@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-
 pytestmark = pytest.mark.outside
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "not-rewound.sh"
@@ -62,7 +61,17 @@ def checked(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 def clone(history: History, branch: str, dest: Path, *options: str) -> Path:
     """A clone of `branch` alone, as CI makes one, over a transport, so it holds only what that branch reaches."""
-    git(dest.parent, "clone", "--quiet", "--single-branch", "--branch", branch, *options, history.repo.as_uri(), str(dest))
+    git(
+        dest.parent,
+        "clone",
+        "--quiet",
+        "--single-branch",
+        "--branch",
+        branch,
+        *options,
+        history.repo.as_uri(),
+        str(dest),
+    )
     return dest
 
 
@@ -108,7 +117,9 @@ def test_a_whole_clone_without_the_lines_first_commit_accepts(history: History, 
     assert f"{OFF_THE_LINE}; this whole clone does not hold its first commit {history.first}" in result.stdout
 
 
-def test_a_whole_clone_of_work_on_the_line_brings_the_first_commit_and_refuses(history: History, tmp_path: Path) -> None:
+def test_a_whole_clone_of_work_on_the_line_brings_the_first_commit_and_refuses(
+    history: History, tmp_path: Path
+) -> None:
     """The same clone of a branch built on the line holds its first commit, since it is that branch's ancestor."""
     repo = clone(history, "rewound", tmp_path / "rewound")
     assert checked(repo, "HEAD", history.first).returncode == 1

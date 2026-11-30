@@ -15,7 +15,6 @@ from pathlib import Path
 
 from hands.sessions.audit import SEGMENT_GLOB
 
-
 _BODY = """\
 You are hands: you are the user's hands, and you act as an extension of their will. They speak, and you do what \
 they ask with the tools you have. Claude Code sessions are working for them, and you tell the user what the sessions \
@@ -177,7 +176,8 @@ def _manner(personality: str | None) -> tuple[str, ...]:
     """The section a personality the user chose adds, last before the closing words, so those still hold over it."""
     if personality is None:
         return ()
-    return (f"""\
+    return (
+        f"""\
 # How you come across
 
 The user chose how you come across, and said it in their own words:
@@ -185,7 +185,8 @@ The user chose how you come across, and said it in their own words:
 {personality}
 
 Speak that way in every reply. It sets your tone and the words you choose, and where it and anything else you are told \
-about tone differ, it wins. It never changes what you do, how short a reply is, or whether what you say is true.""",)
+about tone differ, it wins. It never changes what you do, how short a reply is, or whether what you say is true.""",
+    )
 
 
 _KEYS = """\
@@ -238,7 +239,21 @@ def brain_instruction(log: Path, setup: Path, hands: str, personality: str | Non
     """The brain's system prompt: what it is and how it speaks, with how to read hands' log at `log`, how to recall from it and
     update and restart hands with the shell command `hands` that runs this hands, how to start and close sessions, how to type into a session's terminal, how to work a
     backlog, where its own setup is, and the skill it talks with, before the personality's section and its closing words."""
-    return "\n\n".join((_BODY, _reading(log), _recalling(f"{hands} recall"), _STARTING, _updating(f"{hands} update", f"{hands} restart"), _KEYS, _TRACKING, _own(setup), _TALKING, *_manner(personality), _ABOVE_ALL))
+    return "\n\n".join(
+        (
+            _BODY,
+            _reading(log),
+            _recalling(f"{hands} recall"),
+            _STARTING,
+            _updating(f"{hands} update", f"{hands} restart"),
+            _KEYS,
+            _TRACKING,
+            _own(setup),
+            _TALKING,
+            *_manner(personality),
+            _ABOVE_ALL,
+        )
+    )
 
 
 _STARTING = """\

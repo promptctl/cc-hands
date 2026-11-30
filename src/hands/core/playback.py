@@ -152,7 +152,11 @@ def barge_in(playback: Playback) -> Playback:
     bookmarked to go back to. A reading that had played to its end is not cut off, and leaves nothing to go back to."""
     whole = (*playback.reading, *playback.coming)
     pressed = replace(playback, pressed_on=whole)
-    return pressed if playback.over else replace(pressed, reading=whole, played=len(whole), coming=(), stopped=Bookmark(whole, playback.played))
+    return (
+        pressed
+        if playback.over
+        else replace(pressed, reading=whole, played=len(whole), coming=(), stopped=Bookmark(whole, playback.played))
+    )
 
 
 @dataclass(frozen=True)
@@ -181,19 +185,19 @@ Played = Replay | NothingBargedIn | NothingSaid | LastOne
 
 
 def resume(playback: Playback) -> tuple[Playback, Played]:
-    """"Go back to what you were talking about": the latest reading cut off before the one the user just cut in on, from
+    """ "Go back to what you were talking about": the latest reading cut off before the one the user just cut in on, from
     the start of the sentence it stopped on. The one cut in on is what they are going back from, and is left; with none
     before it, it is the one gone back to."""
     return _popped(playback, playback.interrupted or _held(playback.stopped), 0)
 
 
 def skip(playback: Playback) -> tuple[Playback, Played]:
-    """"Skip that": the latest reading cut off, from the sentence after the one it stopped on."""
+    """ "Skip that": the latest reading cut off, from the sentence after the one it stopped on."""
     return _popped(playback, playback.bookmarks, 1)
 
 
 def repeat(playback: Playback) -> tuple[Playback, Played]:
-    """"Say that again": the reading the user's latest barge-in found, whole, whether it was cut off or played to its end.
+    """ "Say that again": the reading the user's latest barge-in found, whole, whether it was cut off or played to its end.
     Said whole, it no longer waits to be gone back to."""
     return replace(playback, stopped=None), Replay(playback.pressed_on) if playback.pressed_on else NothingSaid()
 

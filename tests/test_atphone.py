@@ -5,6 +5,7 @@ clock is one the test moves."""
 
 import asyncio
 from collections.abc import Callable
+from typing import override
 from unittest.mock import Mock
 
 import pytest
@@ -30,7 +31,16 @@ class Page(Phone):
     def __init__(self, clock: VirtualClock, key: PushToTalk, record: Callable[[Entry], None]) -> None:
         super().__init__(clock, key, 16000, 24000, record, speaking=lambda: False)
         # The connection and the speech out are doubles: the page's messages touch neither, and building either mints ids.
-        self.call = Call(Mock(spec=RTCPeerConnection), Mock(spec=Outbound), AudioResampler(format="s16", layout="mono", rate=16000), 16000, "test", Asked("test page", "take"), begun(clock), asyncio.Event())
+        self.call = Call(
+            Mock(spec=RTCPeerConnection),
+            Mock(spec=Outbound),
+            AudioResampler(format="s16", layout="mono", rate=16000),
+            16000,
+            "test",
+            Asked("test page", "take"),
+            begun(clock),
+            asyncio.Event(),
+        )
         self._cued: list[Move] = []
 
     def says(self, said: Said) -> None:
@@ -65,6 +75,7 @@ class Listening(ScriptedEars):
         super().__init__(verdicts)
         self.detected: list[bytes] = []
 
+    @override
     async def detect(self, audio: bytes) -> VADState:
         self.detected.append(audio)
         return await super().detect(audio)
@@ -110,7 +121,8 @@ async def test_a_wakes_turn_hears_only_from_the_wake_on_and_is_sent_by_smart_tur
     await rig.hear(b"S", b"q")
     rig.page.says(Wake(0.9))
     await settled()
-    assert rig.ears.detected == [] and rig.ears.afreshed == 1
+    assert rig.ears.detected == []
+    assert rig.ears.afreshed == 1
     # The page's wake is the press the turn is the answer to.
     assert rig.page.call.pressing == {0: 1}
     await rig.hear(b"q", b"s", b"S", b"q")
@@ -150,7 +162,9 @@ async def test_a_wake_nothing_was_asked_after_is_thrown_away_once_ask_seconds_ha
     await settled()
     await rig.stop()
     assert (rig.key.gate.ended, rig.page.cued()[-1]) == (("dropped",), "drop")
-    assert [event.facts for event in rig.events("phone.turn")] == [{"how": "dropped", "move": "drop", "ended_by": PHONE_WAKE}]
+    assert [event.facts for event in rig.events("phone.turn")] == [
+        {"how": "dropped", "move": "drop", "ended_by": PHONE_WAKE}
+    ]
 
 
 async def test_a_wakes_turn_that_runs_to_the_limit_is_sent_as_it_stands_there() -> None:
@@ -162,7 +176,9 @@ async def test_a_wakes_turn_that_runs_to_the_limit_is_sent_as_it_stands_there() 
     await settled()
     await rig.stop()
     assert (rig.key.gate.ended, rig.page.cued()[-1]) == (("sent",), "timeout")
-    assert [event.facts for event in rig.events("phone.turn")] == [{"how": "sent", "move": "timeout", "ended_by": PHONE_WAKE}]
+    assert [event.facts for event in rig.events("phone.turn")] == [
+        {"how": "sent", "move": "timeout", "ended_by": PHONE_WAKE}
+    ]
 
 
 async def test_a_verdict_that_comes_back_after_a_press_took_the_turn_ends_nothing_of_the_button_turn() -> None:
@@ -179,13 +195,18 @@ async def test_a_verdict_that_comes_back_after_a_press_took_the_turn_ends_nothin
     rig.ears.thinking.set()
     await settled()
     await rig.stop()
-    assert rig.key.gate.turn_open and rig.key.gate.ended == ("sent",)
+    assert rig.key.gate.turn_open
+    assert rig.key.gate.ended == ("sent",)
     assert rig.page.cued() == ["listen", "arm", "start", "stop", "start"]
     # The turn the verdict was for was told ended by the button, and the driver followed it to that end.
-    assert [event.facts for event in rig.events("phone.turn")] == [{"how": "sent", "move": "stop", "ended_by": "phone button"}]
+    assert [event.facts for event in rig.events("phone.turn")] == [
+        {"how": "sent", "move": "stop", "ended_by": "phone button"}
+    ]
 
 
-async def test_a_verdict_ends_the_turn_for_the_driver_at_once_so_the_audio_queued_behind_it_is_not_heard_as_the_turn() -> None:
+async def test_a_verdict_ends_the_turn_for_the_driver_at_once_so_the_audio_queued_behind_it_is_not_heard_as_the_turn() -> (
+    None
+):
     rig = Rig([True])
     await rig.start()
     rig.page.says(Wake(0.9))
@@ -218,7 +239,9 @@ def hand_at_the_desk(rig: Rig) -> None:
     [(call_ends, "call"), (level_goes_off, "level"), (hand_at_the_desk, "shortcut")],
     ids=["the call ends", "the level goes off", "a hand at the desk takes hands there"],
 )
-async def test_whatever_ends_a_wakes_turn_ends_the_drivers_following_of_it_and_the_next_wake_opens_a_turn(ends: Callable[[Rig], None], by: str) -> None:
+async def test_whatever_ends_a_wakes_turn_ends_the_drivers_following_of_it_and_the_next_wake_opens_a_turn(
+    ends: Callable[[Rig], None], by: str
+) -> None:
     rig = Rig([True])
     await rig.start()
     rig.page.says(Wake(0.9))
@@ -240,7 +263,8 @@ async def test_whatever_ends_a_wakes_turn_ends_the_drivers_following_of_it_and_t
     await rig.hear(b"s", b"S", b"q")
     await rig.stop()
     assert (rig.ears.detected[len(heard) :], rig.ears.afreshed) == ([b"s", b"S", b"q"], 2)
-    assert rig.key.gate.ended[-1:] == ("sent",) and not rig.key.gate.turn_open
+    assert rig.key.gate.ended[-1:] == ("sent",)
+    assert not rig.key.gate.turn_open
 
 
 async def test_a_wake_the_gate_refused_leaves_the_driver_with_no_turn() -> None:
@@ -253,7 +277,9 @@ async def test_a_wake_the_gate_refused_leaves_the_driver_with_no_turn() -> None:
     rig.page.says(Wake(0.9))
     await rig.hear(b"s", b"S", b"q")
     await rig.stop()
-    assert rig.ears.detected == [] and rig.events("phone.turn") == [] and rig.key.gate.ended == ()
+    assert rig.ears.detected == []
+    assert rig.events("phone.turn") == []
+    assert rig.key.gate.ended == ()
     assert [(event.facts["opened"], event.facts["press"]) for event in rig.events("phone.wake")] == [(False, 1)]
     assert rig.page.call.pressing == {}
 

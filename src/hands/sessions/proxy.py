@@ -66,17 +66,30 @@ from hands.core.wire import (
     serialized,
     streams,
 )
+from hands.sessions import wide
 from hands.sessions.audit import Record
 from hands.sessions.authority import Uninterceptable, also_trusted, mint, onward_trust, trusted
 from hands.sessions.connect import Admitted, Connects, Unadmitted, admission, host_port, outward
 from hands.sessions.onloopback import on_loopback
 from hands.sessions.replies import reply_reader, sent_of, shielded, spent
 from hands.sessions.untap import untapped
-from hands.sessions import wide
 from hands.sessions.wide import annotate, begun, fail, root, unit
 
 # Headers that describe one hop's connection rather than the request or reply, so each hop sets its own.
-HOP_BY_HOP = frozenset({"connection", "content-length", "host", "keep-alive", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"})
+HOP_BY_HOP = frozenset(
+    {
+        "connection",
+        "content-length",
+        "host",
+        "keep-alive",
+        "proxy-authorization",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    }
+)
 
 # What the proxy answers a request it refuses on the API's behalf: one it could not reach, or one held final.
 REFUSED = 502
@@ -163,7 +176,15 @@ class Proxy:
         await self.client.close()
 
 
-async def serve_proxy(upstream: str, observe: Observe, route: Router, clock: Clock, environ: Mapping[str, str], trust: Path, record: Record) -> Proxy:
+async def serve_proxy(
+    upstream: str,
+    observe: Observe,
+    route: Router,
+    clock: Clock,
+    environ: Mapping[str, str],
+    trust: Path,
+    record: Record,
+) -> Proxy:
     """Listen on a free loopback port until the returned proxy is closed, ending the TLS of a CONNECT to the API's host
     with an authority of its own and forwarding the requests inside it, and those made to its own origin, to
     `upstream`. Its authority is written to `trust`, with the certificates `environ` trusts, and every other host is
@@ -227,7 +248,21 @@ async def serve_proxy(upstream: str, observe: Observe, route: Router, clock: Clo
         sent_at = clock.wall().timestamp()
 
         def exchanged(changes: tuple[Change, ...], reply: Ending, final: bool) -> Exchanged:
-            return Exchanged(exchange, session, kind, named, request.method, path, len(body), changes, requested_at, sent_at, reply, final, routed.span)
+            return Exchanged(
+                exchange,
+                session,
+                kind,
+                named,
+                request.method,
+                path,
+                len(body),
+                changes,
+                requested_at,
+                sent_at,
+                reply,
+                final,
+                routed.span,
+            )
 
         changes: tuple[Change, ...] = ()
         # [LAW:single-enforcer] from here until the API's answer has a head, whatever stops the exchange ends it here.
@@ -238,7 +273,16 @@ async def serve_proxy(upstream: str, observe: Observe, route: Router, clock: Clo
                     # [LAW:single-enforcer] exception: classify read this request and kept no Request, so its model is read
                     # again by the one reader; promptctl-brain-ny8p.mz4 has Sent carry what was read.
                     model = read_request(parsed).model
-                    written = Written(Message(f"msg_hands_{clock.uuid()}", model, (Text(said),), "end_turn", {"input_tokens": 0, "output_tokens": 0}), streams(parsed))
+                    written = Written(
+                        Message(
+                            f"msg_hands_{clock.uuid()}",
+                            model,
+                            (Text(said),),
+                            "end_turn",
+                            {"input_tokens": 0, "output_tokens": 0},
+                        ),
+                        streams(parsed),
+                    )
                     content_type, answer = serialized(written)
                     # Its answer made before its ending is told: once told, nothing here can raise and tell another.
                     response = web.Response(status=200, body=answer, headers={"Content-Type": content_type})
@@ -250,11 +294,15 @@ async def serve_proxy(upstream: str, observe: Observe, route: Router, clock: Clo
                     onward, changes = _edited(exchange, body, parsed, asked)
             tell(Received(exchange, path, tuple(headers.items()), onward, built))
             try:
-                reached = await client.request(request.method, upstream + path, headers=headers, data=onward, proxy=through_api)
+                reached = await client.request(
+                    request.method, upstream + path, headers=headers, data=onward, proxy=through_api
+                )
             except (aiohttp.ClientError, OSError) as error:
                 # A client asks again after the proxy's 502 unless told the refusal is final.
                 final = refusal == "final"
-                refused = web.Response(status=REFUSED, text=f"hands' proxy could not reach {upstream}: {error}", headers=_told(final))
+                refused = web.Response(
+                    status=REFUSED, text=f"hands' proxy could not reach {upstream}: {error}", headers=_told(final)
+                )
                 tell(exchanged(changes, Unreached(f"{type(error).__name__}: {error}", clock.wall().timestamp()), final))
                 return refused
         except BaseException as error:
@@ -296,8 +344,19 @@ async def serve_proxy(upstream: str, observe: Observe, route: Router, clock: Clo
                     parts = [chunk async for chunk in heard()]
                     ended = clock.wall().timestamp()
                     reply = reader.finish(None)
-                    final = refusal == "final" and (limit is not None or _asked_again(reached.status, reached.headers, reply))
-                    response = _refused(reached) if final else web.Response(status=reached.status, reason=reached.reason, headers=_end_to_end(reached.headers), body=b"".join(parts))
+                    final = refusal == "final" and (
+                        limit is not None or _asked_again(reached.status, reached.headers, reply)
+                    )
+                    response = (
+                        _refused(reached)
+                        if final
+                        else web.Response(
+                            status=reached.status,
+                            reason=reached.reason,
+                            headers=_end_to_end(reached.headers),
+                            body=b"".join(parts),
+                        )
+                    )
             except Exception as error:
                 # Upstream dropped the reply, the client hung up on it, or the proxy failed on it: either way the client
                 # has not had it whole, its connection ends, and the error says which.
@@ -305,11 +364,17 @@ async def serve_proxy(upstream: str, observe: Observe, route: Router, clock: Clo
                 raise
             finally:
                 last = clock.wall().timestamp() if ended is None else ended
-                tell(exchanged(changes, Reached(reached.status, last if first is None else first, last, size, reply), final))
+                tell(
+                    exchanged(
+                        changes, Reached(reached.status, last if first is None else first, last, size, reply), final
+                    )
+                )
                 # [LAW:single-enforcer] every request hands built or changed passes here, so its 400 is told here alone,
                 # after the exchange's end is told: a failure saying it cannot unsay that.
                 if reached.status == 400 and (built or changes):
-                    _hands_bug(exchange, reached.status, reached.headers.get("request-id"), parsed, built, changes, reply)
+                    _hands_bug(
+                        exchange, reached.status, reached.headers.get("request-id"), parsed, built, changes, reply
+                    )
         return response
 
     async def relayed(request: web.BaseRequest, _: Admitted) -> web.StreamResponse:
@@ -324,13 +389,17 @@ async def serve_proxy(upstream: str, observe: Observe, route: Router, clock: Clo
                 case str() as host, int() as port if port > 0:
                     pass
                 case _:
-                    refused = f"hands' proxy relays a request to a host and a port that is not 0, not {request.raw_path!r}"
+                    refused = (
+                        f"hands' proxy relays a request to a host and a port that is not 0, not {request.raw_path!r}"
+                    )
                     fail(refused)
                     return web.Response(status=400, text=refused)
             onward = reach.onward(target.scheme, host, port)
             annotate(origin=str(target.origin()), through="directly" if onward is None else str(onward.origin()))
             try:
-                reached = await client.request(request.method, target, headers=_end_to_end(request.headers), data=request.content, proxy=onward)
+                reached = await client.request(
+                    request.method, target, headers=_end_to_end(request.headers), data=request.content, proxy=onward
+                )
             except (aiohttp.ClientError, OSError) as error:
                 unreached = f"hands' proxy could not reach {target.origin()}: {type(error).__name__}: {error}"
                 fail(unreached)
@@ -347,8 +416,12 @@ async def serve_proxy(upstream: str, observe: Observe, route: Router, clock: Clo
         match admission(request.headers.get(hdrs.PROXY_AUTHORIZATION), credential):
             case Unadmitted(why=why):
                 said = f"hands' proxy answers a request on this run's credential alone, and {why}"
-                wide.ended("proxy.unadmitted", record, begun(clock), None, said, method=request.method, target=request.raw_path)
-                return web.Response(status=407, text=said, headers={hdrs.PROXY_AUTHENTICATE: f'Basic realm="{PROXY_USER}"'})
+                wide.ended(
+                    "proxy.unadmitted", record, begun(clock), None, said, method=request.method, target=request.raw_path
+                )
+                return web.Response(
+                    status=407, text=said, headers={hdrs.PROXY_AUTHENTICATE: f'Basic realm="{PROXY_USER}"'}
+                )
             case Admitted() as admitted:
                 pass
         # [LAW:dataflow-not-control-flow] an admitted request's form says where it goes (RFC 9112 §3.2): a CONNECT asks for
@@ -384,7 +457,9 @@ def _server(handler: Callable[[web.BaseRequest], Awaitable[web.StreamResponse]])
     return web.Server(handler, handler_cancellation=True, access_log=None)
 
 
-def _edited(exchange: str, body: bytes, parsed: object, changes: tuple[Change, ...]) -> tuple[bytes, tuple[Change, ...]]:
+def _edited(
+    exchange: str, body: bytes, parsed: object, changes: tuple[Change, ...]
+) -> tuple[bytes, tuple[Change, ...]]:
     """The bytes that go upstream with `changes` made, and the changes they carry: none when they could not be made."""
     if not changes:
         # The bytes the client wrote, not a re-encoding of them.
@@ -399,14 +474,24 @@ def _edited(exchange: str, body: bytes, parsed: object, changes: tuple[Change, .
         return body, ()
 
 
-def _hands_bug(exchange: str, status: int, request_id: str | None, request: object, built: bool, changes: tuple[Change, ...], reply: Body) -> None:
+def _hands_bug(
+    exchange: str,
+    status: int,
+    request_id: str | None,
+    request: object,
+    built: bool,
+    changes: tuple[Change, ...],
+    reply: Body,
+) -> None:
     """Say loudly that the API refused a request hands built or changed: hands must never send one it refuses."""
     said = str(reply)
     # hands' changes never add, drop, or re-role a message, so the request as it came names the same one.
     named = refused_message(request, said)
     made = "built" if built else f"changed ({len(changes)} changes)"
     where = "" if named is None else f" {named};"
-    logger.error(f"hands' bug: hands {made} exchange {exchange} and the API refused it {status} (request-id {request_id}):{where} {said}")
+    logger.error(
+        f"hands' bug: hands {made} exchange {exchange} and the API refused it {status} (request-id {request_id}):{where} {said}"
+    )
 
 
 def _unfinished(error: BaseException) -> str:
@@ -442,7 +527,9 @@ def _told(final: bool) -> dict[str, str]:
     return {"x-should-retry": "false"} if final else {}
 
 
-async def _streamed(request: web.BaseRequest, reached: aiohttp.ClientResponse, chunks: AsyncIterable[bytes]) -> web.StreamResponse:
+async def _streamed(
+    request: web.BaseRequest, reached: aiohttp.ClientResponse, chunks: AsyncIterable[bytes]
+) -> web.StreamResponse:
     """[LAW:one-source-of-truth] the one tail of a reply streamed on: `reached`'s status and headers as they came, and
     its body byte for byte as `chunks` give it."""
     response = web.StreamResponse(status=reached.status, reason=reached.reason, headers=_end_to_end(reached.headers))

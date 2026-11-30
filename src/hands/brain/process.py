@@ -37,48 +37,92 @@ from loguru import logger
 from hands.brain import configdir, pinned
 from hands.brain.configdir import Unstartable
 from hands.brain.hooklistener import Listen, Posting
-from hands.brain.pinned import ENV as PINNED
 from hands.brain.mcp import SERVER_NAME
+from hands.brain.pinned import ENV as PINNED
 from hands.brain.session import BrainSession
 from hands.clock import Clock, wait_all, wait_first
-from hands.core.effects import Allow, AllowWith, Approve, Deny, Heard, HookReply, SessionGone, Story, Submitted, Summarise, Text, ToldByRecord, ToldByStop, TurnEnding, Withdraw
+from hands.core import loopback
+from hands.core.effects import (
+    Allow,
+    AllowWith,
+    Approve,
+    Deny,
+    Heard,
+    HookReply,
+    SessionGone,
+    Story,
+    Submitted,
+    Summarise,
+    Text,
+    ToldByRecord,
+    ToldByStop,
+    TurnEnding,
+    Withdraw,
+)
 from hands.core.events import Ended, Ending, Event, Joined, Prompted, StartSource, Stopped, UnknownSource
 from hands.core.reducer import UNTOLD
-from hands.core.screen import Box, plain, typable
-from hands.core.session import DenyAndInterrupt, Keystroke, Permission, PinnedClaude, PromptId, PromptText, RequestId, Runnable, Session, SessionId, Submit, all_told, holds, ids, pasted
-from hands.core import loopback
-from hands.core.wire import ApiRoute, Direct, MainTurn, Observed, Sent, ThroughProxy, tool_names
-from hands.core.trace import Span
-from hands.core.stopfailure import LoginExpired, StopFailed, expired
 from hands.core.runningon import FoundOn, LaunchedOn, NoReport, RunningOn
-from hands.voice.offeredmodels import OfferedModel
+from hands.core.screen import Box, plain, typable
+from hands.core.session import (
+    DenyAndInterrupt,
+    Keystroke,
+    Permission,
+    PinnedClaude,
+    PromptId,
+    PromptText,
+    RequestId,
+    Runnable,
+    Session,
+    SessionId,
+    Submit,
+    all_told,
+    holds,
+    ids,
+    pasted,
+)
+from hands.core.stopfailure import LoginExpired, StopFailed, expired
+from hands.core.tmux import Unanswered
+from hands.core.trace import Span
+from hands.core.wire import ApiRoute, Direct, MainTurn, Observed, Sent, ThroughProxy, tool_names
 from hands.sessions.audit import LoginReported, Record
-from hands.sessions.registry import Sessions, StopHeld, unread, untyped
-from hands.sessions.reader import READ_SECONDS, Reader
-from hands.sessions.tail import Tails
-from hands.sessions.hookconfig import BRAIN_HOOKS, BRAIN_REPLY_BY_SECONDS, TAKE_SECONDS, brain_hook
-from hands.sessions.hooks import Hook, PermissionHook, hook_output, parse_own_hook
-from hands.sessions.payload import Payload, Rejected
-from hands.sessions.processes import Pid, Process, Processes, TableRefused, Unseen, children, parse_pid, seen_again, table_of
 from hands.sessions.child import Children, ChildrenOn, Exited, Lost, NeverStarted, Ran, Unreaped, said
 from hands.sessions.files import replace_whole
 from hands.sessions.heartbeat import LOGIN_EXPIRED, Degradation
-from hands.sessions.pseudoterminal import COLS, ROWS, STOP_SECONDS, ClaudeCode, Pseudoterminals, PseudoterminalsOn
-from hands.core.tmux import Unanswered
+from hands.sessions.hookconfig import BRAIN_HOOKS, BRAIN_REPLY_BY_SECONDS, TAKE_SECONDS, brain_hook
+from hands.sessions.hooks import Hook, PermissionHook, hook_output, parse_own_hook
 from hands.sessions.panes import socket_directory
+from hands.sessions.payload import Payload, Rejected
+from hands.sessions.processes import (
+    Pid,
+    Process,
+    Processes,
+    TableRefused,
+    Unseen,
+    children,
+    parse_pid,
+    seen_again,
+    table_of,
+)
+from hands.sessions.pseudoterminal import COLS, ROWS, STOP_SECONDS, ClaudeCode, Pseudoterminals, PseudoterminalsOn
+from hands.sessions.reader import READ_SECONDS, Reader
+from hands.sessions.registry import Sessions, StopHeld, unread, untyped
+from hands.sessions.startsession import as_from_a_terminal
+from hands.sessions.tail import Tails
 from hands.sessions.terminals import Unconfirmed, Untyped
+
 # [LAW:effects-at-boundaries] exception: the brain runs tmux on its own pane past Terminals, a minimum kept knowingly;
 # promptctl-testing-c3u.fhu hands it Terminals and deletes this import.
 from hands.sessions.tmux import TmuxExit, TmuxUnstarted, ran_at, styled
+
 # [LAW:effects-at-boundaries] exception: the brain types into its own Claude Code past Fritters, with a chord of its own
 # to send; promptctl-testing-c3u.fhu hands it Fritters and deletes this import.
 from hands.sessions.typing import Typist
-from hands.tasks import cancel_and_wait
-from hands.sessions.startsession import as_from_a_terminal
 from hands.sessions.untap import BASE_URL, tap, untapped
 from hands.sessions.wide import Begun, Fact, annotate, begun, continuing, ended, fail, here, unit, within
 from hands.sessions.wrapper import EVERY_RUN, Unpackaged, packaged
+from hands.tasks import cancel_and_wait
 from hands.voice.backends import Account
+from hands.voice.offeredmodels import OfferedModel
 
 # What --bare would have switched off, switched off one by one so the OAuth login stays on (hands-wire-6ic.8wu).
 # LSP needs no switch: it comes only from plugins, the brain's own setup installs none, and hands' own declares none.
@@ -116,7 +160,8 @@ BRAIN_ENV = {
 PLUGIN = Path(__file__).parent / "plugin"
 # Each named as the brain calls it, plugin:skill, so it may use them without asking, as it may hands' tools.
 PLUGIN_SKILLS = tuple(
-    f"Skill({json.loads((PLUGIN / '.claude-plugin' / 'plugin.json').read_text())['name']}:{skill.parent.name})" for skill in sorted((PLUGIN / "skills").glob("*/SKILL.md"))
+    f"Skill({json.loads((PLUGIN / '.claude-plugin' / 'plugin.json').read_text())['name']}:{skill.parent.name})"
+    for skill in sorted((PLUGIN / "skills").glob("*/SKILL.md"))
 )
 
 # What Claude Code prefers to its own login: credentials, and the switches that send it to a provider other than
@@ -124,8 +169,13 @@ PLUGIN_SKILLS = tuple(
 # settings.json among them; inherited from hands' environment, any of these would put the brain on another account or
 # provider without a word, so none is passed on.
 FOREIGN_LOGINS = (
-    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
-    *(f"CLAUDE_CODE_USE_{provider}" for provider in ("BEDROCK", "VERTEX", "FOUNDRY", "ANTHROPIC_AWS", "ANTHROPIC_GOOGLE_CLOUD", "MANTLE", "GATEWAY")),
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    *(
+        f"CLAUDE_CODE_USE_{provider}"
+        for provider in ("BEDROCK", "VERTEX", "FOUNDRY", "ANTHROPIC_AWS", "ANTHROPIC_GOOGLE_CLOUD", "MANTLE", "GATEWAY")
+    ),
 )
 
 # The event the plugin's report is posted as, as its session starts (plugin/hooks/report.js): to the listener at its path,
@@ -176,7 +226,9 @@ SUBMIT: Literal["ctrl_q"] = "ctrl_q"
 CLAUDE_CODE_NAME: Mapping[Literal["ctrl_q"], str] = {"ctrl_q": "ctrl+q"}
 # The brain's whole keybindings.json: SUBMIT, in Claude Code's own name for it, bound to the prompt's submit, and Return
 # unbound there, without which the prompt never registers the chord's submit at all.
-KEYBINDINGS: Mapping[str, object] = {"bindings": [{"context": "Chat", "bindings": {CLAUDE_CODE_NAME[SUBMIT]: "chat:submit", "enter": None}}]}
+KEYBINDINGS: Mapping[str, object] = {
+    "bindings": [{"context": "Chat", "bindings": {CLAUDE_CODE_NAME[SUBMIT]: "chat:submit", "enter": None}}]
+}
 # The keys that delete one row of the brain's input from its end: to the row's end, to its start, and the newline before it.
 _EMPTY_ROW: tuple[Keystroke, ...] = ("ctrl_e", "ctrl_u", "ctrl_k", "ctrl_h")
 
@@ -293,10 +345,12 @@ def slim(claude: Path, model: str, conversation: Conversation) -> list[str]:
     """A slim Claude Code's command line: `claude`, the brain's pinned release, interactive, reading no settings but its config directory's."""
     return [
         str(claude),
-        "--model", model,
+        "--model",
+        model,
         *_conversing(conversation),
         # The config directory's settings.json is the only settings file read: none from the working directory.
-        "--setting-sources", "user",
+        "--setting-sources",
+        "user",
     ]
 
 
@@ -317,27 +371,36 @@ def command(launch: Launch, hooks: str) -> list[str]:
         # The instruction as this hands writes it on every request, a resumed conversation's too: Claude Code otherwise
         # sends the system prompt its conversation first had until it is compacted, even for a resume launched with a new
         # --append-system-prompt. Rendered fresh, it is byte-identical request to request.
-        "--system-prompt-snapshot", "off",
+        "--system-prompt-snapshot",
+        "off",
         # Beside the MCP servers its own setup names, never in place of them.
-        "--mcp-config", launch.mcp_config,
+        "--mcp-config",
+        launch.mcp_config,
         # After Claude Code's own system prompt, never in place of it: the API checks that it opens as Claude Code's does.
-        "--append-system-prompt", launch.instruction,
+        "--append-system-prompt",
+        launch.instruction,
         # hands' tools are how the brain reaches the sessions at all, and its skills how it does its jobs there; a deny rule
         # in its own setup still outranks this.
-        "--allowedTools", f"mcp__{SERVER_NAME}", *PLUGIN_SKILLS,
-        "--plugin-dir", str(PLUGIN),
-        "--settings", json.dumps({
-            # [LAW:single-enforcer] each hook declared as hookconfig declares the brain's: a held permission's lives as long
-            # as a working session's, a day, and is denied only as that day ends, since its dialog is one nobody sees; a
-            # prompt's and a Stop's as long as the order of the brain's turns rests on them (`ClaudeTurns`).
-            "hooks": {event: [{"hooks": [brain_hook(event, hooks)]}] for event in BRAIN_HOOKS},
-            # [LAW:one-source-of-truth] where the plugin posts its report, said beside where each hook posts.
-            "env": {**BRAIN_ENV, "HANDS_SESSION_START": f"{hooks}/{SESSION_START}"},
-            # The mode the brain's own settings name, said here too, so it is the same mode: Claude Code offers to make auto
-            # mode the default to a session whose mode its user settings alone name, once it is idle, and the first turn
-            # typed into the offer answers Yes (promptctl-brain-lq3.mcw).
-            **({"permissions": {"defaultMode": mode}} if mode is not None else {}),
-        }),
+        "--allowedTools",
+        f"mcp__{SERVER_NAME}",
+        *PLUGIN_SKILLS,
+        "--plugin-dir",
+        str(PLUGIN),
+        "--settings",
+        json.dumps(
+            {
+                # [LAW:single-enforcer] each hook declared as hookconfig declares the brain's: a held permission's lives as long
+                # as a working session's, a day, and is denied only as that day ends, since its dialog is one nobody sees; a
+                # prompt's and a Stop's as long as the order of the brain's turns rests on them (`ClaudeTurns`).
+                "hooks": {event: [{"hooks": [brain_hook(event, hooks)]}] for event in BRAIN_HOOKS},
+                # [LAW:one-source-of-truth] where the plugin posts its report, said beside where each hook posts.
+                "env": {**BRAIN_ENV, "HANDS_SESSION_START": f"{hooks}/{SESSION_START}"},
+                # The mode the brain's own settings name, said here too, so it is the same mode: Claude Code offers to make auto
+                # mode the default to a session whose mode its user settings alone name, once it is idle, and the first turn
+                # typed into the offer answers Yes (promptctl-brain-lq3.mcw).
+                **({"permissions": {"defaultMode": mode}} if mode is not None else {}),
+            }
+        ),
     ]
 
 
@@ -388,6 +451,7 @@ def brain_session(config_dir: Path) -> str:
 PANE_ENDED = 256
 # How long the pane's end waits before it looks again for the status its shell writes, while the shell runs.
 PANE_LOOK_SECONDS = 0.02
+
 
 @dataclass(frozen=True)
 class Unkilled:
@@ -457,7 +521,16 @@ class InTmux:
     it. hands' client only shows it, re-attaching while it runs, and its hangup at hands' end destroys the session
     unless a person is attached."""
 
-    def __init__(self, children: Children, processes: Processes, client: ClaudeCode, tmux: str, socket: Path, session: str, workspace: Path) -> None:
+    def __init__(
+        self,
+        children: Children,
+        processes: Processes,
+        client: ClaudeCode,
+        tmux: str,
+        socket: Path,
+        session: str,
+        workspace: Path,
+    ) -> None:
         self._children = children
         self._processes = processes
         self._client = client
@@ -541,7 +614,9 @@ class InTmux:
                     # [LAW:no-silent-failure] a look the kernel refused is no answer: the wait goes on, for the status
                     # or a look that answers, and the refusal is said once.
                     if not refused:
-                        logger.error(f"whether the brain's pane shell ({shell.pid}) still runs could not be read, so its status is waited for: {reason}")
+                        logger.error(
+                            f"whether the brain's pane shell ({shell.pid}) still runs could not be read, so its status is waited for: {reason}"
+                        )
                     refused = True
             await self._children.clock.sleep(PANE_LOOK_SECONDS)
         # The pane's shell moves the status into place whole (pane.sh), so one there is fritter's code.
@@ -590,7 +665,9 @@ class InTmux:
                 # brain's: a pid is given again only once no group is named by it, so none of the pane's is left.
                 return "ended"
             case Unseen(reason=reason):
-                return Unkilled(f"whether its shell ({shell.pid}) still runs could not be read, so its group was not killed: {reason}")
+                return Unkilled(
+                    f"whether its shell ({shell.pid}) still runs could not be read, so its group was not killed: {reason}"
+                )
             case "running" | "gone":
                 # The group outlives its leader: a shell gone may leave fritter running in it.
                 try:
@@ -603,12 +680,22 @@ class InTmux:
             case TmuxUnstarted(reason=reason) | Unanswered(reason=reason):
                 logger.warning(f"the brain's tmux server did not end its session: {reason}")
             case TmuxExit(code=code, err=err) if code != 0 and not _UNHELD.search(err):
-                logger.warning(f"the brain's tmux server did not end its session: {err.decode(errors='replace').strip()}")
+                logger.warning(
+                    f"the brain's tmux server did not end its session: {err.decode(errors='replace').strip()}"
+                )
             case TmuxExit():
                 pass
 
 
-async def in_tmux(children: Children, pseudoterminals: Pseudoterminals, processes: Processes, station: Station, account: Account, argv: Sequence[str], workspace: Path) -> InTmux:
+async def in_tmux(
+    children: Children,
+    pseudoterminals: Pseudoterminals,
+    processes: Processes,
+    station: Station,
+    account: Account,
+    argv: Sequence[str],
+    workspace: Path,
+) -> InTmux:
     """Run a slim Claude Code's command on `account` in the brain's tmux session on the user's default tmux server, the one
     `tmux attach` reaches, so a person can watch it and type into it.
 
@@ -634,13 +721,22 @@ async def in_tmux(children: Children, pseudoterminals: Pseudoterminals, processe
         case Unanswered() as unanswered:
             raise Unstartable(f"the brain's tmux server did not answer: {unanswered.reason}")
         case TmuxExit(err=err) if not _UNHELD.search(err):
-            raise Unstartable(f"the brain's tmux server did not end a session left by an earlier hands: {err.decode(errors='replace').strip()}")
+            raise Unstartable(
+                f"the brain's tmux server did not end a session left by an earlier hands: {err.decode(errors='replace').strip()}"
+            )
         case TmuxExit():
             pass
     status, pid = workspace / "status", workspace / "pane"
     # env -i: a pane is otherwise given the tmux server's own environment, which would carry what environment() keeps
     # out. Its own TMUX and TMUX_PANE name the brain's pane, never the one hands was started in.
-    env = {name: value for name, value in {**environment(station.config_dir, station.through, station.inherited), **entrypoint(account)}.items() if name not in ("TMUX", "TMUX_PANE", "TERM")}
+    env = {
+        name: value
+        for name, value in {
+            **environment(station.config_dir, station.through, station.inherited),
+            **entrypoint(account),
+        }.items()
+        if name not in ("TMUX", "TMUX_PANE", "TERM")
+    }
     # Read from a file only hands can read, never put on a command line, which anyone on the machine can read with ps;
     # and set as it is, by hands' own Python, whatever a name holds, which a shell would refuse as no identifier.
     (workspace / "env").touch(mode=0o600)
@@ -654,21 +750,21 @@ async def in_tmux(children: Children, pseudoterminals: Pseudoterminals, processe
     )
     (workspace / "pane.sh").write_text(
         f"{_whole('echo $$', pid)}\n"
-        f"{_whole('echo \"$TMUX_PANE\"', workspace / 'pane_id')}\n"
+        f"{_whole('echo "$TMUX_PANE"', workspace / 'pane_id')}\n"
         # A hangup reaches only the pane's shell, its session's leader, on macOS: passed on to fritter, which the
         # shell waits on for its status. Run in the background so the wait can be broken by the hangup, with the
         # pane's terminal for its input, which a background command is otherwise not given.
-        'trap \'kill -HUP "$fritter" 2>/dev/null\' HUP\n'
+        "trap 'kill -HUP \"$fritter\" 2>/dev/null' HUP\n"
         f'env -i TERM="$TERM" TMUX="$TMUX" TMUX_PANE="$TMUX_PANE" {shlex.join([sys.executable, "-I", "-c", launch, str(workspace / "env"), *argv])} <&0 &\n'
         "fritter=$!\n"
-        f"{_whole('echo \"$fritter\"', workspace / 'fritter')}\n"
+        f"{_whole('echo "$fritter"', workspace / 'fritter')}\n"
         # A wait the hangup broke off says 128+HUP; fritter is waited on again until the shell has its status, which a
         # wait for a child already collected answers 127 to.
         'wait "$fritter"; code=$?\n'
         'while [ "$code" -gt 128 ]; do wait "$fritter" 2>/dev/null; again=$?; [ "$again" -eq 127 ] && break; code=$again; done\n'
         # What the pane showed as fritter ended, kept past the pane: what hands' client drew is tmux's repaint of it.
         # Kept only when it was read: a pane already gone leaves what hands' client drew as the word.
-        f"{_whole(f'{shlex.quote(tmux)} -S {shlex.quote(str(socket))} capture-pane -p -J -t \"$TMUX_PANE\"', workspace / 'shown')}\n"
+        f"{_whole(f'{shlex.quote(tmux)} -S {shlex.quote(str(socket))} capture-pane -p -J -t "$TMUX_PANE"', workspace / 'shown')}\n"
         # fritter's status.
         f"{_whole('echo $code', status)}\n"
         f'{shlex.quote(tmux)} -S {shlex.quote(str(socket))} kill-session -t "$TMUX_PANE"\n'
@@ -676,18 +772,53 @@ async def in_tmux(children: Children, pseudoterminals: Pseudoterminals, processe
     tmuxed = shlex.join([tmux, "-S", str(socket)])
     # In hands' own environment, never the brain's: a server this client starts gives the user's own windows its environment.
     (workspace / "client.sh").write_text(
-        f"{tmuxed} " + shlex.join([
-            "new-session", "-d", "-s", session, "-x", str(COLS), "-y", str(ROWS), "-c", str(station.cwd), "/bin/sh", str(workspace / "pane.sh"), ";",
-            # Named plainly: tmux finds no session by =name in the command list that makes it.
-            # Said here, whatever the user's own tmux.conf says, as the session's end rests on each: destroyed with
-            # hands' client unless a person is attached (armed once it is attached: a session told destroy-unattached
-            # while nobody is is destroyed then); its window closed with fritter; and its clients let go, not moved
-            # to another session, once it is destroyed.
-            "set-option", "-t", session, "destroy-unattached", "off", ";",
-            "set-hook", "-t", session, "client-attached", f"set-option -t {session} destroy-unattached on", ";",
-            "set-option", "-w", "-t", f"{session}:", "remain-on-exit", "off", ";",
-            "set-option", "-t", session, "detach-on-destroy", "on",
-        ])
+        f"{tmuxed} "
+        + shlex.join(
+            [
+                "new-session",
+                "-d",
+                "-s",
+                session,
+                "-x",
+                str(COLS),
+                "-y",
+                str(ROWS),
+                "-c",
+                str(station.cwd),
+                "/bin/sh",
+                str(workspace / "pane.sh"),
+                ";",
+                # Named plainly: tmux finds no session by =name in the command list that makes it.
+                # Said here, whatever the user's own tmux.conf says, as the session's end rests on each: destroyed with
+                # hands' client unless a person is attached (armed once it is attached: a session told destroy-unattached
+                # while nobody is is destroyed then); its window closed with fritter; and its clients let go, not moved
+                # to another session, once it is destroyed.
+                "set-option",
+                "-t",
+                session,
+                "destroy-unattached",
+                "off",
+                ";",
+                "set-hook",
+                "-t",
+                session,
+                "client-attached",
+                f"set-option -t {session} destroy-unattached on",
+                ";",
+                "set-option",
+                "-w",
+                "-t",
+                f"{session}:",
+                "remain-on-exit",
+                "off",
+                ";",
+                "set-option",
+                "-t",
+                session,
+                "detach-on-destroy",
+                "on",
+            ]
+        )
         # Attached again while the brain runs, as a person may detach every other client; never sizing the window, which
         # is the size of whoever watches it.
         + f"\nwhile [ ! -e {shlex.quote(str(status))} ] && {tmuxed} has-session -t ={session} 2>/dev/null; do {tmuxed} attach-session -f ignore-size -t ={session} || sleep 0.2; done\n"
@@ -735,7 +866,15 @@ type Method = Literal["claudeai", "console"]
 AUTH_METHODS: dict[Method, str] = {"claudeai": "claude.ai", "console": "api_key"}
 
 
-def login(children: Children, config_dir: Path, pin: pinned.Pin, machine: configdir.Machine, route: ApiRoute, inherited: Mapping[str, str], method: Method) -> Login:
+def login(
+    children: Children,
+    config_dir: Path,
+    pin: pinned.Pin,
+    machine: configdir.Machine,
+    route: ApiRoute,
+    inherited: Mapping[str, str],
+    method: Method,
+) -> Login:
     """Log `config_dir` in with Claude Code's own login, at this terminal, in the directory the brain runs in; the
     account it holds after.
 
@@ -755,7 +894,11 @@ def login(children: Children, config_dir: Path, pin: pinned.Pin, machine: config
     # [LAW:one-source-of-truth] the brain's own claude, environment, and settings sources, so the login lands in its config
     # directory, which the daemon reads, no credential of this shell's stands in for the one being made, and the first
     # run's screens are answered under the settings the brain starts with.
-    argv, ran = (["auth", "login", f"--{method}"], "`claude auth login` for the brain") if first_run is None else (["--setting-sources", "user"], "the brain's first run of Claude Code")
+    argv, ran = (
+        (["auth", "login", f"--{method}"], "`claude auth login` for the brain")
+        if first_run is None
+        else (["--setting-sources", "user"], "the brain's first run of Claude Code")
+    )
     # [LAW:single-enforcer] exception: run in hands' own process group, the terminal's foreground job, so it reads the
     # keyboard the person logging in types at; a session of its own, as SpawnedChildren starts each child in, has no terminal.
     import subprocess
@@ -789,7 +932,9 @@ def starting_settings(config_dir: Path) -> bool:
     return True
 
 
-def logged_in(children: Children, claude: Path, config_dir: Path, route: ApiRoute, inherited: Mapping[str, str]) -> Account:
+def logged_in(
+    children: Children, claude: Path, config_dir: Path, route: ApiRoute, inherited: Mapping[str, str]
+) -> Account:
     """The account `config_dir` is logged in as, asked of `claude`, its pinned Claude Code; raises NotLoggedIn, naming the
     command that makes a login, when it has none, or one on a provider other than Anthropic's API, and Unstartable when
     Claude Code could not be asked.
@@ -797,7 +942,9 @@ def logged_in(children: Children, claude: Path, config_dir: Path, route: ApiRout
     Asked as hands starts and by `hands check`, before any brain runs to say it; never by a weigh of an edit, which starts
     no Claude Code (hands.daemon.preflight). A login lost since the start is the brain's own API answers' to say
     (promptctl-phone-app-9d9y.h4s)."""
-    asked = children.run_blocking(str(claude), "auth", "status", env=environment(config_dir, route, inherited), limit=AUTH_STATUS_SECONDS)
+    asked = children.run_blocking(
+        str(claude), "auth", "status", env=environment(config_dir, route, inherited), limit=AUTH_STATUS_SECONDS
+    )
     match asked:
         case Ran(ending=Exited(), out=out):
             return _account(config_dir, asked, out.data)
@@ -815,10 +962,14 @@ def _account(config_dir: Path, asked: Ran, out: bytes) -> Account:
         # [LAW:no-silent-failure] hands' proxy hears what the brain says at the API's host alone: a brain on another
         # provider would be tunnelled past it, unheard. hands' environment never chooses one (FOREIGN_LOGINS).
         if (provider := status.text("apiProvider")) != "firstParty":
-            raise NotLoggedIn(f"the brain reaches Claude through {provider}, not the Anthropic API hands' proxy forwards to: {config_dir / 'settings.json'} or the machine's managed settings choose {provider}")
+            raise NotLoggedIn(
+                f"the brain reaches Claude through {provider}, not the Anthropic API hands' proxy forwards to: {config_dir / 'settings.json'} or the machine's managed settings choose {provider}"
+            )
         return Account(status.text("authMethod"), status.optional_text("email") or status.optional_text("apiKeySource"))
     except Rejected as error:
-        raise NotLoggedIn(f"`claude auth status` for the brain {said(asked)}, answering {out[:200]!r}, not its status: {error}") from None
+        raise NotLoggedIn(
+            f"`claude auth status` for the brain {said(asked)}, answering {out[:200]!r}, not its status: {error}"
+        ) from None
 
 
 @dataclass(frozen=True)
@@ -876,7 +1027,6 @@ class Asked:
             case other:
                 # [LAW:no-silent-failure] the model answers a permission only with these: anything else is a bug.
                 raise ValueError(f"permission request {self.request} was answered {other}, which answers no permission")
-
 
 
 def _unanswered(event: str) -> Mapping[str, object]:
@@ -1154,7 +1304,16 @@ def model(clock: Clock, record: Record, told: Callable[[Story], None], took: Cal
     """
     # [LAW:one-source-of-truth] the brain's Stop held as long as its hook declares it is waited on (hookconfig).
     # It types into no session and reads no pane: the brain types into its own Claude Code through its BrainTypist.
-    return Sessions(clock, record, typist=untyped, keyboards=unread, story_sink=told, heard_sink=_unsaid, submitted_sink=took, stop_hold=TAKE_SECONDS)
+    return Sessions(
+        clock,
+        record,
+        typist=untyped,
+        keyboards=unread,
+        story_sink=told,
+        heard_sink=_unsaid,
+        submitted_sink=took,
+        stop_hold=TAKE_SECONDS,
+    )
 
 
 def _unsaid(_heard: Heard) -> None:
@@ -1299,7 +1458,15 @@ class Brain:
             await asyncio.wait({self._turn.answered})
         loop = asyncio.get_running_loop()
         # Behind a space, as every prompt hands types: a leading / or ! is then the character it is.
-        turn = self._turn = _Turn(loop.create_future(), loop.create_future(), loop.create_future(), asks, begun(self._clock), TAKE_SECONDS, Text(pasted(text)).typed)
+        turn = self._turn = _Turn(
+            loop.create_future(),
+            loop.create_future(),
+            loop.create_future(),
+            asks,
+            begun(self._clock),
+            TAKE_SECONDS,
+            Text(pasted(text)).typed,
+        )
         # An asker that stops waiting leaves the turn to be typed and to run to its end, which is still the brain's to hear.
         self._keep(self._send(turn), turn)
         return await asyncio.shield(turn.answered)
@@ -1356,10 +1523,17 @@ class Brain:
             async with self._input:
                 turn = self._turn
                 with_turn = turn is not None and not turn.answered.done() and turn.taken.done()
-                annotate(prompts=tuple(sorted(running.ids)), opener=running.opener, open=running in self._claude_turns.open, with_turn=with_turn)
+                annotate(
+                    prompts=tuple(sorted(running.ids)),
+                    opener=running.opener,
+                    open=running in self._claude_turns.open,
+                    with_turn=with_turn,
+                )
                 if running not in self._claude_turns.open:
                     return
-                if (short := await (self._stopping(turn) if turn is not None and with_turn else self._clearing())) is not None:
+                if (
+                    short := await (self._stopping(turn) if turn is not None and with_turn else self._clearing())
+                ) is not None:
                     fail(short)
 
     async def _clearing(self) -> str | None:
@@ -1471,8 +1645,13 @@ class Brain:
             running = turn.running
             # [LAW:nothing-unseen] which of Claude Code's turns answered it, and how its telling was found to be that one's.
             annotate(
-                taken=turn.taken_under, queued=turn.queued, offered=turn.offered, told=turn.told, order_lost=turn.order_lost,
-                ids=None if running is None else tuple(sorted(running.ids)), matched=None if running is None else running.matched,
+                taken=turn.taken_under,
+                queued=turn.queued,
+                offered=turn.offered,
+                told=turn.told,
+                order_lost=turn.order_lost,
+                ids=None if running is None else tuple(sorted(running.ids)),
+                matched=None if running is None else running.matched,
             )
             match turn.answered.exception() or turn.answered.result():
                 case BrainAnswered(error=None):
@@ -1520,7 +1699,9 @@ class Brain:
                 # A take that ran out as the prompt showed types nothing: the turn would be Claude Code's with nobody waiting.
                 if looking.cancelled() or sleeping.done():
                     # [LAW:no-silent-failure] what the screen showed instead is the reason, read with the input still held.
-                    raise Untaken(f"the brain's screen showed no empty prompt to type the turn at in {turn.take:g}s; if it is on one of Claude Code's first screens, `hands login` answers them; it showed:\n{await self._shown()}")
+                    raise Untaken(
+                        f"the brain's screen showed no empty prompt to type the turn at in {turn.take:g}s; if it is on one of Claude Code's first screens, `hands login` answers them; it showed:\n{await self._shown()}"
+                    )
                 box = looking.result()
                 if not box.drafted:
                     break
@@ -1540,7 +1721,12 @@ class Brain:
                     # [LAW:no-silent-failure] the screen says why, read with the input still held: words left at the prompt
                     # are a submit chord that no longer sends it, as an edit to the brain's keybindings.json leaves it; an
                     # empty prompt, a dialog drawn as the turn was pasted, which dropped it.
-                    self._over(turn, Untaken(f"the brain did not take the turn typed into it in {turn.take:g}s; it showed:\n{shown}"))
+                    self._over(
+                        turn,
+                        Untaken(
+                            f"the brain did not take the turn typed into it in {turn.take:g}s; it showed:\n{shown}"
+                        ),
+                    )
         finally:
             await cancel_and_wait(sleeping)
             # [LAW:no-silent-failure] a pause that failed, however the take ended, says so, and is not taken for the time
@@ -1555,6 +1741,7 @@ class Brain:
         (docs/claude-code-behavior.md). Whether they emptied it is the next look's to say."""
         # [LAW:nothing-unseen] on the turn's own event: what the input held that the turn would have joined.
         annotate(emptied=box.rows)
+
         def empty(typist: BrainTypist) -> None:
             for key in _EMPTY_ROW * box.input:
                 typist.press(key)
@@ -1608,7 +1795,9 @@ class Brain:
             await self._type(lambda typist: typist.press("escape"))
             escaped = self._clock.now()
             if turn is not None and (turn is not self._turn or not turn.stopped):
-                logger.warning(f"the brain stopped what Claude Code ran that was no turn's: {None if held is None else held.turn}")
+                logger.warning(
+                    f"the brain stopped what Claude Code ran that was no turn's: {None if held is None else held.turn}"
+                )
             # Escape puts a prompt stopped before any reply back in the input, and with it what was typed queued behind the
             # prompt (its cancel pops the queue into the input), which the next turn typed would join; Ctrl-C clears it.
             # On an input left empty it arms Claude Code's exit instead, which a second Ctrl-C within 800ms takes, whatever
@@ -1630,7 +1819,9 @@ class Brain:
             if waiting.cancelled():
                 if self._exit.done():
                     raise BrainGone("the brain exited while hands stopped what it ran")
-                unstopped = StopUnrecorded(f"the brain's Claude Code did not stop what hands pressed Escape for in {INTERRUPT_SECONDS:g}s: the model holds {self._modelled()}; it showed:\n{self._claude.shown()}")
+                unstopped = StopUnrecorded(
+                    f"the brain's Claude Code did not stop what hands pressed Escape for in {INTERRUPT_SECONDS:g}s: the model holds {self._modelled()}; it showed:\n{self._claude.shown()}"
+                )
             else:
                 waiting.result()
                 # Read once any spacing has passed: where `spaced` was the longer wait, Claude Code stopped sooner than this.
@@ -1638,7 +1829,9 @@ class Brain:
                 # [LAW:single-enforcer] Claude Code holds nothing now, so a turn of `ClaudeTurns` still open is one no
                 # telling will end: words the Escape put back in the input, which the Ctrl-C clears, before they ran. Each
                 # ends here, in the step the model reads it so, before any turn Claude Code opens later can be among them.
-                self._claude_turns.failed(Unran("Claude Code was stopped before they ran, and the Ctrl-C after it clears them from its input"))
+                self._claude_turns.failed(
+                    Unran("Claude Code was stopped before they ran, and the Ctrl-C after it clears them from its input")
+                )
             # [LAW:dataflow-not-control-flow] every stop's Ctrl-C goes, whether Claude Code stopped or not.
             # [LAW:no-ambient-temporal-coupling] it goes once Claude Code has acted on the Escape, as the model reads it now,
             # with nothing waited on between, or once the stop's time has passed, too long after the ESC for any reader
@@ -1707,7 +1900,11 @@ class Brain:
             case Sent(kind=MainTurn(), body=body):
                 tools = tool_names(body)
                 # Of the turn in flight only when it rides the turn of Claude Code's the request is of.
-                if self._turn is not None and self._turn.running is not None and self._turn.running is self._claude_turns.current:
+                if (
+                    self._turn is not None
+                    and self._turn.running is not None
+                    and self._turn.running is self._claude_turns.current
+                ):
                     self._turn.offered = tools
                 # [LAW:no-silent-failure] a brain without hands' tools answers every question about the sessions from nothing,
                 # and one with them only behind ToolSearch asks the model for them before it can answer.
@@ -1735,8 +1932,14 @@ class Brain:
             raise Unstartable(str(self._adrift.exception()))
         if self._launch_started.done():
             return
-        unread = "" if (failed := self._read_failure()) is None else f"hands' reading of the brain had failed ({type(failed).__name__}: {failed}), and "
-        raise _unstarted(self._exit, self._claude.shown(), f"{unread}the brain's Claude Code had posted no start of its session") from failed
+        unread = (
+            ""
+            if (failed := self._read_failure()) is None
+            else f"hands' reading of the brain had failed ({type(failed).__name__}: {failed}), and "
+        )
+        raise _unstarted(
+            self._exit, self._claude.shown(), f"{unread}the brain's Claude Code had posted no start of its session"
+        ) from failed
 
     def _read_failure(self) -> BaseException | None:
         """What stopped hands reading the brain, if it has stopped: the one reading of it, for `exited` and `started`."""
@@ -1756,14 +1959,19 @@ class Brain:
         if self._exit.done():
             raise _unstarted(self._exit, self._claude.shown(), f"hands' plugin had posted no {SESSION_START}")
         # [LAW:no-silent-failure] hands says the context used is not known, never a figure nobody reported.
-        logger.error(f"the brain's Claude Code reported no model or context used by its launch's deadline: hands' plugin posted no {SESSION_START}")
+        logger.error(
+            f"the brain's Claude Code reported no model or context used by its launch's deadline: hands' plugin posted no {SESSION_START}"
+        )
         return "late"
 
     async def exited(self) -> BrainExit:
         """Waits for the brain to end, and returns its exit code, or why hands let go of it unended; the line that says it ended is written once, however many
         wait. Raises what stopped the model reading the brain's turns, if that came first: no turn's end would be heard;
         or that the brain is adrift (`_adrift`)."""
-        await asyncio.wait({asyncio.shield(self._exit), self._reading, asyncio.shield(self._adrift)}, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait(
+            {asyncio.shield(self._exit), self._reading, asyncio.shield(self._adrift)},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
         if self._adrift.done():
             self._adrift.result()
         # The exit read first: a reading's failure is fetched only to be raised, never to be dropped.
@@ -1851,7 +2059,14 @@ class Brain:
             self._refused(body)
             return DECLINED
         try:
-            hook = parse_own_hook(body, pid=self._pid, cwd=self._cwd, at=self._sessions.now(), heard=self._sessions.stamp(), request=RequestId(self._clock.uuid()))
+            hook = parse_own_hook(
+                body,
+                pid=self._pid,
+                cwd=self._cwd,
+                at=self._sessions.now(),
+                heard=self._sessions.stamp(),
+                request=RequestId(self._clock.uuid()),
+            )
         except Rejected as error:
             return self._unread(event, error)
         match hook:
@@ -1894,7 +2109,9 @@ class Brain:
         it exits (`_run_out`)."""
         match hook.happened:
             case Ended(session=session, reason="clear" | "resume" as reason):
-                self._claude_turns.failed(SessionLeft(f"the brain's Claude Code ended its session {session} ({reason})"))
+                self._claude_turns.failed(
+                    SessionLeft(f"the brain's Claude Code ended its session {session} ({reason})")
+                )
             case Joined(membership=membership, source=source):
                 self._entered(membership.id, source)
             case _:
@@ -1940,10 +2157,14 @@ class Brain:
             case Stopped(prompt=prompt) if held == "let go":
                 self._lost(f"the Stop of {prompt} was let go before it was decided")
             case Prompted(prompt=prompt) | Stopped(prompt=prompt) if took > TAKE_SECONDS:
-                self._lost(f"the {hook.name} hook of {prompt} was answered in {took:.1f}s, past the {TAKE_SECONDS:g}s hands has to answer it in")
+                self._lost(
+                    f"the {hook.name} hook of {prompt} was answered in {took:.1f}s, past the {TAKE_SECONDS:g}s hands has to answer it in"
+                )
             case Ended(session=session, reason="clear" | "resume") if took > TAKE_SECONDS:
                 # Claude Code may have entered the next session before the model heard this one end.
-                self._lost(f"the end of session {session} was answered in {took:.1f}s, past the {TAKE_SECONDS:g}s hands has to answer it in")
+                self._lost(
+                    f"the end of session {session} was answered in {took:.1f}s, past the {TAKE_SECONDS:g}s hands has to answer it in"
+                )
             case _:
                 pass
 
@@ -1968,7 +2189,9 @@ class Brain:
             case "SessionStart":
                 # [LAW:no-silent-failure] which conversation Claude Code is in now is no longer known, and is not guessed.
                 self._unheard(event, f"the brain's {event} hook does not parse: {error}")
-                self._adrift_by(f"the brain's SessionStart hook does not parse, so which conversation it is in is not known: {error}")
+                self._adrift_by(
+                    f"the brain's SessionStart hook does not parse, so which conversation it is in is not known: {error}"
+                )
                 return {}
             case _:
                 # [LAW:no-silent-failure] every other hook the brain posts opens, ends or leaves a turn (BRAIN_HOOKS): one
@@ -2020,10 +2243,22 @@ class Brain:
                 self._sessions.answer(hook.asked.request, Deny(BROKEN))
             reply = refused(await asyncio.shield(replying))
         # Timed from its hold, and a part of the turn it was held for, which is known only once Claude Code is read through.
-        ended("brain.permission", self._record, replace(began, span=within(self._clock, self._part_of(turn))), raised, session=hook.session, prompt=hook.prompt, tool=hook.tool, request=hook.asked.request, decision=reply)
+        ended(
+            "brain.permission",
+            self._record,
+            replace(began, span=within(self._clock, self._part_of(turn))),
+            raised,
+            session=hook.session,
+            prompt=hook.prompt,
+            tool=hook.tool,
+            request=hook.asked.request,
+            decision=reply,
+        )
         return reply
 
-    async def _decide(self, hook: PermissionHook, turn: _Turn | None, replying: "asyncio.Future[HookReply]", by: float) -> None:
+    async def _decide(
+        self, hook: PermissionHook, turn: _Turn | None, replying: "asyncio.Future[HookReply]", by: float
+    ) -> None:
         """What hands decides of a held dialog, each settled through the model: put to the user in the turn it is a part
         of, or refused because nobody can be asked, its turn broke, nobody sees a dialog of questions or a plan, or nobody
         answered by `by`, the end of its hook's day on the brain's clock. A dialog the model already refused, of a turn
@@ -2101,7 +2336,13 @@ class Brain:
         turn it was filed under."""
         turn = self._turn
         kind = opener(submitted.words)
-        ours = turn is not None and turn.pasted and not turn.answered.done() and not turn.taken.done() and turn.typed_as(submitted.words)
+        ours = (
+            turn is not None
+            and turn.pasted
+            and not turn.answered.done()
+            and not turn.taken.done()
+            and turn.typed_as(submitted.words)
+        )
         # Words of a turn its asker heard was not taken, which Claude Code took late: the turn they run in is stopped
         # (`_late`), whatever it is filed under. Only words read from its input are next in it: a turn Claude Code opens
         # itself, a task's result, posts its hook as it is delivered, whatever waits in the input.
@@ -2141,9 +2382,15 @@ class Brain:
         theirs = turn is not None and running is not None and turn.running is running and not turn.answered.done()
         ours = theirs and turn is not None and any(turn.typed_as(words) for words in told.waiting)
         # [LAW:one-source-of-truth] what still waits as a turn is told runs next, as the turn behind it, whoever's it is.
-        behind = None if not told.waiting else self._claude_turns.behind(TYPED if ours else opener(told.waiting[0]), awaited=ours)
+        behind = (
+            None
+            if not told.waiting
+            else self._claude_turns.behind(TYPED if ours else opener(told.waiting[0]), awaited=ours)
+        )
         if running is None:
-            logger.info(f"the brain's Claude Code ended turn {told.turn}, which it was not heard opening, or had told already")
+            logger.info(
+                f"the brain's Claude Code ended turn {told.turn}, which it was not heard opening, or had told already"
+            )
             return
         # The turn in flight ends with `running` (`_settle`), unless its words still wait: then it rides the turn behind.
         if theirs and turn is not None and behind is not None and ours:
@@ -2230,7 +2477,17 @@ class BrainUp:
 type BrainStart = Callable[[Launch, BrainSession, Clock, Record], Awaitable[BrainUp]]
 
 
-async def start(launch: Launch, session: BrainSession, clock: Clock, record: Record, *, children_on: ChildrenOn, pseudoterminals_on: PseudoterminalsOn, processes: Processes, listen: Listen) -> BrainUp:
+async def start(
+    launch: Launch,
+    session: BrainSession,
+    clock: Clock,
+    record: Record,
+    *,
+    children_on: ChildrenOn,
+    pseudoterminals_on: PseudoterminalsOn,
+    processes: Processes,
+    listen: Listen,
+) -> BrainUp:
     """Start the brain under fritter in its tmux session (`in_tmux`), on the login its backend was parsed with. `session`
     is moved by the brain alone, as its Claude Code moves: whatever reads it reads where the brain is.
 
@@ -2243,7 +2500,13 @@ async def start(launch: Launch, session: BrainSession, clock: Clock, record: Rec
     station = launch.station
     # [LAW:nothing-unseen] the launch is one event, from the spawn until the brain's own start is applied, or what failed it.
     with unit("brain.launch", record, begun(clock)):
-        annotate(session=launch.session, account=launch.account, model=station.model, config_dir=station.config_dir, cwd=station.cwd)
+        annotate(
+            session=launch.session,
+            account=launch.account,
+            model=station.model,
+            config_dir=station.config_dir,
+            cwd=station.cwd,
+        )
         annotate(entrypoint=entrypoint(launch.account).get(ENTRYPOINT))
         match launch.conversation:
             case Fresh(untranscribed=untranscribed):
@@ -2284,12 +2547,33 @@ async def start(launch: Launch, session: BrainSession, clock: Clock, record: Rec
                 # Every wait for the brain is bounded by `by`, from the spawn to its own start; the spawn's own tmux
                 # commands each by tmux's answer, so the launch is over by whichever ends later.
                 by = clock.now() + START_SECONDS
-                running = await in_tmux(children, pseudoterminals, processes, station, launch.account, [str(fritter), "--socket-dir", str(sockets), "--", *command(launch, listener.url)], sockets)
+                running = await in_tmux(
+                    children,
+                    pseudoterminals,
+                    processes,
+                    station,
+                    launch.account,
+                    [str(fritter), "--socket-dir", str(sockets), "--", *command(launch, listener.url)],
+                    sockets,
+                )
                 held.push_async_callback(_pane_stopped, running)
                 annotate(tmux_session=brain_session(station.config_dir))
                 typist, wrapper, shell = await _until(clock, running, by, partial(_typist, running, processes, sockets))
                 annotate(pid=wrapper)
-                brain = Brain(running, wrapper, shell, session, typist, taken, station.config_dir, station.cwd, record, here(), clock, read_every(READ_SECONDS))
+                brain = Brain(
+                    running,
+                    wrapper,
+                    shell,
+                    session,
+                    typist,
+                    taken,
+                    station.config_dir,
+                    station.cwd,
+                    record,
+                    here(),
+                    clock,
+                    read_every(READ_SECONDS),
+                )
                 # The brain exists, and has taken over its pane and all else the start took: it lets go of each as it
                 # stops, so no start it posts late moves what is let go of. Until it is up, a start that fails or is
                 # cancelled stops it.
@@ -2363,10 +2647,14 @@ async def _until[T](clock: Clock, running: InTmux, by: float, ready: Callable[[]
     raise _unstarted(running.exit, running.shown(), waiting)
 
 
+def _sockets_under(sockets: Path) -> list[Path]:
+    return [path for path in sockets.rglob("*") if path.is_socket()]
+
+
 async def _typist(running: InTmux, processes: Processes, sockets: Path) -> tuple[Typist, int, int]:
     """The brain as fritter types into it: the socket fritter opened under `sockets`, and the claude it started, as the
     process table says; that fritter's pid; and the pane shell's, which the shell wrote before it started fritter."""
-    found = [path for path in sockets.rglob("*") if path.is_socket()]
+    found = await asyncio.to_thread(_sockets_under, sockets)
     wrapper, shell = running.fritter, running.shell
     if not found or wrapper is None or shell is None:
         raise _NotYet("fritter had not started the brain and opened its socket")
@@ -2436,4 +2724,6 @@ def _child_of(table: Mapping[int, Process], pid: int) -> int | None:
         case (child,):
             return child
         case several:
-            raise Unstartable(f"{pid} started {len(several)} processes, {', '.join(map(str, several))}, where the brain is one")
+            raise Unstartable(
+                f"{pid} started {len(several)} processes, {', '.join(map(str, several))}, where the brain is one"
+            )

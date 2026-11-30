@@ -133,8 +133,12 @@ class Installing:
     Final, so each code's type is its literal, which `hands.daemon.exits.Exit` admits."""
 
     FOUND: Final = 0  # installed, and this PATH finds its claude first
-    BROKEN: Final = 1  # nothing installed, or what it installed does not work: what Python exits on a crash, which is the same
-    UNFOUND: Final = 3  # installed, and this PATH finds another claude first: a fact of the caller's shell, not the install
+    BROKEN: Final = (
+        1  # nothing installed, or what it installed does not work: what Python exits on a crash, which is the same
+    )
+    UNFOUND: Final = (
+        3  # installed, and this PATH finds another claude first: a fact of the caller's shell, not the install
+    )
 
 
 @dataclass(frozen=True)
@@ -157,7 +161,10 @@ def shim_of(path: Path) -> Shim | Stale | Unread | None:
     if not isinstance(text, str):
         return text
     try:
-        words = [shlex.split(line.removeprefix(f"{name}=")) if line.startswith(f"{name}=") else [] for name, line in zip(("fritter", "wire"), text.splitlines()[2:4])]
+        words = [
+            shlex.split(line.removeprefix(f"{name}=")) if line.startswith(f"{name}=") else []
+            for name, line in zip(("fritter", "wire"), text.splitlines()[2:4], strict=False)
+        ]
     except ValueError:  # an unclosed quote: not a line shim_script writes
         words = []
     # [LAW:one-source-of-truth] the shim is shim_script written out for the fritter and wire it names, and `hands check`
@@ -251,7 +258,7 @@ esac
 for arg; do
   case $arg in
     --) break ;;
-    {'|'.join(PRINT)}) session=no ;;
+    {"|".join(PRINT)}) session=no ;;
   esac
 done
 case $session in

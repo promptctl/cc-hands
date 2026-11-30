@@ -34,7 +34,7 @@ would be a flag is a variant with a real alternative, or it does not exist.
 import threading
 import tomllib
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import cast
@@ -78,8 +78,8 @@ class Config:
     llm: Claude = Claude()
     collector: str | None = None
     personality: str | None = None
-    wake: Word = Pretrained()
-    devices: Choices = Choices()
+    wake: Word = field(default_factory=Pretrained)
+    devices: Choices = field(default_factory=Choices)
 
 
 @dataclass(frozen=True)
@@ -103,7 +103,16 @@ def load(home: Home, model: OfferedModel | None = None) -> Settings:
     return Settings(held, _settings(home, held, model), model)
 
 
-async def edited(home: Home, pin: pinned.Pin, machine: configdir.Machine, environment: Mapping[str, str], record: Record, running: Settings, clock: Clock, period: float = EDIT_SECONDS) -> SettingsEdited:
+async def edited(
+    home: Home,
+    pin: pinned.Pin,
+    machine: configdir.Machine,
+    environment: Mapping[str, str],
+    record: Record,
+    running: Settings,
+    clock: Clock,
+    period: float = EDIT_SECONDS,
+) -> SettingsEdited:
     """The edit, once the file holds settings other than `running`, the ones the run was started on: written, rewritten,
     or removed, and a start on it, its brain on `pin` on `machine`, in `environment`, would refuse none of the home's files nor the
     environment.
@@ -164,7 +173,9 @@ class OwnModel:
     starting again on it once `edited` has weighed it.
     """
 
-    def __init__(self, home: Home, pin: pinned.Pin, machine: configdir.Machine, environment: Mapping[str, str], running: Settings) -> None:
+    def __init__(
+        self, home: Home, pin: pinned.Pin, machine: configdir.Machine, environment: Mapping[str, str], running: Settings
+    ) -> None:
         self._home = home
         self._pin = pin
         self._machine = machine
@@ -187,7 +198,9 @@ class OwnModel:
         if self._running.model is not None:
             # [LAW:one-source-of-truth] the file's model is not the run's while --model outranks it, so an edit to it would
             # change nothing until hands is started without the flag.
-            raise Rejected(f"hands was started with --model {self._running.model}, which it keeps over {self._home.config} until it is started without it")
+            raise Rejected(
+                f"hands was started with --model {self._running.model}, which it keeps over {self._home.config} until it is started without it"
+            )
         if model == self.running():
             raise Rejected(f"hands runs on {model} already")
         # [LAW:single-enforcer] the bytes the choice writes are the bytes weighed, as the next start reads them, as
@@ -197,7 +210,9 @@ class OwnModel:
             edited = _with_model(self._home, held, model)
             _settings(self._home, edited, None)
         except Rejected as error:
-            raise Rejected("; ".join(beside(preflight(self._home, self._pin, self._machine, self._environment), error))) from error
+            raise Rejected(
+                "; ".join(beside(preflight(self._home, self._pin, self._machine, self._environment), error))
+            ) from error
         # [LAW:escape-local-minima] exception: a login lost since the start passes here, until promptctl-phone-app-9d9y.h4s.
         match preflight(self._home, self._pin, self._machine, self._environment).verdict:
             case Refused(refusals=refusals):
@@ -253,7 +268,9 @@ def _keep(home: Home, held: bytes | None, edited: bytes) -> None:
     # (promptctl-phone-app-9d9y.r8p).
     with _WRITING:
         if _held(home) != held:
-            raise Rejected(f"{home.config} changed after the choice was made, by another choice kept first or a save by hand, so the choice was not written over it")
+            raise Rejected(
+                f"{home.config} changed after the choice was made, by another choice kept first or a save by hand, so the choice was not written over it"
+            )
         # Through a link to the file, as dotfiles keep one, so the link stays and the file it names takes the edit.
         target = home.config.resolve()
         replace_whole(target, edited.decode(), 0o644 if held is None else target.stat().st_mode & 0o777)
@@ -321,7 +338,13 @@ def _crossed(text: str, model: OfferedModel | None) -> tuple[Config, dict[Chosen
     audio = _table(top, "audio")
     _known(audio, "[audio]", ("input_device", "output_device"))
     devices = Choices(input=_device(audio, "input_device"), output=_device(audio, "output_device"))
-    return Config(llm=_llm(_table(top, "llm"), model), collector=_collector(telemetry), personality=_personality(talk), wake=_wake(talk), devices=devices), lines
+    return Config(
+        llm=_llm(_table(top, "llm"), model),
+        collector=_collector(telemetry),
+        personality=_personality(talk),
+        wake=_wake(talk),
+        devices=devices,
+    ), lines
 
 
 def _sample_lines(top: Mapping[str, object]) -> dict[Chosen, SampleLine]:
@@ -408,18 +431,24 @@ def _wake(table: Mapping[str, object]) -> Word:
     openWakeWord's own."""
     if "wake_word" not in table:
         if "wake_word_model" in table:
-            raise Rejected("[talk] wake_word_model needs wake_word, the phrase the model was trained on, which hands tells you to say")
+            raise Rejected(
+                "[talk] wake_word_model needs wake_word, the phrase the model was trained on, which hands tells you to say"
+            )
         return Pretrained()
     said = " ".join(_text(table, "[talk]", "wake_word", "").split())
     if "wake_word_model" in table:
         model = Path(_text(table, "[talk]", "wake_word_model", "")).expanduser()
         if not model.is_absolute() or model.suffix != ".onnx":
-            raise Rejected(f"[talk] wake_word_model {str(model)!r} is not a full path to an ONNX model, such as ~/wake/hey_computer.onnx")
+            raise Rejected(
+                f"[talk] wake_word_model {str(model)!r} is not a full path to an ONNX model, such as ~/wake/hey_computer.onnx"
+            )
         return Trained(phrase=said, model=model)
     for phrase in PRETRAINED:
         if said.casefold() == phrase.casefold():
             return Pretrained(phrase)
-    raise Rejected(f"[talk] wake_word {said!r} is not one of openWakeWord's own: {', '.join(PRETRAINED)}; a wake word of your own takes wake_word_model too, the model you trained on it")
+    raise Rejected(
+        f"[talk] wake_word {said!r} is not one of openWakeWord's own: {', '.join(PRETRAINED)}; a wake word of your own takes wake_word_model too, the model you trained on it"
+    )
 
 
 def _personality(table: Mapping[str, object]) -> str | None:
@@ -429,7 +458,13 @@ def _personality(table: Mapping[str, object]) -> str | None:
 def _collector(table: Mapping[str, object]) -> str | None:
     if "collector" not in table:
         return None
-    return _base(_text(table, "[telemetry]", "collector", ""), "[telemetry] collector", "an OTLP/HTTP collector", "http://host:4318", "/v1/traces")
+    return _base(
+        _text(table, "[telemetry]", "collector", ""),
+        "[telemetry] collector",
+        "an OTLP/HTTP collector",
+        "http://host:4318",
+        "/v1/traces",
+    )
 
 
 def _base(url: str, where: str, server: str, example: str, appended: str) -> str:
@@ -437,14 +472,24 @@ def _base(url: str, where: str, server: str, example: str, appended: str) -> str
     to, with no trailing slash."""
     url = url.rstrip("/")
     # Not echoed: a refused edit is a log line, and the address may hold credentials.
-    unusable = Rejected(f"{where} is not {server}'s base address, as {example}, to which hands appends {appended}, with no credentials in it")
+    unusable = Rejected(
+        f"{where} is not {server}'s base address, as {example}, to which hands appends {appended}, with no credentials in it"
+    )
     try:
         parts = urlsplit(url)
         # Read for what it raises: a port that is not a number, or out of range.
-        parts.port
+        _port = parts.port
     except ValueError as error:
         raise unusable from error
-    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None or parts.password is not None or parts.query or parts.fragment or parts.path.endswith(appended):
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or parts.query
+        or parts.fragment
+        or parts.path.endswith(appended)
+    ):
         raise unusable
     return url
 
@@ -458,7 +503,9 @@ def _llm(table: Mapping[str, object], model: OfferedModel | None) -> Claude:
             _known(table, "[llm] for claude", ("backend", "model"))
             return _on(Claude(), table, model)
         case _:
-            raise Rejected(f"[llm] backend {backend!r} is not one hands runs on: it runs on claude, the brain, a Claude Code of its own, never on a model API reached with a key")
+            raise Rejected(
+                f"[llm] backend {backend!r} is not one hands runs on: it runs on claude, the brain, a Claude Code of its own, never on a model API reached with a key"
+            )
 
 
 def _on(llm: Claude, table: Mapping[str, object], flag: OfferedModel | None) -> Claude:

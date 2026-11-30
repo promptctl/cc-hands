@@ -1,6 +1,7 @@
 """The menu-bar indicator's process: started for each run, waited on while it runs, and ended by the run after a restart,
 so the one shown is always the running run's own."""
 
+import contextlib
 import os
 import queue
 import signal
@@ -54,7 +55,13 @@ class SpawnedIndicators:
         # hold a child across the restart's exec, until promptctl-testing-c3u.3pn. The indicator runs as long as the run
         # does and ends itself once the run that started it is gone (menubar.show), however the run ended; a session of
         # its own keeps the terminal's Ctrl-C and hangup from ending it first, before it has said so. Its output shares this terminal, so an indicator that fails is seen where the daemon's own are.
-        shown = os.posix_spawn(sys.executable, argv, os.environ, file_actions=[(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0)], setsid=True)
+        shown = os.posix_spawn(
+            sys.executable,
+            argv,
+            os.environ,
+            file_actions=[(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0)],
+            setsid=True,
+        )
         threading.Thread(target=_reap, args=(shown,), name="indicator", daemon=True).start()
         return parse_pid(shown)
 
@@ -79,14 +86,18 @@ class SpawnedIndicators:
                 ended = clock.take(statuses, child.KILL_GRACE_SECONDS)
             except queue.Empty:
                 # [LAW:no-silent-failure] killed, and not dead: the start goes on without it, and its event says so.
-                logger.error(f"killed the menu-bar indicator ({indicator}), and it was still not reaped {child.KILL_GRACE_SECONDS:.1f}s later")
+                logger.error(
+                    f"killed the menu-bar indicator ({indicator}), and it was still not reaped {child.KILL_GRACE_SECONDS:.1f}s later"
+                )
                 return "unreaped"
         # [LAW:no-silent-failure] the status says how it ended, not the asking: one that crashed as it was asked is said.
         code = os.waitstatus_to_exitcode(ended)
         if code in (0, -signal.SIGTERM):
             return "ended"
         if code == -signal.SIGKILL:
-            logger.info(f"killed the menu-bar indicator ({indicator}) and everything it started, because it had not ended {self.grace:.1f}s after it was asked to")
+            logger.info(
+                f"killed the menu-bar indicator ({indicator}) and everything it started, because it had not ended {self.grace:.1f}s after it was asked to"
+            )
             return "killed"
         _said_exited(ended)
         return "exited"
@@ -94,13 +105,11 @@ class SpawnedIndicators:
 
 def _signalled(group: int, signum: signal.Signals) -> None:
     """Send `signum` to the process group `group` leads, where any of it has yet to exit."""
-    try:
+    # [LAW:no-silent-failure] exception: until promptctl-testing-c3u.3pn, a refusal is taken for a group that had
+    # exited: gone, ProcessLookupError; exited and not yet reaped, macOS says PermissionError. The wait that follows
+    # reaps the leader all the same.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(group, signum)
-    except (ProcessLookupError, PermissionError):
-        # [LAW:no-silent-failure] exception: until promptctl-testing-c3u.3pn, a refusal is taken for a group that had
-        # exited: gone, ProcessLookupError; exited and not yet reaped, macOS says PermissionError. The wait that follows
-        # reaps the leader all the same.
-        pass
 
 
 def _reap(shown: int) -> None:
@@ -111,4 +120,6 @@ def _reap(shown: int) -> None:
 
 
 def _said_exited(status: int) -> None:
-    logger.error(f"the menu-bar indicator exited ({os.waitstatus_to_exitcode(status)}) while hands runs; hands is not shown in the menu bar")
+    logger.error(
+        f"the menu-bar indicator exited ({os.waitstatus_to_exitcode(status)}) while hands runs; hands is not shown in the menu bar"
+    )

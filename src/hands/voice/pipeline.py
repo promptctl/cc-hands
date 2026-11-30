@@ -8,42 +8,41 @@ the whole variability of the pipeline as data.
 
 import math
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-
 
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
-from pipecat.processors.frame_processor import FrameProcessor
-from pipecat.processors.aggregators.llm_text_processor import LLMTextProcessor
 from pipecat.processors.aggregators.llm_response_universal import LLMUserAggregatorParams
+from pipecat.processors.aggregators.llm_text_processor import LLMTextProcessor
+from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.transports.local.audio import LocalAudioTransportParams
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
 from hands.clock import Clock
-from hands.voice.voices import SaidInTTS
-from hands.voice.transcript import TranscriptObserver
-from hands.voice.wakeword import Pretrained, Word
+from hands.sessions.audit import Record
+from hands.sessions.wide import annotate
+from hands.voice import conversation, dtln, loads, pinnedfile, streaming, voicechoice, voices
+from hands.voice.backends import ClaudeCodeBackend
+from hands.voice.clipowner import ClipOwner
 from hands.voice.devicechoice import Choices
+from hands.voice.echo import EchoCanceller
 from hands.voice.floor import Floor
 from hands.voice.latency import LatencyObserver
-from hands.voice.utterance import Audible
-from hands.voice.echo import EchoCanceller
 from hands.voice.microphone import KeyedAudioTransport
 from hands.voice.phone import Phone
-from hands.sessions.audit import Record
 from hands.voice.player import Lines, Markers, Player
 from hands.voice.ptt import PushToTalk
+from hands.voice.recorder import Recorder
 from hands.voice.spoken import FenceAggregator
+from hands.voice.transcript import TranscriptObserver
 from hands.voice.turnstart import TriggerTurnStart, interrupting
 from hands.voice.turnstop import KeyTurnStop
-from hands.voice import conversation, dtln, loads, pinnedfile, streaming, voices
-from hands.voice import voicechoice
-from hands.voice.recorder import Recorder
-from hands.sessions.wide import annotate
-from hands.voice.clipowner import ClipOwner
+from hands.voice.utterance import Audible
+from hands.voice.voices import SaidInTTS
+from hands.voice.wakeword import Pretrained, Word
 from hands.voice.whisper import Whisper
-from hands.voice.backends import ClaudeCodeBackend
+
 
 @dataclass(frozen=True)
 class VoiceConfig:
@@ -54,9 +53,9 @@ class VoiceConfig:
     # How the model comes across, in the user's words; None is hands' own.
     personality: str | None = None
     # What the desk listens for at its wake word level.
-    wake: Word = Pretrained()
+    wake: Word = field(default_factory=Pretrained)
     # The audio devices the desk hears and speaks on.
-    devices: Choices = Choices()
+    devices: Choices = field(default_factory=Choices)
 
 
 @dataclass(frozen=True)
@@ -101,7 +100,14 @@ def build_voice(
     # there is no wait for the user to "say more".
     params = PipelineParams(enable_metrics=True)
     # [LAW:one-source-of-truth] the phone's audio is at the pipeline's own rates, as the desk's devices are opened at.
-    phone = Phone(clock, key, heard_rate=params.audio_in_sample_rate, played_rate=params.audio_out_sample_rate, record=record, speaking=lambda: transport.output().hands_speaking)
+    phone = Phone(
+        clock,
+        key,
+        heard_rate=params.audio_in_sample_rate,
+        played_rate=params.audio_out_sample_rate,
+        record=record,
+        speaking=lambda: transport.output().hands_speaking,
+    )
     # [LAW:nothing-unseen] the echo canceller's model is loaded here, fetched the first time, and the first canceller's
     # parts are built from it, not as the microphone opens, where 41 MB over the network would hold the audio device up:
     # its event times both, says what they grew the process by, and says which files were fetched or written over. A
@@ -111,7 +117,14 @@ def build_voice(
         annotate(**pinnedfile.facts(model.how))
         echo = EchoCanceller(model.stages())
     transport = KeyedAudioTransport(
-        clock, LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True), key, phone, record, echo, lambda: EchoCanceller(model.stages()), choices=config.devices
+        clock,
+        LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True),
+        key,
+        phone,
+        record,
+        echo,
+        lambda: EchoCanceller(model.stages()),
+        choices=config.devices,
     )
     # [LAW:nothing-unseen] PocketTTS loads its model as it is made: a load of its own, as every model's is, and made before
     # the streaming pair starts its load on a thread of its own, so neither load's growth is the other's.
@@ -149,15 +162,43 @@ def build_voice(
     # What the player says again enters just ahead of the speaker, and it reads what is played off the speaker's pushes.
     # Right behind the output transport, which passes a marker on only once what was said ahead of it has played.
     output = transport.output()
-    pipeline = Pipeline([transport.input(), stt, floor, user_aggregator, llm, pieces, player.lines, tts, output, Markers(), assistant_aggregator])
+    pipeline = Pipeline(
+        [
+            transport.input(),
+            stt,
+            floor,
+            user_aggregator,
+            llm,
+            pieces,
+            player.lines,
+            tts,
+            output,
+            Markers(),
+            assistant_aggregator,
+        ]
+    )
     worker = PipelineWorker(
         pipeline,
         params=params,
         # The phone is told each milestone of every turn, as the latency log is, and each line of the transcript, and passes
         # them to the page of the call that is up.
-        observers=[LatencyObserver(clock, stt, phone.tell), TranscriptObserver(stt, output, phone.tell), player.watching(tts, output), Audible(clock, output)],
+        observers=[
+            LatencyObserver(clock, stt, phone.tell),
+            TranscriptObserver(stt, output, phone.tell),
+            player.watching(tts, output),
+            Audible(clock, output),
+        ],
         idle_timeout_secs=None,
     )
     return Voice(
-        worker=worker, key=key, audio=transport, phone=phone, stt=stt, llm=llm, lines=player.lines, tts=tts, user_turns=user_aggregator, assistant_turns=assistant_aggregator,
+        worker=worker,
+        key=key,
+        audio=transport,
+        phone=phone,
+        stt=stt,
+        llm=llm,
+        lines=player.lines,
+        tts=tts,
+        user_turns=user_aggregator,
+        assistant_turns=assistant_aggregator,
     )

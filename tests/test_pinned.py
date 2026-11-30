@@ -12,13 +12,13 @@ from pathlib import Path
 
 import pytest
 from aiohttp import web
-
 from fakeparties import main_on_fakes
+from fixtures import pins
+
 from hands.brain import pinned
 from hands.core.session import PinnedClaude
 from hands.sessions.audit import segment
 from hands.sessions.home import Home
-from fixtures import pins
 
 RELEASE = b"#!/bin/sh\necho 'the pinned release'\n"
 OTHER = b"#!/bin/sh\necho 'another release'\n"
@@ -50,7 +50,7 @@ def test_each_mac_runs_its_own_machines_build_of_the_pin_and_any_other_machine_h
     pin = pinned.Pin(version="1.2.3", arm64="a" * 64, x64="b" * 64)
     assert pin.build("arm64") == pinned.Build("darwin-arm64", "a" * 64)
     assert pin.build("x86_64") == pinned.Build("darwin-x64", "b" * 64)
-    with pytest.raises(pinned.Uninstallable, match="^Claude Code 1.2.3 has no macOS build for a 'riscv64' machine$"):
+    with pytest.raises(pinned.Uninstallable, match=r"^Claude Code 1.2.3 has no macOS build for a 'riscv64' machine$"):
         pin.build("riscv64")
 
 
@@ -61,20 +61,28 @@ def test_two_pins_in_one_process_each_weigh_a_brain_against_their_own_checksums(
     other = pins.of(OTHER)
     copied(other.claude(config_dir), RELEASE)
     assert PIN.verified(config_dir) == PinnedClaude(copy, VERSION)
-    with pytest.raises(pinned.Unpinned, match=f"hashes to {hashlib.sha256(RELEASE).hexdigest()}, not the {hashlib.sha256(OTHER).hexdigest()}"):
+    with pytest.raises(
+        pinned.Unpinned,
+        match=f"hashes to {hashlib.sha256(RELEASE).hexdigest()}, not the {hashlib.sha256(OTHER).hexdigest()}",
+    ):
         other.verified(config_dir)
     # Weighing one leaves the other as it was.
     assert PIN.verified(config_dir) == PinnedClaude(copy, VERSION)
 
 
-def test_a_brain_whose_pinned_release_is_not_installed_refuses_naming_the_version_and_the_install(tmp_path: Path) -> None:
+def test_a_brain_whose_pinned_release_is_not_installed_refuses_naming_the_version_and_the_install(
+    tmp_path: Path,
+) -> None:
     config_dir = tmp_path / "brain"
     # Another version in its place is not the pin, and is never run for it.
     copied(dataclasses.replace(PIN, version=AN_OLDER_VERSION).claude(config_dir), RELEASE)
     expected = PIN.claude(config_dir)
     with pytest.raises(pinned.Unpinned) as refused:
         PIN.verified(config_dir)
-    assert str(refused.value) == f"Claude Code {VERSION}, the brain's, is not installed at {expected}: run `hands install-brain`"
+    assert (
+        str(refused.value)
+        == f"Claude Code {VERSION}, the brain's, is not installed at {expected}: run `hands install-brain`"
+    )
 
 
 def test_a_copy_that_is_not_the_pinned_release_refuses_naming_its_checksum_and_the_install(tmp_path: Path) -> None:
@@ -92,12 +100,18 @@ def test_a_copy_that_is_not_the_pinned_release_refuses_naming_its_checksum_and_t
     held = copy.stat()
     copy.write_bytes(RELEASE.replace(b"pinned", b"PINNED"))
     os.utime(copy, ns=(held.st_atime_ns, held.st_mtime_ns))
-    assert (copy.stat().st_ino, copy.stat().st_size, copy.stat().st_mtime_ns) == (held.st_ino, held.st_size, held.st_mtime_ns)
+    assert (copy.stat().st_ino, copy.stat().st_size, copy.stat().st_mtime_ns) == (
+        held.st_ino,
+        held.st_size,
+        held.st_mtime_ns,
+    )
     with pytest.raises(pinned.Unpinned, match="hashes to"):
         PIN.verified(config_dir)
 
 
-def test_nothing_on_path_or_in_the_persons_own_install_is_the_brains_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_nothing_on_path_or_in_the_persons_own_install_is_the_brains_claude(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # The person's claude, as Claude Code installs itself, holding the very bytes of the pin: on PATH, at
     # ~/.local/bin/claude, and in ~/.local/share/claude/versions.
     home = tmp_path / "person"
@@ -116,18 +130,26 @@ def test_a_copy_that_cannot_be_read_or_run_refuses_naming_the_install(tmp_path: 
     copy = copied(PIN.claude(config_dir), RELEASE)
     # Not a file that can be read: refused with what reading it raised, not raised as it.
     copy.chmod(0o000)
-    with pytest.raises(pinned.Unpinned, match=r"cannot be read as Claude Code .*Permission denied.*: run `hands install-brain` to fetch it again"):
+    with pytest.raises(
+        pinned.Unpinned,
+        match=r"cannot be read as Claude Code .*Permission denied.*: run `hands install-brain` to fetch it again",
+    ):
         PIN.verified(config_dir)
     # The pin's bytes, but not a file this process may run: refused, never left to fail at the spawn.
     copy.chmod(0o644)
     with pytest.raises(pinned.Unpinned) as refused:
         PIN.verified(config_dir)
-    assert str(refused.value) == f"{copy}, Claude Code {VERSION}, the brain's, cannot be run: run `hands install-brain` to fetch it again"
+    assert (
+        str(refused.value)
+        == f"{copy}, Claude Code {VERSION}, the brain's, cannot be run: run `hands install-brain` to fetch it again"
+    )
     # Where the version's directory should be, a file: the same.
     copy.unlink()
     copy.parent.rmdir()
     copy.parent.write_bytes(b"")
-    with pytest.raises(pinned.Unpinned, match=r"cannot be read as Claude Code .*Not a directory.*: run `hands install-brain`"):
+    with pytest.raises(
+        pinned.Unpinned, match=r"cannot be read as Claude Code .*Not a directory.*: run `hands install-brain`"
+    ):
         PIN.verified(config_dir)
 
 
@@ -160,28 +182,43 @@ async def releases() -> AsyncIterator[Served]:
 
 
 @pytest.mark.outside
-async def test_install_fetches_the_pinned_build_once_and_replaces_a_copy_that_is_not_it(tmp_path: Path, releases: Served) -> None:
+async def test_install_fetches_the_pinned_build_once_and_replaces_a_copy_that_is_not_it(
+    tmp_path: Path, releases: Served
+) -> None:
     config_dir = tmp_path / "brain"
     built = PIN.build(platform.machine()).name
     target = PIN.claude(config_dir)
-    assert await pinned.install(config_dir, PIN, releases.source) == pinned.Installed(target, unpinned=f"Claude Code {VERSION}, the brain's, is not installed at {target}: run `hands install-brain`")
+    assert await pinned.install(config_dir, PIN, releases.source) == pinned.Installed(
+        target, unpinned=f"Claude Code {VERSION}, the brain's, is not installed at {target}: run `hands install-brain`"
+    )
     assert releases.asked == [f"/{VERSION}/{built}/claude"]
-    assert PIN.verified(config_dir).path.read_bytes() == RELEASE and os.access(PIN.verified(config_dir).path, os.X_OK)
+    assert PIN.verified(config_dir).path.read_bytes() == RELEASE
+    assert os.access(PIN.verified(config_dir).path, os.X_OK)
     # There already, it is not fetched again.
-    assert await pinned.install(config_dir, PIN, releases.source) == pinned.Installed(PIN.claude(config_dir), unpinned=None)
+    assert await pinned.install(config_dir, PIN, releases.source) == pinned.Installed(
+        PIN.claude(config_dir), unpinned=None
+    )
     assert len(releases.asked) == 1
     # A copy that is not the pin is fetched again, whole, saying what the copy there hashed to.
     PIN.claude(config_dir).write_bytes(OTHER)
     installed = await pinned.install(config_dir, PIN, releases.source)
-    assert installed.fetched and installed.unpinned is not None and f"hashes to {hashlib.sha256(OTHER).hexdigest()}" in installed.unpinned
-    assert PIN.claude(config_dir).read_bytes() == RELEASE and len(releases.asked) == 2
+    assert installed.fetched
+    assert installed.unpinned is not None
+    assert f"hashes to {hashlib.sha256(OTHER).hexdigest()}" in installed.unpinned
+    assert PIN.claude(config_dir).read_bytes() == RELEASE
+    assert len(releases.asked) == 2
 
 
 @pytest.mark.outside
-async def test_a_download_that_is_not_the_pinned_release_is_refused_and_leaves_nothing(tmp_path: Path, releases: Served) -> None:
+async def test_a_download_that_is_not_the_pinned_release_is_refused_and_leaves_nothing(
+    tmp_path: Path, releases: Served
+) -> None:
     config_dir = tmp_path / "brain"
     other = pins.of(OTHER)
-    with pytest.raises(pinned.Uninstallable, match=f"hashes to {hashlib.sha256(RELEASE).hexdigest()}, not the {hashlib.sha256(OTHER).hexdigest()} Claude Code {other.version} is pinned to"):
+    with pytest.raises(
+        pinned.Uninstallable,
+        match=f"hashes to {hashlib.sha256(RELEASE).hexdigest()}, not the {hashlib.sha256(OTHER).hexdigest()} Claude Code {other.version} is pinned to",
+    ):
         await pinned.install(config_dir, other, releases.source)
     assert list(other.claude(config_dir).parent.iterdir()) == []
 
@@ -191,15 +228,23 @@ async def test_install_replaces_a_copy_of_the_pin_that_cannot_be_run(tmp_path: P
     config_dir = tmp_path / "brain"
     copied(PIN.claude(config_dir), RELEASE).chmod(0o644)
     installed = await pinned.install(config_dir, PIN, releases.source)
-    assert installed.unpinned is not None and installed.unpinned.endswith("cannot be run: run `hands install-brain` to fetch it again")
-    assert PIN.verified(config_dir) == PinnedClaude(PIN.claude(config_dir), VERSION) and len(releases.asked) == 1
+    assert installed.unpinned is not None
+    assert installed.unpinned.endswith("cannot be run: run `hands install-brain` to fetch it again")
+    assert PIN.verified(config_dir) == PinnedClaude(PIN.claude(config_dir), VERSION)
+    assert len(releases.asked) == 1
 
 
 @pytest.mark.outside
-async def test_two_installs_at_once_each_write_their_own_download_and_leave_the_pin(tmp_path: Path, releases: Served) -> None:
+async def test_two_installs_at_once_each_write_their_own_download_and_leave_the_pin(
+    tmp_path: Path, releases: Served
+) -> None:
     config_dir = tmp_path / "brain"
-    first, second = await asyncio.gather(pinned.install(config_dir, PIN, releases.source), pinned.install(config_dir, PIN, releases.source))
-    assert first.fetched and second.fetched and len(releases.asked) == 2
+    first, second = await asyncio.gather(
+        pinned.install(config_dir, PIN, releases.source), pinned.install(config_dir, PIN, releases.source)
+    )
+    assert first.fetched
+    assert second.fetched
+    assert len(releases.asked) == 2
     # Neither removed or renamed the other's download, and what is left is the pin alone.
     assert list(PIN.claude(config_dir).parent.iterdir()) == [PIN.claude(config_dir)]
     assert PIN.verified(config_dir) == PinnedClaude(PIN.claude(config_dir), VERSION)
@@ -223,12 +268,19 @@ async def test_install_holds_every_source_to_the_pin_and_leaves_nothing_of_one_t
     built = PIN.build(platform.machine()).name
     with pytest.raises(pinned.Uninstallable) as refused:
         await pinned.install(config_dir, PIN, serving(OTHER[:4], OTHER[4:]))
-    assert str(refused.value) == f"elsewhere:{built} hashes to {hashlib.sha256(OTHER).hexdigest()}, not the {hashlib.sha256(RELEASE).hexdigest()} Claude Code {VERSION} is pinned to"
+    assert (
+        str(refused.value)
+        == f"elsewhere:{built} hashes to {hashlib.sha256(OTHER).hexdigest()}, not the {hashlib.sha256(RELEASE).hexdigest()} Claude Code {VERSION} is pinned to"
+    )
     assert list(PIN.claude(config_dir).parent.iterdir()) == []
     # A failure the source names is its fetch's, an OSError among them, never the disk's.
     with pytest.raises(pinned.Uninstallable) as refused:
-        await pinned.install(config_dir, PIN, serving(RELEASE[:4], ConnectionResetError(54, "Connection reset by peer")))
-    assert str(refused.value) == f"could not fetch elsewhere:{built}: ConnectionResetError(54, 'Connection reset by peer')"
+        await pinned.install(
+            config_dir, PIN, serving(RELEASE[:4], ConnectionResetError(54, "Connection reset by peer"))
+        )
+    assert (
+        str(refused.value) == f"could not fetch elsewhere:{built}: ConnectionResetError(54, 'Connection reset by peer')"
+    )
     assert list(PIN.claude(config_dir).parent.iterdir()) == []
     # One it does not name is a defect, raised as itself.
     with pytest.raises(TypeError, match="a defect"):
@@ -236,7 +288,8 @@ async def test_install_holds_every_source_to_the_pin_and_leaves_nothing_of_one_t
     assert list(PIN.claude(config_dir).parent.iterdir()) == []
     # Its bytes the pin's, written in pieces, it is the brain's.
     installed = await pinned.install(config_dir, PIN, serving(RELEASE[:4], RELEASE[4:]))
-    assert installed.fetched and PIN.verified(config_dir).path.read_bytes() == RELEASE
+    assert installed.fetched
+    assert PIN.verified(config_dir).path.read_bytes() == RELEASE
 
 
 @dataclass(frozen=True)
@@ -277,7 +330,8 @@ async def test_a_stalled_download_fails_the_install_and_leaves_nothing(tmp_path:
     config_dir = tmp_path / "brain"
     with pytest.raises(pinned.Uninstallable, match="could not fetch"):
         await pinned.install(config_dir, PIN, stalling.source)
-    assert stalling.began.is_set() and list(PIN.claude(config_dir).parent.iterdir()) == []
+    assert stalling.began.is_set()
+    assert list(PIN.claude(config_dir).parent.iterdir()) == []
 
 
 @pytest.mark.outside
@@ -286,15 +340,16 @@ async def test_an_install_cut_short_leaves_nothing(tmp_path: Path, stalling: Sta
     installing = asyncio.create_task(pinned.install(config_dir, PIN, stalling.source))
     await stalling.began.wait()
     # The start of the release has reached the disk by the time it is cut short.
-    while not list(PIN.claude(config_dir).parent.glob("claude.*.partial")):
-        await asyncio.sleep(0.01)
+    assert list(PIN.claude(config_dir).parent.glob("claude.*.partial"))
     installing.cancel()
     with pytest.raises(asyncio.CancelledError):
         await installing
     assert list(PIN.claude(config_dir).parent.iterdir()) == []
 
 
-def test_install_brain_says_what_it_did_and_is_one_event_each_time(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_install_brain_says_what_it_did_and_is_one_event_each_time(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     built = PIN.build(platform.machine()).name
     home = Home(tmp_path / "home")
     target = copied(PIN.claude(home.brain), RELEASE)
@@ -302,21 +357,43 @@ def test_install_brain_says_what_it_did_and_is_one_event_each_time(tmp_path: Pat
     assert capsys.readouterr().out == f"already there: Claude Code {VERSION}, the brain's, at {target}\n"
     # A release that cannot be fetched fails the install, saying why.
     target.unlink()
-    assert main_on_fakes(["--home", str(home.root), "install-brain"], pin=PIN, release=serving(ConnectionRefusedError(61, "Connection refused"))) == 1
+    assert (
+        main_on_fakes(
+            ["--home", str(home.root), "install-brain"],
+            pin=PIN,
+            release=serving(ConnectionRefusedError(61, "Connection refused")),
+        )
+        == 1
+    )
     unfetched = capsys.readouterr().err
-    assert unfetched == f"hands install-brain: could not fetch elsewhere:{built}: ConnectionRefusedError(61, 'Connection refused')\n"
+    assert (
+        unfetched
+        == f"hands install-brain: could not fetch elsewhere:{built}: ConnectionRefusedError(61, 'Connection refused')\n"
+    )
     # One that fetches says so, and its event why the copy there was not the pin.
     unpinned = f"Claude Code {VERSION}, the brain's, is not installed at {target}: run `hands install-brain`"
     assert main_on_fakes(["--home", str(home.root), "install-brain"], pin=PIN, release=serving(RELEASE)) == 0
     assert capsys.readouterr().out == f"fetched: Claude Code {VERSION}, the brain's, at {target}\n"
     # [LAW:nothing-unseen] each install's event: the release it pins, the build of it this Mac runs, where it put it,
     # whether it fetched it, and why.
-    events = [line for line in (json.loads(line) for line in segment(home.audit, 0).read_text().splitlines()) if line.get("event") == "brain.install"]
+    events = [
+        line
+        for line in (json.loads(line) for line in segment(home.audit, 0).read_text().splitlines())
+        if line.get("event") == "brain.install"
+    ]
     assert [(event["outcome"], event["facts"]) for event in events] == [
         ("ok", {"version": VERSION, "build": built, "claude": str(target), "fetched": False, "unpinned": None}),
         ("failed", {"version": VERSION, "build": built}),
         ("ok", {"version": VERSION, "build": built, "claude": str(target), "fetched": True, "unpinned": unpinned}),
     ]
     # The failed one's command says why, in the words it said it.
-    commands = [line for line in (json.loads(line) for line in segment(home.audit, 0).read_text().splitlines()) if line.get("event") == "hands.command"]
-    assert [command["error"] for command in commands] == [None, f"exited 1: {unfetched.removeprefix('hands install-brain: ').removesuffix('\n')}", None]
+    commands = [
+        line
+        for line in (json.loads(line) for line in segment(home.audit, 0).read_text().splitlines())
+        if line.get("event") == "hands.command"
+    ]
+    assert [command["error"] for command in commands] == [
+        None,
+        f"exited 1: {unfetched.removeprefix('hands install-brain: ').removesuffix('\n')}",
+        None,
+    ]

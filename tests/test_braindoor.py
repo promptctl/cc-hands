@@ -3,26 +3,35 @@
 from pathlib import Path
 
 import pytest
-
 from conftest import new_sessions
-from hands.clock import SYSTEM
-from hands.sessions.home import Home
-from hands.brain.usage import Usage
-from hands.core.session import SessionId
-from hands.voice.player import Player
-from hands.voice.refocus import Refocus
-from hands.core.playback import Labelled
-from hands.voice.modelswitch import Switch, Switches
-from hands.voice.tool import After, Answer, Result, result_of, tool
-from hands.voice.tools import usage_tool
-from hands.voice.braindoor import Part, BrainDoor, defaulting_to_focus, brain_door
 from served import every_act, voiced
 
+from hands.brain.usage import Usage
+from hands.clock import SYSTEM
+from hands.core.playback import Labelled
+from hands.core.session import SessionId
+from hands.sessions.home import Home
+from hands.voice.braindoor import BrainDoor, Part, brain_door, defaulting_to_focus
+from hands.voice.modelswitch import Switch, Switches
+from hands.voice.player import Player
+from hands.voice.refocus import Refocus
+from hands.voice.tool import After, Answer, Result, result_of, tool
+from hands.voice.tools import usage_tool
 
-def test_the_acts_are_the_brains_tools_but_the_voices_own_and_none_says_what_only_a_voice_turn_does(tmp_path: Path) -> None:
+
+def test_the_acts_are_the_brains_tools_but_the_voices_own_and_none_says_what_only_a_voice_turn_does(
+    tmp_path: Path,
+) -> None:
     sessions, home = new_sessions(clock=SYSTEM), Home(tmp_path)
     acts = every_act(sessions, home)
-    turn = brain_door(sessions, home, Player(lambda _entry: None), Refocus(sessions, home, lambda _entry: None), lambda: None, Switches(Player(lambda _entry: None)))
+    turn = brain_door(
+        sessions,
+        home,
+        Player(lambda _entry: None),
+        Refocus(sessions, home, lambda _entry: None),
+        lambda: None,
+        Switches(Player(lambda _entry: None)),
+    )
     served = {voiced.tool.name: voiced for voiced in turn.serve(acts)}
     assert set(served) - {act.name for act in acts} == {"focus_session", "resume", "skip", "repeat", "stay_silent"}
     for act in acts:
@@ -35,15 +44,26 @@ def test_the_acts_are_the_brains_tools_but_the_voices_own_and_none_says_what_onl
 
 
 def test_a_voice_turn_refuses_a_part_for_an_act_it_is_not_served(tmp_path: Path) -> None:
-    turn = BrainDoor({"use_model": Part("silence")}, (), Home(tmp_path), lambda: None, Switches(Player(lambda _entry: None)))
+    turn = BrainDoor(
+        {"use_model": Part("silence")}, (), Home(tmp_path), lambda: None, Switches(Player(lambda _entry: None))
+    )
     with pytest.raises(ValueError, match="use_model"):
         turn.serve([])
 
 
-async def test_every_tool_a_voice_turn_serves_plays_the_working_cue_as_it_is_called_but_staying_silent(tmp_path: Path) -> None:
+async def test_every_tool_a_voice_turn_serves_plays_the_working_cue_as_it_is_called_but_staying_silent(
+    tmp_path: Path,
+) -> None:
     sessions, home = new_sessions(clock=SYSTEM), Home(tmp_path)
     cued: list[str] = []
-    turn = brain_door(sessions, home, Player(lambda _entry: None), Refocus(sessions, home, lambda _entry: None), lambda: cued.append("working"), Switches(Player(lambda _entry: None)))
+    turn = brain_door(
+        sessions,
+        home,
+        Player(lambda _entry: None),
+        Refocus(sessions, home, lambda _entry: None),
+        lambda: cued.append("working"),
+        Switches(Player(lambda _entry: None)),
+    )
     served = {name: each.tool for name, each in voiced(turn, [usage_tool(Usage(lambda: SessionId("brain")))]).items()}
     # context_usage was the one act left uncued, and is cued like every other now.
     for name, arguments in (("context_usage", {}), ("repeat", {}), ("stay_silent", {})):
@@ -70,7 +90,14 @@ def test_a_voice_turn_refuses_an_act_named_as_one_of_its_own_tools(tmp_path: Pat
         """Repeat the last command."""
         return {}
 
-    turn = brain_door(new_sessions(clock=SYSTEM), Home(tmp_path), Player(lambda _entry: None), Refocus(new_sessions(clock=SYSTEM), Home(tmp_path), lambda _entry: None), lambda: None, Switches(Player(lambda _entry: None)))
+    turn = brain_door(
+        new_sessions(clock=SYSTEM),
+        Home(tmp_path),
+        Player(lambda _entry: None),
+        Refocus(new_sessions(clock=SYSTEM), Home(tmp_path), lambda _entry: None),
+        lambda: None,
+        Switches(Player(lambda _entry: None)),
+    )
     with pytest.raises(ValueError, match="two tools of one name: repeat"):
         voiced(turn, [tool(repeat)])
 
@@ -86,7 +113,9 @@ class Hearing:
         return True
 
 
-async def test_a_switch_of_model_any_act_answers_is_said_before_it_is_answered_and_any_other_effect_is_served_as_it_was(tmp_path: Path) -> None:
+async def test_a_switch_of_model_any_act_answers_is_said_before_it_is_answered_and_any_other_effect_is_served_as_it_was(
+    tmp_path: Path,
+) -> None:
     hearing = Hearing()
 
     async def keep() -> None:
@@ -107,7 +136,8 @@ async def test_a_switch_of_model_any_act_answers_is_said_before_it_is_answered_a
     served = {each.tool.name: each.tool for each in turn.serve([tool(retune), tool(later)])}
     switched = await served["retune"].body()
     assert hearing.said == ["Switching to claude-opus-5-5. I'll be back in a few seconds."]
-    assert isinstance(switched, After) and switched.unanswered == "run"
+    assert isinstance(switched, After)
+    assert switched.unanswered == "run"
     assert result_of(switched)["said"] == hearing.said[0]
     assert await served["later"].body() == After({"done": True}, unswitched, "dropped")
     assert hearing.said == ["Switching to claude-opus-5-5. I'll be back in a few seconds."]

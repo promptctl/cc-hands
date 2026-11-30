@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import cast
 
 import numpy as np
-from numpy.typing import NDArray
 import soundfile
+from numpy.typing import NDArray
 
 RECORDINGS = Path(__file__).parent / "fixtures" / "speech"
 # As the desk's microphone hands audio over: 16 kHz, 16-bit mono.
@@ -38,14 +38,16 @@ def recording(text: str) -> Path:
 
 def audio(path: Path) -> tuple[NDArray[np.int16], int]:
     """The audio in `path` as 16-bit samples, and the rate it was sampled at."""
-    return cast(tuple[NDArray[np.int16], int], soundfile.read(path, dtype="int16"))  # pyright: ignore[reportUnknownMemberType]  (untyped in soundfile)
+    return cast(tuple[NDArray[np.int16], int], soundfile.read(path, dtype="int16"))  # (untyped in soundfile)
 
 
 def spoken(text: str) -> bytes:
     """`text` as Samantha said it, as 16 kHz mono 16-bit audio, the way the desk's microphone is heard."""
     path = recording(text)
     if not path.is_file():
-        raise FileNotFoundError(f"{text!r} has no recording at {path}: record it with `uv run python tests/speech.py {shlex.quote(text)}`")
+        raise FileNotFoundError(
+            f"{text!r} has no recording at {path}: record it with `uv run python tests/speech.py {shlex.quote(text)}`"
+        )
     samples, rate = audio(path)
     assert (rate, samples.ndim) == (RATE, 1), (path, rate, samples.shape)
     return samples.tobytes()
@@ -59,11 +61,13 @@ def record(text: str) -> Path:
     RECORDINGS.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory() as scratch:
         said = Path(scratch) / "said.wav"
-        subprocess.run(["say", "-v", "Samantha", "-o", str(said), f"--data-format=LEI16@{RATE}", text], check=True, timeout=60)
+        subprocess.run(
+            ["say", "-v", "Samantha", "-o", str(said), f"--data-format=LEI16@{RATE}", text], check=True, timeout=60
+        )
         samples, rate = audio(said)
     with soundfile.SoundFile(path, "x", samplerate=rate, channels=1, subtype="PCM_16", format="FLAC") as flac:
         flac.comment = f"say -v Samantha, macOS {platform.mac_ver()[0]}"
-        flac.write(samples)  # pyright: ignore[reportUnknownMemberType]  (untyped in soundfile)
+        flac.write(samples)  # (untyped in soundfile)
     spoken(text)
     return path
 

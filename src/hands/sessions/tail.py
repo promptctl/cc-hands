@@ -14,13 +14,36 @@ from typing import Literal, Protocol
 
 from loguru import logger
 
-from hands.core.events import CarriedOut, Continued, Interrupted, Launched, Progressed, Read, ReportedBack, Taken, Transcribed, Unqueued, Unqueuing
+from hands.core.events import (
+    CarriedOut,
+    Continued,
+    Interrupted,
+    Launched,
+    Progressed,
+    Read,
+    ReportedBack,
+    Taken,
+    Transcribed,
+    Unqueued,
+    Unqueuing,
+)
 from hands.core.progress import Doing, doing
 from hands.core.session import Instant, Membership, PromptId, SessionId
 from hands.core.skill import Skill
 from hands.core.status import Stamp
-from hands.core.turn import AgentId, AgentTask, Answering, Continuing, Interruption, Opening, Said, Step, SubagentDispatched, Turn
 from hands.core.steps import Call
+from hands.core.turn import (
+    AgentId,
+    AgentTask,
+    Answering,
+    Continuing,
+    Interruption,
+    Opening,
+    Said,
+    Step,
+    SubagentDispatched,
+    Turn,
+)
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.subagents import meta_of, started_from, subagents_of, transcript_of
 from hands.sessions.transcript import Printed, launched_of, notified_of, prompt_of, turn_record, unqueuing, written_of
@@ -177,7 +200,9 @@ class Following:
         if self.reading.turn.opening is not None:
             # Bounded: a transcript is read from its start, and every turn before the daemon attached ends here untold.
             self.ended = [*self.ended, self.reading][-KEPT:]
-        self.reading = Reading(self.reading.number + 1, Turning(mid_tool=self.reading.turn.mid_tool, typed=self.reading.turn.typed))
+        self.reading = Reading(
+            self.reading.number + 1, Turning(mid_tool=self.reading.turn.mid_tool, typed=self.reading.turn.typed)
+        )
         self.reading.turn.begin(opening)
 
     def find(self, turn: PromptId | None) -> Reading | None:
@@ -199,7 +224,14 @@ class Following:
 
     def followed(self, followed: Callable[[PromptId], bool]) -> int | None:
         """The number of the first reading kept that goes by an id of a turn hands `followed`; None for none."""
-        return next((reading.number for reading in [*self.ended, self.reading] if any(followed(prompt) for prompt in reading.ids)), None)
+        return next(
+            (
+                reading.number
+                for reading in [*self.ended, self.reading]
+                if any(followed(prompt) for prompt in reading.ids)
+            ),
+            None,
+        )
 
     def numbered(self, number: int) -> Reading | None:
         return next((reading for reading in [self.reading, *self.ended] if reading.number == number), None)
@@ -211,11 +243,19 @@ class Following:
             case "user":
                 # A record that names no prompt says nothing of which one Claude is answering.
                 was, self.asked = self.asked, prompt_of(record) or self.asked
-                return None if self.asked is None or self.asked == was else Taken(session, self.asked, _written(session, record), at)
+                return (
+                    None
+                    if self.asked is None or self.asked == was
+                    else Taken(session, self.asked, _written(session, record), at)
+                )
             case "assistant":
                 # Claude answering whatever the user's side last carried.
                 was, self.answering = self.answering, self.asked
-                return None if was is None or self.answering is None or was == self.answering else Continued(session, was, self.answering)
+                return (
+                    None
+                    if was is None or self.answering is None or was == self.answering
+                    else Continued(session, was, self.answering)
+                )
             case _:
                 # A local_command record or a mid-turn notification's attachment: Claude Code's own, written under no
                 # prompt id, and no answer of Claude's.
@@ -283,11 +323,15 @@ class Tails:
             for member in [member for member in members if self._known.status_read(member.id)]:
                 following = self._following.setdefault(member.id, Following())
                 try:
-                    await asyncio.to_thread(self._read, member.id, following, member.transcript, through, self._known.followed(member.id))
+                    await asyncio.to_thread(
+                        self._read, member.id, following, member.transcript, through, self._known.followed(member.id)
+                    )
                 except FileNotFoundError:
                     # Claude Code creates the transcript with its first record, which a session may not have written yet,
                     # and renames it as the session enters a worktree, which the hook after says, landing in moments.
-                    logger.debug(f"session {member.id} has no transcript at {member.transcript}: not written yet, or moved where its next hook will say")
+                    logger.debug(
+                        f"session {member.id} has no transcript at {member.transcript}: not written yet, or moved where its next hook will say"
+                    )
                 except OSError as error:
                     # [LAW:no-silent-failure] the offset does not move, so the same bytes are read again at the next catch-up.
                     logger.error(f"cannot read the transcript of session {member.id} from {member.transcript}: {error}")
@@ -315,7 +359,9 @@ class Tails:
             if reading is None:
                 # [LAW:no-silent-failure] the whole transcript was just read, so its turn is not in it: read again from
                 # the start of another file since, or let go of after its telling. Nothing is told rather than another turn.
-                logger.warning(f"no turn kept from {transcript} carries prompt {turn}, so there is nothing to tell of it")
+                logger.warning(
+                    f"no turn kept from {transcript} carries prompt {turn}, so there is nothing to tell of it"
+                )
                 return None
             if reading.turn.opening is None:
                 return None
@@ -339,7 +385,14 @@ class Tails:
             # report than a fresh one, and saying which it is here is what keeps the opening from being asked twice.
             standing = Answering() if heard == 0 else Continuing(heard)
             through = reading.turn.forgotten + len(untold)
-            return Telling(session, Turn(reading.turn.opening, tuple(shown), standing), reading.number, through, ending if stand_in is None else StoodIn(stand_in), transcript)
+            return Telling(
+                session,
+                Turn(reading.turn.opening, tuple(shown), standing),
+                reading.number,
+                through,
+                ending if stand_in is None else StoodIn(stand_in),
+                transcript,
+            )
 
     async def spoken(self, telling: Telling) -> None:
         """Mark what a telling held as told, on the turn it was made of, whatever has opened since, and let go of it.
@@ -362,7 +415,9 @@ class Tails:
             # [LAW:nothing-unseen] what a told turn still holds, so a session that keeps output resident is seen to; a
             # result that lands for a call let go of is never told, and a reply stood in for gives way to its record.
             stood_in = " on the hook's copy of its reply" if isinstance(telling.ends_on, StoodIn) else ""
-            logger.debug(f"session {telling.session} turn {telling.number} was told through step {telling.through}{stood_in}: let go of {let_go} steps, {waiting} of them calls with no result yet, {len(reading.turn.slots)} untold are held")
+            logger.debug(
+                f"session {telling.session} turn {telling.number} was told through step {telling.through}{stood_in}: let go of {let_go} steps, {waiting} of them calls with no result yet, {len(reading.turn.slots)} untold are held"
+            )
             reading.ended_on = telling.ends_on
             # A turn that ended has no more records coming, so told is all of it.
             following.ended = [held for held in following.ended if held is not reading]
@@ -377,7 +432,14 @@ class Tails:
         membership = self._known.membership(session)
         return None if membership is None else (membership.transcript, self._following.setdefault(session, Following()))
 
-    def _read(self, session: SessionId, following: Following, transcript: Path, through: Stamp, known: Callable[[PromptId], bool]) -> None:
+    def _read(
+        self,
+        session: SessionId,
+        following: Following,
+        transcript: Path,
+        through: Stamp,
+        known: Callable[[PromptId], bool],
+    ) -> None:
         """Raises OSError, which the caller decides what to make of: a file not written yet, or one that cannot be read.
 
         [LAW:no-ambient-temporal-coupling] `through` is stamped before the registry was asked where the transcript is, so
@@ -404,7 +466,9 @@ class Tails:
             raise
         if read.restarted is not None:
             # Reset in place: the narrator may be holding this very following while a summary comes back.
-            logger.warning(f"the transcript of session {session} at {transcript} {read.restarted}, so it is read again from its start")
+            logger.warning(
+                f"the transcript of session {session} at {transcript} {read.restarted}, so it is read again from its start"
+            )
             following.restart()
         # Read from its start: every turn before the one the file ends in is over by now.
         history = following.at.offset == 0
@@ -424,12 +488,18 @@ class Tails:
             went_on = went_on or following.reading.turn.ended is None
             # Of the last record read only: anything after what a command printed says its turn went on.
             carried = isinstance(following.reading.turn.ended, Printed)
-            heard += [(following.reading.number, event) for event in (prompted, interrupted, *_backgrounded(session, record)) if event is not None]
+            heard += [
+                (following.reading.number, event)
+                for event in (prompted, interrupted, *_backgrounded(session, record))
+                if event is not None
+            ]
         # [LAW:no-ambient-temporal-coupling] which record is the last is known only once no line is half written.
         following.printed = carried and read.unfinished
         if following.printed:
             # [LAW:nothing-unseen] the decision explained, so a command's turn told late is seen to have waited.
-            logger.debug(f"what a command of session {session} printed is followed by a line half written: its turn is carried out once that line is read and says it did not go on")
+            logger.debug(
+                f"what a command of session {session} printed is followed by a line half written: its turn is carried out once that line is read and says it did not go on"
+            )
         elif carried:
             heard += [(following.reading.number, event) for event in self._carried_out(session, following.reading)]
         # [LAW:single-enforcer] the one place a record is decided to be history: of a file read from its start, only the
@@ -445,27 +515,53 @@ class Tails:
         followed = following.followed(known)
         made = following.reading.made()
         if made and (not history or followed is not None):
-            heard.append((following.reading.number, Progressed(session, tuple(sorted(following.reading.ids)), tuple(made), self._known.now())))
-        heard += [(following.reading.number, event) for event in self._subagent_progress(session, following, transcript, history)]
+            heard.append(
+                (
+                    following.reading.number,
+                    Progressed(session, tuple(sorted(following.reading.ids)), tuple(made), self._known.now()),
+                )
+            )
+        heard += [
+            (following.reading.number, event)
+            for event in self._subagent_progress(session, following, transcript, history)
+        ]
         current, ended = following.current(), following.reading.turn.ended is not None
         if went_on and following.held:
             # [LAW:nothing-unseen] the turn held back as ended is running after all, unless a turn after it opened: so not
             # carried out either, as /goal's is not once the prompt it hands Claude is read.
-            resumed = [(number, event) for number, event in following.held if number >= current and not isinstance(event, CarriedOut)]
-            logger.info(f"the transcript of session {session} went on after the end record it was read from its start to: {len(resumed)} of {len(following.held)} events held back are heard")
+            resumed = [
+                (number, event)
+                for number, event in following.held
+                if number >= current and not isinstance(event, CarriedOut)
+            ]
+            logger.info(
+                f"the transcript of session {session} went on after the end record it was read from its start to: {len(resumed)} of {len(following.held)} events held back are heard"
+            )
             heard, following.held = [*resumed, *heard], []
+
         # A subagent started in the background in a turn before the one the file ends in may still be working, and only
         # its report says it is not: those are heard whatever turn they were read into, and the reducer drops a launch
         # from before Claude Code's last idle.
         def live_event(number: int, event: Transcribed) -> bool:
-            return not history or (followed is not None and number >= followed) or (number >= current and not ended) or isinstance(event, Launched | ReportedBack)
+            return (
+                not history
+                or (followed is not None and number >= followed)
+                or (number >= current and not ended)
+                or isinstance(event, Launched | ReportedBack)
+            )
 
         live = [event for number, event in heard if live_event(number, event)]
         if history:
-            following.held = [(number, event) for number, event in heard if number >= current and not live_event(number, event)]
+            following.held = [
+                (number, event) for number, event in heard if number >= current and not live_event(number, event)
+            ]
         if history and (heard or made):
             # [LAW:nothing-unseen] the decision explained: what was held back, and the turn the reading starts from.
-            last = f"ended, its {len(following.held)} events held back until a record says it went on" if ended else "may be running"
+            last = (
+                f"ended, its {len(following.held)} events held back until a record says it went on"
+                if ended
+                else "may be running"
+            )
             logger.info(
                 f"read the transcript of session {session} from its start: {len(heard) - len(live)} of {len(heard)} events are of turns over before hands followed it; the last goes by {sorted(following.reading.ids)} and {last}; calls that turn made before hands followed it, not heard as progress: {len(made)}"
             )
@@ -475,7 +571,9 @@ class Tails:
         if not read.unfinished:
             self._transcribed.append(Read(session, through))
 
-    def _subagent_progress(self, session: SessionId, following: Following, transcript: Path, history: bool) -> list[Progressed]:
+    def _subagent_progress(
+        self, session: SessionId, following: Following, transcript: Path, history: bool
+    ) -> list[Progressed]:
         """What each subagent of the session set out to do since its transcript was last read, said as its own.
 
         A subagent is known by the file Claude Code writes beside its transcript as it starts it. One started before
@@ -487,7 +585,9 @@ class Tails:
                 offset = _whole(transcript_of(transcript, id)) if history else 0
                 if offset:
                     # [LAW:nothing-unseen] where its work starts being heard from, and how much of it is history.
-                    logger.info(f"subagent {id} of session {session} was working before hands followed the session, so it is heard from where its transcript ends: {offset} bytes of it are history")
+                    logger.info(
+                        f"subagent {id} of session {session} was working before hands followed the session, so it is heard from where its transcript ends: {offset} bytes of it are history"
+                    )
                 following.subagents[id] = SubagentTranscript(id, Position(offset), job=offset == 0)
         progressed = list[Progressed]()
         for subagent in following.subagents.values():
@@ -503,7 +603,9 @@ class Tails:
             except (OSError, Rejected) as error:
                 # [LAW:no-silent-failure] said, and the subagent's transcript is read on from where it was: what it does
                 # next is heard, and its parent's own work is heard whatever became of this.
-                logger.error(f"what subagent {subagent.id} of session {session} set out to do cannot be told: {type(error).__name__}: {error}")
+                logger.error(
+                    f"what subagent {subagent.id} of session {session} set out to do cannot be told: {type(error).__name__}: {error}"
+                )
         return progressed
 
     def _carried_out(self, session: SessionId, reading: Reading) -> list[CarriedOut]:
@@ -518,7 +620,9 @@ class Tails:
             case ids:
                 # [LAW:no-silent-failure] which of them the command opened, nothing read says, and ending another ends
                 # the wrong turn: it waits for Claude Code's idle, as it did before this was read.
-                logger.warning(f"what a command of session {session} printed ended a turn that goes by {ids}, so which turn it ends is not known, and it is not ended")
+                logger.warning(
+                    f"what a command of session {session} printed ended a turn that goes by {ids}, so which turn it ends is not known, and it is not ended"
+                )
                 return []
 
     def _interrupted(self, session: SessionId, record: Payload) -> Interrupted | None:
@@ -526,7 +630,9 @@ class Tails:
         if prompt is None:
             # [LAW:no-silent-failure] a record that names no turn is the record of none, so the turn it stopped is told once
             # the transcript is read past the window Claude Code's idle set, without it.
-            logger.error(f"session {session} was interrupted, but the record of it names no prompt, so its turn is told without it")
+            logger.error(
+                f"session {session} was interrupted, but the record of it names no prompt, so its turn is told without it"
+            )
             return None
         # [LAW:effects-at-boundaries] stamped from the registry's one clock, as a hook is when it arrives.
         return Interrupted(session, prompt, self._known.now())
@@ -580,7 +686,13 @@ def _appended(path: Path, at: Position) -> Appended:
         found = os.fstat(file.fileno())
         identity = (found.st_dev, found.st_ino)
         size = file.seek(0, os.SEEK_END)
-        restarted: Restarted | None = "is not the file read so far" if at.file not in (None, identity) else "is shorter than what was read of it" if size < at.offset else None
+        restarted: Restarted | None = (
+            "is not the file read so far"
+            if at.file not in (None, identity)
+            else "is shorter than what was read of it"
+            if size < at.offset
+            else None
+        )
         start = at.offset if restarted is None else 0
         file.seek(start)
         raw = file.read()
@@ -598,7 +710,11 @@ def _records(lines: Iterable[bytes], whose: str) -> Iterator[Payload]:
 def _session_records(lines: Iterable[bytes], whose: str) -> Iterator[Payload | Unqueuing]:
     """Among a session's own lines, the records a turn is made of, and what each queue-operation took out of Claude
     Code's queue: a queue record is never read into a turn, only heard."""
-    return (record for record in _read_lines(lines, whose, lambda line: unqueuing(line) or turn_record(line)) if record is not None)
+    return (
+        record
+        for record in _read_lines(lines, whose, lambda line: unqueuing(line) or turn_record(line))
+        if record is not None
+    )
 
 
 def _read_lines[T](lines: Iterable[bytes], whose: str, read: Callable[[bytes], T]) -> Iterator[T]:
@@ -614,7 +730,9 @@ def _read_subagent(session: SessionId, subagent: SubagentTranscript, transcript:
     """What each call the subagent's transcript gained sets out to do. Raises OSError for a transcript that cannot be read."""
     read = _appended(transcript_of(transcript, subagent.id), subagent.at)
     if read.restarted is not None:
-        logger.warning(f"the transcript of subagent {subagent.id} of session {session} {read.restarted}, so it is read again from its start")
+        logger.warning(
+            f"the transcript of subagent {subagent.id} of session {session} {read.restarted}, so it is read again from its start"
+        )
         subagent.job, subagent.turn = True, Turning()
     subagent.at = read.at
     for record in _records(read.lines, f"subagent {subagent.id} of session {session}"):
@@ -628,7 +746,9 @@ def _read_subagent(session: SessionId, subagent: SubagentTranscript, transcript:
     return subagent.made()
 
 
-def _attributed(session: SessionId, subagent: SubagentTranscript, following: Following, transcript: Path) -> AgentTask | None:
+def _attributed(
+    session: SessionId, subagent: SubagentTranscript, following: Following, transcript: Path
+) -> AgentTask | None:
     """Who the subagent's calls are the work of; None for one nothing says the start of, which is said once, and whose
     calls are never told as another's. Raises OSError and Rejected, as `_started` does, to be asked again."""
     if subagent.agent is None:
@@ -636,7 +756,9 @@ def _attributed(session: SessionId, subagent: SubagentTranscript, following: Fol
             subagent.agent = _started(session, subagent, following, transcript)
         except Unstarted as error:
             subagent.agent = error
-            logger.error(f"what subagent {subagent.id} of session {session} sets out to do is never told: Unstarted: {error}")
+            logger.error(
+                f"what subagent {subagent.id} of session {session} sets out to do is never told: Unstarted: {error}"
+            )
     return subagent.agent if isinstance(subagent.agent, AgentTask) else None
 
 
@@ -660,22 +782,39 @@ def _started(session: SessionId, subagent: SubagentTranscript, following: Follow
             if task is None:
                 raise Unstarted(f"{meta} names subagent {parent} as its parent, whose work is told as nobody's")
             # [LAW:nothing-unseen] which said who started it.
-            logger.info(f"subagent {subagent.id} was started by subagent {parent}, so it is heard as the work of that one's job: {task.description!r}")
+            logger.info(
+                f"subagent {subagent.id} was started by subagent {parent}, so it is heard as the work of that one's job: {task.description!r}"
+            )
             return task
         case _, str() as description if description.strip():
-            logger.info(f"subagent {subagent.id} is heard as the work of the job {meta.name} names: {description.strip()!r}")
+            logger.info(
+                f"subagent {subagent.id} is heard as the work of the job {meta.name} names: {description.strip()!r}"
+            )
             return AgentTask(subagent.id, description.strip())
         case _:
             parent = following.reading.turn
-            invoked = [step for reading in (following.reading, *following.ended) for step in reading.turn.slots if isinstance(step, SubagentDispatched) and step.id == subagent.id]
-            running = [call.input for id, call in parent.calls.items() if call.tool == "Skill" and isinstance(parent.slots[parent.places[id]], str)]
+            invoked = [
+                step
+                for reading in (following.reading, *following.ended)
+                for step in reading.turn.slots
+                if isinstance(step, SubagentDispatched) and step.id == subagent.id
+            ]
+            running = [
+                call.input
+                for id, call in parent.calls.items()
+                if call.tool == "Skill" and isinstance(parent.slots[parent.places[id]], str)
+            ]
             match invoked, running:
                 case [SubagentDispatched(description=description), *_], _:
-                    logger.info(f"subagent {subagent.id} names no job, so it is heard as the work of the call whose result names it: {description!r}")
+                    logger.info(
+                        f"subagent {subagent.id} names no job, so it is heard as the work of the call whose result names it: {description!r}"
+                    )
                     return AgentTask(subagent.id, description)
                 case _, [{"skill": str() as skill, **rest}]:
                     invoked = Skill.of(skill, rest.get("args")).typed
-                    logger.info(f"subagent {subagent.id} names no job, so it is heard as the work of the one skill its parent is running: {invoked!r}")
+                    logger.info(
+                        f"subagent {subagent.id} names no job, so it is heard as the work of the one skill its parent is running: {invoked!r}"
+                    )
                     return AgentTask(subagent.id, invoked)
                 case _:
                     raise Unstarted(f"{meta} names no job, and its parent is running {len(running)} skills")
@@ -684,7 +823,10 @@ def _started(session: SessionId, subagent: SubagentTranscript, following: Follow
 def _backgrounded(session: SessionId, record: Payload) -> tuple[Launched | None, ReportedBack | None]:
     """The subagent the record says Claude started in the background, and the background task whose report it carries."""
     launched, notified = launched_of(record), notified_of(record)
-    return (None if launched is None else Launched(session, launched, _written(session, record)), None if notified is None else ReportedBack(session, notified))
+    return (
+        None if launched is None else Launched(session, launched, _written(session, record)),
+        None if notified is None else ReportedBack(session, notified),
+    )
 
 
 def _written(session: SessionId, record: Payload) -> Stamp | None:
@@ -694,7 +836,9 @@ def _written(session: SessionId, record: Payload) -> Stamp | None:
         return written_of(record)
     except Rejected as error:
         # [LAW:no-silent-failure] said, and read as no time, which opens nothing.
-        logger.error(f"a record in the transcript of session {session} has a time that cannot be read, so it is read as having none: {error}")
+        logger.error(
+            f"a record in the transcript of session {session} has a time that cannot be read, so it is read as having none: {error}"
+        )
         return None
 
 

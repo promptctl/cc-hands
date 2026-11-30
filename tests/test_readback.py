@@ -62,7 +62,9 @@ LONG = " ".join(
         (LONG.replace("run the tests", "run the unit tests"), "it now says: Then run the unit tests."),
         # Each sentence holding a change is read whole, in the draft's order, and once however many changes it holds.
         (
-            LONG.replace("Rename the", "Move the").replace("Tell me", "Please tell me").replace("it is done", "it is all done"),
+            LONG.replace("Rename the", "Move the")
+            .replace("Tell me", "Please tell me")
+            .replace("it is done", "it is all done"),
             "it now says: Move the helper in src slash auth dot py. Please tell me when it is all done.",
         ),
         # A cut inside a sentence is heard as the sentence that is left.
@@ -83,7 +85,9 @@ def test_a_long_amended_draft_is_heard_as_the_sentences_that_changed(after: str,
 
 def heard(text: str, *resolutions: Resolution) -> str:
     """A staged draft's readback as the speaker receives it, through the filter every utterance crosses."""
-    return spoken(readback(DraftStaged(SessionId("s1"), Staged(PromptText(text), resolutions), replaced=None), "cc-hands")).text
+    return spoken(
+        readback(DraftStaged(SessionId("s1"), Staged(PromptText(text), resolutions), replaced=None), "cc-hands")
+    ).text
 
 
 @pytest.mark.parametrize(
@@ -107,10 +111,16 @@ def heard(text: str, *resolutions: Resolution) -> str:
         ("echo $HOME/x a|b", "echo dollar HOME slash x a pipe b"),
         ("open parseXMLFile.ts", "open parse XML File dot ts"),
         # Prose the filter leaves alone is left alone: spelling it would only be noise.
-        ("the 2nd well-known test, e.g. at 3:30 for 1,000 users", "the 2nd well-known test, e.g. at 3:30 for 1,000 users"),
+        (
+            "the 2nd well-known test, e.g. at 3:30 for 1,000 users",
+            "the 2nd well-known test, e.g. at 3:30 for 1,000 users",
+        ),
         # Line breaks are words, so a list, a fence or a quote in a draft is heard as typed, not as its shape.
         ("steps:\n1. fix src/a.py\n2. run it", "steps: a line break 1. fix src slash a dot py a line break 2. run it"),
-        ("fix it\n```\nx\n```", "fix it a line break backtick backtick backtick a line break x a line break backtick backtick backtick"),
+        (
+            "fix it\n```\nx\n```",
+            "fix it a line break backtick backtick backtick a line break x a line break backtick backtick backtick",
+        ),
         ("run x\n\n> quoted", "run x a line break a line break greater than quoted"),
     ],
 )
@@ -130,11 +140,17 @@ def test_a_draft_is_heard_as_what_will_be_typed(draft: str, said: str) -> None:
     ],
 )
 def test_a_resolution_is_heard_as_the_exact_token_it_resolved_to(meant: str, said: str) -> None:
-    assert heard("use it", Resolution("the helper", meant)) == f"Draft for cc-hands, reading 'the helper' as {said}: use it"
+    assert (
+        heard("use it", Resolution("the helper", meant))
+        == f"Draft for cc-hands, reading 'the helper' as {said}: use it"
+    )
 
 
 def test_an_amended_path_is_heard_whole() -> None:
-    assert spoken(amended("fix src/auth.py", "fix lib/auth.py")).text == "New draft for cc-hands: fix lib slash auth dot py"
+    assert (
+        spoken(amended("fix src/auth.py", "fix lib/auth.py")).text
+        == "New draft for cc-hands: fix lib slash auth dot py"
+    )
     assert spoken(amended(LONG, LONG.replace("src/auth.py", "lib/auth.py"))).text == (
         "In the draft for cc-hands, it now says: Rename the helper in lib slash auth dot py."
     )
@@ -145,10 +161,29 @@ def test_an_amended_path_is_heard_whole() -> None:
 @pytest.mark.parametrize(
     "token",
     [
-        "src/auth.py", "user_id", "HTTP2Handler", "~/code/cc-hands", "a+b@c:d", "tokenHelper", "a1b2c3d4",
-        "Xyzabcdefghijklmnop12", "build/a1b2c3d.js", "session sessionBase64encoder.ts", "--max-count=5",
-        "0f8fad5b-d9cb-469f-a165-70867728950e", "request abcDEF123456xyz", "https://x.com/a.py", "foo.d.ts",
-        "```", "a|b", "foo.bar()", "`src/auth.py`", "| a | b |", "**bold**", "<https://x.com>", "[a](b.md)",
+        "src/auth.py",
+        "user_id",
+        "HTTP2Handler",
+        "~/code/cc-hands",
+        "a+b@c:d",
+        "tokenHelper",
+        "a1b2c3d4",
+        "Xyzabcdefghijklmnop12",
+        "build/a1b2c3d.js",
+        "session sessionBase64encoder.ts",
+        "--max-count=5",
+        "0f8fad5b-d9cb-469f-a165-70867728950e",
+        "request abcDEF123456xyz",
+        "https://x.com/a.py",
+        "foo.d.ts",
+        "```",
+        "a|b",
+        "foo.bar()",
+        "`src/auth.py`",
+        "| a | b |",
+        "**bold**",
+        "<https://x.com>",
+        "[a](b.md)",
     ],
 )
 def test_the_speaker_filter_leaves_a_spelled_token_as_written(token: str) -> None:

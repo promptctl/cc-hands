@@ -4,10 +4,9 @@ Free plan's 5 macOS runners at once, whose shards are every number of their list
 from pathlib import Path
 from typing import Any
 
+import offline
 import pytest
 import yaml
-
-import offline
 
 ROOT = Path(__file__).parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -33,7 +32,9 @@ def legs(job: dict[str, Any]) -> int:
     return count
 
 
-@pytest.mark.parametrize("workflow, job", [(file, job) for file in ("test.yml", "release.yml") for job in jobs_of(file)])
+@pytest.mark.parametrize(
+    ("workflow", "job"), [(file, job) for file in ("test.yml", "release.yml") for job in jobs_of(file)]
+)
 def test_every_job_a_prs_or_a_releases_run_has_is_bounded_at_5_minutes(workflow: str, job: str) -> None:
     assert jobs_of(workflow)[job]["timeout-minutes"] == 5
 
@@ -50,7 +51,7 @@ def test_a_shard_list_is_every_number_from_one_to_its_length_once() -> None:
         assert shards == list(range(1, len(shards) + 1))
 
 
-@pytest.mark.parametrize("workflow, verdict", [("test.yml", "test"), ("outside.yml", "outside")])
+@pytest.mark.parametrize(("workflow", "verdict"), [("test.yml", "test"), ("outside.yml", "outside")])
 def test_the_verdict_job_waits_for_every_other_job(workflow: str, verdict: str) -> None:
     jobs = jobs_of(workflow)
     needs = jobs[verdict]["needs"]

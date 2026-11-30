@@ -94,7 +94,9 @@ def parse_typed(body: bytes) -> str:
             raise Rejected("words typed are {text}, with something in it")
 
 
-def conversation_routes(clock: Clock, conversation: Conversation, typed: Callable[[str], Awaitable[None]], key: str, record: Record) -> list[web.RouteDef]:
+def conversation_routes(
+    clock: Clock, conversation: Conversation, typed: Callable[[str], Awaitable[None]], key: str, record: Record
+) -> list[web.RouteDef]:
     """The page, the read of the conversation, and the words typed into it.
 
     [LAW:nothing-unseen] each read is one `conversation.read` event, how long it waited and how many moments it gave;
@@ -133,7 +135,11 @@ def conversation_routes(clock: Clock, conversation: Conversation, typed: Callabl
         await typed(text)
         return web.Response(status=202)
 
-    return [web.get("/conversation", shown), web.get("/conversation/moments", read), web.post("/conversation/typed", sent)]
+    return [
+        web.get("/conversation", shown),
+        web.get("/conversation/moments", read),
+        web.post("/conversation/typed", sent),
+    ]
 
 
 def _shown(moment: Moment) -> dict[str, str]:

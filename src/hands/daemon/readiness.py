@@ -24,18 +24,18 @@ from typing import get_args
 from hands.brain import configdir, pinned
 from hands.brain.configdir import Unstartable
 from hands.core.effects import Fritter
-from hands.core.stopfailure import LOGIN_EXPIRY, LOGIN_RENEWAL
 from hands.core.reach import Unwrapped, through, writer
-from hands.core.tmux import Behind, Keyboard, NotInTmux, Pane, PaneUnread
 from hands.core.session import Membership, Runnable
+from hands.core.stopfailure import LOGIN_EXPIRY, LOGIN_RENEWAL
+from hands.core.tmux import Behind, Keyboard, NotInTmux, Pane, PaneUnread
 from hands.daemon.backend import backend as resolve
 from hands.daemon.config import Claude, load
 from hands.daemon.preflight import Refused, Startable, beside, preflight
 from hands.sessions import child, heartbeat, liveness, wrapper
 from hands.sessions.child import Children
-from hands.sessions.hookconfig import PLUGIN_ID
 from hands.sessions.files import Unread
 from hands.sessions.home import Home
+from hands.sessions.hookconfig import PLUGIN_ID
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import Processes, TerminalProcess, TerminalProcesses, Undescribed, terminal_processes
 from hands.voice import backends
@@ -88,23 +88,51 @@ VERSION_TIMEOUT_SECONDS = 30.0
 INSTALL_CLAUDE = "`curl -fsSL https://claude.ai/install.sh | bash`"
 
 
-def check(children: Children, processes: Processes, home: Home, path: str, granted: bool, reached: Finding, running: Finding, keyboards: Keyboards) -> list[Finding]:
+def check(
+    children: Children,
+    processes: Processes,
+    home: Home,
+    path: str,
+    granted: bool,
+    reached: Finding,
+    running: Finding,
+    keyboards: Keyboards,
+) -> list[Finding]:
     """Every step, in the README's order. `path` is the PATH sessions are started from; `granted`, this terminal's grant;
     `reached`, whether the brain has its login; `running`, whether hands is up; `keyboards`, what
     reads the tmux pane in front of each running session."""
     # [LAW:dataflow-not-control-flow] every step is looked at every time: one that is missing hides none after it.
-    return [claude(path), portaudio(), tmux(path), installed(children, path), shim(home, path), plugin(children, home, path), reached, grant(granted), running, sessions(processes, home, path, keyboards)]
+    return [
+        claude(path),
+        portaudio(),
+        tmux(path),
+        installed(children, path),
+        shim(home, path),
+        plugin(children, home, path),
+        reached,
+        grant(granted),
+        running,
+        sessions(processes, home, path, keyboards),
+    ]
 
 
 def claude(path: str) -> Finding:
     """Whether this PATH has a Claude Code of its own, apart from any hands shim, installed as its installer puts it."""
     match claude_code(wrapper.real_claude(path)):
         case Uninstalled() as uninstalled:
-            return Missing(uninstalled.step, f"no Claude Code that hands can join its sessions of: {uninstalled.detail}", uninstalled.fix)
+            return Missing(
+                uninstalled.step,
+                f"no Claude Code that hands can join its sessions of: {uninstalled.detail}",
+                uninstalled.fix,
+            )
         case executable:
             # [LAW:one-source-of-truth] its version is the part of its path that the sessions' match blanks as one. A path
             # that names none is said in full beneath the line.
-            blanked = (part for part, kept in zip(reversed(executable.parts), reversed(_unversioned(executable)), strict=True) if kept is None)
+            blanked = (
+                part
+                for part, kept in zip(reversed(executable.parts), reversed(_unversioned(executable)), strict=True)
+                if kept is None
+            )
             named = next((f"Claude Code {part}" for part in blanked), "Claude Code")
             return Ready(named, f"Claude Code is installed: {executable}")
 
@@ -114,7 +142,11 @@ def portaudio() -> Finding:
     try:
         import pyaudio
     except ImportError as error:
-        return Missing("PortAudio missing", f"PyAudio cannot load PortAudio ({error}), so hands cannot open the microphone", "`brew install portaudio`, with Homebrew from https://brew.sh")
+        return Missing(
+            "PortAudio missing",
+            f"PyAudio cannot load PortAudio ({error}), so hands cannot open the microphone",
+            "`brew install portaudio`, with Homebrew from https://brew.sh",
+        )
     return Ready("PortAudio", f"PortAudio is there for the microphone: {pyaudio.get_portaudio_version_text()}")
 
 
@@ -122,7 +154,11 @@ def tmux(path: str) -> Finding:
     """Whether this PATH has the tmux the brain runs in."""
     found = shutil.which("tmux", path=path)
     if found is None:
-        return Missing("tmux missing", "this PATH has no tmux, so the brain cannot start: it runs in a tmux session of its own", "`brew install tmux`")
+        return Missing(
+            "tmux missing",
+            "this PATH has no tmux, so the brain cannot start: it runs in a tmux session of its own",
+            "`brew install tmux`",
+        )
     return Ready("tmux", f"tmux is there for the brain to run in: {found}")
 
 
@@ -156,13 +192,24 @@ def installed(children: Children, path: str) -> Finding:
     if shim is None or Path(shim).parent != Path(found).parent:
         return Missing(
             "`hands-shim` not beside `hands` on PATH",
-            f"`hands` on this PATH, {found}, has no `hands-shim` beside it, so Claude Code cannot run the plugin's hooks and no session gets them" + ("" if shim is None else f" (the one on PATH is {shim}, another install's)"),
+            f"`hands` on this PATH, {found}, has no `hands-shim` beside it, so Claude Code cannot run the plugin's hooks and no session gets them"
+            + ("" if shim is None else f" (the one on PATH is {shim}, another install's)"),
             "install this hands again: `hands update`",
         )
-    return Ready(f"{this} on PATH", f"`hands` on this PATH is {found}, {this}: Claude Code runs its `hands-shim` for the plugin in every session")
+    return Ready(
+        f"{this} on PATH",
+        f"`hands` on this PATH is {found}, {this}: Claude Code runs its `hands-shim` for the plugin in every session",
+    )
 
 
-def configured(children: Children, home: Home, pin: pinned.Pin, machine: configdir.Machine, environment: Mapping[str, str], running: heartbeat.Verdict) -> Finding:
+def configured(
+    children: Children,
+    home: Home,
+    pin: pinned.Pin,
+    machine: configdir.Machine,
+    environment: Mapping[str, str],
+    running: heartbeat.Verdict,
+) -> Finding:
     """Whether hands would start on its settings and its home's files, its brain on `pin`, and the brain has the login it
     reaches its model with: as the brain of `running`, hands' heartbeat now, last said of it, where it said it expired."""
     try:
@@ -170,7 +217,11 @@ def configured(children: Children, home: Home, pin: pinned.Pin, machine: configd
     except Rejected as error:
         # The refusal names the file and what is wrong with it, so it is the detail, beside every other refusal of the
         # start, each naming its own fix, and the line names the file to mend.
-        return Missing("settings unreadable", f"hands cannot read its settings: {'; '.join(beside(preflight(home, pin, machine, environment), error))}", f"correct {home.config}")
+        return Missing(
+            "settings unreadable",
+            f"hands cannot read its settings: {'; '.join(beside(preflight(home, pin, machine, environment), error))}",
+            f"correct {home.config}",
+        )
     # [LAW:single-enforcer] the start's own preflight, so what a start would refuse is said here in its words, every
     # refusal at once, and the login beside them wherever the brain's own config directory runs one.
     checked = preflight(home, pin, machine, environment)
@@ -191,7 +242,14 @@ def configured(children: Children, home: Home, pin: pinned.Pin, machine: configd
             return unstartable("; ".join(refusals))
 
 
-def _login(children: Children, llm: Claude, home: Home, environment: Mapping[str, str], brain: Runnable, running: heartbeat.Verdict) -> Ready | Missing:
+def _login(
+    children: Children,
+    llm: Claude,
+    home: Home,
+    environment: Mapping[str, str],
+    brain: Runnable,
+    running: heartbeat.Verdict,
+) -> Ready | Missing:
     """The brain's login: expired, where the brain of hands running now last said so, which no Claude Code is started to learn;
     else as its Claude Code says it. Its `claude auth status` says only that it holds a token, not that the token works,
     and a brain that has said nothing of its login has shown nothing of it."""
@@ -200,7 +258,9 @@ def _login(children: Children, llm: Claude, home: Home, environment: Mapping[str
     return _reached(children, llm, home, environment, brain)
 
 
-def _reached(children: Children, llm: Claude, home: Home, environment: Mapping[str, str], brain: Runnable) -> Ready | Missing:
+def _reached(
+    children: Children, llm: Claude, home: Home, environment: Mapping[str, str], brain: Runnable
+) -> Ready | Missing:
     try:
         reached: Ready | Missing = reaching(resolve(children, llm, home, environment, brain))
     except Rejected as error:
@@ -216,7 +276,10 @@ def _reached(children: Children, llm: Claude, home: Home, environment: Mapping[s
 
 def reaching(reached: backends.ClaudeCodeBackend) -> Ready:
     """What a brain that has its login reaches, and the Claude Code it runs."""
-    return Ready(f"brain logged in as {reached.account}", f"the brain is logged in as {reached.account}, and reaches {reached.model} on Claude Code {reached.brain.claude.version}, hands' own copy: {reached.brain.claude.path}")
+    return Ready(
+        f"brain logged in as {reached.account}",
+        f"the brain is logged in as {reached.account}, and reaches {reached.model} on Claude Code {reached.brain.claude.version}, hands' own copy: {reached.brain.claude.path}",
+    )
 
 
 def unstartable(reason: str) -> Missing:
@@ -255,17 +318,26 @@ def plugin_environment(home: Home, caller: Mapping[str, str]) -> dict[str, str]:
     none of the user's plugins. Not a session to the shim, since nothing here is a terminal, so the shim runs the real claude.
     """
     brain = "CLAUDE_CONFIG_DIR" in caller and config_dir(caller, Path.cwd()) == Path(os.path.realpath(home.brain))
-    return {**{name: value for name, value in caller.items() if not (brain and name == "CLAUDE_CONFIG_DIR")}, **wrapper.EVERY_RUN}
+    return {
+        **{name: value for name, value in caller.items() if not (brain and name == "CLAUDE_CONFIG_DIR")},
+        **wrapper.EVERY_RUN,
+    }
 
 
 def plugin(children: Children, home: Home, path: str) -> Finding:
     """Whether Claude Code, as `claude` on this PATH runs it, has hands' plugin installed and enabled."""
     # [LAW:one-source-of-truth] Claude Code is asked, never its files read: where it keeps its plugins is its own.
-    match _text(children.run_blocking(*PLUGIN_LIST, env={**plugin_environment(home, os.environ), "PATH": path}, limit=LIST_TIMEOUT_SECONDS)):
+    match _text(
+        children.run_blocking(
+            *PLUGIN_LIST, env={**plugin_environment(home, os.environ), "PATH": path}, limit=LIST_TIMEOUT_SECONDS
+        )
+    ):
         case str() as listed:
             return plugin_listed(listed)
         case Unasked(why=why):
-            return Unknown("plugin", f"cannot ask `claude plugin list` whether the plugin {PLUGIN_ID} is installed: it {why}")
+            return Unknown(
+                "plugin", f"cannot ask `claude plugin list` whether the plugin {PLUGIN_ID} is installed: it {why}"
+            )
 
 
 @dataclass(frozen=True)
@@ -302,9 +374,16 @@ def plugin_listed(raw: str) -> Finding:
     except Rejected as error:
         return Unknown("plugin", f"`claude plugin list --json` printed what hands cannot read: {error}")
     if True in everywhere:
-        return Ready("plugin installed", f"the plugin {PLUGIN_ID} is installed and enabled for every session: a session started since, or reloaded with /reload-plugins, joins hands")
+        return Ready(
+            "plugin installed",
+            f"the plugin {PLUGIN_ID} is installed and enabled for every session: a session started since, or reloaded with /reload-plugins, joins hands",
+        )
     if everywhere:
-        return Missing("plugin disabled", f"the plugin {PLUGIN_ID} is disabled, so no session joins hands", f"`claude plugin enable --scope user {PLUGIN_ID}`, then /reload-plugins in each running session")
+        return Missing(
+            "plugin disabled",
+            f"the plugin {PLUGIN_ID} is disabled, so no session joins hands",
+            f"`claude plugin enable --scope user {PLUGIN_ID}`, then /reload-plugins in each running session",
+        )
     return Missing(
         "plugin not installed globally",
         f"the plugin {PLUGIN_ID} is not installed for every session, so only the sessions of a project it is installed in join hands",
@@ -328,11 +407,21 @@ def shim(home: Home, path: str) -> Finding:
     refritter = "`hands install-fritter`"
     match None if claude is None else wrapper.shim_of(claude):
         case None:
-            return Missing("claude shim not first on PATH", f"`claude` on this PATH is {found or 'nothing'}, not hands' shim, so no session started from it can be typed into", fix)
+            return Missing(
+                "claude shim not first on PATH",
+                f"`claude` on this PATH is {found or 'nothing'}, not hands' shim, so no session started from it can be typed into",
+                fix,
+            )
         case Unread(reason=reason):
-            return Unknown("claude shim", f"cannot tell whether `claude` on this PATH, {found}, is hands' shim: {reason}")
+            return Unknown(
+                "claude shim", f"cannot tell whether `claude` on this PATH, {found}, is hands' shim: {reason}"
+            )
         case wrapper.Stale():
-            return Missing("claude shim out of date", f"`claude` on this PATH is hands' shim, {found}, but not the one this hands writes", refritter)
+            return Missing(
+                "claude shim out of date",
+                f"`claude` on this PATH is hands' shim, {found}, but not the one this hands writes",
+                refritter,
+            )
         case wrapper.Shim(fritter=runs) if not os.access(runs, os.X_OK):
             return Missing(
                 "claude shim's fritter missing",
@@ -345,16 +434,28 @@ def shim(home: Home, path: str) -> Finding:
             try:
                 current = wrapper.carried(runs)
             except OSError as error:
-                return Unknown("claude shim", f"cannot tell whether {runs} is the fritter this hands carries, {carried}: {error}")
+                return Unknown(
+                    "claude shim", f"cannot tell whether {runs} is the fritter this hands carries, {carried}: {error}"
+                )
             if not current:
-                return Missing("claude shim's fritter out of date", f"`claude` on this PATH is hands' shim, {found}, but its fritter {runs} is not the one this hands carries, {carried}", refritter)
-            return Ready("claude shim first on PATH", f"`claude` on this PATH is hands' shim, {found}: every interactive session started from it can be typed into")
+                return Missing(
+                    "claude shim's fritter out of date",
+                    f"`claude` on this PATH is hands' shim, {found}, but its fritter {runs} is not the one this hands carries, {carried}",
+                    refritter,
+                )
+            return Ready(
+                "claude shim first on PATH",
+                f"`claude` on this PATH is hands' shim, {found}: every interactive session started from it can be typed into",
+            )
 
 
 def grant(granted: bool) -> Ready | Missing:
     """Whether this terminal's app may show hands the keys typed in other apps."""
     if granted:
-        return Ready("Input Monitoring granted", "this terminal has the Input Monitoring grant, so hands run here hears the talk key (Right Shift)")
+        return Ready(
+            "Input Monitoring granted",
+            "this terminal has the Input Monitoring grant, so hands run here hears the talk key (Right Shift)",
+        )
     return Missing(
         "no Input Monitoring grant",
         "this terminal has no Input Monitoring grant, so hands run here cannot hear the talk key (Right Shift)",
@@ -434,7 +535,9 @@ def claude_code(claude: Path | None) -> Path | Uninstalled:
     """The executable a session of the real `claude` on PATH runs as."""
     install = f"Claude Code's installer puts it in: {INSTALL_CLAUDE}"
     if claude is None:
-        return Uninstalled("Claude Code not installed", "this PATH has no `claude` of its own, apart from any hands shim", install)
+        return Uninstalled(
+            "Claude Code not installed", "this PATH has no `claude` of its own, apart from any hands shim", install
+        )
     executable = claude.resolve()
     try:
         with executable.open("rb") as start:
@@ -459,7 +562,12 @@ def config_dir(environment: Mapping[str, str], cwd: Path) -> Path:
 
 
 def unjoined(
-    home: Home, claude: Path, config: Path, terminals: TerminalProcesses, members: Collection[int], interactive: Callable[[TerminalProcess], bool | Undescribed | None]
+    home: Home,
+    claude: Path,
+    config: Path,
+    terminals: TerminalProcesses,
+    members: Collection[int],
+    interactive: Callable[[TerminalProcess], bool | Undescribed | None],
 ) -> Unrecorded:
     """The sessions at a terminal under `config` that no running membership names: started before the plugin, and not
     reloaded since.
@@ -498,9 +606,18 @@ def unjoined(
     told = [(process, interactive(process)) for process in runs]
     described = [(process, reads) for process, reads in told if isinstance(reads, bool)]
     # [LAW:one-source-of-truth] a session is what the shim would run as one, by the shim's own test.
-    ran: list[tuple[TerminalProcess, wrapper.Run]] = [(process, wrapper.run(process.arguments, reads)) for process, reads in described]
+    ran: list[tuple[TerminalProcess, wrapper.Run]] = [
+        (process, wrapper.run(process.arguments, reads)) for process, reads in described
+    ]
     return Unrecorded(
-        [Unjoined(process, wrapped if (wrapped := by_pid.get(process.parent)) and programs[wrapped.pid] == fritter else None) for process, why in ran if why == "session"],
+        [
+            Unjoined(
+                process,
+                wrapped if (wrapped := by_pid.get(process.parent)) and programs[wrapped.pid] == fritter else None,
+            )
+            for process, why in ran
+            if why == "session"
+        ],
         Counter(why for _, why in ran if why != "session"),
         [
             *(each for each in terminals.unread if each.pid not in members and not runs_claude(each.parent)),
@@ -532,30 +649,61 @@ def sessions_found(
     sessions at a terminal hands has no record of, and the tmux pane in front of each session, by its pid."""
     match unrecorded:
         case Unfindable(said):
-            unjoined, unread, beside = [], [Unknown(SESSIONS, f"a session hands has no record of cannot be found: {said}")], ""
+            unjoined, unread, beside = (
+                [],
+                [Unknown(SESSIONS, f"a session hands has no record of cannot be found: {said}")],
+                "",
+            )
         case Unrecorded(sessions, others, undescribed):
             # [LAW:nothing-unseen] a claude at a terminal set aside as no session is counted by why, so none goes unseen;
             # nor does a process the kernel would not describe, which may be a session.
             counts = ", ".join(f"{why} {others[why]}" for why in get_args(wrapper.NotASession))
-            unjoined, beside = [_unjoined(session, keyboards[session.process.pid]) for session in sessions], f", runs of claude at a terminal that are none: {counts}"
+            unjoined, beside = (
+                [_unjoined(session, keyboards[session.process.pid]) for session in sessions],
+                f", runs of claude at a terminal that are none: {counts}",
+            )
             said = ", ".join(f"pid {each.pid} ({each.call}: {os.strerror(each.errno)})" for each in undescribed)
-            unread = [Unknown(SESSIONS, f"the kernel would not describe these processes at a terminal, so whether any is a session hands has no record of is unknown: {said}")] if undescribed else []
+            unread = (
+                [
+                    Unknown(
+                        SESSIONS,
+                        f"the kernel would not describe these processes at a terminal, so whether any is a session hands has no record of is unknown: {said}",
+                    )
+                ]
+                if undescribed
+                else []
+            )
     reached = [*(_typable(member, listening, keyboards[member.pid]) for member in running), *unjoined]
-    files = [Missing(str(file.path), f"{file.path} names no session hands can read ({file.error})", "hands run removes it") for file in unreadable]
+    files = [
+        Missing(str(file.path), f"{file.path} names no session hands can read ({file.error})", "hands run removes it")
+        for file in unreadable
+    ]
     lines = [*reached, *files, *unread]
     # [LAW:nothing-unseen] each session is said under what it is to hands, one that is typed into with the way it is.
-    headed = ((Missing, "hands cannot reach these"), (Unknown, "whether hands can reach these is unknown"), (Ready, "these are typed into"))
+    headed = (
+        (Missing, "hands cannot reach these"),
+        (Unknown, "whether hands can reach these is unknown"),
+        (Ready, "these are typed into"),
+    )
     grouped = [(kind, heading, [line.said for line in lines if type(line) is kind]) for kind, heading in headed]
-    said = f"running sessions hands knows of: {len(running)}{beside}" + "".join(f"\n  {heading}:" + "".join(f"\n    {line}" for line in group) for _, heading, group in grouped if group)
+    said = f"running sessions hands knows of: {len(running)}{beside}" + "".join(
+        f"\n  {heading}:" + "".join(f"\n    {line}" for line in group) for _, heading, group in grouped if group
+    )
     # [LAW:no-silent-failure] the step is the worst any session is to hands: one that could not be looked for is never taken for none.
     # Its line counts sessions, so a file that names none, or a look for sessions that could not be made, is counted apart.
     unreached = [line for line in reached if isinstance(line, Missing)]
     if unreached or files:
-        named = [*([f"{_counted(len(unreached), 'session')} unreachable"] if unreached else []), *([f"{_counted(len(files), 'membership file')} unreadable"] if files else [])]
+        named = [
+            *([f"{_counted(len(unreached), 'session')} unreachable"] if unreached else []),
+            *([f"{_counted(len(files), 'membership file')} unreadable"] if files else []),
+        ]
         return Missing(", ".join(named), said, _for_each([*unreached, *files]))
     unsure = [line for line in reached if isinstance(line, Unknown)]
     if unsure or unread:
-        named = [*([f"{_counted(len(unsure), 'session')} unknown"] if unsure else []), *(["unrecorded sessions unknown"] if unread else [])]
+        named = [
+            *([f"{_counted(len(unsure), 'session')} unknown"] if unsure else []),
+            *(["unrecorded sessions unknown"] if unread else []),
+        ]
         return Unknown(", ".join(named), said)
     return Ready(f"{_counted(len(reached), 'running session')} reachable" if reached else "no running sessions", said)
 
@@ -580,9 +728,15 @@ def _unjoined(session: Unjoined, pane: Keyboard) -> Missing:
         case TerminalProcess() | Pane():
             return Missing(step, f"{where}, so it cannot be reached", "/reload-plugins in it")
         case Behind(pane=behind):
-            return Missing(step, f"{where}, started outside fritter, {_behind(behind)}, so it cannot be typed into", f"{_FRONT}, then /reload-plugins in it")
+            return Missing(
+                step,
+                f"{where}, started outside fritter, {_behind(behind)}, so it cannot be typed into",
+                f"{_FRONT}, then /reload-plugins in it",
+            )
         case NotInTmux():
-            return Missing(step, f"{where}, started outside fritter and in no tmux pane, so it cannot be typed into", _RESTART)
+            return Missing(
+                step, f"{where}, started outside fritter and in no tmux pane, so it cannot be typed into", _RESTART
+            )
         case PaneUnread(reason):
             return Missing(
                 step,
@@ -604,7 +758,11 @@ def _typable(member: Membership, listening: Collection[Path], pane: Keyboard) ->
     # [LAW:single-enforcer] a session's reach is judged by the writer that would type into it, and by no other test.
     match writer(member, pane):
         case Fritter(socket) if socket not in listening:
-            return Missing(where, f"{where} has lost its fritter, whose socket {socket} is gone, so it cannot be typed into", _RESTART)
+            return Missing(
+                where,
+                f"{where} has lost its fritter, whose socket {socket} is gone, so it cannot be typed into",
+                _RESTART,
+            )
         case Fritter():
             return Ready(where, f"{where} is typed into through its fritter")
         case Pane(id=id):
@@ -612,8 +770,19 @@ def _typable(member: Membership, listening: Collection[Path], pane: Keyboard) ->
         case Unwrapped(pane=missing):
             match missing:
                 case Behind(pane=behind):
-                    return Missing(where, f"{where} was started outside fritter, {_behind(behind)}, so it cannot be typed into", f"{_FRONT}, or {_RESTART}")
+                    return Missing(
+                        where,
+                        f"{where} was started outside fritter, {_behind(behind)}, so it cannot be typed into",
+                        f"{_FRONT}, or {_RESTART}",
+                    )
                 case NotInTmux():
-                    return Missing(where, f"{where} was started outside fritter and runs in no tmux pane, so it cannot be typed into", _RESTART)
+                    return Missing(
+                        where,
+                        f"{where} was started outside fritter and runs in no tmux pane, so it cannot be typed into",
+                        _RESTART,
+                    )
                 case PaneUnread(reason):
-                    return Unknown(where, f"{where} was started outside fritter, and which tmux pane it runs in could not be read, so whether it can be typed into is unknown: {reason}")
+                    return Unknown(
+                        where,
+                        f"{where} was started outside fritter, and which tmux pane it runs in could not be read, so whether it can be typed into is unknown: {reason}",
+                    )

@@ -1,17 +1,15 @@
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 
-
 import pytest
 from aiohttp import web
-
-from hands.virtualclock import VirtualClock
 from fakechildren import exited
+
 from hands.sessions.child import Captured, Kill, Killed, Limit, NeverStarted, Outcome, Ran
 from hands.sessions.wide import WideEvent
 from hands.spotify import TELL_SECONDS, Catalogue, Credentials, Missing, Player, Refused, credentials, link
-from hands.voice.tool import Body, Result, audited
 from hands.virtualclock import VirtualClock
+from hands.voice.tool import Body, Result, audited
 from hands.voice.tools import spotify_tools
 
 TRACK = "4uLU6hMCjMI75M1A2tKUQC"
@@ -19,7 +17,7 @@ PLAYLIST = "37i9dQZF1DXcBWIGoYBM5M"
 
 
 @pytest.mark.parametrize(
-    "text, uri",
+    ("text", "uri"),
     [
         (f"spotify:track:{TRACK}", f"spotify:track:{TRACK}"),
         (f"  spotify:playlist:{PLAYLIST}\n", f"spotify:playlist:{PLAYLIST}"),
@@ -59,29 +57,54 @@ def printed(text: str) -> Outcome:
 
 
 def tools(tell: Osascript, catalogue: Catalogue | None = None) -> dict[str, Body[Result]]:
-    return {tool.name: tool.body for tool in spotify_tools(Player(tell), catalogue or Catalogue(Missing("none here"), VirtualClock()))}
+    return {
+        tool.name: tool.body
+        for tool in spotify_tools(Player(tell), catalogue or Catalogue(Missing("none here"), VirtualClock()))
+    }
 
 
 async def test_now_playing_reads_the_track_spotify_is_on() -> None:
-    tell = Osascript(printed("\x1f".join(["playing", "Paranoid Android", "Radiohead", "OK Computer", f"spotify:track:{TRACK}", "61", "386"])))
+    tell = Osascript(
+        printed(
+            "\x1f".join(
+                ["playing", "Paranoid Android", "Radiohead", "OK Computer", f"spotify:track:{TRACK}", "61", "386"]
+            )
+        )
+    )
     assert await tools(tell)["spotify_now_playing"]() == {
-        "state": "playing", "track": "Paranoid Android", "artist": "Radiohead", "album": "OK Computer", "link": f"spotify:track:{TRACK}", "position_seconds": 61, "duration_seconds": 386,
+        "state": "playing",
+        "track": "Paranoid Android",
+        "artist": "Radiohead",
+        "album": "OK Computer",
+        "link": f"spotify:track:{TRACK}",
+        "position_seconds": 61,
+        "duration_seconds": 386,
     }
 
 
 async def test_now_playing_leaves_out_what_an_episode_or_an_ad_has_none_of() -> None:
     tell = Osascript(printed("\x1f".join(["playing", "Episode 12", "", "", f"spotify:episode:{TRACK}", "5", "3000"])))
-    assert await tools(tell)["spotify_now_playing"]() == {"state": "playing", "track": "Episode 12", "link": f"spotify:episode:{TRACK}", "position_seconds": 5, "duration_seconds": 3000}
+    assert await tools(tell)["spotify_now_playing"]() == {
+        "state": "playing",
+        "track": "Episode 12",
+        "link": f"spotify:episode:{TRACK}",
+        "position_seconds": 5,
+        "duration_seconds": 3000,
+    }
 
 
 async def test_an_osascript_that_cannot_start_is_said() -> None:
-    result = await tools(Osascript(NeverStarted(FileNotFoundError(2, "No such file or directory", "osascript"))))["spotify_pause"]()
+    result = await tools(Osascript(NeverStarted(FileNotFoundError(2, "No such file or directory", "osascript"))))[
+        "spotify_pause"
+    ]()
     assert result == {"error": "osascript could not be started: No such file or directory"}
 
 
 async def test_a_spotify_that_does_not_answer_in_time_is_said() -> None:
     late = Ran(Killed(Kill(Limit(TELL_SECONDS))), Captured(b""), Captured(b""))
-    assert await tools(Osascript(late))["spotify_pause"]() == {"error": f"Spotify did not answer in {TELL_SECONDS:.0f}s"}
+    assert await tools(Osascript(late))["spotify_pause"]() == {
+        "error": f"Spotify did not answer in {TELL_SECONDS:.0f}s"
+    }
 
 
 async def test_now_playing_says_a_spotify_that_is_closed_or_stopped_has_no_track() -> None:
@@ -96,21 +119,27 @@ async def test_an_answer_hands_cannot_read_is_refused_rather_than_guessed_at() -
 
 async def test_play_hands_spotify_the_uri_as_an_argument_never_inside_the_script() -> None:
     tell = Osascript(printed(""))
-    assert await tools(tell)["spotify_play"](link=f"https://open.spotify.com/track/{TRACK}?si=x") == {"playing": f"spotify:track:{TRACK}"}
+    assert await tools(tell)["spotify_play"](link=f"https://open.spotify.com/track/{TRACK}?si=x") == {
+        "playing": f"spotify:track:{TRACK}"
+    }
     [(script, argv)] = tell.told
-    assert argv == [f"spotify:track:{TRACK}"] and not any(TRACK in line for line in script)
+    assert argv == [f"spotify:track:{TRACK}"]
+    assert not any(TRACK in line for line in script)
 
 
 async def test_play_with_no_link_goes_on_with_what_was_playing() -> None:
     tell = Osascript(printed(""))
     assert await tools(tell)["spotify_play"]() == {"playing": "what was playing"}
     [(script, argv)] = tell.told
-    assert 'tell application "Spotify" to play' in script and argv == []
+    assert 'tell application "Spotify" to play' in script
+    assert argv == []
 
 
 async def test_play_refuses_what_is_no_spotify_link_and_tells_spotify_nothing() -> None:
     tell = Osascript()
-    assert await tools(tell)["spotify_play"](link="Paranoid Android") == {"error": "'Paranoid Android' is no Spotify link; find what to play with spotify_search"}
+    assert await tools(tell)["spotify_play"](link="Paranoid Android") == {
+        "error": "'Paranoid Android' is no Spotify link; find what to play with spotify_search"
+    }
     assert tell.told == []
 
 
@@ -128,7 +157,13 @@ async def test_each_command_says_what_it_did() -> None:
     assert await body["spotify_shuffle"](on=True) == {"shuffle": True}
     assert await body["spotify_repeat"](on=False) == {"repeat": False}
     commands = [script[3] for script, _ in tell.told]
-    assert commands == ["pause", "previous track", "set sound volume to (item 1 of argv) as integer", "set shuffling to true", "set repeating to false"]
+    assert commands == [
+        "pause",
+        "previous track",
+        "set sound volume to (item 1 of argv) as integer",
+        "set shuffling to true",
+        "set repeating to false",
+    ]
     assert tell.told[2][1] == ("30",)
 
 
@@ -141,15 +176,20 @@ async def test_a_volume_off_spotifys_scale_is_refused_before_spotify_is_told() -
 async def test_macos_withholding_control_of_spotify_is_said_with_where_to_allow_it() -> None:
     denied = exited(1, b"", b"execution error: Not authorized to send Apple events to Spotify. (-1743)\n")
     result = await tools(Osascript(denied))["spotify_pause"]()
-    assert result == {"error": "macOS has not let hands control Spotify: allow it under System Settings, Privacy & Security, Automation"}
+    assert result == {
+        "error": "macOS has not let hands control Spotify: allow it under System Settings, Privacy & Security, Automation"
+    }
 
 
 def test_the_catalogues_credentials_come_from_the_environment_and_their_absence_names_each_one_missing() -> None:
     assert credentials({"SPOTIFY_CLIENT_ID": " id ", "SPOTIFY_CLIENT_SECRET": "secret"}) == Credentials("id", "secret")
     missing = credentials({"SPOTIFY_CLIENT_ID": "id"})
-    assert isinstance(missing, Missing) and "SPOTIFY_CLIENT_SECRET" in missing.why and "SPOTIFY_CLIENT_ID" not in missing.why
+    assert isinstance(missing, Missing)
+    assert "SPOTIFY_CLIENT_SECRET" in missing.why
+    assert "SPOTIFY_CLIENT_ID" not in missing.why
     both = credentials({})
-    assert isinstance(both, Missing) and "SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET" in both.why
+    assert isinstance(both, Missing)
+    assert "SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET" in both.why
 
 
 async def test_a_search_without_credentials_is_refused_saying_how_to_get_them() -> None:
@@ -160,7 +200,8 @@ async def test_a_search_without_credentials_is_refused_saying_how_to_get_them() 
 @asynccontextmanager
 async def spotify_api(granted: list[str], searched: list[dict[str, str]]) -> AsyncGenerator[str]:
     async def token(request: web.Request) -> web.Response:
-        assert request.headers["Authorization"] == "Basic aWQ6c2VjcmV0" and (await request.post())["grant_type"] == "client_credentials"
+        assert request.headers["Authorization"] == "Basic aWQ6c2VjcmV0"
+        assert (await request.post())["grant_type"] == "client_credentials"
         granted.append(f"token-{len(granted)}")
         return web.json_response({"access_token": granted[-1], "token_type": "Bearer", "expires_in": 3600})
 
@@ -168,9 +209,18 @@ async def spotify_api(granted: list[str], searched: list[dict[str, str]]) -> Asy
         searched.append({**request.query, "token": request.headers["Authorization"]})
         match request.query["type"]:
             case "track":
-                items: list[object] = [{"name": "Paranoid Android", "artists": [{"name": "Radiohead"}], "uri": f"spotify:track:{TRACK}"}]
+                items: list[object] = [
+                    {"name": "Paranoid Android", "artists": [{"name": "Radiohead"}], "uri": f"spotify:track:{TRACK}"}
+                ]
             case _:
-                items = [None, {"name": "Today's Top Hits", "owner": {"display_name": "Spotify"}, "uri": f"spotify:playlist:{PLAYLIST}"}]
+                items = [
+                    None,
+                    {
+                        "name": "Today's Top Hits",
+                        "owner": {"display_name": "Spotify"},
+                        "uri": f"spotify:playlist:{PLAYLIST}",
+                    },
+                ]
         return web.json_response({f"{request.query['type']}s": {"items": items}})
 
     app = web.Application()
@@ -193,10 +243,18 @@ async def test_a_search_holds_its_token_until_it_runs_out_and_its_event_says_whi
     recorded: list[object] = []
     async with spotify_api(granted, searched) as url:
         catalogue = Catalogue(Credentials("id", "secret"), clock, token_url=f"{url}/token", search_url=f"{url}/search")
-        [search] = [audited(clock, tool, recorded.append) for tool in spotify_tools(Player(Osascript()), catalogue) if tool.name == "spotify_search"]
-        assert await search.body(query="paranoid android") == {"found": [{"name": "Paranoid Android", "by": "Radiohead", "link": f"spotify:track:{TRACK}"}]}
+        [search] = [
+            audited(clock, tool, recorded.append)
+            for tool in spotify_tools(Player(Osascript()), catalogue)
+            if tool.name == "spotify_search"
+        ]
+        assert await search.body(query="paranoid android") == {
+            "found": [{"name": "Paranoid Android", "by": "Radiohead", "link": f"spotify:track:{TRACK}"}]
+        }
         # A playlist Spotify cannot show comes as a null, and is no find.
-        assert await search.body(query="top hits", kind="playlist") == {"found": [{"name": "Today's Top Hits", "by": "Spotify", "link": f"spotify:playlist:{PLAYLIST}"}]}
+        assert await search.body(query="top hits", kind="playlist") == {
+            "found": [{"name": "Today's Top Hits", "by": "Spotify", "link": f"spotify:playlist:{PLAYLIST}"}]
+        }
         clock.advance(3600.0 - 59.0)
         await search.body(query="ok computer")
     assert granted == ["token-0", "token-1"]
@@ -221,11 +279,14 @@ async def test_spotify_refusing_the_credentials_is_said_with_its_answer() -> Non
     await web.TCPSite(runner, "127.0.0.1", 0).start()
     url = f"http://127.0.0.1:{runner.addresses[0][1]}"
     try:
-        catalogue = Catalogue(Credentials("id", "wrong"), VirtualClock(), token_url=f"{url}/token", search_url=f"{url}/search")
+        catalogue = Catalogue(
+            Credentials("id", "wrong"), VirtualClock(), token_url=f"{url}/token", search_url=f"{url}/search"
+        )
         result = await tools(Osascript(), catalogue)["spotify_search"](query="radiohead")
     finally:
         await runner.cleanup()
-    assert str(result["error"]).startswith("Spotify refused hands' developer app credentials (400)") and "invalid_client" in str(result["error"])
+    assert str(result["error"]).startswith("Spotify refused hands' developer app credentials (400)")
+    assert "invalid_client" in str(result["error"])
 
 
 @pytest.mark.outside
@@ -235,6 +296,8 @@ async def test_a_search_spotify_cannot_be_reached_for_is_said() -> None:
     await web.TCPSite(runner, "127.0.0.1", 0).start()
     url = f"http://127.0.0.1:{runner.addresses[0][1]}"
     await runner.cleanup()
-    catalogue = Catalogue(Credentials("id", "secret"), VirtualClock(), token_url=f"{url}/token", search_url=f"{url}/search")
+    catalogue = Catalogue(
+        Credentials("id", "secret"), VirtualClock(), token_url=f"{url}/token", search_url=f"{url}/search"
+    )
     result = await tools(Osascript(), catalogue)["spotify_search"](query="radiohead")
     assert str(result["error"]).startswith("Spotify's search could not be reached:")

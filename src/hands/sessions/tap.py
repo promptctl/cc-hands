@@ -20,7 +20,24 @@ from loguru import logger
 from hands.clock import Clock
 from hands.core.events import Closed
 from hands.core.session import SessionId
-from hands.core.wire import Body, Exchanged, Garbled, Heard, Kind, MainTurn, Message, Observed, Reached, Seconds, Sent, Written, Text, Uncopied, Unreached, WireEvent
+from hands.core.wire import (
+    Body,
+    Exchanged,
+    Garbled,
+    Heard,
+    Kind,
+    MainTurn,
+    Message,
+    Observed,
+    Reached,
+    Seconds,
+    Sent,
+    Text,
+    Uncopied,
+    Unreached,
+    WireEvent,
+    Written,
+)
 from hands.sessions.audit import CopiesLost, Record
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.replies import Reader, reply_reader, sent_of, shielded
@@ -79,7 +96,14 @@ def line_of(raw: bytes) -> Line:
         at = line.number("at")
         match line.text("kind"):
             case "request":
-                return Request(at, line.text("method"), line.text("path"), _headers(line.items("headers")), _bytes(line.optional_text("body")), line.integer("lost"))
+                return Request(
+                    at,
+                    line.text("method"),
+                    line.text("path"),
+                    _headers(line.items("headers")),
+                    _bytes(line.optional_text("body")),
+                    line.integer("lost"),
+                )
             case "response":
                 return Response(at, line.integer("status"), _headers(line.items("headers")))
             case "bytes":
@@ -116,7 +140,11 @@ def _headers(pairs: list[object]) -> Mapping[str, str]:
 def moves(observed: Observed) -> tuple[Closed, ...]:
     """What a session's exchange says of its turn: the reply that closed it came back."""
     match observed:
-        case Exchanged(session=str() as session, kind=MainTurn(prompt=str() as prompt), reply=Reached(body=Written(message=Message(stop_reason="end_turn") as message))):
+        case Exchanged(
+            session=str() as session,
+            kind=MainTurn(prompt=str() as prompt),
+            reply=Reached(body=Written(message=Message(stop_reason="end_turn") as message)),
+        ):
             # The last text block, as the Stop hook's last_assistant_message and the transcript's last step hold it:
             # Claude Code records each block of a reply on its own.
             texts = [block.text for block in message.content if isinstance(block, Text)]
@@ -186,7 +214,7 @@ async def serve_tap(path: Path, observe: Callable[[Observed], None], record: Rec
     claim_socket(path)
     server = await asyncio.start_unix_server(take, path=str(path), limit=LINE_LIMIT)
     # The copies are the user's conversations: theirs alone to dial into.
-    path.chmod(0o600)
+    await asyncio.to_thread(path.chmod, 0o600)
     return Tap(server, reading)
 
 
@@ -204,7 +232,23 @@ async def _copy(reader: asyncio.StreamReader, tell: Callable[[Observed], None], 
     tell(sent)
 
     def end(reply: Reached | Unreached | Uncopied) -> None:
-        tell(Exchanged(sent.exchange, sent.session, sent.kind, sent.named, request.method, request.path, len(request.body), (), request.at, request.at, reply, False, root(clock)))
+        tell(
+            Exchanged(
+                sent.exchange,
+                sent.session,
+                sent.kind,
+                sent.named,
+                request.method,
+                request.path,
+                len(request.body),
+                (),
+                request.at,
+                request.at,
+                reply,
+                False,
+                root(clock),
+            )
+        )
 
     await _reply(reader, sent.kind, lambda event: tell(Heard(sent.exchange, event)), clock, end)
 
@@ -301,7 +345,13 @@ class _Came:
 
     def reached(self, ended: Seconds, body: Body) -> Reached:
         """The reply as it reached hands, its last byte at `ended` where none of its body came."""
-        return Reached(self.head.status, self.head.at if self.first is None else self.first, ended if self.last is None else self.last, self.size, body)
+        return Reached(
+            self.head.status,
+            self.head.at if self.first is None else self.first,
+            ended if self.last is None else self.last,
+            self.size,
+            body,
+        )
 
 
 async def _rest(reader: asyncio.StreamReader, feeder: Reader, came: _Came) -> Reached:

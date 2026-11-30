@@ -9,7 +9,10 @@ def test_the_header_that_carries_the_token_gets_in() -> None:
     assert bears(bearer("the-token"), "the-token")
 
 
-@pytest.mark.parametrize("authorization", ["the-token", "bearer the-token", "Bearer  the-token", "Bearer the-token ", "Bearer other", "Bearer ", ""])
+@pytest.mark.parametrize(
+    "authorization",
+    ["the-token", "bearer the-token", "Bearer  the-token", "Bearer the-token ", "Bearer other", "Bearer ", ""],
+)
 def test_any_other_header_is_refused(authorization: str) -> None:
     assert not bears(authorization, "the-token")
 

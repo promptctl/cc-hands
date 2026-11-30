@@ -49,7 +49,10 @@ class WakeWord:
         heard = files.word
         try:
             self._model = Model(
-                wakeword_models=[str(heard)], melspec_model_path=str(files.melspectrogram), embedding_model_path=str(files.embedding), inference_framework="onnx"
+                wakeword_models=[str(heard)],
+                melspec_model_path=str(files.melspectrogram),
+                embedding_model_path=str(files.embedding),
+                inference_framework="onnx",
             )
         # ONNX Runtime's errors share no base nearer than Exception; each is said as the model's, with its own words.
         except Exception as error:
@@ -57,13 +60,15 @@ class WakeWord:
         # The model's score is given under its file's name, for a model that scores one word; one that scores several
         # gives each under the name of its class.
         self._name = heard.stem
-        if (scores := cast(dict[str, int], self._model.model_outputs)[self._name]) != 1:  # pyright: ignore[reportUnknownMemberType]  (untyped in openWakeWord)
+        if (scores := cast(dict[str, int], self._model.model_outputs)[self._name]) != 1:  # (untyped in openWakeWord)
             raise Unheard(f"the wake word model at {heard} scores {scores} words, and a wake word is one")
 
     def score(self, audio: bytes) -> float:
         """How sure the model is that the wake word has just been said, from 0 to 1, with `audio` heard last."""
         # Without `timing`, each model's score by the model's name.
-        scores = cast(dict[str, float], self._model.predict(np.frombuffer(audio, dtype=np.int16)))  # pyright: ignore[reportUnknownMemberType]  (untyped in openWakeWord)
+        scores = cast(
+            dict[str, float], self._model.predict(np.frombuffer(audio, dtype=np.int16))
+        )  # (untyped in openWakeWord)
         return float(scores[self._name])
 
     def reset(self) -> None:
@@ -72,19 +77,27 @@ class WakeWord:
 
 
 @asynccontextmanager
-async def loaded(clock: Clock, sample_rate: int, files: Files, word: Word, emit: Callable[[WideEvent], None]) -> AsyncGenerator[WakeWord]:
+async def loaded(
+    clock: Clock, sample_rate: int, files: Files, word: Word, emit: Callable[[WideEvent], None]
+) -> AsyncGenerator[WakeWord]:
     """`word`'s model, loaded off the loop as its own unit of work."""
     with loads.loading(clock, "desk.wake_word_loaded", emit):
         # [LAW:nothing-unseen] which word the desk listens for, and the file it is heard with.
         annotate(phrase=word.phrase, model=str(files.word))
         if sample_rate != SAMPLE_RATE:
-            raise ValueError(f"the wake word is heard at {SAMPLE_RATE} Hz, and the desk's microphone runs at {sample_rate} Hz")
+            raise ValueError(
+                f"the wake word is heard at {SAMPLE_RATE} Hz, and the desk's microphone runs at {sample_rate} Hz"
+            )
         heard = await asyncio.to_thread(WakeWord, files)
     yield heard
 
 
 def listening(
-    clock: Clock, word: WakeWord, over_hands: Callable[[], bool], built_in: Callable[[], bool], emit: Callable[[WideEvent], None]
+    clock: Clock,
+    word: WakeWord,
+    over_hands: Callable[[], bool],
+    built_in: Callable[[], bool],
+    emit: Callable[[WideEvent], None],
 ) -> Callable[[bytes, bool], Awaitable[Woken | None]]:
     """The wake word each buffer of the desk's microphone ends with, if it does, heard afresh from a buffer the wake
     word's level `begun` with, with nothing of the room before it, and what `over_hands` and `built_in` say as it is."""

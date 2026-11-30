@@ -32,6 +32,7 @@ The filter is stateless, so a barge-in in the middle of a sentence leaves nothin
 """
 
 from collections.abc import AsyncIterator
+from typing import override
 
 from loguru import logger
 from pipecat.utils.text.base_text_aggregator import Aggregation, AggregationType
@@ -65,10 +66,11 @@ class FenceAggregator(SimpleTextAggregator):
     """
 
     def __init__(self) -> None:
-        super().__init__()  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+        super().__init__()  # (untyped in Pipecat)
         self._fence: str | None = None
         self._line = ""
 
+    @override
     async def aggregate(self, text: str) -> AsyncIterator[Aggregation]:
         for char in text:
             self._text += char
@@ -97,10 +99,12 @@ class FenceAggregator(SimpleTextAggregator):
             case _:
                 return None
 
+    @override
     async def handle_interruption(self) -> None:
         await super().handle_interruption()
         self._fence, self._line = None, ""
 
+    @override
     async def reset(self) -> None:
         await super().reset()
         self._fence, self._line = None, ""

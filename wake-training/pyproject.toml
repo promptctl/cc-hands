@@ -36,7 +36,11 @@ dependencies = [
 train-wake-word = "wake_training.cli:main"
 
 [dependency-groups]
-dev = ["pyright>=1.1", "pytest>=8", "pytest-timeout>=2.3"]
+dev = [
+    "pyrefly>=1.5.0",
+    "pytest>=8",
+    "pytest-timeout>=2.3",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -48,12 +52,99 @@ allow-direct-references = true
 [tool.hatch.build.targets.wheel]
 packages = ["src/wake_training"]
 
-[tool.pyright]
-include = ["src", "tests"]
-pythonVersion = "3.12"
-typeCheckingMode = "strict"
-reportMissingTypeStubs = false
-reportMatchNotExhaustive = "error"
+[tool.pyrefly]
+project-includes = ["src", "tests"]
+# The tests import their shared conftest by bare name, as pytest's rootdir puts it on the path for each test module.
+search-path = ["tests"]
+python-version = "3.12.0"
+preset = "strict"
+# The errors that exist when the strict preset was adopted, recorded so they can be burned down: a new error is still reported.
+baseline = "pyrefly-baseline.json"
+# Only `# pyrefly: ignore[code]` suppresses, and only the kind it names; the kinds this release lacks are in docs/typechecking.md.
+enabled-ignores = ["pyrefly"]
+type-ignore-unknown-tag-behavior = "no-effect"
+ignore-errors-in-generated-code = false
+replace-imports-with-any = []
+ignore-missing-imports = []
+check-unannotated-defs = true
+infer-return-types = "checked"
+strict-callable-subtyping = true
+treat-all-caps-as-final = true
+
+[tool.pyrefly.errors]
+# Suppression hygiene
+unused-ignore = "error"
+unused-type-ignore = "error"
+misplaced-ignore = "error"
+# Any, explicit or leaked
+explicit-any = "error"
+explicit-any-use = "error"
+implicit-any = "error"
+no-any-return = "error"
+partially-unknown-type = "error"
+unknown-argument-type = "error"
+unknown-attribute-access = "error"
+unknown-attribute-type = "error"
+unknown-base-class = "error"
+unknown-return-type = "error"
+unknown-variable-type = "error"
+unannotated-return = "error"
+untyped-function-decorator = "error"
+untyped-class-decorator = "error"
+untyped-import = "error"
+untyped-namedtuple = "error"
+unsupported-dynamic-base = "error"
+# Lying to the checker
+invalid-cast = "error"
+redundant-cast = "error"
+redundant-condition = "error"
+unnecessary-comparison = "error"
+incompatible-comparison = "error"
+unnecessary-type-conversion = "error"
+variance-mismatch = "error"
+non-convergent-recursion = "error"
+empty-body = "error"
+useless-overload-body = "error"
+# Class and object discipline
+missing-override-decorator = "error"
+method-assign = "error"
+instance-var-assign = "error"
+implicitly-defined-attribute = "error"
+possibly-uninitialized-attribute = "error"
+uninitialized-instance-variable = "error"
+attribute-assign-on-never = "error"
+missing-super-call = "error"
+implicit-abstract-class = "error"
+invalid-abstract-method = "error"
+direct-abstract-base-instantiation = "error"
+ordered-dataclass-inheritance = "error"
+protected-access = "error"
+invalid-decorator = "error"
+name-mismatch = "error"
+# Control flow and data correctness
+non-exhaustive-match = "error"
+non-exhaustive-match-open-type = "error"
+unreachable = "error"
+unreachable-except-clause = "error"
+unreachable-match-case = "error"
+not-required-key-access = "error"
+open-unpacking = "error"
+potential-bad-keyword-argument = "error"
+unused-call-result = "error"
+string-as-iterable = "error"
+division-by-zero = "error"
+invalid-format-spec = "error"
+deprecated = "error"
+# Imports and module boundaries
+implicit-import = "error"
+implicit-reexport = "error"
+unresolvable-dunder-all = "error"
+fallback-search-path-relative-import = "error"
+missing-attribute-patch-target = "error"
+# Dead code
+unused-import = "error"
+unused-variable = "error"
+unused-parameter = "error"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

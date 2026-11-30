@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from conftest import unprimed
+from fakedtln import PASSING
 from loguru import logger
 from pipecat.frames.frames import (
     AggregatedTextFrame,
@@ -19,16 +21,14 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.aggregators.llm_text_processor import LLMTextProcessor
 from pipecat.tests.utils import run_test
-
-from conftest import unprimed
-from fakedtln import PASSING
 from test_voice_turns import voiced
-from hands.virtualclock import VirtualClock
+
 from hands.core.spoken import Leak, spoken, spoken_count, spoken_ref
 from hands.core.turn import Said
 from hands.sessions.backfill import read_transcript
-from hands.voice.spoken import FenceAggregator, SpokenForm
+from hands.virtualclock import VirtualClock
 from hands.voice import voicechoice, voices
+from hands.voice.spoken import FenceAggregator, SpokenForm
 
 FIXTURE = Path(__file__).parent / "fixtures" / "session.jsonl"
 
@@ -96,9 +96,15 @@ WRITTEN_AND_SPOKEN = [
     ("its subagent to /code-review high 152", "its subagent to code review high 152"),
     ("Run /lit:next to pull it.", "Run lit next to pull it."),
     # A Claude model is its name: hands and the brain both write its id, the form each is told it in.
-    ("Switching to claude-opus-5-5. I'll be back in a few seconds.", "Switching to Opus 5.5. I'll be back in a few seconds."),
+    (
+        "Switching to claude-opus-5-5. I'll be back in a few seconds.",
+        "Switching to Opus 5.5. I'll be back in a few seconds.",
+    ),
     ("Do you still want claude-fable-5-1?", "Do you still want Fable 5.1?"),
-    ("hands was started with --model claude-sonnet-5-5, which it keeps", "hands was started with model Sonnet 5.5, which it keeps"),
+    (
+        "hands was started with --model claude-sonnet-5-5, which it keeps",
+        "hands was started with model Sonnet 5.5, which it keeps",
+    ),
     ("It runs on claude-sonnet-5.", "It runs on Sonnet 5."),
     # A snapshot's date is no part of the model's name. The million-token window is a choice of its own, as /model offers
     # it, and the readback of a /model typed into a session is how the user checks which they chose.
@@ -205,7 +211,8 @@ def test_a_fence_is_closed_only_by_one_at_least_as_long_as_itself() -> None:
     """
     said = spoken("Here is a nested fence:\n````\nouter\n```\ninner\n```\nouter again\n````\nDone.")
     assert said.text == "Here is a nested fence:\na block of code of 5 lines.\nDone."
-    assert "inner" not in said.text and said.leaks == (Leak("code", 5),)
+    assert "inner" not in said.text
+    assert said.leaks == (Leak("code", 5),)
 
 
 def test_a_list_keeps_counting_across_a_wrapped_item_and_a_blank_line() -> None:
@@ -228,12 +235,14 @@ def test_a_block_that_held_nothing_is_not_reported_as_a_leak(written: str) -> No
     fence arriving alone is the known shape of the streamed path — so it would warn on every one.
     """
     said = spoken(written)
-    assert said.text == "" and said.leaks == ()
+    assert said.text == ""
+    assert said.leaks == ()
 
 
 def test_a_table_is_counted_in_rows_and_the_rule_under_its_heading_is_not_one() -> None:
     said = spoken("| name | count |\n| --- | --- |\n| a | 1 |\n| b | 2 |")
-    assert said.text == "a table of 3 rows." and said.leaks == (Leak("table", 3),)
+    assert said.text == "a table of 3 rows."
+    assert said.leaks == (Leak("table", 3),)
 
 
 def test_a_sentence_with_a_pipe_in_it_is_not_a_table() -> None:
@@ -245,7 +254,8 @@ def test_a_diff_only_counts_as_one_where_it_says_so() -> None:
     """Prose starts with a dash often enough that a leading dash is no tell, and a list of three points
     would be swallowed as a patch."""
     said = spoken("diff --git a/a.py b/a.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\nDone.")
-    assert said.text == "a diff of 4 lines.\nDone." and said.leaks == (Leak("diff", 4),)
+    assert said.text == "a diff of 4 lines.\nDone."
+    assert said.leaks == (Leak("diff", 4),)
     assert not spoken("- first point\n- second point\n- third point").leaks
 
 
@@ -262,7 +272,8 @@ def test_a_list_written_under_a_hunk_is_spoken_rather_than_swallowed_by_it() -> 
 
 def test_a_hunk_that_counts_more_than_one_line_a_side_is_followed_to_its_end() -> None:
     said = spoken("@@ -1,2 +1,3 @@\n context\n-gone\n+added\n+also\nAfter.")
-    assert said.leaks == (Leak("diff", 5),) and said.text == "a diff of 5 lines.\nAfter."
+    assert said.leaks == (Leak("diff", 5),)
+    assert said.text == "a diff of 5 lines.\nAfter."
 
 
 def test_a_bulleted_question_keeps_its_question_mark_and_gains_no_full_stop() -> None:
@@ -272,14 +283,17 @@ def test_a_bulleted_question_keeps_its_question_mark_and_gains_no_full_stop() ->
 def test_a_blank_line_that_ended_a_diff_is_not_counted_as_part_of_it() -> None:
     """The count is the only thing the listener is given about a block they will never hear."""
     said = spoken("diff --git a/a.py b/a.py\n@@ -1 +1 @@\n-x = 1\n\nDone.")
-    assert said.leaks == (Leak("diff", 3),) and said.text == "a diff of 3 lines.\nDone."
+    assert said.leaks == (Leak("diff", 3),)
+    assert said.text == "a diff of 3 lines.\nDone."
 
 
 @pytest.mark.parametrize("written", ["Done.\n\n---\n\nNext up.", "Done.\n***\nNext up.", "Heading\n=======\nbody"])
 def test_a_line_that_is_only_marks_is_drawn_rather_than_said(written: str) -> None:
     """A rule across the page and the dashes under a heading are for the eye; there is nothing to read."""
     said = spoken(written).text
-    assert "-" not in said and "=" not in said and said.count("\n") == 1
+    assert "-" not in said
+    assert "=" not in said
+    assert said.count("\n") == 1
 
 
 def real_replies() -> list[str]:
@@ -308,7 +322,8 @@ def test_nothing_that_cannot_be_heard_survives_a_real_reply(written: str) -> Non
     assert "|" not in said
     assert "```" not in said
     assert not re.search(r"^\s*#{1,6}\s", said, re.MULTILINE), "a heading survived as a hash"
-    assert "http://" not in said and "https://" not in said
+    assert "http://" not in said
+    assert "https://" not in said
 
 
 async def test_the_filter_says_what_it_had_to_leave_out() -> None:
@@ -336,7 +351,9 @@ async def test_an_ordinary_sentence_passes_through_the_filter_unremarked() -> No
     assert not said
 
 
-def test_the_pipeline_puts_the_filter_where_every_utterance_crosses_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_the_pipeline_puts_the_filter_where_every_utterance_crosses_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """The conversion is worth nothing unless it is installed, and there is exactly one place it goes.
 
     The real service loads model weights, which is not a unit test's business; what is this repository's
@@ -355,7 +372,7 @@ def test_the_pipeline_puts_the_filter_where_every_utterance_crosses_it(monkeypat
 
         def __init__(self, _clock: object, **kwargs: object) -> None:
             given.update(kwargs)
-            super().__init__()  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+            super().__init__()  # (untyped in Pipecat)
 
     pieced: dict[str, object] = {}
 
@@ -364,17 +381,22 @@ def test_the_pipeline_puts_the_filter_where_every_utterance_crosses_it(monkeypat
 
         def __init__(self, **kwargs: object) -> None:
             pieced.update(kwargs)
-            super().__init__()  # pyright: ignore[reportUnknownMemberType]  (untyped in Pipecat)
+            super().__init__()  # (untyped in Pipecat)
 
     monkeypatch.setattr(voices, "SaidInTTS", Recorded)
     monkeypatch.setattr(built, "LLMTextProcessor", Pieces)
     clock = VirtualClock()
-    voice = voiced(clock, tmp_path, voicechoice.Voice("cosette"), FrameProcessor(), unprimed, lambda _: None, lambda: PASSING)
+    voice = voiced(
+        clock, tmp_path, voicechoice.Voice("cosette"), FrameProcessor(), unprimed, lambda _: None, lambda: PASSING
+    )
     filters = given["text_filters"]
-    assert isinstance(filters, list) and [type(one) for one in cast(list[object], filters)] == [SpokenForm]
+    assert isinstance(filters, list)
+    assert [type(one) for one in cast(list[object], filters)] == [SpokenForm]
     # And the model's reply reaches the filter in pieces a fenced block is never split across, past only where the
     # player's lines enter, which lets it through.
-    assert isinstance(voice.llm.next, Pieces) and voice.llm.next.next is voice.lines and voice.lines.next is voice.tts
+    assert isinstance(voice.llm.next, Pieces)
+    assert voice.llm.next.next is voice.lines
+    assert voice.lines.next is voice.tts
     assert isinstance(pieced["text_aggregator"], FenceAggregator)
 
 
@@ -392,7 +414,8 @@ def test_a_ref_is_said_by_the_caller_that_knows_it_is_one() -> None:
 def test_a_ref_said_that_way_is_left_alone_by_the_filter_in_front_of_the_speaker() -> None:
     said = spoken_ref("feature/narration-tree")
     heard = spoken(f"It pushed {said}.")
-    assert heard.text == f"It pushed {said}." and heard.leaks == ()
+    assert heard.text == f"It pushed {said}."
+    assert heard.leaks == ()
 
 
 def test_prose_the_ref_rule_would_have_eaten_is_never_shown_to_it() -> None:
@@ -445,7 +468,8 @@ async def test_a_block_streamed_in_pieces_is_announced_once_and_none_of_it_is_re
         )
     )
     assert heard == ["Here is the fix.", "a block of code of 4 lines.", "That should do it."]
-    assert len(warned) == 1 and "a block of code of 4 lines" in warned[0]
+    assert len(warned) == 1
+    assert "a block of code of 4 lines" in warned[0]
 
 
 async def test_a_reply_that_ends_inside_a_fence_leaves_nothing_behind_for_the_next() -> None:
@@ -462,7 +486,8 @@ async def test_a_barge_in_inside_a_block_leaves_nothing_behind_for_the_next_repl
     after = [piece for chunk in _chunks("Session two is waiting. ") async for piece in pieces.aggregate(chunk)]
     assert [piece.text for piece in cut + after if piece.text] == []
     flushed = await pieces.flush()
-    assert flushed is not None and flushed.text == "Session two is waiting."
+    assert flushed is not None
+    assert flushed.text == "Session two is waiting."
 
 
 async def test_a_fence_written_inside_a_sentence_opens_nothing_after_the_sentence_before_it_goes_on() -> None:

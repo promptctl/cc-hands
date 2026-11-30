@@ -73,7 +73,9 @@ def load(path: Path) -> Recording:
 RECORDINGS: Mapping[str, Recording] = {path.stem: load(path) for path in sorted(RECORDED.glob("*.jsonl"))}
 
 
-def played(recording: Recording, *, subscribed: Collection[str], session: str, first: int = 1, prompt: str | None = None) -> Recording:
+def played(
+    recording: Recording, *, subscribed: Collection[str], session: str, first: int = 1, prompt: str | None = None
+) -> Recording:
     """`recording` as a session `session` plays it: only the hooks its settings subscribe to, as Claude Code posts only
     those; its prompt pK as p{first + K - 1}, so it follows the prompts the session has run; its session as `session`; and, if
     `prompt` is given,
@@ -90,7 +92,11 @@ def prompts(recording: Recording) -> int:
 
 def stops(recording: Recording) -> tuple[str, ...]:
     """The prompt id of each Stop `recording` posts, in order: each ends one Claude Code turn."""
-    return tuple(line.body["prompt_id"] for line in recording if isinstance(line, Posted) and line.body["hook_event_name"] == "Stop")
+    return tuple(
+        line.body["prompt_id"]
+        for line in recording
+        if isinstance(line, Posted) and line.body["hook_event_name"] == "Stop"
+    )
 
 
 PROMPT_IDS = ("prompt_id", "promptId")
@@ -177,7 +183,9 @@ def _edited(key: str, value: Any, edit: Callable[[str, Any], Any]) -> Any:
 
 def _prompted(lines: Recording, prompt: str) -> Recording:
     """`lines` with the opening prompt, the first UserPromptSubmit's and the first user record's, as `prompt`."""
-    opening = next(line for line in lines if isinstance(line, Posted) and line.body["hook_event_name"] == "UserPromptSubmit")
+    opening = next(
+        line for line in lines if isinstance(line, Posted) and line.body["hook_event_name"] == "UserPromptSubmit"
+    )
     typed = next(line for line in lines if isinstance(line, Written) and line.record.get("type") == "user")
     message = cast(Json, typed.record["message"])
     assert isinstance(message["content"], str), f"the opening user record holds no typed prompt: {typed.record!r}"

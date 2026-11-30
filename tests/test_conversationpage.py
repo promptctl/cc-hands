@@ -63,7 +63,8 @@ async def set_trigger(trigger: str) -> dict[str, object]:
 @pytest.mark.outside
 async def test_the_page_is_served_to_anyone(page: Page) -> None:
     shown = await page.client.get("/conversation")
-    assert shown.status == 200 and "Type to hands" in await shown.text()
+    assert shown.status == 200
+    assert "Type to hands" in await shown.text()
 
 
 @pytest.mark.outside
@@ -118,7 +119,9 @@ async def test_a_tool_call_cut_off_says_so(page: Page) -> None:
 async def test_a_read_that_has_seen_the_conversation_waits_for_it_to_change(page: Page) -> None:
     page.log.record(Transcribed("what time is it"))
     first = await (await page.client.get("/conversation/moments", headers=KEYED)).json()
-    waiting = asyncio.create_task(page.client.get("/conversation/moments", params={"seen": str(first["seen"])}, headers=KEYED))
+    waiting = asyncio.create_task(
+        page.client.get("/conversation/moments", params={"seen": str(first["seen"])}, headers=KEYED)
+    )
     await asyncio.sleep(longpoll.POLL_SECONDS * 3)
     assert not waiting.done()
     page.log.record(Replied("Nine o'clock.", False))
@@ -128,14 +131,23 @@ async def test_a_read_that_has_seen_the_conversation_waits_for_it_to_change(page
 
 
 @pytest.mark.outside
-async def test_a_read_whose_conversation_never_changes_is_answered_with_it_as_it_is(page: Page, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_read_whose_conversation_never_changes_is_answered_with_it_as_it_is(
+    page: Page, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(longpoll, "WAIT_SECONDS", 0.3)
     read = await page.client.get("/conversation/moments", params={"seen": "0"}, headers=KEYED)
     body = await read.json()
-    assert ({**body, "now": None}, isinstance(body["now"], float)) == ({"seen": 0, "waits": 0.3, "now": None, "shown": {"moments": []}}, True)
+    assert ({**body, "now": None}, isinstance(body["now"], float)) == (
+        {"seen": 0, "waits": 0.3, "now": None, "shown": {"moments": []}},
+        True,
+    )
     [event] = page.events("conversation.read")
-    assert isinstance(waited := event.facts["waited_ms"], float) and waited >= 300
-    assert event.facts["seen"] == 0 and event.facts["changed"] is False and isinstance(looks := event.facts["looks"], int) and looks > 1
+    assert isinstance(waited := event.facts["waited_ms"], float)
+    assert waited >= 300
+    assert event.facts["seen"] == 0
+    assert event.facts["changed"] is False
+    assert isinstance(looks := event.facts["looks"], int)
+    assert looks > 1
 
 
 async def test_the_conversation_is_read_on_across_the_segments_the_log_rolls_to(tmp_path: Path) -> None:
@@ -154,10 +166,17 @@ async def test_the_conversation_is_read_on_across_the_segments_the_log_rolls_to(
 @pytest.mark.parametrize("path", ["/conversation/moments", "/conversation/typed"])
 async def test_a_request_without_the_phones_key_is_refused_and_says_why(page: Page, path: str) -> None:
     page.log.record(Transcribed("the secret plan"))
-    refused = await page.client.request("GET" if path.endswith("moments") else "POST", path, json={"text": "hi"}, headers={"Authorization": "Bearer guessed"})
-    assert refused.status == 401 and "the secret plan" not in await refused.text()
+    refused = await page.client.request(
+        "GET" if path.endswith("moments") else "POST",
+        path,
+        json={"text": "hi"},
+        headers={"Authorization": "Bearer guessed"},
+    )
+    assert refused.status == 401
+    assert "the secret plan" not in await refused.text()
     [event] = page.events("conversation.read" if path.endswith("moments") else "conversation.typed")
-    assert event.outcome == "failed" and "without the phone's key" in str(event.error)
+    assert event.outcome == "failed"
+    assert "without the phone's key" in str(event.error)
     assert page.typed == []
 
 
@@ -181,7 +200,9 @@ async def test_words_typed_are_handed_to_the_voice_and_counted(page: Page) -> No
 @pytest.mark.outside
 @pytest.mark.parametrize("body", [b'{"text": "   "}', b'{"words": "hi"}', b'"hi"', b"hi", b'{"text": "\xff"}'])
 async def test_words_typed_that_are_none_are_refused_and_handed_to_nobody(page: Page, body: bytes) -> None:
-    refused = await page.client.post("/conversation/typed", data=body, headers={**KEYED, "Content-Type": "application/json"})
+    refused = await page.client.post(
+        "/conversation/typed", data=body, headers={**KEYED, "Content-Type": "application/json"}
+    )
     assert refused.status == 400
     assert page.typed == []
     [event] = page.events("conversation.typed")

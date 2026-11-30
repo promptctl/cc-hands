@@ -9,9 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from conftest import SYSTEM_PATH
-
 
 pytestmark = pytest.mark.outside
 
@@ -24,9 +22,19 @@ CHILD = Path(__file__).resolve().parent / "fixtures" / "command_imports_child.py
 
 # Each command's code in a home with no daemon: status and check say it is not running, log ends at the Ctrl-C its first
 # wait is, and phone and login run whole.
-@pytest.mark.parametrize(("command", "code", "loaded"), [("status", 1, []), ("check", 1, []), ("log", 0, []), ("phone", 0, ["cryptography"]), ("login", 0, [])])
-def test_the_command_answers_loading_none_of_pipecat_torch_or_cryptography_it_does_not_use(command: str, code: int, loaded: list[str], tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("command", "code", "loaded"),
+    [("status", 1, []), ("check", 1, []), ("log", 0, []), ("phone", 0, ["cryptography"]), ("login", 0, [])],
+)
+def test_the_command_answers_loading_none_of_pipecat_torch_or_cryptography_it_does_not_use(
+    command: str, code: int, loaded: list[str], tmp_path: Path
+) -> None:
     out = tmp_path / "modules.json"
-    child = subprocess.run([sys.executable, str(CHILD), str(tmp_path / "home"), command, str(out)], env=os.environ | {"PATH": SYSTEM_PATH}, capture_output=True, text=True)
+    child = subprocess.run(
+        [sys.executable, str(CHILD), str(tmp_path / "home"), command, str(out)],
+        env=os.environ | {"PATH": SYSTEM_PATH},
+        capture_output=True,
+        text=True,
+    )
     assert child.returncode == 0, child.stderr
     assert json.loads(out.read_text()) == {"code": code, "loaded": loaded}, child.stderr

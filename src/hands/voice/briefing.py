@@ -8,7 +8,6 @@ sessions stand as the request leaves and no stale note piles up in its history.
 
 from collections.abc import Mapping, Sequence
 
-
 from hands.sessions.focus import Focus, Unreadable, focused
 from hands.sessions.home import Home
 from hands.sessions.registry import Sessions
@@ -48,4 +47,7 @@ def _focus_said(listed: Sequence[Mapping[str, str]], focus: Focus) -> str:
 
 
 def _running(listed: Sequence[Mapping[str, str]]) -> str:
-    return "; ".join(f'"{session["name"]}" (id {session["id"]}), {session["state"]}, permission mode: {session["mode"]}' for session in listed)
+    return "; ".join(
+        f'"{session["name"]}" (id {session["id"]}), {session["state"]}, permission mode: {session["mode"]}'
+        for session in listed
+    )
