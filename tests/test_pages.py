@@ -3,12 +3,11 @@ the route tests' fakes: a choice made on each page as a person makes it, and wha
 
 import asyncio
 import base64
-import os
+import hashlib
 import subprocess
 import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import BinaryIO
 
 import numpy as np
 import pytest
@@ -31,6 +30,7 @@ from test_conversationpage import set_trigger
 
 from hands.clock import SYSTEM
 from hands.sessions.audit import Replied, Transcribed
+from hands.voice import ortweb
 from hands.voice.bearerroute import NO_TOKEN
 from hands.voice.clips import PRE_ROLL_SECONDS, Clip
 from hands.voice.floorcontrol import GatedAudio, GateWritten
@@ -38,7 +38,7 @@ from hands.voice.milestone import ClipDiscarded, ClipOpened, TurnUnopened
 from hands.voice.phone import CallLeft
 from hands.voice.phoneaddress import address_with_token
 from hands.voice.phonepage import APP_PATHS, ROW
-from hands.voice.pinnedfile import Fetch, Kept, Mismatch, Pin
+from hands.voice.pinnedfile import Contents, Fetch, Kept, Mismatch, Pin
 from hands.voice.tool import audited, tool
 from hands.voice.transcript import Heard
 from hands.voice.voicechoice import VOICES, Voice
@@ -435,31 +435,35 @@ async def test_a_second_page_runs_the_runtime_from_the_browsers_copy(keeping_bro
     assert len(runtime()) == 2
 
 
-class Resending:
-    """The platform's sendfile as CPython runs it on macOS: a send a signal interrupts having put bytes on the wire is
-    retried from the same offset for that many bytes, so they reach the page twice. Reproduced with os.sendfile and a
-    handled SIGALRM (promptctl-testing-c3u.sm9); the page reads as many bytes as it was told, the repeat among them."""
-
-    # The bytes the interrupted send had put on the wire.
-    INTERRUPTED = 8
-
-    async def __call__(self, transport: asyncio.WriteTransport, file: BinaryIO, offset: int, count: int) -> int:
-        sent = os.pread(file.fileno(), count, offset)
-        transport.write(sent[: self.INTERRUPTED] + sent[: -self.INTERRUPTED])
-        return len(sent)
-
-
-async def test_the_detector_runs_the_runtime_and_the_models_hands_read_whatever_the_platforms_sendfile_sends(
-    browser: Opened, hands: Hands, monkeypatch: pytest.MonkeyPatch
+async def test_a_file_that_reaches_the_detector_as_other_bytes_than_hands_sent_is_asked_of_hands_past_the_browsers_copy(
+    keeping_browser: Opened, hands: Hands, onnx_runtime: Path
 ) -> None:
-    # A page compiled ORT's WebAssembly with three of its pages missing, from a file whose bytes were the pinned ones
-    # (promptctl-testing-c3u.sm9): the page runs what hands read, never what the platform's send makes of it.
-    monkeypatch.setattr(asyncio.get_running_loop(), "sendfile", Resending())
-    page = await browser.open(hands.address("/"))
+    # The runtime once reached a page without 49,152 of its bytes, on both of its asks, and the detector could not start
+    # (promptctl-testing-c3u.sm9): dropped at byte 10,436,608 of this pin's file, V8 says the run's error to the byte,
+    # `size 83886080 > maximum function size 7654321 @+10440866`. A browser that keeps what it fetched, as a phone's does,
+    # keeps those bytes a year. The page says so, with both digests, each time, and is answered by hands itself.
+    wasm = f"{ortweb.PREFIX}{ortweb.WASM.pin.name}"
+    sent = (onnx_runtime / ortweb.WASM.pin.name).read_bytes()
+
+    def dropped(body: bytes) -> bytes:
+        return body[:10_436_608] + body[10_436_608 + 49_152 :]
+
+    arrived = dropped(sent)
+    hands.garbled[wasm] = [dropped, dropped]
+    page = await keeping_browser.open(hands.address("/"))
     await detecting(page)
+    await page.wait_for_function("events.some(each => each.kind !== 'waiting')")
+    why = (
+        f"{wasm} arrived as {len(arrived)} bytes of sha-256 {hashlib.sha256(arrived).hexdigest()}, not the "
+        f"{ortweb.WASM.pin.digest} hands sent"
+    )
     assert await page.evaluate("events") == [
-        {"kind": "ready", "phrase": "Hey Jarvis", "threshold": THRESHOLD, "preRollSeconds": PRE_ROLL_SECONDS}
+        {"kind": "waiting", "why": why},
+        {"kind": "waiting", "why": why},
+        {"kind": "waiting", "why": None},
+        {"kind": "ready", "phrase": "Hey Jarvis", "threshold": THRESHOLD, "preRollSeconds": PRE_ROLL_SECONDS},
     ]
+    assert hands.requests.count(wasm) == 3
 
 
 class Unreachable:
@@ -480,7 +484,7 @@ class WithTwoWords:
         source = TWO_WORDS if pin == PRETRAINED["Hey Jarvis"] else self._models / pin.name
         data = await asyncio.to_thread(source.read_bytes)
         await asyncio.to_thread((directory / pin.name).write_bytes, data)
-        return Kept(directory / pin.name, "fetched")
+        return Kept(directory / pin.name, "fetched", Contents(data, hashlib.sha256(data).hexdigest()))
 
 
 def unreachable(_models: Path) -> Fetch:

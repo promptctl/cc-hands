@@ -56,6 +56,9 @@ class Hands:
     voices: Voicing
     # The path of every request hands took, in the order it took them.
     requests: list[str]
+    # What the way from hands to the page does to each of a path's next answers, in order, as a page once compiled a
+    # runtime that reached it as other bytes than hands' file (promptctl-testing-c3u.sm9).
+    garbled: dict[str, list[Callable[[bytes], bytes]]]
     # Everything hands recorded, in the one record it keeps: the phone's entries, and the event of each page route that
     # records one.
     recorded: list[Entry]
@@ -131,7 +134,19 @@ async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> 
         requests.append(request.path)
         return await handler(request)
 
-    pages.middlewares.append(taken)
+    garbled = dict[str, list[Callable[[bytes], bytes]]]()
+
+    @web.middleware
+    async def crossing(request: web.Request, handler: Handler) -> web.StreamResponse:
+        """The way from hands to the page, which does to an answer what `garbled` holds next for its path."""
+        response = await handler(request)
+        if ways := garbled.get(request.path):
+            assert isinstance(response, web.Response)
+            assert isinstance(response.body, bytes)
+            response.body = ways.pop(0)(response.body)
+        return response
+
+    pages.middlewares.extend([taken, crossing])
     received: asyncio.Queue[GateWritten | GatedAudio] = asyncio.Queue()
 
     async def kept(item: GateWritten | GatedAudio) -> None:
@@ -140,7 +155,19 @@ async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> 
 
     async with consuming(gate, kept), TestServer(pages) as server:
         yield Hands(
-            server, token, phone, brain, typed, a_log(home.audit), voices, requests, recorded, gate, received, bell
+            server,
+            token,
+            phone,
+            brain,
+            typed,
+            a_log(home.audit),
+            voices,
+            requests,
+            garbled,
+            recorded,
+            gate,
+            received,
+            bell,
         )
         await phone.stop()
 

@@ -2,6 +2,8 @@
 the Mac's own wake word models with the word's settings: each the one thing it is, as the page asks for it. The models
 the real page runs are the Chrome test's (tests/test_pages.py). The fetches are the test's: no socket opens."""
 
+import base64
+import hashlib
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from importlib import resources
@@ -33,6 +35,11 @@ AUTHORISED = {"Authorization": f"Bearer {TOKEN}"}
 # What each file is, as the stand-in fetch writes it: the bytes say which file it is.
 RUNTIME = {file.pin.name: f"the contents of {file.pin.name}".encode() for file in FILES}
 SCRIPT, WASM = (file.pin.name for file in FILES)
+
+
+def sent_as(data: bytes) -> str:
+    """The Repr-Digest (RFC 9530) of a response whose body is `data`: its sha-256, base64 between colons."""
+    return f"sha-256=:{base64.b64encode(hashlib.sha256(data).digest()).decode()}:"
 
 
 @dataclass
@@ -84,23 +91,19 @@ async def test_the_detectors_scripts_are_served_to_anyone_and_kept_by_no_browser
 async def test_a_file_of_the_runtime_is_served_to_anyone_for_a_year_as_what_it_is(served: Served) -> None:
     script = await served.client.get(f"/ort/{ortweb.VERSION}/{SCRIPT}")
     wasm = await served.client.get(f"/ort/{ortweb.VERSION}/{WASM}")
-    assert (script.status, script.content_type, script.headers["Cache-Control"], await script.read()) == (
-        200,
-        "text/javascript",
-        KEPT_A_YEAR,
-        RUNTIME[SCRIPT],
-    )
-    assert (wasm.status, wasm.content_type, wasm.headers["Cache-Control"], await wasm.read()) == (
-        200,
-        "application/wasm",
-        KEPT_A_YEAR,
-        RUNTIME[WASM],
-    )
-    # [LAW:nothing-unseen] each request says it made hands fetch the file.
-    assert [(event.facts["file"], event.facts["source"]) for event in served.events("phone.wake.runtime")] == [
-        (SCRIPT, "fetched"),
-        (WASM, "fetched"),
-    ]
+    for response, name, content_type in ((script, SCRIPT, "text/javascript"), (wasm, WASM, "application/wasm")):
+        assert (
+            response.status,
+            response.content_type,
+            response.headers["Cache-Control"],
+            response.headers["Repr-Digest"],
+            await response.read(),
+        ) == (200, content_type, KEPT_A_YEAR, sent_as(RUNTIME[name]), RUNTIME[name])
+    # [LAW:nothing-unseen] each request says it made hands fetch the file, and what it sent.
+    assert [
+        (event.facts["file"], event.facts["source"], event.facts["bytes"], event.facts["sha256"])
+        for event in served.events("phone.wake.runtime")
+    ] == [(name, "fetched", len(RUNTIME[name]), hashlib.sha256(RUNTIME[name]).hexdigest()) for name in (SCRIPT, WASM)]
     # What a later request came by is its own: the run holds the file already.
     await served.client.get(f"/ort/{ortweb.VERSION}/{SCRIPT}")
     assert [event.facts["source"] for event in served.events("phone.wake.runtime")] == ["fetched", "fetched", "held"]
@@ -153,6 +156,7 @@ async def test_the_settings_are_the_macs_word_and_threshold_the_second_kept_and_
         "threshold": THRESHOLD,
         "pre_roll_seconds": PRE_ROLL_SECONDS,
         "runtime": f"/ort/{ortweb.VERSION}/{SCRIPT}",
+        "wasm": f"/ort/{ortweb.VERSION}/{WASM}",
         "models": {
             "melspectrogram": "/wake/models/melspectrogram",
             "embedding": "/wake/models/embedding",
@@ -172,11 +176,13 @@ async def test_the_settings_are_the_macs_word_and_threshold_the_second_kept_and_
 async def test_each_model_is_the_file_the_mac_runs_and_is_kept_by_no_browser(served: Served) -> None:
     for role, pin in zip(ROLES, (MELSPECTROGRAM, EMBEDDING, JARVIS), strict=True):
         response = await served.client.get(f"/wake/models/{role}", headers=AUTHORISED)
-        assert (response.status, response.headers["Cache-Control"], await response.read()) == (
-            200,
-            "no-store",
-            f"the contents of {pin.name}".encode(),
-        )
+        contents = f"the contents of {pin.name}".encode()
+        assert (
+            response.status,
+            response.headers["Cache-Control"],
+            response.headers["Repr-Digest"],
+            await response.read(),
+        ) == (200, "no-store", sent_as(contents), contents)
     # Fetched once for the three asks, and not again for the asks after.
     assert served.models.names == [MELSPECTROGRAM.name, EMBEDDING.name, JARVIS.name]
 
@@ -203,6 +209,20 @@ async def test_a_model_that_is_not_there_is_refused_in_hands_words_naming_it_as_
             assert [(event.outcome, event.error) for event in each.events(unit)] == [
                 ("failed", f"no wake word model at {missing}")
             ]
+
+
+async def test_a_model_hands_may_not_read_is_refused_in_hands_words_naming_it_as_what_asking_again_would_not_change(
+    tmp_path: Path,
+) -> None:
+    mine = tmp_path / "mine" / "hey_hands.onnx"
+    mine.parent.mkdir()
+    mine.touch(mode=0)
+    said = f"hands cannot read hey_hands.onnx: [Errno 13] Permission denied: '{mine}'"
+    async for each in serving(tmp_path, Trained("Hey Hands", mine)):
+        for path, unit in (("/wake/settings", "phone.wake.settings"), ("/wake/models/word", "phone.wake.model")):
+            response = await each.client.get(path, headers=AUTHORISED)
+            assert (response.status, await response.text()) == (500, said)
+            assert [(event.outcome, event.error) for event in each.events(unit)] == [("failed", said)]
 
 
 async def test_models_hands_cannot_fetch_are_refused_in_hands_words_naming_why_as_what_may_pass(served: Served) -> None:

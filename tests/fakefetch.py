@@ -2,6 +2,7 @@
 digest a file is held to is `hands.voice.pinnedfile`'s, and tested there."""
 
 import asyncio
+import hashlib
 import io
 import threading
 from collections.abc import Mapping
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from hands.voice.pinnedfile import Kept, Pin
+from hands.voice.pinnedfile import Contents, Kept, Pin
 
 
 class Fetching:
@@ -38,8 +39,9 @@ class Fetching:
         if self.failure is not None:
             raise self.failure
         await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
-        (directory / pin.name).write_bytes(self._contents.get(pin.name, f"the contents of {pin.name}".encode()))
-        return Kept(directory / pin.name, "fetched")
+        data = self._contents.get(pin.name, f"the contents of {pin.name}".encode())
+        (directory / pin.name).write_bytes(data)
+        return Kept(directory / pin.name, "fetched", Contents(data, hashlib.sha256(data).hexdigest()))
 
 
 class Whole(io.BytesIO):

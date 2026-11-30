@@ -27,12 +27,13 @@ export const PAGE_OPEN = new AbortController().signal;
 // its token, its path, what it sent), a cause hands said would not pass (a 500), and a failure no route stated (aiohttp's
 // 500 for an exception a route did not catch), which asked again would be raised again. An answer that never came may
 // pass; one the page cannot read would come again the same, and so would a request whose asker left. The browser's own
-// loads, a script's import and the runtime's fetch of its WebAssembly among them, carry no token and fail in the browser's
-// words. `readBody` reads an answer's body as the request wants it: its text, or its bytes.
+// loads, a script's import among them, carry no token and fail in the browser's words. `readBody` reads an answer's
+// response as the request wants it. `cache` is the request's (Request.cache): "reload" is answered by hands itself, past
+// any copy the browser kept.
 // `signal` is the lifetime of whoever asks, a view's or the page's: aborted, it ends the fetch in flight and the connection
 // to hands with it, and what came of the request is `left`, no failure of hands' nor of the way to it.
-async function crossed(signal, method, path, body, within, readBody) {
-  const init = { method, headers: { "Authorization": `Bearer ${token}` }, signal: AbortSignal.any([AbortSignal.timeout(within), signal]) };
+async function crossed(signal, method, path, body, within, cache, readBody) {
+  const init = { method, cache, headers: { "Authorization": `Bearer ${token}` }, signal: AbortSignal.any([AbortSignal.timeout(within), signal]) };
   if (body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);
@@ -62,7 +63,7 @@ const lost = (signal, why) => signal.aborted ? { kind: "left", transient: false 
 
 // A request whose answer is JSON, or nothing, for as long as `signal` is not aborted.
 export async function asked(signal, method, path, body, within = ANSWER_MS) {
-  const outcome = await crossed(signal, method, path, body, within, response => response.text());
+  const outcome = await crossed(signal, method, path, body, within, "default", response => response.text());
   if (outcome.kind !== "answered") return outcome;
   // A choice hands took with nothing to say back answers with no body at all.
   if (outcome.body === "") return { kind: "answered", body: null };
@@ -73,8 +74,27 @@ export async function asked(signal, method, path, body, within = ANSWER_MS) {
   }
 }
 
-// A request whose answer is a file: its bytes, as a Uint8Array.
-export const askedForBytes = (signal, path, within = ANSWER_MS) => crossed(signal, "GET", path, undefined, within, async response => new Uint8Array(await response.arrayBuffer()));
+// A request whose answer is a file: its bytes, as a Uint8Array, held to the sha-256 hands sent them with (Repr-Digest, RFC
+// 9530, hands.voice.phonewake). [LAW:no-silent-failure] bytes that arrived as others are a crossing that failed, which may
+// pass, said with both digests in hex as hands records them; an answer with no digest to hold it to is one this page
+// does not read.
+export async function askedForBytes(signal, cache, path, within = ANSWER_MS) {
+  const outcome = await crossed(signal, "GET", path, undefined, within, cache, async response => ({ sent: digestOf(response.headers.get("Repr-Digest")), bytes: new Uint8Array(await response.arrayBuffer()) }));
+  if (outcome.kind !== "answered") return outcome;
+  const { sent, bytes } = outcome.body;
+  if (sent === null) return { kind: "lost", transient: false, why: `hands sent ${path} with no sha-256 to hold it to` };
+  const arrived = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+  if (arrived !== sent) return lost(signal, `${path} arrived as ${bytes.length} bytes of sha-256 ${arrived}, not the ${sent} hands sent`);
+  return { kind: "answered", body: bytes };
+}
+
+const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+
+// [LAW:parse-dont-validate] the sha-256 a Repr-Digest names (`sha-256=:<base64>:`), in hex, or null if it names none.
+function digestOf(header) {
+  const named = /^sha-256=:([A-Za-z0-9+/]{43}=):$/.exec(header);
+  return named === null ? null : hex(Uint8Array.from(atob(named[1]), each => each.charCodeAt(0)));
+}
 
 // What a request hands did not answer says: its refusal, why no answer came, or that its asker was gone.
 export const unanswered = outcome => outcome.kind === "refused" ? outcome.text : outcome.kind === "left" ? "the view that asked was left" : outcome.why;
@@ -110,19 +130,21 @@ const pause = (ms, signal) => new Promise(done => {
   signal.addEventListener("abort", over);
 });
 
-// What `ask(signal, ...args)` comes to once asking again cannot change it: one that may pass (`transient`) is asked again
+// What `ask(signal, cache)` comes to once asking again cannot change it: one that may pass (`transient`) is asked again
 // after a pause, for as long as it takes, with `waiting` told why each time and told null once the wait is over, whatever
 // ended it, so every wait told is closed. [LAW:one-source-of-truth] `patiently` makes each ask with the signal its pause
-// ends on, so an asker that leaves mid-wait is asked for nothing more: its next ask is `left`, which is final.
-export async function patiently(signal, waiting, ask, ...args) {
-  let waited = false;
+// ends on, so an asker that leaves mid-wait is asked for nothing more: its next ask is `left`, which is final. An ask
+// made again is made with the cache "reload", so hands answers it and no copy the browser kept of the answer that failed
+// does, as a file the browser keeps a year that arrived as other bytes than hands sent would.
+export async function patiently(signal, waiting, ask) {
+  let again = false;
   for (;;) {
-    const outcome = await ask(signal, ...args);
+    const outcome = await ask(signal, again ? "reload" : "default");
     if (outcome.kind === "answered" || !outcome.transient) {
-      if (waited) waiting(null);
+      if (again) waiting(null);
       return outcome;
     }
-    waited = true;
+    again = true;
     waiting(unanswered(outcome));
     await pause(AGAIN_MS, signal);
   }

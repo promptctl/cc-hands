@@ -80,12 +80,22 @@ line-length = 120
 extend-exclude = ["*.md"]
 
 # The lint set: the rule families strict configs commonly enable - pycodestyle, pyflakes, isort, bugbear, pyupgrade,
-# simplify, ruff's own, pytest style, comprehensions, and async. E501 is off: the formatter owns code's width, and the
-# comments and strings it does not wrap are the author's. RUF001 and RUF003 are off: the confusable characters they flag
-# are the ones the code means, such as the prompt glyph Claude Code draws, which screen matching compares by its exact code point.
+# simplify, ruff's own, pytest style, comprehensions, and async; and the APIs banned below. E501 is off: the formatter owns
+# code's width, and the comments and strings it does not wrap are the author's. RUF001 and RUF003 are off: the confusable
+# characters they flag are the ones the code means, such as the prompt glyph Claude Code draws, which screen matching
+# compares by its exact code point.
 [tool.ruff.lint]
-select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "PT", "C4", "ASYNC"]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "PT", "C4", "ASYNC", "TID251"]
 ignore = ["E501", "RUF001", "RUF003"]
+
+# A file reaches a page as bytes hands read and writes as a body (hands.voice.phonewake.file_response), never through the
+# platform's sendfile: on macOS, CPython's os.sendfile sends again the bytes a call a signal interrupted had sent, and a
+# page once compiled a runtime that arrived as other bytes than the file's (promptctl-testing-c3u.sm9).
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"aiohttp.web.FileResponse".msg = "serve a file's bytes with hands.voice.phonewake.file_response, never through sendfile"
+"aiohttp.web.static".msg = "serve a file's bytes with hands.voice.phonewake.file_response, never through sendfile"
+"aiohttp.web_fileresponse".msg = "serve a file's bytes with hands.voice.phonewake.file_response, never through sendfile"
+"os.sendfile".msg = "write the bytes as a body; on macOS CPython's os.sendfile resends bytes an interrupted call sent"
 
 [tool.pyrefly]
 project-includes = ["src", "tests", "scripts"]

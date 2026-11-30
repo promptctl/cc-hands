@@ -1,6 +1,6 @@
 """ONNX Runtime Web, the runtime the phone page runs the wake word's models on (`hands.voice.phonewake`): its WebAssembly
 build, which runs on one thread, so the page need not be cross-origin isolated. The build is two files, a script that
-carries its own glue and the WebAssembly file it fetches from beside itself.
+carries its own glue and the WebAssembly file the page's worker gives it.
 
 hands fetches both at VERSION, holds each to the digest it pins, and serves them: nothing the phone page runs comes from
 another site.

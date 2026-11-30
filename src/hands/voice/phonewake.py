@@ -6,20 +6,19 @@ it is held to, so the phrase that wakes the phone is the phrase that wakes the d
 The page and the worker that runs the models ask nothing of any site but hands.
 """
 
-from pathlib import Path
+import base64
 
 from aiohttp import web
 
 from hands.clock import Clock
 from hands.sessions.audit import Record
 from hands.sessions.wide import annotate, begun, fail, unit
-from hands.threads import off_loop
 from hands.voice import ortweb
 from hands.voice.bearerroute import bearer_only
 from hands.voice.clips import PRE_ROLL_SECONDS
 from hands.voice.ortweb import File
 from hands.voice.pagescript import script_route
-from hands.voice.pinnedfile import PinnedCache, Unserved
+from hands.voice.pinnedfile import Contents, PinnedCache, Unserved
 from hands.voice.wakemodels import ROLES, WakeModels
 from hands.voice.wakeword import THRESHOLD, Word
 
@@ -36,15 +35,21 @@ MODEL_PREFIX = "/wake/models/"
 MODEL_TYPE = "application/octet-stream"
 
 
-async def file_response(path: Path, content_type: str, cache_control: str) -> web.Response:
-    """`path`'s bytes as the body of a response, read off the loop and written as any body is.
+def file_response(contents: Contents, content_type: str, cache_control: str) -> web.Response:
+    """A file's contents as the body of a response, with the sha-256 they were sent as (Repr-Digest, RFC 9530), which the
+    page holds them to (hands.js, `askedForBytes`).
 
-    [LAW:single-enforcer] the one way a file reaches the phone's page, and never through the platform's sendfile, which
-    aiohttp's FileResponse hands a file to. A page compiled ORT's WebAssembly with three of its 16 KiB pages missing, from
-    a file whose bytes were the pinned ones; and on macOS CPython's os.sendfile retries a send a signal interrupted from
-    the same offset, so the bytes it had sent reach the page twice (promptctl-testing-c3u.sm9)."""
-    body = await off_loop(path.read_bytes, f"reading {path.name}")
-    return web.Response(body=body, content_type=content_type, headers={"Cache-Control": cache_control})
+    [LAW:single-enforcer] the one place a file hands serves the page is given its digest. The bytes are written as any body
+    is, never through the platform's sendfile (pyproject.toml bans aiohttp's FileResponse, which uses it). There are no
+    range or conditional replies: the runtime is kept a year unasked, and the models are kept by no browser."""
+    # [LAW:nothing-unseen] what hands sent, to set beside what the page says arrived.
+    annotate(bytes=len(contents.data), sha256=contents.digest)
+    digest = base64.b64encode(bytes.fromhex(contents.digest)).decode()
+    return web.Response(
+        body=contents.data,
+        content_type=content_type,
+        headers={"Cache-Control": cache_control, "Repr-Digest": f"sha-256=:{digest}:"},
+    )
 
 
 def unavailable(error: Unserved) -> web.Response:
@@ -76,7 +81,7 @@ def wake_routes(
                     return unavailable(error)
                 # [LAW:nothing-unseen] a request that made hands fetch the file, or write over one with other bytes, says so.
                 annotate(file=file.pin.name, source=kept.how)
-                return await file_response(kept.path, file.content_type, KEPT_A_YEAR)
+                return file_response(kept.contents, file.content_type, KEPT_A_YEAR)
 
         return web.get(f"{ortweb.PREFIX}{file.pin.name}", serve)
 
@@ -94,6 +99,7 @@ def wake_routes(
                 "threshold": THRESHOLD,
                 "pre_roll_seconds": PRE_ROLL_SECONDS,
                 "runtime": f"{ortweb.PREFIX}{ortweb.SCRIPT.pin.name}",
+                "wasm": f"{ortweb.PREFIX}{ortweb.WASM.pin.name}",
                 "models": {role: f"{MODEL_PREFIX}{role}" for role in ROLES},
             },
             headers={"Cache-Control": "no-store"},
@@ -108,7 +114,7 @@ def wake_routes(
             except Unserved as error:
                 return unavailable(error)
             annotate(**ensured.facts())
-            return await file_response(ensured.files.by_role()[role], MODEL_TYPE, "no-store")
+            return file_response(ensured.contents[role], MODEL_TYPE, "no-store")
 
         return web.get(f"{MODEL_PREFIX}{role}", serve)
 

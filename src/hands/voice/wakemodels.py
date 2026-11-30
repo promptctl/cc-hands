@@ -8,11 +8,23 @@ held to the digest pinned here.
 
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
+from functools import partial
 from pathlib import Path
 
 from hands.clock import Clock
+from hands.threads import off_loop
 from hands.voice import pinnedfile
-from hands.voice.pinnedfile import Fetch, How, Pin, PinnedCache, Unserved, fetched_off_the_loop
+from hands.voice.pinnedfile import (
+    Contents,
+    Fetch,
+    How,
+    Pin,
+    PinnedCache,
+    Unserved,
+    contents_of,
+    fetched_off_the_loop,
+    transient,
+)
 from hands.voice.wakeword import Phrase, Pretrained, Trained, Word
 
 VERSION = "v0.5.1"
@@ -54,10 +66,11 @@ ROLES = tuple(field.name for field in fields(Files))
 
 @dataclass(frozen=True)
 class Ensured:
-    """What an ask for a word's models got: the files, and how this ask came by each of openWakeWord's among them (a trained
-    word's is the user's own, so not one of those)."""
+    """What an ask for a word's models got: the files, each one's contents by role, as the phone's page is served them, and
+    how this ask came by each of openWakeWord's among them (a trained word's is the user's own, so not one of those)."""
 
     files: Files
+    contents: Mapping[str, Contents]
     how: Mapping[str, How]
 
     def facts(self) -> dict[str, str]:
@@ -84,10 +97,25 @@ class WakeModels:
                 pin = PRETRAINED[phrase]
                 got = await self._cache.path(pin)
                 kept.append((pin, got))
-                own_path = got.path
+                own_path, own = got.path, got.contents
             case Trained(model=model):
-                own_path = model
-        # [LAW:single-enforcer] the one judge of whether a model is there to be heard with, whoever's it is.
-        if not own_path.is_file():
-            raise Unserved(f"no wake word model at {own_path}", transient=False)
-        return Ensured(Files(melspectrogram.path, embedding.path, own_path), {pin.name: got.how for pin, got in kept})
+                own_path, own = model, await theirs(model)
+        return Ensured(
+            Files(melspectrogram.path, embedding.path, own_path),
+            dict(zip(ROLES, (melspectrogram.contents, embedding.contents, own), strict=True)),
+            {pin.name: got.how for pin, got in kept},
+        )
+
+
+async def theirs(model: Path) -> Contents:
+    """The contents of the model of a word the user trained, where they keep it, read off the loop; raises Unserved naming
+    why it cannot be had.
+
+    [LAW:single-enforcer] the one judge of whether a model the user trained is there to be heard with: openWakeWord's are
+    held to their digests by the cache, which fetches one that is not there."""
+    try:
+        return await off_loop(partial(contents_of, model), f"reading {model.name}")
+    except (FileNotFoundError, IsADirectoryError) as error:
+        raise Unserved(f"no wake word model at {model}", transient=False) from error
+    except OSError as error:
+        raise Unserved(f"hands cannot read {model.name}: {error}", transient=transient(error)) from error

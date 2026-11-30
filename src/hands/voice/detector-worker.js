@@ -17,13 +17,13 @@ const onHands = value => typeof value === "string" && /^\/(?![/\\])/.test(value)
 
 // [LAW:parse-dont-validate] hands' answer as the settings it is, or thrown.
 function settingsOf(body) {
-  const { phrase, threshold, pre_roll_seconds, runtime, models } = body ?? {};
-  const ok = typeof phrase === "string" && typeof threshold === "number" && typeof pre_roll_seconds === "number" && onHands(runtime);
+  const { phrase, threshold, pre_roll_seconds, runtime, wasm, models } = body ?? {};
+  const ok = typeof phrase === "string" && typeof threshold === "number" && typeof pre_roll_seconds === "number" && onHands(runtime) && onHands(wasm);
   if (!ok) throw new Error("hands' answer is not the wake word's settings");
   for (const role of ROLES) {
     if (!onHands(models?.[role])) throw new Error(`hands' answer for the wake word's settings names no model for the ${role}`);
   }
-  return { phrase, threshold, preRollSeconds: pre_roll_seconds, runtime, models };
+  return { phrase, threshold, preRollSeconds: pre_roll_seconds, runtime, wasm, models };
 }
 
 // What may pass is waited for and never given up on (`patiently`), for as long as the worker lives: it asks on PAGE_OPEN,
@@ -33,20 +33,25 @@ function settingsOf(body) {
 // end a `waiting` with no `why`.
 const waitingFor = why => postMessage({ kind: "waiting", why });
 
+// How long a file the detector runs is given to arrive: long enough for the runtime's 15 MB on a slow connection.
+const FILE_MS = 180000;
+
 async function fileOf(path) {
-  const outcome = await patiently(PAGE_OPEN, waitingFor, askedForBytes, path);
+  const outcome = await patiently(PAGE_OPEN, waitingFor, (signal, cache) => askedForBytes(signal, cache, path, FILE_MS));
   if (outcome.kind !== "answered") throw new Error(unanswered(outcome));
   return outcome.body;
 }
 
 async function load() {
-  const outcome = await patiently(PAGE_OPEN, waitingFor, asked, "GET", "/wake/settings");
+  const outcome = await patiently(PAGE_OPEN, waitingFor, signal => asked(signal, "GET", "/wake/settings"));
   if (outcome.kind !== "answered") throw new Error(unanswered(outcome));
   const settings = settingsOf(outcome.body);
   const ort = await import(settings.runtime);
-  // One thread: the page is not cross-origin isolated. The bundle carries its own glue and asks for its WebAssembly beside
-  // itself, which is where hands serves it, so no path is set: one set would have it ask for a glue file hands does not have.
+  // One thread: the page is not cross-origin isolated. The bundle carries its own glue and is given its WebAssembly as the
+  // bytes hands sent, held to their digest, so it fetches none; no path is set, as one would have it ask for a glue file
+  // hands does not have.
   ort.env.wasm.numThreads = 1;
+  ort.env.wasm.wasmBinary = await fileOf(settings.wasm);
   const session = async role => ort.InferenceSession.create(await fileOf(settings.models[role]), { executionProviders: ["wasm"] });
   // [LAW:no-ambient-temporal-coupling] one after another: sessions created together share the one thread's WebAssembly heap,
   // and ORT Web rejects the later of two as it reads the earlier's half-built graph ("invalid data type string 'uint8'").

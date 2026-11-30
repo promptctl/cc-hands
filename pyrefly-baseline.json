@@ -16934,7 +16934,7 @@
       "severity": "error"
     },
     {
-      "column": 30,
+      "column": 5,
       "path": "tests/pagefixtures.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
@@ -45102,6 +45102,27 @@
       "severity": "error"
     },
     {
+      "column": 34,
+      "path": "tests/test_pages.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `open` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 16,
+      "path": "tests/test_pages.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait_for_function` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "tests/test_pages.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `evaluate` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 30,
       "path": "tests/test_pages.py",
       "name": "unused-parameter",
@@ -45183,13 +45204,6 @@
       "path": "tests/test_pages.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `evaluate` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 1,
-      "path": "tests/test_pages.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -48189,14 +48203,7 @@
       "severity": "error"
     },
     {
-      "column": 95,
-      "path": "tests/test_phonewake.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `read` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 87,
+      "column": 28,
       "path": "tests/test_phonewake.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `read` is partially unknown; it contains an implicit `Any`",
@@ -48231,7 +48238,7 @@
       "severity": "error"
     },
     {
-      "column": 84,
+      "column": 28,
       "path": "tests/test_phonewake.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `read` is partially unknown; it contains an implicit `Any`",
@@ -48256,6 +48263,13 @@
       "path": "tests/test_phonewake.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `read` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 53,
+      "path": "tests/test_phonewake.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `text` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -49852,6 +49866,20 @@
       "path": "tests/test_pinnedfile.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `Kept` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_pinnedfile.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/test_pinnedfile.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `path` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
