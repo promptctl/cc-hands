@@ -111,7 +111,7 @@ class Watch(Doorbell):
                 if not (ended := self._exits[event.ident]).done():
                     ended.set_result(None)
             elif event.fflags & (select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME):
-                # The path now names another file, or none: what is at it is watched afresh, and this one is let go.
+                # The path now names another file, or none: what is at it is watched again, and this one is let go.
                 [path] = [path for path, fd in self._fds.items() if fd == event.ident]
                 os.close(self._fds.pop(path))
         self._watch_paths()

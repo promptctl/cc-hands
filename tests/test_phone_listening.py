@@ -13,7 +13,7 @@ from typing import cast
 import pytest
 from conftest import Running, events, running
 from test_clipowner import Heeding, Scripted
-from test_phone import LOUD, Call, calling, quiet_message
+from test_phone import LOUD, Call, calling, silence_message
 
 from hands.clock import SYSTEM
 from hands.sessions.payload import Rejected
@@ -40,7 +40,7 @@ from hands.voice.trigger import PHONE_WAKE
 from hands.voice.wakeword import THRESHOLD
 
 # The quiet the page sends outside a turn, and the pre-roll it keeps ahead of a wake.
-QUIET = quiet_message(960)
+QUIET = silence_message(960)
 PRE_ROLL = [LOUD] * 5
 
 

@@ -234,7 +234,7 @@ class Sessions:
         # the applying is timed from before any of them ran.
         with continuing(applying.span):
             scheduled = self._scheduled(performed)
-        if _quiet(before, self._registry, effects):
+        if _is_no_op(before, self._registry, effects):
             return scheduled
         return asyncio.ensure_future(self._applied(event, performed, scheduled, applying))
 
@@ -376,7 +376,7 @@ class Sessions:
         self._registry, outcome, reply = answer(before, answered)
         match reply:
             case None:
-                # NotWaiting or Unfit: nothing changed and nothing is sent, so no event (`_quiet`); the tool call that
+                # NotWaiting or Unfit: nothing changed and nothing is sent, so no event (`_is_no_op`); the tool call that
                 # gave it says what came of it.
                 pass
             case Reply(session=session, request=held, reply=sent):
@@ -599,7 +599,7 @@ def _unperformed(effects: list[Effect]) -> list[Performed]:
     return [Performed(effect, "not performed", None, None) for effect in effects]
 
 
-def _quiet(before: Registry, after: Registry, effects: list[Effect]) -> bool:
+def _is_no_op(before: Registry, after: Registry, effects: list[Effect]) -> bool:
     """Whether what the registry applied changed nothing and called for nothing, as a quiet tick or an answer to a request
     no session waits on: no unit of work, so no event, where the ticker alone would leave one every second. An answer that
     did nothing is said on the event of the tool call that gave it."""

@@ -16,7 +16,7 @@ from hands.voice import engaged, voiceturn
 from hands.voice.clips import Trigger
 from hands.voice.desk import ANSWER_WINDOW_SECONDS, AnswerWindowOpened, AnswerWindowOver, Leveled, Made, Served, Woken
 from hands.voice.engaged import WakeWordDetector, drive
-from hands.voice.handsvoice import HandsQuiet, HandsSpeaking, HandsVoice
+from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice
 from hands.voice.listening import Level, Levels
 from hands.voice.mlxthread import OnMLX
 from hands.voice.shortcut import KeyEvent, LongPressed, Move, Pressed, Released
@@ -389,10 +389,10 @@ async def test_a_choice_whose_tool_call_was_cancelled_is_stepped_and_the_desk_go
 
 async def test_each_level_hears_from_where_it_started() -> None:
     rig = Rig(verdicts=[])
-    begun: list[bool] = []
+    resets: list[bool] = []
 
-    async def woken(audio: bytes, afresh: bool) -> Woken | None:
-        begun.append(afresh)
+    async def woken(audio: bytes, begun: bool) -> Woken | None:
+        resets.append(begun)
         return None
 
     driving = asyncio.create_task(
@@ -407,7 +407,7 @@ async def test_each_level_hears_from_where_it_started() -> None:
             rig.events.append,
         )
     )
-    # Off, nothing hears the room; the wake word's model hears from its level's first buffer, afresh each time it starts.
+    # Off, nothing hears the room; the wake word's model hears from its level's first buffer, reset each time it starts.
     await rig.hear(b"q")
     for level in ("wake word", "off", "wake word"):
         await rig.choose(level)
@@ -416,7 +416,7 @@ async def test_each_level_hears_from_where_it_started() -> None:
         for _ in range(20):
             await asyncio.sleep(0)
     await stopped(driving)
-    assert begun == [True, False, True, False]
+    assert resets == [True, False, True, False]
 
 
 async def test_speech_begun_under_a_tap_of_shift_opens_a_turn_once_the_key_is_up() -> None:
@@ -510,7 +510,7 @@ async def test_an_engaged_turn_open_to_the_limit_is_sent_as_it_stands(monkeypatc
 
 
 WINDOWED = [Made(move, "answer window") for move in ("listen", "arm", "start", "stop", "deafen")]
-QUIET = HandsQuiet(0.0, "desk")
+QUIET = HandsStoppedSpeaking(0.0, "desk")
 
 
 async def test_off_the_room_is_heard_only_in_the_window_after_hands_spoke_from_its_start_and_speech_there_is_a_turn() -> (
@@ -532,8 +532,9 @@ async def test_off_the_room_is_heard_only_in_the_window_after_hands_spoke_from_i
     assert rig.turn_detector.resets == 1
     (desk,) = (event for event in rig.events if event.event == "desk")
     assert {
-        name: desk.counts[name] for name in ("hands_quiet", "windows", "closed_answered", "by_answer_window", "heard")
-    } == {"hands_quiet": 1, "windows": 1, "closed_answered": 1, "by_answer_window": 5, "heard": 3}
+        name: desk.counts[name]
+        for name in ("hands_stopped_speaking", "windows", "closed_answered", "by_answer_window", "heard")
+    } == {"hands_stopped_speaking": 1, "windows": 1, "closed_answered": 1, "by_answer_window": 5, "heard": 3}
 
 
 async def test_under_the_wake_word_an_answer_begun_over_hands_last_words_opens_the_turn_as_the_window_opens() -> None:
@@ -581,19 +582,21 @@ async def test_off_a_window_closed_and_opened_again_between_two_buffers_is_heard
     await rig.hear(b"q")
     await rig.drained()
     # Hands speaks again and falls quiet once more, with no buffer heard between.
-    await rig.say(HandsSpeaking())
-    await rig.say(HandsQuiet(1.0, "phone"))
+    await rig.say(HandsStartedSpeaking())
+    await rig.say(HandsStoppedSpeaking(1.0, "phone"))
     await rig.say(QUIET)
     await rig.until(lambda: len(rig.windows) == 2)
     # What may be speech, armed for once its buffer is stepped: listen, deafen, listen, arm.
     await rig.hear(b"s")
     await rig.settle(4)
     await stopped(driving)
-    # Heard afresh from where the desk began to hear the room again.
+    # Reset where the desk began to hear the room again.
     assert rig.turn_detector.resets == 2
     (desk,) = (event for event in rig.events if event.event == "desk")
-    assert {name: desk.counts[name] for name in ("hands_quiet", "windows", "no_window_phone", "closed_hands")} == {
-        "hands_quiet": 3,
+    assert {
+        name: desk.counts[name] for name in ("hands_stopped_speaking", "windows", "no_window_phone", "closed_hands")
+    } == {
+        "hands_stopped_speaking": 3,
         "windows": 2,
         "no_window_phone": 1,
         "closed_hands": 1,

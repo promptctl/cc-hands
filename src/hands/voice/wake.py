@@ -99,8 +99,8 @@ def listening(
     built_in: Callable[[], bool],
     emit: Callable[[WideEvent], None],
 ) -> Callable[[bytes, bool], Awaitable[Woken | None]]:
-    """The wake word each buffer of the desk's microphone ends with, if it does, heard afresh from a buffer the wake
-    word's level `begun` with, with nothing of the room before it, and what `over_hands` and `built_in` say as it is."""
+    """The wake word each buffer of the desk's microphone ends with, if it does, the detector reset at a buffer the wake
+    word's level `begun` with, so nothing of the room before it is heard, and what `over_hands` and `built_in` say as it is."""
 
     async def woken(audio: bytes, begun: bool) -> Woken | None:
         if begun:

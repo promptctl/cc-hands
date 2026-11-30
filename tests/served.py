@@ -16,7 +16,7 @@ from hands.sessions.home import Home
 from hands.sessions.registry import Sessions
 from hands.sessions.summaries import Summaries
 from hands.spotify import Catalogue, Missing
-from hands.voice.braindoor import BrainDoor, Voiced
+from hands.voice.braindoor import BrainDoor, ServedTool
 from hands.voice.library import Library
 from hands.voice.listening import Levels
 from hands.voice.narrator import HeldSummaries
@@ -41,7 +41,7 @@ def every_act(sessions: Sessions, home: Home) -> list[Tool[Answer]]:
     return [*given, usage_tool(Usage(lambda: SessionId("brain")))]
 
 
-def voiced(turn: BrainDoor, acts: Sequence[Tool[Answer]]) -> dict[str, Voiced]:
+def served_tools(turn: BrainDoor, acts: Sequence[Tool[Answer]]) -> dict[str, ServedTool]:
     """Some of the acts as the voice turn serves the brain them, and the voice's own tools, by name: the turn's parts for
     the acts given, since a part for an act not served is refused."""
     names = {act.name for act in acts}

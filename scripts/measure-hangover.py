@@ -86,7 +86,7 @@ def measured(hangover: int, meetings: list[list[tuple[tuple[str, ...], dict[str,
     for shape in SHAPES:
         total = Counter[str]()
         for clips in meetings:
-            # A run per meeting, as hands has one: its session afresh, nobody heard yet, as the real-pair tests reset it.
+            # A run per meeting, as hands has one: a new session, nobody heard yet, as the real-pair tests reset it.
             mlxthread.call(pair.reset)
             run = Live(pair)
             for words, clip in clips:

@@ -25,7 +25,7 @@ from speech import audio
 
 from hands.sessions.wide import begun
 from hands.virtualclock import VirtualClock
-from hands.voice.clips import RATE, SLOT, Played, Playhead, Reference, Sound, Synthesis
+from hands.voice.clips import RATE, SLOT, Playhead, Reference, ReferenceFrames, Sound, Synthesis
 from hands.voice.dtln import Stages
 from hands.voice.echo import EchoCanceller
 
@@ -43,7 +43,7 @@ READ = (
 )
 
 
-def played(onsets: tuple[float, ...], stopped: float, start: float, seconds: float) -> Played:
+def reference_frames(onsets: tuple[float, ...], stopped: float, start: float, seconds: float) -> ReferenceFrames:
     """What the speaker played over `seconds` of a recording from `start`, one reference for each 10 ms: each of hands'
     sentences, a synthesis of its own, from its onset in `onsets` to the next one's, and nothing once the play stopped at
     `stopped`."""
@@ -80,12 +80,9 @@ PERSON_ALONE = Path(__file__).parent / "fixtures" / "hands_then_a_person_alone"
 OVER_CANCELLED = ("No, the build is broken.", "Say the next step again.")
 
 
-def cut_in(fixture: Path) -> float:
+def double_talk_onset(fixture: Path) -> float:
     """When the second voice first speaks on a take of scripts/record-double-talk.py, in seconds."""
     return json.loads(fixture.with_suffix(".json").read_text())["other"][0]["start"]
-
-
-CANCELLED_ALONE = cut_in(CANCELLED)
 
 
 def take(fixture: Path) -> tuple[np.ndarray, np.ndarray, tuple[tuple[Playhead, ...], ...]]:
@@ -98,25 +95,25 @@ def take(fixture: Path) -> tuple[np.ndarray, np.ndarray, tuple[tuple[Playhead, .
     )
     samples, _ = audio(fixture.with_suffix(".flac"))
     playheads = tuple(
-        () if slot is None else (Playhead(said[int(slot[0])], float(slot[1])),) for slot in described["played"]
+        () if slot is None else (Playhead(said[int(slot[0])], float(slot[1])),) for slot in described["reference"]
     )
     return samples[: len(playheads) * SLOT, 1], samples[: len(playheads) * SLOT, 2], playheads
 
 
 def replayed(
-    stages: Stages, captured: np.ndarray, reference: np.ndarray, playheads: tuple[tuple[Playhead, ...], ...]
+    stages: Stages, capture: np.ndarray, reference: np.ndarray, playheads: tuple[tuple[Playhead, ...], ...]
 ) -> Sound:
-    """What the microphone `captured` heard again through a fresh echo canceller on the model's `stages`, told the
+    """The microphone `capture` again through a fresh echo canceller on the model's `stages`, told the
     speaker's `reference` with its `playheads` 20 ms at a time ahead of each 20 ms heard, as the desk's two devices give
     them."""
-    canceller, heard, played = EchoCanceller(stages), bytearray(), list[Reference | None]()
-    buffers = min(len(captured), len(reference)) // (2 * SLOT)
+    canceller, audio, references = EchoCanceller(stages), bytearray(), list[Reference | None]()
+    buffers = min(len(capture), len(reference)) // (2 * SLOT)
     for buffer in range(buffers):
         at = slice(2 * SLOT * buffer, 2 * SLOT * (buffer + 1))
-        canceller.played(
+        canceller.add_reference(
             reference[at].tobytes(), RATE, 1, tuple(dict.fromkeys(playheads[2 * buffer] + playheads[2 * buffer + 1]))
         )
-        cancelled = canceller.heard(captured[at].tobytes(), RATE, 1)
-        heard += cancelled.heard
-        played += cancelled.played
-    return Sound(bytes(heard), captured[: 2 * SLOT * buffers].tobytes(), tuple(played))
+        cancelled = canceller.cancel(capture[at].tobytes(), RATE, 1)
+        audio += cancelled.audio
+        references += cancelled.reference
+    return Sound(bytes(audio), capture[: 2 * SLOT * buffers].tobytes(), tuple(references))

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from fakedtln import BINS, passing, recording, referencing
+from fakedtln import BINS, pass_through, recording, referencing
 from fakefetch import Network
 
 from hands.voice.dtln import (  # (the constants the plumbing is held to)
@@ -35,7 +35,7 @@ def streamed(dtln: Dtln, microphone: np.ndarray, reference: np.ndarray, delay: i
 @pytest.mark.parametrize("frame", [160, 128, 100, 640, 1])
 def test_the_sound_comes_out_as_it_went_in_the_latency_later_in_frames_of_any_length(frame: int) -> None:
     microphone = np.random.default_rng(1).normal(0, 0.1, 6400).astype(np.float32)
-    out = streamed(Dtln(passing()), microphone, np.zeros_like(microphone), 0, frame)
+    out = streamed(Dtln(pass_through()), microphone, np.zeros_like(microphone), 0, frame)
     assert len(out) == len(microphone)
     assert np.allclose(out[Dtln.LATENCY :], microphone[: len(microphone) - Dtln.LATENCY], atol=1e-5)
     assert np.allclose(out[: Dtln.LATENCY], 0, atol=1e-6)
@@ -122,12 +122,12 @@ def test_the_model_begun_afresh_reads_the_microphone_again_from_silence_not_from
 
 def test_a_delay_reaching_further_back_than_the_echo_path_looks_is_refused() -> None:
     with pytest.raises(ValueError, match="not within"):
-        Dtln(passing()).cancel(np.zeros(160, np.float32), np.zeros(160, np.float32), MAX_DELAY + 1)
+        Dtln(pass_through()).cancel(np.zeros(160, np.float32), np.zeros(160, np.float32), MAX_DELAY + 1)
 
 
 def test_a_frame_of_microphone_and_a_frame_of_reference_of_different_lengths_is_refused() -> None:
     with pytest.raises(ValueError, match="of reference"):
-        Dtln(passing()).cancel(np.zeros(160, np.float32), np.zeros(159, np.float32), 0)
+        Dtln(pass_through()).cancel(np.zeros(160, np.float32), np.zeros(159, np.float32), 0)
 
 
 def test_a_download_that_is_not_the_pinned_file_is_refused_by_name_and_leaves_no_file(

@@ -22,7 +22,7 @@ def recording(seen: list[np.ndarray]) -> Stages:
     return Stages(mask, refine, (1,), (1,))
 
 
-def passing() -> Stages:
+def pass_through() -> Stages:
     """Parts that leave the microphone as it is."""
     return recording([])
 
@@ -52,4 +52,4 @@ def silencing() -> Stages:
 
 
 # The model a voice is built with in a test: it has no files, and each canceller's parts leave the microphone as it is.
-PASSING = Model({}, passing)
+PASS_THROUGH = Model({}, pass_through)

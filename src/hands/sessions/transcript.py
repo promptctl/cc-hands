@@ -64,7 +64,7 @@ class Titles:
         titled = self._titled.get(transcript, _Titled(0, None))
         try:
             with transcript.open("rb") as file:
-                # A transcript shorter than what was read of it was written anew, and is read again from its start.
+                # A transcript shorter than what was read of it was rewritten, and is read again from its start.
                 titled = titled if file.seek(0, os.SEEK_END) >= titled.read else _Titled(0, None)
                 file.seek(titled.read)
                 raw = file.read()

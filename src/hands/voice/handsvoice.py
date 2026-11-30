@@ -15,16 +15,16 @@ Spoken = Literal["desk", "deaf desk", "phone"]
 
 
 @dataclass(frozen=True)
-class HandsSpeaking:
+class HandsStartedSpeaking:
     """Hands started speaking."""
 
 
 @dataclass(frozen=True)
-class HandsQuiet:
-    """Hands fell quiet, at `at`, having spoken `to` the desk or the phone."""
+class HandsStoppedSpeaking:
+    """Hands stopped speaking, at `at`, having spoken `to` the desk or the phone."""
 
     at: Instant
     to: Spoken
 
 
-HandsVoice = HandsSpeaking | HandsQuiet
+HandsVoice = HandsStartedSpeaking | HandsStoppedSpeaking

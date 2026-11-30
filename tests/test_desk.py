@@ -10,34 +10,34 @@ from hands.voice.cues import level_cue
 from hands.voice.desk import (
     ANSWER_WINDOW_SECONDS,
     Act,
-    Anew,
     Answer,
     AnswerWindow,
     AnswerWindowClosed,
     AnswerWindowOpened,
     AnswerWindowOver,
+    ByHand,
+    ByVoice,
     Chosen,
     Closer,
     Desk,
     Event,
     InWindow,
-    Keyed,
     Leveled,
     Loaded,
     Made,
+    ModelReset,
     ModelsLoaded,
     NoAnswerWindow,
     Phase,
     Resting,
     Starting,
     Unopened,
-    Voiced,
     Woke,
     Woken,
-    anew,
+    model_reset,
     step,
 )
-from hands.voice.handsvoice import HandsQuiet, HandsSpeaking
+from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking
 from hands.voice.listening import Level
 from hands.voice.shortcut import CommandPressed, CommandReleased, LongPressed, OtherInput, Pressed, Released, Typing
 from hands.voice.voiceturn import (
@@ -328,7 +328,7 @@ def test_the_voice_opens_nothing_while_the_key_is_down(level: Level) -> None:
         ("wake word", [Woken(1.0, over_hands=False, built_in=False)], "wake word", "wake word"),
         ("engaged", [SpeechStarted(1.0)], "engaged conversation", "engaged conversation"),
         # The turn is the answer window's, and the room was heard for the wake word.
-        ("wake word", [HandsQuiet(1.0, "desk"), SpeechStarted(2.0)], "answer window", "wake word"),
+        ("wake word", [HandsStoppedSpeaking(1.0, "desk"), SpeechStarted(2.0)], "answer window", "wake word"),
     ],
 )
 def test_a_level_left_with_a_voice_turn_open_sends_it_and_the_gate_stops_hearing_for_what_it_heard_for(
@@ -430,7 +430,7 @@ def test_each_turn_the_voice_opens_is_named_apart_from_the_last_though_it_opens_
 LISTEN, DEAFEN, ARM, DISARM, START, STOP = (
     Made(move, "answer window") for move in ("listen", "deafen", "arm", "disarm", "start", "stop")
 )
-QUIET = HandsQuiet(1.0, "desk")
+QUIET = HandsStoppedSpeaking(1.0, "desk")
 UNTIL = 1.0 + ANSWER_WINDOW_SECONDS
 OPENED = AnswerWindowOpened(AnswerWindowOver(UNTIL))
 # The levels at which speech alone opens no turn between turns.
@@ -458,15 +458,27 @@ def test_hands_falling_quiet_at_the_desk_opens_the_window_cued_its_end_asked_for
     [
         (at("engaged"), QUIET, "engaged"),  # Engaged, speech already opens every turn.
         (run([SpeechStarted(0.5)], at("engaged"))[0], QUIET, "engaged"),
-        (at("off"), HandsQuiet(1.0, "phone"), "phone"),  # Hands spoke at the phone, where its own page listens.
-        (at("off"), HandsQuiet(1.0, "deaf desk"), "deaf desk"),  # No microphone at the desk could hear an answer.
+        (
+            at("off"),
+            HandsStoppedSpeaking(1.0, "phone"),
+            "phone",
+        ),  # Hands spoke at the phone, where its own page listens.
+        (
+            at("off"),
+            HandsStoppedSpeaking(1.0, "deaf desk"),
+            "deaf desk",
+        ),  # No microphone at the desk could hear an answer.
         (run([Pressed(0.5), LongPressed(0.5)], at("off"))[0], QUIET, "busy"),  # A turn of the user's is open.
-        (run([QUIET, SpeechStarting(), HandsSpeaking()], at("off"))[0], QUIET, "busy"),  # An answer begun goes on.
+        (
+            run([QUIET, SpeechStarting(), HandsStartedSpeaking()], at("off"))[0],
+            QUIET,
+            "busy",
+        ),  # An answer begun goes on.
         (Desk.starting("off"), QUIET, "loading"),  # Nothing hears the room until the models are loaded.
     ],
 )
 def test_hands_falling_quiet_where_no_window_can_open_opens_none_and_says_why(
-    desk: Desk, quiet: HandsQuiet, why: Unopened
+    desk: Desk, quiet: HandsStoppedSpeaking, why: Unopened
 ) -> None:
     assert run([quiet], desk) == (desk, [NoAnswerWindow(why)])
 
@@ -495,13 +507,13 @@ def test_a_start_that_came_to_nothing_disarms_and_the_window_goes_on_until_its_o
     assert desk.turns == 0
 
 
-@pytest.mark.parametrize(("close", "by"), [(AnswerWindowOver(UNTIL), "time"), (HandsSpeaking(), "hands")])
+@pytest.mark.parametrize(("close", "by"), [(AnswerWindowOver(UNTIL), "time"), (HandsStartedSpeaking(), "hands")])
 def test_speech_that_started_in_the_window_goes_on_once_it_closes_to_the_turn_it_opens_or_to_nothing(
-    close: AnswerWindowOver | HandsSpeaking, by: Closer
+    close: AnswerWindowOver | HandsStartedSpeaking, by: Closer
 ) -> None:
     desk, made = run([QUIET, SpeechStarting(), close, SpeechStarted(2.0)], at("off"))
     assert made == [LISTEN, OPENED, ARM, closed(by), START]
-    assert desk.phase == Voiced(Answer("off"), Speaking(T1, 2.0))
+    assert desk.phase == ByVoice(Answer("off"), Speaking(T1, 2.0))
     desk, made = run([QUIET, SpeechStarting(), close, SpeechStopped()], at("off"))
     assert made == [LISTEN, OPENED, ARM, closed(by), DISARM, DEAFEN]
     assert desk.phase == Resting("off")
@@ -511,10 +523,12 @@ def test_speech_that_started_in_the_window_goes_on_once_it_closes_to_the_turn_it
 def test_hands_speaking_again_closes_the_window_and_the_next_quiet_opens_another(
     level: Unasked, listen: list[Act], deafen: list[Act]
 ) -> None:
-    desk, made = run([QUIET, HandsSpeaking()], at(level))
+    desk, made = run([QUIET, HandsStartedSpeaking()], at(level))
     assert made == [*listen, OPENED, *deafen, closed("hands")]
     assert desk.phase == Resting(level)
-    assert run([HandsQuiet(3.0, "desk")], desk)[0].phase == InWindow(AnswerWindow(level, 3.0 + ANSWER_WINDOW_SECONDS))
+    assert run([HandsStoppedSpeaking(3.0, "desk")], desk)[0].phase == InWindow(
+        AnswerWindow(level, 3.0 + ANSWER_WINDOW_SECONDS)
+    )
 
 
 def test_the_wake_word_said_in_the_window_opens_its_own_turn_unless_hands_may_have_said_it() -> None:
@@ -578,21 +592,21 @@ WINDOW = AnswerWindow("wake word", UNTIL)
     ("was", "now", "how"),
     [
         # Begun to hear the room, or at another level: nothing of the room before is heard.
-        (Resting("off"), Resting("wake word"), "afresh"),
-        (Resting("wake word"), Resting("engaged"), "afresh"),
-        (Resting("off"), InWindow(AnswerWindow("off", UNTIL)), "afresh"),
+        (Resting("off"), Resting("wake word"), "full"),
+        (Resting("wake word"), Resting("engaged"), "full"),
+        (Resting("off"), InWindow(AnswerWindow("off", UNTIL)), "full"),
         # Heeding speech the desk ignored: the key come up, or the window opened, at a level that listens.
-        (Keyed("wake word", Typing()), Resting("wake word"), "under way"),
-        (Resting("wake word"), InWindow(WINDOW), "under way"),
+        (ByHand("wake word", Typing()), Resting("wake word"), "speech_state"),
+        (Resting("wake word"), InWindow(WINDOW), "speech_state"),
         # Hearing on for the same, or deaf.
         (InWindow(WINDOW), Starting(WINDOW), None),
         (Starting(WINDOW), InWindow(WINDOW), None),
         (InWindow(WINDOW), Resting("wake word"), None),
         (Resting("wake word"), Resting("off"), None),
-        (Keyed("off", Typing()), Resting("off"), None),
+        (ByHand("off", Typing()), Resting("off"), None),
     ],
 )
-def test_the_room_is_heard_anew_where_what_the_desk_hears_it_for_changed(
-    was: Phase, now: Phase, how: Anew | None
+def test_the_models_are_reset_where_what_the_desk_listens_for_changed(
+    was: Phase, now: Phase, how: ModelReset | None
 ) -> None:
-    assert anew(was, now) == how
+    assert model_reset(was, now) == how

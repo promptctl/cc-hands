@@ -4,15 +4,16 @@
 sender queue, the speaker's writer thread, and the playout's waiting sound. A synthesis opens with a `SpeakingIn` ahead of
 its audio and closes with one `Ended` behind it, and each queue keeps, drops or delays a marker with the bytes around it,
 so nothing in hands keeps a copy of a queue it does not own. Pipecat's sender joins the end of one frame's audio to the
-start of the next into its chunks, so the speaker cuts the audio into the sender's whole chunks first (`Cutter`): the
+start of the next into its chunks, so the speaker splits the audio into the sender's whole chunks first (`Chunker`): the
 sender's buffer is empty at every frame, and no marker overtakes a byte.
 
-A gap is heard as a crackle: written ahead by only `WRITE_AHEAD_SECS`, the speech is broken by any stall longer than
-that. It is bytes the device found missing between two bytes of one synthesis; the silence between syntheses is
-nobody's gap.
+An underrun is heard as a crackle: written ahead by only `WRITE_AHEAD_SECS`, the speech is broken by any stall longer
+than that. It is bytes the device found nothing written for between two bytes of one synthesis; the silence between
+syntheses is no underrun.
 
-[LAW:nothing-unseen] each synthesis is one wide event, `speech`, so a gap is seen in the sentence it broke, beside how
-fast the TTS made that sentence: a TTS slower than real time starves the speaker; a gap under a fast one is delivery.
+[LAW:nothing-unseen] each synthesis is one wide event, `speech`, so an underrun is seen in the sentence it broke, beside
+how fast the TTS made that sentence: a TTS slower than real time starves the speaker; an underrun under a fast one is
+delivery.
 """
 
 from collections.abc import Callable
@@ -44,9 +45,9 @@ class Made(DataFrame):
     failure: str | None
 
 
-# How a synthesis's making ended: as the TTS said; or cut before it said, by a barge-in or the speaker shutting. What of
+# How a synthesis's making ended: as the TTS said; or stopped before it said, by a barge-in or the speaker shutting. What of
 # it played is the device's to say, behind it.
-How = Made | Literal["cut"]
+How = Made | Literal["stopped"]
 
 
 @dataclass
@@ -67,8 +68,8 @@ class Chunking:
 
 
 @dataclass
-class Cutter:
-    """[LAW:single-enforcer] the speaker's ingress, the one place a synthesis is opened and ended: it cuts the audio of
+class Chunker:
+    """[LAW:single-enforcer] the speaker's ingress, the one place a synthesis is opened and ended: it splits the audio of
     the open synthesis into the sender's whole chunks, holds the rest, and pads that to a chunk as the synthesis ends.
 
     Audio with no synthesis open is a barge-in's straggler, already given up on, and is dropped."""
@@ -78,14 +79,14 @@ class Cutter:
     _held: TTSAudioRawFrame | None = None
 
     def speaking_in(self, speaking: SpeakingIn, chunking: Chunking) -> list[Frame]:
-        # [LAW:dataflow-not-control-flow] a synthesis still open as the next opens was cut short: one whose making was
+        # [LAW:dataflow-not-control-flow] a synthesis still open as the next opens was stopped: one whose making was
         # cancelled before the TTS said it was done.
-        ending = self._end("cut", self._padded(chunking))
+        ending = self._end("stopped", self._padded(chunking))
         self._open = speaking.synthesis
         return [*ending, speaking]
 
     def heard(self, frame: TTSAudioRawFrame, chunking: Chunking) -> list[Frame]:
-        # [LAW:no-silent-failure] the sender resamples audio at another rate, and every cut would be off.
+        # [LAW:no-silent-failure] the sender resamples audio at another rate, and every chunk boundary would be off.
         assert frame.sample_rate == chunking.rate, (
             f"TTS audio at {frame.sample_rate} Hz reached a speaker at {chunking.rate} Hz"
         )
@@ -103,7 +104,7 @@ class Cutter:
     def interrupted(self) -> list[Frame]:
         """A barge-in: what is held is never played, and the open synthesis ends here."""
         self._held = None
-        return self._end("cut", [])
+        return self._end("stopped", [])
 
     def _padded(self, chunking: Chunking) -> list[Frame]:
         # What is held, padded with silence to a whole chunk, let go of.
@@ -116,7 +117,7 @@ class Cutter:
 
 
 def _carrying(frame: TTSAudioRawFrame, audio: bytes) -> TTSAudioRawFrame:
-    """A frame of `audio` in place of `frame`'s: Pipecat's routing and context kept, its frame fields made afresh."""
+    """A frame of `audio` in place of `frame`'s: Pipecat's routing and context kept, its frame fields made new."""
     carried = TTSAudioRawFrame(audio, frame.sample_rate, frame.num_channels, context_id=frame.context_id)
     carried.transport_destination = frame.transport_destination
     return carried
@@ -130,22 +131,22 @@ Piece = tuple[Synthesis, float]
 @dataclass(frozen=True)
 class Taken:
     """What one of the device's callbacks took, in order: `pieces` of hands' speech, and the `ends` of syntheses whose
-    every byte had then been taken or let go of; after `missing` seconds the device found nothing written for since it
-    last took any of hands' speech, over which PortAudio said `late` callbacks came too late."""
+    every byte had then been taken or let go of; after an `underrun` of that many seconds the device found nothing
+    written for since it last took any of hands' speech, over which PortAudio flagged `underflowed` callbacks."""
 
     pieces: tuple[Piece, ...]
     ends: tuple[Ended, ...]
-    missing: float
-    late: int
+    underrun: float
+    underflowed: int
 
 
 @dataclass
 class _Followed:
     played: float = 0.0
     phone: float = 0.0
-    gaps: int = 0
-    gap: float = 0.0
-    late: int = 0
+    underruns: int = 0
+    underrun: float = 0.0
+    underflowed: int = 0
 
 
 @dataclass
@@ -158,8 +159,8 @@ class Syntheses:
     # [LAW:no-silent-failure] each synthesis from its opening to its event: a byte or an end of one not followed is a
     # fault in the order its markers travel, and raises rather than starting it again.
     _followed: dict[Synthesis, _Followed] = field(default_factory=dict[Synthesis, _Followed])
-    # The synthesis the device last took bytes of: what it found missing since is a gap if it takes more of the same
-    # synthesis next.
+    # The synthesis the device last took bytes of: what it found nothing written for since is an underrun if it takes more
+    # of the same synthesis next.
     _last: Synthesis | None = None
 
     def opened(self, synthesis: Synthesis) -> None:
@@ -167,29 +168,29 @@ class Syntheses:
         self._followed[synthesis] = _Followed()
 
     def took(self, taken: Taken) -> None:
-        # One callback's pieces run on with nothing missing between them: what went missing is before the first.
-        missing, late = taken.missing, taken.late
+        # One callback's pieces run on with no underrun between them: any underrun is before the first.
+        underrun, underflowed = taken.underrun, taken.underflowed
         for synthesis, length in taken.pieces:
             followed = self._followed[synthesis]
-            # [LAW:dataflow-not-control-flow] what went missing since the last byte taken is a gap of a synthesis only
-            # between two bytes of it; otherwise it is the silence between two.
+            # [LAW:dataflow-not-control-flow] an underrun since the last byte taken is one of a synthesis only between two
+            # bytes of it; otherwise it is the silence between two.
             inside = synthesis is self._last
-            followed.gaps += inside and missing > 0
-            followed.gap += inside * missing
-            followed.late += inside * late
+            followed.underruns += inside and underrun > 0
+            followed.underrun += inside * underrun
+            followed.underflowed += inside * underflowed
             followed.played += length
-            self._last, missing, late = synthesis, 0.0, 0
+            self._last, underrun, underflowed = synthesis, 0.0, 0
         for end in taken.ends:
             self.finished(end)
 
     def phoned(self, synthesis: Synthesis | None, length: float) -> None:
-        # The phone plays on: what the desk finds missing meanwhile is no gap in what it played.
+        # The phone plays on: the desk's underrun meanwhile is none in what it played.
         self.moved()
         if synthesis is not None:
             self._followed[synthesis].phone += length
 
     def moved(self) -> None:
-        """hands' speech went elsewhere than the device last taking it: what that device finds missing is no gap."""
+        """hands' speech went elsewhere than the device last taking it: that device's underrun is none of a synthesis."""
         self._last = None
 
     def finished(self, end: Ended) -> None:
@@ -204,26 +205,26 @@ class Syntheses:
             voice=end.synthesis.voice,
             played_s=followed.played,
             phone_s=followed.phone,
-            gaps=followed.gaps,
-            gap_s=followed.gap,
-            late=followed.late,
+            underruns=followed.underruns,
+            underrun_s=followed.underrun,
+            underflowed=followed.underflowed,
             **_how(end.how),
         )
 
     def close(self) -> None:
-        """The speaker is shutting: every synthesis whose `Ended` never came out was cut by it."""
+        """The speaker is shutting: every synthesis whose `Ended` never came out was stopped by it."""
         for synthesis in list(self._followed):
-            self.finished(Ended(synthesis, "cut"))
+            self.finished(Ended(synthesis, "stopped"))
 
 
 def _how(how: How) -> dict[str, Fact]:
     """How a synthesis's making ended, as facts of its event: made, with how long the TTS took over how long what it
-    made plays, a ratio of nothing for no sound made; or cut."""
+    made plays, a ratio of nothing for no sound made; or stopped."""
     match how:
         case Made(making=making, made=made):
             return {"how": "made", "made_s": made, "rtf": making / made if made else None}
-        case "cut":
-            return {"how": "cut", "made_s": None, "rtf": None}
+        case "stopped":
+            return {"how": "stopped", "made_s": None, "rtf": None}
 
 
 def _failure(how: How) -> str | None:
@@ -231,5 +232,5 @@ def _failure(how: How) -> str | None:
     match how:
         case Made(failure=failure):
             return failure
-        case "cut":
+        case "stopped":
             return None

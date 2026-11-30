@@ -15,7 +15,7 @@ from fixtures.pins import LAID_OUT
 from pipecat.frames.frames import Frame, InterruptionFrame, TTSSpeakFrame
 from pipecat.processors.filters.identity_filter import IdentityFilter
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
-from served import voiced
+from served import served_tools
 from test_playback import Heard
 
 from hands.clock import SYSTEM
@@ -26,7 +26,7 @@ from hands.sessions.audit import Entry, SettingsEdited
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import WideEvent
-from hands.voice.braindoor import Voiced, brain_door, silent
+from hands.voice.braindoor import ServedTool, brain_door, silent
 from hands.voice.modelswitch import Switches
 from hands.voice.offeredmodels import OFFERED_MODELS, OfferedModel
 from hands.voice.player import Marker, Markers, Player
@@ -295,10 +295,10 @@ async def spoken(player: Player, speaker: FrameProcessor | None = None) -> Async
         yield run, heard
 
 
-def _voiced(own: FakeOwn, player: Player) -> dict[str, Voiced]:
+def _served_tools(own: FakeOwn, player: Player) -> dict[str, ServedTool]:
     """The model tools as a voice turn serves the brain them."""
     sessions, home = new_sessions(clock=SYSTEM), Home(Path("/nonexistent"))
-    return voiced(
+    return served_tools(
         brain_door(
             sessions, home, player, Refocus(sessions, home, lambda _entry: None), lambda: None, Switches(player)
         ),
@@ -307,7 +307,7 @@ def _voiced(own: FakeOwn, player: Player) -> dict[str, Voiced]:
 
 
 def _tools(own: FakeOwn, player: Player) -> dict[str, Tool[Answer]]:
-    return {name: each.tool for name, each in _voiced(own, player).items()}
+    return {name: each.tool for name, each in _served_tools(own, player).items()}
 
 
 def _effect(answer: Answer) -> Effect:
@@ -358,7 +358,7 @@ async def test_a_line_cut_off_by_a_barge_in_is_said_so() -> None:
 
 async def test_use_model_says_it_is_switching_and_keeps_the_model_once_answered_and_is_the_whole_reply() -> None:
     own, player = FakeOwn(), Player(lambda _entry: None)
-    served = _voiced(own, player)
+    served = _served_tools(own, player)
     async with spoken(player) as (_, heard):
         answer = await served["use_model"].tool.body(model="claude-opus-5-5")
         said = await heard.until(1, TTSSpeakFrame)
@@ -397,7 +397,7 @@ async def test_use_model_shows_the_brain_the_models_hands_offers_and_refuses_ano
 
 async def test_a_switch_said_but_refused_as_it_is_kept_is_said_aloud() -> None:
     own, player = FakeOwn(unkept="the home's brain is not logged in"), Player(lambda _entry: None)
-    served = _voiced(own, player)
+    served = _served_tools(own, player)
     async with spoken(player) as (_, heard):
         answer = await served["use_model"].tool.body(model="claude-opus-5-5")
         await heard.until(1, TTSSpeakFrame)
@@ -412,7 +412,7 @@ async def test_a_switch_said_but_refused_as_it_is_kept_is_said_aloud() -> None:
 
 async def test_use_model_refused_says_nothing_and_switches_nothing_and_the_model_answers() -> None:
     own, player = FakeOwn(refusal="the brain is not logged in"), Player(lambda _entry: None)
-    served = _voiced(own, player)
+    served = _served_tools(own, player)
     async with spoken(player) as (_, heard):
         result = await served["use_model"].tool.body(model="claude-opus-5-5")
     assert result == {"error": "the brain is not logged in"}

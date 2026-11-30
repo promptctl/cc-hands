@@ -343,7 +343,7 @@ def test_a_hands_run_from_a_checkout_pulls_it_and_syncs_it(tmp_path: Path) -> No
     assert commands.ran[1:4] == [
         (("git", "pull", "--quiet", "--ff-only"), root),
         (("git", "rev-parse", "--verify", "HEAD^{commit}"), root),
-        # hands built anew, as the tool environment's install does.
+        # hands rebuilt, as the tool environment's install does.
         (("uv", "sync", "--locked", "--reinstall-package", "hands"), root),
     ]
     assert commands.ran[4:] == expected(home, tmp_path / "work")[5:]

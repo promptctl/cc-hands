@@ -139,7 +139,7 @@ def test_a_typographic_apostrophe_spells_a_word_as_the_plain_one_does() -> None:
 
 def test_erle_is_the_captured_energy_over_the_cleaned_before_the_person_speaks_where_hands_played() -> None:
     take = built((Line("Yes.", 8.0),), (1.0, 12.0), captured=0.1)
-    cleaned = np.full(len(take.captured), 0.01, np.float32)
+    cleaned = np.full(len(take.capture), 0.01, np.float32)
     assert erle(take, cleaned) == pytest.approx(20.0, abs=0.01)
     # After the person speaks, the chain's job is to keep them: that is lost words, not echo returned.
     cleaned[round(8.0 * RATE) :] = 0.1
@@ -148,13 +148,13 @@ def test_erle_is_the_captured_energy_over_the_cleaned_before_the_person_speaks_w
 
 def test_erle_is_zero_where_the_microphone_and_the_cleaned_sound_are_both_silent() -> None:
     take = built((Line("Yes.", 8.0),), (1.0, 12.0), captured=0.0)
-    assert erle(take, np.zeros(len(take.captured), np.float32)) == 0.0
+    assert erle(take, np.zeros(len(take.capture), np.float32)) == 0.0
 
 
 def test_a_take_scored_has_what_was_said_lost_leaked_and_its_erle_and_a_line_says_them() -> None:
     take = built((Line("Say the next step.", 5.0),), (0.0, 12.0), captured=0.1)
     score = scored(
-        take, np.full(len(take.captured), 0.01, np.float32), spoken(("hands", 1.0), ("say", 6.0), ("the", 6.2))
+        take, np.full(len(take.capture), 0.01, np.float32), spoken(("hands", 1.0), ("say", 6.0), ("the", 6.2))
     )
     assert (score.said, score.lost, score.leaked, score.stray) == (4, ("next", "step"), spoken(("hands", 1.0)), ())
     assert score.erle == pytest.approx(20.0, abs=0.01)
@@ -170,9 +170,9 @@ def test_erle_is_none_where_hands_played_nothing_before_the_person_spoke() -> No
 @pytest.mark.parametrize("fixture", TAKES, ids=lambda fixture: fixture.name)
 def test_each_take_recorded_has_what_a_chain_is_run_over(fixture: Path) -> None:
     take = recorded(fixture)
-    assert take.person or fixture == echoes.LONG_AND_SLOW, "a person speaks, but in the one take of hands alone"
+    assert take.person or fixture == echoes.LONG_AND_SLOW, "a person speaks, but in the one take of far-end single-talk"
     assert all(line.start > 0 and normal(line.text) for line in take.person)
-    before = take.playheads[: round(take.cut_in * RATE / SLOT)] if take.person else take.playheads
+    before = take.playheads[: round(take.double_talk_onset * RATE / SLOT)] if take.person else take.playheads
     assert any(before), "hands plays before the person speaks"
 
 

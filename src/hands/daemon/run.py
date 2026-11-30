@@ -88,7 +88,7 @@ from hands.voice.braindoor import BrainDoor, brain_door
 from hands.voice.briefing import as_sent
 from hands.voice.clips import Trigger
 from hands.voice.conversation import cue_receipt, record_turns
-from hands.voice.cues import RECEIVED, WORKING, QuietCues, cues
+from hands.voice.cues import RECEIVED, WORKING, IdleCues, cues
 from hands.voice.devices import follow_devices
 from hands.voice.engaged import loaded
 from hands.voice.floor import Floor
@@ -414,7 +414,7 @@ async def run(
         key = PushToTalk(clock, record)
         # [LAW:one-source-of-truth] one queue of the cues owed to silence: the tools, the relay, and the turn's receipt owe
         # them, and the run plays them once its speaker is up and quiet.
-        quiet_cues = QuietCues(clock)
+        idle_cues = IdleCues(clock)
         # [LAW:one-source-of-truth] the one environment the run was handed: the settings' secrets, git's, and the brain's alike.
         read = await start(
             lambda: configured(configure, survey, processes, home, pin, machine, environment, sessions, run_start),
@@ -461,7 +461,7 @@ async def run(
                 start_brain,
                 config,
                 tools,
-                brain_door(sessions, home, player, refocus, lambda: quiet_cues.owe(WORKING), switches),
+                brain_door(sessions, home, player, refocus, lambda: idle_cues.owe(WORKING), switches),
                 lambda: as_sent(sessions, home),
                 lambda: front_now(screen, terminals, processes, sessions, environment),
                 lambda: key.modality,
@@ -529,7 +529,7 @@ async def run(
                         summarise,
                         names,
                         held_summaries,
-                        quiet_cues,
+                        idle_cues,
                         driving,
                         config.wake,
                         run_start,
@@ -610,7 +610,7 @@ async def converse(
     summarise: Summariser,
     names: Names,
     held_summaries: HeldSummaries,
-    quiet_cues: QuietCues,
+    idle_cues: IdleCues,
     levels: Driving,
     wake_word: Word,
     run_start: Start,
@@ -623,7 +623,7 @@ async def converse(
     channel = SystemChannel(voice.tts, voice.lines, partial(post_notification, children=children), record, clock)
     listen(voice, channel, after_crash, minded.running_on)
     record_turns(voice.user_turns, voice.assistant_turns, record)
-    cue_receipt(voice.user_turns, lambda: quiet_cues.owe(RECEIVED))
+    cue_receipt(voice.user_turns, lambda: idle_cues.owe(RECEIVED))
     # [LAW:single-enforcer] one owner of the wake word's models and one of the runtime the phone runs them on: the desk and
     # the phone's page ask the same ones, and what they ask for together is fetched once.
     wake_models = WakeModels(home.wake_word, clock)
@@ -665,7 +665,7 @@ async def converse(
                 voice.worker.queue_frame,
                 partial(attending, home, overlays, lambda: attention(home)),
                 lambda progress, amount, utterance: playing.put_nowait((progress, amount, utterance)),
-                lambda: quiet_cues.owe(WORKING),
+                lambda: idle_cues.owe(WORKING),
             ),
             name="the session speech relay",
         ),
@@ -801,7 +801,7 @@ async def converse(
     async def cue_silence_once_started() -> None:
         # As for the talk key: a cue is played on a stream the pipeline has opened, so what is owed before then waits.
         await pipeline.started.wait()
-        await quiet_cues.keep_playing(voice.audio.output(), record)
+        await idle_cues.keep_playing(voice.audio.output(), record)
 
     async def ready_once_started() -> None:
         await pipeline.started.wait()

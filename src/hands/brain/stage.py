@@ -99,7 +99,7 @@ from hands.sessions.model_facts import (
     ModelUnreachable,
 )
 from hands.sessions.wide import Begun, annotate, begun, child, continuing, count, fail, here, root, unit, within
-from hands.voice.braindoor import Voiced, silent, whole
+from hands.voice.braindoor import ServedTool, silent, whole
 from hands.voice.conversation import UserWords
 from hands.voice.narrator import set_to
 from hands.voice.player import LineFrame, Marker, line_frame
@@ -414,7 +414,7 @@ class _Turn:
             and not self.barge_ins
         )
 
-    def owes_word(self, tools: Mapping[str, Voiced]) -> bool:
+    def owes_word(self, tools: Mapping[str, ServedTool]) -> bool:
         """The user is owed a word of what the turn did: they asked it and did not speak over it, it acted, and its latest
         reply closes it on nothing, no words and no call but stay_silent, with no readback of hands' to follow. That reply's
         words would follow every act before it, since a reply's words come ahead of its calls' runs, and a readback follows
@@ -435,7 +435,7 @@ class _Turn:
 
 
 @dataclass(frozen=True)
-class _Cut:
+class _BargeIn:
     """A barge-in: the reading the speaker says it cut off, once the speaker has, and the turn it stopped, if any."""
 
     bookmark: asyncio.Future[Bookmark]
@@ -448,7 +448,7 @@ class BrainStage(FrameProcessor):
     def __init__(
         self,
         brain: Asking,
-        tools: Sequence[Voiced],
+        tools: Sequence[ServedTool],
         tail: Callable[[], str],
         refocus: Callable[[SessionId], Awaitable[None]],
         front: Callable[[], Awaitable[InFront]],
@@ -483,7 +483,7 @@ class BrainStage(FrameProcessor):
         self._clock = clock
         self._acknowledgements = cycle(ACKNOWLEDGEMENTS)
         self._answers = cycle(ANSWERS)
-        self._tools = {wire_name(voiced.tool): voiced for voiced in tools}
+        self._tools = {wire_name(served_tool.tool): served_tool for served_tool in tools}
         # [LAW:no-ambient-temporal-coupling] the turn is the brain's, from its write to its result line, not the pipeline's:
         # it runs beside the frames passing through, a barge-in ends what is said of it but not it, and the next is written only
         # once the brain has ended it. What waits is in two queues, the user's and hands', and the user's goes first.
@@ -520,7 +520,7 @@ class BrainStage(FrameProcessor):
         # it happened: each barge-in since it was last typed to, whether it stopped a turn or came after every turn's end,
         # whoever asked the turn; and what the last turn left (`_leave`): what the API broke off, which Claude Code keeps
         # out of the brain's history, or that the turn the user spoke over then failed.
-        self._untold: list[_Cut | str] = []
+        self._untold: list[_BargeIn | str] = []
 
     @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
@@ -577,7 +577,7 @@ class BrainStage(FrameProcessor):
                 self._answering = None if turn is None else turn.asking()
                 # Asked of the speaker before the barge-in goes down to it: it says how far it played once it gets there.
                 bookmark = self._next_barge_in()
-                self._untold.append(_Cut(bookmark, self._barge_in(self._answering)))
+                self._untold.append(_BargeIn(bookmark, self._barge_in(self._answering)))
                 await self.push_frame(frame, direction)
                 if turn is not None and not turn.interrupted:
                     if turn.replying:
@@ -699,7 +699,7 @@ class BrainStage(FrameProcessor):
         note = _notes(*[await _told(item) for item in untold])
         # [LAW:nothing-unseen] how long the cuts' bookmarks took to settle, as each barge-in reached the output, which the
         # user waits through.
-        annotate(cuts=sum(isinstance(item, _Cut) for item in untold), told_ms=_ms(self._clock.now() - telling))
+        annotate(barge_ins=sum(isinstance(item, _BargeIn) for item in untold), told_ms=_ms(self._clock.now() - telling))
         # After the words, so a turn of the user's never opens with [hands], which marks a message as hands' own.
         typed = _notes(text, _seen(asker), note)
         # What is typed into the brain for the turn, as it is typed.
@@ -1310,7 +1310,7 @@ class _Failure:
     note: str
 
 
-def _failed(turn: _Turn, ended: BrainEnded, tools: Mapping[str, Voiced]) -> _Failure | None:
+def _failed(turn: _Turn, ended: BrainEnded, tools: Mapping[str, ServedTool]) -> _Failure | None:
     """What a turn the brain finished failed of; None for one that did not, or one the user stopped, which ends as they asked."""
     match ended:
         case BrainStopped():
@@ -1383,13 +1383,13 @@ def _cut_note(bookmark: Bookmark) -> str:
     return f"[hands] The user cut in.{_heard_of(bookmark, '', ())}" if bookmark.at < len(bookmark.lines) else ""
 
 
-async def _told(untold: "_Cut | str") -> str:
+async def _told(untold: "_BargeIn | str") -> str:
     """What the brain is told of a note left for it, or of a cut once the speaker says what it cut off: of the turn it
     stopped, as far as that turn has gone, or else of what it cut off alone."""
     match untold:
         case str() as note:
             return note
-        case _Cut(bookmark=bookmark, stopped=stopped):
+        case _BargeIn(bookmark=bookmark, stopped=stopped):
             match stopped:
                 case None:
                     return _cut_note(await bookmark)

@@ -20,7 +20,7 @@ from hands.sessions.audit import Entry, Played
 from hands.sessions.wide import WideEvent
 from hands.voice.atdesk import serve_desk
 from hands.voice.cues import ANSWER_WINDOW, ENGAGED, OFF, WAKE_WORD, Cue
-from hands.voice.handsvoice import HandsQuiet, HandsVoice
+from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice
 from hands.voice.keys import tapped
 from hands.voice.listening import Levels
 from hands.voice.ptt import PushToTalk
@@ -274,7 +274,7 @@ async def test_the_desk_served_talks_by_the_key_switches_by_taps_and_tools_and_h
 
     # Hands falls quiet at the desk: off, the window's cue plays, the room is heard, and the answer said in it is a turn
     # Smart Turn sends, after which the desk is deaf again.
-    speaker.speech.publish(HandsQuiet(SYSTEM.now(), "desk"))
+    speaker.speech.publish(HandsStoppedSpeaking(SYSTEM.now(), "desk"))
     await until(lambda: speaker.cues[-1] == ANSWER_WINDOW)
     microphone.say(quiet(0.5) + engaged + quiet(4.0))
     await until(lambda: "deafen" in taken)

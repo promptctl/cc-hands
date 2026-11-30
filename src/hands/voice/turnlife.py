@@ -98,7 +98,7 @@ class Life:
             self._turn_detector.reset()
         self._detected = VADState.QUIET
 
-    def quiet(self) -> None:
+    def reset_speech_state(self) -> None:
         """Forget the silence the last buffer was heard in, so the speech the next buffer says starts as any speech does."""
         self._detected = VADState.QUIET
 

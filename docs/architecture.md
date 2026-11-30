@@ -1518,7 +1518,7 @@ that go whole because no summary had been said of them by then (`whole`), each c
 session keeps rather than what a coding session does. A restart does not start the conversation over: each brain holds its
 session in `conversation` in its config directory, and the next one resumes it while Claude Code still has its
 transcript, so a restart, an upgrade, or a change of model goes on from what was said, its length kept by that same
-compaction. A start that fails lets the conversation go, so the next begins anew rather than failing the same way. It runs with `--system-prompt-snapshot off`, so a resumed conversation is sent the instruction this hands
+compaction. A start that fails lets the conversation go, so the next starts from scratch rather than failing the same way. It runs with `--system-prompt-snapshot off`, so a resumed conversation is sent the instruction this hands
 writes, not the one it began with. This is the single decision that avoids
 most of Happy's trouble: it pushed history in and could not pull, so it needed a
 bootstrap dump, an eviction policy it never wrote, and a window that only grew.
@@ -1829,7 +1829,7 @@ words (`tests/test_streaming.py`), and the canceller (`hands.voice.echo`) takes 
 out of the sound before the clip owner hears it, so the words it decodes are a person's: the first of them
 cuts, while the clip is open (`SpeechHeard`, pushed by the clip owner alone, and only for the clip
 still open); one the recognizer holds until the clip closes, a short "no", cuts as it closes, on the
-words the transcriber heard in it. On the recorded takes (`tests/echoscore.py`) hands alone cuts nothing,
+words the transcriber heard in it. On the recorded takes (`tests/echoscore.py`) far-end single-talk cuts nothing,
 and a person's line cuts within two seconds of its first word, or is heard whole as the clip closes
 (`tests/test_streaming.py`). Such a turn
 cuts nothing, so nothing has to be
@@ -1868,7 +1868,7 @@ still calling back after a reopen reaches only the canceller it was opened on. T
 was written and then silence, and the canceller is given exactly that, on the device's
 clock. Told what was written as it was written instead, the reference moved against its
 echo after every silence by where a reading's first write fell between the two devices'
-callbacks, and the echo path had a new lag to read at the start of each. A write fills at most 140 ms of
+callbacks, and the echo path had a new delay to read at the start of each. A write fills at most 140 ms of
 waiting sound as the device makes room, as a blocking stream's write fills its buffer. The `KeyedMicrophone` hears every buffer through the
 canceller in PortAudio's capture callback, key up or down and at either place, so the
 canceller keeps learning the room. The callback then lets the buffer through only while
@@ -1877,7 +1877,7 @@ instead of PyAudio aborting the stream and leaving hands deaf. The canceller
 wants one frame of reference for every frame of microphone, as a device that plays and
 records at once gives them. The two devices keep clocks of their own, so the canceller
 holds what the speaker's device took, and each 10 ms of microphone takes the next 10 ms
-of it, or silence when there is none. How much is held is how far the reference lags its
+of it, or silence when there is none. How much is held is how far the reference is delayed against its
 echo: the speaker starts before the microphone at a reopen, and its clock may run fast,
 and reference held through a whole second that no microphone frame needed, but for one
 spare buffer, is slipped. Whether hands' voice reaches the microphone at all is the
@@ -1885,9 +1885,9 @@ canceller's to read too (`EchoPath`), off the last 2 s of capture against refere
 times a second: in headphones, or with the speaker muted, nothing does, and a canceller told of an echo that is not there still
 takes out what it takes for one. A reading is evidence about the stretch
 it read, so the path is unread as a canceller starts and again after 3 s of hands playing
-nothing, there once a stretch carries hands' echo, and none once a whole stretch of hands
-alone, the microphone quiet, reads none: under a person's voice, an echo well down reads
-like none, and says nothing. Only a path read there has the canceller's output heard, and the lag it read is the delay DTLN-aec reads the reference at; unread or
+nothing, there once a stretch carries hands' echo, and none once a whole stretch of far-end
+single-talk, the microphone quiet, reads none: under a person's voice, an echo well down reads
+like none, and says nothing. Only a path read there has the canceller's output heard, and the delay it read is the one DTLN-aec reads the reference at; unread or
 none, every buffer is passed on as captured, so a person cutting into a reply's opening in
 headphones is heard unducked, and at the desk a reply's first half second is heard
 uncancelled, a second or more where the microphone or speaker opened mid-reply. Each reference says whether hands' voice may be in it (`Reference.reached`),
@@ -1897,16 +1897,16 @@ microphone stream let go of is one `microphone.let_go` wide event, carrying how 
 its canceller heard, how many of those had nothing playing, how many it dropped unheard
 because the microphone had stopped taking them, how many it slipped, and how many it
 passed on as captured with hands' TTS playing, read none and unread; each speaker stream let go of is one `speaker.let_go`, carrying how
-many frames its device took, how many of those had nothing written, and how many
-callbacks PortAudio said came too late. Each synthesis, one sentence hands' TTS made, is one `speech`
+many frames its device took, how many of those had nothing written (underrun), and how many
+callbacks PortAudio flagged underflowed. Each synthesis, one sentence hands' TTS made, is one `speech`
 wide event once its end comes out of the device behind its last byte: how long of it the device played
-and the phone was handed; the gaps inside it, how many and how long the device found nothing written
-between two of its bytes, which a listener hears as crackle; the callbacks PortAudio said came late
+and the phone was handed; the underruns inside it, how many and how long the device found nothing written
+between two of its bytes, which a listener hears as crackle; the callbacks PortAudio flagged underflowed
 inside it; and how its making ended, `made` with its `rtf` (how long the TTS took to make it over how
-long it plays), or `cut` before the TTS was done. A sentence made whole and cut by a barge-in as it
-played is `made`, with less of it played than made; one the TTS said it failed is a failed event. A gap under an rtf above 1 is a TTS that fell behind; a gap under a low one is
+long it plays), or `stopped` before the TTS was done. A sentence made whole and cut by a barge-in as it
+played is `made`, with less of it played than made; one the TTS said it failed is a failed event. An underrun under an rtf above 1 is a TTS that fell behind; an underrun under a low one is
 delivery. Every frame the microphone pushes carries the same sound as it
-was captured, before the canceller (`KeyedAudio.captured`), and the clip owner keeps it for the
+was captured, before the canceller (`KeyedAudio.capture`), and the clip owner keeps it for the
 frames a clip is made of, so each clip's `clip` event says its mean power in dBFS
 on both sides (`levels.captured_dbfs`, `levels.heard_dbfs`): a transcript made of the
 reply's echo left over reads loud captured and quiet heard, one of the room with nobody
@@ -1972,7 +1972,7 @@ moment included, and no rule compares them with what hands played. A segment is 
 decoder looped in, one it only guessed at, one Silero heard nobody speak in. A decode prompted with hands' vocabulary that loops
 is heard again unprompted, and the looped segments are recorded as dropped: "the build is green", 1.2 s of it through the
 canceller, read three times over prompted and once unprompted. `tests/test_whisper_takes.py` holds it on the twelve recorded takes
-of `tests/echoscore.py`, through the desk's canceller and the real Whisper: hands alone, up to the person's first word, sends
+of `tests/echoscore.py`, through the desk's canceller and the real Whisper: far-end single-talk, up to the person's first word, sends
 nothing on any of them, and each line a person says over hands, as its own clip from the 0.1 s before it, is sent every word
 and none of hands'. A reply's opening, heard uncancelled for 0.26 s, is too short for Whisper to write a word from. A quiet
 stretch longer than half a second, in the lead or in the middle of a clip, is cut to half a second before Whisper hears it
@@ -2081,7 +2081,7 @@ of the devices the streams opened on (`voice/coreaudio.py`), so headphones in th
 hearing records `over_hands` and `built_in`. The
 pause after the wake word is no end of the turn: Smart Turn judges the vocative
 complete, so a stop goes to it only once speech has started again after the wake word.
-The life of the models hears afresh from the wake (`Life.afresh`): Silero is quiet until sure of speech
+The models are reset at the wake (`Life.reset`): Silero is quiet until sure of speech
 again and Smart Turn holds none, so what is asked starts as any speech does, after a
 pause or in the same breath, and Smart Turn judges it alone. The desk listens for as
 long as it is at the wake word's level, so the wake word is in the turn's audio for
@@ -2130,7 +2130,7 @@ shortcut's own moves, plus two of their own: `listen` as the desk leaves `off` a
 it opened are over. Both come from one rule in the desk's step, for every move of its phase: the gate is told the desk
 hears the room exactly while `hears` says it does, each move named for what it hears for: the level where that listens,
 off the window (`voice/desk.py`). The step also says what closed each window, and why hands falling quiet opened none;
-`desk.anew`, beside it, says when the models hear the room afresh or take up speech under way, so the driver only
+`desk.model_reset`, beside it, says when the models are reset in full or only in their speech state, so the driver only
 carries out what the desk decides. Hands falling quiet is the speaker's: it tells each time hands leaves who is
 speaking, with where hands spoke, so a reply played on the phone, or to a desk with no microphone, opens no window
 there. For a TTS's audio, Pipecat says hands stopped
@@ -2428,7 +2428,7 @@ with exponential backoff on each refusal, up to a day. The page is open to anyon
 offer must carry the phone's key, a secret in the home that travels in the page
 address's fragment, which a browser never sends with the page request. `hands phone`
 prints the addresses with the key, the first as a QR code. aiortc never notices a
-browser closed outright, so a page that sends nothing for `QUIET_SECS` is hung up:
+browser closed outright, so a page that sends nothing for `IDLE_TIMEOUT_SECONDS` is hung up:
 it sends a message every 20 ms for as long as it is open. Those messages are the pipeline's clock, each one a frame, and
 what is in one depends on whether a turn is open: inside a turn, the microphone as 16-bit audio; outside one, a `quiet`,
 `{"kind": "quiet", "samples": N}`, which counts the samples the page held back and carries none of them, and which `Phone`
@@ -2680,7 +2680,7 @@ on the batches still queued for one timeout in all, and records those it leaves 
 Those lines are folded, per signal, into how many batches in a row the collector has not
 taken all of (`otlp.failing`); from the third on, every heartbeat hands beats while up,
 starting included, carries it as a degradation naming the signal and since when (why each
-batch was not taken is its own line, so a failure worded anew is not news again), until a
+batch was not taken is its own line, so a failure reworded is not news again), until a
 batch is taken or the collector is unset. The `hands.start` event names the collector. Only
 `hands run` sends to it. Every other command but `hands tmux-status`, a look at the heartbeat
 that tmux repeats every `status-interval` and that would bury the log in copies of it, is one

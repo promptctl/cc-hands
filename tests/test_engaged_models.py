@@ -4,7 +4,7 @@ from typing import override
 
 import pytest
 from conftest import model_facts
-from echoes import OPENING, cut_in, replayed, take
+from echoes import OPENING, double_talk_onset, replayed, take
 from pipecat.audio.vad.vad_analyzer import VADState
 from speech import quiet, spoken
 from test_engaged import Rig, stopped
@@ -83,7 +83,7 @@ async def test_hands_alone_at_the_desk_through_the_canceller_arms_no_turn_though
     # A canceller's first reply at the desk's speaker, up to where a person cuts into the next: heard as captured until
     # the canceller reads its echo path (hands.voice.echo.EchoPath), 0.28 s in, longer than after a pause, too short a
     # stretch of hands for Silero to start on. Heard all as captured, it arms a turn.
-    heard = replayed(pretrained().stages(), *take(OPENING)).heard[: 2 * int(cut_in(OPENING) * 16000)]
+    heard = replayed(pretrained().stages(), *take(OPENING)).cancelled[: 2 * int(double_talk_onset(OPENING) * 16000)]
     rig = Rig(verdicts=[])
     async with loaded(rig.clock, 16000, rig.events.append, "desk.loaded") as models:
         driving = rig.start(models)

@@ -201,7 +201,7 @@ async def test_a_wake_nothing_is_asked_after_is_dropped_when_the_ask_runs_out(mo
     clock = VirtualClock()
     owner = Owner(clock, ScriptedEars([]))
     owner.move(WAITING)
-    # The wake word's own speech is no part of what is asked: the turn is heard afresh from where it opened.
+    # The wake word's own speech is no part of what is asked: the models are reset where the turn opened.
     assert owner.turn_detector.resets == 1
     await clock.scheduled(1.0 + voiceturn.NO_INPUT_SECONDS)
     clock.advance_to(1.0 + voiceturn.NO_INPUT_SECONDS)
@@ -215,7 +215,7 @@ async def test_a_turn_open_to_the_limit_is_sent_as_it_stands(monkeypatch: pytest
     clock = VirtualClock()
     owner = Owner(clock, ScriptedEars([]))
     await owner.hear(b"S")
-    # A turn opened by speech has no wake word in it to hear afresh from.
+    # A turn opened by speech has no wake word in it to reset the models past.
     assert owner.turn_detector.resets == 0
     await clock.scheduled(3.0)
     clock.advance_to(3.0)

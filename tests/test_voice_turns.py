@@ -20,7 +20,7 @@ from typing import Literal, override
 
 import pytest
 from conftest import captured_under, events, model_facts, patiently, running, unprompted
-from fakedtln import PASSING, passing
+from fakedtln import PASS_THROUGH, pass_through
 from pipecat.frames.frames import (
     Frame,
     InputAudioRawFrame,
@@ -251,12 +251,12 @@ class Rig:
         keys: Sequence[Captured],
         sound: bytes = b"\x00\x00" * 320,
         by: Trigger = "shortcut",
-        captured: bytes | None = None,
+        capture: bytes | None = None,
         voices: tuple[str, ...] | None = None,
     ) -> None:
         """The gate written at each key, and a frame captured under it by `by`'s microphone, counted as the gate counts
         them: the key leaving down for a rest, or for a press (one that finds the key down, its release gone by unseen),
-        sends the turn, and for "dropped" throws it away; a clip it opens is opened by `by`. `captured` is the sound before
+        sends the turn, and for "dropped" throws it away; a clip it opens is opened by `by`. `capture` is the sound before
         the echo canceller, where the canceller changed it; `voices` hands' TTS played over every frame, nothing known of it
         for None."""
         syntheses = (
@@ -264,7 +264,7 @@ class Rig:
             if voices is None
             else tuple(Playhead(Synthesis(voice, "Hands here.", begun(SYSTEM)), 0.0) for voice in voices)
         )
-        played = (
+        reference = (
             None
             if voices is None
             else tuple(Reference(bytes(320), 16000, 1, syntheses, True) for _ in range(len(sound) // 320))
@@ -281,7 +281,7 @@ class Rig:
             self.gate = _under(self.gate, key, by)
             received += [
                 GateWritten(gate=self.gate),
-                self.gate.framed(sound, sound if captured is None else captured, played, 16000, 1),
+                self.gate.framed(sound, sound if capture is None else capture, reference, 16000, 1),
             ]
         await self.worker.queue_frames(received)
 
@@ -378,14 +378,14 @@ async def rigged(
     async def vocabulary() -> None:
         prompted.append(None)
 
-    voice = voiced(SYSTEM, tmp_path, voicechoice.DEFAULT, llm, vocabulary, recorded.append, lambda: PASSING)
+    voice = voiced(SYSTEM, tmp_path, voicechoice.DEFAULT, llm, vocabulary, recorded.append, lambda: PASS_THROUGH)
     out, clock, live = Recorded(), VirtualClock(), dict[SessionId, Session]()
     texts: asyncio.Queue[str] = asyncio.Queue()
     heard: list[bytes] = []
 
     async def transcribe(_self: Whisper, clip: int, sound: Sound, _prompt: str | None) -> ClipHeard:
         # The samples the model would be given: what the microphone heard.
-        heard.append(sound.heard)
+        heard.append(sound.cancelled)
         return ClipHeard(clip, await texts.get() or None, ())
 
     monkeypatch.setattr(Whisper, "_heard", transcribe)
@@ -442,7 +442,7 @@ async def test_the_echo_cancellers_model_is_loaded_as_a_load_of_its_own_that_say
         FrameProcessor(),
         vocabulary,
         recorded.append,
-        lambda: Model({"dtln_aec_512_1.tflite": "fetched", "dtln_aec_512_2.tflite": "kept"}, passing),
+        lambda: Model({"dtln_aec_512_1.tflite": "fetched", "dtln_aec_512_2.tflite": "kept"}, pass_through),
     )
     [load] = events(recorded, "echo.loaded")
     assert (load.outcome, load.facts["fetched"], load.facts["replaced"]) == ("ok", "dtln_aec_512_1.tflite", "")
@@ -495,7 +495,7 @@ async def test_a_clips_event_says_how_loud_it_was_before_and_after_the_echo_canc
     # Half of full scale captured, a tenth of that left by the canceller: -6.0 and -26.0 dBFS, 20 dB of echo taken out.
     loud, residual = struct.pack("<h", 16384) * 320, struct.pack("<h", 1638) * 320
     # What the key was up over is no part of the clip, however loud: the levels are of the audio transcribed alone.
-    await rig.clip(["up", "arming", "down", "down", "up"], sound=residual, captured=loud)
+    await rig.clip(["up", "arming", "down", "down", "up"], sound=residual, capture=loud)
     await rig.texts.put("run")
     await rig.until(lambda: len(clips_told(rig)) == 1)
     [told] = clips_told(rig)

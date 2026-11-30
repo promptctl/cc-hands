@@ -39,27 +39,27 @@ from hands.threads import off_loop
 from hands.voice import loads, mlxthread, voiceturn
 from hands.voice.clips import Trigger
 from hands.voice.desk import (
-    Anew,
     AnswerWindowClosed,
     AnswerWindowOpened,
+    ByHand,
     Chosen,
     Closer,
     Desk,
     Event,
-    Keyed,
     Leveled,
     Made,
+    ModelReset,
     ModelsLoaded,
     NoAnswerWindow,
     Served,
     Unopened,
     Woken,
-    anew,
     hears,
+    model_reset,
     step,
     turn_of,
 )
-from hands.voice.handsvoice import HandsQuiet, HandsVoice
+from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice
 from hands.voice.listening import LEVELS, Choice, Driving
 from hands.voice.mlxthread import OnMLX
 from hands.voice.shortcut import KeyEvent, Move
@@ -233,7 +233,7 @@ def _named(counted: str, value: str) -> str:
 
 # [LAW:one-source-of-truth] each move the desk makes is counted on the desk's event, by the move's name and by the trigger
 # that made it, and each change of level by the level it went to; each time hands fell quiet, as an answer window opened
-# or by why none did, so the two add up to `hands_quiet`; and each window closed, by what closed it.
+# or by why none did, so the two add up to `hands_stopped_speaking`; and each window closed, by what closed it.
 _COUNTED: tuple[str, ...] = (
     *(name for literal in get_args(Move) for name in get_args(literal)),
     *(_named("by", trigger) for trigger in get_args(Trigger)),
@@ -244,7 +244,7 @@ _COUNTED: tuple[str, ...] = (
     "ended_on_silence",
     "heard",
     "wake_words",
-    "hands_quiet",
+    "hands_stopped_speaking",
     "windows",
 )
 
@@ -319,8 +319,8 @@ async def drive(
     desk = Desk.starting(levels.last_chosen)
     # The life of the models the last buffer was heard with: None until they are loaded, while Smart Turn has heard nothing.
     life: Life | None = None
-    # How the models are to hear the next buffer, where the desk has moved since the last to hear the room anew.
-    heard_anew: Anew | None = None
+    # How the models are reset before the next buffer, where the desk has moved since the last in a way that resets them.
+    pending_reset: ModelReset | None = None
     # [LAW:no-ambient-temporal-coupling] hands' speech is subscribed to as the drive starts, before anything it says can be missed.
     async with tapped(events.put_nowait), spoken() as edges, asyncio.TaskGroup() as group:
         group.create_task(overhearing(), name="the desk's microphone, overheard")
@@ -341,18 +341,18 @@ async def drive(
                                 pass
                             case Overheard(audio=audio, life=life, woken=woken):
                                 count(heard=1)
-                                match heard_anew:
-                                    case "afresh":
+                                match pending_reset:
+                                    case "full":
                                         life.reset()
-                                    case "under way":
-                                        life.quiet()
+                                    case "speech_state":
+                                        life.reset_speech_state()
                                     case None:
                                         pass
-                                begun, heard_anew = heard_anew == "afresh", None
+                                begun, pending_reset = pending_reset == "full", None
                                 # Smart Turn hears speech only with no key down, so the room it hears otherwise is
                                 # trimmed as silence is.
                                 detected = await life.hear(
-                                    audio, not isinstance(desk.phase, Keyed), turn_of(desk.phase)
+                                    audio, not isinstance(desk.phase, ByHand), turn_of(desk.phase)
                                 )
                                 # The wake word's model is run only where it can open a turn.
                                 wake = await woken(audio, begun) if desk.level == "wake word" else None
@@ -378,11 +378,11 @@ async def drive(
                             and each.by == "silence"
                         ):
                             count(ended_on_silence=1)
-                    # Afresh is speech under way starting too, and more.
-                    if heard_anew != "afresh":
-                        heard_anew = anew(was.phase, desk.phase) or heard_anew
-                    if isinstance(each, HandsQuiet):
-                        count(hands_quiet=1)
+                    # A full reset resets the speech state too, and more.
+                    if pending_reset != "full":
+                        pending_reset = model_reset(was.phase, desk.phase) or pending_reset
+                    if isinstance(each, HandsStoppedSpeaking):
+                        count(hands_stopped_speaking=1)
                     for act in acts:
                         match act:
                             case Judging(turn=judged):

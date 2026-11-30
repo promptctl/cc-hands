@@ -74,14 +74,14 @@ VOCABULARY = vocabulary.prompt(
 
 def desk(take: Take, first: float, last: float) -> Sound:
     """The stretch of a take from `first` to `last` seconds, as the desk hears it: through the echo canceller."""
-    sound = echoes.replayed(pretrained().stages(), take.captured, take.reference, take.playheads)
+    sound = echoes.replayed(pretrained().stages(), take.capture, take.reference, take.playheads)
     start, stop = (
         round(min(max(second, 0.0), len(take.playheads) * SLOT / RATE) * RATE / SLOT) for second in (first, last)
     )
     return Sound(
-        sound.heard[2 * SLOT * start : 2 * SLOT * stop],
-        sound.captured[2 * SLOT * start : 2 * SLOT * stop],
-        (sound.played or ())[start:stop],
+        sound.cancelled[2 * SLOT * start : 2 * SLOT * stop],
+        sound.capture[2 * SLOT * start : 2 * SLOT * stop],
+        (sound.reference or ())[start:stop],
     )
 
 
@@ -111,7 +111,7 @@ def judged(line: Line, said: list[str]) -> tuple[list[str], list[str]]:
 @pytest.mark.parametrize("fixture", TAKES, ids=lambda fixture: fixture.name)
 async def test_hands_alone_sends_nothing_on_any_recorded_take(fixture: Path) -> None:
     take = recorded(fixture)
-    assert await sent(desk(take, 0.0, take.cut_in)) == []
+    assert await sent(desk(take, 0.0, take.double_talk_onset)) == []
 
 
 @pytest.mark.parametrize(

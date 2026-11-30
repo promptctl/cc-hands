@@ -23,7 +23,7 @@ from hands.clock import SYSTEM
 from hands.core.effects import Fritter, Summarise, Text, ToldByStop, Type
 from hands.core.session import PromptId, PromptText, SessionId
 from hands.core.trace import Span
-from hands.daemon.smoke import FOLDER, QUIET_SECS, WORDS, Caller, Ear, Line, NotReached, parsed, proof
+from hands.daemon.smoke import FOLDER, IDLE_TIMEOUT_SECONDS, WORDS, Caller, Ear, Line, NotReached, parsed, proof
 from hands.sessions import heartbeat
 from hands.sessions.audit import (
     ClipHeard,
@@ -206,8 +206,8 @@ def test_hands_has_finished_speaking_once_it_spoke_after_the_release_and_went_qu
     assert ear.finished_speaking(2.0, 10.0) is None
     ear.heard(frame(0), 2.5)
     ear.heard(frame(3000), 3.0)
-    assert ear.finished_speaking(2.0, 3.0 + QUIET_SECS / 2) is None
-    assert ear.finished_speaking(2.0, 3.0 + QUIET_SECS) == 3.0
+    assert ear.finished_speaking(2.0, 3.0 + IDLE_TIMEOUT_SECONDS / 2) is None
+    assert ear.finished_speaking(2.0, 3.0 + IDLE_TIMEOUT_SECONDS) == 3.0
     assert ear.since(2.0) == frame(0) + frame(3000)
 
 

@@ -345,13 +345,13 @@ class StreamingRecognizer:
 
     def opened(self, clip: Clip, before: Sound) -> Hearings:
         """`clip` opens: what it kept from before it opened is the start of its words."""
-        samples, start = decoded(before.heard), self._fed
+        samples, start = decoded(before.cancelled), self._fed
         self._line.give(lambda: self._moved(lambda on, stream: stream.opened(on, samples, start)))
         return self._fed_with(len(samples))
 
     def heard(self, sound: Sound) -> Hearings:
         """More of the clip open, decoded behind everything given before it."""
-        samples = decoded(sound.heard)
+        samples = decoded(sound.cancelled)
         self._line.give(lambda: self._moved(lambda on, stream: stream.heard(on, samples)))
         return self._fed_with(len(samples))
 
@@ -488,7 +488,7 @@ class Paired:
                 return Decoded(words, active)
 
     def reset(self, on: OnMLX) -> None:
-        """The session afresh, as a run begins one, with nothing kept of a run that stopped part way through a step."""
+        """A new session, as a run begins one, with nothing kept of a run that stopped part way through a step."""
         self.session.reset()
         self._active, self._pending = [], []
 

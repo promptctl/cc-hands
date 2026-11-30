@@ -19,7 +19,7 @@ from typing import Protocol
 
 import numpy as np
 import pytest
-from fakedtln import passing
+from fakedtln import pass_through
 from test_microphone import Device, unfailing, unreported
 
 from hands.sessions.wide import begun
@@ -30,7 +30,7 @@ from hands.voice.echo import Echo, EchoCanceller, frame_bytes, seconds
 from hands.voice.microphone import Playout
 from hands.voice.synthesis import Synthesis
 
-PLAYED_RATE, HEARD_RATE = 24000, 16000
+REFERENCE_RATE, CAPTURE_RATE = 24000, 16000
 TICKS = 48000  # the clock's ticks a second: a whole number of them to every sample at either rate
 PERIOD = TICKS // 50  # 20 ms, both devices' callback period
 FRAME = TICKS // 100  # 10 ms, the canceller's frame
@@ -46,12 +46,12 @@ SILENCE = TICKS  # from the end of one reading to the next one's first write, as
 REACH = MAX_DELAY * TICKS // SAMPLE_RATE
 # A reading, in the pipeline's chunks: 0.4 s of sound with no sample of silence in it, so the first sample of its first
 # frame is its first sound.
-_SOUND = np.full(int(0.4 * PLAYED_RATE), 1000, np.int16).tobytes()
-_CHUNK_BYTES = CHUNK // FRAME * frame_bytes(PLAYED_RATE, 1)
+_SOUND = np.full(int(0.4 * REFERENCE_RATE), 1000, np.int16).tobytes()
+_CHUNK_BYTES = CHUNK // FRAME * frame_bytes(REFERENCE_RATE, 1)
 CHUNKS = tuple(_SOUND[at : at + _CHUNK_BYTES] for at in range(0, len(_SOUND), _CHUNK_BYTES))
 # What the microphone captures, a callback's buffer at a time: silence. Which reference a frame of it is matched with is
-# not up to what it heard (`hands.voice.echo.EchoCanceller.heard`).
-QUIET = bytes(PERIOD // FRAME * frame_bytes(HEARD_RATE, 1))
+# not up to what it heard (`hands.voice.echo.EchoCanceller.cancel`).
+QUIET = bytes(PERIOD // FRAME * frame_bytes(CAPTURE_RATE, 1))
 # Where each reading's first write falls after a speaker callback, in ticks: with it, which takes it; just after it and
 # just before the next, both taken by the next; and between.
 FIRSTS = (0, 1, PERIOD - 1, PERIOD // 2)
@@ -74,7 +74,7 @@ class Playing:
 
     def __init__(self, echo: Echo) -> None:
         self._device = Device()
-        self._playout = Playout(self._device.open, echo, PLAYED_RATE, 1, unfailing, unreported)
+        self._playout = Playout(self._device.open, echo, REFERENCE_RATE, 1, unfailing, unreported)
 
     def write(self, audio: bytes, synthesis: Synthesis) -> None:
         self._playout.write(audio, synthesis)
@@ -95,8 +95,8 @@ class Written:
 
     def write(self, audio: bytes, synthesis: Synthesis) -> None:
         self._waiting += audio
-        self._echo.played(audio, PLAYED_RATE, 1, (Playhead(synthesis, self._into),))
-        self._into += seconds(len(audio), PLAYED_RATE, 1)
+        self._echo.add_reference(audio, REFERENCE_RATE, 1, (Playhead(synthesis, self._into),))
+        self._into += seconds(len(audio), REFERENCE_RATE, 1)
 
     def take(self, frames: int) -> bytes:
         taken = bytes(self._waiting[: 2 * frames])
@@ -145,7 +145,7 @@ def run_room(speaker: Callable[[Echo], Speaker], microphone: int, microphone_lat
     """Each reading's delay, in ticks, with the speaker's callbacks on tick 0 and every period after; the microphone's
     `microphone` ticks after the speaker's, started `microphone_late` ticks after it; and the first reading two seconds
     after the microphone."""
-    canceller = EchoCanceller(passing())
+    canceller = EchoCanceller(pass_through())
     playing = speaker(canceller)
     readings = _readings(2 * TICKS + microphone_late)
     end = readings[-1].first + CHUNK * len(CHUNKS) + SILENCE
@@ -163,7 +163,7 @@ def run_room(speaker: Callable[[Echo], Speaker], microphone: int, microphone_lat
         key=lambda step: step[:2],
     )
     played = np.zeros(
-        _samples(end + SPEAKER_LATENCY + PERIOD, PLAYED_RATE), np.int16
+        _samples(end + SPEAKER_LATENCY + PERIOD, REFERENCE_RATE), np.int16
     )  # what the speaker's converter plays
     # Where each reading's first frame of reference was matched: the tick the microphone's frame matched with it was
     # captured at.
@@ -173,12 +173,12 @@ def run_room(speaker: Callable[[Echo], Speaker], microphone: int, microphone_lat
             case Write(audio, synthesis):
                 playing.write(audio, synthesis)
             case Callback.SPEAKER:
-                at = _samples(tick + SPEAKER_LATENCY, PLAYED_RATE)
-                buffer = np.frombuffer(playing.take(_samples(PERIOD, PLAYED_RATE)), np.int16)
+                at = _samples(tick + SPEAKER_LATENCY, REFERENCE_RATE)
+                buffer = np.frombuffer(playing.take(_samples(PERIOD, REFERENCE_RATE)), np.int16)
                 played[at : at + len(buffer)] = buffer
             case Callback.MICROPHONE:
                 captured = tick - MICROPHONE_LATENCY - PERIOD
-                for index, reference in enumerate(canceller.heard(QUIET, HEARD_RATE, 1).played):
+                for index, reference in enumerate(canceller.cancel(QUIET, CAPTURE_RATE, 1).reference):
                     # A frame matched with silence is of no synthesis.
                     for playhead in () if reference is None else reference.playheads:
                         matched.setdefault(playhead.synthesis, captured + FRAME * index)
@@ -187,8 +187,8 @@ def run_room(speaker: Callable[[Echo], Speaker], microphone: int, microphone_lat
 
 def _sounded(after: int, played: np.ndarray) -> int:
     """The tick the converter played its first sound at, from tick `after` on."""
-    start = _samples(after, PLAYED_RATE)
-    return (start + int(np.flatnonzero(played[start:])[0])) * TICKS // PLAYED_RATE
+    start = _samples(after, REFERENCE_RATE)
+    return (start + int(np.flatnonzero(played[start:])[0])) * TICKS // REFERENCE_RATE
 
 
 @pytest.mark.parametrize("microphone", MICROPHONES)

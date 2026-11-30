@@ -50,20 +50,20 @@ class Line:
 
 @dataclass(frozen=True)
 class Take:
-    """One recording: `captured` and `reference` mono 16-bit samples, as the canceller is handed them, the playheads of
+    """One recording: `capture` and `reference` mono 16-bit samples, as the canceller is handed them, the playheads of
     hands' sentences over each 10 ms of them, and the person's lines in the order said."""
 
     name: str
-    captured: np.ndarray
+    capture: np.ndarray
     reference: np.ndarray
     playheads: tuple[tuple[Playhead, ...], ...]
     person: tuple[Line, ...]
 
     def __post_init__(self) -> None:
         # [LAW:types-are-the-program] a take is the same stretch of time three ways: samples captured, samples played, and 10 ms slots.
-        if not len(self.captured) == len(self.reference) == len(self.playheads) * SLOT:
+        if not len(self.capture) == len(self.reference) == len(self.playheads) * SLOT:
             raise ValueError(
-                f"{self.name}: {len(self.captured)} samples captured, {len(self.reference)} played and {len(self.playheads)} slots of {SLOT} are not one stretch"
+                f"{self.name}: {len(self.capture)} samples captured, {len(self.reference)} played and {len(self.playheads)} slots of {SLOT} are not one stretch"
             )
 
     def played(self, first: float, last: float) -> bool:
@@ -72,18 +72,16 @@ class Take:
         return any(slots)
 
     @property
-    def cut_in(self) -> float:
+    def double_talk_onset(self) -> float:
         """When the person first speaks, in seconds: infinity for a take where they never do."""
         return min((line.start for line in self.person), default=float("inf"))
 
 
 def recorded(fixture: Path) -> Take:
     """The take of scripts/record-double-talk.py at `fixture`, as it was recorded."""
-    captured, reference, playheads = echoes.take(fixture)
+    capture, reference, playheads = echoes.take(fixture)
     lines = json.loads(fixture.with_suffix(".json").read_text())["other"]
-    return Take(
-        fixture.name, captured, reference, playheads, tuple(Line(line["text"], line["start"]) for line in lines)
-    )
+    return Take(fixture.name, capture, reference, playheads, tuple(Line(line["text"], line["start"]) for line in lines))
 
 
 # The takes recorded so far, each with hands out of the speaker as at the desk and out of none as in headphones.
@@ -108,12 +106,12 @@ type Chain = Callable[[Take], np.ndarray]
 
 def desk(take: Take) -> np.ndarray:
     """hands' own canceller (hands.voice.echo), as the desk runs it."""
-    return decoded(echoes.replayed(pretrained().stages(), take.captured, take.reference, take.playheads).heard)
+    return decoded(echoes.replayed(pretrained().stages(), take.capture, take.reference, take.playheads).cancelled)
 
 
 def raw(take: Take) -> np.ndarray:
     """No canceller: the microphone as it captured, the control a chain's leak is read against."""
-    return decoded(take.captured.tobytes())
+    return decoded(take.capture.tobytes())
 
 
 CHAINS: dict[str, Chain] = {"desk": desk, "raw": raw}
@@ -155,18 +153,18 @@ def words_of(tokens: Iterable[tuple[int, float, str]], closing: Iterable[Said], 
 
 
 def heard_words(pair: Any, samples: np.ndarray) -> tuple[Word, ...]:
-    """What the pair, begun afresh, decodes from `samples` fed as one clip, as hands' listener feeds a clip, each word dated.
+    """What the pair, restarted, decodes from `samples` fed as one clip, as hands' listener feeds a clip, each word dated.
     The words decoded as the clip closed follow every token the session dated, so none is dated before the last of them."""
     mlxthread.call(pair.reset)
     with tapped(pair) as tap:
         _, ended = Live(pair).spoken(samples.astype(np.float32))
     closed_at = max((start for _, start, _ in tap.tokens), default=ended.seconds)
     heard = words_of(tap.tokens, ended.closed.words, closed_at)
-    # [LAW:no-silent-failure] a word dated past the clip's own length means the pair was not begun afresh: every date, and
+    # [LAW:no-silent-failure] a word dated past the clip's own length means the pair was not restarted: every date, and
     # every verdict that rests on one, would be off by the length of what it heard before.
     if heard and heard[-1].start > ended.seconds + LATE:
         raise ValueError(
-            f"a word dated {heard[-1].start:.2f} s in a clip of {ended.seconds:.2f} s: the pair did not begin afresh"
+            f"a word dated {heard[-1].start:.2f} s in a clip of {ended.seconds:.2f} s: the pair did not restart"
         )
     return heard
 
@@ -188,7 +186,7 @@ def erle(take: Take, cleaned: np.ndarray) -> float | None:
     """The echo return loss enhancement, in dB, over the 10 ms slots before the person first speaks where hands played: the
     captured sound's energy over the cleaned sound's, 0 where both are silent. None where hands played nowhere there to be
     measured over."""
-    before = int(min(take.cut_in * RATE / SLOT, len(take.playheads), len(cleaned) / SLOT))
+    before = int(min(take.double_talk_onset * RATE / SLOT, len(take.playheads), len(cleaned) / SLOT))
     playing = np.array([bool(heads) for heads in take.playheads[:before]], dtype=bool)
     if not playing.any():
         return None
@@ -199,14 +197,14 @@ def erle(take: Take, cleaned: np.ndarray) -> float | None:
             float(np.square(samples[: before * SLOT].reshape(before, SLOT)[playing], dtype=np.float64).sum()), 1e-20
         )
 
-    return float(10 * np.log10(energy(decoded(take.captured.tobytes())) / energy(cleaned)))
+    return float(10 * np.log10(energy(decoded(take.capture.tobytes())) / energy(cleaned)))
 
 
 def judged(take: Take, heard: tuple[Word, ...]) -> tuple[tuple[str, ...], tuple[Word, ...], tuple[Word, ...]]:
     """What `heard` of a take leaves of the person's words lost, hands' leaked, and the room's stray."""
-    mine = [word for word in heard if word.start >= take.cut_in]
+    mine = [word for word in heard if word.start >= take.double_talk_onset]
     said = [word for line in take.person for word in normal(line.text)]
-    lost, others = list[str](), [word for word in heard if word.start < take.cut_in]
+    lost, others = list[str](), [word for word in heard if word.start < take.double_talk_onset]
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
         None, said, [word.text for word in mine], autojunk=False
     ).get_opcodes():

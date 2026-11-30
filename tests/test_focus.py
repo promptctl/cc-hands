@@ -21,7 +21,7 @@ from hands.sessions.audit import tail as audit_tail
 from hands.sessions.focus import Unreadable, focused, set_focus
 from hands.sessions.home import Home
 from hands.sessions.registry import Sessions
-from hands.voice.braindoor import Voiced, brain_door
+from hands.voice.braindoor import ServedTool, brain_door
 from hands.voice.briefing import as_sent
 from hands.voice.modelswitch import Switches
 from hands.voice.player import Player
@@ -46,7 +46,7 @@ async def two_sessions(tmp: Path, typed: list[Type[Input]]) -> Sessions:
 
 def served(
     sessions: Sessions, home: Home, record: Record = lambda _: None, acting: Callable[[], None] = lambda: None
-) -> dict[str, Voiced]:
+) -> dict[str, ServedTool]:
     """The tools as the voice turn serves the brain them, focus defaulting, and each call its event in `record` as hands'
     MCP server makes it."""
     turn = brain_door(
@@ -58,15 +58,15 @@ def served(
         Switches(Player(lambda _entry: None)),
     )
     return {
-        voiced.tool.name: replace(voiced, tool=audited(SYSTEM, voiced.tool, record))
-        for voiced in turn.serve(every_act(sessions, home))
+        served_tool.tool.name: replace(served_tool, tool=audited(SYSTEM, served_tool.tool, record))
+        for served_tool in turn.serve(every_act(sessions, home))
     }
 
 
 def tools(
     sessions: Sessions, home: Home, record: Record = lambda _: None, acting: Callable[[], None] = lambda: None
 ) -> dict[str, Tool[Answer]]:
-    return {name: voiced.tool for name, voiced in served(sessions, home, record, acting).items()}
+    return {name: served_tool.tool for name, served_tool in served(sessions, home, record, acting).items()}
 
 
 async def test_every_call_is_heard_acting_but_staying_silent(tmp_path: Path) -> None:
@@ -83,7 +83,7 @@ async def test_only_stay_silent_ends_a_reply_on_nothing_and_each_reply_hands_say
     gives them carry it: a turn closing on any of these but stay_silent is heard."""
     given = served(await two_sessions(tmp_path, []), Home(tmp_path / "home"))
     whole = {"stage_draft", "amend_draft", "resume", "skip", "repeat", "use_model"}
-    assert {name: voiced.then for name, voiced in given.items() if voiced.then != "reply"} == {
+    assert {name: served_tool.then for name, served_tool in given.items() if served_tool.then != "reply"} == {
         "stay_silent": "nothing",
         **dict.fromkeys(whole, "silence"),
     }
@@ -130,7 +130,7 @@ async def test_the_focus_outlives_a_restart_and_is_what_the_brain_is_told_with_e
     sessions = await two_sessions(tmp_path, typed)
     await tools(sessions, Home(tmp_path / "home"))["focus_session"].body(session=LAWS)
 
-    # A daemon started again reads the home afresh.
+    # A daemon started again reads the home again.
     again = Home(tmp_path / "home")
     assert focused(again) == LAWS
     assert (

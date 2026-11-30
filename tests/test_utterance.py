@@ -24,7 +24,7 @@ from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.devicechoice import DefaultDevices, Hardware
-from hands.voice.handsvoice import HandsQuiet, HandsSpeaking, HandsVoice
+from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice
 from hands.voice.microphone import KeyedAudioTransport, Pull
 from hands.voice.ptt import PushToTalk
 from hands.voice.synthesis import Made, SpeakingIn, Synthesis
@@ -295,11 +295,11 @@ async def test_the_speaker_says_hands_started_speaking_and_once_its_audio_has_pl
         async with asyncio.timeout(5):
             async for edge in edges:
                 told.append(edge)
-                if isinstance(edge, HandsQuiet):
+                if isinstance(edge, HandsStoppedSpeaking):
                     break
-    assert [type(edge) for edge in told] == [HandsSpeaking, HandsQuiet]
+    assert [type(edge) for edge in told] == [HandsStartedSpeaking, HandsStoppedSpeaking]
     # No microphone was set up beside the speaker, so none is said to be missing.
-    assert isinstance(told[-1], HandsQuiet)
+    assert isinstance(told[-1], HandsStoppedSpeaking)
     assert told[-1].to == "desk"
     assert speakers.speaker.sounded
 

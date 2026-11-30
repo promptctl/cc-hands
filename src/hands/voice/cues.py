@@ -51,7 +51,7 @@ ANSWER_WINDOW = Cue("desk: the answer window is open", ((1175.0, 880.0), (880.0,
 
 
 @dataclass(frozen=True)
-class QuietCue:
+class IdleCue:
     """A cue for silence, and how long after it plays it waits before playing again: what is owed meanwhile plays as
     one when that time is up."""
 
@@ -62,8 +62,8 @@ class QuietCue:
 # Above the key's pitches: a high pair stepping up says the words reached the model, which is heard once per turn; a
 # single mid tone says hands, or the session in focus, did something, and is heard at most every two seconds however
 # much it does, since a tone for every act is a rattle he stops hearing.
-RECEIVED = QuietCue(Cue("turn: received", ((1320.0, 1320.0), (1760.0, 1760.0))), 0.0)
-WORKING = QuietCue(Cue("working", ((880.0, 880.0),)), 2.0)
+RECEIVED = IdleCue(Cue("turn: received", ((1320.0, 1320.0), (1760.0, 1760.0))), 0.0)
+WORKING = IdleCue(Cue("working", ((880.0, 880.0),)), 2.0)
 
 
 def cues(move: Move) -> tuple[Cue, ...]:
@@ -110,41 +110,41 @@ def sound(cue: Cue, sample_rate: int, channels: int) -> bytes:
     return np.repeat(mono, channels).tobytes()
 
 
-class Quiet(Protocol):
+class IdleSpeaker(Protocol):
     """A speaker that says when nobody is speaking, and plays a cue at once, saying where it went."""
 
     @property
-    def quiet(self) -> asyncio.Event: ...
+    def idle(self) -> asyncio.Event: ...
 
     def cue(self, cue: Cue) -> Played: ...
 
 
-class QuietCues:
+class IdleCues:
     """The cues owed to silence, and their one player: anything may owe one, before or after the speaker exists."""
 
     def __init__(self, clock: Clock) -> None:
         # [LAW:no-shared-mutable-globals] written only by `owe`, read only by `keep_playing`.
-        self._owed: asyncio.Queue[tuple[QuietCue, float]] = asyncio.Queue()
+        self._owed: asyncio.Queue[tuple[IdleCue, float]] = asyncio.Queue()
         # [LAW:effects-at-boundaries] the time a spacing is counted in and the waiting it out are one clock's, as the
         # brain's stage takes them, so the spacing is waited on the clock it is read from.
         self._clock = clock
 
-    def owe(self, cue: QuietCue) -> None:
+    def owe(self, cue: IdleCue) -> None:
         self._owed.put_nowait((cue, self._clock.now()))
 
-    async def keep_playing(self, speaker: Quiet, record: Record) -> None:
+    async def keep_playing(self, speaker: IdleSpeaker, record: Record) -> None:
         """Play each cue owed once nobody is speaking and its spacing is up, until cancelled. What is owed of one cue
         while it waits is played with it, once, so a burst of acts is one tone."""
-        held: dict[QuietCue, list[float]] = {}
-        last: dict[QuietCue, float] = {}
+        held: dict[IdleCue, list[float]] = {}
+        last: dict[IdleCue, float] = {}
 
-        def due(cue: QuietCue) -> float:
+        def due(cue: IdleCue) -> float:
             return last.get(cue, -math.inf) + cue.spacing
 
         while True:
             soonest = min((due(cue) for cue in held), default=math.inf)
             self._hold(held, await self._owed_within(soonest - self._clock.now()))
-            await speaker.quiet.wait()
+            await speaker.idle.wait()
             self._hold(held, self._drained())
             now = self._clock.now()
             for cue in [cue for cue in held if due(cue) <= now]:
@@ -155,7 +155,7 @@ class QuietCues:
                 # [LAW:nothing-unseen] which cue played and where, how many it stood for, and how long it was held.
                 record(Cued(cue.cue.line, len(ats), now - ats[0], played))
 
-    async def _owed_within(self, seconds: float) -> list[tuple[QuietCue, float]]:
+    async def _owed_within(self, seconds: float) -> list[tuple[IdleCue, float]]:
         """Every cue owed now, waiting up to `seconds` of the clock's time for one if none is."""
         if not self._owed.empty() or seconds <= 0:
             return self._drained()
@@ -173,13 +173,13 @@ class QuietCues:
                 wait.result()
         return [owed.result(), *self._drained()] if owed.done() else self._drained()
 
-    def _drained(self) -> list[tuple[QuietCue, float]]:
-        owed: list[tuple[QuietCue, float]] = []
+    def _drained(self) -> list[tuple[IdleCue, float]]:
+        owed: list[tuple[IdleCue, float]] = []
         while not self._owed.empty():
             owed.append(self._owed.get_nowait())
         return owed
 
     @staticmethod
-    def _hold(held: dict[QuietCue, list[float]], owed: list[tuple[QuietCue, float]]) -> None:
+    def _hold(held: dict[IdleCue, list[float]], owed: list[tuple[IdleCue, float]]) -> None:
         for cue, at in owed:
             held.setdefault(cue, []).append(at)

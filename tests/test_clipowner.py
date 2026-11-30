@@ -260,7 +260,7 @@ def test_the_second_a_clip_keeps_from_before_it_keeps_what_was_played_over_that_
     assert recording.sound == Sound(kept, kept, played_with(kept))
     # A frame the phone heard has nothing of the desk's speaker under it: the recording says nothing was referenced.
     recording.add(Sound(frame_of(1), frame_of(1), None), gathering=True)
-    assert recording.sound.played is None
+    assert recording.sound.reference is None
 
 
 async def test_hands_voice_is_held_in_what_a_clip_opened_now_would_keep_until_a_clip_takes_that_away() -> None:
@@ -611,7 +611,7 @@ async def test_a_clip_with_no_speech_left_in_it_after_the_canceller_cuts_nothing
         assert [seen for seen in rig.seen.seen if seen[0] == "words"] == []
         assert {event.facts["barge_in"] for event in rig.events("hearing")} == {False}
         [given] = transcriber.given
-        assert (given.heard, voices(given)) == (frame_of(3) * 2, ("charles",))
+        assert (given.cancelled, voices(given)) == (frame_of(3) * 2, ("charles",))
         # [LAW:nothing-unseen] a turn with no one in it says so: no words.
         [clip] = rig.events("clip")
         assert clip.facts["transcript"] == "none"

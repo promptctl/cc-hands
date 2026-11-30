@@ -1883,7 +1883,7 @@ def test_a_held_stop_tells_the_waiting_turn_once_a_record_names_it() -> None:
 
 @pytest.mark.parametrize("end", [Ended(ONE.id, "other"), Died(ONE), Joined(ONE, "resume"), Joined(ONE, "startup")])
 def test_a_stop_still_held_when_its_session_ends_or_starts_again_is_a_line_and_its_hook_let_go(end: Event) -> None:
-    """The transcript is read afresh as history from there, so no record read after names it."""
+    """The transcript is read again as history from there, so no record read after names it."""
     state, _ = told(
         [
             said(status.Idle()),

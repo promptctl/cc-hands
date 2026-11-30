@@ -46,7 +46,7 @@ _FRAME = 512
 # Silero was at most 0.23 sure of came back as a stock phrase ("Thank you.", "you", "Okay.", "I'm going to go ahead and do
 # it.") or nothing, and speech was 0.31 or more: distant voices 0.31 to 0.49, the quiet LibriVox reader 0.98, `say` 0.996
 # at any level down to -55 dBFS (promptctl-voice-i15t.a5s.x48).
-_VOICED = 0.25
+_MIN_SPEECH_PROBABILITY = 0.25
 
 # A word, as Whisper writes one: letters and digits, with an apostrophe inside ("won't"); an underscore is no letter, so
 # "auth_middleware" is two words and "_" none.
@@ -114,22 +114,24 @@ class Whisper:
             given_up.set()
         kept: list[transcription.Segment] = []
         dropped: list[DroppedSegment] = []
-        for segment, voiced in scored:
+        for segment, speech_probability in scored:
             if (
                 _words(segment.text)
-                and voiced >= _VOICED
+                and speech_probability >= _MIN_SPEECH_PROBABILITY
                 and segment.compression_ratio <= _REPEATING
                 and segment.avg_logprob >= _GUESSED
             ):
                 kept.append(segment)
             else:
-                dropped.append(DroppedSegment(segment.text, segment.compression_ratio, segment.avg_logprob, voiced))
+                dropped.append(
+                    DroppedSegment(segment.text, segment.compression_ratio, segment.avg_logprob, speech_probability)
+                )
         return ClipHeard(clip, " ".join(segment.text for segment in kept) or None, tuple(dropped))
 
     def _scored(self, sound: Sound, prompt: str | None) -> list[tuple[transcription.Segment, float]]:
         """Each segment Whisper hears in a clip, heard with `_TRAILING_SILENCE` after it, prompted with `prompt`, and how sure
         Silero is that anyone spoke in the stretch it was heard in. It blocks while the model runs."""
-        samples = self._without_long_quiet(decoded(sound.heard + _TRAILING_SILENCE))
+        samples = self._without_long_quiet(decoded(sound.cancelled + _TRAILING_SILENCE))
 
         def transcribe(prompted: str | None) -> list[transcription.Segment]:
             # [LAW:no-ambient-temporal-coupling] each decode is a piece of MLX work of its own, so what another model has
@@ -148,15 +150,15 @@ class Whisper:
         ]
 
     def _without_long_quiet(self, samples: np.ndarray) -> np.ndarray:
-        """`samples` with every stretch Silero is under `_VOICED` sure of in each of its 32 ms frames cut to `_QUIET` frames,
+        """`samples` with every stretch Silero is under `_MIN_SPEECH_PROBABILITY` sure of in each of its 32 ms frames cut to `_QUIET` frames,
         half of it from either end of the stretch, so a voice keeps the lead and the trail it had. What Whisper writes of a
         clip is then timed in these samples, not the clip's."""
-        voiced = [confidence >= _VOICED for confidence in self._confidences(samples)]
+        speech = [confidence >= _MIN_SPEECH_PROBABILITY for confidence in self._confidences(samples)]
         kept: list[np.ndarray] = []
         first = 0
-        for is_voiced, run in groupby(voiced):
+        for is_speech, run in groupby(speech):
             end = first + len(list(run))
-            if is_voiced or end - first <= _QUIET:
+            if is_speech or end - first <= _QUIET:
                 kept.append(samples[first * _FRAME : end * _FRAME])
             else:
                 # A quiet stretch too long: its first and last frames, half of `_QUIET` from either end.
@@ -166,7 +168,7 @@ class Whisper:
                 ]
             first = end
         # The few samples after the last whole frame.
-        return np.concatenate([*kept, samples[len(voiced) * _FRAME :]])
+        return np.concatenate([*kept, samples[len(speech) * _FRAME :]])
 
     def _confidences(self, samples: np.ndarray) -> Iterator[float]:
         """How sure Silero is that anyone spoke in each 32 ms frame of `samples`, from a fresh state, read as it is asked
@@ -177,12 +179,12 @@ class Whisper:
 
     def _voiced(self, samples: np.ndarray) -> float:
         """How sure Silero is that anyone spoke in `samples`: its confidence in the surest of its 32 ms frames, from a fresh
-        state, read only until one is `_VOICED` sure, all a segment is kept for. Speech is that sure within a few frames,
+        state, read only until one is `_MIN_SPEECH_PROBABILITY` sure, all a segment is kept for. Speech is that sure within a few frames,
         so a segment someone spoke in costs next to nothing; one nobody did is read through, at 2.4 ms a second of it."""
         surest = 0.0
         for confidence in self._confidences(samples):
             surest = max(surest, confidence)
-            if surest >= _VOICED:
+            if surest >= _MIN_SPEECH_PROBABILITY:
                 break
         return surest
 

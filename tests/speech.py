@@ -1,5 +1,5 @@
 """Speech the tests hear: each text spoken once by macOS's Samantha and committed, so every run on every machine hears the
-same samples. Said afresh, a test would hear the machine's voice and not the text: each macOS release's Samantha says a
+same samples. Said again, a test would hear the machine's voice and not the text: each macOS release's Samantha says a
 text differently enough to move the wake word, the detector, or Smart Turn's verdict (promptctl-voice-i15t.qg8.71j), and
 the speech daemon can stall a test to its timeout (promptctl-testing-px1f.iov).
 

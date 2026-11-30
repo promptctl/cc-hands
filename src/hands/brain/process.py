@@ -2593,9 +2593,9 @@ async def start(
                 # Up: the brain is its caller's to stop.
                 held.pop_all()
         except Unstartable:
-            # A conversation the brain could not come up in never fails the starts after it: the next begins anew, and
+            # A conversation the brain could not come up in never fails the starts after it: the next starts from scratch, and
             # Claude Code keeps its transcript (it exits "No conversation found" on one it cannot read). A start only
-            # cancelled keeps it: a conversation with no transcript yet is begun anew all the same (`conversation`).
+            # cancelled keeps it: a conversation with no transcript yet is started from scratch all the same (`conversation`).
             annotate(let_go=let_go(station.config_dir))
             raise
     return BrainUp(brain, running_on)
