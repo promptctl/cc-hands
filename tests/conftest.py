@@ -54,7 +54,7 @@ from hands.brain.process import BrainStart
 from hands.clock import SYSTEM, Clock
 from hands.core.front import FrontUnread, InFront
 from hands.daemon import cli, watchdog
-from hands.sessions.audit import Entry, Record, SettingsEdited
+from hands.sessions.audit import Entry, Record, SettingsEdited, logged_to
 from hands.sessions.child import ChildrenOn, SpawnedChildren
 from hands.sessions.delta import BASELINING, PATIENCE, Deltas
 from hands.sessions.home import Home
@@ -321,11 +321,23 @@ def errors() -> Iterator[list[str]]:
     fails it, so work that broke where the test did not look is never a pass. A module uses it for each of its tests by
     `pytestmark`, which sets it up before the test's own fixtures, so it hears what their teardowns log too; an autouse
     fixture's is set up before it, and its teardown is not heard."""
-    logged: list[str] = []
-    sink = logger.add(lambda message: logged.append(message.record["message"]), level="ERROR", filter="hands")
+    said: list[str] = []
+    sink = logger.add(lambda message: said.append(message.record["message"]), level="ERROR", filter="hands")
     try:
-        yield logged
-        assert logged == [], f"logged and never asserted: {logged}"
+        yield said
+        assert said == [], f"logged and never asserted: {said}"
+    finally:
+        logger.remove(sink)
+
+
+@contextmanager
+def logged() -> Generator[list[Entry]]:
+    """Every line the daemon's log is given from what is logged while this is open: [LAW:one-source-of-truth] let onto it
+    as the daemon lets a line onto its log, by its own filter (`hands.daemon.cli.logging_to`)."""
+    lines = list[Entry]()
+    sink = logged_to(lines.append, cli.on_terminal)
+    try:
+        yield lines
     finally:
         logger.remove(sink)
 

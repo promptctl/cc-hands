@@ -17,9 +17,9 @@ bounds of its own, so no two can disagree about them.
 
 import asyncio
 import contextlib
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, cast, override
+from typing import override
 
 from pipecat.frames.frames import CancelFrame, EndFrame, ErrorFrame, Frame, InputAudioRawFrame, StartFrame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
@@ -42,6 +42,7 @@ from hands.voice.clips import (
     voices,
 )
 from hands.voice.floorcontrol import Gate, GatedAudio, GateWritten
+from hands.voice.processortask import task_of
 from hands.voice.trigger import turn_start
 from hands.voice.turnstop import (
     ClipDiscarded,
@@ -180,10 +181,10 @@ class ClipOwner(FrameProcessor):
             case StartFrame():
                 await self.push_frame(frame, direction)
                 self._lanes = _Lanes(
-                    self._task(self._push(), "the clip owner's pushes"),
-                    self._task(self._resolve(), "the clips' resolution"),
+                    task_of(self, self._push(), "the clip owner's pushes"),
+                    task_of(self, self._resolve(), "the clips' resolution"),
                     tuple(
-                        self._task(self._hear(listener, hearings), f"{listener.name}'s hearings")
+                        task_of(self, self._hear(listener, hearings), f"{listener.name}'s hearings")
                         for listener, hearings in zip(self._listeners, self._hearings, strict=True)
                     ),
                 )
@@ -221,10 +222,6 @@ class ClipOwner(FrameProcessor):
     def _stamp(self) -> str:
         """The time a transcript is stamped with, in the form pipecat's own stamps take."""
         return self._clock.wall().isoformat(timespec="milliseconds")
-
-    def _task(self, lane: Coroutine[Any, Any, None], name: str) -> "asyncio.Task[None]":
-        """A lane, as a task of Pipecat's, which its task manager knows by `name`."""
-        return cast("asyncio.Task[None]", self.create_task(lane, name))  # (untyped in Pipecat)
 
     @override
     async def cleanup(self) -> None:

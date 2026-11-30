@@ -45,6 +45,7 @@ from hands.sessions.payload import Rejected
 from hands.sessions.summaries import Summaries
 from hands.sessions.wide import WideEvent, begun, unit
 from hands.virtualclock import VirtualClock
+from hands.voice import bearerroute
 from hands.voice.backlogpage import backlog_routes, parse_asked, parse_leveling, parse_note, parse_project, shown
 from hands.voice.summaries import Sighted, SummaryStore, sighted
 
@@ -1001,7 +1002,7 @@ async def test_the_page_is_served_to_anyone_and_its_backlog_to_the_phones_token_
         + page.events("backlog.leveled")
         + page.events("backlog.noted")
     )
-    assert [event.error for event in keyless] == ["asked without the phone's token"] * 4
+    assert [event.error for event in keyless] == [bearerroute.REFUSED] * 4
 
 
 @pytest.mark.outside

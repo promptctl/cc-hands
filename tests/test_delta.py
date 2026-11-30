@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Literal, NoReturn, override
 
 import pytest
-from conftest import RealWall, new_sessions, patient
+from conftest import RealWall, events, new_sessions, patient
 from fakechildren import Programs, exited
 from loguru import logger
 
@@ -521,8 +521,6 @@ async def test_a_forge_that_refuses_is_told_apart_from_a_slow_one_and_nothing_fa
 async def test_a_gh_that_could_not_be_started_is_told_apart_from_a_forge_that_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from loguru import logger
-
     root = published(tmp_path)
     bin = tmp_path / "bin"
     bin.mkdir()
@@ -530,21 +528,19 @@ async def test_a_gh_that_could_not_be_started_is_told_apart_from_a_forge_that_re
     (bin / "gh").write_text("#!/nonexistent/hands-no-such-shell\n")
     (bin / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin}{os.pathsep}{os.environ['PATH']}")
-    warnings: list[str] = []
-    sink = logger.add(lambda message: warnings.append(message.record["message"]), level="WARNING")
     record: list[Entry] = []
-    try:
-        delta = await turn(
-            SpawnedChildren,
-            root,
-            lambda: (git(root, "checkout", "-q", "-b", "fix"), git(root, "push", "-q", "-u", "origin", "fix")),
-            record,
-        )
-    finally:
-        logger.remove(sink)
+    delta = await turn(
+        SpawnedChildren,
+        root,
+        lambda: (git(root, "checkout", "-q", "-b", "fix"), git(root, "push", "-q", "-u", "origin", "fix")),
+        record,
+    )
     assert delta.changes == (Branched("fix", "created branch"), Pushed("fix"))
     assert [event.facts["forge"] for event in readings(record)] == ["unstarted"]
-    assert any(line.startswith("gh could not be started: ") for line in warnings)
+    # Said once, by the event of the gh that was tried, which the terminal shows.
+    [unstarted] = [event for event in events(record, "child.run") if event.facts["program"] == str(bin / "gh")]
+    assert unstarted.outcome == "failed"
+    assert str(unstarted.error).startswith(f"{bin / 'gh'} could not be started: ")
 
 
 @pytest.mark.outside
@@ -638,7 +634,7 @@ async def test_each_reading_is_one_audit_line_with_what_it_found_and_what_the_fo
     record: list[Entry] = []
     await turn(SpawnedChildren, root, open_one, record)
     [read] = readings(record)
-    assert (read.outcome, read.counts) == ("ok", {"commits": 1, "files": 0, "git_unanswered": 0})
+    assert (read.outcome, read.counts) == ("ok", {"commits": 1, "files": 0, "git_unanswered": 0, "git_unrun": 0})
     assert (read.facts["session"], read.facts["reading"], read.facts["forge"]) == (SID, "read", "answered")
     assert read.facts["changes"] == (
         Branched("fix", "created branch"),
@@ -657,7 +653,7 @@ async def test_a_turn_outside_a_repository_is_one_unbaselined_reading_that_count
     assert (read.outcome, read.facts["reading"], read.counts) == (
         "ok",
         "unbaselined",
-        {"commits": 0, "files": 0, "git_unanswered": 0},
+        {"commits": 0, "files": 0, "git_unanswered": 0, "git_unrun": 0},
     )
     assert "forge" not in read.facts
     assert "index" not in read.facts
@@ -676,7 +672,7 @@ async def test_a_reading_says_which_index_its_snapshot_started_from_and_counts_z
         "ok",
         {"session": SID, "index": "copied", "baselined": True, "captures_seconds": 0.0},
     )
-    assert (read.outcome, read.counts) == ("ok", {"commits": 0, "files": 0, "git_unanswered": 0})
+    assert (read.outcome, read.counts) == ("ok", {"commits": 0, "files": 0, "git_unanswered": 0, "git_unrun": 0})
     assert read.facts == {
         "session": SID,
         "reading": "read",
@@ -700,7 +696,7 @@ async def test_a_repository_with_no_index_yet_is_snapshotted_from_an_empty_one_a
     [read] = readings(record)
     assert baseline.facts["index"] == read.facts["index"] == "empty"
     assert "No such file" in str(baseline.facts["index_error"])
-    assert read.counts == {"commits": 0, "files": 1, "git_unanswered": 0}
+    assert read.counts == {"commits": 0, "files": 1, "git_unanswered": 0, "git_unrun": 0}
 
 
 @pytest.mark.outside
@@ -1052,7 +1048,29 @@ async def test_a_baseline_that_ran_out_of_time_reading_where_it_stands_is_no_bas
     # And the baseline's event says git went unanswered, which is not the same as a directory with no repository in it.
     [baseline] = [entry for entry in record if isinstance(entry, WideEvent) and entry.event == "delta.baseline"]
     assert baseline.facts["baselined"] is False
-    assert baseline.counts["git_unanswered"] >= 1
+    assert baseline.counts["git_unanswered"] + baseline.counts["git_unrun"] >= 1
+
+
+async def test_a_git_there_was_no_time_left_to_run_is_counted_apart_on_its_units_event(tmp_path: Path) -> None:
+    """No child ran, so no child's event says it: the baseline's own event counts it, apart from a git that ran and did
+    not answer, and nothing stands for a run that never happened."""
+    record: list[Entry] = []
+    clock = RealWall()
+    # A git asked is the test's mistake: there is no time left to run one.
+    deltas = patient(Stalled, record.append, Programs(), clock)
+    held = deltas.hold("baseline")
+    baselining = asyncio.create_task(deltas.snapshot(SID, tmp_path))
+    await held.reached.wait()
+    clock.advance(BASELINING)
+    held.released.set()
+    await baselining
+    [baseline] = events(record, "delta.baseline")
+    assert (baseline.facts["baselined"], baseline.counts["git_unanswered"], baseline.counts["git_unrun"]) == (
+        False,
+        0,
+        1,
+    )
+    assert [entry.event for entry in record if isinstance(entry, WideEvent)] == ["delta.baseline"]
 
 
 class Unlocated(Deltas):
@@ -2036,7 +2054,7 @@ async def test_a_part_going_on_from_an_end_the_next_turn_overtook_is_read_agains
     [going_on] = [read for read in readings(record) if read.facts["reading"] == "start overtaken"]
     assert (going_on.outcome, going_on.counts, going_on.facts["changes"]) == (
         "ok",
-        {"commits": 0, "files": 0, "git_unanswered": 0},
+        {"commits": 0, "files": 0, "git_unanswered": 0, "git_unrun": 0},
         (),
     )
 

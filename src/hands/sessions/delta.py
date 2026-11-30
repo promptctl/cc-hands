@@ -139,8 +139,9 @@ Reading = Literal[Unbaselined, "dropped", "read", Overtaken]
 Index = Literal["copied", "empty", "unlocated"]
 
 # [LAW:nothing-unseen] the git commands that did not answer, on the baseline's event and the reading's alike: a git that timed
-# out or would not start leaves the same empty answer as a repository with nothing in it, and this tells them apart.
-_GIT_COUNTS = ("git_unanswered",)
+# out or would not start, or that the deadline left no time to run, leaves the same empty answer as a repository with
+# nothing in it, and these tell them apart. Each that ran says how it ended in its own `child.run` event.
+_GIT_COUNTS = ("git_unanswered", "git_unrun")
 # The counts a baseline's event always carries: the captures under way when it began, and those of them it overtook.
 _BASELINE_COUNTS = ("captures_waited", "captures_overtaken", *_GIT_COUNTS)
 # The counts a reading's event always carries, 0 where it found none or never got as far as looking.
@@ -719,10 +720,8 @@ class Deltas:
             case child.Ran(ending=child.Exited(code=0), out=out):
                 pass
             case child.NeverStarted():
-                # The OS gave no gh to ask, so nothing of the forge is known: the error is the OS's, said as the warning.
-                logger.warning(
-                    f"gh {child.said(ran)}, so the pull requests of {branch} in {baseline.root} were not asked for"
-                )
+                # [LAW:one-source-of-truth] the OS gave no gh to ask, so nothing of the forge is known: gh's own event says
+                # why, and the reading's `forge` what it cost.
                 return (), Asked("unstarted", took)
             case child.Ran(ending=child.Exited()):
                 # Not a GitHub remote, not signed in, no default repository: gh says which.
@@ -784,15 +783,16 @@ class Deltas:
     async def _git(self, cwd: Path, *args: str, env: Mapping[str, str] | None = None, deadline: float) -> str | None:
         """What one git command said, or None where git could not answer inside what is left of the deadline.
 
-        [LAW:no-silent-failure] a repository that cannot be read leaves the turn told without its delta and
-        says why in the log, rather than failing the summary of a turn that mostly happened elsewhere. The
-        deadline is the whole reading's, not this command's: five commands that each take a second are as
-        late as one that takes five, and it is the total a hook or a listener is waiting through.
+        [LAW:no-silent-failure] a repository that cannot be read leaves the turn told without its delta, rather than
+        failing the summary of a turn that mostly happened elsewhere, and the event of the unit reading it counts each
+        git that did not answer: one that ran says how it ended in its own `child.run` event, and one there was no time
+        left to run is counted apart. The deadline is the whole reading's, not this command's: five commands that each
+        take a second are as late as one that takes five, and it is the total a hook or a listener is waiting through.
         """
         left = deadline - self._clock.now()
         if left <= 0:
-            count(git_unanswered=1)
-            logger.warning(f"there was no time left to run git {args[0]} in {cwd}, so the turn is told without it")
+            # [LAW:nothing-unseen] no git ran, so no child writes an event: the unit's own count is the record.
+            count(git_unrun=1)
             return None
         ran = await self._children.run(
             "git",
@@ -810,8 +810,8 @@ class Deltas:
                 logger.debug(f"git {args[0]} in {cwd} {child.said(ran)}")
                 return None
             case child.Ran() | child.NeverStarted() | child.Unreaped() | child.Lost():
+                # [LAW:one-source-of-truth] the child's own `child.run` event says how it ended, its command and where.
                 count(git_unanswered=1)
-                logger.error(f"git {args[0]} in {cwd} {child.said(ran)}, so the turn is told without it")
                 return None
 
     async def _waited(self, captures: Collection[Capture], deadline: float) -> float:

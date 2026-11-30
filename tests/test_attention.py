@@ -12,8 +12,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from conftest import PLUGIN_PATH, new_sessions, patiently, skill_command
-from loguru import logger
+from conftest import PLUGIN_PATH, logged, new_sessions, patiently, skill_command
 from pipecat.frames.frames import Frame
 from served import served_tools
 from test_narrator import heard, rendered
@@ -26,7 +25,7 @@ from hands.core.pending import News, Pending
 from hands.core.session import Membership, PromptId, RequestId, SessionId
 from hands.core.status import Idle, Report, Stamp
 from hands.sessions.attention import Settings, attention, set_attention
-from hands.sessions.audit import Entry, Logged, Refocused, logged_to
+from hands.sessions.audit import Entry, Logged, Refocused
 from hands.sessions.focus import focused, set_focus
 from hands.sessions.home import Home
 from hands.sessions.overlays import Overlays
@@ -222,42 +221,40 @@ async def test_a_session_whose_overlay_cannot_be_read_is_told_as_a_normal_one_an
     home = Home(tmp_path / "home")
     home.overlays.mkdir(parents=True)
     home.overlay(member.id).write_text("loud\n")
-    entries: list[Entry] = []
-    sessions = new_sessions(clock=SYSTEM, record=entries.append)
-    await sessions.apply(Joined(member, "startup"))
-    sink = logged_to(entries.append, lambda _: True)
-    utterances = Utterances(SYSTEM, entries.append)
-    keeping = asyncio.create_task(utterances.keep())
-    narrating = asyncio.create_task(
-        narrate(
-            sessions,
-            utterances,
-            Tails(sessions),
-            asyncio.Queue[Frame]().put,
-            Attention,
-            Overlays(home),
-            HeldSummaries(),
-        )
-    )
-    try:
-        await sessions.apply(Prompted(member.id, at=2.0, mode=None, prompt=PromptId("p1"), text=""))
-        await sessions.apply(
-            Stopped(
-                member.id,
-                REPLY,
-                mode=None,
-                prompt=PromptId("p1"),
-                again=False,
-                heard=Stamp(1500),
-                request=RequestId("stop"),
+    with logged() as entries:
+        sessions = new_sessions(clock=SYSTEM, record=entries.append)
+        await sessions.apply(Joined(member, "startup"))
+        utterances = Utterances(SYSTEM, entries.append)
+        keeping = asyncio.create_task(utterances.keep())
+        narrating = asyncio.create_task(
+            narrate(
+                sessions,
+                utterances,
+                Tails(sessions),
+                asyncio.Queue[Frame]().put,
+                Attention,
+                Overlays(home),
+                HeldSummaries(),
             )
         )
-        async with asyncio.timeout(5):
-            await patiently(lambda: bool(noted(entries)), lambda: len(entries))
-    finally:
-        narrating.cancel()
-        keeping.cancel()
-        logger.remove(sink)
+        try:
+            await sessions.apply(Prompted(member.id, at=2.0, mode=None, prompt=PromptId("p1"), text=""))
+            await sessions.apply(
+                Stopped(
+                    member.id,
+                    REPLY,
+                    mode=None,
+                    prompt=PromptId("p1"),
+                    again=False,
+                    heard=Stamp(1500),
+                    request=RequestId("stop"),
+                )
+            )
+            async with asyncio.timeout(5):
+                await patiently(lambda: bool(noted(entries)), lambda: len(entries))
+        finally:
+            narrating.cancel()
+            keeping.cancel()
     assert noted(entries) == [(member.id, Withheld("off"))]
     assert any(
         isinstance(entry, Logged)

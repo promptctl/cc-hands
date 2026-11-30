@@ -35,7 +35,10 @@ Outcome = Literal["ok", "failed", "cancelled"]
 # [LAW:types-are-the-program] a fact is a value both the audit log's line (hands.sessions.audit.jsonable) and an OTLP
 # span's attribute can carry, so one neither can is refused by pyrefly where it is annotated, rather than found as its
 # line is written. Containers are the immutable ones, since an event emitted is never changed, and an enum is one whose
-# values are strings or integers. A dataclass's own fields are its type's to admit: pyrefly cannot follow them here.
+# values are strings or integers.
+# [LAW:types-are-the-program] exception: a dataclass's own fields are its type's to admit, which pyrefly cannot follow
+# here, so a dataclass holding a value neither can carry is found only as its event is written: the audit log drops that
+# event, and the OTLP exporter the batch it is in (hands-observability-anc.rs6).
 type Fact = (
     bool
     | int

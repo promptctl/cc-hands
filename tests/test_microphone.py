@@ -4,14 +4,15 @@ import asyncio
 import contextlib
 import threading
 import time
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from types import SimpleNamespace
 from typing import Any, cast, override
 from unittest.mock import Mock
 
 import pyaudio
 import pytest
-from conftest import running, speaker_writers
+from conftest import logged, running, speaker_writers
+from doorbell import Doorbell
 from pipecat.audio.filters.base_audio_filter import BaseAudioFilter
 from pipecat.clocks.system_clock import SystemClock
 from pipecat.frames.frames import (
@@ -30,11 +31,13 @@ from pipecat.transports.local.audio import (
     LocalAudioTransportParams,
 )
 from pipecat.utils.asyncio.task_manager import TaskManager
+from pipecat.utils.base_object import BaseObject
 from test_atphone import Page
 from test_clipowner import Scripted, Seen
 
 from hands.clock import SYSTEM
-from hands.sessions.audit import Entry, Record
+from hands.core.place import Place
+from hands.sessions.audit import Entry, Logged, Record
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.clipowner import ClipOwner
@@ -56,7 +59,7 @@ from hands.voice.devicechoice import (
     Placement,
 )
 from hands.voice.echo import Cancelled, Echo
-from hands.voice.floorcontrol import FloorControl, GatedAudio, GateWritten
+from hands.voice.floorcontrol import FloorControl, Framed, GatedAudio, GateWritten
 from hands.voice.microphone import (
     WRITE_AHEAD_SECS,
     Attached,
@@ -113,12 +116,12 @@ class Room:
 
 
 class Rig:
-    """The transport with its PyAudio calls replaced: the clock is set by hand, and the audio the microphone pushes to the
-    pipeline is kept, by its own task, as it pushes it."""
+    """The transport on `floor_control` with its PyAudio calls replaced: the clock is set by hand, and the audio the
+    microphone pushes to the pipeline is kept, by its own task, as it pushes it."""
 
-    def __init__(self) -> None:
+    def __init__(self, floor_control: FloorControl) -> None:
         self.clock = VirtualClock()
-        self.floor_control = FloorControl(SYSTEM, lambda _: None)
+        self.floor_control = floor_control
         self.phone = Phone(
             SYSTEM,
             self.floor_control,
@@ -160,8 +163,6 @@ class Rig:
                     pass
 
         self.microphone.push_frame = push_frame
-        self.microphone.get_event_loop = asyncio.get_running_loop
-        self.speaker.get_event_loop = asyncio.get_running_loop
         # As the pipeline's start starts it.
         self.forwarding = asyncio.create_task(self.microphone._forward())
 
@@ -186,16 +187,37 @@ class Rig:
         await asyncio.sleep(0.01)
 
 
+# A rig on the floor control it is given, its processors set up as the pipeline's setup sets them up.
+Rigs = Callable[[FloorControl], Awaitable[Rig]]
+
+
 @pytest.fixture
-async def devices() -> AsyncGenerator[Rig, None]:
-    """The rig, its speaker cleaned up as the test ends, which ends its stream's writer."""
-    rig = Rig()
+async def rigs() -> AsyncGenerator[Rigs, None]:
+    """`Rig`s, each speaker cleaned up as the test ends, which ends its stream's writer."""
+    built: list[Rig] = []
+
+    async def rig(floor_control: FloorControl) -> Rig:
+        built.append(Rig(floor_control))
+        # The task manager the pipeline's setup gives each processor: their loop, and the tasks that end the pipeline
+        # when a device fails.
+        manager = TaskManager(loop=asyncio.get_running_loop())
+        for processor in (built[-1].microphone, built[-1].speaker):
+            await BaseObject.setup(processor, manager)
+        return built[-1]
+
     yield rig
-    rig.forwarding.cancel()
-    # [LAW:no-silent-failure] what the microphone's task raised fails the test; only the cancel that ends it is let go.
-    with contextlib.suppress(asyncio.CancelledError):
-        await rig.forwarding
-    await rig.speaker.cleanup()
+    for each in built:
+        each.forwarding.cancel()
+        # [LAW:no-silent-failure] what the microphone's task raised fails the test; only the cancel that ends it is let go.
+        with contextlib.suppress(asyncio.CancelledError):
+            await each.forwarding
+        await each.speaker.cleanup()
+
+
+@pytest.fixture
+async def devices(rigs: Rigs) -> Rig:
+    """The rig on floor control as a run makes it."""
+    return await rigs(FloorControl(SYSTEM, lambda _: None))
 
 
 class SimpleStream:
@@ -293,9 +315,37 @@ class Refusing(Room):
         raise RuntimeError("the audio processing module refused the frame")
 
 
-async def test_a_capture_the_canceller_fails_ends_the_pipeline_rather_than_leaving_hands_deaf(devices: Rig) -> None:
+class FailingFloorControl(FloorControl):
+    """Floor control that raises on every capture, as a defect in it would."""
+
+    @override
+    def captured(
+        self,
+        place: Place,
+        audio: bytes,
+        capture: bytes,
+        reference: ReferenceFrames,
+        sample_rate: int,
+        num_channels: int,
+    ) -> Framed | None:
+        raise RuntimeError("floor control could not place the frame")
+
+
+# Whatever in the capture fails: the canceller, or floor control as it places the frame.
+@pytest.mark.parametrize(
+    ("floor_control", "room", "why"),
+    [
+        (FloorControl, Refusing, "the audio processing module refused the frame"),
+        (FailingFloorControl, Room, "floor control could not place the frame"),
+    ],
+)
+async def test_a_capture_that_fails_ends_the_pipeline_rather_than_leaving_hands_deaf(
+    rigs: Rigs, floor_control: type[FloorControl], room: type[Room], why: str
+) -> None:
+    devices = await rigs(floor_control(SYSTEM, lambda _: None))
     errors: list[str] = []
     pushed: list[tuple[Frame, FrameDirection]] = []
+    bell = Doorbell()
 
     async def push_error(
         error_msg: str,
@@ -308,14 +358,42 @@ async def test_a_capture_the_canceller_fails_ends_the_pipeline_rather_than_leavi
 
     async def push_frame(frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
         pushed.append((frame, direction))
+        bell.ring()
 
     devices.microphone.push_error = push_error
     devices.microphone.push_frame = push_frame
-    assert devices.microphone._captured(Refusing(), LOUD, 320, {}, 0) == (None, pyaudio.paAbort)
-    await asyncio.sleep(0.01)
-    assert errors == ["the microphone stopped: its capture failed: the audio processing module refused the frame"]
-    assert [(type(frame), direction) for frame, direction in pushed] == [(EndWorkerFrame, FrameDirection.UPSTREAM)]
+    assert devices.microphone._captured(room(), LOUD, 320, {}, 0) == (None, pyaudio.paAbort)
+    # The hop onto the loop, and the task it starts there, end the pipeline with its end the last thing pushed.
+    await bell.until(lambda: bool(pushed))
+    assert errors == [f"the microphone stopped: its capture failed: {why}"]
+    [(frame, direction)] = pushed
+    assert isinstance(frame, EndWorkerFrame)
+    assert (frame.reason, direction) == ("the microphone stopped: its capture failed", FrameDirection.UPSTREAM)
     assert devices.pushed == []
+
+
+async def test_a_capture_that_fails_once_its_loop_has_closed_still_says_why_the_microphone_stopped(rigs: Rigs) -> None:
+    """The run has ended, so no pipeline is left to end, but why the device stopped is said, with what it raised."""
+    devices = await rigs(FloorControl(SYSTEM, lambda _: None))
+    closed = asyncio.new_event_loop()
+    closed.close()
+    await BaseObject.setup(devices.microphone, TaskManager(loop=closed))
+    portaudio = FreshPortAudio([])
+    _ = devices.microphone.open_stream(cast(PortAudio, portaudio), Refusing())
+    capture = cast(Callable[[bytes, int, object, int], tuple[None, int]], portaudio.opened[-1]["stream_callback"])
+    with logged() as lines:
+        assert capture(LOUD, 320, {}, 0) == (None, pyaudio.paAbort)
+    [line] = lines
+    assert isinstance(line, Logged)
+    assert (
+        line.level,
+        line.message.startswith("the microphone stopped: its capture failed"),
+        "refused the frame" in line.message,
+    ) == (
+        "error",
+        True,
+        True,
+    )
 
 
 async def test_what_the_pipeline_hears_that_cannot_be_handed_on_ends_the_pipeline_rather_than_leaving_hands_deaf(
@@ -384,6 +462,8 @@ class LostStream:
         self.log = log
         self.name = name
         self.stopped = threading.Event()
+        # What closing it raises, as PortAudio may when the host gives up on a device: nothing, unless a test says.
+        self.closing: OSError | None = None
 
     def write(self, audio: bytes, synthesis: Synthesis | None) -> None:
         self.stopped.wait()
@@ -408,6 +488,8 @@ class LostStream:
 
     def close(self) -> None:
         self.log.append(f"close {self.name}")
+        if self.closing is not None:
+            raise self.closing
 
 
 # The devices PortAudio lists, by the fields of its device info hands reads.
@@ -585,6 +667,18 @@ async def test_a_reopen_whose_microphone_fails_to_open_stops_the_speaker_it_star
     with pytest.raises(OSError, match="Invalid input device"):
         await transport.reopen()
     assert log[log.index("open speaker") :] == ["open speaker", "stop new speaker", "close new speaker"]
+
+
+async def test_a_reopen_whose_speaker_cannot_be_let_go_of_still_lets_go_of_the_microphone(lost: Lost) -> None:
+    """A stream detached is held by nothing else: one the reopen did not let go of would be stopped and closed by nobody."""
+    log: list[str] = []
+    transport = lost(log)
+    cast(LostStream, cast(Attached, transport.output().opened).stream).closing = OSError(
+        -9999, "Unanticipated host error"
+    )
+    with pytest.raises(OSError, match="Unanticipated host error"):
+        await transport.reopen()
+    assert log == ["stop old speaker", "close old speaker", "stop old microphone", "close old microphone"]
 
 
 async def test_a_reopen_whose_canceller_cannot_be_made_ends_no_portaudio_and_starts_none(lost: Lost) -> None:
@@ -1062,6 +1156,7 @@ async def test_a_playout_the_canceller_fails_ends_the_pipeline_rather_than_leavi
     devices.speaker._sample_rate = 16000
     errors: list[str] = []
     pushed: list[tuple[Frame, FrameDirection]] = []
+    bell = Doorbell()
 
     async def push_error(
         error_msg: str,
@@ -1074,6 +1169,7 @@ async def test_a_playout_the_canceller_fails_ends_the_pipeline_rather_than_leavi
 
     async def push_frame(frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
         pushed.append((frame, direction))
+        bell.ring()
 
     devices.speaker.push_error = push_error
     devices.speaker.push_frame = push_frame
@@ -1081,9 +1177,12 @@ async def test_a_playout_the_canceller_fails_ends_the_pipeline_rather_than_leavi
     devices.speaker.open_stream(cast(PortAudio, portaudio), Deafened())
     pull = cast(Pull, portaudio.opened[-1]["stream_callback"])
     assert pull(None, 320, {}, 0)[1] == pyaudio.paAbort
-    await asyncio.sleep(0.01)
+    # As for the microphone: the pipeline's end is the last thing pushed.
+    await bell.until(lambda: bool(pushed))
     assert errors == ["the speaker stopped: its playout failed: the audio processing module refused the frame"]
-    assert [(type(frame), direction) for frame, direction in pushed] == [(EndWorkerFrame, FrameDirection.UPSTREAM)]
+    [(frame, direction)] = pushed
+    assert isinstance(frame, EndWorkerFrame)
+    assert (frame.reason, direction) == ("the speaker stopped: its playout failed", FrameDirection.UPSTREAM)
 
 
 def opened(portaudio: FreshPortAudio) -> dict[str, object]:

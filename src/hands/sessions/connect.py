@@ -21,7 +21,6 @@ from typing import Literal, cast
 
 import aiohttp
 from aiohttp import web
-from loguru import logger
 from yarl import URL
 
 from hands.clock import Clock
@@ -201,15 +200,16 @@ class Connects:
                     await tls.made()
             except (TlsRefused, TimeoutError) as error:
                 # [LAW:no-silent-failure] a client refusing the proxy's TLS leaves its every request to the API unmade,
-                # and nothing answers it that: said here, as fritter says its HandshakeRefused.
+                # and nothing answers it that: its event fails saying so, which the daemon says on the terminal, as fritter
+                # says its HandshakeRefused.
                 how = (
                     f"its handshake took longer than {HANDSHAKE_SECONDS:g} seconds"
                     if isinstance(error, TimeoutError)
                     else str(error)
                 )
-                said = f"a client of hands' proxy did not finish TLS for {self._authority.host}, so none of its requests reach the API: {how}"
-                fail(said)
-                logger.error(said)
+                fail(
+                    f"a client of hands' proxy did not finish TLS for {self._authority.host}, so none of its requests reach the API: {how}"
+                )
                 return established
             annotate(tls="made")
             # Shielded: a handler cancelled as the proxy shuts down leaves `ended` for its connection to set.
@@ -226,7 +226,6 @@ class Connects:
         except (OuterRefused, OSError) as error:
             unreached = f"hands' proxy could not reach {host_port(host, port)}: {type(error).__name__}: {error}"
             fail(unreached)
-            logger.warning(unreached)
             return web.Response(status=502, text=unreached)
         try:
             established = await _established(request)

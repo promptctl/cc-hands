@@ -426,6 +426,18 @@ type _Step = _Wait | Sent
 type _Policy = Generator[_Step, bool, bool]
 
 
+def _settling[T](loop: asyncio.AbstractEventLoop, ended: asyncio.Future[T]) -> Callable[[T], None]:
+    """How a child's own thread hands its end to `ended`, on the loop of the coroutine that asked for it.
+
+    [LAW:single-enforcer] an end whose asker's loop has closed is let go of with the run: the child's event has said how it
+    ended."""
+
+    def settle(result: T) -> None:
+        _ = tell(loop, ended.set_result, result)
+
+    return settle
+
+
 def _bounded(why: Limit | Stop) -> _Policy:
     """[LAW:single-enforcer] the one policy every wait on a child follows, however it waits: up to the time `why` gives;
     past it, killed with its group for `why`; then up to KILL_GRACE_SECONDS for the reap. A wait that ends early,
@@ -606,9 +618,8 @@ class SpawnedChildren:
         loop = asyncio.get_running_loop()
         ended: asyncio.Future[Ran | Lost] = loop.create_future()
         began, handed = _as(env, self.clock)
-        started = self._captured(
-            began, Command(argv, cwd, handed), limit, lambda result: tell(loop, ended.set_result, result), given
-        )
+
+        started = self._captured(began, Command(argv, cwd, handed), limit, _settling(loop, ended), given)
         if isinstance(started, NeverStarted):
             return started
         return await _awaited(_bounded(bound), started, ended, self.clock)
@@ -637,7 +648,7 @@ class SpawnedChildren:
             wide.begun(self.clock),
             None,
             finish,
-            lambda result: tell(loop, ended.set_result, result),
+            _settling(loop, ended),
         )
         return started if isinstance(started, NeverStarted) else Running(started.pid, ended, started, self.clock)
 
@@ -759,13 +770,15 @@ class SpawnedChildren:
         /,
         **told: wide.Fact,
     ) -> None:
-        """[LAW:nothing-unseen] the one `child.run` event each child writes, as it is reaped or as it fails to start."""
+        """[LAW:nothing-unseen] the one `child.run` event each child writes, as it is reaped or as it fails to start. Its
+        failure begins with its program, as `said` words it to be begun: the terminal says a failed event by its name
+        and its error alone, and `child.run` names no child."""
         wide.ended(
             "child.run",
             self.emit,
             began,
             raised,
-            failure,
+            None if failure is None else f"{parsed.program} {failure}",
             program=parsed.program,
             argv=parsed.argv,
             limit=limit,

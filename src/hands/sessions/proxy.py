@@ -403,7 +403,6 @@ async def serve_proxy(
             except (aiohttp.ClientError, OSError) as error:
                 unreached = f"hands' proxy could not reach {target.origin()}: {type(error).__name__}: {error}"
                 fail(unreached)
-                logger.warning(unreached)
                 return web.Response(status=REFUSED, text=unreached)
             annotate(status=reached.status)
             async with reached:
