@@ -14,7 +14,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
-import aiohttp
 import pytest
 from brains import dialogs, permissions, unasked
 from claudescreen import ClaudeScreen
@@ -23,6 +22,7 @@ from fakechildren import FakeChildren
 from fakelistener import FakeListener
 from fixtures.fakemachine import UNMANAGED
 from fixtures.pins import LAID_OUT
+from posts import hook_posted
 from terminalcontract import CHORD
 from turns import (
     RECORDINGS,
@@ -450,9 +450,7 @@ async def test_a_dialog_between_turns_or_with_a_body_that_does_not_parse_is_answ
     listener = await _serving(brain)
 
     async def answered(event: str, body: bytes) -> dict[str, object]:
-        async with aiohttp.ClientSession() as client, client.post(f"{listener.url}/{event}", data=body) as reply:
-            assert reply.status == 200
-            return (await reply.json())["hookSpecificOutput"]
+        return cast(dict[str, object], (await hook_posted(listener.url, event, body))["hookSpecificOutput"])
 
     try:
         assert await answered("Elicitation", b"not json") == {"hookEventName": "Elicitation", "action": "decline"}
@@ -818,12 +816,9 @@ async def test_a_hook_whose_hearing_fails_unexpectedly_is_said_once_and_the_hook
     listener = await _serving(brain)
 
     async def answered(event: str, body: Mapping[str, object]) -> dict[str, object]:
-        async with (
-            aiohttp.ClientSession() as client,
-            client.post(f"{listener.url}/{event}", data=json.dumps(body).encode()) as reply,
-        ):
-            assert reply.status == 200
-            return (await reply.json())["hookSpecificOutput"]
+        return cast(
+            dict[str, object], (await hook_posted(listener.url, event, json.dumps(body).encode()))["hookSpecificOutput"]
+        )
 
     try:
         elicited = {
