@@ -57,7 +57,7 @@ class Segment:
 
 
 def segments(on: OnMLX, weights: Path, samples: np.ndarray, prompt: str | None) -> list[Segment]:
-    """The segments Whisper, loaded from `weights`, hears in mono `samples` at RATE, primed with `prompt`."""
+    """The segments Whisper, loaded from `weights`, hears in mono `samples` at RATE, prompted with `prompt`."""
     return [
         Segment(
             str(segment["text"]).strip(),
@@ -89,12 +89,12 @@ def weights() -> Path:
 
 
 def _transcribe(on: OnMLX, weights: Path, audio: np.ndarray, prompt: str | None) -> list[dict[str, Any]]:
-    """The segments MLX Whisper heard in `audio`, greedily decoded, primed with `prompt`; what the load and every clip run.
+    """The segments MLX Whisper heard in `audio`, greedily decoded, prompted with `prompt`; what the load and every clip run.
 
     Each 30 s window is decoded on its own, not conditioned on the text of the one before: conditioned, a long clip fell
     into a loop ("$.h. $.h. ...") that carried from window to window, and the compression filter dropped every segment
     after it, the back half of a 600 s clip of spoken prose; decoded on their own, 180 s and 600 s lost none
-    (promptctl-voice-je8.d20). MLX Whisper then primes only the first window with `prompt`.
+    (promptctl-voice-je8.d20). MLX Whisper then prompts only the first window with `prompt`.
     """
     transcribed: dict[str, Any] = mlx_whisper.transcribe(  # (untyped in mlx_whisper)
         audio,

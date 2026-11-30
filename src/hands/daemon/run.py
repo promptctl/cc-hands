@@ -119,7 +119,7 @@ from hands.voice.tool import Answer, Tool
 from hands.voice.tools import acts, usage_tool
 from hands.voice.turnstop import Typed
 from hands.voice.utterance import Utterances
-from hands.voice.vocabulary import Lexicon
+from hands.voice.vocabulary import Vocabulary
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Trained, Word
 from hands.voice.working import Playing, keep_playing
@@ -477,8 +477,8 @@ async def run(
                 player.next_barge_in,
                 lambda: attention(home),
             ) as minded:
-                # What Whisper is primed with, read as each clip is transcribed.
-                lexicon = Lexicon(sessions, children, home, environment, record)
+                # What Whisper is prompted with, read as each clip is transcribed.
+                vocabulary = Vocabulary(sessions, children, home, environment, record)
                 floor = Floor(lambda id: spoken_name(sessions, id), sessions.live_sessions, clock)
 
                 # [LAW:one-source-of-truth] one source of what degrades hands, for every beat from here on: the brain's own beside the rest.
@@ -488,7 +488,16 @@ async def run(
                 voice = await start(
                     lambda: off_loop(
                         lambda: build_voice(
-                            clock, config, minded.llm, key, player, floor, lexicon, home.clips, record, dtln.pretrained
+                            clock,
+                            config,
+                            minded.llm,
+                            key,
+                            player,
+                            floor,
+                            vocabulary,
+                            home.clips,
+                            record,
+                            dtln.pretrained,
                         ),
                         "the voice load",
                     ),

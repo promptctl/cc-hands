@@ -1969,14 +1969,14 @@ says how much MLX work was waiting, or that the thread did not answer within ten
 A turn's words are what Whisper hears of the clip, sent whole (`hands.voice.whisper`): the sound it hears has hands' own voice
 taken out of it by the canceller (`hands.voice.echo`), so every word it writes is a person's, hands' own words said at the same
 moment included, and no rule compares them with what hands played. A segment is dropped only as noise: one with no word, one the
-decoder looped in, one it only guessed at, one Silero heard nobody speak in. A decode primed with hands' vocabulary that loops
-is heard again unprimed, and the looped segments are recorded as dropped: "the build is green", 1.2 s of it through the
-canceller, read three times over primed and once unprimed. `tests/test_whisper_takes.py` holds it on the twelve recorded takes
+decoder looped in, one it only guessed at, one Silero heard nobody speak in. A decode prompted with hands' vocabulary that loops
+is heard again unprompted, and the looped segments are recorded as dropped: "the build is green", 1.2 s of it through the
+canceller, read three times over prompted and once unprompted. `tests/test_whisper_takes.py` holds it on the twelve recorded takes
 of `tests/echoscore.py`, through the desk's canceller and the real Whisper: hands alone, up to the person's first word, sends
 nothing on any of them, and each line a person says over hands, as its own clip from the 0.1 s before it, is sent every word
 and none of hands'. A reply's opening, heard uncancelled for 0.26 s, is too short for Whisper to write a word from. A quiet
 stretch longer than half a second, in the lead or in the middle of a clip, is cut to half a second before Whisper hears it
-(`Whisper._without_long_quiet`, by Silero's frames under the same 0.25 the segment gate drops by): primed with the vocabulary,
+(`Whisper._without_long_quiet`, by Silero's frames under the same 0.25 the segment gate drops by): prompted with the vocabulary,
 Whisper answers a long quiet lead with the vocabulary's own words, sure of them, and the person's are lost. The same takes are
 held whole, from their first sample, as the hold of a key the person speaks late into, and each sends every word the person said.
 

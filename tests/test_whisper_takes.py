@@ -25,7 +25,7 @@ def no_whisper_weights() -> None:
     """These tests are about the weights: the suite's stand-in for the model is not put in its place here."""
 
 
-# A vocabulary as hands primes with one (see tests/test_whisper_recorded.py).
+# A vocabulary as hands prompts with one (see tests/test_whisper_recorded.py).
 VOCABULARY = vocabulary.prompt(
     [
         *[
@@ -88,10 +88,10 @@ def desk(take: Take, first: float, last: float) -> Sound:
 async def sent(sound: Sound) -> list[str]:
     """The words the brain is sent of a clip with `sound`."""
 
-    async def primed() -> str | None:
+    async def prompted() -> str | None:
         return VOCABULARY
 
-    said = await Whisper(clock=VirtualClock(), prompt=primed, record=lambda _: None).transcribed(
+    said = await Whisper(clock=VirtualClock(), prompt=prompted, record=lambda _: None).transcribed(
         Clip(1, "shortcut"), sound
     )
     return normal(said or "")

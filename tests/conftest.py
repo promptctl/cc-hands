@@ -566,8 +566,8 @@ def no_streaming_weights(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(streaming, "fetched", unspoken)
 
 
-async def unprimed() -> None:
-    """Whisper's prompt where no test is about its vocabulary: none, so it transcribes unprimed."""
+async def unprompted() -> None:
+    """Whisper's prompt where no test is about its vocabulary: none, so it transcribes unprompted."""
 
 
 def speaker_writers() -> set[threading.Thread]:

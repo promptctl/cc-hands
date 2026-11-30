@@ -21,7 +21,7 @@ from hands.sessions.audit import (
     Exported,
     Logged,
     LoginReported,
-    Primed,
+    Prompted,
     Refocused,
     SettingsEdited,
     Severity,
@@ -202,7 +202,7 @@ CAUSES: Mapping[str, Cause] = {
     TypingFailed.__name__: _said("reason"),
     TypingUnconfirmed.__name__: _said("reason"),
     Refocused.__name__: _said("failed"),
-    Primed.__name__: _said("failed"),
+    Prompted.__name__: _said("failed"),
     SettingsEdited.__name__: _said("refused"),
     LoginReported.__name__: _said("expired"),
 }

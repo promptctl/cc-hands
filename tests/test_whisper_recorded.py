@@ -1,5 +1,5 @@
 """Whisper as hands runs it, on speech recorded once and committed (tests/speech.py): the real model at its pinned weights,
-primed with a vocabulary of the shape hands primes with, given each clip a held key sends."""
+prompted with a vocabulary of the shape hands prompts with, given each clip a held key sends."""
 
 import re
 from difflib import SequenceMatcher
@@ -23,7 +23,7 @@ def no_whisper_weights() -> None:
     """These tests are about the weights: the suite's stand-in for the model is not put in its place here."""
 
 
-# A vocabulary as hands primes with one: the focused repository's newest file names, then the running sessions'
+# A vocabulary as hands prompts with one: the focused repository's newest file names, then the running sessions'
 # projects, 40 words in all (hands.voice.vocabulary), as promptctl-voice-i15t.a5s.8z9 measured the release pass with.
 VOCABULARY = vocabulary.prompt(
     [
@@ -103,10 +103,10 @@ PAUSES = [1.0, 3.0, 2.0, 5.0, 1.5, 4.0]
 
 
 def whisper(prompt: str | None) -> Whisper:
-    async def primed() -> str | None:
+    async def prompted() -> str | None:
         return prompt
 
-    return Whisper(clock=VirtualClock(), prompt=primed, record=lambda _: None)
+    return Whisper(clock=VirtualClock(), prompt=prompted, record=lambda _: None)
 
 
 def held(clip: bytes) -> Sound:
@@ -136,9 +136,9 @@ async def test_a_name_dictated_comes_back_spelled_as_the_vocabulary_spells_it(te
 @pytest.mark.parametrize(
     "audio", [quiet(3), quiet(10), room(3, -60)], ids=["3 s of silence", "10 s of silence", "3 s of a quiet room"]
 )
-@pytest.mark.parametrize("prompt", [None, VOCABULARY], ids=["unprimed", "primed"])
+@pytest.mark.parametrize("prompt", [None, VOCABULARY], ids=["unprompted", "prompted"])
 async def test_a_hold_nobody_spoke_in_sends_nothing(audio: bytes, prompt: str | None) -> None:
-    # Whisper heard "Thank you." in each unprimed, and primed, read back the vocabulary's last words.
+    # Whisper heard "Thank you." in each unprompted, and prompted, read back the vocabulary's last words.
     assert await whisper(prompt).transcribed(Clip(1, "shortcut"), held(audio)) is None
 
 

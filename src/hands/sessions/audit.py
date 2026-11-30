@@ -127,8 +127,8 @@ class ClipHeard:
 
 
 @dataclass(frozen=True)
-class Primed:
-    """The words Whisper was primed with for one clip, oldest first, the prompt tokens they come to, and how long reading
+class Prompted:
+    """The words Whisper was prompted with for one clip, oldest first, the prompt tokens they come to, and how long reading
     them took. `focus` is the session whose repository was read, None where no running session is focused; `failed`
     says why the focus or its repository gave no words where either could not be read."""
 
@@ -286,7 +286,7 @@ Entry = (
     | Exchanged
     | Transcribed
     | ClipHeard
-    | Primed
+    | Prompted
     | Replied
     | BargeIn
     | UserTurn
@@ -322,7 +322,7 @@ def level(entry: Entry) -> Level:
             return "error" if outcome == "failed" else "info"
         case Refocused(outcome=outcome):
             return "error" if outcome == "failed" else "info"
-        case Primed(failed=failed) | SettingsEdited(refused=failed):
+        case Prompted(failed=failed) | SettingsEdited(refused=failed):
             return "info" if failed is None else "error"
         case LoginReported(expired=expired):
             return "info" if expired is None else "warning"

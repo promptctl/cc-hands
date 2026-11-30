@@ -12,7 +12,7 @@ from typing import override
 
 import numpy as np
 import pytest
-from conftest import Running, patiently, running, unprimed
+from conftest import Running, patiently, running, unprompted
 from pipecat.frames.frames import Frame, InputAudioRawFrame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
@@ -688,7 +688,7 @@ async def test_a_transcription_given_up_on_is_not_run_beside_the_next(monkeypatc
     monkeypatch.setattr(transcription, "segments", stuck)
     clock, bound = VirtualClock(), clipowner.TRANSCRIBING_SECONDS
     try:
-        async with rigged(Whisper(clock=clock, prompt=unprimed, record=lambda _: None), (), clock) as rig:
+        async with rigged(Whisper(clock=clock, prompt=unprompted, record=lambda _: None), (), clock) as rig:
             await rig.clip([frame_of(3)])
             # The model is inside the first clip before its bound is spent.
             await rig.until(lambda: len(ran_on) == 1)

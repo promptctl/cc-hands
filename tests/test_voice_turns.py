@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Literal, override
 
 import pytest
-from conftest import captured_under, events, model_facts, patiently, running, unprimed
+from conftest import captured_under, events, model_facts, patiently, running, unprompted
 from fakedtln import PASSING, passing
 from pipecat.frames.frames import (
     Frame,
@@ -239,7 +239,7 @@ class Rig:
     # Both sides of the conversation, as build_voice wires them.
     conversation: tuple[UserTurns, AssistantTurns] = field(kw_only=True)
     # Each time Whisper read the vocabulary, which is none.
-    primed: list[None] = field(kw_only=True)
+    prompted: list[None] = field(kw_only=True)
     # What the streaming recognizer hears in each clip while it is open.
     streamed: Streamed = field(kw_only=True)
 
@@ -367,7 +367,7 @@ async def rigged(
     """The rig, with `behind` run behind what records the user's turns, and `watching` beside the latency observer."""
     monkeypatch.setattr(voices, "SaidInTTS", NoSpeech)
     recorded: list[Entry] = []
-    primed: list[None] = []
+    prompted: list[None] = []
     streamed = Streamed()
 
     def fetched(_gating: int) -> Callable[[OnMLX], Streamed]:
@@ -376,7 +376,7 @@ async def rigged(
     monkeypatch.setattr(streaming, "fetched", fetched)
 
     async def vocabulary() -> None:
-        primed.append(None)
+        prompted.append(None)
 
     voice = voiced(SYSTEM, tmp_path, voicechoice.DEFAULT, llm, vocabulary, recorded.append, lambda: PASSING)
     out, clock, live = Recorded(), VirtualClock(), dict[SessionId, Session]()
@@ -415,7 +415,7 @@ async def rigged(
             received,
             told,
             conversation=(voice.user_turns, voice.assistant_turns),
-            primed=primed,
+            prompted=prompted,
             streamed=streamed,
         )
 
@@ -801,7 +801,7 @@ async def test_a_clip_the_voice_opened_dropped_before_its_words_are_heard_cuts_n
 async def test_a_clip_the_voice_opened_is_heard_open_and_only_its_transcription_reads_the_vocabulary(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # Hands' echo, or a cough, keeping a clip open: it is heard at every chunk the model decodes, which no vocabulary primes.
+    # Hands' echo, or a cough, keeping a clip open: it is heard at every chunk the model decodes, which no vocabulary prompts.
     async with reading(monkeypatch, tmp_path) as (rig, cut, line):
         await rig.clip(["listening", "arming", *SPEAKING, "listening"], by="engaged conversation")
         await rig.texts.put("")
@@ -810,7 +810,7 @@ async def test_a_clip_the_voice_opened_is_heard_open_and_only_its_transcription_
         # Three while it is open, for the 1.04 s it gathered, a step of the diarizer's committing 0.33 s in and every
         # 0.24 s after; one as it ends.
         assert [event.facts.get("fate") for event in hearings(rig)] == [None] * 3 + ["sent"]
-        assert len(rig.primed) == 1
+        assert len(rig.prompted) == 1
         assert (rig.out.started, rig.out.interrupted, cut, line.done()) == (0, 0, [], False)
 
 
@@ -1410,7 +1410,7 @@ async def test_a_request_answered_before_it_reaches_the_floor_is_not_told(rig: R
 
 
 def owned() -> ClipOwner:
-    return ClipOwner(SYSTEM, Whisper(clock=SYSTEM, prompt=unprimed, record=lambda _: None), (), lambda _: None)
+    return ClipOwner(SYSTEM, Whisper(clock=SYSTEM, prompt=unprompted, record=lambda _: None), (), lambda _: None)
 
 
 async def test_the_clip_owner_hears_only_the_keyed_microphone() -> None:

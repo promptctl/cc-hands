@@ -605,7 +605,7 @@ async def _turns(smoked: Run, caller: Caller, session: SessionId, said: Sequence
 
 
 async def _transcribed(weights: Path, audio: bytes) -> str:
-    """`audio`, as the Whisper hands transcribes with hears it, unprimed."""
+    """`audio`, as the Whisper hands transcribes with hears it, unprompted."""
     heard = await mlxthread.settles(lambda on: transcription.segments(on, weights, clips.decoded(audio), None))
     return " ".join(segment.text for segment in heard).strip()
 
