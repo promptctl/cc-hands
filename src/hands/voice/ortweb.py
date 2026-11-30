@@ -16,8 +16,7 @@ RELEASE = f"https://cdn.jsdelivr.net/npm/onnxruntime-web@{VERSION}/dist"
 
 @dataclass(frozen=True)
 class File:
-    """A file of the runtime: the pin it is held to, and the type it is served as. A browser runs a module script only
-    when it is told it is one, and compiles WebAssembly only from the type it is told is WebAssembly."""
+    """A file of the runtime: the pin it is held to, and the type it is served as."""
 
     pin: Pin
     content_type: str

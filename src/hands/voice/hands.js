@@ -81,7 +81,7 @@ export async function asked(signal, method, path, body, within = ANSWER_MS) {
 const FILE_ASKS = 3;
 
 // A request whose answer is a file: its bytes, as a Uint8Array, held to the sha-256 hands sent them with (Repr-Digest, RFC
-// 9530, hands.voice.phonewake), asked with `cache` as the browser's copy may answer it; or what arrived instead, `held`.
+// 9530, hands.voice.phonewake), asked with `cache` as the browser's copy may answer it; or what arrived instead, `unheld`.
 // [LAW:no-silent-failure] bytes that do not hold are said with what arrived, the digests in hex as hands records them.
 async function askedForBytes(signal, cache, path, within) {
   const outcome = await crossed(signal, "GET", path, undefined, within, cache, async response => ({ sent: digestOf(response.headers.get("Repr-Digest")), bytes: new Uint8Array(await response.arrayBuffer()) }));

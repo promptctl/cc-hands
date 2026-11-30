@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 from hands.clock import Clock
 from hands.threads import off_loop
@@ -63,8 +63,8 @@ OPENWAKEWORD = Release(MELSPECTROGRAM, EMBEDDING, PRETRAINED)
 
 
 # The role each model plays in the stream of openWakeWord's steps, which is also the name the phone's page asks it by.
-type Role = Literal["melspectrogram", "embedding", "word"]
-ROLES: tuple[Role, ...] = ("melspectrogram", "embedding", "word")
+Role = Literal["melspectrogram", "embedding", "word"]
+ROLES: tuple[Role, ...] = get_args(Role)
 
 
 @dataclass(frozen=True)
