@@ -58,6 +58,8 @@ project-includes = ["src", "tests"]
 search-path = ["tests"]
 python-version = "3.12.0"
 preset = "strict"
+# The errors that exist when the strict preset was adopted, recorded so they can be burned down: a new error is still reported.
+baseline = "pyrefly-baseline.json"
 # Only `# pyrefly: ignore[code]` suppresses, and only the kind it names; the kinds this release lacks are in docs/typechecking.md.
 enabled-ignores = ["pyrefly"]
 type-ignore-unknown-tag-behavior = "no-effect"
