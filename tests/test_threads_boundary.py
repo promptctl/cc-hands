@@ -1,5 +1,5 @@
-"""Only `hands.threads` hops onto the event loop from another thread, in one place, so a callback that lands after its loop
-closed is met there, and said, wherever it comes from."""
+"""Only `hands.threads` hops onto the event loop from another thread, in one place, so a loop that has closed is met there,
+wherever the hop comes from, and the hop says whether it was made."""
 
 import ast
 from pathlib import Path

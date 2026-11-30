@@ -720,10 +720,8 @@ class Deltas:
             case child.Ran(ending=child.Exited(code=0), out=out):
                 pass
             case child.NeverStarted():
-                # The OS gave no gh to ask, so nothing of the forge is known: the error is the OS's, said as the warning.
-                logger.warning(
-                    f"gh {child.said(ran)}, so the pull requests of {branch} in {baseline.root} were not asked for"
-                )
+                # [LAW:one-source-of-truth] the OS gave no gh to ask, so nothing of the forge is known: gh's own event says
+                # why, and the reading's `forge` what it cost.
                 return (), Asked("unstarted", took)
             case child.Ran(ending=child.Exited()):
                 # Not a GitHub remote, not signed in, no default repository: gh says which.

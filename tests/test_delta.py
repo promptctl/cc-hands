@@ -521,8 +521,6 @@ async def test_a_forge_that_refuses_is_told_apart_from_a_slow_one_and_nothing_fa
 async def test_a_gh_that_could_not_be_started_is_told_apart_from_a_forge_that_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from loguru import logger
-
     root = published(tmp_path)
     bin = tmp_path / "bin"
     bin.mkdir()
@@ -530,21 +528,19 @@ async def test_a_gh_that_could_not_be_started_is_told_apart_from_a_forge_that_re
     (bin / "gh").write_text("#!/nonexistent/hands-no-such-shell\n")
     (bin / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin}{os.pathsep}{os.environ['PATH']}")
-    warnings: list[str] = []
-    sink = logger.add(lambda message: warnings.append(message.record["message"]), level="WARNING")
     record: list[Entry] = []
-    try:
-        delta = await turn(
-            SpawnedChildren,
-            root,
-            lambda: (git(root, "checkout", "-q", "-b", "fix"), git(root, "push", "-q", "-u", "origin", "fix")),
-            record,
-        )
-    finally:
-        logger.remove(sink)
+    delta = await turn(
+        SpawnedChildren,
+        root,
+        lambda: (git(root, "checkout", "-q", "-b", "fix"), git(root, "push", "-q", "-u", "origin", "fix")),
+        record,
+    )
     assert delta.changes == (Branched("fix", "created branch"), Pushed("fix"))
     assert [event.facts["forge"] for event in readings(record)] == ["unstarted"]
-    assert any(line.startswith("gh could not be started: ") for line in warnings)
+    # Said once, by the event of the gh that was tried, which the terminal shows.
+    [unstarted] = [event for event in events(record, "child.run") if event.facts["program"] == str(bin / "gh")]
+    assert unstarted.outcome == "failed"
+    assert str(unstarted.error).startswith(f"{bin / 'gh'} could not be started: ")
 
 
 @pytest.mark.outside
