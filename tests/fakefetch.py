@@ -2,7 +2,6 @@
 digest a file is held to is `hands.voice.pinnedfile`'s, and tested there."""
 
 import asyncio
-import hashlib
 import io
 import threading
 from collections.abc import Mapping
@@ -14,8 +13,9 @@ from hands.voice.pinnedfile import Contents, Kept, Pin
 
 
 class Fetching:
-    """Each call's arguments, and what the call does: it writes the file, with the bytes the test gave it for that name or
-    ones that say which file it is, or it raises what the test says."""
+    """Each call's arguments, and what the call does: as `hands.voice.pinnedfile.fetched` does, it keeps a file there with
+    the bytes the test gave it for that name, or ones that say which file it is, and writes them in place of any other, or
+    it raises what the test says."""
 
     def __init__(self, contents: Mapping[str, bytes] | None = None) -> None:
         self.calls = list[tuple[Path, Pin]]()
@@ -38,10 +38,18 @@ class Fetching:
         await self.release.wait()
         if self.failure is not None:
             raise self.failure
-        await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
         data = self._contents.get(pin.name, f"the contents of {pin.name}".encode())
-        (directory / pin.name).write_bytes(data)
-        return Kept(directory / pin.name, "fetched", Contents(data, hashlib.sha256(data).hexdigest()))
+        path = directory / pin.name
+        there = await asyncio.to_thread(_there, path)
+        if there == data:
+            return Kept(path, "kept", Contents(data))
+        await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(path.write_bytes, data)
+        return Kept(path, "fetched" if there is None else "replaced", Contents(data))
+
+
+def _there(path: Path) -> bytes | None:
+    return path.read_bytes() if path.exists() else None
 
 
 class Whole(io.BytesIO):

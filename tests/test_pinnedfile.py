@@ -5,9 +5,11 @@ tests/test_pinnedfile_served.py's."""
 import asyncio
 import hashlib
 import os
+import ssl
 import urllib.error
+from collections.abc import Callable
 from email.message import Message
-from http.client import IncompleteRead
+from http.client import BadStatusLine, IncompleteRead
 from pathlib import Path
 
 import pytest
@@ -15,13 +17,13 @@ from fakefetch import Fetching, Network
 
 from hands.virtualclock import VirtualClock
 from hands.voice import pinnedfile
-from hands.voice.pinnedfile import Contents, Kept, Mismatch, Pin, PinnedCache, Unserved, fetched
+from hands.voice.pinnedfile import Contents, How, Kept, Mismatch, Pin, PinnedCache, Unserved, fetched
 
 BODY = b"the pinned file"
 DIGEST = hashlib.sha256(BODY).hexdigest()
 URL = "https://example.test/pinned"
 PIN = Pin("model.bin", URL, DIGEST, "revision 1")
-HELD = Contents(BODY, DIGEST)
+PINNED = Contents(BODY)
 
 
 def test_a_file_that_is_not_there_is_fetched_whole_from_its_url(
@@ -29,7 +31,7 @@ def test_a_file_that_is_not_there_is_fetched_whole_from_its_url(
 ) -> None:
     network = Network(monkeypatch, BODY)
     kept = fetched(tmp_path, PIN)
-    assert kept == Kept(tmp_path / "model.bin", "fetched", HELD)
+    assert kept == Kept(tmp_path / "model.bin", "fetched", PINNED)
     assert (kept.path.read_bytes(), network.asked, [each.name for each in tmp_path.iterdir()]) == (
         BODY,
         [URL],
@@ -40,7 +42,7 @@ def test_a_file_that_is_not_there_is_fetched_whole_from_its_url(
 def test_a_file_there_with_the_digest_is_kept_and_not_fetched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "model.bin").write_bytes(BODY)
     network = Network(monkeypatch, b"never read")
-    assert fetched(tmp_path, PIN) == Kept(tmp_path / "model.bin", "kept", HELD)
+    assert fetched(tmp_path, PIN) == Kept(tmp_path / "model.bin", "kept", PINNED)
     assert network.asked == []
 
 
@@ -82,27 +84,31 @@ SECOND = Pin("second.bin", f"{URL}/second.bin", "digest of the second", "release
 
 def made(pin: Pin) -> Contents:
     """What the stand-in fetch writes for `pin`, as it holds it."""
-    data = f"the contents of {pin.name}".encode()
-    return Contents(data, hashlib.sha256(data).hexdigest())
+    return Contents(f"the contents of {pin.name}".encode())
 
 
-async def test_a_pins_file_is_fetched_as_the_pin_says_on_the_first_ask_and_held_there_after(tmp_path: Path) -> None:
+async def test_a_pins_file_is_what_the_fetch_answers_for_the_pin_in_the_directory(tmp_path: Path) -> None:
     fetching = Fetching()
-    cache = PinnedCache(tmp_path, VirtualClock(), fetching)
-    first = await cache.path(SECOND)
-    assert (first, fetching.calls) == (Kept(tmp_path / "second.bin", "fetched", made(SECOND)), [(tmp_path, SECOND)])
-    # What this ask came by is this ask's own: the run held the file already, and fetched nothing for it.
-    assert await cache.path(SECOND) == Kept(first.path, "held", made(SECOND))
-    assert len(fetching.calls) == 1
+    kept = await PinnedCache(tmp_path, VirtualClock(), fetching).path(SECOND)
+    assert (kept, fetching.calls) == (Kept(tmp_path / "second.bin", "fetched", made(SECOND)), [(tmp_path, SECOND)])
 
 
-async def test_a_held_file_is_handed_out_as_it_was_held_to_its_digest_whatever_the_directory_holds_since(
-    tmp_path: Path,
-) -> None:
-    cache = PinnedCache(tmp_path, VirtualClock(), Fetching())
-    path = (await cache.path(FIRST)).path
+def truncated(path: Path) -> None:
     os.truncate(path, 0)
-    assert await cache.path(FIRST) == Kept(path, "held", made(FIRST))
+
+
+@pytest.mark.parametrize(("since", "how"), [(truncated, "replaced"), (Path.unlink, "fetched")])
+async def test_each_ask_holds_the_file_there_to_its_digest_so_one_changed_or_gone_since_the_last_is_fetched_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, since: Callable[[Path], None], how: How
+) -> None:
+    network = Network(monkeypatch, BODY)
+    cache = PinnedCache(tmp_path, VirtualClock())
+    path = (await cache.path(PIN)).path
+    since(path)
+    assert await cache.path(PIN) == Kept(path, how, PINNED)
+    # And one that has not changed is kept, read and held to its digest by this ask, with nothing fetched.
+    assert await cache.path(PIN) == Kept(path, "kept", PINNED)
+    assert network.asked == [URL, URL]
 
 
 async def test_ensured_fetches_each_pin_for_itself(tmp_path: Path) -> None:
@@ -111,17 +117,9 @@ async def test_ensured_fetches_each_pin_for_itself(tmp_path: Path) -> None:
     assert fetching.names == ["first.bin", "second.bin"]
 
 
-async def test_a_held_file_that_has_gone_from_the_directory_is_fetched_again(tmp_path: Path) -> None:
-    fetching = Fetching()
-    cache = PinnedCache(tmp_path, VirtualClock(), fetching)
-    path = (await cache.path(FIRST)).path
-    path.unlink()
-    assert (await cache.path(FIRST), path.is_file()) == (Kept(path, "fetched", made(FIRST)), True)
-    assert len(fetching.calls) == 2
-
-
 # Bytes that are not the pinned ones, an address the server refuses, and a directory hands may not write would be the
-# same fetched again; the network's failures, a read cut short, one that took too long, and the server's own may pass.
+# same fetched again; the network's failures, a connection or a handshake ended, an answer that is not HTTP, a read cut
+# short, one that took too long, and the server's own may pass.
 @pytest.mark.parametrize(
     ("failure", "transient"),
     [
@@ -129,6 +127,9 @@ async def test_a_held_file_that_has_gone_from_the_directory_is_fetched_again(tmp
         (urllib.error.HTTPError("https://example.invalid/second.bin", 404, "Not Found", Message(), None), False),
         (PermissionError("the directory is read-only"), False),
         (urllib.error.URLError("the network is down"), True),
+        (ConnectionResetError("the server hung up"), True),
+        (ssl.SSLError("the handshake ended"), True),
+        (BadStatusLine("not an HTTP status line"), True),
         (
             urllib.error.HTTPError("https://example.invalid/second.bin", 503, "Service Unavailable", Message(), None),
             True,
@@ -201,5 +202,8 @@ async def test_asks_that_arrive_while_a_file_is_being_fetched_wait_for_that_fetc
     await asyncio.sleep(0)
     assert not any(ask.done() for ask in others)
     fetching.release.set()
-    assert {kept.path for kept in await asyncio.gather(first, *others)} == {tmp_path / "first.bin"}
-    assert len(fetching.calls) == 1
+    # Each in turn, each held to the digest: the first fetched the file, and the others found it there.
+    assert [(kept.path, kept.how) for kept in await asyncio.gather(first, *others)] == [
+        (tmp_path / "first.bin", "fetched"),
+        *[(tmp_path / "first.bin", "kept")] * 3,
+    ]

@@ -3,6 +3,9 @@ pinned for it says, once however many ask. The fetch is the test's (`hands.voice
 tested there): no socket opens and no model loads."""
 
 import asyncio
+import os
+import urllib.error
+from collections.abc import Callable
 from pathlib import Path
 from typing import get_args
 
@@ -10,8 +13,19 @@ import pytest
 from fakefetch import Fetching
 
 from hands.virtualclock import VirtualClock
-from hands.voice.pinnedfile import Mismatch, Unserved
-from hands.voice.wakemodels import EMBEDDING, MELSPECTROGRAM, PRETRAINED, RELEASE, ROLES, VERSION, Files, WakeModels
+from hands.voice.pinnedfile import Contents, Mismatch, Pin, Unserved
+from hands.voice.wakemodels import (
+    EMBEDDING,
+    MELSPECTROGRAM,
+    PRETRAINED,
+    RELEASE,
+    ROLES,
+    VERSION,
+    Files,
+    Model,
+    Role,
+    WakeModels,
+)
 from hands.voice.wakeword import Phrase, Pretrained, Trained
 
 JARVIS = PRETRAINED["Hey Jarvis"]
@@ -48,8 +62,10 @@ async def test_a_pretrained_words_three_models_are_fetched_as_their_pins_say(tmp
         "fetched": "melspectrogram.onnx, embedding_model.onnx, hey_jarvis_v0.1.onnx",
         "replaced": "",
     }
-    # The next ask is its own: it fetched nothing, and its facts say so.
-    assert (await models.ensured(Pretrained())).facts()["fetched"] == ""
+    # The next ask is its own: it found the files there with their digests, fetched nothing, and its facts say so.
+    assert (await models.ensured(Pretrained())).how == dict.fromkeys(
+        (MELSPECTROGRAM.name, EMBEDDING.name, JARVIS.name), "kept"
+    )
 
 
 async def test_another_pretrained_word_is_its_own_file_and_no_other_words_model_is_fetched(tmp_path: Path) -> None:
@@ -72,17 +88,10 @@ async def test_a_word_the_user_trained_is_heard_with_their_file_where_they_keep_
     assert (ensured.files.word, [pin for _, pin in fetching.calls]) == (mine, [MELSPECTROGRAM, EMBEDDING])
 
 
-async def test_a_word_the_user_trained_whose_model_is_not_there_is_unserved_naming_it(tmp_path: Path) -> None:
-    missing = tmp_path / "mine" / "hey_hands.onnx"
-    with pytest.raises(Unserved, match=f"no wake word model at {missing}") as unserved:
-        await WakeModels(tmp_path / "models", VirtualClock(), Fetching()).ensured(Trained("Hey Hands", missing))
-    assert not unserved.value.transient
-
-
 @pytest.mark.parametrize(
     "failure",
     [
-        OSError("the network is down"),
+        urllib.error.URLError("the network is down"),
         Mismatch("embedding_model.onnx at openWakeWord v0.5.1 is aaa, not the bbb pinned"),
     ],
 )
@@ -111,5 +120,71 @@ async def test_asks_that_arrive_while_the_models_are_being_fetched_wait_for_that
     await asyncio.sleep(0)
     assert not second.done()
     fetching.release.set()
+    names = (MELSPECTROGRAM.name, EMBEDDING.name, JARVIS.name)
+    assert ((await first).how, (await second).how) == (dict.fromkeys(names, "fetched"), dict.fromkeys(names, "kept"))
     assert (await first).files == (await second).files
-    assert [pin for _, pin in fetching.calls] == [MELSPECTROGRAM, EMBEDDING, JARVIS]
+
+
+@pytest.mark.parametrize(
+    ("role", "pin"), [("melspectrogram", MELSPECTROGRAM), ("embedding", EMBEDDING), ("word", JARVIS)]
+)
+async def test_each_role_of_a_pretrained_word_is_served_as_its_own_pins_file_and_no_other_is_fetched(
+    tmp_path: Path, role: Role, pin: Pin
+) -> None:
+    fetching = Fetching()
+    served = await WakeModels(tmp_path, VirtualClock(), fetching).model(Pretrained(), role)
+    contents = Contents(f"the contents of {pin.name}".encode())
+    assert (served, fetching.names) == (Model(tmp_path / pin.name, contents, {pin.name: "fetched"}), [pin.name])
+    assert served.facts() == {"file": pin.name, "fetched": pin.name, "replaced": ""}
+
+
+async def test_the_word_of_one_the_user_trained_is_served_as_their_file_reads_and_nothing_is_fetched(
+    tmp_path: Path,
+) -> None:
+    mine = tmp_path / "hey_hands.onnx"
+    mine.write_bytes(b"my model")
+    fetching = Fetching()
+    served = await WakeModels(tmp_path / "models", VirtualClock(), fetching).model(Trained("Hey Hands", mine), "word")
+    assert (served, fetching.calls) == (Model(mine, Contents(b"my model"), {}), [])
+    assert served.facts() == {"file": "hey_hands.onnx", "fetched": "", "replaced": ""}
+
+
+def gone(_path: Path) -> None:
+    pass
+
+
+def a_pipe(path: Path) -> None:
+    os.mkfifo(path)
+
+
+# A path with no model there, and one with something there that is not a file, which a read would wait on forever.
+@pytest.mark.parametrize("made", [gone, a_pipe])
+async def test_a_trained_word_with_no_model_file_there_is_unserved_naming_it_for_its_files_and_its_model(
+    tmp_path: Path, made: Callable[[Path], None]
+) -> None:
+    mine = tmp_path / "hey_hands.onnx"
+    made(mine)
+    models, word = WakeModels(tmp_path / "models", VirtualClock(), Fetching()), Trained("Hey Hands", mine)
+    with pytest.raises(Unserved) as for_its_files:
+        await models.ensured(word)
+    with pytest.raises(Unserved) as for_its_model:
+        await models.model(word, "word")
+    assert [(str(each.value), each.value.transient) for each in (for_its_files, for_its_model)] == [
+        (f"no wake word model at {mine}", False)
+    ] * 2
+
+
+async def test_a_trained_words_model_hands_may_not_read_is_unserved_naming_why_and_its_files_are_still_found(
+    tmp_path: Path,
+) -> None:
+    mine = tmp_path / "hey_hands.onnx"
+    mine.touch(mode=0)
+    models = WakeModels(tmp_path / "models", VirtualClock(), Fetching())
+    # The settings tell the page where the file is, which it is; the read is the model's ask's, which says why it fails.
+    assert (await models.ensured(Trained("Hey Hands", mine))).files.word == mine
+    with pytest.raises(Unserved) as unserved:
+        await models.model(Trained("Hey Hands", mine), "word")
+    assert (str(unserved.value), unserved.value.transient) == (
+        f"hands cannot read hey_hands.onnx: [Errno 13] Permission denied: '{mine}'",
+        False,
+    )

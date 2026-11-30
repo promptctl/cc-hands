@@ -458,15 +458,16 @@ async function connect(claim) {
     tell({kind: "mode", mode: "wake word"});
     refresh();
   }
-  // hands is told as a wait begins and as it ends, not each time it asks again: a null `why` is hands having answered, after
-  // which the models load, which is no wait on hands.
+  // hands is told each new why a wait has, and as it ends, not again each time it asks for the same why: a file that
+  // arrived as other bytes than the last told is told again. A null `why` is hands having answered, after which the models
+  // load, which is no wait on hands.
   function waitingOn(why) {
     const loading = made.listening;
     if (why === null) {
       loading.waiting = null;
       tell({kind: "detector", state: "answered", browser: BROWSER});
     } else {
-      if (loading.waiting === null) tell({kind: "detector", state: "waiting", browser: BROWSER, why});
+      if (loading.waiting !== why) tell({kind: "detector", state: "waiting", browser: BROWSER, why});
       loading.waiting = why;
     }
     drawNote();

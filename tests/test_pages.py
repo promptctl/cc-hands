@@ -6,13 +6,15 @@ import base64
 import hashlib
 import subprocess
 import threading
+import urllib.error
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import numpy as np
 import pytest
+from aiohttp import web
 from conftest import captured_under, events, patiently
-from pagefixtures import ERROR_MARK, Hands, Opened
+from pagefixtures import ERROR_MARK, Fault, Hands, Opened
 from playwright.async_api import (
     Browser,
     ElementHandle,
@@ -409,9 +411,10 @@ async def test_the_phone_hears_the_wake_word_where_the_mac_does_and_asks_nothing
         abs(heard["at"] - mac_hears_at((await WakeModels(models, SYSTEM).ensured(Pretrained())).files, before + said))
         < 0.5
     )
-    # Everything the page and its worker loaded came from hands, the runtime and the models among it.
+    # Everything the page and its worker loaded came from hands, the runtime and the models among it: the runtime's script is
+    # imported from a blob of the bytes hands sent, and a blob's address names the origin that made it.
     origin = str(hands.server.make_url("/"))
-    assert [url for url in asked_of if not url.startswith(origin)] == []
+    assert [url for url in asked_of if not url.removeprefix("blob:").startswith(origin)] == []
     wanted = {
         "/detector.js",
         "/detector-worker.js",
@@ -435,6 +438,36 @@ async def test_a_second_page_runs_the_runtime_from_the_browsers_copy(keeping_bro
     assert len(runtime()) == 2
 
 
+READY = {"kind": "ready", "phrase": "Hey Jarvis", "threshold": THRESHOLD, "preRollSeconds": PRE_ROLL_SECONDS}
+WASM = f"{ortweb.PREFIX}{ortweb.WASM.pin.name}"
+WORD = "/wake/models/word"
+
+
+def rebodied(change: Callable[[bytes], bytes]) -> Fault:
+    """An answer whose bytes arrive as `change` makes them."""
+
+    def fault(response: web.Response) -> None:
+        assert isinstance(response.body, bytes)
+        response.body = change(response.body)
+
+    return fault
+
+
+def unsigned(response: web.Response) -> None:
+    """An answer with no sha-256, as a copy a browser kept from before hands sent one is."""
+    del response.headers["Repr-Digest"]
+
+
+def arrived_as(path: str, arrived: bytes, sent: str) -> str:
+    """What the page says of `path` reaching it as `arrived`, when hands sent bytes of sha-256 `sent`."""
+    return f"{path} arrived as {len(arrived)} bytes of sha-256 {hashlib.sha256(arrived).hexdigest()}, not the {sent} hands sent"
+
+
+async def until_said(page: Page) -> None:
+    """Until the detector on `page` has said more than that it waits."""
+    await page.wait_for_function("events.some(each => each.kind !== 'waiting')")
+
+
 async def test_a_file_that_reaches_the_detector_as_other_bytes_than_hands_sent_is_asked_of_hands_past_the_browsers_copy(
     keeping_browser: Opened, hands: Hands, onnx_runtime: Path
 ) -> None:
@@ -442,35 +475,87 @@ async def test_a_file_that_reaches_the_detector_as_other_bytes_than_hands_sent_i
     # (promptctl-testing-c3u.sm9): dropped at byte 10,436,608 of this pin's file, V8 says the run's error to the byte,
     # `size 83886080 > maximum function size 7654321 @+10440866`. A browser that keeps what it fetched, as a phone's does,
     # keeps those bytes a year. The page says so, with both digests, each time, and is answered by hands itself.
-    wasm = f"{ortweb.PREFIX}{ortweb.WASM.pin.name}"
-    sent = (onnx_runtime / ortweb.WASM.pin.name).read_bytes()
-
     def dropped(body: bytes) -> bytes:
         return body[:10_436_608] + body[10_436_608 + 49_152 :]
 
-    arrived = dropped(sent)
-    hands.garbled[wasm] = [dropped, dropped]
+    why = arrived_as(WASM, dropped((onnx_runtime / ortweb.WASM.pin.name).read_bytes()), ortweb.WASM.pin.digest)
+    hands.faults[WASM] = [rebodied(dropped), rebodied(dropped)]
     page = await keeping_browser.open(hands.address("/"))
     await detecting(page)
-    await page.wait_for_function("events.some(each => each.kind !== 'waiting')")
-    why = (
-        f"{wasm} arrived as {len(arrived)} bytes of sha-256 {hashlib.sha256(arrived).hexdigest()}, not the "
-        f"{ortweb.WASM.pin.digest} hands sent"
-    )
+    await until_said(page)
     assert await page.evaluate("events") == [
         {"kind": "waiting", "why": why},
         {"kind": "waiting", "why": why},
         {"kind": "waiting", "why": None},
-        {"kind": "ready", "phrase": "Hey Jarvis", "threshold": THRESHOLD, "preRollSeconds": PRE_ROLL_SECONDS},
+        READY,
     ]
-    assert hands.requests.count(wasm) == 3
+    assert hands.requests.count(WASM) == 3
+
+
+async def test_a_runtime_the_browser_kept_without_a_sha256_is_asked_of_hands_and_its_answer_is_the_copy_kept_after(
+    keeping_browser: Opened, hands: Hands
+) -> None:
+    # A phone's browser keeps the runtime a year, and one kept before hands sent its sha-256 has none to be held to.
+    hands.faults[WASM] = [unsigned]
+    first = await keeping_browser.open(hands.address("/"))
+    await detecting(first)
+    await until_said(first)
+    assert await first.evaluate("events") == [
+        {"kind": "waiting", "why": f"{WASM} arrived with no sha-256 to hold it to"},
+        {"kind": "waiting", "why": None},
+        READY,
+    ]
+    # hands' answer is the copy the browser keeps now, so the next page runs it and asks hands for none.
+    second = await keeping_browser.open(hands.address("/"))
+    await detecting(second)
+    await until_said(second)
+    assert (await second.evaluate("events"), hands.requests.count(WASM)) == ([READY], 2)
+
+
+async def test_a_file_that_arrives_as_other_bytes_each_time_the_page_asks_fails_the_detector_saying_why(
+    browser: Opened, hands: Hands
+) -> None:
+    other = b"not the model"
+    hands.faults[WORD] = [rebodied(lambda _: other)] * 3
+    page = await browser.open(hands.address("/"))
+    await detecting(page)
+    why = arrived_as(WORD, other, PRETRAINED["Hey Jarvis"].digest)
+    await until_said(page)
+    assert await page.evaluate("events") == [
+        {"kind": "waiting", "why": why},
+        {"kind": "waiting", "why": why},
+        {"kind": "waiting", "why": None},
+        {"kind": "failed", "why": why},
+    ]
+    assert hands.requests.count(WORD) == 3
+
+
+async def test_hands_is_told_each_new_way_a_file_reached_the_detector_on_the_call_as_other_bytes(
+    browser: Opened, hands: Hands
+) -> None:
+    cut, other = b"a model cut short", b"another model"
+    hands.faults[WORD] = [rebodied(lambda _: cut), rebodied(lambda _: other)]
+    page = await browser.open(hands.address("/"))
+    await page.get_by_role("button", name="Connect").click()
+
+    def told() -> list[tuple[object, object]]:
+        return [(event.facts["state"], event.facts.get("why")) for event in events(hands.recorded, "phone.detector")]
+
+    await hands.until(lambda: ("loaded", None) in told())
+    sent = PRETRAINED["Hey Jarvis"].digest
+    assert told() == [
+        ("waiting", arrived_as(WORD, cut, sent)),
+        ("waiting", arrived_as(WORD, other, sent)),
+        ("answered", None),
+        ("loaded", None),
+    ]
 
 
 class Unreachable:
     """A fetch that cannot reach the release."""
 
     async def __call__(self, directory: Path, pin: Pin, stop: threading.Event) -> Kept:
-        raise OSError("the network is down")
+        raise urllib.error.URLError("the network is down")
 
 
 class WithTwoWords:
@@ -484,7 +569,7 @@ class WithTwoWords:
         source = TWO_WORDS if pin == PRETRAINED["Hey Jarvis"] else self._models / pin.name
         data = await asyncio.to_thread(source.read_bytes)
         await asyncio.to_thread((directory / pin.name).write_bytes, data)
-        return Kept(directory / pin.name, "fetched", Contents(data, hashlib.sha256(data).hexdigest()))
+        return Kept(directory / pin.name, "fetched", Contents(data))
 
 
 def unreachable(_models: Path) -> Fetch:
@@ -510,7 +595,10 @@ async def test_models_hands_cannot_fetch_reach_the_page_as_why_it_waits_in_hands
     await detecting(page)
     # Waited on, not given up: hands fetches again as it is next asked.
     assert await page.evaluate("events") == [
-        {"kind": "waiting", "why": "hands cannot get openWakeWord v0.5.1's melspectrogram.onnx: the network is down"}
+        {
+            "kind": "waiting",
+            "why": "hands cannot get openWakeWord v0.5.1's melspectrogram.onnx: <urlopen error the network is down>",
+        }
     ]
 
 

@@ -19,7 +19,7 @@ from hands.voice.clips import PRE_ROLL_SECONDS
 from hands.voice.ortweb import File
 from hands.voice.pagescript import script_route
 from hands.voice.pinnedfile import Contents, PinnedCache, Unserved
-from hands.voice.wakemodels import ROLES, WakeModels
+from hands.voice.wakemodels import ROLES, Role, WakeModels
 from hands.voice.wakeword import THRESHOLD, Word
 
 # The scripts the page runs the detector with.
@@ -39,9 +39,9 @@ def file_response(contents: Contents, content_type: str, cache_control: str) -> 
     """A file's contents as the body of a response, with the sha-256 they were sent as (Repr-Digest, RFC 9530), which the
     page holds them to (hands.js, `askedForBytes`).
 
-    [LAW:single-enforcer] the one place a file hands serves the page is given its digest. The bytes are written as any body
-    is, never through the platform's sendfile (pyproject.toml bans aiohttp's FileResponse, which uses it). There are no
-    range or conditional replies: the runtime is kept a year unasked, and the models are kept by no browser."""
+    [LAW:single-enforcer] the one place a file hands serves the page is given its digest, and the page takes no file it runs
+    without one, so every such file is served through this. There are no range or conditional replies: the runtime is kept
+    a year unasked, and the models are kept by no browser."""
     # [LAW:nothing-unseen] what hands sent, to set beside what the page says arrived.
     annotate(bytes=len(contents.data), sha256=contents.digest)
     digest = base64.b64encode(bytes.fromhex(contents.digest)).decode()
@@ -105,16 +105,16 @@ def wake_routes(
             headers={"Cache-Control": "no-store"},
         )
 
-    def model(role: str) -> web.RouteDef:
+    def model(role: Role) -> web.RouteDef:
         @bearer_only(clock, "phone.wake.model", record, token)
         async def serve(_request: web.Request) -> web.StreamResponse:
             annotate(model=role)
             try:
-                ensured = await models.ensured(word)
+                served = await models.model(word, role)
             except Unserved as error:
                 return unavailable(error)
-            annotate(**ensured.facts())
-            return file_response(ensured.contents[role], MODEL_TYPE, "no-store")
+            annotate(**served.facts())
+            return file_response(served.contents, MODEL_TYPE, "no-store")
 
         return web.get(f"{MODEL_PREFIX}{role}", serve)
 

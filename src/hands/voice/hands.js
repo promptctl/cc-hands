@@ -58,8 +58,9 @@ async function crossed(signal, method, path, body, within, cache, readBody) {
 }
 
 // [LAW:single-enforcer] the one place a failure of the crossing is told from the asker's leaving: whatever failed a fetch
-// whose signal has aborted, the asker is gone and nothing is lost to it.
-const lost = (signal, why) => signal.aborted ? { kind: "left", transient: false } : { kind: "lost", transient: true, why };
+// whose signal has aborted, the asker is gone and nothing is lost to it. A crossing that failed may pass, unless the asker
+// says otherwise.
+const lost = (signal, why, transient = true) => signal.aborted ? { kind: "left", transient: false } : { kind: "lost", transient, why };
 
 // A request whose answer is JSON, or nothing, for as long as `signal` is not aborted.
 export async function asked(signal, method, path, body, within = ANSWER_MS) {
@@ -74,18 +75,24 @@ export async function asked(signal, method, path, body, within = ANSWER_MS) {
   }
 }
 
+// How many times a page asks for a file before bytes that do not hold to hands' sha-256 are what asking again would not
+// change: the first answer may be a copy the browser kept, the later ones are hands' own, and a run once had two of the
+// runtime's in a row arrive as other bytes (promptctl-testing-c3u.sm9).
+const FILE_ASKS = 3;
+
 // A request whose answer is a file: its bytes, as a Uint8Array, held to the sha-256 hands sent them with (Repr-Digest, RFC
-// 9530, hands.voice.phonewake). [LAW:no-silent-failure] bytes that arrived as others are a crossing that failed, which may
-// pass, said with both digests in hex as hands records them; an answer with no digest to hold it to is one this page
-// does not read.
-export async function askedForBytes(signal, cache, path, within = ANSWER_MS) {
-  const outcome = await crossed(signal, "GET", path, undefined, within, cache, async response => ({ sent: digestOf(response.headers.get("Repr-Digest")), bytes: new Uint8Array(await response.arrayBuffer()) }));
+// 9530, hands.voice.phonewake). `before` is how many times it was asked already: the first ask may be answered by a copy
+// the browser kept, a later one only by hands itself ("reload"), so a kept copy that does not hold, one from before hands
+// sent its digest among them, is asked of hands. [LAW:no-silent-failure] bytes that do not hold are said with what
+// arrived, the digests in hex as hands records them, and may pass until the page has asked FILE_ASKS times.
+export async function askedForBytes(signal, before, path, within) {
+  const outcome = await crossed(signal, "GET", path, undefined, within, before === 0 ? "default" : "reload", async response => ({ sent: digestOf(response.headers.get("Repr-Digest")), bytes: new Uint8Array(await response.arrayBuffer()) }));
   if (outcome.kind !== "answered") return outcome;
   const { sent, bytes } = outcome.body;
-  if (sent === null) return { kind: "lost", transient: false, why: `hands sent ${path} with no sha-256 to hold it to` };
   const arrived = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
-  if (arrived !== sent) return lost(signal, `${path} arrived as ${bytes.length} bytes of sha-256 ${arrived}, not the ${sent} hands sent`);
-  return { kind: "answered", body: bytes };
+  if (arrived === sent) return { kind: "answered", body: bytes };
+  const why = sent === null ? `${path} arrived with no sha-256 to hold it to` : `${path} arrived as ${bytes.length} bytes of sha-256 ${arrived}, not the ${sent} hands sent`;
+  return lost(signal, why, before + 1 < FILE_ASKS);
 }
 
 const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
@@ -130,21 +137,19 @@ const pause = (ms, signal) => new Promise(done => {
   signal.addEventListener("abort", over);
 });
 
-// What `ask(signal, cache)` comes to once asking again cannot change it: one that may pass (`transient`) is asked again
+// What `ask(signal, ...args)` comes to once asking again cannot change it: one that may pass (`transient`) is asked again
 // after a pause, for as long as it takes, with `waiting` told why each time and told null once the wait is over, whatever
 // ended it, so every wait told is closed. [LAW:one-source-of-truth] `patiently` makes each ask with the signal its pause
-// ends on, so an asker that leaves mid-wait is asked for nothing more: its next ask is `left`, which is final. An ask
-// made again is made with the cache "reload", so hands answers it and no copy the browser kept of the answer that failed
-// does, as a file the browser keeps a year that arrived as other bytes than hands sent would.
-export async function patiently(signal, waiting, ask) {
-  let again = false;
+// ends on, so an asker that leaves mid-wait is asked for nothing more: its next ask is `left`, which is final.
+export async function patiently(signal, waiting, ask, ...args) {
+  let waited = false;
   for (;;) {
-    const outcome = await ask(signal, again ? "reload" : "default");
+    const outcome = await ask(signal, ...args);
     if (outcome.kind === "answered" || !outcome.transient) {
-      if (again) waiting(null);
+      if (waited) waiting(null);
       return outcome;
     }
-    again = true;
+    waited = true;
     waiting(unanswered(outcome));
     await pause(AGAIN_MS, signal);
   }

@@ -36,20 +36,22 @@ const waitingFor = why => postMessage({ kind: "waiting", why });
 // How long a file the detector runs is given to arrive: long enough for the runtime's 15 MB on a slow connection.
 const FILE_MS = 180000;
 
+// A file the detector runs, as the bytes hands sent.
 async function fileOf(path) {
-  const outcome = await patiently(PAGE_OPEN, waitingFor, (signal, cache) => askedForBytes(signal, cache, path, FILE_MS));
+  let before = 0;
+  const outcome = await patiently(PAGE_OPEN, waitingFor, signal => askedForBytes(signal, before++, path, FILE_MS));
   if (outcome.kind !== "answered") throw new Error(unanswered(outcome));
   return outcome.body;
 }
 
 async function load() {
-  const outcome = await patiently(PAGE_OPEN, waitingFor, signal => asked(signal, "GET", "/wake/settings"));
+  const outcome = await patiently(PAGE_OPEN, waitingFor, asked, "GET", "/wake/settings");
   if (outcome.kind !== "answered") throw new Error(unanswered(outcome));
   const settings = settingsOf(outcome.body);
-  const ort = await import(settings.runtime);
-  // One thread: the page is not cross-origin isolated. The bundle carries its own glue and is given its WebAssembly as the
-  // bytes hands sent, held to their digest, so it fetches none; no path is set, as one would have it ask for a glue file
-  // hands does not have.
+  // The runtime's script and its WebAssembly are the bytes hands sent, held to their digest, as the models are: the script
+  // is imported from them, and one thread, as the page is not cross-origin isolated, with its WebAssembly given, has it
+  // find nothing by its own address. No path is set, as one would have it ask for a glue file hands does not have.
+  const ort = await import(URL.createObjectURL(new Blob([await fileOf(settings.runtime)], { type: "text/javascript" })));
   ort.env.wasm.numThreads = 1;
   ort.env.wasm.wasmBinary = await fileOf(settings.wasm);
   const session = async role => ort.InferenceSession.create(await fileOf(settings.models[role]), { executionProviders: ["wasm"] });

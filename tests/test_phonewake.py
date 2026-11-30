@@ -4,7 +4,9 @@ the real page runs are the Chrome test's (tests/test_pages.py). The fetches are 
 
 import base64
 import hashlib
-from collections.abc import AsyncGenerator
+import os
+import urllib.error
+from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -104,9 +106,9 @@ async def test_a_file_of_the_runtime_is_served_to_anyone_for_a_year_as_what_it_i
         (event.facts["file"], event.facts["source"], event.facts["bytes"], event.facts["sha256"])
         for event in served.events("phone.wake.runtime")
     ] == [(name, "fetched", len(RUNTIME[name]), hashlib.sha256(RUNTIME[name]).hexdigest()) for name in (SCRIPT, WASM)]
-    # What a later request came by is its own: the run holds the file already.
+    # What a later request came by is its own: the file is there with its digest.
     await served.client.get(f"/ort/{ortweb.VERSION}/{SCRIPT}")
-    assert [event.facts["source"] for event in served.events("phone.wake.runtime")] == ["fetched", "fetched", "held"]
+    assert [event.facts["source"] for event in served.events("phone.wake.runtime")] == ["fetched", "fetched", "kept"]
 
 
 @pytest.mark.parametrize(
@@ -183,8 +185,12 @@ async def test_each_model_is_the_file_the_mac_runs_and_is_kept_by_no_browser(ser
             response.headers["Repr-Digest"],
             await response.read(),
         ) == (200, "no-store", sent_as(contents), contents)
-    # Fetched once for the three asks, and not again for the asks after.
+    # Each ask fetched its own file and no other, and says so.
     assert served.models.names == [MELSPECTROGRAM.name, EMBEDDING.name, JARVIS.name]
+    assert [
+        (event.facts["model"], event.facts["file"], event.facts["fetched"])
+        for event in served.events("phone.wake.model")
+    ] == [(role, pin.name, pin.name) for role, pin in zip(ROLES, (MELSPECTROGRAM, EMBEDDING, JARVIS), strict=True)]
 
 
 async def test_a_word_the_user_trained_is_served_from_where_they_keep_it_under_the_same_name(tmp_path: Path) -> None:
@@ -198,16 +204,27 @@ async def test_a_word_the_user_trained_is_served_from_where_they_keep_it_under_t
         assert (response.status, await response.read()) == (200, b"my model")
 
 
+def gone(_path: Path) -> None:
+    pass
+
+
+def a_pipe(path: Path) -> None:
+    os.mkfifo(path)
+
+
+# A path with no model there, and one with something there that is not a file, which a read would wait on forever.
+@pytest.mark.parametrize("made", [gone, a_pipe])
 async def test_a_model_that_is_not_there_is_refused_in_hands_words_naming_it_as_what_asking_again_would_not_change(
-    tmp_path: Path,
+    tmp_path: Path, made: Callable[[Path], None]
 ) -> None:
-    missing = tmp_path / "mine" / "hey_hands.onnx"
-    async for each in serving(tmp_path, Trained("Hey Hands", missing)):
+    mine = tmp_path / "hey_hands.onnx"
+    made(mine)
+    async for each in serving(tmp_path, Trained("Hey Hands", mine)):
         for path, unit in (("/wake/settings", "phone.wake.settings"), ("/wake/models/word", "phone.wake.model")):
             response = await each.client.get(path, headers=AUTHORISED)
-            assert (response.status, await response.text()) == (500, f"no wake word model at {missing}")
+            assert (response.status, await response.text()) == (500, f"no wake word model at {mine}")
             assert [(event.outcome, event.error) for event in each.events(unit)] == [
-                ("failed", f"no wake word model at {missing}")
+                ("failed", f"no wake word model at {mine}")
             ]
 
 
@@ -219,14 +236,15 @@ async def test_a_model_hands_may_not_read_is_refused_in_hands_words_naming_it_as
     mine.touch(mode=0)
     said = f"hands cannot read hey_hands.onnx: [Errno 13] Permission denied: '{mine}'"
     async for each in serving(tmp_path, Trained("Hey Hands", mine)):
-        for path, unit in (("/wake/settings", "phone.wake.settings"), ("/wake/models/word", "phone.wake.model")):
-            response = await each.client.get(path, headers=AUTHORISED)
-            assert (response.status, await response.text()) == (500, said)
-            assert [(event.outcome, event.error) for event in each.events(unit)] == [("failed", said)]
+        # The settings say where the model is, which it is; the model's own ask is the one that reads it.
+        assert (await each.client.get("/wake/settings", headers=AUTHORISED)).status == 200
+        response = await each.client.get("/wake/models/word", headers=AUTHORISED)
+        assert (response.status, await response.text()) == (500, said)
+        assert [(event.outcome, event.error) for event in each.events("phone.wake.model")] == [("failed", said)]
 
 
 async def test_models_hands_cannot_fetch_are_refused_in_hands_words_naming_why_as_what_may_pass(served: Served) -> None:
-    served.models.failure = OSError("the network is down")
+    served.models.failure = urllib.error.URLError("the network is down")
     response = await served.client.get("/wake/models/word", headers=AUTHORISED)
     said = await response.text()
     assert (response.status, "the network is down" in said, said.startswith("hands cannot get openWakeWord")) == (

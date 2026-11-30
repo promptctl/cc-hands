@@ -34,6 +34,9 @@ from hands.voice.summaries import SummaryStore
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Pretrained
 
+# What the way from hands to the page does to one of hands' answers, as it goes.
+type Fault = Callable[[web.Response], None]
+
 # A microphone Chrome makes up, granted without asking: the phone's call takes one, and no test has a person to allow it.
 FAKE_MICROPHONE = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"]
 
@@ -58,7 +61,7 @@ class Hands:
     requests: list[str]
     # What the way from hands to the page does to each of a path's next answers, in order, as a page once compiled a
     # runtime that reached it as other bytes than hands' file (promptctl-testing-c3u.sm9).
-    garbled: dict[str, list[Callable[[bytes], bytes]]]
+    faults: dict[str, list[Fault]]
     # Everything hands recorded, in the one record it keeps: the phone's entries, and the event of each page route that
     # records one.
     recorded: list[Entry]
@@ -134,16 +137,15 @@ async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> 
         requests.append(request.path)
         return await handler(request)
 
-    garbled = dict[str, list[Callable[[bytes], bytes]]]()
+    faults = dict[str, list[Fault]]()
 
     @web.middleware
     async def crossing(request: web.Request, handler: Handler) -> web.StreamResponse:
-        """The way from hands to the page, which does to an answer what `garbled` holds next for its path."""
+        """The way from hands to the page, which does to an answer what `faults` holds next for its path."""
         response = await handler(request)
-        if ways := garbled.get(request.path):
+        if ways := faults.get(request.path):
             assert isinstance(response, web.Response)
-            assert isinstance(response.body, bytes)
-            response.body = ways.pop(0)(response.body)
+            ways.pop(0)(response)
         return response
 
     pages.middlewares.extend([taken, crossing])
@@ -163,7 +165,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, onnx_runtime: Path) -> 
             a_log(home.audit),
             voices,
             requests,
-            garbled,
+            faults,
             recorded,
             gate,
             received,
