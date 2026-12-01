@@ -22737,6 +22737,13 @@
       "severity": "error"
     },
     {
+      "column": 27,
+      "path": "tests/test_brain.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 1,
       "path": "tests/test_brain.py",
       "name": "partially-unknown-type",
@@ -24704,6 +24711,13 @@
       "severity": "error"
     },
     {
+      "column": 27,
+      "path": "tests/test_brain.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 9,
       "path": "tests/test_brain.py",
       "name": "unused-call-result",
@@ -25961,6 +25975,41 @@
       "path": "tests/test_brain_start.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_brain_start.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 29,
+      "path": "tests/test_brain_start.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `in_tmux` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "tests/test_brain_start.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 46,
+      "path": "tests/test_brain_start.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_brain_start.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

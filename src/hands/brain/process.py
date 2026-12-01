@@ -967,7 +967,7 @@ def write_command(workspace: Path, command: pane.PaneCommand) -> None:
         raise Unstartable("fritter's command holds a NUL, which no program can be handed")
     if held := [name for name, value in command.environment.items() if "\0" in name + value]:
         raise Unstartable(f"the brain's environment holds a NUL in {held!r}, which no program can be handed")
-    replace_whole(workspace / pane.COMMAND, command.text(), 0o600)
+    replace_whole(workspace / pane.COMMAND, command.text(), pane.PRIVATE)
 
 
 async def in_tmux(

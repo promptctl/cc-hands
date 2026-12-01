@@ -16,7 +16,7 @@ import pytest
 from conftest import settled, taken
 from fakechildren import Answer, Answers, Programs, exited
 from fakelistener import FakeListener
-from fakeprocesses import KILL, PROC_PID, WATCH, Group, Running, processes
+from fakeprocesses import KILL, LAUNCHD, PROC_PID, WATCH, Group, Running, processes
 from fakepseudoterminals import Exits, FakePseudoterminals, Hangs, Outlives, Runs
 
 from hands.brain import lifeline, pane, pinned
@@ -27,6 +27,7 @@ from hands.brain.process import (
     BrainUp,
     Fresh,
     InTmux,
+    KilledByHands,
     Launch,
     NeverRan,
     Station,
@@ -638,6 +639,30 @@ async def test_a_pane_whose_pid_a_later_process_took_as_its_grace_ran_out_is_nev
     parties.processes.end(PANE)
     await stopping
     assert (parties.processes.signalled, running.exit.result()) == ([], NeverRan())
+
+
+async def test_a_pane_gone_unheard_as_its_grace_runs_out_has_the_group_it_left_behind_killed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = VirtualClock()
+    parties = _Parties(tmp_path, monkeypatch, pane=Running(PANE, caught=frozenset({signal.SIGHUP})))
+    running = await parties.in_tmux(clock)
+    fritter = Running(PANE + 1, parent=LAUNCHD, leader=PANE)
+    parties.processes.add(fritter)
+    stopping = asyncio.ensure_future(running.stop())
+    await clock.scheduled(STOP_SECONDS)
+    # The pane's process exits and is reaped, leaving fritter in its group, before the loop has read the pane's watch.
+    parties.processes.gone(PANE)
+    clock.advance(STOP_SECONDS)
+    await clock.scheduled(STOP_SECONDS + KILL_GRACE_SECONDS)
+    # Its watch read.
+    parties.processes.heard(PANE)
+    assert await stopping == Unfinished()
+    assert (parties.processes.signalled, fritter.pid in parties.processes.running, running.exit.result()) == (
+        [(Group(PANE), signal.SIGKILL)],
+        False,
+        KilledByHands(),
+    )
 
 
 async def test_a_pane_the_kernel_will_not_tell_from_a_later_process_as_its_grace_runs_out_is_let_go_of_saying_why(

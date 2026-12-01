@@ -99,7 +99,15 @@ class FakeProcesses:
 
     def end(self, pid: int) -> None:
         """The process exits and is reaped: the kernel has nothing more of it, and each watch on it is done."""
+        self.gone(pid)
+        self.heard(pid)
+
+    def gone(self, pid: int) -> None:
+        """The process exits and is reaped, the word of its exit still on its way to each watch on it."""
         del self.running[pid]
+
+    def heard(self, pid: int) -> None:
+        """The word of the process's exit reaches each watch on it."""
         for watch in self._watches.pop(pid, []):
             if not watch.done():
                 watch.set_result(None)

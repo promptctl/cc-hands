@@ -898,7 +898,11 @@ async def test_every_claude_code_of_hands_own_runs_with_its_auto_updater_off(
             [str(recorder)],
             workspace,
         )
-        assert await running.exit == FritterEnded(Exited(0))
+        try:
+            assert await running.exit == FritterEnded(Exited(0))
+        finally:
+            # Its lifeline runs until the brain's stop.
+            await running.stop()
     finally:
         shutil.rmtree(workspace)
     assert (tmp_path / "seen").read_text() == "updater=1"
@@ -2388,17 +2392,20 @@ async def test_the_brains_pane_has_none_of_the_tmux_servers_own_environment(tmp_
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     try:
         seen = tmp_path / "seen"
-        assert await (
-            await in_tmux(
-                spawned_on(SYSTEM),
-                spawned_terminals(SYSTEM),
-                KERNEL,
-                station,
-                PLAN,
-                ["/bin/sh", "-c", f'printf "%s" "${{ANTHROPIC_API_KEY-unset}} $CLAUDE_CONFIG_DIR" > {seen}'],
-                workspace,
-            )
-        ).exit == FritterEnded(Exited(0))
+        running = await in_tmux(
+            spawned_on(SYSTEM),
+            spawned_terminals(SYSTEM),
+            KERNEL,
+            station,
+            PLAN,
+            ["/bin/sh", "-c", f'printf "%s" "${{ANTHROPIC_API_KEY-unset}} $CLAUDE_CONFIG_DIR" > {seen}'],
+            workspace,
+        )
+        try:
+            assert await running.exit == FritterEnded(Exited(0))
+        finally:
+            # Its lifeline runs until the brain's stop.
+            await running.stop()
         assert seen.read_text() == f"unset {tmp_path / 'brain'}"
     finally:
         tmux_at("kill-session", "-t", "=theirs")

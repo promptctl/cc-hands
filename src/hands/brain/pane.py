@@ -3,7 +3,8 @@ pane's hangup, and writes how fritter ended.
 
 hands' own Python runs it, isolated (`python -I pane.py <workspace>`), on the brain's workspace (`in_tmux`): what it
 starts is read from a file there, `COMMAND`, since a pane's command goes through tmux, which caps one near 16 KB, and the
-brain's instruction rides fritter's argv. The standard library alone: nothing of hands' is imported into every pane.
+brain's instruction rides fritter's argv. Isolated from the environment's Python settings, not from hands' own package:
+a file written whole and an exit's watch are each done hands' one way (hands.sessions.files, hands.darwin).
 
 [LAW:one-source-of-truth] each file of the workspace that it, fritter and hands share is named here, and only here, as
 are what is written in them, both ways.
@@ -22,6 +23,11 @@ from pathlib import Path
 from types import FrameType
 from typing import Final, Self
 
+from hands.darwin import exit_watched
+from hands.sessions.files import replace_whole
+
+# The mode of each file of the workspace that hands and the pane write: its user's alone.
+PRIVATE: Final = 0o600
 # The end of fritter's stderr, and the pane's own, so a pane that fails says why there. The pane makes it as it starts.
 ERR: Final = "err"
 # What the pane takes before it starts anything, as hands takes it before it ends the brain, and its lifeline at hands'
@@ -73,7 +79,8 @@ NOT_FOUND = 127
 NOT_RUNNABLE = 126
 
 # [LAW:one-source-of-truth] each word as its enum spells it, so what the pane writes and what it reads are one spelling.
-_ENDED = rf"(?P<how>{'|'.join(How)}) (?P<number>\d{{1,3}})"
+# The number: an exit status, or a signal's, as a wait status holds either, 0 to 255.
+_ENDED = rf"(?P<how>{'|'.join(How)}) (?P<number>25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
 
 
 @dataclass(frozen=True)
@@ -177,37 +184,12 @@ def hung_up_by(workspace: Path) -> By:
     return By.STOPPED if (workspace / STOPPING).exists() else By.HUNGUP
 
 
-def _whole(path: Path, text: str) -> None:
-    """`text` written to `path` whole, by a rename, so what reads it never reads it half written.
-
-    [LAW:single-enforcer] exception: hands.sessions.files.replace_whole, copied into a program that imports nothing of
-    hands'."""
-    new = path.with_name(f"{path.name}.new")
-    _ = new.write_text(text)
-    os.replace(new, path)
-
-
 def _exited(pid: int) -> None:
-    """Return once the child `pid` has exited, leaving it unreaped, so its pid is still its own: its NOTE_EXIT, or the
-    ESRCH macOS answers for a child that has exited and is not yet reaped.
-
-    [LAW:single-enforcer] exception: the watch hands.darwin.exit_watched arms, copied into a program that imports
-    nothing of hands'."""
+    """Return once the child `pid` has exited, leaving it unreaped, so its pid is still its own."""
     with closing(select.kqueue()) as watch:
-        try:
-            # Armed apart from the wait, so a refusal raises: one asked to wait as well comes back as an event instead.
-            _ = watch.control(
-                [
-                    select.kevent(
-                        pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT, select.KQ_NOTE_EXIT
-                    )
-                ],
-                0,
-            )
-        except ProcessLookupError:
-            return
-        # Asked again after each handler runs (PEP 475).
-        _ = watch.control(None, 1)
+        if exit_watched(watch, pid):
+            # Asked again after each handler runs (PEP 475).
+            _ = watch.control(None, 1)
 
 
 def main(workspace: Path) -> None:
@@ -260,7 +242,7 @@ def main(workspace: Path) -> None:
         # Handled once fritter is there to pass it on to, while the hangup is still held.
         _ = signal.signal(signal.SIGHUP, hang_up)
         try:
-            _whole(workspace / FRITTER, pid_line(fritter))
+            replace_whole(workspace / FRITTER, pid_line(fritter), PRIVATE)
         except OSError as error:
             # [LAW:no-silent-failure] said in ERR, which hands reads; fritter runs on, and is waited for all the same.
             print(f"fritter's pid could not be written: {error}", file=sys.stderr, flush=True)
@@ -273,7 +255,7 @@ def main(workspace: Path) -> None:
     # The pane outlives a hangup from here, as hands' end of the session may come after fritter's, to say how fritter ended.
     _ = signal.signal(signal.SIGHUP, signal.SIG_IGN)
     _ = signal.pthread_sigmask(signal.SIG_SETMASK, given)
-    _whole(workspace / STATUS, Status(ended, by).line())
+    replace_whole(workspace / STATUS, Status(ended, by).line(), PRIVATE)
 
 
 if __name__ == "__main__":
