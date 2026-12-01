@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
+from typing import override
 
 from imports import imported, package, qualified, written
 
@@ -52,6 +53,7 @@ class Deadline(Place):
     """Where a wait is handed its deadline, a point on the machine's clock: any point is a reach of the clock, as
     `call_at`'s is, and none is no deadline."""
 
+    @override
     def waits(self, handed: object) -> bool:
         return handed is not None
 
@@ -81,10 +83,17 @@ WAITS = {
 }  # fmt: skip
 
 
+def resolved(dotted: str) -> object:
+    """[LAW:parse-dont-validate] What the dotted name `dotted` names, as `pkgutil` resolves it: anything at all, until its
+    caller narrows it."""
+    named: object = pkgutil.resolve_name(dotted)
+    return named
+
+
 def method(facility: str) -> bool:
     """Whether `facility` is a method, called on an instance of the class it is named by: a call of it through the class
     hands it the instance first."""
-    return inspect.isclass(pkgutil.resolve_name(facility.rpartition(".")[0]))
+    return inspect.isclass(resolved(facility.rpartition(".")[0]))
 
 
 # The waits that are methods.
@@ -122,7 +131,7 @@ TIMING = re.compile(r"(SECONDS|SECS|TIMEOUT|DEADLINE|PATIENCE|INTERVAL|DELAY|HUN
 def defined_in(facility: str) -> str:
     """The module `facility` is a name in."""
     prefixes = (facility.rsplit(".", parts)[0] for parts in range(1, facility.count(".") + 1))
-    return next(prefix for prefix in prefixes if inspect.ismodule(pkgutil.resolve_name(prefix)))
+    return next(prefix for prefix in prefixes if inspect.ismodule(resolved(prefix)))
 
 
 # [LAW:one-source-of-truth] the modules the scan's waits, its calls and the machine's clock are names in: a star import of

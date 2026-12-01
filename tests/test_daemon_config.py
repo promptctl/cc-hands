@@ -471,7 +471,9 @@ def test_a_restart_runs_again_on_the_model_flag_the_run_was_given_in_the_listeni
     # conversation mode: the run comes back in conversation mode all the same, and hands it on by its name.
     with pytest.raises(Execed) as third:
         main_on_fakes(
-            ["--home", str(home.root), "run", *secondly[:2], "--level=engaged", *secondly[3:]], indicators=indicators
+            ["--home", str(home.root), "run", *secondly[:2], "--level=engaged", *secondly[3:]],
+            clock=SYSTEM,
+            indicators=indicators,
         )
     assert third.value.args[0][-3 - len(carried) :] == ["--restarted", str(FIRST + 2), *again[2:]]
     assert (indicators.shown, indicators.retired) == ([home, home, home], [(FIRST, "ended"), (FIRST + 1, "ended")])

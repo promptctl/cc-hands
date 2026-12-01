@@ -6,7 +6,6 @@ charged for them is what the watch saw its work do, and what a module under test
 scan's."""
 
 import ast
-import asyncio
 import inspect
 import itertools
 import os
@@ -15,8 +14,8 @@ from pathlib import Path
 from types import MappingProxyType
 
 import pytest
-from clockscan import WAITS, Deadline
-from clockwatch import UNPHASED, Watch, verdict
+from clockscan import WAITS, Deadline, resolved
+from clockwatch import UNPHASED, Watch, methods, verdict
 
 from hands.clock import Clock
 
@@ -149,9 +148,9 @@ def run(
 ) -> pytest.RunResult:
     """A run of `modules` under tests/, each by its name with the source it holds."""
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(Path(__file__).parent), str(pytester.path)]))
-    pytester.makepyfile(library=LIBRARY)
-    pytester.makepyfile(**{f"tests/{name}": source for name, source in modules.items()})
-    pytester.makepyfile(
+    _ = pytester.makepyfile(library=LIBRARY)
+    _ = pytester.makepyfile(**{f"tests/{name}": source for name, source in modules.items()})
+    _ = pytester.makepyfile(
         **{
             "tests/conftest": f"import clockwatch\n\ndef pytest_configure(config):\n    clockwatch.register(config, {to_move!r}, {dict(permanent)!r}, {OUTSIDE})\n{hooks}"
         }
@@ -163,9 +162,17 @@ def summary(lines: Sequence[str], title: str) -> dict[str, set[str]]:
     """Each line of the run's summary section `title`, by what it names, with what it lists."""
     start = next((at for at, line in enumerate(lines) if title in line), len(lines))
     listed = itertools.takewhile(lambda line: line and not line.startswith("="), lines[start + 1 :])
-    return {
-        name: set(ast.literal_eval(facilities)) for name, _, facilities in (line.rpartition(": ") for line in listed)
-    }
+    return {name: names(facilities) for name, _, facilities in (line.rpartition(": ") for line in listed)}
+
+
+def names(listed: str) -> set[str]:
+    """[LAW:parse-dont-validate] The names a summary line lists, as the watch prints them: a list of each by its name."""
+    value: object = ast.literal_eval(listed)
+    match value:
+        case [*named] if all(isinstance(name, str) for name in named):
+            return {str(name) for name in named}
+        case _:
+            raise AssertionError(f"a summary line lists {listed}")
 
 
 def charged(
@@ -193,11 +200,7 @@ def test_each_wait_is_charged_by_its_name_alone_handed_seconds_and_not_handed_no
     none, or none of the wait it reads past, and a wait the watch stands in for that the call makes in turn names one the
     test never made."""
     # Every method of the Clock hands reads, on the machine's.
-    clock = {
-        f"hands.clock.SystemClock.{name}"
-        for name, member in vars(Clock).items()
-        if inspect.isfunction(member) and not name.startswith("_")
-    }
+    clock = {f"hands.clock.SystemClock.{name}" for name in methods(Clock)}
     slug = {facility: facility.replace(".", "_").lower() for facility in WAITS.keys() | clock}
     waiting = {f"test_{slug[facility]}_waits": facility for facility in WAITS.keys() | clock}
     none = {
@@ -272,7 +275,7 @@ def test_a_coroutine_function_the_watch_stands_in_for_is_still_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     Watch(tmp_path, monkeypatch, frozenset(), {}, lambda _item: False).install()
-    assert all(inspect.iscoroutinefunction(getattr(asyncio, name)) for name in ("sleep", "wait_for", "wait"))
+    assert all(inspect.iscoroutinefunction(resolved(f"asyncio.{name}")) for name in ("sleep", "wait_for", "wait"))
 
 
 def test_a_module_not_held_that_reaches_fails_any_run_and_a_held_one_that_never_does_only_the_whole_suite() -> None:

@@ -25,7 +25,6 @@ import contextlib
 import contextvars
 import functools
 import inspect
-import pkgutil
 import threading
 from collections import defaultdict
 from collections.abc import Callable, Generator, Mapping, Sequence
@@ -33,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from clockscan import WAITS, Place, offenders
+from clockscan import WAITS, Place, offenders, resolved
 from fixturephases import bracketed
 
 from hands.clock import SystemClock
@@ -159,6 +158,7 @@ PERMANENT = {
     "fixtures/brain_dies.py": "it starts a real brain, on the machine's clock its processes run on, as a hands killed outright, and only the kernel's hangup of the real terminal it held ends what it started",
     "test_children_contract_spawned.py": "its programs the OS runs, and SpawnedChildren kills at their limit, on the machine's time",
     "fetches.py": "it fetches the files the suite runs on from the network before any test, and says how long each took by the machine's clock",
+    "pagefixtures.py": REAL_CHROME,
     "pinnedbrain.py": REAL_CLAUDE_CODE,
     "test_deskdriver_models.py": "Smart Turn's own code reads the machine's time as it takes audio",
     "test_launchservices_lsappinfo.py": "it reads the app in front from the real lsappinfo, a child that runs in real time, so only the machine's time ends its limit on one that hangs",
@@ -174,12 +174,17 @@ PERMANENT = {
     "test_whisper_takes.py": REAL_WHISPER,
 }  # fmt: skip
 
+
+def methods(cls: type[object]) -> frozenset[str]:
+    """The public functions `cls` defines itself, by name."""
+    members: Mapping[str, object] = vars(cls)
+    return frozenset(
+        name for name, member in members.items() if inspect.isfunction(member) and not name.startswith("_")
+    )
+
+
 # Each of SystemClock's methods: a reach whatever it is handed, but a wait `WAITS` says it was handed no seconds for.
-CLOCK = frozenset(
-    f"hands.clock.SystemClock.{name}"
-    for name, method in vars(SystemClock).items()
-    if inspect.isfunction(method) and not name.startswith("_")
-)
+CLOCK = frozenset(f"hands.clock.SystemClock.{name}" for name in methods(SystemClock))
 
 
 @dataclass(frozen=True)
@@ -296,22 +301,20 @@ class Watch:
 
         # [LAW:types-are-the-program] a coroutine function's stand-in is one too, as asyncio and mock ask of it.
         if inspect.iscoroutinefunction(function):
-            inspect.markcoroutinefunction(reached)
+            _ = inspect.markcoroutinefunction(reached)
         return reached
 
     def install(self) -> None:
         for facility in WAITS.keys() | CLOCK:
-            target = pkgutil.resolve_name(facility)
+            target = resolved(facility)
             # A class waits as it is made.
             holder, _, attribute = facility.rpartition(".")
-            owner, attribute = (
-                (target, "__init__") if inspect.isclass(target) else (pkgutil.resolve_name(holder), attribute)
-            )
+            owner, attribute = (target, "__init__") if inspect.isclass(target) else (resolved(holder), attribute)
+            # Every row of `WAITS` and every method of the clock names something called.
+            function: Callable[..., object] = getattr(owner, attribute)
             # A function a class holds is called on its instance first.
             self._patch.setattr(
-                owner,
-                attribute,
-                self.wrap(facility, getattr(owner, attribute), WAITS.get(facility), int(inspect.isclass(owner))),
+                owner, attribute, self.wrap(facility, function, WAITS.get(facility), int(inspect.isclass(owner)))
             )
 
     @pytest.hookimpl(wrapper=True)
