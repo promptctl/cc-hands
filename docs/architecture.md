@@ -1579,8 +1579,10 @@ from all three rather than storing any of them twice `[LAW:one-source-of-truth]`
   again to what it was, or an idle, busy, idle between two reads, is still heard. A
   status or reason hands does not know arrives as an unknown variant and is logged,
   never read as idle. A file that names another pid or another session is refused. A file
-that is missing or refused is logged as an error, once per reason: without it a turn
-stopped with Escape, which fires no Stop, is never heard to end. The
+that is missing, refused or sets no status is logged as an error, once per process, when the status has gone unread
+for 2 s since hands began telling more of the session than that it is not reported yet: without it a turn stopped with
+Escape, which fires no Stop, is never heard to end. Until then Claude Code may still be bringing the session up, which
+it sets no status before, and the read is logged at debug. The
   registry holds it as the session's state, `Idle` or `Running`, and only a status read
   moves a session between them. An `idle` ends the open turn, however the turn was
   stopped, with no case for any one way of stopping it. A prompt whose turn is open and
