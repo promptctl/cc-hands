@@ -10,7 +10,8 @@ from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from hands.darwin import exit_watched, heard, libc, libproc
+from hands.darwin import libc, libproc
+from hands.kqueue import exit_watched, heard
 from hands.sessions.processes import (
     ControllingTerminal,
     Pid,

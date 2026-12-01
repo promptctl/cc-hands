@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import IO, Literal, Protocol
 
 from hands.clock import Clock, wait_all
-from hands.darwin import exited_unreaped
+from hands.kqueue import exited_unreaped
 from hands.sessions import wide
 from hands.threads import tell
 

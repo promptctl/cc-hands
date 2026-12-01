@@ -963,14 +963,7 @@ def _watched(processes: Processes, pid: Pid) -> tuple[asyncio.Future[None], floa
 def ready_workspace(workspace: Path, command: pane.PaneCommand) -> None:
     """`workspace` made ready for the brain's pane, each file readable by hands alone: `command` written for it to run,
     whole, never on a command line, which anyone on the machine can read with ps, as its environment holds the brain's
-    credentials; and the stderr its launch (`pane_launch`) appends to, made empty. Raises Unstartable for a command that
-    holds a NUL, which no program can be handed."""
-    # [LAW:parse-dont-validate] refused where hands holds it, rather than by the pane's spawn, which hands hears only as
-    # the pane's traceback. A variable is named, never its value.
-    if any("\0" in word for word in command.argv):
-        raise Unstartable("fritter's command holds a NUL, which no program can be handed")
-    if held := [name for name, value in command.environment.items() if "\0" in name + value]:
-        raise Unstartable(f"the brain's environment holds a NUL in {held!r}, which no program can be handed")
+    credentials; and the stderr its launch (`pane_launch`) appends to, made empty."""
     replace_whole(workspace / pane.COMMAND, command.text(), pane.PRIVATE)
     (workspace / pane.ERR).touch(mode=pane.PRIVATE)
 
@@ -3138,8 +3131,8 @@ def _unstarted(
 ) -> Unstartable:
     """[LAW:one-source-of-truth] A launch that did not come up, ended by the brain's end or by its `bound` running out,
     said the same way by every wait of the launch: what it waited for and for how long, how the brain ended if it had,
-    and the end of what its launch wrote to its stderr. That is where a session tmux refused, a fritter that could not
-    be run, or one that failed on its own, says why."""
+    and the end of what its launch wrote to its stderr. That is where a fritter that could not be run, or one that failed
+    on its own, says why."""
     if exit.done():
         why = f"{brain_ended(exit.result())} while {waiting}, {clock.now() - bound.began:.1f}s into its start"
     else:

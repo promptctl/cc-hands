@@ -5,7 +5,7 @@ hands' own Python runs it, isolated, on the brain's workspace, its stderr alread
 (hands.brain.process.pane_launch): what it starts is read from a file there, `COMMAND`, since a pane's command goes
 through tmux, which caps one near 16 KB, and the brain's instruction rides fritter's argv. Isolated from the
 environment's Python settings, not from hands' own package: a file written whole and an exit's watch are each done hands'
-one way (hands.sessions.files, hands.darwin).
+one way (hands.sessions.files, hands.kqueue).
 
 [LAW:one-source-of-truth] each file of the workspace that it, fritter and hands share is named here, and only here, as
 are what is written in them, both ways.
@@ -24,7 +24,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Final, Self
 
-from hands.darwin import exited_unreaped
+from hands.kqueue import exited_unreaped
 from hands.sessions.files import replace_whole
 
 # The mode of each file of the workspace that hands and the pane write: its user's alone.
@@ -235,8 +235,12 @@ def main(workspace: Path) -> None:
         except OSError as error:
             # [LAW:no-silent-failure] said in ERR, which hands reads; fritter runs on, and is waited for all the same.
             print(f"fritter's pid could not be written: {error}", file=sys.stderr, flush=True)
-        _ = signal.pthread_sigmask(signal.SIG_SETMASK, given)
         with closing(select.kqueue()) as watch:
+            # [LAW:no-ambient-temporal-coupling] the hangup wakes the wait on fritter, armed on it before it is let
+            # through: one that comes once Python last ran its handlers, and before the wait blocks, is never left to
+            # wait out fritter's end. kqueue(2): a signal's event is recorded alongside its handler.
+            _ = watch.control([select.kevent(signal.SIGHUP, select.KQ_FILTER_SIGNAL, select.KQ_EV_ADD)], 0)
+            _ = signal.pthread_sigmask(signal.SIG_SETMASK, given)
             exited_unreaped(watch, fritter)
         # Not passed on from here: fritter is reaped next, and its pid then names no process of the pane's.
         _ = signal.signal(signal.SIGHUP, signal.SIG_IGN)

@@ -1,4 +1,4 @@
-"""A file's writes as the kernel says them (hands.darwin.written_to), on a file of the test's own: done once anything is in
+"""A file's writes as the kernel says them (hands.kqueue.written_to), on a file of the test's own: done once anything is in
 it, written before its watch was armed or after, and the file and its watch let go of once it is done or cancelled."""
 
 import os
@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from conftest import settled
 
-from hands.darwin import written_to
+from hands.kqueue import written_to
 
 
 def _open() -> int:

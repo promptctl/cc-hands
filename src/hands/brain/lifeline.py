@@ -19,7 +19,7 @@ from loguru import logger
 from hands.brain import pane
 from hands.brain.configdir import Unstartable
 from hands.clock import Clock, wait_first
-from hands.darwin import written_to
+from hands.kqueue import written_to
 from hands.sessions.child import Ending, Killed, Lost, NeverStarted, Stopped, Unreaped, said, tail
 from hands.sessions.files import Unread, replace_whole
 from hands.sessions.pseudoterminal import ClaudeCode, Pseudoterminals

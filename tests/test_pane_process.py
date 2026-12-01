@@ -11,7 +11,6 @@ from pathlib import Path
 import pytest
 
 from hands.brain import pane, process
-from hands.brain.configdir import Unstartable
 
 SECRET = "sk-ant-oat01-secret"
 
@@ -109,21 +108,3 @@ def test_a_command_hands_never_writes_fails_the_pane_without_saying_what_was_wri
     with pytest.raises(ValueError, match="holds no command hands writes") as refused:
         _ = pane.PaneCommand.read(tmp_path)
     assert SECRET not in str(refused.value)
-
-
-@pytest.mark.parametrize(
-    ("command", "said"),
-    [
-        (pane.PaneCommand(["fritter", "a\0b"], {}), "fritter's command holds a NUL"),
-        (
-            pane.PaneCommand(["fritter"], {"TOKEN": f"{SECRET}\0"}),
-            r"the brain's environment holds a NUL in \['TOKEN'\]",
-        ),
-    ],
-)
-def test_a_command_no_program_can_be_handed_is_refused_where_hands_holds_it_naming_no_value(
-    tmp_path: Path, command: pane.PaneCommand, said: str
-) -> None:
-    with pytest.raises(Unstartable, match=said) as refused:
-        process.ready_workspace(tmp_path, command)
-    assert (SECRET in str(refused.value), (tmp_path / pane.COMMAND).exists()) == (False, False)

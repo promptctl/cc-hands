@@ -13,7 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Self
 
-from hands.darwin import exit_watched
+from hands.kqueue import exit_watched
 
 # macOS's flag to open a path for events alone, which neither holds a file's volume busy nor reads it.
 _EVENTS_ONLY = 0x8000
@@ -90,7 +90,7 @@ class Watch(Doorbell):
 
     def exited(self, pid: int) -> asyncio.Future[None]:
         """Done once the process `pid` has exited. A process that is gone already, or exited and not yet reaped (which macOS
-        attaches no event to, as src/hands/sessions/child.py says), is exited."""
+        attaches no event to, as hands.kqueue.exit_watched says), is exited."""
         if (ended := self._exits.get(pid)) is not None:
             return ended
         ended = self._exits[pid] = asyncio.get_running_loop().create_future()
