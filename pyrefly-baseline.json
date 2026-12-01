@@ -67950,34 +67950,6 @@
       "severity": "error"
     },
     {
-      "column": 26,
-      "path": "tests/test_tmuxevents.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `create_subprocess_exec` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 109,
-      "path": "tests/test_tmuxevents.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "tests/test_tmuxevents.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `create_subprocess_exec` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "tests/test_tmuxevents.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `communicate` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 20,
       "path": "tests/test_tmuxevents.py",
       "name": "partially-unknown-type",
@@ -67992,31 +67964,24 @@
       "severity": "error"
     },
     {
-      "column": 26,
-      "path": "tests/tmuxevents.py",
+      "column": 24,
+      "path": "tests/test_tmuxevents.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `create_subprocess_exec` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 35,
-      "path": "tests/tmuxevents.py",
+      "column": 20,
+      "path": "tests/test_tmuxevents.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `communicate` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 27,
-      "path": "tests/tmuxevents.py",
+      "column": 20,
+      "path": "tests/test_tmuxevents.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `create_subprocess_exec` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 30,
-      "path": "tests/tmuxevents.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `communicate` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -68027,10 +67992,10 @@
       "severity": "error"
     },
     {
-      "column": 23,
+      "column": 35,
       "path": "tests/tmuxevents.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -68045,13 +68010,6 @@
       "path": "tests/tmuxevents.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 95,
-      "path": "tests/tmuxevents.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `read` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

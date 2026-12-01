@@ -39,7 +39,7 @@ from doorbell import Watch
 from fakeparties import main_on_fakes
 from fixtures.fakemachine import UNMANAGED, managed
 from posts import client_without_timeouts
-from tmuxevents import tmux_events, users_server
+from tmuxevents import tmux_at, tmux_events
 from turns import RECORDINGS, prompts, stops
 
 from hands.brain import configdir, mcp, pinned, process
@@ -1904,14 +1904,9 @@ async def test_an_asker_that_stops_waiting_leaves_the_turn_to_its_stop_and_the_n
 
 @pytest.fixture
 async def tmux_watching(watch: Watch) -> AsyncGenerator[None]:
-    """`watch` rung as the user's default tmux server makes or ends a session, or attaches or detaches a client."""
-    async with tmux_events(watch, users_server()):
+    """`watch` rung as the test's tmux server makes or ends a session, or attaches or detaches a client."""
+    async with tmux_events(watch):
         yield
-
-
-def tmux_at(*arguments: str) -> subprocess.CompletedProcess[str]:
-    """What the user's default tmux server, the one `tmux attach` reaches, answers `arguments` with."""
-    return subprocess.run(["tmux", *arguments], capture_output=True, text=True, env=users_server())
 
 
 @pytest.mark.outside
@@ -2074,7 +2069,8 @@ async def test_a_stopped_brain_waits_for_its_fritters_status_and_leaves_no_sessi
 
 @pytest.mark.outside
 async def test_the_brains_pane_has_none_of_the_tmux_servers_own_environment(tmp_path: Path) -> None:
-    # A server the user started holds their environment, a key among it; the brain is given only what environment() keeps.
+    # The test's server holds a key in its environment, as a server the user started holds theirs; the brain is given only
+    # what environment() keeps.
     holder = tmux_at("new-session", "-d", "-s", "theirs", "-e", "ANTHROPIC_API_KEY=theirs", "sleep 60")
     assert holder.returncode == 0, holder.stderr
     tmux_at("set-environment", "-g", "ANTHROPIC_API_KEY", "theirs")
