@@ -61,7 +61,7 @@ def unenroll_host(home: Home, name: str) -> exits.Exit:
 
 
 def join_hub(
-    home: Home, pasted: Callable[[], str], processes: Processes, now: Callable[[], datetime], wait: Callable[[], None]
+    home: Home, pasted: Callable[[], bytes], processes: Processes, now: Callable[[], datetime], wait: Callable[[], None]
 ) -> exits.Exit:
     """Join the hub whose join code `pasted` reads: never an argument, since every argument is on the command's event,
     in the shell's history, and in `ps`. A host's agent running here is started again onto it, waiting as `hands
@@ -106,12 +106,12 @@ def join_hub(
             return 0
 
 
-def pasted_code() -> str:
-    """The join code, as pasted at this terminal or piped in."""
+def pasted_code() -> bytes:
+    """The join code, as pasted at this terminal or piped in: its bytes, which `parsed_join_code` reads."""
     if sys.stdin.isatty():
         print("Paste the code `hands enroll` printed on the hub, then press Return:", file=sys.stderr)
-        return sys.stdin.readline()
-    return sys.stdin.read()
+        return sys.stdin.buffer.readline()
+    return sys.stdin.buffer.read()
 
 
 def _refused(error: Rejected | OSError) -> exits.Exit:

@@ -1138,7 +1138,7 @@ def test_hands_up_is_ready(root: Path) -> None:
 def test_a_host_agent_up_is_ready_as_the_host_agent_it_is() -> None:
     at = datetime(2026, 11, 29, 9, 0, tzinfo=UTC)
     status = heartbeat.Status(
-        HANDS, at, at, heartbeat.HEARTBEAT, "running", 0, None, heartbeat.HostAgent("hub.local:47617", Reached(at))
+        HANDS, at, at, heartbeat.HEARTBEAT, "running", 0, None, heartbeat.HostAgent("hub.local:47617", Reached(at, at))
     )
     found = readiness.daemon(heartbeat.Up(status), at)
     assert isinstance(found, Ready)
@@ -1151,7 +1151,7 @@ def test_a_host_agent_up_is_ready_as_the_host_agent_it_is() -> None:
 def test_a_host_agent_that_is_down_is_started_again_as_a_host_agent() -> None:
     at = datetime(2026, 11, 29, 9, 0, tzinfo=UTC)
     status = heartbeat.Status(
-        HANDS, at, at, heartbeat.HEARTBEAT, "running", 0, None, heartbeat.HostAgent("hub.local:47617", Reached(at))
+        HANDS, at, at, heartbeat.HEARTBEAT, "running", 0, None, heartbeat.HostAgent("hub.local:47617", Reached(at, at))
     )
     found = readiness.daemon(heartbeat.Down(status), at)
     assert isinstance(found, Missing)

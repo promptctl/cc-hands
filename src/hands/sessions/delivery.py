@@ -27,9 +27,12 @@ class Connecting:
 
 @dataclass(frozen=True)
 class Reached:
-    """The hub admitted this host at `since`, and reads what it reports."""
+    """The hub admitted this host at `since`, and reads what it reports. A connection that drops before it stands
+    delivered nothing, so should this one, nothing this host reported has reached a hub since `unreached_since`: when
+    the hub was first unreached, for an admission that ends that, or else the admission itself."""
 
     since: datetime
+    unreached_since: datetime
 
 
 @dataclass(frozen=True)
@@ -84,8 +87,10 @@ Attempt = Admitted | NotAdmitted | NoAnswer | Closed
 def delivered(before: Delivery, seen: Attempt, at: datetime) -> Delivery:
     """Where delivery stands after `seen`, at `at`."""
     match seen, before:
+        case Admitted(), Unreached(since=since):
+            return Reached(at, since)
         case Admitted(), _:
-            return Reached(at)
+            return Reached(at, at)
         case NoAnswer(), HubStopped():
             # A hub that said it stopped is expected to answer nothing until it starts again.
             return before
@@ -99,13 +104,14 @@ def delivered(before: Delivery, seen: Attempt, at: datetime) -> Delivery:
             return Unreached(why, since)
         case NotAdmitted(why=why) | NoAnswer(why=why), _:
             return Unreached(why, at)
-        case Closed(code=Unsent.ABNORMAL_CLOSURE, reason=reason), Reached(since=since) if at - since < timedelta(
-            seconds=STOOD_SECONDS
-        ):
+        case Closed(code=Unsent.ABNORMAL_CLOSURE, reason=reason), Reached(
+            since=since, unreached_since=unreached_since
+        ) if at - since < timedelta(seconds=STOOD_SECONDS):
             # [LAW:no-silent-failure] whatever drops each connection as it is made, a host that made each again at once
-            # would deliver nothing, forever, and never say so.
+            # would deliver nothing, forever, and never say so, nor that it has not for as long as it has not.
             return Unreached(
-                f"the connection the hub admitted dropped before it stood {STOOD_SECONDS:.0f}s: {reason}", at
+                f"the connection the hub admitted dropped before it stood {STOOD_SECONDS:.0f}s: {reason}",
+                unreached_since,
             )
         case Closed(code=code, reason=reason), _:
             return _closed(code, reason, at)
@@ -160,8 +166,8 @@ def delivery_fields(delivery: Delivery) -> dict[str, object]:
     match delivery:
         case Connecting():
             return {"state": "connecting"}
-        case Reached(since=since):
-            return {"state": "reached", "since": since.isoformat()}
+        case Reached(since=since, unreached_since=unreached_since):
+            return {"state": "reached", "since": since.isoformat(), "unreached_since": unreached_since.isoformat()}
         case HubStopped(since=since):
             return {"state": "hub-stopped", "since": since.isoformat()}
         case HubRestarting(since=since):
@@ -176,7 +182,7 @@ def parse_delivery(value: object, instant: Callable[[str], datetime]) -> Deliver
         case "connecting":
             return Connecting()
         case "reached":
-            return Reached(instant(fields.text("since")))
+            return Reached(instant(fields.text("since")), instant(fields.text("unreached_since")))
         case "hub-stopped":
             return HubStopped(instant(fields.text("since")))
         case "hub-restarting":

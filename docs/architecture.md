@@ -1686,7 +1686,7 @@ the run does, exec'd in its own place, so `hands restart` and `hands update` rea
   starts, so `hands join` on a host whose agent runs starts that agent again, onto the hub just joined. `HubRestarting` is one that said it is starting
   again, which lasts as `HubStopped` does for as long as a start takes at most. `Unreached` is a hub refused, failed, or
   never reached, or a connection that dropped before it stood `delivery.STOOD_SECONDS`, twice the ping, which never
-  delivered. Every attempt waits before the next, longer as attempts keep failing; only a connection that ended as the
+  delivered: one admitted as the hub was unreached ends nothing, so the hub is unreached since it first was. Every attempt waits before the next, longer as attempts keep failing; only a connection that ended as the
   hub stops or starts again, or that stood until the network dropped it, is followed by the shortest wait, so two
   machines joined as one host, or a path that drops each connection, reach the hub less and less often. While delivery
   is `Unreached`, every hook answered with nothing for Claude Code to read is answered 503 with why, and the shim says

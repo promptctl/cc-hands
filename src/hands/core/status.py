@@ -36,14 +36,13 @@ class UnknownReason:
     name: str
 
 
-REASONS: tuple[Reason, ...] = get_args(Reason)
-_REASONS: dict[str, Reason] = {reason: reason for reason in REASONS}
+_REASONS: tuple[Reason, ...] = get_args(Reason)
 
 
 def reason_named(name: str) -> Reason | UnknownReason:
     """[LAW:one-source-of-truth] a waitingFor as hands reads it, wherever it is written: Claude Code's status file, or a
     host's report of a session that waits."""
-    return _REASONS.get(name) or UnknownReason(name)
+    return next((reason for reason in _REASONS if reason == name), UnknownReason(name))
 
 
 @dataclass(frozen=True)

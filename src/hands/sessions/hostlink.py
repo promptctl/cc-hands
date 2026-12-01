@@ -26,6 +26,10 @@ from hands.sessions.hostreport import CloseCode, Closed, Closing, closed_by, dro
 PING_SECONDS = STOOD_SECONDS / 2
 # How long a host waits on the hub to take a connection.
 CONNECT_SECONDS = 10.0
+# How long a host's close waits on the hub to answer it. The hub hears the close as it is written, and its answer only
+# ends the host's side: an awake hub answers within a round trip, and the stop of a host whose hub is asleep or unplugged
+# does not wait out aiohttp's ten seconds for one that never comes.
+CLOSE_SECONDS = 1.0
 
 
 class Refused(IntEnum):
@@ -126,6 +130,7 @@ async def connect(
                 headers={"Authorization": bearer(joined.token), CONNECTION_HEADER: connection},
                 ssl=pinned(joined.certificate),
                 heartbeat=PING_SECONDS,
+                timeout=aiohttp.ClientWSTimeout(ws_close=CLOSE_SECONDS),
             )
     except aiohttp.WSServerHandshakeError as refused:
         return unadmitted(joined.address, refused.status)

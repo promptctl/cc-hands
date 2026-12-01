@@ -134,17 +134,23 @@ def hub_identity(clock: Clock, home: Home) -> HubIdentity:
     [LAW:parse-dont-validate] read once, here, for every reader: raises Rejected for a file that holds no certificate
     and the key it was made with, so no code is printed for a hub that cannot be shown by it."""
     path = home.hosts / "hub.pem"
-    # Of two made at once, or one made where one is already, the first stands, its key and its certificate together.
-    _ = place_new(path, _made(clock), 0o600)
     try:
+        # Of two made at once, or one made where one is already, the first stands, its key and its certificate together.
+        _ = place_new(path, _made(clock), 0o600)
         held = path.read_bytes()
         certificate = x509.load_pem_x509_certificate(held)
         key = serialization.load_pem_private_key(held, password=None)
-    except (OSError, ValueError, TypeError) as error:
-        raise Rejected(f"{path} holds no certificate and key the hub can be known by: {error}") from error
+    except OSError as error:
+        raise Rejected(f"{path} cannot be made or read: {error}") from error
+    except (ValueError, TypeError) as error:
+        raise Rejected(f"{path} holds no certificate and key the hub can be known by: {error}; {_REMADE}") from error
     if _public(key.public_key()) != _public(certificate.public_key()):
-        raise Rejected(f"{path} holds a key that is not its certificate's, so the hub cannot be known by it")
+        raise Rejected(f"{path} holds a key that is not its certificate's, so the hub cannot be known by it; {_REMADE}")
     return HubIdentity(path, certificate.public_bytes(serialization.Encoding.PEM).decode())
+
+
+# What mends an identity that is no certificate and its key, said with it to whichever command read it.
+_REMADE = "once it is removed, the hub makes one anew, and every host joins again"
 
 
 def _public(key: PublicKeyTypes) -> bytes:
@@ -230,9 +236,11 @@ def join_code(joined: Joined) -> str:
     return base64.urlsafe_b64encode(json.dumps(_fields(joined)).encode()).decode().rstrip("=")
 
 
-def parsed_join_code(code: str) -> Joined:
-    stripped = code.strip()
+def parsed_join_code(code: bytes) -> Joined:
+    """[LAW:parse-dont-validate] the code as it arrives, bytes and all: what is not the ASCII a code is written in is
+    refused here, as the rest is."""
     try:
+        stripped = code.decode("ascii").strip()
         raw = base64.urlsafe_b64decode(stripped + "=" * (-len(stripped) % 4))
     except (binascii.Error, ValueError) as error:
         raise Rejected(f"not a join code: {error}") from error

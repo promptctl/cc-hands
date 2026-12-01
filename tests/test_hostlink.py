@@ -92,7 +92,7 @@ async def test_a_joined_host_is_admitted_reports_and_hears_its_hub_stop(tmp_path
         closed = await hearing
     assert closed == Closed(CloseCode.STOPPED, "the hub stopped")
     # What a host's agent makes of it: a hub that is off, whose hooks are quiet.
-    assert isinstance(delivered(Reached(SYSTEM.wall()), closed, SYSTEM.wall()), HubStopped)
+    assert isinstance(delivered(Reached(SYSTEM.wall(), SYSTEM.wall()), closed, SYSTEM.wall()), HubStopped)
 
 
 async def test_a_host_on_a_token_its_hub_does_not_hold_is_refused_before_the_upgrade_never_told_whether_its_name_is_enrolled(
@@ -200,3 +200,15 @@ async def world(tmp_path: Path) -> AsyncIterator[Sockets]:
 
 class TestWebsocket(ChannelContract):
     pass
+
+
+async def test_a_hosts_close_waits_on_a_hub_that_never_answers_it_only_as_long_as_its_close_bound(
+    world: Sockets, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A bound of a fraction of a second, so the test waits out no second of the machine's time. A hub asleep reads
+    # nothing, so it never answers the close: the host's stop waits that long on it, never aiohttp's ten seconds.
+    monkeypatch.setattr(hostlink, "CLOSE_SECONDS", 0.2)
+    host, hub = await world.connected()
+    async with asyncio.timeout(5):
+        await host.close(Closing(CloseCode.GOING_AWAY, "the host's agent stopped"))
+    assert await hub.receive() == Closed(CloseCode.GOING_AWAY, "the host's agent stopped")
