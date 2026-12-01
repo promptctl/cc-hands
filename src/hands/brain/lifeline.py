@@ -1,11 +1,12 @@
 """The lifeline of the brain's tmux session: a shell on a terminal of hands' own, which it is the controlling process of,
 that does nothing but end the session at hands' end, a crash among them.
 
-hands' terminal closes only as hands ends, however it ends. The lifeline's read then ends, and it takes the brain's
-workspace's claim (`pane.claim`), so a pane tmux makes after never starts fritter, and ends the session by its name. A
-stray hangup, which it ignores, ends nothing. hands' own stop of the brain ends the session itself, and stops the
-lifeline last. A lifeline that ends of itself while hands runs leaves the brain to run on, which hands' end would then
-leave running (`Lifeline.lost`).
+hands' terminal closes as hands ends, however it ends, or as hands stops reading it (hands.sessions.pseudoterminal). The
+lifeline's read then ends, and it takes the brain's workspace's claim in its own name, as `pane.claim` takes it, so a
+pane tmux makes after never starts fritter, and ends the session by its name. A stray hangup, which it ignores, ends
+nothing. hands' own stop of the brain ends the session itself, and stops the lifeline last. A lifeline killed while hands
+runs leaves the brain to run on, which hands' end would then leave running. However a lifeline ends, unless by hands'
+stop, hands says it (`Lifeline.lost`).
 """
 
 import asyncio
@@ -88,8 +89,9 @@ async def started(
         f"exec 2>{shlex.quote(str(err))}\n"
         f"echo armed >>{shlex.quote(str(armed))}\n"
         "read _\n"
-        # Its failure said with the rest: a claim already there is the pane's, which then ran fritter, or hands'. Never
-        # one followed (-h), so a claim is only ever taken whole or refused, as pane.claim takes it.
+        # Its failure said with the rest: a claim already there is the pane's, which went on to start fritter, or hands'.
+        # [LAW:single-enforcer] exception: pane.claim's rule, in the shell the lifeline is, held to it by test_brain.py's
+        # lifeline test. Never one followed (-h), so a claim is only ever taken whole or refused, as pane.claim takes it.
         f"{shlex.join(('ln', '-sh', pane.Taker.LIFELINE, str(workspace / pane.CLAIMED)))}\n"
         f"{shlex.join(ends)} </dev/null >/dev/null\n"
     )

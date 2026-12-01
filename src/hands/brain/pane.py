@@ -46,8 +46,8 @@ TMUX_GIVEN: Final = ("TERM", "TMUX", "TMUX_PANE")
 
 
 class Taker(StrEnum):
-    """Who took the workspace's claim, as the claim holds it: the pane, which then ran fritter, hands as it ends the brain,
-    or the lifeline at hands' end."""
+    """Who took the workspace's claim, as the claim holds it: the pane, which goes on to start fritter, hands as it ends the
+    brain, or the lifeline at hands' end."""
 
     PANE = "pane"
     HANDS = "hands"
