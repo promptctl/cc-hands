@@ -20,7 +20,7 @@ import pytest
 from conftest import BrokenClock, VirtualClock, events
 from doorbell import Watch
 from fixtures.clocks import Interrupting
-from imports import imported, package, qualified
+from imports import imported, package, qualified, written
 
 import hands
 from hands.clock import SYSTEM
@@ -859,10 +859,8 @@ def starts(source: str, package: str = "hands") -> set[str]:
 def _start(node: ast.AST, named: dict[str, str]) -> str | None:
     """How `node` starts a process, by the name it reaches the start with, or None for a node that starts none."""
     match node:
-        case ast.JoinedStr() | ast.Constant(value=str()) if (text := _code(node)) is not None and (
-            written := _started(text)
-        ):
-            return f"written {sorted(written)}"
+        case ast.JoinedStr() | ast.Constant(value=str()) if found := written(node, _started):
+            return f"written {sorted(found)}"
         case ast.Import(names=aliases) if reaching := [
             alias.name for alias in aliases if alias.name.split(".")[0] in STARTING
         ]:
@@ -897,23 +895,9 @@ def _owned(lines: list[str], begins: int, at: int) -> bool:
     return any(OWNED in line for line in lines[above:at])
 
 
-def _code(node: ast.expr) -> str | None:
-    """The code a string literal holds, if it reads as code: an f-string's holes are read as a name."""
-    match node:
-        case ast.JoinedStr(values=values):
-            return "".join(str(v.value) if isinstance(v, ast.Constant) else "x" for v in values)
-        case ast.Constant(value=str(text)) if "\n" in text or "import" in text:
-            return text
-        case _:
-            return None
-
-
-def _started(text: str) -> set[str]:
+def _started(code: str) -> set[str]:
     """What code written out starts, marked or not: the string it is in is marked or not as a whole."""
-    try:
-        return {spelling.split(": ", 1)[1] for spelling in starts(textwrap.dedent(text).replace(OWNED, ""))}
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return set()
+    return {spelling.split(": ", 1)[1] for spelling in starts(code.replace(OWNED, ""))}
 
 
 def test_hands_starts_no_child_but_through_its_spawned_children_or_a_start_marked_with_its_owner() -> None:

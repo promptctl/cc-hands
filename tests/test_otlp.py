@@ -793,7 +793,7 @@ def test_a_collector_that_keeps_refusing_one_signal_is_said_by_the_heartbeat_the
             f"hands is up but the collector at {refusing.url} has not taken all of its traces since"
         )
         assert failing_now.notices == (failing_now.text,)
-        assert main_on_fakes(["--home", str(tmp_path), "status"], processes=table) == 0
+        assert main_on_fakes(["--home", str(tmp_path), "status"], clock=SYSTEM, processes=table) == 0
         assert capsys.readouterr().out.startswith(
             f"hands is up but the collector at {refusing.url} has not taken all of its traces since"
         )

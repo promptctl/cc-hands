@@ -36,9 +36,9 @@ def test_a_command_that_exits_zero_and_one_that_exits_nonzero_each_leave_one_eve
 ) -> None:
     home = Home(tmp_path / "home")
     # No heartbeat: hands has never run here, which `hands status` says by exiting 1.
-    assert main_on_fakes(["--home", str(home.root), "status"]) == 1
+    assert main_on_fakes(["--home", str(home.root), "status"], clock=SYSTEM) == 1
     said = capsys.readouterr().out.rstrip()
-    assert main_on_fakes(["--home", str(home.root), "recall"]) == 0
+    assert main_on_fakes(["--home", str(home.root), "recall"], clock=SYSTEM) == 0
     capsys.readouterr()
 
     status, recall, command = events(home)
@@ -73,7 +73,7 @@ def test_a_status_of_a_daemon_that_is_up_carries_its_heartbeat(
     heartbeat.Heart(home.status, daemon, now, heartbeat.HEARTBEAT, kick_watchdog=lambda: None, clock=SYSTEM).beat(
         "running", None, 1, listening=True, degraded=()
     )
-    assert main_on_fakes(["--home", str(home.root), "status"], processes=processes(Running(daemon))) == 0
+    assert main_on_fakes(["--home", str(home.root), "status"], clock=SYSTEM, processes=processes(Running(daemon))) == 0
     capsys.readouterr()
     [command] = events(home)
     assert (command["outcome"], command["facts"]["exit_code"]) == ("ok", 0)
@@ -88,14 +88,14 @@ def test_a_tmux_status_line_refreshing_writes_nothing_to_the_audit_log(
 ) -> None:
     home = Home(tmp_path / "home")
     for _ in range(3):
-        assert main_on_fakes(["--home", str(home.root), "tmux-status"]) == 0
+        assert main_on_fakes(["--home", str(home.root), "tmux-status"], clock=SYSTEM) == 0
     capsys.readouterr()
     assert not segment(home.audit, 0).exists()
 
 
 def test_arguments_are_on_the_event_as_parsed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     home = Home(tmp_path / "home")
-    assert main_on_fakes(["--home", str(home.root), "recall", "token", "helper", "-n", "3"]) == 0
+    assert main_on_fakes(["--home", str(home.root), "recall", "token", "helper", "-n", "3"], clock=SYSTEM) == 0
     capsys.readouterr()
     [command] = [event for event in events(home) if event["event"] == "hands.command"]
     assert command["facts"] == {
@@ -117,7 +117,7 @@ def test_a_phone_with_no_address_a_phone_reaches_fails_saying_so(
     monkeypatch.setattr(phoneaddress, "tailnet_name", untailed)
     monkeypatch.setattr(phoneaddress, "lan_addresses", list[str])
     home = Home(tmp_path / "home")
-    assert main_on_fakes(["--home", str(home.root), "phone"]) == 1
+    assert main_on_fakes(["--home", str(home.root), "phone"], clock=SYSTEM) == 1
     assert capsys.readouterr().err.endswith("hands: this machine has no address a phone can reach.\n")
     [command] = events(home)
     assert (command["event"], command["outcome"], command["error"]) == (
@@ -137,7 +137,7 @@ def test_a_command_that_raises_is_a_failed_event_with_no_exit_code(
 
     monkeypatch.setattr(cli, "report", full_disk)
     with pytest.raises(OSError, match="No space left"):
-        main_on_fakes(["--home", str(home.root), "status"])
+        main_on_fakes(["--home", str(home.root), "status"], clock=SYSTEM)
     [command] = events(home)
     assert (command["event"], command["outcome"], command["error"]) == (
         "hands.command",
@@ -153,7 +153,9 @@ def test_a_check_says_each_finding_it_exited_on(
     home = Home(tmp_path / "home")
     # Nothing installed, neither hands nor Claude Code, so what the check finds is the same on every machine.
     monkeypatch.setenv("PATH", SYSTEM_PATH)
-    code = main_on_fakes(["--home", str(home.root), "check", "-v"], children_on=Programs({"claude": NOT_THERE}))
+    code = main_on_fakes(
+        ["--home", str(home.root), "check", "-v"], clock=SYSTEM, children_on=Programs({"claude": NOT_THERE})
+    )
     # A finding's indented lines continue the one above them: its mark and step, then what is said of it in full.
     printed = [block.split("\n") for block in re.split(r"\n(?! )", capsys.readouterr().out.rstrip("\n"))]
     # Beside the event of each child the check asked.
@@ -177,7 +179,7 @@ def test_the_home_a_command_ran_on_is_on_its_event_wherever_it_came_from(
 ) -> None:
     home = Home(tmp_path / "home")
     monkeypatch.setenv("HANDS_HOME", str(home.root))
-    assert main_on_fakes(["status"]) == 1
+    assert main_on_fakes(["status"], clock=SYSTEM) == 1
     capsys.readouterr()
     [command] = events(home)
     assert (command["facts"]["home"], command["facts"]["arguments.home"]) == (str(home.root), None)
@@ -198,7 +200,7 @@ def test_a_restart_with_nothing_running_says_what_the_heartbeat_said(
         return answer
 
     monkeypatch.setattr(cli, "detach", detach)
-    assert main_on_fakes(["--home", str(home.root), "restart"]) == 1
+    assert main_on_fakes(["--home", str(home.root), "restart"], clock=SYSTEM) == 1
     capsys.readouterr()
     [command] = events(home)
     assert (command["outcome"], command["facts"]["outcome"]) == (
@@ -218,7 +220,7 @@ def test_a_command_on_a_home_whose_log_cannot_be_made_still_runs(
     sink = logger.add(lambda message: warnings.append(message.record["message"]), level="WARNING")
     try:
         # [LAW:nothing-unseen] a telemetry failure is telemetry: warned of, and the command answers as it would.
-        assert main_on_fakes(["--home", str(home.root), "status"]) == 1
+        assert main_on_fakes(["--home", str(home.root), "status"], clock=SYSTEM) == 1
     finally:
         logger.remove(sink)
         home.root.chmod(0o700)
@@ -251,7 +253,7 @@ def test_a_command_logs_to_every_sink_there_was_before_it_and_leaves_them_as_the
     before = sinks()
     try:
         with patch("hands.daemon.cli.report", warned):
-            assert main_on_fakes(["--home", str(home.root), "status"]) == 0
+            assert main_on_fakes(["--home", str(home.root), "status"], clock=SYSTEM) == 0
         after = sinks()
     finally:
         logger.remove(sink)

@@ -20,9 +20,12 @@ not a layer: whether an outside test proves an adapter, a contract or the assemb
 workflows (below) are cut by what a run costs, not by those layers.
 
 A wait the OS cannot refuse, a `time.sleep` or a timer the loop runs out, stays in the unit layer. `tests/clockwatch.py`
-owns it: a run that sees a module reach the machine's time fails unless the module is in its `TO_MOVE` or its
-`PERMANENT`. One in `TO_MOVE` comes off it by moving onto a `VirtualClock`. One in `PERMANENT` tests hands against a real
-party that runs on the machine's time, with its reason, and a run that collects a test of it not marked `outside` fails.
+owns it, and its docstring says what it charges to whom: a run fails if it charges a module in neither its `TO_MOVE` nor
+its `PERMANENT` a reach of the machine's time, and its summary names what it saw reached as no test's own work, which is
+outside what it proves. One in `TO_MOVE` comes off it by moving onto a `VirtualClock`: struck off, its tests, `outside`
+ones too, run alone with nothing skipped or deselected and pass. One in `PERMANENT` tests hands against a real party that
+runs on the machine's time, or is how the suite reaches one, with its reason, and a run that collects a test of it not
+marked `outside` fails. An entry the watch charged nothing fails only a run of the whole suite, which no make target is.
 
 A test that waits on state another party owns (a sink the code under test fills, a file a child writes, a process that
 exits, a tmux session) is rung by that party and never polls: `ASYNC110` forbids the loop, and a poll is a bet on how long

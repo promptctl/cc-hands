@@ -16,6 +16,7 @@ from fakeparties import main_on_fakes
 from fixtures import pins
 
 from hands.brain import pinned
+from hands.clock import SYSTEM
 from hands.core.session import PinnedClaude
 from hands.sessions.audit import segment
 from hands.sessions.home import Home
@@ -353,13 +354,16 @@ def test_install_brain_says_what_it_did_and_is_one_event_each_time(
     built = PIN.build(platform.machine()).name
     home = Home(tmp_path / "home")
     target = copied(PIN.claude(home.brain), RELEASE)
-    assert main_on_fakes(["--home", str(home.root), "install-brain"], pin=PIN, release=serving(OTHER)) == 0
+    assert (
+        main_on_fakes(["--home", str(home.root), "install-brain"], clock=SYSTEM, pin=PIN, release=serving(OTHER)) == 0
+    )
     assert capsys.readouterr().out == f"already there: Claude Code {VERSION}, the brain's, at {target}\n"
     # A release that cannot be fetched fails the install, saying why.
     target.unlink()
     assert (
         main_on_fakes(
             ["--home", str(home.root), "install-brain"],
+            clock=SYSTEM,
             pin=PIN,
             release=serving(ConnectionRefusedError(61, "Connection refused")),
         )
@@ -372,7 +376,9 @@ def test_install_brain_says_what_it_did_and_is_one_event_each_time(
     )
     # One that fetches says so, and its event why the copy there was not the pin.
     unpinned = f"Claude Code {VERSION}, the brain's, is not installed at {target}: run `hands install-brain`"
-    assert main_on_fakes(["--home", str(home.root), "install-brain"], pin=PIN, release=serving(RELEASE)) == 0
+    assert (
+        main_on_fakes(["--home", str(home.root), "install-brain"], clock=SYSTEM, pin=PIN, release=serving(RELEASE)) == 0
+    )
     assert capsys.readouterr().out == f"fetched: Claude Code {VERSION}, the brain's, at {target}\n"
     # [LAW:nothing-unseen] each install's event: the release it pins, the build of it this Mac runs, where it put it,
     # whether it fetched it, and why.

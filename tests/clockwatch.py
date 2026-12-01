@@ -1,45 +1,51 @@
-"""Which test modules reach the machine's time, ids, and randomness as they run, held to TO_MOVE and PERMANENT.
+"""Which test modules reach the machine's time, ids, and randomness, held to TO_MOVE and PERMANENT.
 
-[LAW:single-enforcer] This is the one check on tests/: a reach is caught by what a test's run calls, not by how its
-source spells the call. What no wrapper sees is taken from the code scan in tests/test_clock_boundary.py, whose own
-tests hold src and the composition roots, which run under no harness: datetime's reads of the wall clock inside its C
-type, a C lock's timed acquire, and code run in another process, written out by a test or a script under fixtures/. A
-reference to a facility taken before the watch installs, as a default argument or a class attribute, escapes both.
+[LAW:single-enforcer] This is the one check on tests/. It charges a reach to an owner it can name without asking the
+stack who called, in one of two ways:
 
-A reach made with a frame of a module under tests/ on the stack is charged to the origin the running code carries: the
-module whose item was running when it, or the task, the thread, or the executor job that makes it, was started, so a
-test is charged for what its helpers wait on; the harness's own code, a hook or a finalizer, is charged to its module. A read the machine's clock makes for hands code, through `SystemClock`,
-is charged to that origin with no such frame. Nothing reads which test runs now, so a thread that outlives its test is
-charged to that test and not to the next.
+- What a module's own code reaches, read from its source by the code scan (tests/clockscan.py), whether or not this run
+  ran it: each read and wait, the machine's clock it hands to hands (`SYSTEM`), and code it writes out for another
+  interpreter. They are charged to that module.
+- What a test's own work does as it runs: each call of a wait in clockscan's `WAITS` handed seconds or a deadline, and
+  every other reach of hands' own `SystemClock`, each by the call the work made and not the waits that call makes in
+  turn. They are charged to the module of the test whose work it is. A test's own work is its call and the setup and
+  teardown of each fixture that serves its module alone, a function's, a class's or the module's, where the watch names
+  the test's module in `OWNER`, and what that work starts in its context, which asyncio's tasks and callbacks,
+  `asyncio.to_thread` and pytest-asyncio's runs of async tests and fixtures copy as they are made.
+
+Outside both, nothing is charged and nothing is proven: a library's read of the clock, a wait `WAITS` does not name, the
+hooks around a test's phases, a package's or the session's fixture, collection, and a thread's work, which starts in a
+context of its own.
+What the watch sees reached there is no test's, and the summary names it by where the run was, so a run that sees a held
+module reach nothing says only that the watch saw none. A wait bound before the watch installs, by a `from time import
+sleep` in a module imported before it, a default argument or a class attribute, escapes the runtime half.
 """
 
+import contextlib
 import contextvars
 import functools
-import os
-import random
-import secrets
-import sys
+import inspect
+import pkgutil
 import threading
-import time
-import uuid
 from collections import defaultdict
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+from collections.abc import Callable, Generator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from types import CodeType
 
 import pytest
-from test_clock_boundary import offenders, reached, written
+from clockscan import WAITS, Place, offenders
+from fixturephases import bracketed
 
 from hands.clock import SystemClock
 
-# The clock's own tests, which prove the adapter against the machine it reads, and the two checks', whose samples
-# reach it: their reaches are the adapter's, not a test's.
+# [LAW:no-ambient-temporal-coupling] exception: the clock's own tests, which prove the adapter against the machine it
+# reads, and the two checks', whose samples reach it: their reaches are the adapter's, not a test's.
 CLOCK_TESTS = ("test_clock.py", "test_clock_boundary.py", "test_clockwatch.py")
 
-# Test modules whose verdict still waits on the machine's time, struck off as each moves onto a VirtualClock it
-# advances. Which facilities a module reaches is not recorded: a library reaches some only on a race, as subprocess's
-# communicate sleeps only while its child still runs, and a module is moved whole or not at all.
+# [LAW:no-ambient-temporal-coupling] exception: test modules whose verdict still waits on the machine's time, struck off as
+# each moves onto a VirtualClock it advances. Which facilities a module reaches is not recorded: a library reaches some
+# only on a race, as subprocess's communicate sleeps only while its child still runs, and a module is moved whole or not
+# at all.
 TO_MOVE = frozenset({
     "conftest.py",
     "fixtures/standin_daemon.py",
@@ -146,11 +152,14 @@ REAL_WHISPER = (
 )
 
 # [LAW:no-ambient-temporal-coupling] exception: test modules that test hands against a real party that runs on the
-# machine's time, each with why a clock the test advances cannot stand in for it. They are never moved, and a run that
-# collects a test of one not marked outside fails: the unit layer would run it, off the watch.
+# machine's time, and the modules the suite reaches one through, each with why a clock the test advances cannot stand in
+# for it. They are never moved, and a run that collects a test of one not marked outside fails: the unit layer would run it,
+# off the watch.
 PERMANENT = {
     "fixtures/brain_dies.py": "it starts a real brain, on the machine's clock its processes run on, as a hands killed outright, and only the kernel's hangup of the real terminal it held ends what it started",
     "test_children_contract_spawned.py": "its programs the OS runs, and SpawnedChildren kills at their limit, on the machine's time",
+    "fetches.py": "it fetches the files the suite runs on from the network before any test, and says how long each took by the machine's clock",
+    "pinnedbrain.py": REAL_CLAUDE_CODE,
     "test_deskdriver_models.py": "Smart Turn's own code reads the machine's time as it takes audio",
     "test_launchservices_lsappinfo.py": "it reads the app in front from the real lsappinfo, a child that runs in real time, so only the machine's time ends its limit on one that hangs",
     "test_pages.py": REAL_CHROME,
@@ -165,56 +174,62 @@ PERMANENT = {
     "test_whisper_takes.py": REAL_WHISPER,
 }  # fmt: skip
 
-# Facilities the code scan finds in tests/, as it names them.
-SCANNED = frozenset(
-    {
-        "datetime.datetime.now()",
-        "datetime.datetime.utcnow()",
-        "datetime.datetime.today()",
-        "datetime.date.today()",
-        ".acquire(timeout=)",
-        ".acquire(seconds)",
-        ".get(timeout=)",
-    }
+# Each of SystemClock's methods: a reach whatever it is handed, but a wait `WAITS` says it was handed no seconds for.
+CLOCK = frozenset(
+    f"hands.clock.SystemClock.{name}"
+    for name, method in vars(SystemClock).items()
+    if inspect.isfunction(method) and not name.startswith("_")
 )
 
-# The machine's time, ids, and randomness, each read by the module function a test or a library calls.
-FACILITIES: dict[str, tuple[object, tuple[str, ...]]] = {
-    "time": (time, ("monotonic", "monotonic_ns", "time", "time_ns", "sleep", "perf_counter", "perf_counter_ns", "process_time", "process_time_ns", "thread_time", "thread_time_ns", "clock_gettime", "clock_gettime_ns", "localtime", "gmtime", "ctime", "asctime", "strftime")),
-    "os": (os, ("urandom",)),
-    "uuid": (uuid, ("uuid1", "uuid4")),
-    "secrets": (secrets, ("token_bytes", "token_hex", "token_urlsafe", "choice", "randbelow", "randbits")),
-    "random": (random, ("random", "uniform", "triangular", "randint", "randrange", "choice", "choices", "shuffle", "sample", "getrandbits", "randbytes", "gauss", "normalvariate", "lognormvariate", "expovariate", "vonmisesvariate", "gammavariate", "betavariate", "paretovariate", "weibullvariate", "binomialvariate")),
-}  # fmt: skip
 
-# Functions that read the machine's time only when not handed one: how many arguments they take before it.
-GIVEN = {"time.localtime": 0, "time.gmtime": 0, "time.ctime": 0, "time.asctime": 0, "time.strftime": 1}
+@dataclass(frozen=True)
+class Own:
+    """A test's own work, or a fixture's that serves its module alone, charged to that module."""
 
-# Waits handed their seconds at a place or by a keyword, which wait on none when handed none: a sleep of none is a yield.
-POLLED = {
-    "time.sleep": (0, "secs"),
-    "threading.Timer": (1, "interval"),
-    "SystemClock.sleep": (1, "seconds"),
-    "SystemClock.sleep_blocking": (1, "seconds"),
-    "SystemClock.take": (2, "seconds"),
-}
+    module: str
 
-# Waits handed a timeout, each with the place its timeout is passed: one reach when it waits, and none when it polls with
-# a timeout of none, whatever clock it reads inside, as a Semaphore's reads Python's even to poll, which is how a thread
-# pool asks whether a worker is idle. Every `acquire(timeout=)` of a Lock or an RLock is the scan's: they are C types no
-# attribute reaches.
-TIMED: dict[str, tuple[type, str, int, str]] = {
-    "threading.Event.wait": (threading.Event, "wait", 0, "timeout"),
-    "threading.Condition.wait": (threading.Condition, "wait", 0, "timeout"),
-    "threading.Semaphore.acquire": (threading.Semaphore, "acquire", 1, "timeout"),
-    "threading.Thread.join": (threading.Thread, "join", 0, "timeout"),
-}  # fmt: skip
 
-ORIGIN: contextvars.ContextVar[str] = contextvars.ContextVar("clockwatch.origin")
+@dataclass(frozen=True)
+class Harness:
+    """Work the run does that is no test's own, charged to no one and named by where the run was doing it."""
+
+    where: str
+
+
+# Work outside every test's phases: collection, a session's start and end, and a thread's, which starts in a context of
+# its own.
+UNPHASED = Harness("outside every test's phases, or on a thread")
+
+# Whose work runs here, named as that work starts.
+OWNER = contextvars.ContextVar[Own | Harness]("clockwatch.owner", default=UNPHASED)
+
+# The scopes a fixture serves one module's tests alone at, set up and torn down for them: a package's or the session's is
+# shared by every module that asks for it.
+ONE_MODULE = ("function", "class", "module")
+
+
+@contextlib.contextmanager
+def owning(owner: Own | Harness) -> Generator[None]:
+    """Work run here, and what it starts in its context, as `owner`'s."""
+    token = OWNER.set(owner)
+    try:
+        yield
+    finally:
+        OWNER.reset(token)
+
+
+class _Within(threading.local):
+    """Whether this thread is inside a call of a wait the watch stands in for: the thread's, not a context's, as a task a
+    call makes runs once the call has returned."""
+
+    wait = False
+
+
+_WITHIN = _Within()
 
 
 class Watch:
-    """The record of one run: each module under `tests` with the facilities its run reached."""
+    """The record of one run: each module under `tests` with what it was charged, and what was reached as no test's."""
 
     def __init__(
         self,
@@ -232,196 +247,109 @@ class Watch:
         # Each module held for good with the tests collected from it that are not marked outside, which the unit layer runs.
         self.unmarked: defaultdict[str, list[str]] = defaultdict(list)
         self._patch = patch
-        self._originals: dict[int, Callable[..., object]] = {}
-        self._within = threading.local()
         self.record: defaultdict[str, set[str]] = defaultdict(set)
-        self._modules: dict[str, str | None] = {}
+        # [LAW:nothing-unseen] what was reached as no test's own work, by where the run was: outside what the watch proves,
+        # and named for it.
+        self.unowned: defaultdict[str, set[str]] = defaultdict(set)
+        self.new: dict[str, set[str]] = {}
+        self.stale: set[str] = set()
         self._ran: set[str] = set()
-        # The code of every test and fixture an item has run: what pytest enters tests/ through for a test.
-        self._tests: set[CodeType] = set()
         self._skipped = False
         self._deselected = False
 
-    def _module(self, filename: str) -> str | None:
-        """The module `filename` is, relative to tests/; "" for a file outside it, and this one, that a test may have
-        called into; None for pytest's and pluggy's, below which no test frame lies, since pytest calls every test."""
-        if filename not in self._modules:
-            path = real(Path(filename))
-            self._modules[filename] = (
-                path.relative_to(self.tests).as_posix() if path.is_relative_to(self.tests) and path != real(Path(__file__))
-                else None if {"_pytest", "pluggy"} & set(path.parts) else ""
-            )  # fmt: skip
-        return self._modules[filename]
+    def _of(self, path: Path) -> str | None:
+        """The module at `path`, relative to tests/; None for one outside it.
 
-    def _of(self, item: pytest.Item) -> str | None:
-        """The module `item` was collected from, relative to tests/; None for one outside it."""
-        path = real(item.path)
+        [LAW:one-source-of-truth] every path the watch compares is resolved, so a checkout a run reaches through a symlink,
+        by the paths it names or by its --rootdir, is one checkout, spelled as each is."""
+        path = path.resolve()
         return path.relative_to(self.tests).as_posix() if path.is_relative_to(self.tests) else None
 
-    def _entered(self) -> tuple[str, bool] | None:
-        """The innermost frame's module under tests/, and whether the code it runs in is the harness's: entered from
-        pytest's own frame directly through anything but a test or a fixture of the item's own, as a hook or a finalizer
-        is. A task or a thread, entered from the event loop or the thread's start, is the code that started it. None
-        with no frame under tests/."""
-        frame, innermost, harness = sys._getframe(), "", False
-        while frame is not None and (module := self._module(frame.f_code.co_filename)) is not None:
-            if module:
-                innermost = innermost or module
-                caller = frame.f_back
-                harness = (
-                    caller is not None
-                    and self._module(caller.f_code.co_filename) is None
-                    and frame.f_code not in self._tests
-                )
-            frame = frame.f_back
-        return (innermost, harness) if innermost else None
+    def _reached(self, facility: str) -> None:
+        """A reach of `facility` charged to the test whose own work runs here, or recorded as the harness's."""
+        match OWNER.get():
+            case Own(module=module):
+                if module not in CLOCK_TESTS:
+                    self.record[module].add(facility)
+            case Harness(where=where):
+                self.unowned[where].add(facility)
 
-    def _charged(self, carried: bool) -> str | None:
-        """The module a reach is charged to: with a frame under tests/ on the stack, the origin, unless the harness
-        makes it, or no item runs, as a module's code runs as it is collected: then the innermost such frame's module.
-        With none, the origin if `carried`, else none."""
-        if (entered := self._entered()) is None:
-            return ORIGIN.get(None) if carried else None
-        innermost, harness = entered
-        return innermost if harness else ORIGIN.get(innermost)
-
-    def _through(
-        self,
-        facility: str,
-        charged: Callable[[], str | None],
-        function: Callable[..., object],
-        /,
-        *args: object,
-        **kwargs: object,
-    ) -> object:
-        """`function` called, as a reach of `facility` by the module `charged` names unless it is made inside another
-        facility: a uuid4 reads os.urandom and an Event's wait a Condition's, and the reach is the call the test made,
-        not its parts. Only the outer call walks the stack."""
-        outer = not getattr(self._within, "facility", False)
-        if outer and (module := charged()) is not None and module not in CLOCK_TESTS:
-            self.record[module].add(facility)
-        self._within.facility = True
-        try:
-            return function(*args, **kwargs)
-        finally:
-            self._within.facility = not outer
-
-    def wrap(self, facility: str, function: Callable[..., object], carried: bool) -> Callable[..., object]:
-        """`function`, recording each call as a reach of `facility`: by a test frame alone, or, `carried`, by the
-        origin the running code carries when no test frame is on the stack."""
-
-        given, polled = GIVEN.get(facility), POLLED.get(facility)
+    def wrap(
+        self, facility: str, function: Callable[..., object], place: Place | None, called_on: int
+    ) -> Callable[..., object]:
+        """`function`, each call a reach of `facility` but a wait handed no seconds at `place`; its first `called_on`
+        arguments are the instance it is called on."""
 
         @functools.wraps(function)
         def reached(*args: object, **kwargs: object) -> object:
-            reads = (given is None or len(args) <= given or args[given] is None) and (
-                polled is None or (args[polled[0]] if len(args) > polled[0] else kwargs.get(polled[1])) != 0
-            )
-            return self._through(
-                facility,
-                functools.partial(self._charged, carried) if reads else lambda: None,
-                function,
-                *args,
-                **kwargs,
-            )
+            # [LAW:single-enforcer] the reach is the call the work made: a wait the watch stands in for, made inside
+            # another, is that one's.
+            if _WITHIN.wait:
+                return function(*args, **kwargs)
+            if place is None or place.waits(place.handed(args[called_on:], kwargs)):
+                self._reached(facility)
+            _WITHIN.wait = True
+            try:
+                return function(*args, **kwargs)
+            finally:
+                _WITHIN.wait = False
 
+        # [LAW:types-are-the-program] a coroutine function's stand-in is one too, as asyncio and mock ask of it.
+        if inspect.iscoroutinefunction(function):
+            inspect.markcoroutinefunction(reached)
         return reached
 
-    def timed(self, facility: str, method: Callable[..., object], at: int, keyword: str) -> Callable[..., object]:
-        """`method`, recording each call given a timeout as a reach of `facility`."""
-
-        @functools.wraps(method)
-        def waited(owner: object, *args: object, **kwargs: object) -> object:
-            timeout = args[at] if len(args) > at else kwargs.get(keyword)
-            # A wait of no seconds is a poll, as a sleep of none is a yield: it waits on no time.
-            waits = isinstance(timeout, int | float) and timeout > 0
-            return self._through(
-                facility,
-                functools.partial(self._charged, False) if waits else lambda: None,
-                method,
-                owner,
-                *args,
-                **kwargs,
-            )
-
-        return waited
-
-    def carrying(self, run: Callable[..., object]) -> Callable[..., object]:
-        """`run`, made to carry the origin of the code that starts it, wherever it runs, and nothing else of its context:
-        a thread starts in an empty one, as it does unwatched."""
-        context = contextvars.Context()
-        if (origin := self._charged(carried=True)) is not None:
-            context.run(ORIGIN.set, origin)
-        return functools.partial(context.run, run)
-
     def install(self) -> None:
-        patch, originals = self._patch, self._originals
-        for name, (module, functions) in FACILITIES.items():
-            for function in functions:
-                original = getattr(module, function)
-                originals[id(original)] = self.wrap(f"{name}.{function}", original, carried=False)
-                patch.setattr(module, function, originals[id(original)])
-        for method in ("now", "wall", "sleep", "call_at", "timeout", "token", "uuid", "sleep_blocking", "take"):
-            patch.setattr(
-                SystemClock, method, self.wrap(f"SystemClock.{method}", getattr(SystemClock, method), carried=True)
+        for facility in WAITS.keys() | CLOCK:
+            target = pkgutil.resolve_name(facility)
+            # A class waits as it is made.
+            holder, _, attribute = facility.rpartition(".")
+            owner, attribute = (
+                (target, "__init__") if inspect.isclass(target) else (pkgutil.resolve_name(holder), attribute)
             )
-        for facility, (owner, method, at, keyword) in TIMED.items():
-            patch.setattr(owner, method, self.timed(facility, getattr(owner, method), at, keyword))
-        timer = threading.Timer.__init__
-        patch.setattr(threading.Timer, "__init__", self.wrap("threading.Timer", timer, carried=False))
-        start = threading.Thread.start
-
-        def started(thread: threading.Thread) -> None:
-            # The instance's run, which a subclass's override is, made to carry the origin of the code starting it.
-            thread.run = self.carrying(thread.run)
-            start(thread)
-
-        patch.setattr(threading.Thread, "start", started)
-        submit = ThreadPoolExecutor.submit
-
-        def submitted(
-            pool: ThreadPoolExecutor, fn: Callable[..., object], /, *args: object, **kwargs: object
-        ) -> Future[object]:
-            return submit(pool, self.carrying(fn), *args, **kwargs)
-
-        patch.setattr(ThreadPoolExecutor, "submit", submitted)
-
-    def rebind(self) -> None:
-        """Every module attribute bound to a facility by `from time import monotonic` and its like, bound to its wrapper."""
-        for module in [module for module in list(sys.modules.values()) if hasattr(module, "__dict__")]:
-            for name, value in list(vars(module).items()):
-                if (wrapper := self._originals.get(id(value))) is not None and value is not wrapper:
-                    self._patch.setattr(module, name, wrapper)
-
-    @pytest.hookimpl(tryfirst=True)
-    def pytest_collection_finish(self, session: pytest.Session) -> None:
-        self.rebind()
+            # A function a class holds is called on its instance first.
+            self._patch.setattr(
+                owner,
+                attribute,
+                self.wrap(facility, getattr(owner, attribute), WAITS.get(facility), int(inspect.isclass(owner))),
+            )
 
     @pytest.hookimpl(wrapper=True)
-    def pytest_runtest_protocol(self, item: pytest.Item) -> Generator[None, object, object]:
-        if (module := self._of(item)) is None:
+    def pytest_runtest_setup(self, item: pytest.Item) -> Generator[None, object, object]:
+        with owning(Harness(f"setting up {item.nodeid.partition('::')[0]}")):
             return (yield)
-        self._ran.add(module)
-        if isinstance(item, pytest.Function):
-            functions: list[Callable[..., object]] = [item.function]
-            # A fixture of a wider scope is set up and torn down for whichever test comes first or last: the harness's.
-            functions += (
-                definition.func
-                for definitions in item._fixtureinfo.name2fixturedefs.values()
-                for definition in definitions
-                if definition.scope == "function"
-            )
-            self._tests.update(code for function in functions for code in layers(function))
-        token = ORIGIN.set(module)
-        try:
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_call(self, item: pytest.Item) -> Generator[None, object, object]:
+        # [LAW:single-enforcer] a test's own work is named here, and at the setup and teardown of the fixtures that serve
+        # its module alone, and nowhere else.
+        module = self._of(item.path)
+        if module is not None:
+            self._ran.add(module)
+        with owning(Own(module) if module is not None else UNPHASED):
             return (yield)
-        finally:
-            ORIGIN.reset(token)
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_teardown(self, item: pytest.Item) -> Generator[None, object, object]:
+        with owning(Harness(f"tearing down {item.nodeid.partition('::')[0]}")):
+            return (yield)
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_fixture_setup(
+        self, fixturedef: pytest.FixtureDef[object], request: pytest.FixtureRequest
+    ) -> Generator[None, object, object]:
+        module = self._of(request.path) if fixturedef.scope in ONE_MODULE else None
+        owner = (
+            Own(module)
+            if module is not None
+            else Harness(f"the {fixturedef.scope}-scoped fixture {fixturedef.argname}")
+        )
+        return (yield from bracketed(fixturedef, lambda _when: owning(owner)))
 
     def pytest_itemcollected(self, item: pytest.Item) -> None:
         # [LAW:single-enforcer] which tests need the outside is the layer's to say, by the one predicate it selects on, asked
         # of every test collected, a layer's run deselecting it or not: one the unit layer runs is off the watch with its module.
-        if (module := self._of(item)) is not None and module in self.permanent and not self.outside(item):
+        if (module := self._of(item.path)) is not None and module in self.permanent and not self.outside(item):
             self.unmarked[module].append(item.nodeid)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
@@ -436,11 +364,9 @@ class Watch:
         # The whole suite ran when every test module did, each test in it neither skipped nor deselected.
         modules = {path.relative_to(self.tests).as_posix() for path in self.tests.rglob("test_*.py")}
         whole = session.exitstatus == 0 and not self._skipped and not self._deselected and modules <= self._ran
-        for module, found in scanned(self.tests).items():
+        for module, found in offenders(self.tests, (*CLOCK_TESTS, Path(__file__).name)).items():
             self.record[module] |= found
-        self.new, self.stale = verdict(
-            {module: found for module, found in dict(self.record).items() if found}, self.held, whole
-        )
+        self.new, self.stale = verdict(self.record, self.held, whole)
         # Only a run that would pass fails for the watch: an interrupted or empty one keeps its own status.
         if (self.new or self.stale or self.unmarked) and session.exitstatus == pytest.ExitCode.OK:
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
@@ -453,21 +379,22 @@ class Watch:
             for module, facilities in sorted(self.new.items()):
                 terminalreporter.line(f"{module}: {sorted(facilities)}")
         if self.stale:
-            terminalreporter.section("in TO_MOVE or PERMANENT, never reached the machine's time", red=True)
+            terminalreporter.section(
+                "in TO_MOVE or PERMANENT, reached nothing the watch sees of the machine's time (tests/clockwatch.py)",
+                red=True,
+            )
             terminalreporter.line(", ".join(sorted(self.stale)))
         if self.unmarked:
             terminalreporter.section("in PERMANENT, not marked outside (tests/clockwatch.py)", red=True)
             for module, tests in sorted(self.unmarked.items()):
                 terminalreporter.line(f"{module}, held for good: {self.permanent[module]}")
                 terminalreporter.line("\n".join(tests))
-
-
-def real(path: Path) -> Path:
-    """`path` with each symlink in it followed; the name of code with no file, as "<string>" is, is no path, and stays.
-
-    [LAW:one-source-of-truth] every path the watch compares is this one's, so a checkout a run reaches through a symlink,
-    by the paths it names or by its --rootdir, is one checkout, spelled as each is."""
-    return path.resolve() if path.is_absolute() else path
+        if self.unowned:
+            terminalreporter.section(
+                "reached as no test's own work, outside what the watch proves (tests/clockwatch.py)"
+            )
+            for where, facilities in sorted(self.unowned.items()):
+                terminalreporter.line(f"{where}: {sorted(facilities)}")
 
 
 def verdict(record: dict[str, set[str]], held: frozenset[str], whole: bool) -> tuple[dict[str, set[str]], set[str]]:
@@ -479,30 +406,6 @@ def verdict(record: dict[str, set[str]], held: frozenset[str], whole: bool) -> t
     ) if whole else set()
 
 
-def layers(function: Callable[..., object]) -> Iterator[CodeType]:
-    """The code of `function` and of each function it wraps: pytest calls a decorated test's outermost layer."""
-    layer: object = function
-    while layer is not None:
-        if isinstance(code := getattr(layer, "__code__", None), CodeType):
-            yield code
-        layer = getattr(layer, "__wrapped__", None)
-
-
-@functools.cache
-def scanned(tests: Path) -> dict[str, set[str]]:
-    """What each module under `tests` reaches that no wrapper sees: the scan's facilities in its own code, and any in
-    code run in another process, written out by it or, a script under fixtures/, itself."""
-    exempt = (*CLOCK_TESTS, Path(__file__).name)
-    found = {module: facilities & SCANNED for module, facilities in offenders(tests, exempt).items()}
-    for path in tests.rglob("*.py"):
-        if (module := path.relative_to(tests).as_posix()) not in exempt:
-            source = path.read_text()
-            found.setdefault(module, set()).update(
-                written(source) | (reached(source) if module.startswith("fixtures/") else set())
-            )
-    return {module: facilities for module, facilities in found.items() if facilities}
-
-
 def register(
     config: pytest.Config, to_move: frozenset[str], permanent: Mapping[str, str], outside: Callable[[pytest.Item], bool]
 ) -> None:
@@ -512,6 +415,6 @@ def register(
         raise pytest.UsageError(f"held both to move and for good (tests/clockwatch.py): {both}")
     patch = pytest.MonkeyPatch()
     config.add_cleanup(patch.undo)
-    watch = Watch(real(config.rootpath / "tests"), patch, to_move, permanent, outside)
+    watch = Watch((config.rootpath / "tests").resolve(), patch, to_move, permanent, outside)
     watch.install()
     config.pluginmanager.register(watch, "clockwatch")

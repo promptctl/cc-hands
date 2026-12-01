@@ -368,6 +368,7 @@ def test_the_daemons_run_starts_with_the_keychains_token_in_the_environment_the_
     assert (
         main_on_fakes(
             ["--home", str(tmp_path / "home"), "run"],
+            clock=SYSTEM,
             children_on=Programs({"security": exited(0, b"from-the-keychain\n")}),
         )
         == 0
@@ -378,12 +379,12 @@ def test_the_daemons_run_starts_with_the_keychains_token_in_the_environment_the_
 def test_a_command_but_the_run_reads_no_keychain(tmp_path: Path) -> None:
     # Children that stand in for no program: a `security` asked is the test's failure.
     children = Programs()
-    assert main_on_fakes(["--home", str(tmp_path / "home"), "status"], children_on=children) == 1
+    assert main_on_fakes(["--home", str(tmp_path / "home"), "status"], clock=SYSTEM, children_on=children) == 1
     assert children.asked == []
 
 
 def test_help_reads_no_keychain() -> None:
     children = Programs()
     with pytest.raises(SystemExit):
-        main_on_fakes(["--help"], children_on=children)
+        main_on_fakes(["--help"], clock=SYSTEM, children_on=children)
     assert children.asked == []

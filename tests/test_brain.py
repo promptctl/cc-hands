@@ -2246,7 +2246,7 @@ def test_hands_login_sets_a_new_brain_home_up_with_its_settings_then_claude_code
     monkeypatch.setenv("PATH", f"{shim.parent}:{os.environ['PATH']}")
     home = tmp_path / "home"
     brain_pin = pin(home / "brain", fake_claude)
-    assert main_on_fakes(["--home", str(home), "login"], pin=brain_pin, children_on=SpawnedChildren) == 0
+    assert main_on_fakes(["--home", str(home), "login"], clock=SYSTEM, pin=brain_pin, children_on=SpawnedChildren) == 0
     brain = home / "brain"
     assert json.loads((brain / "settings.json").read_text()) == {
         "syncClaudeAiSkills": False,
@@ -2291,7 +2291,9 @@ def test_hands_login_on_a_brain_home_logs_it_in_again_leaving_its_settings_as_th
     brain = tmp_path / "brain"
     said = b'{"permissions": {"allow": ["Bash(lit:*)"], "defaultMode": "acceptEdits"},\n "syncClaudeAiSkills": false, "syncClaudeAiPlugins": false}'
     onboard(brain, said)
-    assert main_on_fakes(["--home", str(tmp_path), "login"], pin=brain_pin, children_on=SpawnedChildren) == 0
+    assert (
+        main_on_fakes(["--home", str(tmp_path), "login"], clock=SYSTEM, pin=brain_pin, children_on=SpawnedChildren) == 0
+    )
     assert (brain / "settings.json").read_bytes() == said
     assert json.loads((brain / "login.json").read_text())["argv"] == ["auth", "login", "--claudeai"]
     assert capsys.readouterr().out.splitlines() == [
@@ -2319,7 +2321,9 @@ def test_hands_login_on_a_brain_home_claude_code_never_finished_its_first_run_on
     # What `claude auth status` leaves, asked by a `hands run` before any `hands login`: its state, and no onboarding.
     brain = tmp_path / "brain"
     (brain / ".claude.json").write_text("{}")
-    assert main_on_fakes(["--home", str(tmp_path), "login"], pin=brain_pin, children_on=SpawnedChildren) == 0
+    assert (
+        main_on_fakes(["--home", str(tmp_path), "login"], clock=SYSTEM, pin=brain_pin, children_on=SpawnedChildren) == 0
+    )
     assert json.loads((brain / "login.json").read_text())["argv"] == ["--setting-sources", "user"]
     assert isinstance(configdir.runnable(configdir.read(brain, brain_pin, UNMANAGED)), Runnable)
     assert logins(tmp_path) == [
@@ -2342,7 +2346,9 @@ def test_hands_login_on_a_brain_home_whose_directory_claude_code_was_never_told_
     monkeypatch.setenv("LOGGED_IN", "0")
     # Onboarded, then quit at the trust screen: the brain would start on that screen.
     onboard(tmp_path / "brain", trusted=False)
-    assert main_on_fakes(["--home", str(tmp_path), "login"], pin=brain_pin, children_on=SpawnedChildren) == 0
+    assert (
+        main_on_fakes(["--home", str(tmp_path), "login"], clock=SYSTEM, pin=brain_pin, children_on=SpawnedChildren) == 0
+    )
     assert json.loads((tmp_path / "brain" / "login.json").read_text())["argv"] == ["--setting-sources", "user"]
     assert logins(tmp_path)[0][1]["first_run"] == f"{(tmp_path / 'brain' / 'cwd').resolve()} untrusted"
 
@@ -2354,7 +2360,9 @@ def test_hands_login_on_a_brain_home_whose_state_claude_code_cannot_have_written
     monkeypatch.setenv("LOGGED_IN", "0")
     onboard(tmp_path / "brain")
     (tmp_path / "brain" / ".claude.json").write_text("[]")
-    assert main_on_fakes(["--home", str(tmp_path), "login"], pin=brain_pin, children_on=SpawnedChildren) == 0
+    assert (
+        main_on_fakes(["--home", str(tmp_path), "login"], clock=SYSTEM, pin=brain_pin, children_on=SpawnedChildren) == 0
+    )
     assert json.loads((tmp_path / "brain" / "login.json").read_text())["argv"] == ["--setting-sources", "user"]
     assert str(logins(tmp_path)[0][1]["first_run"]).startswith(f"{tmp_path / 'brain' / '.claude.json'} unreadable: ")
 
@@ -2369,7 +2377,9 @@ def test_hands_login_whose_first_run_was_quit_before_its_last_screen_exits_1_say
 ) -> None:
     monkeypatch.setenv("LOGGED_IN", "0")
     monkeypatch.setenv("LOGIN_UNANSWERED", "1")
-    assert main_on_fakes(["--home", str(tmp_path), "login"], pin=brain_pin, children_on=SpawnedChildren) == 1
+    assert (
+        main_on_fakes(["--home", str(tmp_path), "login"], clock=SYSTEM, pin=brain_pin, children_on=SpawnedChildren) == 1
+    )
     assert (
         capsys.readouterr().err
         == f"hands login: the brain has not been through Claude Code's first screens (no {tmp_path / 'brain' / '.claude.json'}): `hands login` answers them\n"
@@ -2380,7 +2390,7 @@ def test_hands_login_on_a_brain_whose_settings_would_sync_its_accounts_skills_ru
     tmp_path: Path, fake_claude: Path, capsys: pytest.CaptureFixture[str], brain_pin: pinned.Pin
 ) -> None:
     onboard(tmp_path / "brain", b'{"permissions": {"defaultMode": "default"}}')
-    assert main_on_fakes(["--home", str(tmp_path), "login"], pin=brain_pin) == 1
+    assert main_on_fakes(["--home", str(tmp_path), "login"], clock=SYSTEM, pin=brain_pin) == 1
     assert not (tmp_path / "brain" / "login.json").exists()
     assert "its account's syncClaudeAiSkills and syncClaudeAiPlugins" in capsys.readouterr().err
 
@@ -2391,9 +2401,13 @@ def test_hands_login_after_a_first_run_that_failed_runs_it_again(
 ) -> None:
     monkeypatch.setenv("LOGGED_IN", "0")
     monkeypatch.setenv("LOGIN_EXIT", "130")
-    assert main_on_fakes(["--home", str(tmp_path), "login"], pin=brain_pin, children_on=SpawnedChildren) == 1
+    assert (
+        main_on_fakes(["--home", str(tmp_path), "login"], clock=SYSTEM, pin=brain_pin, children_on=SpawnedChildren) == 1
+    )
     monkeypatch.delenv("LOGIN_EXIT")
-    assert main_on_fakes(["--home", str(tmp_path), "login"], pin=brain_pin, children_on=SpawnedChildren) == 0
+    assert (
+        main_on_fakes(["--home", str(tmp_path), "login"], clock=SYSTEM, pin=brain_pin, children_on=SpawnedChildren) == 0
+    )
     assert json.loads((tmp_path / "brain" / "login.json").read_text())["argv"] == ["--setting-sources", "user"]
     assert [outcome for outcome, _ in logins(tmp_path)] == ["failed", "ok"]
 
@@ -2402,7 +2416,7 @@ def test_hands_login_on_a_brain_path_that_is_no_directory_exits_1_saying_so(
     tmp_path: Path, fake_claude: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (tmp_path / "brain").write_text("")
-    assert main_on_fakes(["--home", str(tmp_path), "login"]) == 1
+    assert main_on_fakes(["--home", str(tmp_path), "login"], clock=SYSTEM) == 1
     assert capsys.readouterr().err.startswith(f"hands login: [Errno 17] File exists: '{tmp_path / 'brain'}'")
 
 
@@ -2417,7 +2431,10 @@ def test_hands_login_console_logs_a_brain_in_with_an_anthropic_console_key(
     monkeypatch.setenv("LOGGED_IN", "0")
     onboard(tmp_path / "brain")
     assert (
-        main_on_fakes(["--home", str(tmp_path), "login", "--console"], pin=brain_pin, children_on=SpawnedChildren) == 0
+        main_on_fakes(
+            ["--home", str(tmp_path), "login", "--console"], clock=SYSTEM, pin=brain_pin, children_on=SpawnedChildren
+        )
+        == 0
     )
     assert json.loads((tmp_path / "brain" / "login.json").read_text())["argv"] == ["auth", "login", "--console"]
     assert (
@@ -2461,7 +2478,9 @@ def test_hands_login_that_leaves_the_brain_on_another_login_than_asked_exits_1_n
     # A token its settings.json sets ahead of the plan `claude auth login` made.
     monkeypatch.setenv("AUTH_METHOD", "oauth_token")
     onboard(tmp_path / "brain")
-    assert main_on_fakes(["--home", str(tmp_path), "login"], pin=brain_pin, children_on=SpawnedChildren) == 1
+    assert (
+        main_on_fakes(["--home", str(tmp_path), "login"], clock=SYSTEM, pin=brain_pin, children_on=SpawnedChildren) == 1
+    )
     assert (
         capsys.readouterr().err
         == "hands login: the brain holds a token (oauth_token), not the claude.ai login asked for\n"
@@ -2485,7 +2504,10 @@ def test_hands_login_on_a_brain_whose_settings_set_a_key_claude_code_never_asked
         f"the API key {brain / 'settings.json'} sets unanswered",
     )
     assert (
-        main_on_fakes(["--home", str(tmp_path), "login", "--console"], pin=brain_pin, children_on=SpawnedChildren) == 0
+        main_on_fakes(
+            ["--home", str(tmp_path), "login", "--console"], clock=SYSTEM, pin=brain_pin, children_on=SpawnedChildren
+        )
+        == 0
     )
     assert json.loads((brain / "login.json").read_text())["argv"] == ["--setting-sources", "user"]
     assert configdir.unanswered(configdir.read(brain, brain_pin, UNMANAGED)) == ()
@@ -2518,7 +2540,9 @@ def test_hands_login_that_claude_code_fails_exits_1_saying_so(
     monkeypatch.setenv("LOGIN_EXIT", "3")
     if onboarded:
         onboard(tmp_path / "brain")
-    assert main_on_fakes(["--home", str(tmp_path), "login"], pin=brain_pin, children_on=SpawnedChildren) == 1
+    assert (
+        main_on_fakes(["--home", str(tmp_path), "login"], clock=SYSTEM, pin=brain_pin, children_on=SpawnedChildren) == 1
+    )
     assert capsys.readouterr().err == f"hands login: {said}\n"
     assert logins(tmp_path) == [("failed", {"asked": "claudeai", "settings_written": not onboarded})]
     # The command fails saying why, in the words it said it.

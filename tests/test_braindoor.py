@@ -7,10 +7,10 @@ from conftest import new_sessions
 from served import every_act, served_tools
 
 from hands.brain.usage import Usage
-from hands.clock import SYSTEM
 from hands.core.playback import Labelled
 from hands.core.session import SessionId
 from hands.sessions.home import Home
+from hands.virtualclock import VirtualClock
 from hands.voice.braindoor import BrainDoor, Part, brain_door, defaulting_to_focus
 from hands.voice.modelswitch import Switch, Switches
 from hands.voice.player import Player
@@ -22,7 +22,7 @@ from hands.voice.tools import usage_tool
 def test_the_acts_are_the_brains_tools_but_the_voices_own_and_none_says_what_only_a_voice_turn_does(
     tmp_path: Path,
 ) -> None:
-    sessions, home = new_sessions(clock=SYSTEM), Home(tmp_path)
+    sessions, home = new_sessions(clock=VirtualClock()), Home(tmp_path)
     acts = every_act(sessions, home)
     turn = brain_door(
         sessions,
@@ -54,7 +54,7 @@ def test_a_voice_turn_refuses_a_part_for_an_act_it_is_not_served(tmp_path: Path)
 async def test_every_tool_a_voice_turn_serves_plays_the_working_cue_as_it_is_called_but_staying_silent(
     tmp_path: Path,
 ) -> None:
-    sessions, home = new_sessions(clock=SYSTEM), Home(tmp_path)
+    sessions, home = new_sessions(clock=VirtualClock()), Home(tmp_path)
     cued: list[str] = []
     turn = brain_door(
         sessions,
@@ -93,10 +93,10 @@ def test_a_voice_turn_refuses_an_act_named_as_one_of_its_own_tools(tmp_path: Pat
         return {}
 
     turn = brain_door(
-        new_sessions(clock=SYSTEM),
+        new_sessions(clock=VirtualClock()),
         Home(tmp_path),
         Player(lambda _entry: None),
-        Refocus(new_sessions(clock=SYSTEM), Home(tmp_path), lambda _entry: None),
+        Refocus(new_sessions(clock=VirtualClock()), Home(tmp_path), lambda _entry: None),
         lambda: None,
         Switches(Player(lambda _entry: None)),
     )

@@ -9,6 +9,7 @@ from typing import get_args
 import pytest
 from fakeparties import main_on_fakes
 
+from hands.clock import SYSTEM
 from hands.core.effects import (
     Allow,
     AllowWith,
@@ -225,7 +226,7 @@ def test_hands_recall_prints_one_line_a_moment_in_local_time_and_records_what_it
 ) -> None:
     home = Home(tmp_path)
     times = written(home, [Transcribed("drop the\ntoken helper"), Transcribed("something else")])
-    assert main_on_fakes(["--home", str(tmp_path), "recall", "token"]) == 0
+    assert main_on_fakes(["--home", str(tmp_path), "recall", "token"], clock=SYSTEM) == 0
     assert (
         capsys.readouterr().out
         == f"The log reaches back to {times[0].astimezone():%a %d %b %H:%M}.\n{times[0].astimezone():%a %d %b %H:%M} user: drop the token helper\n"
@@ -247,7 +248,7 @@ def test_hands_recall_prints_one_line_a_moment_in_local_time_and_records_what_it
 def test_hands_recall_on_a_home_with_no_log_says_so_in_its_counts(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert main_on_fakes(["--home", str(tmp_path), "recall"]) == 0
+    assert main_on_fakes(["--home", str(tmp_path), "recall"], clock=SYSTEM) == 0
     assert capsys.readouterr().out == "The log is empty.\n"
     # The recall's own event, read before the command's was written.
     [event, _] = [json.loads(line) for line in segment(Home(tmp_path).audit, 0).read_text().splitlines()]

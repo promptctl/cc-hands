@@ -396,21 +396,21 @@ def test_hands_status_exits_zero_only_when_the_daemon_is_up_and_its_event_fails_
             if line.get("event") == "hands.command"
         ]
 
-    assert main_on_fakes(["--home", str(tmp_path), "status"], processes=up()) == 1
+    assert main_on_fakes(["--home", str(tmp_path), "status"], clock=SYSTEM, processes=up()) == 1
     said = capsys.readouterr().out
     assert "has not run" in said
     assert errors() == [f"exited 1: {said.rstrip()}"]
     heartbeat.write(home.status, beat(pid=RUNNING, started_at=datetime.now(UTC), written_at=datetime.now(UTC)))
-    assert main_on_fakes(["--home", str(tmp_path), "status"], processes=up()) == 0
+    assert main_on_fakes(["--home", str(tmp_path), "status"], clock=SYSTEM, processes=up()) == 0
     assert capsys.readouterr().out.startswith(f"hands is up: pid {RUNNING}")
     assert errors()[1:] == [None]
     home.status.write_text("{")
-    assert main_on_fakes(["--home", str(tmp_path), "status"], processes=up()) == 2
+    assert main_on_fakes(["--home", str(tmp_path), "status"], clock=SYSTEM, processes=up()) == 2
     said = capsys.readouterr().err
     assert "cannot be read" in said
     assert errors()[2:] == [f"exited 2: {said.rstrip()}"]
     heartbeat.write(home.status, beat(pid=2**63))
-    assert main_on_fakes(["--home", str(tmp_path), "status"], processes=up()) == 2
+    assert main_on_fakes(["--home", str(tmp_path), "status"], clock=SYSTEM, processes=up()) == 2
     assert "not a process id" in capsys.readouterr().err
 
 
@@ -418,9 +418,9 @@ def test_a_relative_hands_home_is_refused_but_never_stands_in_the_way_of_an_expl
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("HANDS_HOME", "relhome")
-    assert main_on_fakes(["--home", str(tmp_path), "status"], processes=up()) == 1
+    assert main_on_fakes(["--home", str(tmp_path), "status"], clock=SYSTEM, processes=up()) == 1
     assert "has not run" in capsys.readouterr().out
-    assert main_on_fakes(["status"], processes=up()) == 2
+    assert main_on_fakes(["status"], clock=SYSTEM, processes=up()) == 2
     assert "HANDS_HOME must be an absolute path, got 'relhome'" in capsys.readouterr().err
 
 
@@ -538,10 +538,10 @@ def test_hands_tmux_status_prints_the_segment_and_exits_zero_whatever_the_verdic
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = Home(tmp_path)
-    assert main_on_fakes(["--home", str(tmp_path), "tmux-status"], processes=up()) == 0
+    assert main_on_fakes(["--home", str(tmp_path), "tmux-status"], clock=SYSTEM, processes=up()) == 0
     assert capsys.readouterr().out == "#[fg=colour244]✋ off#[default]\n"
     home.status.write_text("{")
-    assert main_on_fakes(["--home", str(tmp_path), "tmux-status"], processes=up()) == 0
+    assert main_on_fakes(["--home", str(tmp_path), "tmux-status"], clock=SYSTEM, processes=up()) == 0
     assert capsys.readouterr().out == "#[fg=red,bold]⚠︎ hands unreadable#[default]\n"
 
 
@@ -659,7 +659,7 @@ def test_a_deaf_daemon_is_read_from_the_heartbeat_by_hands_status(
             degraded=(heartbeat.NO_MICROPHONE, SLOW),
         ),
     )
-    assert main_on_fakes(["--home", str(tmp_path), "status"], processes=processes(Running(daemon))) == 0
+    assert main_on_fakes(["--home", str(tmp_path), "status"], clock=SYSTEM, processes=processes(Running(daemon))) == 0
     assert capsys.readouterr().out.startswith(
         f"hands is up but cannot hear, as there is no microphone, and is slow, as something made it so: pid {daemon}"
     )

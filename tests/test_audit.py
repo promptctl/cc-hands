@@ -1043,7 +1043,7 @@ def test_hands_log_piped_into_a_reader_that_stops_ends_quietly(tmp_path: Path, m
 
     monkeypatch.setattr("builtins.print", closed)
     monkeypatch.setattr(cli.os, "dup2", discarded)
-    assert main_on_fakes(["--home", str(tmp_path), "log"]) == 0
+    assert main_on_fakes(["--home", str(tmp_path), "log"], clock=SYSTEM) == 0
 
 
 def test_hands_log_prints_a_control_json_left_raw_as_its_escape_and_the_line_is_still_json(
