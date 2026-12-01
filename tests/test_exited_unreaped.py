@@ -34,7 +34,7 @@ def test_a_signal_armed_on_the_watch_wakes_the_wait_which_returns_only_once_it_h
     previous = signal.signal(signal.SIGUSR1, lambda _signal, _frame: None)
     try:
         with closing(select.kqueue()) as watch:
-            _ = watch.control([select.kevent(signal.SIGUSR1, select.KQ_FILTER_SIGNAL, select.KQ_EV_ADD)], 0)
+            kqueue.signal_watched(watch, signal.SIGUSR1)
             os.kill(os.getpid(), signal.SIGUSR1)
             kqueue.exited_unreaped(watch, child.pid)
             # Reaped only now, so an exit the wait left unread would be on the watch still.

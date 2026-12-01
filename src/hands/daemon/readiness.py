@@ -31,7 +31,7 @@ from hands.core.tmux import Behind, Keyboard, NotInTmux, Pane, PaneUnread
 from hands.daemon.backend import backend as resolve
 from hands.daemon.config import Claude, load
 from hands.daemon.preflight import Refused, Startable, beside, preflight
-from hands.sessions import child, heartbeat, liveness, wrapper
+from hands.sessions import child, heartbeat, liveness, waitstatus, wrapper
 from hands.sessions.child import Children
 from hands.sessions.files import Unread
 from hands.sessions.home import Home
@@ -350,7 +350,7 @@ class Unasked:
 def _text(asked: child.Outcome) -> str | Unasked:
     """[LAW:parse-dont-validate] what a command a step asks printed, as text, where it exited 0; or why there is none."""
     match asked:
-        case child.Ran(ending=child.Exited(code=0), out=out):
+        case child.Ran(ending=waitstatus.Exited(code=0), out=out):
             try:
                 return out.data.decode()
             except UnicodeDecodeError as error:

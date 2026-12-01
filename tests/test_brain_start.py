@@ -239,7 +239,7 @@ class _Parties:
                 self.did.append("ended the session")
                 self.told = {
                     name
-                    for name in (pane.STOPPING, pane.CLAIMED)
+                    for name in (pane.STOPPING, pane.Told.CLAIMED)
                     if (self.workspace / name).exists(follow_symlinks=False)
                 }
                 # Its end hangs up the pane's process, as the kernel hangs up the controlling process of a terminal
@@ -415,7 +415,7 @@ async def test_a_session_tmux_refuses_fails_the_start_in_tmuxs_words_and_ends_al
         await parties.started(VirtualClock(), recorded.append)
     # Its session ended once hands had said it stops it and taken the claim, so a pane tmux makes after never runs.
     assert parties.did[2:] == ["asked tmux for the session", "ended the session", "stopped the lifeline"]
-    assert (parties.told, parties.left()) == ({pane.STOPPING, pane.CLAIMED}, [])
+    assert (parties.told, parties.left()) == ({pane.STOPPING, pane.Told.CLAIMED}, [])
     assert _launched(recorded).outcome == "failed"
 
 
@@ -427,7 +427,7 @@ async def test_an_answer_tmux_never_gives_fails_the_start_saying_it_and_ends_the
         await parties.started(VirtualClock(), lambda _entry: None)
     assert (parties.did[-2:], parties.told, parties.left()) == (
         ["ended the session", "stopped the lifeline"],
-        {pane.STOPPING, pane.CLAIMED},
+        {pane.STOPPING, pane.Told.CLAIMED},
         [],
     )
 
@@ -442,7 +442,7 @@ async def test_a_pane_hands_cannot_watch_fails_the_start_in_the_kernels_words_an
         await parties.started(VirtualClock(), lambda _entry: None)
     assert (parties.did[-2:], parties.told, parties.left()) == (
         ["ended the session", "stopped the lifeline"],
-        {pane.STOPPING, pane.CLAIMED},
+        {pane.STOPPING, pane.Told.CLAIMED},
         [],
     )
 
@@ -491,7 +491,7 @@ async def test_a_pane_that_outlives_its_hangup_is_killed_with_its_group_once_its
     await clock.scheduled(STOP_SECONDS)
     assert (parties.did[-1], parties.told, parties.processes.signalled) == (
         "ended the session",
-        {pane.STOPPING, pane.CLAIMED},
+        {pane.STOPPING, pane.Told.CLAIMED},
         [],
     )
     clock.advance(STOP_SECONDS)
@@ -573,7 +573,7 @@ async def test_a_start_cancelled_wherever_it_waits_before_its_brain_exists_leave
     assert (parties.left(), held(parties.config_dir).read_text().strip()) == ([], HELD)
     if "asked tmux for the session" in parties.did:
         # A session tmux makes after its stop, from the request held, finds the claim taken and never starts fritter.
-        assert parties.told == {pane.STOPPING, pane.CLAIMED}
+        assert parties.told == {pane.STOPPING, pane.Told.CLAIMED}
 
 
 # When a process that took the pane's pid started: a minute after the pane's own process.
@@ -592,7 +592,7 @@ async def test_a_pane_that_exits_while_tmux_ends_its_session_never_ran_fritter_o
     ending = await running.exit
     parties.released.set()
     await stopping
-    assert (ending, parties.told, parties.left()) == (NeverRan(), {pane.STOPPING, pane.CLAIMED}, [])
+    assert (ending, parties.told, parties.left()) == (NeverRan(), {pane.STOPPING, pane.Told.CLAIMED}, [])
 
 
 async def test_a_brain_stopped_twice_is_stopped_once_and_let_go_of_once(
@@ -629,7 +629,7 @@ async def test_a_pane_whose_start_the_kernel_will_not_say_fails_the_start_and_en
         _ = await parties.in_tmux(VirtualClock())
     assert (parties.did[-2:], parties.told) == (
         ["ended the session", "stopped the lifeline"],
-        {pane.STOPPING, pane.CLAIMED},
+        {pane.STOPPING, pane.Told.CLAIMED},
     )
 
 

@@ -30,7 +30,7 @@ from hands.daemon import cli, update
 from hands.daemon.restart import Outcome, Restarted, reply
 from hands.daemon.starting import invocation
 from hands.daemon.update import Failed, Installed, Step, Taken, Unfinished
-from hands.sessions import audit, child, heartbeat
+from hands.sessions import audit, child, heartbeat, waitstatus
 from hands.sessions.child import Children
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import PLUGIN_ID
@@ -402,12 +402,12 @@ def test_an_update_of_a_checkout_that_fails_after_its_sync_says_the_checkout_is_
 CALLER = """
 import json, sys
 from hands.daemon import cli, update
-from hands.sessions import child
+from hands.sessions import child, waitstatus
 
 home, tools, sha, log = sys.argv[1:]
 
 def exited(out):
-    return child.Ran(child.Exited(0), child.Captured(out.encode()), child.Captured(b""))
+    return child.Ran(waitstatus.Exited(0), child.Captured(out.encode()), child.Captured(b""))
 
 def run(children, argv, cwd, env, limit):
     with open(log, "a") as file:
@@ -803,7 +803,7 @@ def test_a_user_who_never_installed_the_plugin_is_not_blocked_by_it(listed: str,
             "could not be started: Permission denied",
         ),
         (
-            child.Ran(child.Exited(127), child.Captured(b""), child.Captured(b"claude: command not found\n")),
+            child.Ran(waitstatus.Exited(127), child.Captured(b""), child.Captured(b"claude: command not found\n")),
             "exited 127: claude: command not found",
         ),
     ],

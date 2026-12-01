@@ -4,8 +4,9 @@ pane's hangup, and writes how fritter ended.
 hands' own Python runs it, isolated, on the brain's workspace, its stderr already on the workspace's ERR
 (hands.brain.process.pane_launch): what it starts is read from a file there, `COMMAND`, since a pane's command goes
 through tmux, which caps one near 16 KB, and the brain's instruction rides fritter's argv. Isolated from the
-environment's Python settings, not from hands' own package: a file written whole and an exit's watch are each done hands'
-one way (hands.sessions.files, hands.kqueue).
+environment's Python settings, not from hands' own package: a file written whole, the kernel's word on fritter's exit,
+and how fritter ended are each done or said hands' one way (hands.sessions.files, hands.kqueue,
+hands.sessions.waitstatus).
 
 [LAW:one-source-of-truth] each file of the workspace that it, fritter and hands share is named here, and only here, as
 are what is written in them, both ways.
@@ -24,29 +25,36 @@ from pathlib import Path
 from types import FrameType
 from typing import Final, Self
 
-from hands.kqueue import exited_unreaped
+from hands.kqueue import exited_unreaped, signal_watched
 from hands.sessions.files import replace_whole
+from hands.sessions.waitstatus import Exited, Signalled, ended
 
 # The mode of each file of the workspace that hands and the pane write: its user's alone.
 PRIVATE: Final = 0o600
 # The pane's stderr, and so fritter's: hands makes it, and the pane's launch puts its stderr on it before its Python
 # starts, so a pane that fails anywhere says why there.
 ERR: Final = "err"
-# What the pane takes before it starts anything, as hands takes it before it ends the brain, and its lifeline at hands'
-# end: the one that makes it first decides whether fritter is ever started. A symbolic link holding its Taker, as
-# symlink makes one with what it holds, or fails, whoever else is making it.
-CLAIMED: Final = "claimed"
 # What the pane starts: a PaneCommand.
 COMMAND: Final = "command.json"
 # fritter's pid, once started, written whole: a `pid_line`.
 FRITTER: Final = "fritter"
-# How fritter ended, written whole once it has: a Status.
-STATUS: Final = "status"
-# How fritter's Claude Code ended, as fritter writes it (fritter's `--ended`), which the pane leaves to fritter alone: an
-# Ended.
-ENDED: Final = "ended"
 # Written by hands before it ends the brain's session, so the hangup that follows is said to be hands'.
 STOPPING: Final = "stopping"
+
+
+class Told(StrEnum):
+    """The files of the workspace that tell how the brain ended, as hands reads them once it has."""
+
+    # What the pane takes before it starts anything, as hands takes it before it ends the brain, and its lifeline at
+    # hands' end: the one that makes it first decides whether fritter is ever started. A symbolic link holding its
+    # Taker, as symlink makes one with what it holds, or fails, whoever else is making it.
+    CLAIMED = "claimed"
+    # How fritter ended, or that it could not be started, written whole once it has: a `status_line`.
+    STATUS = "status"
+    # How fritter's Claude Code ended, as fritter writes it (fritter's `--ended`), which the pane leaves to fritter
+    # alone: what `ended_read` reads.
+    ENDED = "ended"
+
 
 # What tmux gives each pane's environment, naming that pane and its terminal: fritter's are the brain's pane's, never
 # what hands was started in.
@@ -69,61 +77,76 @@ class By(StrEnum):
     HUNGUP = "hungup"
 
 
-class How(StrEnum):
-    """How a process ended: it exited, with its code, or a signal ended it, with the signal's number."""
-
-    EXITED = "exited"
-    SIGNALLED = "signalled"
+# [LAW:one-source-of-truth] how a process ended, as fritter writes its Claude Code's into ENDED and the pane fritter's
+# into its status, both ways (`_said`, `_read`): `exited` and its code, 0 to 255, or `signalled` and its signal's number.
+_ENDED = r"(?:exited (?P<code>25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)|signalled (?P<signal>[1-9]\d?))"
 
 
-# What a shell's exec ends with for a command that is not there, and for one that is there and cannot be run.
-NOT_FOUND = 127
-NOT_RUNNABLE = 126
+def _said(ending: Exited | Signalled) -> str:
+    match ending:
+        case Exited(code=code):
+            return f"exited {code}"
+        case Signalled(signal=signalled):
+            return f"signalled {signalled.value}"
 
-# [LAW:one-source-of-truth] each word as its enum spells it, so what the pane writes and what it reads are one spelling.
-# The number: an exit status, or a signal's, as a wait status holds either, 0 to 255.
-_ENDED = rf"(?P<how>{'|'.join(How)}) (?P<number>25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+
+def _read(said: re.Match[str]) -> Exited | Signalled | None:
+    """[LAW:parse-dont-validate] How a process ended, as `_ENDED` matched it: None for a signal the platform has none of."""
+    if said["code"] is not None:
+        return Exited(int(said["code"]))
+    try:
+        return Signalled(signal.Signals(int(said["signal"])))
+    except ValueError:
+        return None
 
 
-@dataclass(frozen=True)
-class Ended:
-    """How a process ended, as fritter writes its Claude Code's in ENDED, and the pane writes fritter's in its Status."""
-
-    how: How
-    number: int
-
-    @classmethod
-    def of(cls, wait_status: int) -> Self:
-        """How the process a wait status is of ended."""
-        if os.WIFSIGNALED(wait_status):
-            return cls(How.SIGNALLED, os.WTERMSIG(wait_status))
-        return cls(How.EXITED, os.WEXITSTATUS(wait_status))
-
-    @classmethod
-    def parsed(cls, written: str) -> Self | None:
-        """[LAW:parse-dont-validate] The ending `written` says, as fritter writes one, or None for one it never writes."""
-        if (ended := re.fullmatch(_ENDED + "\n", written)) is None:
-            return None
-        return cls(How(ended["how"]), int(ended["number"]))
+def ended_read(written: str) -> Exited | Signalled | None:
+    """[LAW:parse-dont-validate] How fritter's Claude Code ended, as fritter writes it into ENDED, or None for anything
+    fritter never writes."""
+    said = re.fullmatch(_ENDED + "\n", written)
+    return None if said is None else _read(said)
 
 
 @dataclass(frozen=True)
-class Status:
+class Unstarted:
+    """fritter could not be started, as the pane says why in ERR."""
+
+
+@dataclass(frozen=True)
+class Ran:
     """How fritter ended, and who hung the pane up while it ran, where anything did."""
 
-    ended: Ended
+    ended: Exited | Signalled
     by: By | None
 
-    def line(self) -> str:
-        said = f"{self.ended.how} {self.ended.number}"
-        return f"{said}\n" if self.by is None else f"{said} {self.by}\n"
 
-    @classmethod
-    def parsed(cls, written: str) -> Self | None:
-        """[LAW:parse-dont-validate] The status `written` says, or None for one no pane writes."""
-        if (status := re.fullmatch(_ENDED + rf"(?: (?P<by>{'|'.join(By)}))?\n", written)) is None:
-            return None
-        return cls(Ended(How(status["how"]), int(status["number"])), None if status["by"] is None else By(status["by"]))
+# [LAW:types-are-the-program] What the pane writes into its status: that fritter could not be started, or how it ran
+# to its end.
+type Status = Unstarted | Ran
+
+_UNSTARTED: Final = "unstarted\n"
+
+
+def status_line(status: Status) -> str:
+    """The status as the pane writes it into STATUS, and `status_read` reads it."""
+    match status:
+        case Unstarted():
+            return _UNSTARTED
+        case Ran(ended=ending, by=None):
+            return f"{_said(ending)}\n"
+        case Ran(ended=ending, by=by):
+            return f"{_said(ending)} {by}\n"
+
+
+def status_read(written: str) -> Status | None:
+    """[LAW:parse-dont-validate] The status `written` says, or None for one no pane writes."""
+    if written == _UNSTARTED:
+        return Unstarted()
+    if (said := re.fullmatch(_ENDED + rf"(?: (?P<by>{'|'.join(By)}))?\n", written)) is None:
+        return None
+    if (ending := _read(said)) is None:
+        return None
+    return Ran(ending, None if said["by"] is None else By(said["by"]))
 
 
 @dataclass(frozen=True)
@@ -175,7 +198,7 @@ def claim(workspace: Path, taker: Taker) -> bool:
     """Take the claim on the brain's workspace as `taker`: True for whichever made it first, whose it then says it is."""
     try:
         # [LAW:one-source-of-truth] made holding whose it is, in one step: no taker keeps a word of its own that it took it.
-        os.symlink(taker, workspace / CLAIMED)
+        os.symlink(taker, workspace / Told.CLAIMED)
     except FileExistsError:
         return False
     return True
@@ -203,8 +226,9 @@ def main(workspace: Path) -> None:
     _ = signal.signal(signal.SIGINT, signal.SIG_IGN)
     _ = signal.signal(signal.SIGQUIT, signal.SIG_IGN)
     try:
-        # [LAW:single-enforcer] exception: a program of its own, which tmux runs, with none of hands' Children to start
-        # fritter on, as tmux, which runs it, has none.
+        # [LAW:single-enforcer] exception: not by hands' Children, which make each child the leader of a session of its
+        # own, off the terminal it was started from: fritter runs on the pane's terminal, in the pane's foreground group,
+        # which tmux hangs up as it closes the pane.
         fritter = os.posix_spawn(
             command.argv[0],
             command.argv,
@@ -213,10 +237,12 @@ def main(workspace: Path) -> None:
             setsigdef=(signal.SIGHUP, signal.SIGPIPE, signal.SIGXFSZ),
             setsigmask=given,
         )
-    except OSError as error:
-        # Said as a shell's exec says a command it cannot run, and ended as one.
-        print(f"{command.argv[0]}: {error.strerror}", file=sys.stderr, flush=True)
-        ended = Ended(How.EXITED, NOT_FOUND if isinstance(error, FileNotFoundError) else NOT_RUNNABLE)
+    except (OSError, ValueError) as error:
+        # [LAW:single-enforcer] the spawn alone refuses what fritter cannot be started with: a program not there, or not
+        # to be run, and an argument or variable no program can be handed. Said without what it was handed, which holds
+        # the brain's credentials.
+        print(f"fritter could not be started: {error}", file=sys.stderr, flush=True)
+        status: Status = Unstarted()
     else:
 
         def hang_up(_signal: int, _frame: FrameType | None) -> None:
@@ -239,17 +265,17 @@ def main(workspace: Path) -> None:
             # [LAW:no-ambient-temporal-coupling] the hangup wakes the wait on fritter, armed on it before it is let
             # through: one that comes once Python last ran its handlers, and before the wait blocks, is never left to
             # wait out fritter's end. kqueue(2): a signal's event is recorded alongside its handler.
-            _ = watch.control([select.kevent(signal.SIGHUP, select.KQ_FILTER_SIGNAL, select.KQ_EV_ADD)], 0)
+            signal_watched(watch, signal.SIGHUP)
             _ = signal.pthread_sigmask(signal.SIG_SETMASK, given)
             exited_unreaped(watch, fritter)
         # Not passed on from here: fritter is reaped next, and its pid then names no process of the pane's.
         _ = signal.signal(signal.SIGHUP, signal.SIG_IGN)
         _, wait_status = os.waitpid(fritter, 0)
-        ended = Ended.of(wait_status)
+        status = Ran(ended(os.waitstatus_to_exitcode(wait_status)), by)
     # The pane outlives a hangup from here, as hands' end of the session may come after fritter's, to say how fritter ended.
     _ = signal.signal(signal.SIGHUP, signal.SIG_IGN)
     _ = signal.pthread_sigmask(signal.SIG_SETMASK, given)
-    replace_whole(workspace / STATUS, Status(ended, by).line(), PRIVATE)
+    replace_whole(workspace / Told.STATUS, status_line(status), PRIVATE)
 
 
 if __name__ == "__main__":

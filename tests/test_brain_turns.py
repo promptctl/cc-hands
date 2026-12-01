@@ -37,7 +37,7 @@ from turns import (
     transcribed,
 )
 
-from hands.brain import process
+from hands.brain import pane, process
 from hands.brain.configdir import Unstartable
 from hands.brain.process import (
     BROKEN,
@@ -60,6 +60,7 @@ from hands.brain.process import (
     BrainGone,
     BrainStopped,
     FritterEnded,
+    FritterUnstarted,
     HungUp,
     KilledByHands,
     NeverRan,
@@ -116,7 +117,6 @@ from hands.core.wire import MainTurn, Sent
 from hands.daemon import readiness
 from hands.sessions import heartbeat, statusfile
 from hands.sessions.audit import Entry, LoginReported, Record
-from hands.sessions.child import Exited, Signalled
 from hands.sessions.files import Unread
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import BRAIN_HOOKS
@@ -125,6 +125,7 @@ from hands.sessions.payload import Rejected
 from hands.sessions.reader import Reader
 from hands.sessions.terminals import Untyped
 from hands.sessions.tmux import tmux_key
+from hands.sessions.waitstatus import Exited, Signalled
 from hands.sessions.wide import WideEvent, begun, here, unit
 from hands.virtualclock import VirtualClock
 
@@ -2096,6 +2097,8 @@ async def test_a_launch_that_hears_nothing_fails_at_its_deadline_saying_what_it_
         ("exited 125\n", None, "pane", False, FritterEnded(Exited(125))),
         ("signalled 9 hungup\n", None, "pane", False, HungUp(FritterEnded(Signalled(signal.SIGKILL)))),
         ("exited 137 hungup\n", None, "pane", False, HungUp(FritterEnded(Exited(137)))),
+        # fritter could not be started, which its pane's process says why of in its stderr.
+        ("unstarted\n", None, "pane", False, FritterUnstarted()),
         (None, None, "pane", False, NoStatus()),
         (None, None, "pane", True, KilledByHands()),
         (None, None, None, False, NeverRan()),
@@ -2122,29 +2125,30 @@ def test_how_the_brain_ended_is_read_once_from_what_its_pane_and_fritter_wrote_a
         "exited 0 stopping\n",
         "killed 9\n",
         "signalled 200\n",
+        "unstarted stopped\n",
     ],
 )
 def test_a_status_the_brains_pane_never_writes_is_read_as_unreadable(written: str) -> None:
     # No signal is numbered 200.
-    assert brain_ending(written, None, "pane", False) == Unreadable("status", written)
+    assert brain_ending(written, None, "pane", False) == Unreadable(pane.Told.STATUS, written)
 
 
 @pytest.mark.parametrize("ended", ["", "exited\n", "signalled 9", "killed 9\n", "signalled 200\n", "exited 3 hungup\n"])
 def test_an_ending_fritter_never_writes_is_read_as_unreadable(ended: str) -> None:
-    assert brain_ending("exited 0\n", ended, "pane", False) == Unreadable("ended", ended)
+    assert brain_ending("exited 0\n", ended, "pane", False) == Unreadable(pane.Told.ENDED, ended)
 
 
 @pytest.mark.parametrize("taker", ["", "pane\n", "fritter", Unread("[Errno 22] Invalid argument")])
 def test_a_claim_that_names_no_taker_or_cannot_be_read_is_read_as_unreadable(taker: str | Unread) -> None:
     # Read only where the pane's process wrote no status: whether it ran is the claim's to say.
-    assert brain_ending(None, None, taker, False) == Unreadable("claimed", taker)
+    assert brain_ending(None, None, taker, False) == Unreadable(pane.Told.CLAIMED, taker)
 
 
 def test_a_file_of_the_brains_ending_that_cannot_be_read_is_unreadable_saying_why() -> None:
     unread = Unread("[Errno 13] Permission denied")
     assert (brain_ending(unread, None, "pane", False), brain_ending("exited 0\n", unread, "pane", False)) == (
-        Unreadable("status", unread),
-        Unreadable("ended", unread),
+        Unreadable(pane.Told.STATUS, unread),
+        Unreadable(pane.Told.ENDED, unread),
     )
 
 
@@ -2155,7 +2159,7 @@ async def test_a_brain_whose_pane_wrote_a_status_hands_cannot_read_ends_its_turn
     asking = asyncio.ensure_future(brain.ask("hello", unasked))
     await passed(clock, SETTLE_SECONDS)
     await until(lambda: keys.pressed == [" hello"])
-    keys.exit.set_result(Unreadable("status", "garbled\n"))
+    keys.exit.set_result(Unreadable(pane.Told.STATUS, "garbled\n"))
     with pytest.raises(
         BrainGone, match=re.escape("the brain's pane's status is one hands cannot read: 'garbled' before it answered")
     ):
@@ -2185,6 +2189,7 @@ async def test_a_brain_whose_pane_wrote_a_status_hands_cannot_read_ends_its_turn
             "fritter was ended by SIGKILL without saying how the brain ended",
             {"ending": "fritter_ended", "fritter_signal": "SIGKILL"},
         ),
+        (FritterUnstarted(), "the brain's pane could not start fritter", {"ending": "fritter_unstarted"}),
         (
             StoppedByHands(Signalled(signal.SIGHUP)),
             "the brain was stopped by hands, and the brain was ended by SIGHUP",
@@ -2208,7 +2213,7 @@ async def test_a_brain_whose_pane_wrote_a_status_hands_cannot_read_ends_its_turn
         (NoStatus(), "the brain's pane ended without a status from its process", {"ending": "no_status"}),
         (NeverRan(), "the brain's pane never ran", {"ending": "never_ran"}),
         (
-            Unreadable("ended", Unread("[Errno 5] Input/output error")),
+            Unreadable(pane.Told.ENDED, Unread("[Errno 5] Input/output error")),
             "the brain's fritter's record of how its Claude Code ended could not be read: [Errno 5] Input/output error",
             {"ending": "unreadable", "ended_unread": "[Errno 5] Input/output error"},
         ),
@@ -2247,13 +2252,24 @@ async def test_the_brains_run_says_the_lifeline_it_lost_and_its_shutdown_what_it
     keys.lifeline_lost = "exited 137"
     keys.exit.set_result(Exited(0))
     assert await brain.exited() == Exited(0)
-    # And the session its stop did not end.
-    keys.unfinished = Unfinished(unended="server exited unexpectedly")
+    # And each step its stop could not take.
+    gone = "[Errno 2] No such file or directory"
+    keys.unfinished = Unfinished(
+        untold=gone, unclaimed=gone, unended="server exited unexpectedly", unstopped="unreaped after 2s"
+    )
     await brain.stop()
     [ran], [shutdown] = events(recorded, "brain.run"), events(recorded, "brain.shutdown")
     assert (ran.facts, shutdown.facts) == (
         {"pid": 4241, "ending": "exited", "exit_code": 0, "err": "", "lifeline_lost": "exited 137"},
-        {"interrupted": False, "waited_on": 0, "waited_after_exit": 0, "session_unended": "server exited unexpectedly"},
+        {
+            "interrupted": False,
+            "waited_on": 0,
+            "waited_after_exit": 0,
+            "stop_untold": gone,
+            "claim_untaken": gone,
+            "session_unended": "server exited unexpectedly",
+            "lifeline_unstopped": "unreaped after 2s",
+        },
     )
 
 

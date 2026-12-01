@@ -9,10 +9,11 @@ from fakechildren import NOT_THERE, FakeChildren, exited
 from hands.core.effects import Command, Text
 from hands.core.session import CommandName, PromptText
 from hands.core.tmux import Pane, Unanswered
-from hands.sessions.child import Exited, Ran, Signalled
+from hands.sessions.child import Ran
 from hands.sessions.processes import parse_pid
 from hands.sessions.terminals import Dead, PaneState, Unconfirmed, UnknownSignal, Unopened, Untyped
 from hands.sessions.tmux import TYPING, NoTmux, Printed, TmuxTerminals, Unended, end_session, on_path, printed
+from hands.sessions.waitstatus import Exited, Signalled
 from hands.virtualclock import VirtualClock
 
 SOCKET = Path("/tmp/tmux-501/default")

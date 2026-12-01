@@ -26,7 +26,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from hands.clock import Clock
-from hands.sessions import child
+from hands.sessions import child, waitstatus
 from hands.sessions.child import Children
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
@@ -130,7 +130,7 @@ async def _tailscale(children: Children, subcommand: str, *arguments: str) -> by
     asked = f"tailscale {subcommand}"
     ran = await children.run(command, subcommand, *arguments, limit=TAILSCALE_TIMEOUT_SECONDS)
     match ran:
-        case child.Ran(ending=child.Exited(code=0), out=out):
+        case child.Ran(ending=waitstatus.Exited(code=0), out=out):
             return out.data
         case child.Ran() | child.NeverStarted() | child.Unreaped() | child.Lost():
             return Untailed(f"{asked} {child.said(ran)}")

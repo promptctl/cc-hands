@@ -5,6 +5,7 @@ What hands asks a terminal is decided in `hands.sessions.panes` and `hands.sessi
 ask it are here alone.
 """
 
+import os
 import re
 import shutil
 import signal
@@ -16,8 +17,8 @@ from typing import Literal
 from hands.core.effects import Command, Input, Key, Text
 from hands.core.session import Keystroke
 from hands.core.tmux import Listed, Pane, Server, Unanswered
-from hands.sessions import child
-from hands.sessions.child import Children, Exited, Signalled
+from hands.sessions import child, waitstatus
+from hands.sessions.child import Children
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Pid, parse_pid
 from hands.sessions.terminals import (
@@ -31,6 +32,7 @@ from hands.sessions.terminals import (
     Untyped,
     device,
 )
+from hands.sessions.waitstatus import Exited, Signalled
 
 # What tmux says, on stderr, for a socket no server listens on any more, as a server that exited leaves behind, and
 # for one that is gone; never "error connecting to" for any other reason, as a path too long for a socket.
@@ -89,7 +91,8 @@ def printed(out: bytes) -> Printed | None:
     if (said := _PRINTED_PANE.fullmatch(out)) is None:
         return None
     try:
-        return Printed(Path(said["socket"].decode()), said["pane_id"].decode(), parse_pid(int(said["pane_pid"])))
+        # The socket's path as the file system has it, whatever its bytes.
+        return Printed(Path(os.fsdecode(said["socket"])), said["pane_id"].decode(), parse_pid(int(said["pane_pid"])))
     except Rejected:
         return None
 
@@ -591,7 +594,7 @@ async def _ran(
     left to wait on (hands.brain.lifeline), given it by hands.brain.process.in_tmux."""
     ran = await children.run(str(tmux), *arguments, limit=limit, env=environment, given=given)
     match ran:
-        case child.Ran(ending=child.Exited(code=code), out=out, err=err):
+        case child.Ran(ending=waitstatus.Exited(code=code), out=out, err=err):
             return TmuxExit(code, out.data, err.data)
         case child.NeverStarted():
             return TmuxUnstarted(f"tmux {child.said(ran)}")

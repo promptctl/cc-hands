@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from hands.brain import pane, process
+from hands.sessions.waitstatus import Exited, Signalled, ended
 
 SECRET = "sk-ant-oat01-secret"
 
@@ -18,45 +19,58 @@ SECRET = "sk-ant-oat01-secret"
 @pytest.mark.parametrize(
     "status",
     [
-        pane.Status(pane.Ended(pane.How.EXITED, 0), None),
-        pane.Status(pane.Ended(pane.How.EXITED, 129), pane.By.STOPPED),
-        pane.Status(pane.Ended(pane.How.SIGNALLED, signal.SIGKILL), pane.By.HUNGUP),
+        pane.Unstarted(),
+        pane.Ran(Exited(0), None),
+        pane.Ran(Exited(129), pane.By.STOPPED),
+        pane.Ran(Signalled(signal.SIGKILL), pane.By.HUNGUP),
     ],
 )
 def test_a_status_the_pane_writes_is_read_back_as_written(status: pane.Status) -> None:
-    assert pane.Status.parsed(status.line()) == status
+    assert pane.status_read(pane.status_line(status)) == status
 
 
-def test_a_status_says_how_fritter_ended_and_who_hung_the_pane_up_on_one_line() -> None:
+def test_a_status_says_how_fritter_ended_and_who_hung_the_pane_up_on_one_line_or_that_it_never_started() -> None:
     assert (
-        pane.Status(pane.Ended(pane.How.EXITED, 3), None).line(),
-        pane.Status(pane.Ended(pane.How.SIGNALLED, 9), pane.By.STOPPED).line(),
-    ) == ("exited 3\n", "signalled 9 stopped\n")
+        pane.status_line(pane.Ran(Exited(3), None)),
+        pane.status_line(pane.Ran(Signalled(signal.SIGKILL), pane.By.STOPPED)),
+        pane.status_line(pane.Unstarted()),
+    ) == ("exited 3\n", "signalled 9 stopped\n", "unstarted\n")
 
 
-def test_a_process_is_said_to_have_exited_with_its_code_or_been_ended_by_its_signal_from_its_wait_status() -> None:
-    # A wait status as the kernel gives one: an exit's code in its second byte, a signal's number in its first.
-    assert (pane.Ended.of(3 << 8), pane.Ended.of(0), pane.Ended.of(signal.SIGKILL)) == (
-        pane.Ended(pane.How.EXITED, 3),
-        pane.Ended(pane.How.EXITED, 0),
-        pane.Ended(pane.How.SIGNALLED, 9),
-    )
+def test_fritter_is_said_to_have_exited_with_its_code_or_been_ended_by_its_signal_from_its_wait_status() -> None:
+    # A wait status as the kernel gives one, as the pane reads it of fritter: an exit's code in its second byte, a
+    # signal's number in its first.
+    assert [ended(os.waitstatus_to_exitcode(status)) for status in (3 << 8, 0, signal.SIGKILL)] == [
+        Exited(3),
+        Exited(0),
+        Signalled(signal.SIGKILL),
+    ]
+
+
+@pytest.mark.parametrize("written", ["unstarted stopped\n", "signalled 0\n", "signalled 99 hungup\n", "exited 256\n"])
+def test_a_status_no_pane_writes_is_none(written: str) -> None:
+    assert pane.status_read(written) is None
 
 
 @pytest.mark.parametrize(
     ("written", "ended"),
     [
-        ("exited 0\n", pane.Ended(pane.How.EXITED, 0)),
-        ("signalled 15\n", pane.Ended(pane.How.SIGNALLED, 15)),
+        ("exited 0\n", Exited(0)),
+        ("signalled 15\n", Signalled(signal.SIGTERM)),
         ("exited 0", None),
         ("exited 0 stopped\n", None),
         ("killed 9\n", None),
         ("exited\n", None),
         ("exited 1000\n", None),
+        # A signal this platform has none of.
+        ("signalled 99\n", None),
+        ("signalled 0\n", None),
     ],
 )
-def test_an_ending_is_read_as_fritter_writes_one_and_any_other_is_none(written: str, ended: pane.Ended | None) -> None:
-    assert pane.Ended.parsed(written) == ended
+def test_an_ending_is_read_as_fritter_writes_one_and_any_other_is_none(
+    written: str, ended: Exited | Signalled | None
+) -> None:
+    assert pane.ended_read(written) == ended
 
 
 def test_the_pane_is_hung_up_by_hands_once_hands_has_said_so_and_by_anything_else_before(tmp_path: Path) -> None:
@@ -77,7 +91,7 @@ def test_the_claim_on_the_workspace_is_taken_once_by_whichever_takes_it_first_an
     assert (
         pane.claim(tmp_path, pane.Taker.HANDS),
         pane.claim(tmp_path, pane.Taker.PANE),
-        os.readlink(tmp_path / pane.CLAIMED),
+        os.readlink(tmp_path / pane.Told.CLAIMED),
     ) == (True, False, pane.Taker.HANDS)
 
 

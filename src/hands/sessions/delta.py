@@ -28,7 +28,7 @@ from loguru import logger
 from hands.clock import wait_all
 from hands.core.delta import Branched, Changed, Commit, Delta, PullRequested, Pushed
 from hands.core.session import SessionId
-from hands.sessions import child
+from hands.sessions import child, waitstatus
 from hands.sessions.audit import Record, said
 from hands.sessions.child import Children
 from hands.sessions.hookconfig import POST_TIMEOUT_SECONDS
@@ -717,13 +717,13 @@ class Deltas:
         )
         took = round(self._clock.now() - began, 3)
         match ran:
-            case child.Ran(ending=child.Exited(code=0), out=out):
+            case child.Ran(ending=waitstatus.Exited(code=0), out=out):
                 pass
             case child.NeverStarted():
                 # [LAW:one-source-of-truth] the OS gave no gh to ask, so nothing of the forge is known: gh's own event says
                 # why, and the reading's `forge` what it cost.
                 return (), Asked("unstarted", took)
-            case child.Ran(ending=child.Exited()):
+            case child.Ran(ending=waitstatus.Exited()):
                 # Not a GitHub remote, not signed in, no default repository: gh says which.
                 logger.info(f"gh would not list the pull requests of {branch} in {baseline.root}: gh {child.said(ran)}")
                 return (), Asked("refused", took)
@@ -804,9 +804,9 @@ class Deltas:
             env={**self._inherited, "GIT_OPTIONAL_LOCKS": "0", **(env or {})},
         )
         match ran:
-            case child.Ran(ending=child.Exited(code=0), out=out):
+            case child.Ran(ending=waitstatus.Exited(code=0), out=out):
                 return out.text().strip()
-            case child.Ran(ending=child.Exited()):
+            case child.Ran(ending=waitstatus.Exited()):
                 logger.debug(f"git {args[0]} in {cwd} {child.said(ran)}")
                 return None
             case child.Ran() | child.NeverStarted() | child.Unreaped() | child.Lost():

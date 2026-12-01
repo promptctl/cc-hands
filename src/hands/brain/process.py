@@ -92,11 +92,9 @@ from hands.sessions.child import (
     KILL_GRACE_SECONDS,
     Children,
     ChildrenOn,
-    Exited,
     Lost,
     NeverStarted,
     Ran,
-    Signalled,
     Unreaped,
     facts,
     said,
@@ -145,6 +143,7 @@ from hands.sessions.tmux import (
 # to send; promptctl-testing-c3u.fhu hands it Fritters and deletes this import.
 from hands.sessions.typing import Typist
 from hands.sessions.untap import BASE_URL, tap, untapped
+from hands.sessions.waitstatus import Exited, Signalled
 from hands.sessions.wide import Begun, Fact, annotate, begun, continuing, ended, fail, here, unit, within
 from hands.sessions.wrapper import EVERY_RUN, Unpackaged, packaged
 from hands.tasks import cancel_and_wait
@@ -488,10 +487,15 @@ def brain_session(config_dir: Path) -> str:
 
 @dataclass(frozen=True)
 class FritterEnded:
-    """fritter ended without writing how its Claude Code ended: it could not be run, failed, or was itself ended before
-    its Claude Code was. `ending` is fritter's own, as its pane's process saw it."""
+    """fritter ended without writing how its Claude Code ended: it failed, or was itself ended before its Claude Code
+    was. `ending` is fritter's own, as its pane's process saw it."""
 
     ending: Exited | Signalled
+
+
+@dataclass(frozen=True)
+class FritterUnstarted:
+    """The brain's pane's process could not start fritter, as its stderr says."""
 
 
 # [LAW:types-are-the-program] How what the brain's pane ran ended: its Claude Code, as fritter wrote it (fritter's
@@ -514,8 +518,9 @@ class KilledByHands:
 
 @dataclass(frozen=True)
 class Unkilled:
-    """A brain's pane that had not ended STOP_SECONDS after its session was, and that hands could not kill: why. hands
-    lets go of it, and its exit is this, unless its own end came first."""
+    """A brain's pane that had not ended STOP_SECONDS after its session was, which hands could not kill, or killed and
+    did not hear end within KILL_GRACE_SECONDS: why. hands lets go of it, and its exit is this, unless its own end came
+    first."""
 
     reason: str
 
@@ -541,18 +546,12 @@ class NeverRan:
     fails as it starts, or that finds hands, or its lifeline at hands' end, took it first."""
 
 
-# The files of the brain's workspace that tell how it ended: its pane's status, fritter's word of its Claude Code, and
-# the claim, which says whether the pane ran.
-type _Told = Literal["status", "ended", "claimed"]
-
-
 @dataclass(frozen=True)
 class Unreadable:
-    """A file of the brain's workspace that tells how it ended, its pane's `status`, fritter's `ended` or the workspace's
-    `claimed`, as hands could not read it: what was `written` in it, or why it could not be read. Each is hands' own bug,
-    as each is written whole by hands' own code."""
+    """A file of the brain's workspace that tells how it ended, as hands could not read it: what was `written` in it, or
+    why it could not be read. Each is a bug of the code that writes it whole: hands' own, or fritter's for `ended`."""
 
-    file: _Told
+    file: pane.Told
     written: str | Unread
 
 
@@ -563,6 +562,7 @@ type BrainEnding = (
     Exited
     | Signalled
     | FritterEnded
+    | FritterUnstarted
     | StoppedByHands
     | KilledByHands
     | Unkilled
@@ -585,12 +585,17 @@ def brain_ending(
         case None:
             return _unwritten(taker)
         case Unread():
-            return Unreadable(pane.STATUS, written)
+            return Unreadable(pane.Told.STATUS, written)
         case str():
             pass
-    if (status := pane.Status.parsed(written)) is None:
-        return Unreadable(pane.STATUS, written)
-    match _ran(status.ended, written, ended):
+    match pane.status_read(written):
+        case None:
+            return Unreadable(pane.Told.STATUS, written)
+        case pane.Unstarted():
+            return FritterUnstarted()
+        case pane.Ran() as status:
+            pass
+    match _ran(status.ended, ended):
         case Unreadable() as unreadable:
             return unreadable
         case ending:
@@ -614,35 +619,21 @@ def _unwritten(taker: str | Unread | None) -> NoStatus | NeverRan | Unreadable:
         case None | pane.Taker.HANDS | pane.Taker.LIFELINE:
             return NeverRan()
         case Unread() | str():
-            return Unreadable(pane.CLAIMED, taker)
+            return Unreadable(pane.Told.CLAIMED, taker)
 
 
-def _ran(fritters: pane.Ended, written: str, ended: str | Unread | None) -> RanEnding | Unreadable:
+def _ran(fritters: Exited | Signalled, ended: str | Unread | None) -> RanEnding | Unreadable:
     """How what the pane ran ended: as fritter wrote its Claude Code `ended`, or, where it wrote nothing, as fritter's own
-    ending, which the pane's process `written` in its status, says it ended."""
+    ending, as the pane's process wrote it in its status."""
     match ended:
         case None:
-            own = _exit_of(fritters)
-            return Unreadable(pane.STATUS, written) if own is None else FritterEnded(own)
+            return FritterEnded(fritters)
         case Unread():
-            return Unreadable(pane.ENDED, ended)
+            return Unreadable(pane.Told.ENDED, ended)
         case str():
             pass
-    claudes = pane.Ended.parsed(ended)
-    its = None if claudes is None else _exit_of(claudes)
-    return Unreadable(pane.ENDED, ended) if its is None else its
-
-
-def _exit_of(ended: pane.Ended) -> Exited | Signalled | None:
-    """How a process ended, as hands says it: None for a signal the platform has none of."""
-    match ended.how:
-        case pane.How.EXITED:
-            return Exited(ended.number)
-        case pane.How.SIGNALLED:
-            try:
-                return Signalled(signal.Signals(ended.number))
-            except ValueError:
-                return None
+    claudes = pane.ended_read(ended)
+    return Unreadable(pane.Told.ENDED, ended) if claudes is None else claudes
 
 
 @dataclass(frozen=True)
@@ -670,7 +661,7 @@ def _taker(workspace: Path) -> str | Unread | None:
     """Who took the brain's workspace's claim, as the claim names them; None where none has, or why it could not be
     read."""
     try:
-        return os.readlink(workspace / pane.CLAIMED)
+        return os.readlink(workspace / pane.Told.CLAIMED)
     except FileNotFoundError:
         return None
     except OSError as error:
@@ -679,14 +670,17 @@ def _taker(workspace: Path) -> str | Unread | None:
 
 def _wrote(path: Path) -> Wrote | None:
     """The process whose pid the pane's process wrote into `path`, whole; None until it has. Raises Unstartable for a
-    file that holds no pid, naming it."""
+    file that cannot be read or holds no pid, naming it."""
     try:
-        with path.open() as file:
+        # Read as bytes are, so a byte the pane never writes is shown where the file is said, not raised.
+        with path.open(errors="backslashreplace") as file:
             # [LAW:one-source-of-truth] when, off the file the pid is read from, so the two are one write's.
             written_at = os.fstat(file.fileno()).st_mtime
             written = file.read()
     except FileNotFoundError:
         return None
+    except OSError as error:
+        raise Unstartable(f"{path} could not be read: {error}") from error
     # [LAW:parse-dont-validate] read as the pane writes it, and a pid of 0, which names a group, is never fritter's.
     if (pid := pane.pid_read(written)) is None:
         raise Unstartable(f"{path} holds no pid: {written!r}")
@@ -821,8 +815,8 @@ class InTmux:
         # The pane's process moves the status into place whole, and fritter its Claude Code's ending before it exits, so
         # each there is whole, and the ending is there before the status is.
         return brain_ending(
-            _written(self._workspace / pane.STATUS),
-            _written(self._workspace / pane.ENDED),
+            _written(self._workspace / pane.Told.STATUS),
+            _written(self._workspace / pane.Told.ENDED),
             _taker(self._workspace),
             self._killed,
         )
@@ -855,16 +849,30 @@ class InTmux:
                 return
         except TimeoutError:
             pass
+        if (unkilled := self._kill()) is None:
+            try:
+                # [LAW:single-enforcer] heard to end within the time each of hands' children has once killed
+                # (hands.sessions.child): a process in I/O nothing interrupts dies only once that I/O returns.
+                async with self._children.clock.timeout(KILL_GRACE_SECONDS):
+                    await asyncio.shield(self.exit)
+                    return
+            except TimeoutError:
+                unkilled = Unkilled(f"its end was not heard within {KILL_GRACE_SECONDS:g}s of its grace's end")
+        # [LAW:no-silent-failure] said by the brain's ending, and so by whoever stops it, never raised over what its stop
+        # may be cleaning up after.
+        self._let_go.set_result(unkilled)
+        await asyncio.shield(self.exit)
+
+    def _kill(self) -> Unkilled | None:
+        """Kill the pane's process and fritter, its group, past the grace, by a pid asked again first: None where its end
+        is then to be heard, or why hands could not kill it."""
         pid = self._made.pane_pid
-        # Past the grace: the pane's process and fritter, its group, are killed, by a pid asked again first.
         match seen_again(self._processes, pid, self._started_at):
             case "taken":
                 # A later process's: the pane's process has exited, and its watch says so as the loop reads it.
-                pass
+                return None
             case Unseen(reason=reason):
-                self._let_go.set_result(
-                    Unkilled(f"whether its pid ({pid}) is still its own could not be read: {reason}")
-                )
+                return Unkilled(f"whether its pid ({pid}) is still its own could not be read: {reason}")
             case "running" | "gone":
                 # A pane gone may have left its group behind, whose pid no later process takes while it is there.
                 try:
@@ -872,19 +880,8 @@ class InTmux:
                     # is of a pane killed; one that exited as its grace ran out is read as it ended.
                     self._killed = self._processes.signal_group(pid, signal.SIGKILL)
                 except OSError as refused:
-                    # [LAW:no-silent-failure] said by the brain's ending, and so by whoever stops it, never raised over
-                    # what its stop may be cleaning up after.
-                    self._let_go.set_result(Unkilled(f"its group ({pid}) could not be killed: {refused}"))
-        try:
-            # [LAW:single-enforcer] heard to end within the time each of hands' children has once killed
-            # (hands.sessions.child): a process in I/O nothing interrupts dies only once that I/O returns.
-            async with self._children.clock.timeout(KILL_GRACE_SECONDS):
-                await asyncio.shield(self.exit)
-        except TimeoutError:
-            self._let_go.set_result(
-                Unkilled(f"its end was not heard within {KILL_GRACE_SECONDS:g}s of its grace's end")
-            )
-            await asyncio.shield(self.exit)
+                    return Unkilled(f"its group ({pid}) could not be killed: {refused}")
+                return None
 
 
 async def _session_ended(children: Children, tmux: Path, socket: Path, session: str, workspace: Path) -> Unfinished:
@@ -2975,7 +2972,7 @@ async def start(
                         "--socket-dir",
                         str(sockets),
                         "--ended",
-                        str(sockets / pane.ENDED),
+                        str(sockets / pane.Told.ENDED),
                         "--",
                         *command(launch, listener.url),
                     ],
@@ -3131,8 +3128,8 @@ def _unstarted(
 ) -> Unstartable:
     """[LAW:one-source-of-truth] A launch that did not come up, ended by the brain's end or by its `bound` running out,
     said the same way by every wait of the launch: what it waited for and for how long, how the brain ended if it had,
-    and the end of what its launch wrote to its stderr. That is where a fritter that could not be run, or one that failed
-    on its own, says why."""
+    and the end of what its launch wrote to its stderr. That is where a fritter that could not be started, or one that
+    failed on its own, says why."""
     if exit.done():
         why = f"{brain_ended(exit.result())} while {waiting}, {clock.now() - bound.began:.1f}s into its start"
     else:
@@ -3160,6 +3157,8 @@ def _ending_facts(how: BrainEnding) -> dict[str, Fact]:
             return facts(how)
         case FritterEnded():
             return {"ending": "fritter_ended", **_ran_facts(how)}
+        case FritterUnstarted():
+            return {"ending": "fritter_unstarted"}
         case StoppedByHands(ending=ending):
             return {"ending": "stopped", **_ran_facts(ending)}
         case KilledByHands():
@@ -3193,6 +3192,8 @@ def brain_ended(how: BrainEnding) -> str:
     match how:
         case Exited() | Signalled() | FritterEnded():
             return _ran_said(how)
+        case FritterUnstarted():
+            return "the brain's pane could not start fritter"
         case StoppedByHands(ending=ending):
             return f"the brain was stopped by hands, and {_ran_said(ending)}"
         case KilledByHands():
@@ -3206,17 +3207,20 @@ def brain_ended(how: BrainEnding) -> str:
         case NeverRan():
             return "the brain's pane never ran"
         case Unreadable(file=file, written=Unread(reason=reason)):
-            return f"the brain's {_UNREADABLE[file]} could not be read: {reason}"
+            return f"the brain's {_told(file)} could not be read: {reason}"
         case Unreadable(file=file, written=written):
-            return f"the brain's {_UNREADABLE[file]} is one hands cannot read: {tail(str(written))!r}"
+            return f"the brain's {_told(file)} is one hands cannot read: {tail(str(written))!r}"
 
 
-# What each file that tells how the brain ended is, as its errors name it.
-_UNREADABLE: Mapping[_Told, str] = {
-    pane.STATUS: "pane's status",
-    pane.ENDED: "fritter's record of how its Claude Code ended",
-    pane.CLAIMED: "workspace's claim",
-}
+def _told(file: pane.Told) -> str:
+    """What a file that tells how the brain ended is, as its errors name it."""
+    match file:
+        case pane.Told.STATUS:
+            return "pane's status"
+        case pane.Told.ENDED:
+            return "fritter's record of how its Claude Code ended"
+        case pane.Told.CLAIMED:
+            return "workspace's claim"
 
 
 def _ran_said(ending: RanEnding) -> str:

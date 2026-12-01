@@ -122,7 +122,7 @@ from hands.daemon.run import mind
 from hands.daemon.starting import CannotStart
 from hands.sessions import wrapper
 from hands.sessions.audit import Entry, Record, segment
-from hands.sessions.child import Children, Exited, Signalled, SpawnedChildren
+from hands.sessions.child import Children, SpawnedChildren
 from hands.sessions.files import Unread
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import BRAIN_HOOKS, PERMISSION_HOOK_TIMEOUT_SECONDS, POST_TIMEOUT_SECONDS, relayed
@@ -134,6 +134,7 @@ from hands.sessions.pseudoterminal import STOP_SECONDS, Pseudoterminals
 from hands.sessions.startsession import SESSION_GIVEN
 from hands.sessions.summaries import Summaries
 from hands.sessions.untap import ROUTING, untapped
+from hands.sessions.waitstatus import Exited, Signalled
 from hands.sessions.wide import Fact, WideEvent, begun, here, root, unit, within
 from hands.sessions.wrapper import MARK
 from hands.virtualclock import VirtualClock
@@ -2379,7 +2380,7 @@ async def test_a_pane_tmux_makes_after_hands_took_the_claim_ends_never_having_st
         assert (
             started.exists(),
             (workspace / pane.FRITTER).exists(),
-            (workspace / pane.STATUS).exists(),
+            (workspace / pane.Told.STATUS).exists(),
             (workspace / pane.ERR).read_text(),
         ) == (False, False, False, "")
     finally:
@@ -2387,9 +2388,11 @@ async def test_a_pane_tmux_makes_after_hands_took_the_claim_ends_never_having_st
 
 
 @pytest.mark.outside
-async def test_the_brains_pane_has_none_of_the_tmux_servers_own_environment(tmp_path: Path) -> None:
+async def test_the_brains_pane_has_none_of_the_tmux_servers_own_environment_and_the_terminal_tmux_gives_it(
+    tmp_path: Path,
+) -> None:
     # The test's server holds a key in its environment, as a server the user started holds theirs; the brain is given only
-    # what environment() keeps.
+    # what environment() keeps, and what tmux gives each pane of its terminal (pane.TMUX_GIVEN), never hands' own.
     holder = tmux_at("new-session", "-d", "-s", "theirs", "-e", "ANTHROPIC_API_KEY=theirs", "sleep 60")
     assert holder.returncode == 0, holder.stderr
     tmux_at("set-environment", "-g", "ANTHROPIC_API_KEY", "theirs")
@@ -2403,7 +2406,11 @@ async def test_the_brains_pane_has_none_of_the_tmux_servers_own_environment(tmp_
             KERNEL,
             station,
             PLAN,
-            ["/bin/sh", "-c", f'printf "%s" "${{ANTHROPIC_API_KEY-unset}} $CLAUDE_CONFIG_DIR" > {seen}'],
+            [
+                "/bin/sh",
+                "-c",
+                f'printf "%s" "${{ANTHROPIC_API_KEY-unset}} $CLAUDE_CONFIG_DIR $TERM $TMUX_PANE" > {seen}',
+            ],
             workspace,
         )
         try:
@@ -2411,7 +2418,8 @@ async def test_the_brains_pane_has_none_of_the_tmux_servers_own_environment(tmp_
         finally:
             # Its lifeline runs until the brain's stop.
             await running.stop()
-        assert seen.read_text() == f"unset {tmp_path / 'brain'}"
+        terminal = tmux_at("show-options", "-gv", "default-terminal").stdout.strip()
+        assert re.fullmatch(rf"unset {re.escape(str(tmp_path / 'brain'))} {re.escape(terminal)} %\d+", seen.read_text())
     finally:
         tmux_at("kill-session", "-t", "=theirs")
         tmux_at("set-environment", "-gu", "ANTHROPIC_API_KEY")
@@ -2442,7 +2450,7 @@ async def test_each_file_hands_and_the_brains_pane_write_in_its_workspace_is_its
         finally:
             await running.stop()
         assert modes(workspace) == dict.fromkeys(
-            [pane.ERR, pane.COMMAND, pane.FRITTER, pane.STATUS, pane.STOPPING, lifeline.ARMED, lifeline.SCRIPT],
+            [pane.ERR, pane.COMMAND, pane.FRITTER, pane.Told.STATUS, pane.STOPPING, lifeline.ARMED, lifeline.SCRIPT],
             pane.PRIVATE,
         )
     finally:
@@ -2498,7 +2506,7 @@ async def test_a_hands_that_dies_without_stopping_its_brain_leaves_nothing_of_it
             await tmux.bell.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode != 0)
             # Its lifeline, at hands' end, found the claim the pane's, which went on to start fritter, and left it so.
             claimed = await asyncio.to_thread(
-                lambda: [os.readlink(workspace / pane.CLAIMED) for workspace in temp.glob("hands-brain-*")]
+                lambda: [os.readlink(workspace / pane.Told.CLAIMED) for workspace in temp.glob("hands-brain-*")]
             )
             assert claimed == [pane.Taker.PANE]
         finally:
@@ -2546,7 +2554,7 @@ async def test_a_hands_that_dies_before_it_asks_for_the_session_leaves_the_claim
         process.ready_workspace(workspace, pane.PaneCommand(["/bin/sh", "-c", f"touch {started}"], dict(os.environ)))
         late = await asyncio.create_subprocess_exec(*process.pane_launch(workspace))
         assert await late.wait() == 0
-        assert (os.readlink(workspace / pane.CLAIMED), ended.exists(), err.read_text(), started.exists()) == (
+        assert (os.readlink(workspace / pane.Told.CLAIMED), ended.exists(), err.read_text(), started.exists()) == (
             pane.Taker.LIFELINE,
             True,
             "",
@@ -2570,9 +2578,29 @@ async def test_a_fritter_that_cannot_be_run_is_refused_with_how_it_ended_and_wha
     monkeypatch.setattr(wrapper, "PACKAGED", unrunnable)
     with pytest.raises(
         Unstartable,
-        match=rf"^fritter exited 126 without saying how the brain ended while .*; its stderr: {re.escape(str(unrunnable))}: Permission denied$",
+        match=rf"^the brain's pane could not start fritter while .*; its stderr: fritter could not be started: \[Errno 13\] Permission denied: '{re.escape(str(unrunnable))}'$",
     ):
         await launched_brain(SYSTEM, launch(tmp_path), lambda _entry: None)
+
+
+@pytest.mark.outside
+@pytest.mark.usefixtures("fake_claude")
+async def test_a_brain_whose_environment_no_program_can_be_handed_is_refused_never_saying_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = "sk-ant-oat01-secret"
+
+    def entrypoint(_account: Account) -> dict[str, str]:
+        # A NUL, which no variable of a program's can hold, in what holds the brain's credentials.
+        return {"CLAUDE_CODE_OAUTH_TOKEN": f"{secret}\0"}
+
+    monkeypatch.setattr("hands.brain.process.entrypoint", entrypoint)
+    with pytest.raises(
+        Unstartable,
+        match=r"^the brain's pane could not start fritter while .*; its stderr: fritter could not be started: embedded null byte$",
+    ) as refused:
+        await launched_brain(SYSTEM, launch(tmp_path), lambda _entry: None)
+    assert secret not in str(refused.value)
 
 
 @pytest.mark.outside

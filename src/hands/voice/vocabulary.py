@@ -18,7 +18,7 @@ from pathlib import Path
 from mlx_whisper.tokenizer import get_encoding
 
 from hands.core.session import Session
-from hands.sessions import child
+from hands.sessions import child, waitstatus
 from hands.sessions.audit import Prompted, Record
 from hands.sessions.child import Children
 from hands.sessions.focus import Unreadable, focused
@@ -191,10 +191,10 @@ async def _git(children: Children, cwd: Path, environment: Mapping[str, str], de
         "git", "--no-optional-locks", "-C", str(cwd), *args, limit=left, env={**environment, "LC_ALL": "C"}
     )
     match ran:
-        case child.Ran(ending=child.Exited(code=0), out=out):
+        case child.Ran(ending=waitstatus.Exited(code=0), out=out):
             return out.text()
         # [LAW:domain-language] git's own words for a directory outside every repository, and the exit code it gives them.
-        case child.Ran(ending=child.Exited(code=128), err=err) if "not a git repository" in err.text():
+        case child.Ran(ending=waitstatus.Exited(code=128), err=err) if "not a git repository" in err.text():
             raise NotARepository(err.text().strip())
         case child.Ran(ending=child.Killed(kill=child.Kill(why=child.Limit()))):
             raise GitFailed(

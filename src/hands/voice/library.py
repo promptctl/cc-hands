@@ -13,7 +13,7 @@ from huggingface_hub import list_repo_files
 from loguru import logger
 
 from hands.clock import Clock
-from hands.sessions import child
+from hands.sessions import child, waitstatus
 from hands.sessions.child import Children
 
 LIBRARY_REPO = "kyutai/tts-voices"
@@ -148,12 +148,12 @@ def _keychain_token(children: Children) -> str | Absent | Unreadable:
         "security", "find-generic-password", "-s", KEYCHAIN_ITEM, "-w", limit=KEYCHAIN_SECONDS
     )
     match asked:
-        case child.Ran(ending=child.Exited(code=0), out=out):
+        case child.Ran(ending=waitstatus.Exited(code=0), out=out):
             try:
                 return out.data.decode().strip() or Absent()
             except UnicodeDecodeError as error:
                 return Unreadable(f"the keychain's {KEYCHAIN_ITEM} is no token: {error}")
-        case child.Ran(ending=child.Exited(code=code)) if code == NOT_IN_KEYCHAIN:
+        case child.Ran(ending=waitstatus.Exited(code=code)) if code == NOT_IN_KEYCHAIN:
             return Absent()
         case child.Ran() | child.NeverStarted() | child.Unreaped() | child.Lost():
             return Unreadable(f"`security find-generic-password` {child.said(asked)}")

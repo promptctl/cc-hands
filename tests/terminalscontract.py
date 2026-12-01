@@ -18,8 +18,8 @@ from faketerminals import DEAD, keyed
 from hands.core.effects import Command, Fritter, Input, Key, Text, Writer
 from hands.core.session import CommandName, Keystroke, PromptText
 from hands.core.tmux import Listed, Pane, Unanswered
-from hands.sessions.child import Exited, Signalled
 from hands.sessions.terminals import Dead, Fritters, Opened, Terminals, Unconfirmed, Unopened, Untyped
+from hands.sessions.waitstatus import Exited, Signalled
 
 # What each window's program draws once it is up.
 DRAWN = "hello from the pane"

@@ -12,7 +12,7 @@ from terminalscontract import DRAWN, EXITED, VALUE, VARIABLE, Ending, TerminalsC
 
 from hands.core.effects import Fritter, Writer
 from hands.core.tmux import Pane
-from hands.sessions import child
+from hands.sessions import waitstatus
 from hands.sessions.panes import socket_directory
 from hands.sessions.terminals import Opened
 
@@ -62,9 +62,9 @@ class Fake:
     async def end(self, window: Opened, ending: Ending) -> None:
         match ending:
             case "killed":
-                self._pane(window).end(child.Signalled(signal.SIGKILL))
+                self._pane(window).end(waitstatus.Signalled(signal.SIGKILL))
             case "exited":
-                self._pane(window).end(child.Exited(EXITED))
+                self._pane(window).end(waitstatus.Exited(EXITED))
             case "closed":
                 self._server.close(self._pane(window))
 

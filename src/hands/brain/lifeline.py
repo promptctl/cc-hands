@@ -89,12 +89,14 @@ async def started(
         "trap '' HUP\n"
         f"exec 2>{shlex.quote(str(err))}\n"
         f"echo armed >>{shlex.quote(str(armed))}\n"
-        "read _\n"
+        # Read to hands' end, its terminal's: a line typed on it is not.
+        "while read -r _; do :; done\n"
         # Its failure said with the rest: a claim already there is the pane's, which went on to start fritter, or hands'.
-        # [LAW:single-enforcer] exception: pane.claim's rule, in the shell the lifeline is, held to it by test_brain.py's
-        # tests of a hands that dies: a claim free is taken, and one the pane holds left its. Never one followed (-h), so
-        # a claim is only ever taken whole or refused, as pane.claim takes it.
-        f"{shlex.join(('ln', '-sh', pane.Taker.LIFELINE, str(workspace / pane.CLAIMED)))}\n"
+        # [LAW:single-enforcer] exception: pane.claim's rule, in the shell the lifeline is, as pane.claim is hands' Python,
+        # which the lifeline would start a program of its own to run at hands' end. Held to it by test_brain.py's tests of
+        # a hands that dies: a claim free is taken, and one the pane holds left its. Never one followed (-h), so a claim is
+        # only ever taken whole or refused, as pane.claim takes it.
+        f"{shlex.join(('ln', '-sh', pane.Taker.LIFELINE, str(workspace / pane.Told.CLAIMED)))}\n"
         f"{shlex.join(ends)} </dev/null >/dev/null\n",
         pane.PRIVATE,
     )

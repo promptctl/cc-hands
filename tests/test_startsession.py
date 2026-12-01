@@ -18,7 +18,7 @@ from faketerminals import FakePane, FakeServer, FakeTerminals, Wedged
 
 from hands.core.session import Membership, SessionId
 from hands.core.tmux import Unanswered
-from hands.sessions import child
+from hands.sessions import waitstatus
 from hands.sessions.audit import AuditLog, segment
 from hands.sessions.home import Home
 from hands.sessions.startsession import (
@@ -193,13 +193,13 @@ async def test_a_session_started_where_no_tmux_is_on_path_answers_that_it_was_no
 @pytest.mark.parametrize(
     ("ending", "said"),
     [
-        (child.Exited(1), "exited 1"),
-        (child.Exited(137), "exited 137"),
-        (child.Signalled(signal.SIGTERM), "was ended by SIGTERM"),
+        (waitstatus.Exited(1), "exited 1"),
+        (waitstatus.Exited(137), "exited 137"),
+        (waitstatus.Signalled(signal.SIGTERM), "was ended by SIGTERM"),
     ],
 )
 async def test_a_claude_that_ends_before_it_joins_is_said_with_how_it_ended_and_nothing_its_pane_drew(
-    tmp_path: Path, ending: child.Exited | child.Signalled, said: str
+    tmp_path: Path, ending: waitstatus.Exited | waitstatus.Signalled, said: str
 ) -> None:
     def dies(starts: Starts, pane: FakePane, _command: Sequence[str], _environment: Mapping[str, str]) -> None:
         pane.screen = "error: unknown option '--settings'"

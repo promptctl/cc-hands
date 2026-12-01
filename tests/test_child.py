@@ -30,7 +30,6 @@ from hands.sessions.child import (
     Cancelled,
     Captured,
     Command,
-    Exited,
     Kill,
     Killed,
     Limit,
@@ -38,7 +37,6 @@ from hands.sessions.child import (
     NeverStarted,
     Null,
     Ran,
-    Signalled,
     SpawnedChildren,
     Stop,
     Stopped,
@@ -49,6 +47,7 @@ from hands.sessions.child import (
     facts,
     said,
 )
+from hands.sessions.waitstatus import Exited, Signalled
 from hands.sessions.wide import WideEvent
 
 KILL = signal.SIGKILL

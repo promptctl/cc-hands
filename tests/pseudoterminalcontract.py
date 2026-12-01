@@ -10,8 +10,9 @@ from typing import Protocol
 
 import pytest
 
-from hands.sessions.child import Exited, NeverStarted, Stop, Stopped
+from hands.sessions.child import NeverStarted, Stop, Stopped
 from hands.sessions.pseudoterminal import STOP_SECONDS, ClaudeCode, Pseudoterminals
+from hands.sessions.waitstatus import Exited
 
 # The variable a program is handed, and what it is set to.
 VARIABLE, VALUE = "HANDS_CONTRACT_TERMINAL", "the terminal's own"

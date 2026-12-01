@@ -15,7 +15,6 @@ from hands.sessions import wide
 from hands.sessions.child import (
     Captured,
     Command,
-    Exited,
     Kill,
     Killed,
     Limit,
@@ -26,6 +25,7 @@ from hands.sessions.child import (
     Traced,
     Unreaped,
 )
+from hands.sessions.waitstatus import Exited
 from hands.tasks import cancel_and_wait
 
 

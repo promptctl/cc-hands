@@ -1,4 +1,5 @@
-"""The kernel's word, through a kqueue, on a process's exit and on a file's writes, heard hands' one way."""
+"""The kernel's word, through a kqueue, on a process's exit, a signal's coming and a file's writes, heard hands' one
+way."""
 
 import os
 import select
@@ -24,6 +25,12 @@ def exit_watched(watch: select.kqueue, pid: int) -> bool:
     except ProcessLookupError:
         return False
     return True
+
+
+def signal_watched(watch: select.kqueue, signum: int) -> None:
+    """[LAW:single-enforcer] `watch` armed with each coming of the signal `signum`: kqueue(2) records each, alongside
+    the signal's handler, and wakes whatever waits on `watch`."""
+    _ = watch.control([select.kevent(signum, select.KQ_FILTER_SIGNAL, select.KQ_EV_ADD)], 0)
 
 
 def exited_unreaped(watch: select.kqueue, pid: int) -> None:
@@ -82,12 +89,13 @@ def written_to(path: Path) -> "asyncio.Future[None]":
             ],
             0,
         )
+
+        def holds() -> bool:
+            return os.fstat(opened).st_size > 0
+
+        # Let go of only once `heard` holds them, closing both as it is done.
+        written = heard(watch, holds, lambda: os.close(opened))
         _ = made.pop_all()
-
-    def holds() -> bool:
-        return os.fstat(opened).st_size > 0
-
-    written = heard(watch, holds, lambda: os.close(opened))
     # Asked once the watch is armed: what was written before it was is in the file already.
     if holds():
         written.set_result(None)

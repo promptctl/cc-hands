@@ -2,7 +2,7 @@
 
 from loguru import logger
 
-from hands.sessions import child
+from hands.sessions import child, waitstatus
 from hands.sessions.child import Children
 
 # The text is passed as an argument, never spliced into the script, so nothing in it needs quoting.
@@ -22,7 +22,7 @@ async def post_notification(text: str, children: Children) -> bool:
     # refusal is told to the caller as well, because a run started over ssh may have no GUI session to post into.
     ran = await children.run(*notification_command(text), limit=POST_TIMEOUT_SECONDS)
     match ran:
-        case child.Ran(ending=child.Exited(code=0)):
+        case child.Ran(ending=waitstatus.Exited(code=0)):
             logger.info(f"posted a notification: {text}")
             return True
         case child.Ran() | child.NeverStarted() | child.Unreaped() | child.Lost():

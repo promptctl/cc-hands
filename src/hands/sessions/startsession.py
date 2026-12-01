@@ -17,13 +17,14 @@ from hands.clock import Clock
 from hands.core.session import Membership, SessionId
 from hands.core.tmux import Unanswered
 from hands.sessions import audit, wide
-from hands.sessions.child import Exited, Signalled, said
+from hands.sessions.child import said
 from hands.sessions.claudestate import FirstScreen, first_screen, held_at, read, state_file, unreadable, untold
 from hands.sessions.files import Unread
 from hands.sessions.home import HOME_VARIABLE, Home
 from hands.sessions.processes import Process, Processes, StartedAs, TableRefused, Undescribed, ancestors, table_of
 from hands.sessions.terminals import Dead, Opened, Terminals, UnknownSignal, Unopened
 from hands.sessions.untap import untap_script, untapped
+from hands.sessions.waitstatus import Exited, Signalled
 
 # What a session gives each process it runs, naming itself as their parent: Claude Code's, and fritter's
 # address. A `claude` started under Claude Code's is a child of that session, not one of its own: it writes its turns

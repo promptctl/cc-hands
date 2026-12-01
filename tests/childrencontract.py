@@ -11,7 +11,8 @@ from typing import Protocol
 import pytest
 
 from hands.sessions import wide
-from hands.sessions.child import Captured, Children, Exited, Kill, Killed, Limit, NeverStarted, Ran, Traced
+from hands.sessions.child import Captured, Children, Kill, Killed, Limit, NeverStarted, Ran, Traced
+from hands.sessions.waitstatus import Exited
 
 # The variable a program is handed, and what it is set to.
 VARIABLE, VALUE = "HANDS_CONTRACT_CHILD", "the child's own"

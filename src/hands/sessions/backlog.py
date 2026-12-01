@@ -26,7 +26,7 @@ from yaml import CBaseLoader, YAMLError, load_all
 
 from hands.core.summaries import Thing
 from hands.core.trace import Span
-from hands.sessions import child, wide
+from hands.sessions import child, waitstatus, wide
 from hands.sessions.child import Children
 from hands.sessions.lines import newest_first
 from hands.sessions.payload import Payload, Rejected, one_of
@@ -868,9 +868,9 @@ async def _lit(lit: Lit, project: Path, *arguments: str, runs_as: Signer) -> byt
     traced = child.Traced(runs_as.runs_in(lit.environment), wide.begun(lit.children.clock))
     ran = await lit.children.run("lit", *arguments, limit=LIT_TIMEOUT_SECONDS, cwd=project, env=traced)
     match ran:
-        case child.Ran(ending=child.Exited(code=0), out=out):
+        case child.Ran(ending=waitstatus.Exited(code=0), out=out):
             return out.data
-        case child.Ran(ending=child.Exited()):
+        case child.Ran(ending=waitstatus.Exited()):
             # Off the loop: the events file grows to 8 MiB before lit rotates it.
             match await asyncio.to_thread(_recorded, traced.began.span, events_file(traced.environment, project)):
                 case Reasoned(reason=reason) as reasoned:
