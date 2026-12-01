@@ -188,7 +188,7 @@ def pytest_fixture_setup(
     # A function-scoped fixture is its test's own work.
     if fixturedef.scope == "function":
         return (yield)
-    return (yield from bracketed(fixturedef, lambda when: shared(request.config, when, fixturedef.argname)))
+    return (yield from bracketed(request, lambda when: shared(request.config, when, fixturedef.argname)))
 
 
 @pytest.hookimpl(wrapper=True, trylast=True)

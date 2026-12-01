@@ -347,7 +347,7 @@ class Watch:
             if module is not None
             else Harness(f"the {fixturedef.scope}-scoped fixture {fixturedef.argname}")
         )
-        return (yield from bracketed(fixturedef, lambda _when: owning(owner)))
+        return (yield from bracketed(request, lambda _when: owning(owner)))
 
     def pytest_itemcollected(self, item: pytest.Item) -> None:
         # [LAW:single-enforcer] which tests need the outside is the layer's to say, by the one predicate it selects on, asked
