@@ -4,6 +4,7 @@ reads, and the fritter this checkout carries. Outside: it starts processes and c
 
 import asyncio
 import fcntl
+import json
 import os
 import shutil
 import signal
@@ -13,8 +14,10 @@ import sys
 import tempfile
 import termios
 from collections.abc import AsyncIterator, Callable, Mapping
+from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
+from typing import Self
 
 import pytest
 from doorbell import Watch
@@ -34,26 +37,56 @@ pytestmark = pytest.mark.outside
 # How long tmux and fritter have to answer in this world: far past any load, inside the suite's own timeout, which is
 # what bounds a wait here (pyproject.toml). The world's stopped ones are given up on at once: they never answer.
 PATIENT, AT_ONCE = 60.0, 0.2
-# A window's program: it draws DRAWN, asks its terminal for bracketed paste, then reads its terminal raw, recording what
-# it was given as VARIABLE, the device of its terminal, its pid and its parent's, and every byte it reads, under the
-# directory it is given. A SIGUSR1 has it exit with the code it is given.
+# A window's program, given the paths of its stderr, its record and what it reads. Its stderr goes to the first, then it
+# draws DRAWN, asks its terminal for bracketed paste, and reads its terminal raw. It records itself in one object moved
+# into place whole, once the file it appends every byte it reads to is there: what it was given as VARIABLE, the device of
+# its terminal, its pid and its parent's, and the socket in the variable it is given as fritter's, null where unset. A
+# SIGUSR1 has it exit with the code it is given.
 RECORDER = r"""
-import os, signal, sys, tty
-where, drawn, variable, code = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+import os, sys
+os.dup2(os.open(sys.argv[1], os.O_WRONLY | os.O_APPEND), 2)
+import json, signal, tty
+recorded, read, drawn, variable, fritters, code = sys.argv[2:7] + [int(sys.argv[7])]
 signal.signal(signal.SIGUSR1, lambda *_: os._exit(code))
-os.makedirs(where, exist_ok=True)
 os.write(1, b"\x1b[?2004h" + drawn.encode() + b"\r\n")
 tty.setraw(0)
-for name, value in (("variable", os.environ.get(variable)), ("tty", os.fstat(0).st_rdev), ("pid", os.getpid()), ("parent", os.getppid())):
-    if value is None:
-        continue
-    with open(os.path.join(where, name + ".part"), "w") as part:
-        part.write(str(value))
-    os.rename(os.path.join(where, name + ".part"), os.path.join(where, name))
-with open(os.path.join(where, "read"), "ab", buffering=0) as read:
+with open(read, "ab", buffering=0) as out:
+    with open(recorded + ".part", "w") as part:
+        json.dump({"given": os.environ.get(variable), "device": os.fstat(0).st_rdev, "pid": os.getpid(), "parent": os.getppid(), "socket": os.environ.get(fritters)}, part)
+    os.rename(recorded + ".part", recorded)
     while chunk := os.read(0, 4096):
-        read.write(chunk)
+        out.write(chunk)
 """
+
+
+@dataclass(frozen=True)
+class Record:
+    """What a window's program recorded of itself (RECORDER): what it was given as VARIABLE, None where nothing; the device
+    of its terminal; its pid and its parent's; the socket fritter gave it, None outside fritter; and the file it appends
+    what it reads to."""
+
+    given: str | None
+    device: int
+    pid: int
+    parent: int
+    socket: str | None
+    read: Path
+
+    @classmethod
+    def of(cls, recorded: Path, read: Path) -> Self:
+        """[LAW:parse-dont-validate] What the program appending to `read` recorded at `recorded`: a record lacking any of
+        these, or holding one of another kind, fails here, saying what it holds."""
+        match json.loads(recorded.read_text()):
+            case {
+                "given": str() | None as given,
+                "device": int(device),
+                "pid": int(pid),
+                "parent": int(parent),
+                "socket": str() | None as socket,
+            }:
+                return cls(given, device, pid, parent, socket, read)
+            case other:
+                raise AssertionError(f"the program recording at {recorded} recorded {other!r}")
 
 
 class Tmux:
@@ -66,7 +99,8 @@ class Tmux:
         tmux = shutil.which("tmux")
         assert tmux is not None, "the contract is held to tmux, and no tmux is on the PATH"
         self._tmux = tmux
-        # A server started with no config of the user's: none under this home, nor under its XDG one. Outside tmux.
+        # A server started with the world's config, which tmux reads under this home, and none of the user's, nor any under
+        # its XDG one. Outside tmux.
         self._environment = {
             "PATH": os.environ["PATH"],
             "TMUX_TMPDIR": str(root),
@@ -74,26 +108,41 @@ class Tmux:
             "XDG_CONFIG_HOME": str(root),
             "TERM": "xterm-256color",
         }
+        # [LAW:no-ambient-temporal-coupling] each server rings for what a wait on it looks at from its start, before any
+        # window's program can end it: by hooks, which append to `rings` as a client attaches or detaches or a pane ends,
+        # and by each pane's output, piped to a file of its own by the command that makes the pane.
+        rings = self._root / "rings"
+        _ = (self._root / ".tmux.conf").write_text(
+            "".join(
+                [
+                    *(
+                        f"set-hook -g {hook} \"run-shell -b 'echo >> {rings}'\"\n"
+                        for hook in ("client-attached", "client-detached", "pane-died", "pane-exited")
+                    ),
+                    *(
+                        f"set-hook -g {making} \"pipe-pane 'cat >> {self._root}/#{{pane_id}}.screen'\"\n"
+                        for making in ("after-new-session", "after-new-window")
+                    ),
+                ]
+            )
+        )
         self.terminals = TmuxTerminals(SpawnedChildren(SYSTEM, lambda _: None), Path(tmux), PATIENT, PATIENT)
         self.fritters = FritterSockets(PATIENT)
         self._names = count()
-        # Where each window's program records, by its pane, and each fritter's, by its address.
-        self._recorders: dict[str, Path] = {}
-        self._wrapped: dict[Path, Path] = {}
+        # What each window's program recorded, by its pane; and the pane each fritter runs in, by its address.
+        self._records: dict[str, Record] = {}
+        self._wrapped: dict[Path, str] = {}
         self._clients: list[subprocess.Popen[bytes]] = []
         # The other end of each client's terminal, held open while it is attached.
         self._primaries: list[int] = []
-        # The pid of each fritter, by its address; the server and fritters stopped, to go on once the world closes, and
-        # whether the server's socket was made to refuse.
-        self._fritters: dict[Path, int] = {}
+        # The server and fritters stopped, to go on once the world closes, and whether the server's socket was made to
+        # refuse.
         self._stopped: list[int] = []
         self._refused = False
         # [LAW:no-ambient-temporal-coupling] a wait on tmux, fritter or a window's program is woken by what they do: the kernel
-        # rings for each file under the root, and for a process's exit; tmux rings by hooks it runs, which append to `rings`,
-        # and a pane's output is piped to a file of its own. A wait that never ends is ended by the suite's timeout.
+        # rings for each file under the root, and for a process's exit, and tmux by what it writes there. A wait that never
+        # ends is ended by the suite's timeout.
         self._watch = Watch(self._root)
-        self._rings = self._root / "rings"
-        self._hooked = False
 
     @property
     def socket(self) -> Path:
@@ -108,29 +157,31 @@ class Tmux:
         return socket_directory(self._environment, os.getuid())
 
     async def window(self, session: str, environment: Mapping[str, str] | None = None) -> Opened:
-        return (await self._opened(session, [], environment or {}))[0]
+        opened = await self.window_under(session, [], environment or {})
+        # Up once tmux shows what its program drew.
+        await self.until(lambda: DRAWN in self._ask("capture-pane", "-p", "-t", opened.pane))
+        return opened
 
     def given(self, window: Opened) -> str | None:
-        given = self._recorders[window.pane] / "variable"
-        return given.read_text() if given.exists() else None
+        return self._records[window.pane].given
 
     def pid(self, window: Opened) -> int:
-        return int((self._recorders[window.pane] / "pid").read_text())
+        return self._records[window.pane].pid
 
     def device(self, window: Opened) -> int:
-        return int((self._recorders[window.pane] / "tty").read_text())
+        return self._records[window.pane].device
 
     async def end(self, window: Opened, ending: Ending) -> None:
         match ending:
             case "killed" | "exited":
                 self._ask("set-option", "-p", "-t", window.pane, "remain-on-exit", "on")
                 os.kill(self.pid(window), signal.SIGKILL if ending == "killed" else signal.SIGUSR1)
-                await self._until(
+                await self.until(
                     lambda: self._ask("display-message", "-p", "-t", window.pane, "#{pane_dead}").strip() == "1"
                 )
             case "closed":
                 os.kill(self.pid(window), signal.SIGKILL)
-                await self._until(lambda: window.pane not in self._ask("list-panes", "-a", "-F", "#{pane_id}").split())
+                await self.until(lambda: window.pane not in self._ask("list-panes", "-a", "-F", "#{pane_id}").split())
 
     async def attach(self, window: Opened) -> int:
         self._ask("select-window", "-t", window.pane)
@@ -150,7 +201,7 @@ class Tmux:
         device = os.fstat(secondary).st_rdev
         os.close(secondary)
         self._primaries.append(primary)
-        await self._until(lambda: len(self._ask("list-clients", "-F", "#{client_tty}").split()) >= len(self._clients))
+        await self.until(lambda: len(self._ask("list-clients", "-F", "#{client_tty}").split()) >= len(self._clients))
         return device
 
     async def stop(self) -> None:
@@ -175,32 +226,33 @@ class Tmux:
         # Under a shell that waits on it: tmux continues any program of a window's own that stops, so a fritter stopped
         # to stall it is one below the window's (measured with tmux 3.8a).
         wrapper = ["/bin/sh", "-c", '"$@"; exit $?', "sh", str(self._fritter), "--socket-dir", str(at), "--"]
-        _, where = await self._opened("fritters", wrapper, {})
-        await self._until(lambda: any(path.is_socket() for path in at.rglob("*")))
-        [socket] = [path for path in at.rglob("*") if path.is_socket()]
-        fritter = Fritter(socket, int((where / "pid").read_text()))
-        self._wrapped[socket] = where
-        # fritter runs the recorder, which names it as its parent.
-        self._fritters[socket] = int((where / "parent").read_text())
-        await self._until(lambda: _pasting(Typist(fritter.socket, fritter.pid)))
+        opened = await self.window_under("fritters", wrapper, {})
+        record = self._records[opened.pane]
+        # At the address fritter gives what it wraps, which hands reads as its programs do (hands.sessions.shim).
+        assert record.socket is not None, f"fritter gave pane {opened.pane}'s program no socket"
+        fritter = Fritter(Path(record.socket), record.pid)
+        self._wrapped[fritter.socket] = opened.pane
+        await self.until(lambda: _pasting(Typist(fritter.socket, fritter.pid)))
         return fritter
 
     def unheard(self) -> Fritter:
         return Fritter(self._root / "gone.sock", 1)
 
     async def stall(self, fritter: Fritter) -> None:
-        os.kill(self._fritters[fritter.socket], signal.SIGSTOP)
-        self._stopped.append(self._fritters[fritter.socket])
+        # fritter runs the recorder, which names it as its parent.
+        stalled = self._records[self._wrapped[fritter.socket]].parent
+        os.kill(stalled, signal.SIGSTOP)
+        self._stopped.append(stalled)
         self.fritters = FritterSockets(AT_ONCE)
 
     async def reads(self, writer: Writer, expected: str) -> str:
         match writer:
             case Fritter(socket=socket):
-                read = self._wrapped[socket] / "read"
+                read = self._records[self._wrapped[socket]].read
             case Pane(id=id):
-                read = self._recorders[id] / "read"
+                read = self._records[id].read
         # Read once as much has arrived as was typed: what it is, whatever it is, is the program's answer.
-        await self._until(lambda: read.exists() and len(read.read_bytes()) >= len(expected.encode()))
+        await self.until(lambda: len(read.read_bytes()) >= len(expected.encode()))
         return read.read_bytes().decode(errors="replace")
 
     def close(self) -> None:
@@ -217,38 +269,53 @@ class Tmux:
         subprocess.run([self._tmux, "-S", str(self.socket), "kill-server"], capture_output=True)
         self._watch.close()
 
-    async def _opened(self, session: str, wrapper: list[str], environment: Mapping[str, str]) -> tuple[Opened, Path]:
+    async def window_under(self, session: str, wrapper: list[str], environment: Mapping[str, str]) -> Opened:
+        """A window opened in tmux session `session`, its program RECORDER under `wrapper`, in `environment` over the
+        world's own, once its program has recorded itself."""
         where = self._root / f"w{next(self._names)}"
+        where.mkdir()
+        err, recorded, read = where / "err", where / "recorded", where / "read"
+        err.touch()
         opened = await self.terminals.open(
             session,
             self._root,
-            [*wrapper, sys.executable, "-c", RECORDER, str(where), DRAWN, VARIABLE, str(EXITED)],
+            [
+                *wrapper,
+                sys.executable,
+                "-c",
+                RECORDER,
+                str(err),
+                str(recorded),
+                str(read),
+                DRAWN,
+                VARIABLE,
+                # The variable fritter gives what it wraps its socket's address in.
+                "FRITTER_SOCKET",
+                str(EXITED),
+            ],
             {VARIABLE: VALUE},
             {**self._environment, **environment},
         )
         assert isinstance(opened, Opened), opened
-        self._recorders[opened.pane] = where
-        self._rung_by_tmux(opened.pane, where)
-        await self._until(lambda: (where / "pid").exists() and (where / "tty").exists())
-        if not wrapper:
-            await self._until(lambda: DRAWN in self._ask("capture-pane", "-p", "-t", opened.pane))
-        return opened, where
-
-    def _rung_by_tmux(self, pane: str, where: Path) -> None:
-        """The server asked to ring for what a wait on it looks at: the hooks tmux runs as a client attaches or a pane ends,
-        set once the server is up, and the pane's output, piped to a file the watch is rung by as it is written."""
-        if not self._hooked:
-            for hook in ("client-attached", "client-detached", "pane-died", "pane-exited"):
-                self._ask("set-hook", "-g", hook, f"run-shell -b 'echo >> {self._rings}'")
-            self._hooked = True
-        self._ask("pipe-pane", "-t", pane, f"cat >> {self._root / (where.name + '.screen')}")
+        # [LAW:no-silent-failure] its program's record, or the end of the pane's process before there was one, which is
+        # said at once with what the program wrote to its stderr.
+        ended = self._watch.exited(opened.pid)
+        await self.until(lambda: recorded.exists() or ended.done())
+        if not recorded.exists():
+            raise AssertionError(
+                f"pane {opened.pane}'s program ended without recording itself, its stderr: {err.read_text()!r}"
+            )
+        self._records[opened.pane] = Record.of(recorded, read)
+        return opened
 
     def _ask(self, *arguments: str) -> str:
-        return subprocess.run(
-            [self._tmux, "-S", str(self.socket), *arguments], capture_output=True, text=True, check=True
-        ).stdout
+        asked = subprocess.run([self._tmux, "-S", str(self.socket), *arguments], capture_output=True, text=True)
+        # [LAW:no-silent-failure] refused with what tmux said of it.
+        assert asked.returncode == 0, f"tmux {list(arguments)} exited {asked.returncode}: {asked.stderr.strip()}"
+        return asked.stdout
 
-    async def _until(self, done: Callable[[], bool]) -> None:
+    async def until(self, done: Callable[[], bool]) -> None:
+        """Returns once `done` holds, asked again each time the world rings."""
         await self._watch.until(done)
 
 
@@ -275,6 +342,42 @@ async def world(fritter: Path) -> AsyncIterator[Tmux]:
 
 class TestTmuxTerminals(TerminalsContract):
     pass
+
+
+async def test_a_window_is_opened_once_its_program_has_recorded_itself_however_late(
+    world: Tmux, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = tmp_path / "gate"
+    os.mkfifo(gate)
+    until = world.until
+    begun: list[bool] = []
+
+    async def opening_the_gate(done: Callable[[], bool]) -> None:
+        # The program starts only once the world waits on its record, and finds none.
+        if not begun:
+            begun.append(done())
+            await asyncio.to_thread(gate.write_text, "\n")
+        await until(done)
+
+    monkeypatch.setattr(world, "until", opening_the_gate)
+    opened = await world.window_under(
+        "late", ["/bin/sh", "-c", 'read _ < "$1" && shift && exec "$@"', "sh", str(gate)], {}
+    )
+    assert (begun, world.given(opened)) == ([False], VALUE)
+
+
+async def test_a_window_whose_program_ends_at_once_is_said_naming_its_pane(world: Tmux) -> None:
+    # Its session's only window: the server ends with it.
+    with pytest.raises(AssertionError, match=r"^pane %\d+'s program ended without recording itself, its stderr: ''$"):
+        _ = await world.window_under("ending", ["/bin/sh", "-c", "exit 3"], {})
+
+
+async def test_a_window_whose_program_fails_before_it_records_itself_is_said_with_its_stderr(world: Tmux) -> None:
+    # On no terminal, its program cannot take its terminal raw.
+    with pytest.raises(
+        AssertionError, match=r"^pane %\d+'s program ended without recording itself, its stderr: .*termios"
+    ):
+        _ = await world.window_under("failing", ["/bin/sh", "-c", 'exec "$@" < /dev/null', "sh"], {})
 
 
 async def test_tmux_stops_a_list_at_its_first_failure_having_printed_what_ran_before_it(world: Tmux) -> None:

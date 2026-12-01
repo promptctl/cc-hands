@@ -67,7 +67,7 @@ class World(Protocol):
 
     async def window(self, session: str, environment: Mapping[str, str] | None = None) -> Opened:
         """A window opened through `terminals` in tmux session `session`, in `environment` over the world's own, once
-        its program is up."""
+        its program is up: what `given`, `pid` and `device` say of it is known, and its server shows what it drew."""
         ...
 
     def given(self, window: Opened) -> str | None:
