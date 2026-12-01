@@ -9,7 +9,7 @@ held when it was decided, so a name set since, by the user's /rename, is not ove
 
 import asyncio
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, override
 
 from hands.core.session import Membership, SessionId
 from hands.sessions.wide import annotate
@@ -101,13 +101,15 @@ class Naming(Protocol):
     def due(self, session: SessionId) -> Due | None: ...
 
 
-class Unnamed:
+class Unnamed(Naming):
     """The naming of a host with no namer, which runs only beside the brain, on the hub: no turn is judged, as each
     Stop's event says, and no name is ever due. promptctl-devices-so9.a72 carries a host's turns to the hub's namer."""
 
+    @override
     def finished(self, turn: Finished) -> None:
         # [LAW:nothing-unseen] on the Stop's own `hook` event: each turn no namer judged.
         annotate(unnamed=turn.membership.id)
 
+    @override
     def due(self, session: SessionId) -> None:
         return None

@@ -1141,7 +1141,8 @@ def test_a_host_agent_up_is_ready_as_the_host_agent_it_is() -> None:
         HANDS, at, at, heartbeat.HEARTBEAT, "running", 0, None, heartbeat.HostAgent("hub.local:47617", Reached(at))
     )
     found = readiness.daemon(heartbeat.Up(status), at)
-    assert isinstance(found, Ready) and (
+    assert isinstance(found, Ready)
+    assert (
         found.step,
         found.said.startswith("hands host is up, reporting to its hub"),
     ) == ("hands host running", True)
@@ -1153,7 +1154,8 @@ def test_a_host_agent_that_is_down_is_started_again_as_a_host_agent() -> None:
         HANDS, at, at, heartbeat.HEARTBEAT, "running", 0, None, heartbeat.HostAgent("hub.local:47617", Reached(at))
     )
     found = readiness.daemon(heartbeat.Down(status), at)
-    assert isinstance(found, Missing) and (found.step, found.fix) == (
+    assert isinstance(found, Missing)
+    assert (found.step, found.fix) == (
         "hands host is down",
         "`hands host`, in a terminal",
     )

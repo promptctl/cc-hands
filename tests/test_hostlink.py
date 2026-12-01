@@ -20,6 +20,7 @@ from hands.clock import SYSTEM
 from hands.core.bearer import bearer
 from hands.core.standing import AtRest
 from hands.sessions import hostlink
+from hands.sessions.bound import bound
 from hands.sessions.channel import HostEnd, HubEnd
 from hands.sessions.delivery import HubStopped, NoAnswer, NotAdmitted, Reached, delivered
 from hands.sessions.enrollment import (
@@ -62,7 +63,7 @@ async def served(root: Path) -> AsyncGenerator[Served]:
     listener = Listener(HUB, enrolled(home), heard, SYSTEM, lambda _: None)
     identity = hub_identity(SYSTEM, home)
     runner = await serve_hosts(listener, identity, "127.0.0.1", 0)
-    [(host, port, *_)] = runner.addresses
+    [(host, port)] = bound(runner)
     try:
         yield Served(home, heard, listener, HubAddress(host, port), identity.certificate)
     finally:
@@ -98,23 +99,26 @@ async def test_a_host_on_a_token_its_hub_does_not_hold_is_refused_before_the_upg
     tmp_path: Path,
 ) -> None:
     async with served(tmp_path / "hub") as hub, aiohttp.ClientSession() as session:
-        enroll(SYSTEM, hub.home, A, HUB)
+        _ = enroll(SYSTEM, hub.home, A, HUB)
         refused = await connect(SYSTEM, session, hub.joined(Token("not its token")), CONNECTION)
-        assert isinstance(refused, NotAdmitted) and "admits no host by this name on this host's token" in refused.why
+        assert isinstance(refused, NotAdmitted)
+        assert "admits no host by this name on this host's token" in refused.why
     assert hub.heard.reports == []
 
 
 async def test_a_connection_named_by_no_id_is_refused_as_malformed(tmp_path: Path) -> None:
     async with served(tmp_path / "hub") as hub, aiohttp.ClientSession() as session:
         refused = await connect(SYSTEM, session, hub.joined(enroll(SYSTEM, hub.home, A, HUB)), "unnamed")
-        assert isinstance(refused, NotAdmitted) and "could not read this host's request to connect" in refused.why
+        assert isinstance(refused, NotAdmitted)
+        assert "could not read this host's request to connect" in refused.why
 
 
 async def test_what_answers_at_the_hubs_address_with_another_certificate_is_not_its_hub(tmp_path: Path) -> None:
     stranger = hub_identity(SYSTEM, Home(tmp_path / "stranger")).certificate
     async with served(tmp_path / "hub") as hub, aiohttp.ClientSession() as session:
         refused = await connect(SYSTEM, session, hub.joined(enroll(SYSTEM, hub.home, A, HUB), stranger), CONNECTION)
-        assert isinstance(refused, NotAdmitted) and "is not the hub this host joined" in refused.why
+        assert isinstance(refused, NotAdmitted)
+        assert "is not the hub this host joined" in refused.why
 
 
 async def test_a_hub_nothing_answers_for_is_unanswered(tmp_path: Path) -> None:
@@ -123,7 +127,8 @@ async def test_a_hub_nothing_answers_for_is_unanswered(tmp_path: Path) -> None:
     # The hub's server is gone, and its port with it.
     async with aiohttp.ClientSession() as session:
         unanswered = await connect(SYSTEM, session, joined, CONNECTION)
-        assert isinstance(unanswered, NoAnswer) and f"nothing answered as a hub at {hub.address}" in unanswered.why
+        assert isinstance(unanswered, NoAnswer)
+        assert f"nothing answered as a hub at {hub.address}" in unanswered.why
 
 
 async def test_a_host_that_stops_answering_its_hubs_pings_is_found_dead_and_lost(
@@ -178,13 +183,13 @@ async def world(tmp_path: Path) -> AsyncIterator[Sockets]:
         return socket
 
     app = web.Application()
-    app.router.add_get(HOSTS_ROUTE, connected)
+    _ = app.router.add_get(HOSTS_ROUTE, connected)
     runner = web.AppRunner(app, access_log=None, handler_cancellation=False)
     await runner.setup()
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(identity.path)
     await web.TCPSite(runner, "127.0.0.1", 0, ssl_context=context).start()
-    [(host, port, *_)] = runner.addresses
+    [(host, port)] = bound(runner)
     try:
         async with aiohttp.ClientSession() as session:
             yield Sockets(session, HubAddress(host, port), identity.certificate, hubs)

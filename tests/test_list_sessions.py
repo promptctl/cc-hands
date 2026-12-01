@@ -260,17 +260,19 @@ def test_a_name_record_that_cannot_be_read_is_said_once_and_read_past(tmp_path: 
     titles = Titles()
     named(transcript, "first name")
     with transcript.open("ab") as appending:
-        appending.write(b'{"type":"custom-title","sessionId":"t"}\n')
+        _ = appending.write(b'{"type":"custom-title","sessionId":"t"}\n')
     read = titles.name(transcript)
-    assert read.name == "first name" and len(read.unread) == 1 and "customTitle" in read.unread[0]
+    assert read.name == "first name"
+    assert len(read.unread) == 1
+    assert "customTitle" in read.unread[0]
     # Said once: the read after it is past it, and the name before it stands until one after it is read.
     assert titles.name(transcript) == NameRead("first name")
     with transcript.open("ab") as appending:
-        appending.write(b'{"type":"custom-title","customTitle":"second name"}\n')
+        _ = appending.write(b'{"type":"custom-title","customTitle":"second name"}\n')
     assert titles.name(transcript) == NameRead("second name")
     # A whole read of it refuses to name the session as though every record were read.
     with pytest.raises(Rejected, match="customTitle"):
-        session_name(transcript)
+        _ = session_name(transcript)
 
 
 def test_a_transcript_that_cannot_be_read_keeps_the_name_read_before_and_says_why_at_each_read(tmp_path: Path) -> None:
@@ -281,15 +283,17 @@ def test_a_transcript_that_cannot_be_read_keeps_the_name_read_before_and_says_wh
     # Moved, as Claude Code moves it into a worktree, before the session's record names where it is now.
     moved = transcript.rename(tmp_path / "moved.jsonl")
     assert titles.name(transcript) == NameRead("first name")
-    moved.rename(transcript)
+    _ = moved.rename(transcript)
     # What stands where the transcript was cannot be read as a file.
     transcript.unlink()
     transcript.mkdir()
     for _ in range(2):
         read = titles.name(transcript)
-        assert read.name == "first name" and len(read.unread) == 1 and "IsADirectoryError" in read.unread[0]
+        assert read.name == "first name"
+        assert len(read.unread) == 1
+        assert "IsADirectoryError" in read.unread[0]
     with pytest.raises(Rejected, match="IsADirectoryError"):
-        session_name(transcript)
+        _ = session_name(transcript)
 
 
 def test_a_transcript_written_anew_shorter_than_what_was_read_of_it_is_read_again_from_its_start(
@@ -312,12 +316,13 @@ async def test_a_name_record_that_cannot_be_read_is_said_once_and_the_session_ke
     await sessions.apply(Joined(held, "startup"))
     assert [listing.name for listing in sessions.live()] == ["first name"]
     with held.transcript.open("ab") as appending:
-        appending.write(b'{"type":"custom-title","sessionId":"held"}\n')
+        _ = appending.write(b'{"type":"custom-title","sessionId":"held"}\n')
     # [LAW:no-silent-failure] the read that goes past it says it, and names the session as it was named, as every read
     # after it does: what reads the live sessions never sees the name go and come back.
     assert [[listing.name for listing in sessions.live()] for _ in range(2)] == [["first name"], ["first name"]]
     said = taken(errors)
-    assert len(said) == 1 and "customTitle" in said[0]
+    assert len(said) == 1
+    assert "customTitle" in said[0]
 
 
 async def test_a_transcript_that_cannot_be_read_is_said_once_however_often_the_sessions_are_listed(
@@ -333,7 +338,8 @@ async def test_a_transcript_that_cannot_be_read_is_said_once_however_often_the_s
     # Said as it begins, not at every listing: a host's agent lists its sessions every few seconds.
     assert [[listing.name for listing in sessions.live()] for _ in range(3)] == [["first name"]] * 3
     said = taken(errors)
-    assert len(said) == 1 and "IsADirectoryError" in said[0]
+    assert len(said) == 1
+    assert "IsADirectoryError" in said[0]
 
 
 async def test_a_transcript_whose_name_cannot_be_read_lists_the_session_by_its_project(tmp_path: Path) -> None:

@@ -71,6 +71,7 @@ from hands.sessions.attention import attention
 from hands.sessions.audit import Record
 from hands.sessions.authority import Uninterceptable
 from hands.sessions.backlog import Lit
+from hands.sessions.bound import bound
 from hands.sessions.channel import InProcess
 from hands.sessions.child import Children
 from hands.sessions.connect import host_port
@@ -420,7 +421,7 @@ async def run(
         held.push_async_callback(cancel_and_wait, admitting)
         # [LAW:one-source-of-truth] every address the hosts' server bound, one for each address family it listens on, as
         # the start's event says them.
-        run_start.heard(hosts=tuple(host_port(host, port) for host, port, *_ in hosts.addresses), host=this_host)
+        run_start.heard(hosts=tuple(host_port(host, port) for host, port in bound(hosts)), host=this_host)
         logged = wire_to(record)
         wire = Wire(clock, logged)
         try:
@@ -438,7 +439,7 @@ async def run(
         display = await serve_display(sessions, DISPLAY_PORT, DISPLAY_PATH, record)
         held.push_async_callback(display.cleanup)
         # [LAW:one-source-of-truth] the address the server bound, which the hooks' DISPLAY_URL must name.
-        [(display_host, display_port, *_)] = display.addresses
+        [(display_host, display_port)] = bound(display)
         run_start.heard(display=f"http://{display_host}:{display_port}{DISPLAY_PATH}")
         store = SummaryStore(Summaries(home.summaries))
         # [LAW:one-source-of-truth] one holder of each session's last turn: the narrator fills it, tell_turn reads it.
@@ -620,8 +621,8 @@ async def report_own(listener: Listener, reporter: Reporter) -> None:
     ends the connection; whichever of the two raises ends the other."""
     connection = InProcess()
     async with asyncio.TaskGroup() as both:
-        both.create_task(listener.serve_own(connection.hub))
-        both.create_task(reporter.report(connection.host))
+        _ = both.create_task(listener.serve_own(connection.hub))
+        _ = both.create_task(reporter.report(connection.host))
 
 
 async def configured(

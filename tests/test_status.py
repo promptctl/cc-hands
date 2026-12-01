@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -35,30 +36,34 @@ SLOW = heartbeat.Degradation(None, "is slow", "is slow, as something made it so"
 
 
 def beat(
+    *,
+    pid: int = 4242,
+    started_at: datetime = NOW - timedelta(minutes=5, seconds=3),
+    written_at: datetime = NOW - timedelta(seconds=1),
     pipeline: heartbeat.Lifecycle | heartbeat.Refusal = "running",
+    live_sessions: int = 2,
+    runs_from: Path | None = Path("/hands/tools/hands"),
     last_audio_out: datetime | None = NOW - timedelta(seconds=12),
     listening: bool = False,
     degraded: tuple[heartbeat.Degradation, ...] = (),
-    **changes: object,
 ) -> heartbeat.Status:
     """A run's heartbeat, its own part made of what only a run says."""
-    fields: dict[str, object] = {
-        "pid": 4242,
-        "started_at": NOW - timedelta(minutes=5, seconds=3),
-        "written_at": NOW - timedelta(seconds=1),
-        "heartbeat": BEAT,
-        "lifecycle": pipeline,
-        "live_sessions": 2,
-        "runs_from": Path("/hands/tools/hands"),
-        "writer": heartbeat.Run(last_audio_out, listening, degraded),
-        **changes,
-    }
-    return heartbeat.Status(**fields)
+    return heartbeat.Status(
+        pid=pid,
+        started_at=started_at,
+        written_at=written_at,
+        heartbeat=BEAT,
+        lifecycle=pipeline,
+        live_sessions=live_sessions,
+        runs_from=runs_from,
+        writer=heartbeat.Run(last_audio_out, listening, degraded),
+    )
 
 
 def run_of(status: heartbeat.Status | None) -> heartbeat.Run:
     """What only the run said, of a heartbeat a run wrote."""
-    assert status is not None and isinstance(status.writer, heartbeat.Run)
+    assert status is not None
+    assert isinstance(status.writer, heartbeat.Run)
     return status.writer
 
 
@@ -280,7 +285,7 @@ def test_no_file_is_a_daemon_that_never_ran(tmp_path: Path) -> None:
             heartbeat.encode(beat()).replace('"heartbeat_ms": 2000', '"heartbeat_ms": 100000000000000000000').encode(),
             "not a heartbeat period",
         ),
-        (heartbeat.encode(beat(heartbeat=timedelta(0))).encode(), "not a heartbeat period"),
+        (heartbeat.encode(replace(beat(), heartbeat=timedelta(0))).encode(), "not a heartbeat period"),
         (
             heartbeat.encode(beat(pipeline=heartbeat.Refusal("OPENAI_API_KEY is not set")))
             .replace('"refusal"', '"reason"')
