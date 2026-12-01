@@ -41875,6 +41875,20 @@
       "severity": "error"
     },
     {
+      "column": 29,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `connected` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 1,
       "path": "tests/test_hostlink_faults.py",
       "name": "partially-unknown-type",
@@ -48161,13 +48175,6 @@
       "severity": "error"
     },
     {
-      "column": 26,
-      "path": "tests/test_pages.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `open` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 41,
       "path": "tests/test_pages.py",
       "name": "partially-unknown-type",
@@ -48186,13 +48193,6 @@
       "path": "tests/test_pages.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `to_be_visible` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/test_pages.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `evaluate` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

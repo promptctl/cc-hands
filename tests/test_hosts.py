@@ -4,9 +4,11 @@ says of itself. Every party is in this process, on a VirtualClock: what carries 
 tests/test_hostlink.py's."""
 
 import asyncio
+import io
 import json
 import os
 import stat
+import sys
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import asynccontextmanager
@@ -239,11 +241,12 @@ def test_a_closes_words_are_cut_to_what_one_close_frame_carries_on_a_character()
 @pytest.mark.parametrize(
     ("before", "seen", "after"),
     [
-        (Connecting(), Admitted(), Reached(LATER)),
-        (Unreached("refused", AT), Admitted(), Reached(LATER)),
-        (HubStopped(AT), Admitted(), Reached(LATER)),
+        (Connecting(), Admitted(), Reached(LATER, LATER)),
+        # Reached, while what it ends began when the hub was first unreached.
+        (Unreached("refused", AT), Admitted(), Reached(LATER, AT)),
+        (HubStopped(AT), Admitted(), Reached(LATER, LATER)),
         (Connecting(), NoAnswer("nothing answered"), Unreached("nothing answered", LATER)),
-        (Reached(AT), NotAdmitted("refused"), Unreached("refused", LATER)),
+        (Reached(AT, AT), NotAdmitted("refused"), Unreached("refused", LATER)),
         # Unreached since it first failed, saying why it failed last.
         (Unreached("refused", AT), NoAnswer("nothing answered"), Unreached("nothing answered", AT)),
         # A hub that said it stopped answers nothing until it starts again, and is still taken to be off.
@@ -260,18 +263,18 @@ def test_a_closes_words_are_cut_to_what_one_close_frame_carries_on_a_character()
             NoAnswer("nothing answered"),
             Unreached("the hub said it was starting again, and has not for 30s: nothing answered", AT),
         ),
-        (HubRestarting(AT), Admitted(), Reached(LATER)),
+        (HubRestarting(AT), Admitted(), Reached(LATER, LATER)),
         (HubRestarting(AT), NotAdmitted("refused"), Unreached("refused", LATER)),
-        (Reached(AT), Closed(CloseCode.STOPPED, "the hub stopped"), HubStopped(LATER)),
-        (Reached(AT), Closed(CloseCode.RESTARTING, "the hub is starting again"), HubRestarting(LATER)),
-        (Reached(AT), Closed(CloseCode.REFUSED, "no key"), Unreached("the hub refused to start: no key", LATER)),
+        (Reached(AT, AT), Closed(CloseCode.STOPPED, "the hub stopped"), HubStopped(LATER)),
+        (Reached(AT, AT), Closed(CloseCode.RESTARTING, "the hub is starting again"), HubRestarting(LATER)),
+        (Reached(AT, AT), Closed(CloseCode.REFUSED, "no key"), Unreached("the hub refused to start: no key", LATER)),
         (
-            Reached(AT),
+            Reached(AT, AT),
             Closed(CloseCode.UNENROLLED, "removed"),
             Unreached("the hub ended this host's connection: removed", LATER),
         ),
         (
-            Reached(AT),
+            Reached(AT, AT),
             Closed(CloseCode.REPLACED, "replaced"),
             Unreached(
                 "another connection as this host replaced this one, as a second machine joined with its code would: replaced",
@@ -279,28 +282,28 @@ def test_a_closes_words_are_cut_to_what_one_close_frame_carries_on_a_character()
             ),
         ),
         (
-            Reached(AT),
+            Reached(AT, AT),
             Closed(CloseCode.INVALID_FRAME_PAYLOAD_DATA, "no cwd"),
             Unreached("the hub could not read what this host sent: no cwd", LATER),
         ),
         (
-            Reached(AT),
+            Reached(AT, AT),
             Closed(CloseCode.UNSUPPORTED_DATA, "a hub sends this host nothing to read"),
             Unreached("a hub sends this host nothing to read", LATER),
         ),
         (
-            Reached(AT),
+            Reached(AT, AT),
             Closed(CloseCode.INTERNAL_ERROR, "RuntimeError: boom"),
             Unreached("the hub failed: RuntimeError: boom", LATER),
         ),
         (
-            Reached(AT),
+            Reached(AT, AT),
             Closed(CloseCode.GOING_AWAY, "shutting down"),
             Unreached("the hub went away: shutting down", LATER),
         ),
         # [LAW:no-silent-failure] a close of a newer hands is said by its number, and never taken for one this hands knows.
         (
-            Reached(AT),
+            Reached(AT, AT),
             Closed(4999, "a newer close"),
             Unreached(
                 "the hub closed this host's connection with a code this hands does not know (4999): a newer close",
@@ -308,12 +311,26 @@ def test_a_closes_words_are_cut_to_what_one_close_frame_carries_on_a_character()
             ),
         ),
         # A connection that stood, and dropped, is made again: only an attempt that fails says the hub is unreached.
-        (Reached(LATER - timedelta(seconds=STOOD_SECONDS)), dropped("the network went away"), Connecting()),
+        (
+            Reached(LATER - timedelta(seconds=STOOD_SECONDS), LATER - timedelta(seconds=STOOD_SECONDS)),
+            dropped("the network went away"),
+            Connecting(),
+        ),
         # [LAW:no-silent-failure] one that drops sooner never delivered, and is an attempt that failed.
         (
-            Reached(LATER - timedelta(seconds=19)),
+            Reached(LATER - timedelta(seconds=19), LATER - timedelta(seconds=19)),
             dropped("the network went away"),
-            Unreached("the connection the hub admitted dropped before it stood 20s: the network went away", LATER),
+            Unreached(
+                "the connection the hub admitted dropped before it stood 20s: the network went away",
+                LATER - timedelta(seconds=19),
+            ),
+        ),
+        # One admitted as the hub was unreached, which drops as soon, ends nothing: the hub is unreached since it first was,
+        # however many connections it admits and drops.
+        (
+            Reached(LATER - timedelta(seconds=19), AT),
+            dropped("the network went away"),
+            Unreached("the connection the hub admitted dropped before it stood 20s: the network went away", AT),
         ),
     ],
 )
@@ -324,7 +341,7 @@ def test_delivery_moves_on_each_attempt_and_each_connections_end(
 
 
 def test_only_a_hub_unreached_leaves_a_hook_undelivered() -> None:
-    each = (Connecting(), Reached(AT), HubStopped(AT), HubRestarting(AT), Unreached("refused", AT))
+    each = (Connecting(), Reached(AT, AT), HubStopped(AT), HubRestarting(AT), Unreached("refused", AT))
     assert [undelivered(delivery) for delivery in each] == [None, None, None, None, "refused"]
 
 
@@ -523,7 +540,10 @@ async def test_each_hosts_sessions_reach_the_hub_as_that_hosts_the_hubs_own_amon
         assert sorted(order.epoch for order in orders) == [1, 2, 3]
         assert {order.n for order in orders} == {0}
         assert all(isinstance(report.message, HostSnapshot) for report in hub.heard.reports)
-        assert (a.delivering.now, b.delivering.now) == (Reached(clock.wall()), Reached(clock.wall()))
+        assert (a.delivering.now, b.delivering.now) == (
+            Reached(clock.wall(), clock.wall()),
+            Reached(clock.wall(), clock.wall()),
+        )
 
 
 async def test_a_hook_held_at_a_dialog_reaches_the_hub_as_held_and_answering_it_at_the_keyboard_lets_it_go(
@@ -609,7 +629,7 @@ async def test_a_dropped_connection_is_made_again_a_retry_later_and_starts_from_
         assert later[0].order == HostOrder(2, 0)
         assert isinstance(later[0].message, HostSnapshot)
         assert hub.heard.standing(A) == a.reporter.standing()
-        assert a.delivering.now == Reached(clock.wall())
+        assert a.delivering.now == Reached(clock.wall(), clock.wall())
 
 
 @dataclass
@@ -1171,7 +1191,7 @@ def test_a_host_enrolled_joins_with_the_code_its_hub_prints_and_holds_its_token_
     token = enroll(clock, hub, A, HUB)
     identity = hub_identity(clock, hub)
     joined = Joined(hub_address("hub.local"), A, token, identity.certificate)
-    write_joined(host, parsed_join_code(join_code(joined)))
+    write_joined(host, parsed_join_code(join_code(joined).encode()))
     assert read_joined(host) == joined
     assert joined.address == HubAddress("hub.local", HUB_PORT)
     assert (enrolled(hub)(A), enrolled(hub)(B)) == (token, NotEnrolled())
@@ -1233,24 +1253,39 @@ def test_a_hub_whose_identity_does_not_parse_or_holds_another_key_enrolls_no_hos
         (stranger + key, "holds a key that is not its certificate's"),
     ):
         _ = path.write_text(held)
-        with pytest.raises(Rejected, match=f"{path} {why}"):
+        with pytest.raises(Rejected, match=f"{path} {why}.*once it is removed, the hub makes one anew"):
             _ = hub_identity(clock, hub)
         assert joining.enroll_host(clock, hub, "studio", None, HUB, "hub.local") != 0
         assert enrolled(hub)(A) == NotEnrolled()
         assert capsys.readouterr().out == ""
 
 
+def test_a_hub_that_cannot_make_its_identity_refuses_saying_so_and_not_that_removing_it_mends_it(
+    tmp_path: Path,
+) -> None:
+    hub = Home(tmp_path)
+    hub.hosts.mkdir()
+    hub.hosts.chmod(0o500)
+    with pytest.raises(Rejected) as refused:
+        _ = hub_identity(VirtualClock(), hub)
+    assert str(refused.value).startswith(
+        f"{hub.hosts / 'hub.pem'} cannot be made or read: [Errno 13] Permission denied"
+    )
+    assert "anew" not in str(refused.value)
+
+
 @pytest.mark.parametrize(
     "code",
     [
-        "",
-        "not a code!",
-        "bm90IGpzb24",
-        join_code(Joined(HubAddress("hub", 1), A, Token(""), "-----BEGIN CERTIFICATE-----")),
+        b"",
+        b"not a code!",
+        b"\xff\xfebm90IGpzb24",
+        b"bm90IGpzb24",
+        join_code(Joined(HubAddress("hub", 1), A, Token(""), "-----BEGIN CERTIFICATE-----")).encode(),
     ],
-    ids=["empty", "not base64", "not JSON", "no token"],
+    ids=["empty", "not base64", "not ASCII", "not JSON", "no token"],
 )
-def test_what_is_no_join_code_is_refused_saying_so(code: str) -> None:
+def test_what_is_no_join_code_is_refused_saying_so(code: bytes) -> None:
     with pytest.raises(Rejected):
         _ = parsed_join_code(code)
 
@@ -1324,7 +1359,7 @@ def test_hands_enroll_prints_the_code_hands_join_takes(tmp_path: Path, capsys: p
     hub, host = Home(tmp_path / "hub"), Home(tmp_path / "host")
     assert joining.enroll_host(clock, hub, "Studio", None, HUB, "hub.local") == 0
     code = capsys.readouterr().out.split("\n\n")[1]
-    assert joining.join_hub(host, lambda: code + "\n", processes(), clock.wall, never_waits) == 0
+    assert joining.join_hub(host, lambda: f"{code}\n".encode(), processes(), clock.wall, never_waits) == 0
     joined = read_joined(host)
     assert joined is not None
     assert (joined.host, joined.address, joined.token) == (
@@ -1340,7 +1375,17 @@ def test_hands_enroll_prints_the_code_hands_join_takes(tmp_path: Path, capsys: p
     )
     assert joining.unenroll_host(hub, "studio") == 0
     assert joining.unenroll_host(hub, "studio") == exits.Failed(1, "studio is not enrolled at this hub")
-    assert joining.join_hub(host, lambda: "garbage", processes(), clock.wall, never_waits) != 0
+    assert joining.join_hub(host, lambda: b"garbage", processes(), clock.wall, never_waits) != 0
+
+
+def test_hands_join_refuses_a_code_piped_in_that_is_not_text_saying_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    host = Home(tmp_path)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"\xff\xfe a code mangled on its way\n")))
+    assert joining.join_hub(host, joining.pasted_code, processes(), VirtualClock().wall, never_waits) != 0
+    assert "hands: not a join code" in capsys.readouterr().err
+    assert read_joined(host) is None
 
 
 def never_waits() -> None:
@@ -1368,7 +1413,7 @@ def test_hands_join_on_a_host_whose_agent_runs_starts_it_again_onto_the_hub_join
     entries: list[Entry] = []
     # Inside the command's own event, as every command runs: what the restart came to is said on it.
     with unit("hands.command", entries.append, begun(clock)):
-        assert joining.join_hub(host, lambda: code + "\n", table, lambda: LATER, started_again) == 0
+        assert joining.join_hub(host, lambda: f"{code}\n".encode(), table, lambda: LATER, started_again) == 0
     assert table.signalled == [(4242, RESTART_SIGNAL)]
     assert "hands host restarted" in capsys.readouterr().out
     [command] = events(entries)
@@ -1386,7 +1431,9 @@ def test_hands_join_on_a_home_hands_runs_on_says_a_hosts_agent_runs_there_once_i
         host.status,
         heartbeat.Status(4242, AT, LATER, heartbeat.HEARTBEAT, "running", 0, None, heartbeat.Run(None, False, ())),
     )
-    assert joining.join_hub(host, lambda: code + "\n", processes(Running(4242)), lambda: LATER, never_waits) == 0
+    assert (
+        joining.join_hub(host, lambda: f"{code}\n".encode(), processes(Running(4242)), lambda: LATER, never_waits) == 0
+    )
     said = capsys.readouterr().out
     assert "hands holds this home as pid 4242" in said
     assert "Run `hands host`" not in said
@@ -1405,7 +1452,7 @@ def test_hands_join_while_the_hosts_agent_is_starting_asks_it_nothing_and_says_h
     unasked = restart.said(restart.NotRunning(heartbeat.look(table, host.status, LATER)), LATER)
     entries: list[Entry] = []
     with unit("hands.command", entries.append, begun(clock)):
-        joined = joining.join_hub(host, lambda: code + "\n", table, lambda: LATER, never_waits)
+        joined = joining.join_hub(host, lambda: f"{code}\n".encode(), table, lambda: LATER, never_waits)
     guidance = "Until it starts again it may report to the hub joined before: `hands restart` here once it runs, or `hands host` if it does not."
     assert joined == exits.Failed(1, f"{unasked} {guidance}")
     assert table.signalled == []
@@ -1436,7 +1483,7 @@ def test_hands_join_and_enroll_on_a_home_that_cannot_be_written_say_so_and_exit_
     _ = (tmp_path / "file").write_text("")
     unwritable = Home(tmp_path / "file")
     for done in (
-        joining.join_hub(unwritable, lambda: code + "\n", processes(), clock.wall, never_waits),
+        joining.join_hub(unwritable, lambda: f"{code}\n".encode(), processes(), clock.wall, never_waits),
         joining.enroll_host(clock, unwritable, "studio", None, HUB, "hub.local"),
     ):
         assert isinstance(done, exits.Failed)
@@ -1458,7 +1505,7 @@ def test_hands_join_on_a_home_whose_heartbeat_cannot_be_read_takes_none_for_runn
     unasked = restart.said(restart.NotRunning(heartbeat.look(table, host.status, LATER)), LATER)
     entries: list[Entry] = []
     with unit("hands.command", entries.append, begun(clock)):
-        joined = joining.join_hub(host, lambda: code + "\n", table, lambda: LATER, never_waits)
+        joined = joining.join_hub(host, lambda: f"{code}\n".encode(), table, lambda: LATER, never_waits)
     guidance = "Until it starts again it may report to the hub joined before: `hands restart` here once it runs, or `hands host` if it does not."
     assert joined == exits.Failed(1, f"{unasked} {guidance}")
     assert table.signalled == []
@@ -1528,7 +1575,7 @@ def test_a_host_agents_heartbeat_reads_back_as_it_was_written_and_one_with_no_wr
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "status.json"
-    for delivery in (Connecting(), Reached(AT), HubStopped(AT), HubRestarting(AT), Unreached("refused", AT)):
+    for delivery in (Connecting(), Reached(AT, AT), HubStopped(AT), HubRestarting(AT), Unreached("refused", AT)):
         written = replace(host_beat("running", delivery), runs_from=Path("/venv"))
         heartbeat.write(path, written)
         assert heartbeat.read(path) == written
@@ -1561,7 +1608,7 @@ def test_hands_status_says_of_a_host_agent_whether_it_reaches_its_hub() -> None:
     now = LATER + timedelta(seconds=1)
     deliveries = (
         ("connecting", Connecting()),
-        ("reached", Reached(AT)),
+        ("reached", Reached(AT, AT)),
         ("stopped", HubStopped(AT)),
         ("restarting", HubRestarting(AT)),
         ("unreached", Unreached("nothing answered at hub.local:47617", AT)),
@@ -1577,7 +1624,7 @@ def test_hands_status_says_of_a_host_agent_whether_it_reaches_its_hub() -> None:
         "unreached": "hands host is up but has not reached its hub for 31s: nothing answered at hub.local:47617: pid 4242, up 31s, 1 live session",
     }
     assert (
-        heartbeat.describe(heartbeat.Stopped(host_beat("stopped", Reached(AT))), now)
+        heartbeat.describe(heartbeat.Stopped(host_beat("stopped", Reached(AT, AT))), now)
         == "hands host is stopped: pid 4242 stopped 1s ago"
     )
     refused = host_beat(heartbeat.Refusal("joined no hub"), Connecting())
@@ -1592,7 +1639,7 @@ def test_hands_status_says_of_a_host_agent_whether_it_reaches_its_hub() -> None:
 def test_the_tmux_segment_warns_of_a_host_agent_whose_hub_is_unreached_alone() -> None:
     assert [
         indicator.segment(heartbeat.Up(host_beat("running", delivery)))
-        for delivery in (Reached(AT), HubStopped(AT), HubRestarting(AT), Unreached("refused", AT))
+        for delivery in (Reached(AT, AT), HubStopped(AT), HubRestarting(AT), Unreached("refused", AT))
     ] == [
         "#[fg=green]✋#[default]",
         "#[fg=green]✋#[default]",
@@ -1615,7 +1662,7 @@ def test_an_agent_that_stopped_or_starts_is_quiet_in_the_hook_and_one_that_never
     assert "`hands host` has never run here" in said
     heartbeat.write(home.status, host_beat("starting", Connecting(), LATER))
     assert unreached(processes(Running(4242)), home, clock, error) is None
-    heartbeat.write(home.status, host_beat("stopped", Reached(AT), LATER))
+    heartbeat.write(home.status, host_beat("stopped", Reached(AT, AT), LATER))
     assert unreached(processes(), home, clock, error) is None
 
 
@@ -1655,12 +1702,12 @@ def test_an_agent_starts_where_the_last_left_its_hub_and_afresh_on_a_hub_joined_
     # taken to be off, every hook on this host would be quiet, and `hands status` would speak of a hub it left.
     assert resumed(stopped, str(HubAddress("other.local", HUB_PORT))) == Connecting()
     assert resumed(heartbeat.HostAgent(None, HubStopped(AT)), JOINED_AT) == Connecting()
-    assert resumed(heartbeat.HostAgent(JOINED_AT, Reached(AT)), JOINED_AT) == Connecting()
+    assert resumed(heartbeat.HostAgent(JOINED_AT, Reached(AT, AT)), JOINED_AT) == Connecting()
 
 
 def test_hands_restart_asks_a_host_agent_that_is_running_and_says_it_back_once_it_starts_again(tmp_path: Path) -> None:
     home = Home(tmp_path)
-    before = host_beat("running", Reached(AT))
+    before = host_beat("running", Reached(AT, AT))
     heartbeat.write(home.status, before)
     table = processes(Running(4242, caught=frozenset({RESTART_SIGNAL})))
 

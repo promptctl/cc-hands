@@ -408,9 +408,7 @@ async def run(
         try:
             identity = hub_identity(clock, home)
         except Rejected as error:
-            raise CannotStart(
-                f"{error}: once it is removed, the hub makes one anew, and every host joins again"
-            ) from error
+            raise CannotStart(str(error)) from error
         hosts = await serve_hosts(listener, identity, HUB_HOST, HUB_PORT)
         held.push_async_callback(hosts.cleanup)
         # [LAW:no-ambient-temporal-coupling] each host is told how the hub ended before the runner waits on its handlers.
