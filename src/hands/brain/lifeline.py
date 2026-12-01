@@ -21,7 +21,7 @@ from hands.brain.configdir import Unstartable
 from hands.clock import Clock, wait_first
 from hands.darwin import written_to
 from hands.sessions.child import Ending, Killed, Lost, NeverStarted, Stopped, Unreaped, said, tail
-from hands.sessions.files import Unread
+from hands.sessions.files import Unread, replace_whole
 from hands.sessions.pseudoterminal import ClaudeCode, Pseudoterminals
 
 # What the lifeline runs, written into the brain's workspace.
@@ -82,9 +82,10 @@ async def started(
     came before would end the lifeline unsaid, and leave the session it never ends. Unstartable where it could not be
     started, or ended or said nothing within `within` seconds first; a lifeline that fails its start is stopped."""
     armed = workspace / ARMED
-    armed.touch(mode=0o600)
+    armed.touch(mode=pane.PRIVATE)
     script = workspace / SCRIPT
-    _ = script.write_text(
+    replace_whole(
+        script,
         "trap '' HUP\n"
         f"exec 2>{shlex.quote(str(err))}\n"
         f"echo armed >>{shlex.quote(str(armed))}\n"
@@ -93,7 +94,8 @@ async def started(
         # [LAW:single-enforcer] exception: pane.claim's rule, in the shell the lifeline is, held to it by test_brain.py's
         # lifeline test. Never one followed (-h), so a claim is only ever taken whole or refused, as pane.claim takes it.
         f"{shlex.join(('ln', '-sh', pane.Taker.LIFELINE, str(workspace / pane.CLAIMED)))}\n"
-        f"{shlex.join(ends)} </dev/null >/dev/null\n"
+        f"{shlex.join(ends)} </dev/null >/dev/null\n",
+        pane.PRIVATE,
     )
     try:
         # Watched before the lifeline starts, so its word is never missed.

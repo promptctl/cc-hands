@@ -201,7 +201,7 @@ def main(workspace: Path) -> None:
     given = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP})
     # Before anything else that can fail: what the pane says, a traceback of its own among it, is said by hands
     # (InTmux.err), and fritter's stderr goes on the end of it.
-    said = os.open(workspace / ERR, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    said = os.open(workspace / ERR, os.O_WRONLY | os.O_APPEND | os.O_CREAT, PRIVATE)
     _ = os.dup2(said, 2)
     os.close(said)
     if not claim(workspace, Taker.PANE):

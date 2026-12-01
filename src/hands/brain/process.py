@@ -895,7 +895,7 @@ def _stopping(workspace: Path) -> Unfinished:
     try:
         # [LAW:no-ambient-temporal-coupling] told before the session is ended: the pane's process reads it as the hangup
         # comes, so the hangup that follows is hands'.
-        (workspace / pane.STOPPING).touch()
+        (workspace / pane.STOPPING).touch(mode=pane.PRIVATE)
     except OSError as error:
         untold = str(error)
     try:

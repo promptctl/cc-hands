@@ -10,6 +10,7 @@ import plistlib
 import re
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -2410,6 +2411,37 @@ async def test_the_brains_pane_has_none_of_the_tmux_servers_own_environment(tmp_
     finally:
         tmux_at("kill-session", "-t", "=theirs")
         tmux_at("set-environment", "-gu", "ANTHROPIC_API_KEY")
+        shutil.rmtree(workspace)
+
+
+def modes(workspace: Path) -> dict[str, int]:
+    """The mode of each file in `workspace`, by its name: never the claim's, a symbolic link, which holds no more than whose
+    it is."""
+    return {each.name: stat.S_IMODE(each.stat().st_mode) for each in workspace.iterdir() if not each.is_symlink()}
+
+
+@pytest.mark.outside
+async def test_each_file_hands_and_the_brains_pane_write_in_its_workspace_is_its_users_alone(tmp_path: Path) -> None:
+    workspace = Path(tempfile.mkdtemp(dir="/tmp"))
+    try:
+        running = await in_tmux(
+            spawned_on(SYSTEM),
+            spawned_terminals(SYSTEM),
+            KERNEL,
+            stationed(tmp_path),
+            PLAN,
+            ["/usr/bin/true"],
+            workspace,
+        )
+        try:
+            assert await running.exit == FritterEnded(Exited(0))
+        finally:
+            await running.stop()
+        assert modes(workspace) == dict.fromkeys(
+            [pane.ERR, pane.COMMAND, pane.FRITTER, pane.STATUS, pane.STOPPING, lifeline.ARMED, lifeline.SCRIPT],
+            pane.PRIVATE,
+        )
+    finally:
         shutil.rmtree(workspace)
 
 
