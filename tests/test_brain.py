@@ -2366,7 +2366,7 @@ async def test_a_pane_tmux_makes_after_hands_took_the_claim_ends_never_having_st
     try:
         process.write_command(workspace, pane.PaneCommand(["/bin/sh", "-c", f"touch {started}"], _untmuxed()))
         # hands ended the brain, taking the claim, before tmux made the session it had been asked for.
-        assert pane.claim(workspace)
+        assert pane.claim(workspace, pane.Taker.HANDS)
         made = tmux.ask(
             "new-session",
             "-d",
@@ -2479,6 +2479,58 @@ async def test_a_hands_that_dies_without_stopping_its_brain_leaves_nothing_of_it
             for pid in filter(alive, pids):
                 os.kill(pid, signal.SIGKILL)
             shutil.rmtree(temp)
+
+
+@pytest.mark.outside
+async def test_a_hands_that_dies_before_it_asks_for_the_session_leaves_the_claim_to_its_lifeline_and_no_pane_runs_fritter(
+    tmp_path: Path, watch: Watch
+) -> None:
+    workspace = Path(tempfile.mkdtemp(dir="/tmp"))
+    err = tmp_path / lifeline.ERR
+    ended = tmp_path / "ended"
+    started = tmp_path / "started"
+    hands = await asyncio.create_subprocess_exec(
+        sys.executable,
+        str(FIXTURES / "lifeline_dies.py"),
+        str(workspace),
+        str(err),
+        "/usr/bin/touch",
+        str(ended),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert hands.stdin is not None
+    assert hands.stdout is not None
+    assert hands.stderr is not None
+    try:
+        assert await hands.stdout.readline() == b"armed\n", (await hands.stderr.read()).decode()
+        # The one process that runs the lifeline's script, in a workspace no other start shares.
+        pgrep = await asyncio.create_subprocess_exec(
+            "pgrep", "-f", "-x", f"/bin/sh {workspace / lifeline.SCRIPT}", stdout=asyncio.subprocess.PIPE
+        )
+        found, _ = await pgrep.communicate()
+        lifeline_ended = watch.exited(int(found))
+        hands.stdin.write(b"\n")
+        hands.stdin.close()
+        assert await hands.wait() == 0
+        await lifeline_ended
+        # The pane of a session tmux makes after hands' end, from a request hands sent before it.
+        process.write_command(workspace, pane.PaneCommand(["/bin/sh", "-c", f"touch {started}"], _untmuxed()))
+        late = await asyncio.create_subprocess_exec(sys.executable, "-I", str(process.PANE_PROCESS), str(workspace))
+        assert await late.wait() == 0
+        assert (os.readlink(workspace / pane.CLAIMED), ended.exists(), err.read_text(), started.exists()) == (
+            pane.Taker.LIFELINE,
+            True,
+            "",
+            False,
+        )
+    finally:
+        # Whatever failed, the lifeline outlives no test: hands' end is its own.
+        if hands.returncode is None:
+            hands.kill()
+            _ = await hands.wait()
+        shutil.rmtree(workspace)
 
 
 @pytest.mark.outside

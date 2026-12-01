@@ -3,6 +3,7 @@ back: the command hands writes it (process.write_command), the claim, who hung t
 process itself, on tmux and the machine's processes, is test_brain.py's."""
 
 import json
+import os
 import signal
 import stat
 from pathlib import Path
@@ -73,8 +74,12 @@ def test_a_pid_is_read_as_the_pane_writes_one_and_any_other_is_none(written: str
     assert pane.pid_read(written) == pid
 
 
-def test_the_claim_on_the_workspace_is_taken_once_by_whichever_takes_it_first(tmp_path: Path) -> None:
-    assert (pane.claim(tmp_path), pane.claim(tmp_path)) == (True, False)
+def test_the_claim_on_the_workspace_is_taken_once_by_whichever_takes_it_first_and_names_it(tmp_path: Path) -> None:
+    assert (
+        pane.claim(tmp_path, pane.Taker.HANDS),
+        pane.claim(tmp_path, pane.Taker.PANE),
+        os.readlink(tmp_path / pane.CLAIMED),
+    ) == (True, False, pane.Taker.HANDS)
 
 
 def test_the_command_hands_writes_is_the_one_the_pane_reads_readable_by_hands_alone(tmp_path: Path) -> None:

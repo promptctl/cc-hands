@@ -91,9 +91,10 @@ three speech channels below. It never imports from `daemon`.
 `Config`, builds the sessions package and the voice package from it, runs both under
 one supervisor, publishes the heartbeat, and provides the `hands` CLI. Only `daemon`
 reads the config file `[LAW:one-source-of-truth]`, and the environment is read only
-where a process starts: the daemon, and the two modules of `sessions` that Claude Code
-runs as processes of their own, the hook shim and the attention tool. Every other module
-is handed what it needs from it (`tests/test_environment.py`).
+where a process starts: the daemon; the two modules of `sessions` that Claude Code
+runs as processes of their own, the hook shim and the attention tool; and `brain.pane`,
+the process the brain's tmux pane runs. Every other module is handed what it needs from
+it (`tests/test_environment.py`).
 
 The arrows point one way and never loop `[LAW:one-way-deps]`. When a lower package
 seems to need something from a higher one, the missing thing is a type that belongs in

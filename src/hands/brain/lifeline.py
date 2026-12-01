@@ -88,8 +88,9 @@ async def started(
         f"exec 2>{shlex.quote(str(err))}\n"
         f"echo armed >>{shlex.quote(str(armed))}\n"
         "read _\n"
-        # Its failure said with the rest: a claim already there is the pane's, which then ran fritter.
-        f"mkdir {shlex.quote(str(workspace / pane.CLAIMED))}\n"
+        # Its failure said with the rest: a claim already there is the pane's, which then ran fritter, or hands'. Never
+        # one followed (-h), so a claim is only ever taken whole or refused, as pane.claim takes it.
+        f"{shlex.join(('ln', '-sh', pane.Taker.LIFELINE, str(workspace / pane.CLAIMED)))}\n"
         f"{shlex.join(ends)} </dev/null >/dev/null\n"
     )
     try:

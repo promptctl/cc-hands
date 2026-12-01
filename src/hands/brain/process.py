@@ -538,18 +538,19 @@ class NoStatus:
 @dataclass(frozen=True)
 class NeverRan:
     """The brain's pane's process never ran: it ended before it took the workspace's claim (pane.claim), as one does that
-    fails as it starts, or that finds hands ended the brain first."""
+    fails as it starts, or that finds hands, or its lifeline at hands' end, took it first."""
 
 
-# The files of the brain's workspace that tell how it ended: its pane's status, and fritter's word of its Claude Code.
-type _Told = Literal["status", "ended"]
+# The files of the brain's workspace that tell how it ended: its pane's status, fritter's word of its Claude Code, and
+# the claim, which says whether the pane ran.
+type _Told = Literal["status", "ended", "claimed"]
 
 
 @dataclass(frozen=True)
 class Unreadable:
-    """A file of the brain's workspace that tells how it ended, its pane's `status` or fritter's `ended`, as hands could
-    not read it: what was `written` in it, or why it could not be read. Either is hands' own bug, as each is written
-    whole by hands' own code."""
+    """A file of the brain's workspace that tells how it ended, its pane's `status`, fritter's `ended` or the workspace's
+    `claimed`, as hands could not read it: what was `written` in it, or why it could not be read. Each is hands' own bug,
+    as each is written whole by hands' own code."""
 
     file: _Told
     written: str | Unread
@@ -572,15 +573,17 @@ type BrainEnding = (
 )
 
 
-def brain_ending(written: str | Unread | None, ended: str | Unread | None, ran: bool, killed: bool) -> BrainEnding:
+def brain_ending(
+    written: str | Unread | None, ended: str | Unread | None, taker: str | Unread | None, killed: bool
+) -> BrainEnding:
     """[LAW:parse-dont-validate] How the brain ended, read once: from what its pane's process `written` as fritter ended,
-    and what fritter wrote it `ended` with, each None where nothing was written; whether that process `ran`, having taken
-    the workspace's claim; and whether hands `killed` its pane."""
+    and what fritter wrote it `ended` with, each None where nothing was written; the `taker` the workspace's claim
+    names, None where none took it; and whether hands `killed` its pane."""
     match written:
         case None if killed:
             return KilledByHands()
         case None:
-            return NoStatus() if ran else NeverRan()
+            return _unwritten(taker)
         case Unread():
             return Unreadable(pane.STATUS, written)
         case str():
@@ -600,6 +603,18 @@ def brain_ending(written: str | Unread | None, ended: str | Unread | None, ran: 
             return StoppedByHands(ending)
         case pane.By.HUNGUP:
             return HungUp(ending)
+
+
+def _unwritten(taker: str | Unread | None) -> NoStatus | NeverRan | Unreadable:
+    """How a brain ended whose pane's process wrote no status, hands not having killed it: as the `taker` of the
+    workspace's claim says whether that process ran."""
+    match taker:
+        case pane.Taker.PANE:
+            return NoStatus()
+        case None | pane.Taker.HANDS | pane.Taker.LIFELINE:
+            return NeverRan()
+        case Unread() | str():
+            return Unreadable(pane.CLAIMED, taker)
 
 
 def _ran(fritters: pane.Ended, written: str, ended: str | Unread | None) -> RanEnding | Unreadable:
@@ -645,6 +660,17 @@ def _written(path: Path) -> str | Unread | None:
     try:
         # Read as bytes are, so a byte hands' own code never writes is shown where the file is said, not raised.
         return path.read_text(errors="backslashreplace")
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return Unread(str(error))
+
+
+def _taker(workspace: Path) -> str | Unread | None:
+    """Who took the brain's workspace's claim, as the claim names them; None where none has, or why it could not be
+    read."""
+    try:
+        return os.readlink(workspace / pane.CLAIMED)
     except FileNotFoundError:
         return None
     except OSError as error:
@@ -731,18 +757,14 @@ class InTmux:
         self._workspace = workspace
         # The one stop, which every `stop` awaits.
         self._stopping: asyncio.Future[Unfinished] | None = None
-        # Whether hands took the workspace's claim, so the pane's process never ran fritter: kept as the stop takes it.
-        self._claimed = False
         # Read once it is written: the pane's process writes fritter's pid once.
         self._fritter: Wrote | None = None
         # Whether hands killed the brain's pane, which then writes nothing of how fritter ended.
         self._killed = False
         # Why hands let go of the pane unended, once it has (`_waited_out`).
         self._let_go: asyncio.Future[Unkilled] = asyncio.get_running_loop().create_future()
-        # How the lifeline ended, once it has otherwise than by hands' stop (`lifeline_lost`).
-        self._lifeline_lost: str | None = None
         self.exit: asyncio.Future[BrainEnding] = asyncio.ensure_future(self._ended())
-        lifeline.lost.add_done_callback(lambda lost: self._lifeline_ended(lost.result()))
+        lifeline.lost.add_done_callback(lambda lost: _lifeline_ended(lost.result()))
 
     @property
     def pane_pid(self) -> Pid:
@@ -788,7 +810,7 @@ class InTmux:
     def lifeline_lost(self) -> str | None:
         """How the session's lifeline ended, where it has otherwise than by hands' stop: hands' end, a crash among them,
         then no longer ends the session."""
-        return self._lifeline_lost
+        return self._lifeline.lost.result() if self._lifeline.lost.done() else None
 
     async def _ended(self) -> BrainEnding:
         """[LAW:parse-dont-validate] How the brain ended, read once its pane's process has exited: as that process and
@@ -799,18 +821,12 @@ class InTmux:
             _ = self._exited.cancel()
             return self._let_go.result()
         # The pane's process moves the status into place whole, and fritter its Claude Code's ending before it exits, so
-        # each there is whole, and the ending is there before the status is. It ran once it took the claim hands did not.
-        ran = (self._workspace / pane.CLAIMED).is_dir() and not self._claimed
+        # each there is whole, and the ending is there before the status is.
         return brain_ending(
-            _written(self._workspace / pane.STATUS), _written(self._workspace / pane.ENDED), ran, self._killed
-        )
-
-    def _lifeline_ended(self, lost: str) -> None:
-        self._lifeline_lost = lost
-        # [LAW:no-silent-failure] said as it is lost, too: the brain's run says it only at the brain's end, which may never
-        # come to say it. hands' stop still ends the session, but a crash of hands' would not.
-        logger.error(
-            f"the lifeline of the brain's session {lost}: hands' end, a crash among them, no longer ends the brain's session"
+            _written(self._workspace / pane.STATUS),
+            _written(self._workspace / pane.ENDED),
+            _taker(self._workspace),
+            self._killed,
         )
 
     async def stop(self) -> Unfinished:
@@ -826,9 +842,7 @@ class InTmux:
         return await asyncio.shield(self._stopping)
 
     async def _stop(self) -> Unfinished:
-        # [LAW:no-ambient-temporal-coupling] kept before anything is awaited: a pane that exits while tmux ends its
-        # session is read as one whose claim hands took, which never ran fritter.
-        self._claimed, unfinished = _stopping(self._workspace)
+        unfinished = _stopping(self._workspace)
         unended = _unended(await end_session(self._children, Path(self._tmux), self._socket, self._session))
         await self._waited_out()
         return replace(unfinished, unended=unended, unstopped=await self._lifeline.stop())
@@ -874,10 +888,9 @@ class InTmux:
             await asyncio.shield(self.exit)
 
 
-def _stopping(workspace: Path) -> tuple[bool, Unfinished]:
+def _stopping(workspace: Path) -> Unfinished:
     """Tell the brain's pane's process that hands stops it, then take the workspace's claim, so a pane tmux makes after
-    never starts fritter: whether hands took the claim, which no pane then takes, and what of the two it could not do.
-    Each is tried whatever the other did."""
+    never starts fritter: what of the two it could not do. Each is tried whatever the other did."""
     untold = None
     try:
         # [LAW:no-ambient-temporal-coupling] told before the session is ended: the pane's process reads it as the hangup
@@ -886,9 +899,11 @@ def _stopping(workspace: Path) -> tuple[bool, Unfinished]:
     except OSError as error:
         untold = str(error)
     try:
-        return pane.claim(workspace), Unfinished(untold=untold)
+        # Whoever took it first, the claim says it: the pane's ending reads it there (`_taker`).
+        _ = pane.claim(workspace, pane.Taker.HANDS)
     except OSError as error:
-        return False, Unfinished(untold=untold, unclaimed=str(error))
+        return Unfinished(untold=untold, unclaimed=str(error))
+    return Unfinished(untold=untold)
 
 
 def _unended(ended: Literal["ended", "none"] | Unended) -> str | None:
@@ -900,9 +915,17 @@ def _unended(ended: Literal["ended", "none"] | Unended) -> str | None:
             return None
 
 
+def _lifeline_ended(lost: str) -> None:
+    # [LAW:no-silent-failure] said as it is lost, too: the brain's run says it only at the brain's end, which may never
+    # come to say it. hands' stop still ends the session, but a crash of hands' would not.
+    logger.error(
+        f"the lifeline of the brain's session {lost}: hands' end, a crash among them, no longer ends the brain's session"
+    )
+
+
 async def _unmade(children: Children, tmux: str, socket: Path, session: str, workspace: Path) -> None:
     """End the session tmux was asked to make, before it said what it made: whatever it made never starts fritter."""
-    _, unfinished = _stopping(workspace)
+    unfinished = _stopping(workspace)
     unfinished = replace(unfinished, unended=_unended(await end_session(children, Path(tmux), socket, session)))
     if facts := unfinished.facts():
         # [LAW:no-silent-failure] the start fails all the same, and what it may have left is said here.
@@ -3185,6 +3208,7 @@ def brain_ended(how: BrainEnding) -> str:
 _UNREADABLE: Mapping[_Told, str] = {
     pane.STATUS: "pane's status",
     pane.ENDED: "fritter's record of how its Claude Code ended",
+    pane.CLAIMED: "workspace's claim",
 }
 
 

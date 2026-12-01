@@ -24,8 +24,9 @@ from typing import Final, Self
 
 # The end of fritter's stderr, and the pane's own, so a pane that fails says why there. The pane makes it as it starts.
 ERR: Final = "err"
-# What the pane takes before it starts anything, as hands takes it before it ends the brain: the one that makes it
-# first decides whether fritter is ever started. A directory, as mkdir makes one or fails, whoever else is making it.
+# What the pane takes before it starts anything, as hands takes it before it ends the brain, and its lifeline at hands'
+# end: the one that makes it first decides whether fritter is ever started. A symbolic link holding its Taker, as
+# symlink makes one with what it holds, or fails, whoever else is making it.
 CLAIMED: Final = "claimed"
 # What the pane starts: a PaneCommand.
 COMMAND: Final = "command.json"
@@ -42,6 +43,15 @@ STOPPING: Final = "stopping"
 # What tmux gives each pane's environment, naming that pane and its terminal: fritter's are the brain's pane's, never
 # what hands was started in.
 TMUX_GIVEN: Final = ("TERM", "TMUX", "TMUX_PANE")
+
+
+class Taker(StrEnum):
+    """Who took the workspace's claim, as the claim holds it: the pane, which then ran fritter, hands as it ends the brain,
+    or the lifeline at hands' end."""
+
+    PANE = "pane"
+    HANDS = "hands"
+    LIFELINE = "lifeline"
 
 
 class By(StrEnum):
@@ -152,10 +162,11 @@ def pid_read(written: str) -> int | None:
     return int(said[1])
 
 
-def claim(workspace: Path) -> bool:
-    """Take the claim on the brain's workspace: True for whichever of the pane and hands made it first."""
+def claim(workspace: Path, taker: Taker) -> bool:
+    """Take the claim on the brain's workspace as `taker`: True for whichever made it first, whose it then says it is."""
     try:
-        os.mkdir(workspace / CLAIMED)
+        # [LAW:one-source-of-truth] made holding whose it is, in one step: no taker keeps a word of its own that it took it.
+        os.symlink(taker, workspace / CLAIMED)
     except FileExistsError:
         return False
     return True
@@ -167,9 +178,13 @@ def hung_up_by(workspace: Path) -> By:
 
 
 def _whole(path: Path, text: str) -> None:
-    """`text` written to `path` whole, by a rename, so what reads it never reads it half written."""
-    _ = path.with_name(f"{path.name}.new").write_text(text)
-    os.replace(path.with_name(f"{path.name}.new"), path)
+    """`text` written to `path` whole, by a rename, so what reads it never reads it half written.
+
+    [LAW:single-enforcer] exception: hands.sessions.files.replace_whole, copied into a program that imports nothing of
+    hands'."""
+    new = path.with_name(f"{path.name}.new")
+    _ = new.write_text(text)
+    os.replace(new, path)
 
 
 def _exited(pid: int) -> None:
@@ -207,8 +222,9 @@ def main(workspace: Path) -> None:
     said = os.open(workspace / ERR, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     _ = os.dup2(said, 2)
     os.close(said)
-    if not claim(workspace):
-        # hands ended the brain first: a pane tmux made from a request sent before that never starts it.
+    if not claim(workspace, Taker.PANE):
+        # hands, or its lifeline at hands' end, ended the brain first: a pane tmux made from a request sent before that
+        # never starts it.
         return
     command = PaneCommand.read(workspace)
     # A command a shell runs in the background is given these ignored, and fritter always was: a person's ^C on the

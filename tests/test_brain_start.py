@@ -236,7 +236,11 @@ class _Parties:
                 return exited(1, err=self.unended)
             case "kill-session":
                 self.did.append("ended the session")
-                self.told = {name for name in (pane.STOPPING, pane.CLAIMED) if (self.workspace / name).exists()}
+                self.told = {
+                    name
+                    for name in (pane.STOPPING, pane.CLAIMED)
+                    if (self.workspace / name).exists(follow_symlinks=False)
+                }
                 # Its end hangs up the pane's process, as the kernel hangs up the controlling process of a terminal
                 # closed: no signal of hands', so none a refusal of hands' signals stops.
                 if (hung_up := self.processes.running.get(PANE)) is not None and signal.SIGHUP not in hung_up.caught:
@@ -248,7 +252,7 @@ class _Parties:
                 if self.pane is not None:
                     self.processes.add(self.pane)
                 if self.ran_pane:
-                    assert pane.claim(self.workspace)
+                    assert pane.claim(self.workspace, pane.Taker.PANE)
                 await self.at("making the session")
                 return self.made
 

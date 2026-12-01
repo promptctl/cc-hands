@@ -2076,35 +2076,38 @@ async def test_a_launch_that_hears_nothing_fails_at_its_deadline_saying_what_it_
     assert _carrying(DRAWN, recorded, str(unstartable.value)) == []
 
 
-# What the brain's pane's process wrote as fritter ended, what fritter wrote of how its Claude Code ended, whether that
-# process ran, and whether hands killed its pane. Who hung the pane up is its process's to say, as the hangup came:
+# What the brain's pane's process wrote as fritter ended, what fritter wrote of how its Claude Code ended, who took the
+# workspace's claim, the pane where it ran, and whether hands killed its pane. Who hung the pane up is its process's to say, as the hangup came:
 # hands, as it told the process first, or anything else.
 @pytest.mark.parametrize(
-    ("written", "ended", "ran", "killed", "ending"),
+    ("written", "ended", "taker", "killed", "ending"),
     [
-        ("exited 0\n", "exited 0\n", True, False, Exited(0)),
+        ("exited 0\n", "exited 0\n", "pane", False, Exited(0)),
         # A Claude Code killed by a signal, and one that exited with the code fritter says that signal with, told apart.
-        ("exited 137\n", "signalled 9\n", True, False, Signalled(signal.SIGKILL)),
-        ("exited 137\n", "exited 137\n", True, False, Exited(137)),
-        ("exited 129 hungup\n", "signalled 1\n", True, False, HungUp(Signalled(signal.SIGHUP))),
-        ("exited 0 stopped\n", "exited 0\n", True, False, StoppedByHands(Exited(0))),
+        ("exited 137\n", "signalled 9\n", "pane", False, Signalled(signal.SIGKILL)),
+        ("exited 137\n", "exited 137\n", "pane", False, Exited(137)),
+        ("exited 129 hungup\n", "signalled 1\n", "pane", False, HungUp(Signalled(signal.SIGHUP))),
+        ("exited 0 stopped\n", "exited 0\n", "pane", False, StoppedByHands(Exited(0))),
         # The pane's process wrote fritter's status before the kill reached it.
-        ("exited 129 stopped\n", "signalled 1\n", True, True, StoppedByHands(Signalled(signal.SIGHUP))),
-        ("exited 3\n", "exited 3\n", True, True, Exited(3)),
+        ("exited 129 stopped\n", "signalled 1\n", "pane", True, StoppedByHands(Signalled(signal.SIGHUP))),
+        ("exited 3\n", "exited 3\n", "pane", True, Exited(3)),
         # fritter wrote nothing of its Claude Code: its status is its own, its failure's code, or a signal that ended
         # it, told apart from the code a shell says that signal with.
-        ("exited 125\n", None, True, False, FritterEnded(Exited(125))),
-        ("signalled 9 hungup\n", None, True, False, HungUp(FritterEnded(Signalled(signal.SIGKILL)))),
-        ("exited 137 hungup\n", None, True, False, HungUp(FritterEnded(Exited(137)))),
-        (None, None, True, False, NoStatus()),
-        (None, None, True, True, KilledByHands()),
-        (None, None, False, False, NeverRan()),
+        ("exited 125\n", None, "pane", False, FritterEnded(Exited(125))),
+        ("signalled 9 hungup\n", None, "pane", False, HungUp(FritterEnded(Signalled(signal.SIGKILL)))),
+        ("exited 137 hungup\n", None, "pane", False, HungUp(FritterEnded(Exited(137)))),
+        (None, None, "pane", False, NoStatus()),
+        (None, None, "pane", True, KilledByHands()),
+        (None, None, None, False, NeverRan()),
+        # The claim says who took it: hands, or its lifeline at hands' end, before the pane, which then never ran.
+        (None, None, "hands", False, NeverRan()),
+        (None, None, "lifeline", False, NeverRan()),
     ],
 )
 def test_how_the_brain_ended_is_read_once_from_what_its_pane_and_fritter_wrote_and_whether_hands_killed_it(
-    written: str | None, ended: str | None, ran: bool, killed: bool, ending: BrainEnding
+    written: str | None, ended: str | None, taker: str | None, killed: bool, ending: BrainEnding
 ) -> None:
-    assert brain_ending(written, ended, ran, killed) == ending
+    assert brain_ending(written, ended, taker, killed) == ending
 
 
 @pytest.mark.parametrize(
@@ -2123,17 +2126,23 @@ def test_how_the_brain_ended_is_read_once_from_what_its_pane_and_fritter_wrote_a
 )
 def test_a_status_the_brains_pane_never_writes_is_read_as_unreadable(written: str) -> None:
     # No signal is numbered 200.
-    assert brain_ending(written, None, True, False) == Unreadable("status", written)
+    assert brain_ending(written, None, "pane", False) == Unreadable("status", written)
 
 
 @pytest.mark.parametrize("ended", ["", "exited\n", "signalled 9", "killed 9\n", "signalled 200\n", "exited 3 hungup\n"])
 def test_an_ending_fritter_never_writes_is_read_as_unreadable(ended: str) -> None:
-    assert brain_ending("exited 0\n", ended, True, False) == Unreadable("ended", ended)
+    assert brain_ending("exited 0\n", ended, "pane", False) == Unreadable("ended", ended)
+
+
+@pytest.mark.parametrize("taker", ["", "pane\n", "fritter", Unread("[Errno 22] Invalid argument")])
+def test_a_claim_that_names_no_taker_or_cannot_be_read_is_read_as_unreadable(taker: str | Unread) -> None:
+    # Read only where the pane's process wrote no status: whether it ran is the claim's to say.
+    assert brain_ending(None, None, taker, False) == Unreadable("claimed", taker)
 
 
 def test_a_file_of_the_brains_ending_that_cannot_be_read_is_unreadable_saying_why() -> None:
     unread = Unread("[Errno 13] Permission denied")
-    assert (brain_ending(unread, None, True, False), brain_ending("exited 0\n", unread, True, False)) == (
+    assert (brain_ending(unread, None, "pane", False), brain_ending("exited 0\n", unread, "pane", False)) == (
         Unreadable("status", unread),
         Unreadable("ended", unread),
     )
