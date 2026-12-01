@@ -542,6 +542,24 @@ in the segmented log `~/.hands/audit/` (two 32 MiB segments at most), and the da
 `level` is `error` for anything that went wrong, so `jq -cR 'fromjson? | select(.level == "error")'`
 finds them all; the brain is told the same and reads the log itself when asked what happened.
 
+## Sessions on another Mac
+
+The Mac that runs `hands run` is the hub. Another Mac whose sessions it should know of is a session host. The host needs
+hands and its plugin, as installed above. It hears and says nothing, so the brain and the talk key stay on the hub.
+
+```
+hands enroll studio                     # on the hub: admit the host `studio`, and print the code it joins with; --hub host:port names where
+                                        # the host reaches the hub, when its hostname is not that (a tailnet name, an IP)
+hands join                              # on the host: paste that code; it is read from the terminal or a pipe, never an argument
+hands host                              # on the host: take this Mac's sessions' hooks and report how each stands to the hub, until Ctrl-C
+hands unenroll studio                   # on the hub: end the host's access; a running hub closes its connection within seconds
+```
+
+The code admits the host until it is unenrolled, so keep it to yourself. The host trusts the hub's certificate alone,
+at any address it reaches the hub on, and the hub listens on port 47617. While the hub cannot be reached, each of the
+host's sessions says why in every hook, and `hands status` there says it too. A hub that was stopped is quiet, as
+hands off is. For now the hub records each host's reports in its log (`host.report`); it does not yet speak of them.
+
 ## Prior art
 
 Happy (`~/code/happy`) does hands-free Claude Code over ElevenLabs ConvAI. Its core

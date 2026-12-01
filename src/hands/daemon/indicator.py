@@ -7,14 +7,17 @@ from typing import Literal
 from hands.sessions.heartbeat import (
     Degradation,
     Down,
+    HostAgent,
     NeverRan,
     Refused,
+    Run,
     Status,
     Stopped,
     Unreadable,
     Unresponsive,
     Up,
     Verdict,
+    Writer,
     degradations,
     describe,
 )
@@ -44,14 +47,22 @@ COOLDOWN = timedelta(seconds=60)
 
 
 def title(verdict: Verdict, light: Light) -> str:
-    match verdict:
-        # A degraded daemon shows what is wrong, and a turn open beside it; a daemon that cannot hear never says it is listening.
-        case Up(status=Status(degraded=(_, *_) as degraded, listening=listening)):
-            return f"⚠︎ hands {', '.join(each.brief for each in degraded)}{' 🎙' if listening else ''}"
-        case Up(status=Status(listening=True)):
+    match verdict, degradations(verdict):
+        # A degraded hands shows what is wrong, and a turn open beside it; a run that cannot hear never says it is listening.
+        case Up(status=Status(writer=writer)), (_, *_) as degraded:
+            return f"⚠︎ hands {', '.join(each.brief for each in degraded)}{' 🎙' if _listening(writer) else ''}"
+        case Up(status=Status(writer=Run(listening=True))), _:
             return LISTENING
         case _:
             return TITLES[light]
+
+
+def _listening(writer: Writer) -> bool:
+    match writer:
+        case Run(listening=listening):
+            return listening
+        case HostAgent():
+            return False
 
 
 def light(verdict: Verdict) -> Light:
@@ -71,10 +82,10 @@ def light(verdict: Verdict) -> Light:
             return "unreadable"
 
 
-def style(shown: Light, degraded: bool) -> str:
+def style(shown: Light, warning: bool) -> str:
     """The tmux style of a light: colour carries the urgency, and the title's ⚠︎ survives a monochrome line."""
     match shown:
-        case "up" if not degraded:
+        case "up" if not warning:
             return "fg=green"
         # An up daemon that warns is up, but not well: as urgent as one that is stuck.
         case "up" | "not responding":
@@ -90,7 +101,12 @@ def segment(verdict: Verdict) -> str:
     # [LAW:one-source-of-truth] one more rendering of the light and title the menu bar shows, so the two cannot disagree.
     shown = light(verdict)
     # tmux reads `#` in a segment as the start of a style or format; doubled, it is the character.
-    return f"#[{style(shown, bool(degradations(verdict)))}]{title(verdict, shown).replace('#', '##')}#[default]"
+    return f"#[{style(shown, warns(verdict))}]{title(verdict, shown).replace('#', '##')}#[default]"
+
+
+def warns(verdict: Verdict) -> bool:
+    """Whether a hands that is up warns: whether anything degrades it."""
+    return bool(degradations(verdict))
 
 
 @dataclass(frozen=True)

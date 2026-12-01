@@ -3,6 +3,8 @@ and a file read that could not be."""
 
 import os
 import tempfile
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,16 +16,34 @@ class Unread:
     reason: str
 
 
-def replace_whole(path: Path, text: str, mode: int) -> None:
-    """Atomically write text to a file beside path, give it mode, and rename it over path."""
+@contextmanager
+def _staged(path: Path, text: str, mode: int) -> Generator[Path]:
+    """[LAW:one-source-of-truth] a file beside path holding text whole, with mode, for the block to put in place; taken
+    away after it, so a failed write leaves nothing behind. The error still goes up."""
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, staged = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".partial")
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as out:
             out.write(text)
         os.chmod(staged, mode)
-        os.replace(staged, path)
-    except BaseException:
-        # [LAW:no-silent-failure] the error still goes up; only the half-made file is taken away.
+        yield Path(staged)
+    finally:
         Path(staged).unlink(missing_ok=True)
-        raise
+
+
+def replace_whole(path: Path, text: str, mode: int) -> None:
+    """Atomically write text to a file beside path, give it mode, and rename it over path."""
+    with _staged(path, text, mode) as staged:
+        os.replace(staged, path)
+
+
+def place_new(path: Path, text: str, mode: int) -> bool:
+    """Write text whole to a file beside path, give it mode, and link it in as path unless path is there already:
+    whether it was placed. [LAW:one-source-of-truth] a link, unlike a rename, never replaces, so of two made at once
+    the first stands."""
+    with _staged(path, text, mode) as staged:
+        try:
+            os.link(staged, path)
+        except FileExistsError:
+            return False
+        return True

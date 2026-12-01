@@ -21,13 +21,15 @@ from pathlib import Path
 
 import ifaddr
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from hands.clock import Clock
 from hands.sessions import child, waitstatus
+from hands.sessions.authority import signed
 from hands.sessions.child import Children
+from hands.sessions.files import place_new
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 
@@ -157,20 +159,23 @@ def own_certificate(clock: Clock, home: Home) -> tuple[Path, Path]:
             return cert, key
     private = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "hands")])
-    made = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(private.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - datetime.timedelta(days=1))
+    made = signed(
+        clock,
+        name,
+        private.public_key(),
+        name,
+        private,
+        (
+            (
+                x509.SubjectAlternativeName(
+                    [x509.DNSName("hands"), x509.IPAddress(ipaddress.IPv4Address("127.0.0.1"))]
+                ),
+                False,
+            ),
+        ),
+        datetime.timedelta(days=1),
         # As long as a browser lets a certificate it was asked to accept live; a new one is a new prompt on the phone.
-        .not_valid_after(now + datetime.timedelta(days=397))
-        .add_extension(
-            x509.SubjectAlternativeName([x509.DNSName("hands"), x509.IPAddress(ipaddress.IPv4Address("127.0.0.1"))]),
-            critical=False,
-        )
-        .sign(private, hashes.SHA256())
+        datetime.timedelta(days=397),
     )
     # The key goes in first: a start stopped between the two leaves the old certificate, near its end, which the next
     # start makes again, key and all.
@@ -200,15 +205,8 @@ def phone_token(clock: Clock, home: Home) -> str:
         with contextlib.suppress(FileExistsError, FileNotFoundError):
             os.link(older, path)
         older.unlink(missing_ok=True)
-    if not path.exists():
-        made = _private(clock, path, clock.token(24).encode())
-        try:
-            # [LAW:one-source-of-truth] a link, unlike a rename, never replaces: of two tokens made at once, the first stands.
-            os.link(made, path)
-        except FileExistsError:
-            pass
-        finally:
-            made.unlink()
+    # Of two tokens made at once, or one made where one is already, the first stands.
+    place_new(path, clock.token(24), 0o600)
     # [LAW:parse-dont-validate] a blank token would let in an offer that carries none.
     match path.read_text().strip():
         case "":

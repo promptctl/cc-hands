@@ -665,7 +665,11 @@ the socket, and it reads the session files once it does. A hands whose heartbeat
 says it died, refused to start, hung, or is up but not answering, or whose heartbeat cannot be read,
 makes the shim exit 1 with the socket error and the verdict on stderr, so Claude Code
 shows the failure in the session where it happened rather than letting a dead daemon
-look like a quiet one `[LAW:no-silent-failure]`.
+look like a quiet one `[LAW:no-silent-failure]`. Claude Code reads a hook's JSON or
+the stderr of its failed exit, never both, so one writer prints what a hook answers,
+the daemon's reply merged into the shim's own words (`shim.answered`). A hook with words
+of the shim's own (a start's overview) says the failure among them, as a `systemMessage`,
+and exits 0: the session is told how to end its turns whatever hands answers.
 
 A session running before the plugin was installed, or reloaded with `/reload-plugins`,
 never fires `SessionStart`. So every other hook writes the file when no membership file
@@ -1630,6 +1634,71 @@ stopped with Escape, which fires no Stop, is never heard to end. The
 
 `list_sessions` offers a session while its pid is alive, labelled with its project and
 name, its state, and whether it is the focus.
+
+## Session hosts: sessions on other Macs
+
+A session on another Mac is computed where every input to it is. Its hooks, Claude Code's status file and transcripts,
+and its process are all on that host, and the registry moves a session only on a status read and orders Stops by
+transcript reads. So the host runs the same session parts `hands run` does, and tells the hub the result
+`[LAW:one-source-of-truth]`. `hands host` (`hands.daemon.hostrun`) composes the hook server and the display route, the
+sweep, the status and transcript reader, and the progress ticker, with no voice and no narrator. It adds a `Reporter` and
+its heartbeat. It refuses a home `hands run` holds, and a home that joined no hub. It restarts on the restart signal as
+the run does, exec'd in its own place, so `hands restart` and `hands update` reach it.
+
+- **Enrollment.** `hands enroll NAME` on the hub makes `~/.hands/hosts/NAME.token` (0600) and prints a join code. The
+  code carries the hub's address, the host's name, the token, and the hub's certificate (`hosts/hub.pem`, made once and
+  kept ten years). A `hub.pem` whose certificate and key cannot be read, or do not match, refuses the hub's start and
+  every enrollment: once it is removed, the hub makes one anew, and every host joins again. `hands join` reads the code from the terminal or a pipe, never an argument, and writes
+  `~/.hands/hub.json` (0600). The host trusts that certificate alone, with no hostname check, so any address it reaches
+  the hub at works, on the LAN or a tailnet. A host's name is one DNS label, and the hub's own name, the first label of
+  its hostname, is never enrolled.
+- **The wire** (`hands.sessions.hostreport`) is a websocket over TLS on port 47617, at `/hands/hosts/NAME`, with the
+  token as a bearer and the connection's id in `Hands-Connection`. The hub admits a host before the upgrade, and refuses
+  one by status alone (`hostlink.Refused`), which the host reads as it reads a close code: 400 for a request no host of
+  this hands makes, and 401 for any host it does not admit, one whose enrollment it cannot read among them, so a
+  stranger learns nothing of which names are enrolled. Its own `host.connection` event says why, failed where the fault
+  is the hub's. It
+  rereads its store every sweep, so a host unenrolled is closed within one. Each connection opens with a `HostSnapshot`
+  of every live session. After that,
+  a `SessionUpdate` is sent for each session that stands otherwise than this connection was last told, and a
+  `SessionEnded` for each that ended. What is sent is the difference between now and what was sent, so nothing is
+  queued: a new connection starts from a snapshot of now. A session is its id, cwd, name, and `HostStanding`, which
+  says a held dialog by the kind of answer it waits on and the request an answer names; a standing of a newer hands is
+  read as `UnknownStanding`, and its session kept. The Reporter is woken by the
+  registry's `changed` and every sweep, since a `/rename` changes nothing the registry holds. What a hook said in full
+  stays on the host.
+- **Order.** The hub orders reports by `HostOrder(epoch, n)`: one counter of the connections it accepted, and each
+  report's place in its connection. Of two reports of one session, the later in that order is current. The hub's own
+  host reports through the same `Listener`, over an in-process `channel.InProcess`, so every session the hub knows of
+  reached it by one path `[LAW:one-type-per-behavior]`.
+- **Closing.** Each end closes a connection saying how it ended, by a `hostreport.Closing`: a `CloseCode`, and a reason
+  cut to what one close frame carries. The host reads the code alone, never the reason: the hub stopped, is starting
+  again, refused to start, or failed, its reading of this connection among what fails (`hostreport.failed`); the host
+  was unenrolled, or a later connection as it replaced this one; a frame was not in the wire's shape (none of that frame
+  is read, and what came before it stands); or the host's agent stopped or failed. The hub reads nothing sent after its
+  own close. Each end pings the other, so a silent peer is found dead (`hostlink.PING_SECONDS`); the host hears its
+  hub, pings and close alike, only while it awaits the connection's end, which the Reporter does for as long as it
+  reports.
+- **Delivery** has one owner on the host, `Delivering`, and five states (`hands.sessions.delivery`). `Connecting` and
+  `Reached` are what they say, `Reached` since the hub admitted the host. `HubStopped` is a hub that said it stopped,
+  and it lasts through failed attempts and the agent's own restart, on that hub: the heartbeat names the hub it is of,
+  so an agent on a hub joined since reaches it afresh (`hostrun.resumed`). An agent reads the hub its home joined as it
+  starts, so `hands join` on a host whose agent runs starts that agent again, onto the hub just joined. `HubRestarting` is one that said it is starting
+  again, which lasts as `HubStopped` does for as long as a start takes at most. `Unreached` is a hub refused, failed, or
+  never reached, or a connection that dropped before it stood `delivery.STOOD_SECONDS`, twice the ping, which never
+  delivered. Every attempt waits before the next, longer as attempts keep failing; only a connection that ended as the
+  hub stops or starts again, or that stood until the network dropped it, is followed by the shortest wait, so two
+  machines joined as one host, or a path that drops each connection, reach the hub less and less often. While delivery
+  is `Unreached`, every hook answered with nothing for Claude Code to read is answered 503 with why, and the shim says
+  it in the session. The hook is still applied to the host's registry, and the next snapshot carries it. A decided
+  permission reply is sent as decided. A host that joined a hub and whose `hands host` never ran is loud in every hook
+  too.
+- **The heartbeat** says which hands wrote it (`"writer": "run"` or `"host"`; a file with no writer is the run's). A
+  host's agent's `Status` holds a `HostAgent`, its delivery state and no audio, so `hands status` and the tmux segment
+  say whether it reaches its hub. `judge` reads both kinds by one lifecycle.
+
+Until the hub's registry takes them, each report is a `host.report` event in the hub's audit log, by session and
+standing, never a path or a token.
 
 ## Focus, drafts, and other state that stays out of the model's head
 

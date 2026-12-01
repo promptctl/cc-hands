@@ -34,21 +34,32 @@ DEAF = (heartbeat.NO_MICROPHONE,)
 SLOW = heartbeat.Degradation(None, "is slow", "is slow, as something made it so")
 
 
-def beat(**changes: object) -> heartbeat.Status:
+def beat(
+    pipeline: heartbeat.Lifecycle | heartbeat.Refusal = "running",
+    last_audio_out: datetime | None = NOW - timedelta(seconds=12),
+    listening: bool = False,
+    degraded: tuple[heartbeat.Degradation, ...] = (),
+    **changes: object,
+) -> heartbeat.Status:
+    """A run's heartbeat, its own part made of what only a run says."""
     fields: dict[str, object] = {
         "pid": 4242,
         "started_at": NOW - timedelta(minutes=5, seconds=3),
         "written_at": NOW - timedelta(seconds=1),
         "heartbeat": BEAT,
-        "pipeline": "running",
-        "last_audio_out": NOW - timedelta(seconds=12),
+        "lifecycle": pipeline,
         "live_sessions": 2,
-        "listening": False,
-        "degraded": (),
         "runs_from": Path("/hands/tools/hands"),
+        "writer": heartbeat.Run(last_audio_out, listening, degraded),
         **changes,
     }
     return heartbeat.Status(**fields)
+
+
+def run_of(status: heartbeat.Status | None) -> heartbeat.Run:
+    """What only the run said, of a heartbeat a run wrote."""
+    assert status is not None and isinstance(status.writer, heartbeat.Run)
+    return status.writer
 
 
 def test_a_heartbeat_reads_back_as_it_was_written(tmp_path: Path) -> None:
@@ -111,9 +122,9 @@ def test_a_degradation_of_no_kind_this_hands_knows_is_kept_with_its_words_and_no
             }
         )
     )
-    read = heartbeat.read(tmp_path / "status.json")
-    assert read is not None
-    assert read.degraded == (heartbeat.Degradation(None, "is warm", "is warm, as its fan stopped"),)
+    assert run_of(heartbeat.read(tmp_path / "status.json")).degraded == (
+        heartbeat.Degradation(None, "is warm", "is warm, as its fan stopped"),
+    )
 
 
 @pytest.mark.parametrize("degraded", [[{"brief": "", "said": "is slow"}], [{"brief": "is slow"}], ["is slow"]])
@@ -146,14 +157,14 @@ def test_every_heartbeat_of_a_run_repeats_what_the_heart_fixed(tmp_path: Path) -
     second = heartbeat.read(heart.path)
     assert first is not None
     assert second is not None
-    assert (first.pid, first.started_at, first.heartbeat, first.pipeline, first.live_sessions) == (
+    assert (first.pid, first.started_at, first.heartbeat, first.lifecycle, first.live_sessions) == (
         4242,
         NOW,
         BEAT,
         "starting",
         0,
     )
-    assert (second.pid, second.started_at, second.heartbeat, second.pipeline, second.last_audio_out) == (
+    assert (second.pid, second.started_at, second.heartbeat, second.lifecycle, run_of(second).last_audio_out) == (
         4242,
         NOW,
         BEAT,
@@ -162,8 +173,8 @@ def test_every_heartbeat_of_a_run_repeats_what_the_heart_fixed(tmp_path: Path) -
     )
     # The environment the run's Python runs from, the one it starts again on: an update checks it is the one it installed into.
     assert first.runs_from == second.runs_from == Path(sys.prefix)
-    assert (first.listening, second.listening) == (False, True)
-    assert (first.degraded, second.degraded) == (DEAF, ())
+    assert (run_of(first).listening, run_of(second).listening) == (False, True)
+    assert (run_of(first).degraded, run_of(second).degraded) == (DEAF, ())
     assert second.written_at >= first.written_at
 
 
@@ -205,7 +216,7 @@ async def test_a_start_still_importing_pipecat_beats_starting_until_the_run_it_l
     beats: set[datetime] = set()
     while len(beats) < 3:
         status = heartbeat.read(heart.path)
-        if status is not None and status.pipeline == "starting":
+        if status is not None and status.lifecycle == "starting":
             beats.add(status.written_at)
         await asyncio.sleep(0.005)
     imported.set()
@@ -245,7 +256,7 @@ async def test_a_stop_during_the_pipecat_import_ends_the_run_as_stopped(tmp_path
     await launched
     status = heartbeat.read(heart.path)
     assert status is not None
-    assert status.pipeline == "stopped"
+    assert status.lifecycle == "stopped"
     never.set()
 
 
@@ -304,7 +315,7 @@ def test_a_daemon_whose_last_heartbeat_said_it_refused_to_start_is_refused_whoev
 ) -> None:
     refused = beat(pipeline=heartbeat.Refusal("OPENAI_API_KEY is not set"))
     assert heartbeat.judge(tmp_path, refused, NOW, alive=alive) == heartbeat.Refused(
-        heartbeat.Refusal("OPENAI_API_KEY is not set"), refused.written_at
+        heartbeat.Refusal("OPENAI_API_KEY is not set"), refused.written_at, refused.writer
     )
 
 
@@ -336,7 +347,14 @@ def test_each_verdict_is_said_plainly(tmp_path: Path) -> None:
         == "hands is stopped: pid 4242 finished its pipeline 1s ago"
     )
     assert (
-        heartbeat.describe(heartbeat.Refused(heartbeat.Refusal("OPENAI_API_KEY is not set"), beat().written_at), NOW)
+        heartbeat.describe(
+            heartbeat.Refused(
+                heartbeat.Refusal("OPENAI_API_KEY is not set"),
+                NOW - timedelta(seconds=1),
+                heartbeat.Run(NOW - timedelta(seconds=12), False, ()),
+            ),
+            NOW,
+        )
         == "hands refused to start 1s ago: OPENAI_API_KEY is not set"
     )
     assert (
@@ -492,7 +510,11 @@ def test_each_verdict_has_its_own_light_and_the_broken_ones_warn(tmp_path: Path)
         heartbeat.Up(beat(degraded=DEAF)),
         heartbeat.Unresponsive(beat()),
         heartbeat.Down(beat()),
-        heartbeat.Refused(heartbeat.Refusal("OPENAI_API_KEY is not set"), beat().written_at),
+        heartbeat.Refused(
+            heartbeat.Refusal("OPENAI_API_KEY is not set"),
+            NOW - timedelta(seconds=1),
+            heartbeat.Run(NOW - timedelta(seconds=12), False, ()),
+        ),
         heartbeat.NeverRan(tmp_path),
         heartbeat.Unreadable(tmp_path, "not JSON"),
     ]
@@ -509,7 +531,11 @@ def test_each_light_is_the_menu_bar_title_in_tmux_coloured_by_its_urgency(tmp_pa
         "up": heartbeat.Up(beat()),
         "not responding": heartbeat.Unresponsive(beat()),
         "down": heartbeat.Down(beat()),
-        "refused": heartbeat.Refused(heartbeat.Refusal("OPENAI_API_KEY is not set"), beat().written_at),
+        "refused": heartbeat.Refused(
+            heartbeat.Refusal("OPENAI_API_KEY is not set"),
+            NOW - timedelta(seconds=1),
+            heartbeat.Run(NOW - timedelta(seconds=12), False, ()),
+        ),
         "off": heartbeat.NeverRan(tmp_path),
         "unreadable": heartbeat.Unreadable(tmp_path, "not JSON"),
     }
@@ -628,7 +654,11 @@ def test_a_start_refused_after_it_beat_starting_is_announced_with_its_reason() -
     # Started from a launcher whose terminal nobody watches, the notice is where the reason reaches the user.
     starting, refused = (
         heartbeat.Up(beat(pipeline="starting")),
-        heartbeat.Refused(heartbeat.Refusal("OPENAI_API_KEY is not set"), beat().written_at),
+        heartbeat.Refused(
+            heartbeat.Refusal("OPENAI_API_KEY is not set"),
+            NOW - timedelta(seconds=1),
+            heartbeat.Run(NOW - timedelta(seconds=12), False, ()),
+        ),
     )
     at = [NOW, NOW + timedelta(seconds=5)]
     assert shown_over(list(zip([starting, refused], at, strict=True))) == [(), (heartbeat.describe(refused, at[1]),)]

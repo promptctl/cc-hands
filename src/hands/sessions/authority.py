@@ -61,12 +61,10 @@ def mint(host: str, clock: Clock) -> Authority:
     [LAW:effects-at-boundaries] exception: the keys are the operating system's randomness, drawn by cryptography and
     never by `clock`, whose tokens a test makes predictable, and the authority is named by this process's id, so two
     runs' authorities are told apart in a keychain. The serial numbers and the load's password are `clock`'s."""
-    now = clock.wall()
     key = ec.generate_private_key(ec.SECP256R1())
     named = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"hands' proxy {os.getpid()}")])
-    root = _signed(
+    root = signed(
         clock,
-        now,
         named,
         key.public_key(),
         named,
@@ -76,11 +74,12 @@ def mint(host: str, clock: Clock) -> Authority:
             (x509.KeyUsage(False, False, False, False, False, True, True, False, False), True),
             (x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False),
         ),
+        _EARLY,
+        _LASTING,
     )
     leaf_key = ec.generate_private_key(ec.SECP256R1())
-    leaf = _signed(
+    leaf = signed(
         clock,
-        now,
         x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)]),
         leaf_key.public_key(),
         named,
@@ -91,6 +90,8 @@ def mint(host: str, clock: Clock) -> Authority:
             (x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False),
             (x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), False),
         ),
+        _EARLY,
+        _LASTING,
     )
     answer = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     answer.set_alpn_protocols([ALPN])
@@ -116,26 +117,33 @@ def mint(host: str, clock: Clock) -> Authority:
     return Authority(host, root, answer)
 
 
-def _signed(
+# How long the authority, and the leaf it signs, are valid, from an hour before they are made: as fritter's tap's are.
+_EARLY = datetime.timedelta(hours=1)
+_LASTING = datetime.timedelta(days=365)
+
+
+def signed(
     clock: Clock,
-    now: datetime.datetime,
     subject: x509.Name,
     key: ec.EllipticCurvePublicKey,
     issuer: x509.Name,
     signer: ec.EllipticCurvePrivateKey,
     extensions: Sequence[tuple[x509.ExtensionType, bool]],
+    early: datetime.timedelta,
+    lasting: datetime.timedelta,
 ) -> x509.Certificate:
-    """[LAW:one-source-of-truth] a certificate as the authority makes each, itself and the leaf it signs: `subject`'s
-    `key`, signed by `issuer`'s `signer` with SHA-256, valid from an hour before `now` for a year, under a serial of its
-    own, with `extensions`, each with whether it is critical."""
+    """[LAW:one-source-of-truth] a certificate as hands makes each: `subject`'s `key`, signed by `issuer`'s `signer` with
+    SHA-256, valid from `early` before now on `clock` until `lasting` after it, under a serial of the clock's, with
+    `extensions`, each with whether it is critical."""
+    now = clock.wall()
     built = (
         x509.CertificateBuilder()
         .subject_name(subject)
         .issuer_name(issuer)
         .public_key(key)
         .serial_number(_serial(clock))
-        .not_valid_before(now - datetime.timedelta(hours=1))
-        .not_valid_after(now + datetime.timedelta(days=365))
+        .not_valid_before(now - early)
+        .not_valid_after(now + lasting)
     )
     for extension, critical in extensions:
         built = built.add_extension(extension, critical=critical)

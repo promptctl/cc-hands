@@ -635,8 +635,8 @@ async def test_the_start_beats_while_the_configuration_is_read(tmp_path: Path) -
     beats: set[datetime] = set()
     while len(beats) < 3:
         status = heartbeat.read(heart.path)
-        if status is not None and status.pipeline == "starting":
-            assert status.degraded == (exporting_down,)
+        if status is not None and status.lifecycle == "starting":
+            assert isinstance(status.writer, heartbeat.Run) and status.writer.degraded == (exporting_down,)
             beats.add(status.written_at)
         await asyncio.sleep(0.005)
     answered.set()
@@ -796,8 +796,9 @@ async def test_a_start_says_where_the_run_listens_as_it_serves_each(monkeypatch:
     # A unix socket path is capped near 104 bytes on macOS, so not under pytest's long tmp_path.
     root = Path(tempfile.mkdtemp(prefix="hands-"))
     home = Home(root)
-    # The system picks the display's port, so a hands running on this machine keeps its own.
+    # The system picks the display's port and the hosts', so a hands running on this machine keeps its own.
     monkeypatch.setattr(run, "DISPLAY_PORT", 0)
+    monkeypatch.setattr(run, "HUB_PORT", 0)
     heart = heartbeat.Heart(
         root / "status.json",
         pid=4242,
@@ -856,9 +857,14 @@ async def test_a_start_says_where_the_run_listens_as_it_serves_each(monkeypatch:
     )
     assert isinstance(proxy, str)
     assert re.fullmatch(r"http://127\.0\.0\.1:[1-9]\d*", proxy)
-    # The port the display was bound on, not the 0 it was asked for.
+    # The port the display was bound on, not the 0 it was asked for; and the hosts' likewise, on every address family
+    # the machine has, each its own.
     assert isinstance(display, str)
     assert re.fullmatch(rf"http://127\.0\.0\.1:[1-9]\d*{DISPLAY_PATH}", display)
+    hosts = event.facts["hosts"]
+    assert isinstance(hosts, tuple)
+    assert "0.0.0.0" in {str(each).rsplit(":", 1)[0] for each in hosts}
+    assert all(re.fullmatch(r"(0\.0\.0\.0|\[::\]):[1-9]\d*", str(each)) for each in hosts)
 
 
 def test_a_start_refused_says_why_in_the_audit_log_and_in_hands_status(

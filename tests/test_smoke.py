@@ -345,7 +345,7 @@ def test_with_hands_not_running_the_run_stops_at_up_and_its_event_says_so(
     assert main_on_fakes(["--home", str(home.root), "smoke"], clock=SYSTEM) == 1
     assert (
         capsys.readouterr().out
-        == f"FAILED up: hands has not run: there is no heartbeat at {home.status}; start it with `hands run`\n"
+        == f"FAILED up: hands has not run: there is no heartbeat at {home.status}; the smoke test needs `hands run` up on this home\n"
     )
     [command] = events(home)
     assert (command["event"], command["outcome"], command["facts"]["command"], command["facts"]["failed_at"]) == (
@@ -357,7 +357,7 @@ def test_with_hands_not_running_the_run_stops_at_up_and_its_event_says_so(
     # The event says why, as the run said it: the stage it stopped at, and what it found there.
     assert (
         command["error"]
-        == f"exited 1: up: hands has not run: there is no heartbeat at {home.status}; start it with `hands run`"
+        == f"exited 1: up: hands has not run: there is no heartbeat at {home.status}; the smoke test needs `hands run` up on this home"
     )
     assert "reached" not in command["facts"]
     assert "model" not in command["facts"]
@@ -370,7 +370,8 @@ def test_a_run_that_stops_after_up_says_on_its_event_what_it_reached_and_why_it_
     now = datetime.now(UTC)
     home.root.mkdir()
     heartbeat.write(
-        home.status, heartbeat.Status(HANDS, now, now, heartbeat.HEARTBEAT, "running", None, 0, False, (), None)
+        home.status,
+        heartbeat.Status(HANDS, now, now, heartbeat.HEARTBEAT, "running", 0, None, heartbeat.Run(None, False, ())),
     )
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     assert main_on_fakes(["--home", str(home.root), "smoke"], clock=SYSTEM, processes=up(now)) == 1
@@ -399,7 +400,8 @@ def stand_in_run(
     now = datetime.now(UTC)
     home.memberships.mkdir(parents=True)
     heartbeat.write(
-        home.status, heartbeat.Status(HANDS, now, now, heartbeat.HEARTBEAT, "running", None, 0, False, (), None)
+        home.status,
+        heartbeat.Status(HANDS, now, now, heartbeat.HEARTBEAT, "running", 0, None, heartbeat.Run(None, False, ())),
     )
     record = {
         "pid": CLAUDE,
