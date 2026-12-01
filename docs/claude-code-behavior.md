@@ -1,6 +1,6 @@
 # Claude Code behavior hands depends on
 
-Every fact here was seen in a Claude Code release, named in its line as `(measured on X.Y.Z)`. This is the one place in the repo that names those releases. Code comments describe the behavior and link here instead, so a new release changes this file and nothing else.
+Every fact here was seen in a Claude Code release, named in its line as `(measured on X.Y.Z)`; a fact, or part of one, read from that release's source and not seen run says so in its line, as `(read from its source, not measured)`. This is the one place in the repo that names those releases. Code comments describe the behavior and link here instead, so a new release changes this file and nothing else.
 
 When a fact is re-measured on a newer release, add its release here rather than editing a code comment. A fact whose release is a range (`from X to Y`) was seen across those releases. Each line keeps the area it came from in bold.
 

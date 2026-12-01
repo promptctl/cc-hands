@@ -7345,13 +7345,6 @@
     },
     {
       "column": 9,
-      "path": "src/hands/sessions/statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `_Said | _Unread | None` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 9,
       "path": "src/hands/sessions/summaries.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `Cursor` and is not used; assign to `_` if this is intentional",
@@ -46684,13 +46677,6 @@
       "severity": "error"
     },
     {
-      "column": 26,
-      "path": "tests/test_pages.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `open` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 41,
       "path": "tests/test_pages.py",
       "name": "partially-unknown-type",
@@ -46709,13 +46695,6 @@
       "path": "tests/test_pages.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `to_be_visible` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/test_pages.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `evaluate` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

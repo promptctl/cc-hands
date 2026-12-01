@@ -144,6 +144,8 @@ Known = Session | Gone        # what the registry holds per session
 # delegating(session): at its prompt. Its idle says no subagent is out.
 SessionState = Unreported | Idle | Running
 @dataclass(frozen=True)
+class Unreported: prompted: Instant | None  # its process's first prompt, from which a status is owed
+@dataclass(frozen=True)
 class Idle:      status: Idle | Shell; stamp: Stamp; after: PromptId | None  # one idle period; Shell: a background shell runs
 @dataclass(frozen=True)
 class Running:   status: Busy | Waiting | Unknown; stamp: Stamp; idled: Stamp
@@ -1574,11 +1576,12 @@ from all three rather than storing any of them twice `[LAW:one-source-of-truth]`
   second and applies a `StatusReported` each time its stamp differs from the one the registry holds, so a status set
   again to what it was, or an idle, busy, idle between two reads, is still heard. A
   status or reason hands does not know arrives as an unknown variant and is logged,
-  never read as idle. A file that names another pid or another session is refused. A file
-that is missing, refused or sets no status is logged as an error, once per process, when the status has gone unread
-for 2 s since hands began telling more of the session than that it is not reported yet: without it a turn stopped with
-Escape, which fires no Stop, is never heard to end. Until then Claude Code may still be bringing the session up, which
-it sets no status before, and the read is logged at debug. The
+  never read as idle. A file that names another pid or another session is refused. A status
+that has gone unread for 2 s is logged as an error, and not again until one is read: without it a turn stopped with
+Escape, which fires no Stop, is never heard to end. A file that is missing or refused owes it from the first read
+that finds it so. A file that sets no status is a session Claude Code is still bringing up, which owes one only from the
+first prompt of its process, as the registry heard it (`Unreported.prompted`). The wait is the process's, by session id
+and pid, so a session that moves into a worktree is waited on once, and one resumed in another process afresh. The
   registry holds it as the session's state, `Idle` or `Running`, and only a status read
   moves a session between them. An `idle` ends the open turn, however the turn was
   stopped, with no case for any one way of stopping it. A prompt whose turn is open and

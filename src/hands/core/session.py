@@ -202,6 +202,11 @@ class Held:
 class Unreported:
     """Heard of, with no status read for it yet."""
 
+    # When hands heard the first prompt of its process, from which a status is owed: Claude Code sets one within a moment
+    # of a prompt's hook, and none before the session is up, however long that takes (docs/claude-code-behavior.md). None
+    # until a prompt is heard; a new process starts with none.
+    prompted: Instant | None = None
+
 
 @dataclass(frozen=True)
 class Idle:

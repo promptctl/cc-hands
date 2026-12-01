@@ -4,17 +4,16 @@ The fixtures are status files copied as a live session wrote them, with only the
 """
 
 import json
-from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from conftest import logged
+from conftest import leveled, logged
 
+from hands.core.events import Event, Located, Prompted, Stopped
 from hands.core.reducer import reduce
-from hands.core.session import Gone, Membership, Opened, PromptId, Registry, Session, SessionId, Told, Turn, Unreported
+from hands.core.session import Gone, Membership, PromptId, Registry, RequestId, Session, SessionId, Unreported
 from hands.core.status import Busy, Idle, Report, Shell, Stamp, Status, Unknown, UnknownReason, Waiting
-from hands.sessions.audit import Entry, Logged, Severity
 from hands.sessions.payload import Rejected
 from hands.sessions.statusfile import UNREAD_SECONDS, Statuses, parse_report, status_file
 
@@ -147,19 +146,29 @@ class Live:
     def writes(self, raw: bytes) -> None:
         status_file(self.member).write_bytes(raw)
 
-    def hooked(self, turn: Turn) -> None:
-        """The session's turn as its hooks leave it in the registry."""
-        self.session = replace(self.session, turn=turn)
+    def hears(self, event: Event) -> None:
+        """The session as the reducer leaves it after the event."""
+        match reduce(Registry({self.member.id: self.session}, {}), event)[0].sessions[self.member.id]:
+            case Session() as session:
+                self.session = session
+            case Gone():
+                raise AssertionError(f"{event!r} ended the session")
+
+    def prompted(self, prompt: PromptId, at: float) -> None:
+        self.hears(Prompted(self.member.id, at, mode=None, prompt=prompt, text="go on"))
+
+    def stopped(self, prompt: PromptId) -> None:
+        self.hears(
+            Stopped(
+                self.member.id, "Done.", mode=None, prompt=prompt, again=False, heard=Stamp(0), request=RequestId("r")
+            )
+        )
 
     def heard(self, statuses: Statuses) -> list[Report]:
         heard = list(statuses.read([self.member.id], lambda _: self.session))
         assert {reported.session for reported in heard} <= {self.member.id}
         for reported in heard:
-            match reduce(Registry({self.member.id: self.session}, {}), reported)[0].sessions[self.member.id]:
-                case Session() as session:
-                    self.session = session
-                case Gone():
-                    raise AssertionError("a status read ended the session")
+            self.hears(reported)
         return [reported.report for reported in heard]
 
 
@@ -211,23 +220,8 @@ def test_an_unreadable_status_file_is_refused_not_raised(tmp_path: Path) -> None
 TURN, NEXT = PromptId("p1"), PromptId("p2")
 
 
-def said(lines: Sequence[Entry]) -> list[tuple[Severity, str]]:
-    """How bad each line the log was given is, and what it says: [LAW:parse-dont-validate] a warning or an error hands
-    logged, or the test fails."""
-    return [_said(line) for line in lines]
-
-
-def _said(line: Entry) -> tuple[Severity, str]:
-    match line:
-        case Logged(level=level, message=message):
-            return level, message
-        case _:
-            raise AssertionError(f"the log was given {line!r}, not a line hands logged")
-
-
 def test_a_status_unread_for_unread_seconds_is_said_once_with_how_long_not_every_read(tmp_path: Path) -> None:
     live, clock = Live(tmp_path), Clock()
-    live.hooked(Opened(TURN))
     statuses = Statuses(clock)
     with logged() as lines:
         _ = live.heard(statuses)
@@ -236,7 +230,7 @@ def test_a_status_unread_for_unread_seconds_is_said_once_with_how_long_not_every
     with logged() as lines:
         for _ in range(3):
             _ = live.heard(statuses)
-    [(level, line)] = said(lines)
+    [(level, line)] = leveled(lines)
     assert level == "error"
     assert "in 2.0s" in line
     assert "keeps no status" in line
@@ -271,7 +265,6 @@ def test_a_read_that_fails_once_is_neither_heard_again_nor_said(tmp_path: Path) 
 
 def test_a_status_unread_for_unread_seconds_is_said_whatever_the_reason_on_each_read(tmp_path: Path) -> None:
     live, clock = Live(tmp_path), Clock()
-    live.hooked(Opened(TURN))
     statuses = Statuses(clock)
     live.writes(written("busy")[:40])
     _ = live.heard(statuses)
@@ -279,14 +272,13 @@ def test_a_status_unread_for_unread_seconds_is_said_whatever_the_reason_on_each_
     live.writes(edited("idle", statusUpdatedAt=1000, sessionId="another-session"))
     with logged() as lines:
         _ = live.heard(statuses)
-    [(level, line)] = said(lines)
+    [(level, line)] = leveled(lines)
     assert level == "error"
     assert "for session another-session now" in line
 
 
 def test_a_status_read_in_between_starts_the_wait_again(tmp_path: Path) -> None:
     live, clock = Live(tmp_path), Clock()
-    live.hooked(Opened(TURN))
     statuses = Statuses(clock)
     live.writes(written("busy")[:40])
     _ = live.heard(statuses)
@@ -302,55 +294,55 @@ def test_a_status_read_in_between_starts_the_wait_again(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "raw",
-    [pytest.param(unset("idle"), id="sets no status"), pytest.param(written("busy")[:40], id="caught half written")],
+    "first",
+    [
+        pytest.param(unset("idle"), id="from its first read"),
+        pytest.param(written("busy")[:40], id="caught half written"),
+        pytest.param(None, id="before its file is written"),
+    ],
 )
-@pytest.mark.parametrize(
-    "turn", [pytest.param(Told(), id="no turn yet"), pytest.param(Told(TURN), id="its last turn told")]
-)
-def test_a_session_not_reported_yet_is_not_said_however_long_its_status_goes_unread_and_is_heard_once_set(
-    tmp_path: Path, raw: bytes, turn: Turn
+def test_a_session_coming_up_is_not_said_however_long_its_file_sets_no_status_and_is_heard_once_set(
+    tmp_path: Path, first: bytes | None
 ) -> None:
-    """Claude Code sets no status until the session is up, and hands tells nothing of it that a status would correct."""
+    """A file that sets no status before any prompt of its process is heard is a session Claude Code is still bringing up,
+    which is owed no status yet (Unreported.prompted)."""
     live, clock = Live(tmp_path), Clock()
-    live.hooked(turn)
     statuses = Statuses(clock)
-    live.writes(raw)
-    heard: list[Report] = []
+    if first is not None:
+        live.writes(first)
     with logged() as lines:
+        heard = live.heard(statuses)
+        live.writes(unset("idle"))
         for _ in range(3):
-            heard += live.heard(statuses)
             clock.now += UNREAD_SECONDS
+            heard += live.heard(statuses)
     assert lines == []
     assert heard == []
     idle = live.sets("idle", 1000)
     assert live.heard(statuses) == [idle]
 
 
-def test_the_wait_begins_once_hands_tells_more_of_the_session_and_runs_on_past_the_turn_it_began_in(
+def test_a_file_that_sets_no_status_is_said_unread_saying_how_long_since_the_first_prompt_was_heard_however_the_turn_goes(
     tmp_path: Path,
 ) -> None:
-    """No file, then one that sets no status as a prompt opens a turn: the wait begins with the turn, not at the first read,
-    and goes on past its end, so a turn whose end went unheard is said however the reads fall."""
+    """The wait is timed from when the prompt was heard, not from the read that first found the session prompted, and runs
+    on past the turn's Stop: a turn whose end went unheard is said however the reads fall."""
     live, clock = Live(tmp_path), Clock()
     statuses = Statuses(clock)
-
-    def read(turn: Turn) -> None:
-        live.hooked(turn)
-        _ = live.heard(statuses)
-        clock.now += UNREAD_SECONDS / 2
-
+    live.writes(unset("idle"))
+    _ = live.heard(statuses)
+    clock.now += 40.0
+    live.prompted(TURN, at=clock.now)
+    clock.now += UNREAD_SECONDS / 2
     with logged() as lines:
-        read(Told())
-        read(Told())
-        live.writes(unset("idle"))
-        read(Opened(TURN))
-        read(Told(TURN, waiting=("next",)))
-        read(Told(TURN))
-    [(level, line)] = said(lines)
+        _ = live.heard(statuses)
+        live.stopped(TURN)
+        clock.now += UNREAD_SECONDS / 2
+        _ = live.heard(statuses)
+    [(level, line)] = leveled(lines)
     assert level == "error"
     assert "in 2.0s" in line
-    assert "sets no status" in line
+    assert "has set no status since its first prompt" in line
 
 
 def test_a_process_whose_file_never_sets_a_status_is_said_once_not_once_a_turn(tmp_path: Path) -> None:
@@ -359,32 +351,46 @@ def test_a_process_whose_file_never_sets_a_status_is_said_once_not_once_a_turn(t
     live.writes(unset("idle"))
     with logged() as lines:
         for turn in (TURN, NEXT):
-            live.hooked(Opened(turn))
-            _ = live.heard(statuses)
+            live.prompted(turn, at=clock.now)
             clock.now += UNREAD_SECONDS
             _ = live.heard(statuses)
-            live.hooked(Told(turn))
+            live.stopped(turn)
             _ = live.heard(statuses)
-    assert [level for level, _ in said(lines)] == ["error"]
+    assert [level for level, _ in leveled(lines)] == ["error"]
+
+
+def test_a_session_that_moves_into_a_worktree_is_said_once_as_the_one_process_it_is(tmp_path: Path) -> None:
+    live, clock = Live(tmp_path), Clock()
+    statuses = Statuses(clock)
+    live.writes(unset("idle"))
+    live.prompted(TURN, at=clock.now)
+    with logged() as lines:
+        for transcript in ("-work-tree", "-work", "-work-tree"):
+            clock.now += UNREAD_SECONDS
+            _ = live.heard(statuses)
+            # Claude Code moves the transcript, under the same config directory, as it enters or leaves a worktree.
+            live.hears(
+                Located(replace(live.member, transcript=live.member.transcript.parents[1] / transcript / "t.jsonl"))
+            )
+            _ = live.heard(statuses)
+    assert [level for level, _ in leveled(lines)] == ["error"]
 
 
 def test_a_session_resumed_in_another_process_waits_for_its_status_afresh(tmp_path: Path) -> None:
     live, clock = Live(tmp_path), Clock()
     statuses = Statuses(clock)
     live.writes(unset("idle"))
-    live.hooked(Opened(TURN))
-    _ = live.heard(statuses)
+    live.prompted(TURN, at=clock.now)
     clock.now += UNREAD_SECONDS
     _ = live.heard(statuses)
     live.session = Session(replace(live.member, pid=live.member.pid + 1), Unreported(), mode=None)
     live.writes(unset("idle", pid=live.member.pid))
     with logged() as lines:
         _ = live.heard(statuses)
-        live.hooked(Opened(NEXT))
-        _ = live.heard(statuses)
+        live.prompted(NEXT, at=clock.now)
         clock.now += UNREAD_SECONDS
         _ = live.heard(statuses)
-    assert [level for level, _ in said(lines)] == ["error"]
+    assert [level for level, _ in leveled(lines)] == ["error"]
 
 
 def test_a_status_this_version_does_not_know_is_passed_on_and_said(tmp_path: Path) -> None:
@@ -392,7 +398,7 @@ def test_a_status_this_version_does_not_know_is_passed_on_and_said(tmp_path: Pat
     _ = live.sets("idle", 1000, status="dreaming")
     with logged() as lines:
         heard = live.heard(statuses)
-    [(level, line)] = said(lines)
+    [(level, line)] = leveled(lines)
     assert [report.status for report in heard] == [Unknown("dreaming")]
     assert level == "warning"
     assert "'dreaming'" in line

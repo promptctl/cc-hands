@@ -54,7 +54,7 @@ from hands.brain.process import BrainStart
 from hands.clock import SYSTEM, Clock
 from hands.core.front import FrontUnread, InFront
 from hands.daemon import cli, watchdog
-from hands.sessions.audit import Entry, Record, SettingsEdited, logged_to
+from hands.sessions.audit import Entry, Logged, Record, SettingsEdited, Severity, logged_to
 from hands.sessions.child import ChildrenOn, SpawnedChildren
 from hands.sessions.delta import BASELINING, PATIENCE, Deltas
 from hands.sessions.home import Home
@@ -340,6 +340,20 @@ def logged() -> Generator[list[Entry]]:
         yield lines
     finally:
         logger.remove(sink)
+
+
+def leveled(lines: Sequence[Entry]) -> list[tuple[Severity, str]]:
+    """How bad each line the log was given is, and what it says: [LAW:parse-dont-validate] a warning or an error hands
+    logged, or the test fails."""
+    return [_leveled(line) for line in lines]
+
+
+def _leveled(line: Entry) -> tuple[Severity, str]:
+    match line:
+        case Logged(level=level, message=message):
+            return level, message
+        case _:
+            raise AssertionError(f"the log was given {line!r}, not a line hands logged")
 
 
 def taken(errors: list[str]) -> list[str]:
