@@ -6,7 +6,6 @@ woken by tmux saying it and looks again at what it asks tmux; it does not look o
 
 import asyncio
 import os
-import uuid
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from subprocess import PIPE
@@ -24,33 +23,41 @@ def users_server() -> dict[str, str]:
 
 
 @asynccontextmanager
-async def tmux_events(bell: Doorbell, environment: Mapping[str, str]) -> AsyncGenerator[None]:
+async def tmux_events(bell: Doorbell, environment: Mapping[str, str]) -> AsyncGenerator[str]:
     """`bell` rung as the tmux server `environment` reaches makes or ends a session, or attaches or detaches a client, while
-    the block runs. Entered once the control client is attached, so nothing the block does is missed."""
-    session = f"hands-test-watch-{uuid.uuid4().hex[:8]}"
+    the block runs. Entered once the control client is attached, so nothing the block does is missed, with the id of the
+    session it watches from."""
+    # [LAW:one-source-of-truth] tmux names the session, and its id is unique on its server whoever else watches it: no
+    # name is made up here.
     control = await asyncio.create_subprocess_exec(
-        "tmux", "-C", "new-session", "-s", session, "sleep 3600", stdin=PIPE, stdout=PIPE, env=dict(environment)
+        "tmux", "-C", "new-session", "sleep 3600", stdin=PIPE, stdout=PIPE, env=dict(environment)
     )
     stdin, stdout = control.stdin, control.stdout
     assert stdin is not None
     assert stdout is not None
-    attached = asyncio.Event()
+    attached: asyncio.Future[str] = asyncio.get_running_loop().create_future()
 
     async def following() -> None:
         async for line in stdout:
-            if line.startswith(b"%session-changed"):
-                attached.set()
+            # Its own session, as tmux says it as the client attaches: `%session-changed $<id> <name>`.
+            if line.startswith(b"%session-changed") and not attached.done():
+                attached.set_result(line.split()[1].decode())
             if line.startswith(_RINGING):
                 bell.ring()
+        if not attached.done():
+            # [LAW:no-silent-failure] a client that ends unattached ends the wait for it, saying so, and never hangs it.
+            attached.set_exception(AssertionError("the watcher's tmux control client ended before it attached"))
 
     reading = asyncio.create_task(following())
     try:
-        await attached.wait()
-        yield
+        session = await attached
+        try:
+            yield session
+        finally:
+            # A control client leaves the session it made: ended here, which ends the client, and said if it will not end.
+            ended = await asyncio.create_subprocess_exec("tmux", "kill-session", "-t", session, env=dict(environment))
+            assert await ended.wait() == 0, f"the watcher's tmux session {session} would not end"
     finally:
-        # A control client ends as its input does, and leaves the session it made: ended here, and said if it will not end.
         stdin.close()
         await control.wait()
         await reading
-        ended = await asyncio.create_subprocess_exec("tmux", "kill-session", "-t", f"={session}", env=dict(environment))
-        assert await ended.wait() == 0, f"the watcher's tmux session {session} would not end"
