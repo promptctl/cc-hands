@@ -1,172 +1,15 @@
 """Only the Clock adapter reads the machine's time, sleeps on it, schedules on it, or mints ids and randomness from it."""
 
 import ast
-import re
-import textwrap
-from functools import cache
 from pathlib import Path
 
-from imports import imported, package, qualified
+from clockscan import METHODS, UNTYPED, WAITS, offenders, reached
 
 import hands
-
-# The real clock and the virtual one: a seeded `random.Random`, and a `uuid.UUID` built from its bits, are no reach.
-ADAPTERS = ("clock.py", "virtualclock.py")
-
-# Modules whose facilities are all the machine's time or randomness, so importing one is reaching for it.
-MODULES = ("time", "uuid", "secrets", "random")
-
-# Calls that read or wait on real time or randomness, by the name they were imported as, however that was spelled.
-CALLS = frozenset(
-    {
-        "datetime.datetime.now", "datetime.datetime.utcnow", "datetime.datetime.today", "datetime.date.today",
-        "asyncio.sleep", "asyncio.timeout", "asyncio.timeout_at", "asyncio.wait_for",
-        "os.urandom", "threading.Timer",
-    }
-)  # fmt: skip
-
-# The machine's clock itself, which only a composition root hands on.
-SYSTEM = frozenset({"hands.clock.SYSTEM", "hands.clock.SystemClock"})
-
-# Waits a thread or a task makes on the machine's seconds, on whatever it waits on, told by their
-# `timeout=`: told by their arguments alone, a `str.join` or a `dict.get` would be one.
-TIMED = ("get", "join", "wait", "acquire", "result")
-
-# The event loop's timers, on whatever loop they are called on: anything not a clock is the loop the machine's time runs.
-LOOP = ("call_later", "call_at", "time")
-
-# Names a module times a wait by.
-TIMING = re.compile(r"(SECONDS|SECS|TIMEOUT|DEADLINE|PATIENCE|INTERVAL|DELAY|HUNG)$")
-
-# Modules a star import brings every wait of in by its bare name.
-STARRED = ("asyncio", "datetime", "threading")
-
-# The names a module is handed its clock by.
-CLOCKS = ("clock", "_clock")
 
 # The composition roots, each binding the machine's clock for its process and reaching nothing else of the machine's time:
 # every hands command's, and the hook shim's, a process of its own that must not import the CLI in Claude Code's path.
 ROOTS = ("daemon/cli.py", "sessions/shim.py")
-
-
-def reached(source: str, package: str = "hands") -> set[str]:
-    """What `source` reaches of the machine's time and randomness, by the name it reaches it with, in code it runs
-    and in code it writes out for another interpreter to run."""
-    tree = ast.parse(source)
-    named = imported(tree, package)
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        match node:
-            # Code written as a string, for pytester or `python -c`, reaches whatever it would reach run.
-            case ast.JoinedStr() | ast.Constant(value=str()) if (text := _code(node)) is not None:
-                found.update(_written(text))
-            case ast.Import(names=aliases):
-                found.update(alias.name for alias in aliases if alias.name.split(".")[0] in MODULES)
-            case ast.ImportFrom(module=str(module), level=0) if module.split(".")[0] in MODULES:
-                found.add(module)
-            # Every name a star brings in is the module's, so each of its waits is reached unnamed.
-            case ast.ImportFrom(module=str(module), names=[ast.alias(name="*")], level=0) if module in STARRED:
-                found.add(f"{module}.*")
-            case ast.Name() | ast.Attribute() if qualified(node, named) in SYSTEM:
-                found.add(qualified(node, named))
-            case ast.Call(func=func) if qualified(func, named) == "asyncio.sleep" and _yields(node):
-                pass
-            case ast.Call(func=func) if qualified(func, named) in CALLS:
-                found.add(f"{qualified(func, named)}()")
-            # `asyncio.wait`'s timeout is its second argument, and nothing else that function takes.
-            case ast.Call(func=func, args=[_, _, *_]) if qualified(func, named) == "asyncio.wait":
-                found.add("asyncio.wait(timeout)")
-            # A timeout of none is a poll, as it is handed second.
-            case ast.Call(func=ast.Attribute(attr=attr), keywords=keywords) if attr in TIMED and any(
-                keyword.arg == "timeout" and not (isinstance(keyword.value, ast.Constant) and keyword.value.value == 0)
-                for keyword in keywords
-            ):
-                found.add(f".{attr}(timeout=)")
-            # A thread's join, an event's wait, and a future's result take their seconds first, as a number no
-            # `str.join` or `asyncio.wait` is handed.
-            case ast.Call(func=ast.Attribute(attr="join" | "wait" | "result" as attr) as func, args=[first, *_]) if (
-                _seconds(first) and qualified(func, named) != "asyncio.wait"
-            ):
-                found.add(f".{attr}(seconds)")
-            # A lock's acquire takes its seconds second, after whether to block at all; none is a poll.
-            case ast.Call(func=ast.Attribute(attr="acquire"), args=[_, second, *_]) if _seconds(second) and not (
-                isinstance(second, ast.Constant) and second.value == 0
-            ):
-                found.add(".acquire(seconds)")
-            case ast.Call(func=ast.Attribute(value=receiver, attr=attr)) if (
-                attr in LOOP and _last(receiver) not in CLOCKS
-            ):
-                found.add(f".{attr}()")
-            case _:
-                pass
-    return found
-
-
-def _code(node: ast.expr) -> str | None:
-    """The code a string literal holds, if it reads as code: an f-string's holes read as a second, which is what a test
-    fills them with, and never as the zero a yield is."""
-    match node:
-        case ast.JoinedStr(values=values):
-            return "".join(str(v.value) if isinstance(v, ast.Constant) else "1" for v in values)
-        case ast.Constant(value=str(text)) if "\n" in text or "import" in text:
-            return text
-        case _:
-            return None
-
-
-def written(source: str) -> set[str]:
-    """What the code `source` writes out for another interpreter, a pytester module or a `python -c`, reaches."""
-    return {
-        facility
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.expr) and (text := _code(node)) is not None
-        for facility in _written(text)
-    }
-
-
-def _written(text: str) -> set[str]:
-    try:
-        return reached(textwrap.dedent(text))
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return set()
-
-
-def _seconds(node: ast.expr) -> bool:
-    """A number of seconds, written out or named as a timing constant."""
-    match node:
-        case ast.Constant(value=bool()):
-            return False
-        case ast.Constant(value=int() | float()):
-            return True
-        case ast.Name(id=name) | ast.Attribute(attr=name):
-            return name.isupper() and bool(TIMING.search(name))
-        case _:
-            return False
-
-
-def _yields(call: ast.Call) -> bool:
-    """A sleep of nothing yields to the loop and waits on no seconds."""
-    match call:
-        case ast.Call(args=[delay], keywords=[]) | ast.Call(args=[], keywords=[ast.keyword(arg="delay", value=delay)]):
-            return isinstance(delay, ast.Constant) and _seconds(delay) and delay.value == 0
-        case _:
-            return False
-
-
-def _last(node: ast.expr) -> str:
-    match node:
-        case ast.Name(id=name) | ast.Attribute(attr=name):
-            return name
-        case _:
-            return ""
-
-
-@cache
-def offenders(root: Path = Path(hands.__file__).parent, exempt: tuple[str, ...] = ADAPTERS) -> dict[str, set[str]]:
-    modules = sorted(path for path in root.rglob("*.py") if path.relative_to(root).as_posix() not in exempt)
-    assert modules
-    reaching = {path.relative_to(root).as_posix(): reached(path.read_text(), package(root, path)) for path in modules}
-    return {name: found for name, found in reaching.items() if found}
 
 
 def test_only_the_clock_adapter_reaches_real_time_and_randomness() -> None:
@@ -198,23 +41,22 @@ def test_the_check_catches_each_way_of_reaching_the_machines_time() -> None:
         "from asyncio import sleep, timeout as limit\nfrom hands.clock import SYSTEM\nfrom hands import clock as clocks\n"
         "from hands.clock import SystemClock\n"
         "dt.now(UTC)\nd.datetime.now(d.UTC)\nd.date.today()\naio.sleep(1)\naio.timeout(2)\naio.wait_for(f, 3)\nsleep(1)\n"
-        "limit(2)\naio.wait(fs, 5)\nrun(SYSTEM)\nclocks.SYSTEM.now()\nSystemClock()\n"
+        "limit(2)\nrun(SYSTEM)\nclocks.SYSTEM.now()\nSystemClock()\n"
         "aio.wait(fs, timeout=5)\nlane.queue.get(timeout=6)\nthread.join(timeout=7)\nos.urandom(8)\nthreading.Timer(9, f)\n"
         "loop.call_at(4, f)\naio.get_running_loop().time()\nself._clockwork.call_later(1, f)\n"
         "clock.now()\nclock.timeout(2)\nself._clock.call_at(4, f)\naio.wait(fs)\nqueue.get()\n', '.join(parts)\nd.get(k, 1)\n"
     )
     assert reached(source) == {
-        "time", "uuid", "secrets", "random", "hands.clock.SYSTEM", "hands.clock.SystemClock", "datetime.datetime.now()",
-        "datetime.date.today()", "asyncio.sleep()", "asyncio.timeout()", "asyncio.wait_for()", "asyncio.wait(timeout)",
-        ".wait(timeout=)", ".get(timeout=)", ".join(timeout=)", "os.urandom()", "threading.Timer()", ".call_at()", ".time()",
-        ".call_later()",
+        "time", "uuid", "secrets", "random", "hands.clock.SYSTEM", "hands.clock.SystemClock", "datetime.datetime.now",
+        "datetime.date.today", "asyncio.sleep", "asyncio.timeout", "asyncio.wait_for", "asyncio.wait", ".get", ".join",
+        "os.urandom", "threading.Timer", ".call_at", ".time", ".call_later",
     }  # fmt: skip
 
 
 def test_the_check_passes_a_bare_yield_and_catches_a_lock_acquired_on_seconds() -> None:
     assert reached(
         "import asyncio\nasyncio.sleep(0)\nlock.acquire(True, 2)\nlock.acquire(timeout=3)\nlock.acquire()\n"
-    ) == {".acquire(seconds)", ".acquire(timeout=)"}
+    ) == {".acquire"}
 
 
 def test_the_check_catches_a_wait_by_its_seconds_and_code_written_for_another_interpreter() -> None:
@@ -223,16 +65,53 @@ def test_the_check_catches_a_wait_by_its_seconds_and_code_written_for_another_in
         "t.join(0.05)\nfut.result(1)\n', '.join(parts)\n"
         'pytester.makepyfile("import time\\ntime.sleep(1.3)\\n")\nrun([sys.executable, "-c", "import secrets"])\n'
         'f"import datetime\\ndatetime.datetime.now({n})"\ndedent("""\\n    import uuid\\n""")\n'
-        "from threading import *\n"
+        "from threading import *\nfrom os import *\nfrom hands.clock import *\n"
     )
     assert reached(source) == {
-        ".result(timeout=)", ".wait(seconds)", ".join(seconds)", ".result(seconds)", "time", "secrets",
-        "datetime.datetime.now()", "uuid", "threading.*",
-    }  # fmt: skip
+        ".result",
+        ".wait",
+        ".join",
+        "time",
+        "time.sleep",
+        "secrets",
+        "datetime.datetime.now",
+        "uuid",
+        "threading.*",
+        "os.*",
+        "hands.clock.*",
+    }
 
 
-def test_a_sleep_of_a_false_is_no_yield() -> None:
-    assert reached("import asyncio\nasyncio.sleep(False)\n") == {"asyncio.sleep()"}
+def test_a_wait_handed_none_or_no_seconds_is_none_and_one_handed_what_the_scan_cannot_read_or_any_deadline_may_wait() -> (
+    None
+):
+    none = (
+        "import asyncio, threading\nasyncio.sleep(False)\nasyncio.sleep(-1)\nasyncio.wait_for(f, None)\nasyncio.timeout(0)\n"
+        "asyncio.timeout_at(None)\nthreading.Timer(0, f)\nt.join(0)\nev.wait(timeout=None)\nd.get(k, 1)\n', '.join(parts)\n"
+        # Through its class, a method is handed its instance first.
+        "threading.Event.wait(ev)\nthreading.Thread.join(t, 0)\nthreading.Semaphore.acquire(s, True)\n"
+    )
+    assert reached(none) == set()
+    may = (
+        "import asyncio, threading\nasyncio.timeout(seconds)\nasyncio.sleep(**delay)\nasyncio.wait_for(*waited)\n"
+        "asyncio.timeout_at(0)\nthreading.Event.wait(ev, 5)\nev.wait(t)\nfut.result(**o)\nt.join(*a)\n"
+    )
+    assert reached(may) == {
+        "asyncio.timeout",
+        "asyncio.sleep",
+        "asyncio.wait_for",
+        "asyncio.timeout_at",
+        "threading.Event.wait",
+        ".wait",
+        ".result",
+        ".join",
+    }
+
+
+def test_a_wait_read_by_its_method_name_alone_is_read_where_each_row_of_that_name_is_handed_its_seconds() -> None:
+    assert {
+        facility for facility in METHODS if UNTYPED.get(facility.rpartition(".")[2], WAITS[facility]) != WAITS[facility]
+    } == set()
 
 
 def test_the_check_reads_a_relative_import_a_named_wait_and_an_f_string_sleep_of_a_hole() -> None:
@@ -240,11 +119,15 @@ def test_the_check_reads_a_relative_import_a_named_wait_and_an_f_string_sleep_of
         "from .clock import SYSTEM\nfrom . import clock as c\nc.SYSTEM\nt.join(TIMEOUT)\nev.wait(BOUND_SECONDS)\n"
         'f"import asyncio\\nasyncio.sleep({DELAY})\\n"\n'
     )
-    assert reached(source) == {"hands.clock.SYSTEM", ".join(seconds)", ".wait(seconds)", "asyncio.sleep()"}
+    assert reached(source) == {"hands.clock.SYSTEM", ".join", ".wait", "asyncio.sleep"}
+
+
+def test_code_written_out_with_a_hole_where_a_name_goes_is_still_read() -> None:
+    assert reached('f"import time\\n{m}.sleep(1)\\ntime.sleep({seconds})\\n"\n') == {"time", "time.sleep"}
 
 
 def test_a_string_too_deep_to_parse_is_no_code() -> None:
-    assert _written("import os\n" + "1+" * 100000 + "1") == set()
+    assert reached(repr("import os\n" + "1+" * 100000 + "1")) == set()
 
 
 def test_a_relative_import_climbs_from_the_package_the_module_is_in() -> None:

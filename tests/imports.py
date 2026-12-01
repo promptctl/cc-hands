@@ -1,8 +1,15 @@
-"""[LAW:one-source-of-truth] the names a module's code reads, with the imports that bound them written out: the one reading
-every source scan of hands shares, so an alias or a relative import is resolved the same way by each."""
+"""[LAW:one-source-of-truth] the names a module's code reads, with the imports that bound them written out, and the code it
+writes out for another interpreter: the one reading every source scan of hands shares, so an alias, a relative import or
+a pytester module is read the same way by each."""
 
 import ast
+import textwrap
+from collections.abc import Callable
 from pathlib import Path
+
+# What an f-string's hole is read as: a name, which parses wherever a hole is a module, a name or a number, and one a module
+# times its waits by, as a test fills a hole where seconds go.
+HOLE = "HOLE_SECONDS"
 
 
 def package(root: Path, module: Path) -> str:
@@ -42,3 +49,19 @@ def qualified(node: ast.expr, named: dict[str, str]) -> str:
             return f"{qualified(value, named)}.{attr}"
         case _:
             return ""
+
+
+def written[T](node: ast.AST, read: Callable[[str], set[T]]) -> set[T]:
+    """What `read` finds in the code a string literal holds, for a pytester module or a `python -c`: an f-string, or a
+    string that spans lines or imports. One that does not parse is not code, and holds nothing."""
+    match node:
+        case ast.JoinedStr(values=values):
+            text = "".join(str(value.value) if isinstance(value, ast.Constant) else HOLE for value in values)
+        case ast.Constant(value=str(text)) if "\n" in text or "import" in text:
+            pass
+        case _:
+            return set()
+    try:
+        return read(textwrap.dedent(text))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return set()

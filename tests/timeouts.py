@@ -12,13 +12,14 @@ import threading
 import time
 import traceback
 from collections.abc import AsyncGenerator, Callable, Generator, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass
 from types import AsyncGeneratorType, CoroutineType, FrameType, GeneratorType
 from typing import Any, cast
 
 import pytest
 from _pytest.capture import CaptureManager
+from fixturephases import Phase, bracketed
 from pytest_timeout import Settings, get_env_settings  # (untyped in pytest-timeout)
 
 
@@ -46,7 +47,8 @@ class Paused:
 
 
 # [LAW:no-shared-mutable-globals] [LAW:one-source-of-truth] the test's bound right now: armed, paused between its phases,
-# or none. Written only by the two hooks that arm and cancel a timer, and by `pause` and `resume`.
+# or none. Written only as the run is configured, by the two hooks that arm and cancel a timer, by `resume`, and with
+# what `pause` returns as a test's protocol starts and as each of its phases ends.
 BOUND = pytest.StashKey[Armed | Paused | None]()
 
 
@@ -116,7 +118,7 @@ def pytest_timeout_cancel_timer(item: pytest.Item) -> Generator[None, object, ob
 
 
 @contextmanager
-def shared(config: pytest.Config, phase: str, fixture: str) -> Generator[None]:
+def shared(config: pytest.Config, phase: Phase, fixture: str) -> Generator[None]:
     """Work every test sharing `fixture` owns, under the suite's bound: the armed timer stopped meanwhile and re-armed
     with the time it had left, nested work restoring innermost first. What it did lands on the test's report, and so in
     junitxml."""
@@ -186,17 +188,7 @@ def pytest_fixture_setup(
     # A function-scoped fixture is its test's own work.
     if fixturedef.scope == "function":
         return (yield)
-    config, fixture = request.config, fixturedef.argname
-    # Finalizers run last-added first, so these two bracket the teardown the fixture's own setup registers. The second
-    # is added before the test's timer is re-armed, which a bound with next to nothing left fires at once.
-    # Each is entered from pytest through a frame of this module, so the watch charges the clock they read to the harness
-    # (tests/clockwatch.py), not to whichever test the fixture is torn down in: a bound method of contextlib's is no such frame.
-    teardown = ExitStack()
-    fixturedef.addfinalizer(lambda: teardown.close())
-    with shared(config, "setup", fixture):
-        value = yield
-        fixturedef.addfinalizer(lambda: teardown.enter_context(shared(config, "teardown", fixture)))
-    return value
+    return (yield from bracketed(request, lambda when: shared(request.config, when, fixturedef.argname)))
 
 
 @pytest.hookimpl(wrapper=True, trylast=True)

@@ -1271,7 +1271,11 @@ def test_every_step_done_is_ok_and_exits_0(
     home = set_up(root, fritter, monkeypatch, [listed(PLUGIN_ID, True)])
     assert (
         main_on_fakes(
-            ["--home", str(home.root), "check"], pin=LAID_OUT, processes=hands_running(), children_on=SpawnedChildren
+            ["--home", str(home.root), "check"],
+            clock=SYSTEM,
+            pin=LAID_OUT,
+            processes=hands_running(),
+            children_on=SpawnedChildren,
         )
         == 0
     )
@@ -1340,7 +1344,11 @@ def test_a_home_missing_one_step_names_that_step_and_exits_1(
     undo(root, home, monkeypatch)
     assert (
         main_on_fakes(
-            ["--home", str(home.root), "check"], pin=LAID_OUT, processes=hands_running(), children_on=SpawnedChildren
+            ["--home", str(home.root), "check"],
+            clock=SYSTEM,
+            pin=LAID_OUT,
+            processes=hands_running(),
+            children_on=SpawnedChildren,
         )
         == 1
     )
@@ -1364,7 +1372,11 @@ def test_a_step_that_cannot_be_looked_at_exits_2_and_one_missing_outranks_it(
     home = set_up(root, fritter, monkeypatch, "unreadable")
     assert (
         main_on_fakes(
-            ["--home", str(home.root), "check"], pin=LAID_OUT, processes=hands_running(), children_on=SpawnedChildren
+            ["--home", str(home.root), "check"],
+            clock=SYSTEM,
+            pin=LAID_OUT,
+            processes=hands_running(),
+            children_on=SpawnedChildren,
         )
         == 2
     )
@@ -1372,7 +1384,11 @@ def test_a_step_that_cannot_be_looked_at_exits_2_and_one_missing_outranks_it(
     monkeypatch.setattr("hands.voice.eventtap.granted", lambda: False)
     assert (
         main_on_fakes(
-            ["--home", str(home.root), "check"], pin=LAID_OUT, processes=hands_running(), children_on=SpawnedChildren
+            ["--home", str(home.root), "check"],
+            clock=SYSTEM,
+            pin=LAID_OUT,
+            processes=hands_running(),
+            children_on=SpawnedChildren,
         )
         == 1
     )
@@ -1399,7 +1415,11 @@ def test_a_missing_step_names_its_fix_on_its_line_and_v_says_each_step_in_full_b
     children = Programs({"claude": exited(0, json.dumps([listed(PLUGIN_ID, True)]).encode())})
     assert (
         main_on_fakes(
-            ["--home", str(home.root), "check"], pin=LAID_OUT, processes=hands_running(), children_on=children
+            ["--home", str(home.root), "check"],
+            clock=SYSTEM,
+            pin=LAID_OUT,
+            processes=hands_running(),
+            children_on=children,
         )
         == 1
     )
@@ -1414,7 +1434,11 @@ def test_a_missing_step_names_its_fix_on_its_line_and_v_says_each_step_in_full_b
     assert not any(each.startswith(" ") for each in terse)
     assert (
         main_on_fakes(
-            ["--home", str(home.root), "check", "-v"], pin=LAID_OUT, processes=hands_running(), children_on=children
+            ["--home", str(home.root), "check", "-v"],
+            clock=SYSTEM,
+            pin=LAID_OUT,
+            processes=hands_running(),
+            children_on=children,
         )
         == 1
     )

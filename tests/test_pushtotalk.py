@@ -221,7 +221,7 @@ def test_a_run_without_the_input_monitoring_grant_is_refused_at_the_door(
     asked: list[None] = []
     monkeypatch.setattr(eventtap, "granted", lambda: False)
     monkeypatch.setattr(eventtap, "ask", lambda: asked.append(None))
-    assert main_on_fakes(["--home", str(tmp_path), "run"]) == 1
+    assert main_on_fakes(["--home", str(tmp_path), "run"], clock=SYSTEM) == 1
     assert "has no Input Monitoring grant" in capsys.readouterr().err
     assert asked == [None]
     # Refused before its first heartbeat: the one there is left to whatever wrote it, a running hands or a crash, and
@@ -289,7 +289,7 @@ def test_a_second_run_on_a_home_a_daemon_holds_is_refused_and_leaves_its_heartbe
         asked: list[None] = []
         monkeypatch.setattr(eventtap, "granted", lambda: False)
         monkeypatch.setattr(eventtap, "ask", lambda: asked.append(None))
-        assert main_on_fakes(["--home", str(root), *run]) == 1
+        assert main_on_fakes(["--home", str(root), *run], clock=SYSTEM) == 1
         assert f"hands is already running on {root}, as pid {holder.pid}" in capsys.readouterr().err
         assert asked == []
         assert home.status.read_bytes() == live

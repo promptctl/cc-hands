@@ -212,7 +212,7 @@ def test_a_step_that_fails_stops_the_update_and_hands_is_not_restarted(
     monkeypatch.setattr(cli, "detach", detach)
     monkeypatch.setattr(cli, "restart", restart)
 
-    assert main_on_fakes(["--home", str(home.root), "update"], processes=running_hands()) == 1
+    assert main_on_fakes(["--home", str(home.root), "update"], clock=SYSTEM, processes=running_hands()) == 1
 
     # Nothing after the failed step ran, and nothing restarted.
     upto = TOOL_STEPS.index(failing) + 1
@@ -312,7 +312,7 @@ def test_a_running_hands_that_restarts_from_another_environment_is_not_updated(
     heartbeat.write(home.status, replace(status, written_at=status.written_at - stalled))
     assert isinstance(heartbeat.look(running_hands(), home.status, datetime.now(UTC)), verdict)
 
-    assert main_on_fakes(["--home", str(home.root), "update"], processes=running_hands()) == 1
+    assert main_on_fakes(["--home", str(home.root), "update"], clock=SYSTEM, processes=running_hands()) == 1
 
     # Its restart would start it again on the checkout, so nothing is fetched, installed, or restarted.
     assert [argv for argv, _cwd in commands.ran] == [("uv", "tool", "dir")]
@@ -388,7 +388,7 @@ def test_an_update_of_a_checkout_that_fails_after_its_sync_says_the_checkout_is_
 
     monkeypatch.setattr(cli, "detach", detach)
 
-    assert main_on_fakes(["--home", str(home.root), "update"], processes=running_hands()) == 1
+    assert main_on_fakes(["--home", str(home.root), "update"], clock=SYSTEM, processes=running_hands()) == 1
 
     _out, err = capsys.readouterr()
     assert (
@@ -586,7 +586,7 @@ def test_an_update_with_no_hands_running_installs_and_tells_its_caller_hands_was
     monkeypatch.setattr(cli, "detach", detaching(lambda: answering(answers)))
 
     # Nothing ends the caller, so the caller hears it, and exits saying hands was not restarted.
-    assert main_on_fakes(["--home", str(home.root), "update"], processes=running_hands()) == 1
+    assert main_on_fakes(["--home", str(home.root), "update"], clock=SYSTEM, processes=running_hands()) == 1
     assert answers == [1]
 
     out, err = capsys.readouterr()
@@ -655,7 +655,7 @@ def test_a_hands_that_restarts_from_another_environment_is_not_said_to_run_maste
     # A daemon started by a checkout's `uv run hands run` starts again on the checkout, whatever the update installed.
     restarting_from(monkeypatch, runs_from)
 
-    assert main_on_fakes(["--home", str(home.root), "update"], processes=running_hands()) == 1
+    assert main_on_fakes(["--home", str(home.root), "update"], clock=SYSTEM, processes=running_hands()) == 1
 
     assert detached == [True]
     _out, err = capsys.readouterr()
@@ -681,7 +681,7 @@ def test_an_install_fritter_that_installed_and_finds_another_claude_first_on_the
     monkeypatch.setattr(cli, "detach", detaching(lambda: answering([])))
     restarting_from(monkeypatch, Path(sys.prefix))
 
-    assert main_on_fakes(["--home", str(home.root), "update"], processes=running_hands()) == 0
+    assert main_on_fakes(["--home", str(home.root), "update"], clock=SYSTEM, processes=running_hands()) == 0
 
     # Every step ran, the brain's Claude Code installed after the fritter, and hands restarted onto master.
     assert [argv[:3] for argv, _cwd in commands.ran] == [argv[:3] for argv, _cwd in expected(home, Path("/"))]
@@ -745,7 +745,7 @@ def test_an_update_whose_caller_has_gone_says_its_line_to_the_event_alone(
     )
     restarting_from(monkeypatch, Path(sys.prefix))
 
-    assert main_on_fakes(["--home", str(home.root), "update"], processes=running_hands()) == 0
+    assert main_on_fakes(["--home", str(home.root), "update"], clock=SYSTEM, processes=running_hands()) == 0
 
     [event] = events(home)
     facts = event["facts"]

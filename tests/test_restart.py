@@ -525,7 +525,12 @@ def test_a_restarted_run_shows_itself_through_an_indicator_it_started(
 
     monkeypatch.setattr(eventtap, "granted", lambda: True)
     monkeypatch.setattr(cli, "loaded", loaded)
-    assert main_on_fakes(["--home", str(home.root), "run", "--restarted", str(previous)], indicators=Watched()) == 0
+    assert (
+        main_on_fakes(
+            ["--home", str(home.root), "run", "--restarted", str(previous)], clock=SYSTEM, indicators=Watched()
+        )
+        == 0
+    )
     assert steps == ["retired", "started"]
     with pytest.raises(ChildProcessError):
         os.waitpid(previous, os.WNOHANG)
@@ -552,7 +557,12 @@ def test_a_start_says_the_indicator_it_showed_and_what_became_of_the_one_before(
 
     monkeypatch.setattr(eventtap, "granted", lambda: True)
     monkeypatch.setattr(cli, "loaded", loaded)
-    assert main_on_fakes(["--home", str(home.root), "run", "--restarted", str(before)], indicators=indicators) == 0
+    assert (
+        main_on_fakes(
+            ["--home", str(home.root), "run", "--restarted", str(before)], clock=SYSTEM, indicators=indicators
+        )
+        == 0
+    )
     [start] = started(home)
     # The pid a restart of this run would hand on, beside what became of the one it was handed.
     assert (start["facts"]["indicator"], start["facts"]["previous_indicator"]) == (FIRST + 1, "ended")

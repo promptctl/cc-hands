@@ -356,7 +356,7 @@ def test_a_model_flag_hands_does_not_offer_refuses_the_start_on_its_event_naming
         return Account("claude.ai", "brain@example.com")
 
     monkeypatch.setattr(process, "logged_in", logged_in)
-    assert main_on_fakes(["--home", str(home.root), "run", "--model", given], pin=LAID_OUT) == 1
+    assert main_on_fakes(["--home", str(home.root), "run", "--model", given], clock=SYSTEM, pin=LAID_OUT) == 1
     reason = f"--model: hands runs Claude on {', '.join(OFFERED_MODELS)}, not {given.strip()!r}; then run hands again"
     assert capsys.readouterr().err == f"hands: {reason}\n"
     [refused] = [line for line in map(json.loads, audit.tail(home.audit, 100)[0]) if line.get("event") == "hands.start"]
@@ -376,7 +376,7 @@ def test_a_start_says_the_model_flag_it_was_given_though_refused_before_the_sett
     monkeypatch.setattr(eventtap, "granted", lambda: False)
     monkeypatch.setattr(eventtap, "ask", lambda: None)
     for given in ((), ("--model", "claude-opus-5-5")):
-        assert main_on_fakes(["--home", str(home.root), "run", *given]) == 1
+        assert main_on_fakes(["--home", str(home.root), "run", *given], clock=SYSTEM) == 1
     capsys.readouterr()
     starts = [line for line in map(json.loads, audit.tail(home.audit, 100)[0]) if line.get("event") == "hands.start"]
     assert [(start["outcome"], start["facts"]["model_flag"]) for start in starts] == [
@@ -457,13 +457,13 @@ def test_a_restart_runs_again_on_the_model_flag_the_run_was_given_in_the_listeni
     # One machine across the restart, so the run after ends the indicator the run before showed.
     indicators = FakeIndicators()
     with pytest.raises(Execed) as first:
-        main_on_fakes(["--home", str(home.root), "run", *given], indicators=indicators)
+        main_on_fakes(["--home", str(home.root), "run", *given], clock=SYSTEM, indicators=indicators)
     again = first.value.args[0][-3 - len(carried) :]
     assert again == ["--restarted", str(FIRST), "--listening-mode=conversation", *carried]
     # The restart's own command line parses back to the run it restarts, its --model and all, its desk to start in the
     # listening mode the run before's desk was in; restarted before it steps it, it carries that mode on again.
     with pytest.raises(Execed) as second:
-        main_on_fakes(["--home", str(home.root), "run", *again], indicators=indicators)
+        main_on_fakes(["--home", str(home.root), "run", *again], clock=SYSTEM, indicators=indicators)
     # It hands on the indicator it showed, having ended the one before.
     secondly: list[str] = second.value.args[0][-3 - len(carried) :]
     assert secondly == ["--restarted", str(FIRST + 1), *again[2:]]
@@ -471,7 +471,9 @@ def test_a_restart_runs_again_on_the_model_flag_the_run_was_given_in_the_listeni
     # conversation mode: the run comes back in conversation mode all the same, and hands it on by its name.
     with pytest.raises(Execed) as third:
         main_on_fakes(
-            ["--home", str(home.root), "run", *secondly[:2], "--level=engaged", *secondly[3:]], indicators=indicators
+            ["--home", str(home.root), "run", *secondly[:2], "--level=engaged", *secondly[3:]],
+            clock=SYSTEM,
+            indicators=indicators,
         )
     assert third.value.args[0][-3 - len(carried) :] == ["--restarted", str(FIRST + 2), *again[2:]]
     assert (indicators.shown, indicators.retired) == ([home, home, home], [(FIRST, "ended"), (FIRST + 1, "ended")])
@@ -505,7 +507,7 @@ def test_a_listening_mode_given_to_a_start_that_is_no_restart_is_refused_as_the_
         ),
     ):
         with pytest.raises(SystemExit) as exited:
-            main_on_fakes(["--home", str(tmp_path), "run", *given])
+            main_on_fakes(["--home", str(tmp_path), "run", *given], clock=SYSTEM)
         assert exited.value.code == 2
         assert refused in capsys.readouterr().err
 
@@ -516,7 +518,7 @@ def test_a_restart_naming_no_pid_an_indicator_could_have_is_refused_as_the_comma
 ) -> None:
     # 0 and -1 would signal a whole group of processes, the run's own among them, as the indicator is retired.
     with pytest.raises(SystemExit) as exited:
-        main_on_fakes(["--home", str(tmp_path), "run", "--restarted", given])
+        main_on_fakes(["--home", str(tmp_path), "run", "--restarted", given], clock=SYSTEM)
     assert exited.value.code == 2
     assert f"argument --restarted: {given!r} is not a process id" in capsys.readouterr().err
 
@@ -910,7 +912,7 @@ def test_a_start_refused_says_why_in_the_audit_log_and_in_hands_status(
         return refused
 
     monkeypatch.setattr(cli, "loaded", loaded)
-    assert main_on_fakes(["--home", str(home.root), "run"], pin=LAID_OUT) == 1
+    assert main_on_fakes(["--home", str(home.root), "run"], clock=SYSTEM, pin=LAID_OUT) == 1
     reason = f"HANDS_LLM set, and hands reads no setting from the environment: unset HANDS_LLM, and put the setting in {home.config}; then run hands again"
     assert capsys.readouterr().err == f"hands: {reason}\n"
     # The start's one event is failed with the reason, and says which run it was.
@@ -921,7 +923,7 @@ def test_a_start_refused_says_why_in_the_audit_log_and_in_hands_status(
         False,
         False,
     )
-    assert main_on_fakes(["--home", str(home.root), "status"]) == 1
+    assert main_on_fakes(["--home", str(home.root), "status"], clock=SYSTEM) == 1
     assert capsys.readouterr().out == f"hands refused to start 0s ago: {reason}\n"
 
 
@@ -942,9 +944,9 @@ def test_a_start_refused_as_a_task_fails_is_still_said_and_the_failure_raised(
 
     monkeypatch.setattr(cli, "loaded", loaded)
     with pytest.RaisesGroup(pytest.RaisesExc(OSError, match="the disk is gone")):
-        main_on_fakes(["--home", str(home.root), "run"])
+        main_on_fakes(["--home", str(home.root), "run"], clock=SYSTEM)
     assert capsys.readouterr().err == "hands: no key\n"
-    assert main_on_fakes(["--home", str(home.root), "status"]) == 1
+    assert main_on_fakes(["--home", str(home.root), "status"], clock=SYSTEM) == 1
     assert capsys.readouterr().out == "hands refused to start 0s ago: no key\n"
 
 
@@ -958,7 +960,9 @@ def test_a_start_that_fails_before_its_launch_is_still_one_event(
     monkeypatch.setattr(eventtap, "granted", lambda: True)
 
     with pytest.raises(OSError, match="no indicator"):
-        main_on_fakes(["--home", str(home.root), "run"], indicators=FakeIndicators(OSError("no indicator")))
+        main_on_fakes(
+            ["--home", str(home.root), "run"], clock=SYSTEM, indicators=FakeIndicators(OSError("no indicator"))
+        )
     [failed] = [line for line in map(json.loads, audit.tail(home.audit, 100)[0]) if line.get("event") == "hands.start"]
     assert (failed["outcome"], failed["error"]) == ("failed", "OSError: no indicator")
 
@@ -979,7 +983,7 @@ def test_a_settings_file_it_cannot_read_refuses_the_start_at_the_door_and_a_rest
         home.status, gone, datetime.now(UTC), heartbeat.HEARTBEAT, kick_watchdog=lambda: None, clock=SYSTEM
     )
     crashed.beat("running", None, 0, listening=False, degraded=())
-    assert main_on_fakes(["--home", str(home.root), "run"], processes=table) == 1
+    assert main_on_fakes(["--home", str(home.root), "run"], clock=SYSTEM, processes=table) == 1
     reason = capsys.readouterr().err.removeprefix("hands: ").rstrip("\n")
     assert str(home.config) in reason
     # Refused at the door, before the settings name a collector: the hold's event and the start's are on the log alone.
@@ -989,9 +993,11 @@ def test_a_settings_file_it_cannot_read_refuses_the_start_at_the_door_and_a_rest
     ]
     assert cli.crashed_before(SYSTEM, table, home)
     # A restart's run holds the heartbeat from the outset, the run before it having beat starting under its pid.
-    assert main_on_fakes(["--home", str(home.root), "run", "--restarted", str(FIRST)], processes=table) == 1
+    assert (
+        main_on_fakes(["--home", str(home.root), "run", "--restarted", str(FIRST)], clock=SYSTEM, processes=table) == 1
+    )
     capsys.readouterr()
-    assert main_on_fakes(["--home", str(home.root), "status"], processes=table) == 1
+    assert main_on_fakes(["--home", str(home.root), "status"], clock=SYSTEM, processes=table) == 1
     assert capsys.readouterr().out == f"hands refused to start 0s ago: {reason}\n"
 
 

@@ -1,5 +1,5 @@
 """`hands` as a test runs it: cli.main on a fake of every party the root binds, each test naming only those its behavior
-rests on, on the clock, pin and release it names, the machine's own where it names none."""
+rests on, on the clock it hands, and the pin and release it names."""
 
 from collections.abc import Sequence
 from typing import TypedDict, Unpack
@@ -13,7 +13,7 @@ from fixtures.fakemachine import UNMANAGED
 
 from hands.brain import configdir, pinned
 from hands.brain.hooklistener import Listen
-from hands.clock import SYSTEM, Clock
+from hands.clock import Clock
 from hands.daemon import cli
 from hands.daemon.indicatorprocess import Indicators
 from hands.sessions.child import ChildrenOn
@@ -38,7 +38,7 @@ class Parties(TypedDict, total=False):
 
 def main_on_fakes(
     argv: Sequence[str],
-    clock: Clock = SYSTEM,
+    clock: Clock,
     pin: pinned.Pin = pinned.PIN,
     release: pinned.Source = pinned.RELEASE,
     **named: Unpack[Parties],

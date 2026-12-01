@@ -342,7 +342,7 @@ def test_with_hands_not_running_the_run_stops_at_up_and_its_event_says_so(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     home = Home(tmp_path / "home")
-    assert main_on_fakes(["--home", str(home.root), "smoke"]) == 1
+    assert main_on_fakes(["--home", str(home.root), "smoke"], clock=SYSTEM) == 1
     assert (
         capsys.readouterr().out
         == f"FAILED up: hands has not run: there is no heartbeat at {home.status}; start it with `hands run`\n"
@@ -373,7 +373,7 @@ def test_a_run_that_stops_after_up_says_on_its_event_what_it_reached_and_why_it_
         home.status, heartbeat.Status(HANDS, now, now, heartbeat.HEARTBEAT, "running", None, 0, False, (), None)
     )
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    assert main_on_fakes(["--home", str(home.root), "smoke"], processes=up(now)) == 1
+    assert main_on_fakes(["--home", str(home.root), "smoke"], clock=SYSTEM, processes=up(now)) == 1
     assert capsys.readouterr().out.splitlines()[-1] == "FAILED joined: there is no `claude` on PATH"
     [command] = events(home)
     facts = command["facts"]
@@ -428,7 +428,10 @@ def stand_in_run(
     monkeypatch.setattr(smoke, "_synthesized", synthesized)
     assert (
         main_on_fakes(
-            ["--home", str(home.root), "smoke"], processes=up(now), pseudoterminals_on=lambda _clock, _emit: terminals
+            ["--home", str(home.root), "smoke"],
+            clock=SYSTEM,
+            processes=up(now),
+            pseudoterminals_on=lambda _clock, _emit: terminals,
         )
         == 1
     )
