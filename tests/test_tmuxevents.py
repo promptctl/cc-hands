@@ -2,12 +2,11 @@
 
 import asyncio
 import os
-import shutil
 import subprocess
-import tempfile
 from collections.abc import AsyncGenerator, Mapping
-from contextlib import asynccontextmanager
 from pathlib import Path
+from subprocess import PIPE
+from typing import Literal
 
 import pytest
 from doorbell import Doorbell
@@ -16,50 +15,54 @@ from tmuxevents import tmux_events
 pytestmark = pytest.mark.outside
 
 
-@asynccontextmanager
-async def own_server() -> AsyncGenerator[dict[str, str]]:
-    """The environment that reaches a tmux server of the test's own, its socket under a directory of the test's own:
-    short, as a unix socket's path is capped. The server is ended whatever the block did."""
-    root = Path(tempfile.mkdtemp(prefix="hc-", dir="/tmp"))
-    environment = {"PATH": os.environ["PATH"], "TMUX_TMPDIR": str(root), "HOME": str(root), "TERM": "xterm-256color"}
-    try:
-        yield environment
-    finally:
-        # A server ends with its last session: each the block left is ended.
-        for session in listed(environment, "session_id"):
-            ended = await asyncio.create_subprocess_exec("tmux", "kill-session", "-t", session, env=environment)
-            _ = await ended.wait()
-        shutil.rmtree(root, ignore_errors=True)
+@pytest.fixture
+async def server(environment: dict[str, str]) -> AsyncGenerator[dict[str, str]]:
+    """The environment that reaches the test's own tmux server, under the socket directory conftest gives each test. The
+    server is ended whatever the test left in it, by its socket, named outright."""
+    yield environment
+    socket = Path(environment["TMUX_TMPDIR"]) / f"tmux-{os.getuid()}" / "default"
+    # Its status is not read: a server whose last session ended has ended already, and is not there to end.
+    await (await asyncio.create_subprocess_exec("tmux", "-S", str(socket), "kill-server", env=environment)).wait()
 
 
-def listed(environment: Mapping[str, str], field: str) -> list[str]:
-    """Each session of the server `environment` reaches, as its `field` names it; none once the server has ended."""
+async def tmux(environment: Mapping[str, str], *arguments: str) -> str:
+    """What tmux printed for `arguments`, on the server `environment` reaches; a failure in tmux's words where it refused."""
+    ran = await asyncio.create_subprocess_exec("tmux", *arguments, stdout=PIPE, stderr=PIPE, env=environment)
+    printed, refused = await ran.communicate()
+    assert ran.returncode == 0, refused.decode()
+    return printed.decode().strip()
+
+
+def listed(environment: Mapping[str, str], field: Literal["session_id", "session_name"]) -> list[str]:
+    """Each session of the server `environment` reaches, as its `field` says it."""
     ran = subprocess.run(
         ["tmux", "list-sessions", "-F", f"#{{{field}}}"], env=environment, capture_output=True, text=True
     )
-    return ran.stdout.split()
+    assert ran.returncode == 0, ran.stderr
+    return ran.stdout.splitlines()
 
 
-async def test_a_wait_on_a_session_is_woken_as_the_server_makes_it_and_as_it_ends() -> None:
-    async def tmux(*arguments: str) -> None:
-        ran = await asyncio.create_subprocess_exec("tmux", *arguments, env=environment)
-        assert await ran.wait() == 0
-
+async def test_a_wait_on_a_session_is_woken_as_the_server_makes_it_and_as_it_ends(server: dict[str, str]) -> None:
     bell = Doorbell()
-    async with own_server() as environment, tmux_events(bell, environment):
-        await tmux("new-session", "-d", "-s", "made", "sleep 60")
-        await bell.until(lambda: "made" in listed(environment, "session_name"))
-        await tmux("kill-session", "-t", "=made")
-        await bell.until(lambda: "made" not in listed(environment, "session_name"))
+    async with tmux_events(bell, server):
+        _ = await tmux(server, "new-session", "-d", "-s", "made", "sleep 60")
+        await bell.until(lambda: "made" in listed(server, "session_name"))
+        _ = await tmux(server, "kill-session", "-t", "=made")
+        await bell.until(lambda: "made" not in listed(server, "session_name"))
 
 
-async def test_two_watchers_at_once_watch_from_sessions_of_their_own_each_ended_as_its_block_ends() -> None:
-    async with own_server() as environment, tmux_events(Doorbell(), environment) as first:
-        async with tmux_events(Doorbell(), environment) as second:
-            both = listed(environment, "session_id")
-        assert (first != second, first in both, second in both, listed(environment, "session_id")) == (
-            True,
-            True,
-            True,
-            [first],
-        )
+async def test_two_watchers_at_once_watch_from_sessions_of_their_own_each_ended_as_its_block_ends(
+    server: dict[str, str],
+) -> None:
+    # A session of the test's own holds the server up, so each watcher's end is seen as its own session's.
+    kept = await tmux(server, "new-session", "-d", "-P", "-F", "#{session_id}", "sleep 60")
+    async with tmux_events(Doorbell(), server) as first:
+        async with tmux_events(Doorbell(), server) as second:
+            during = listed(server, "session_id")
+        after_second = listed(server, "session_id")
+    # tmux lists each session once: two watchers on one session would list as two, not three.
+    assert (sorted(during), sorted(after_second), listed(server, "session_id")) == (
+        sorted([kept, first, second]),
+        sorted([kept, first]),
+        [kept],
+    )
