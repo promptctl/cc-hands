@@ -16,6 +16,7 @@ Latency from a turn's end to the first audio out is logged for every turn.
 
 import asyncio
 import shlex
+import socket
 import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -23,6 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
+from types import TracebackType
 from typing import Literal
 
 from loguru import logger
@@ -52,31 +54,50 @@ from hands.daemon import preflight
 from hands.daemon.backend import backend
 from hands.daemon.config import OwnModel, SampleLines, Settings
 from hands.daemon.notify import post_notification
-from hands.daemon.starting import CannotStart, Ended, Failing, QuitKey, Start, Stop, invocation, keep_beating, start
+from hands.daemon.starting import (
+    CannotStart,
+    Ended,
+    Failed,
+    Failing,
+    QuitKey,
+    Start,
+    Stop,
+    invocation,
+    keep_beating,
+    start,
+)
 from hands.sessions import heartbeat, panes
 from hands.sessions.attention import attention
 from hands.sessions.audit import Record
 from hands.sessions.authority import Uninterceptable
 from hands.sessions.backlog import Lit
+from hands.sessions.channel import InProcess
 from hands.sessions.child import Children
+from hands.sessions.connect import host_port
 from hands.sessions.delta import Deltas
+from hands.sessions.enrollment import HUB_HOST, HUB_PORT, enrolled, hub_identity, own_host
 from hands.sessions.front import read_front
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import DISPLAY_PATH, DISPLAY_PORT
-from hands.sessions.liveness import keep_sweeping, sweep
+from hands.sessions.hostlink import serve_hosts
+from hands.sessions.hostlistener import Listener, RecordedReports
+from hands.sessions.hostreport import CloseCode, Closing, failed
+from hands.sessions.liveness import SWEEP_SECONDS, sweep
 from hands.sessions.names import Names
 from hands.sessions.overlays import Overlays
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.proxy import Wire, serve_proxy
-from hands.sessions.reader import READ_SECONDS, Reader
+from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
+from hands.sessions.reporter import Reporter
 from hands.sessions.screen import Screen
-from hands.sessions.server import serve_display, serve_hooks
+from hands.sessions.server import hook_answers, serve_display, serve_hooks
 from hands.sessions.summaries import Summaries
 from hands.sessions.tail import Tails
 from hands.sessions.tap import serve_tap, tap_observer
 from hands.sessions.terminals import Fritters, Terminals, type_into
+from hands.sessions.upkeep import keeping
 from hands.spotify import Catalogue, credentials
 from hands.tasks import cancel_and_wait
 from hands.threads import off_loop
@@ -122,11 +143,6 @@ from hands.voice.vocabulary import Vocabulary
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Trained, Word
 from hands.voice.working import Playing, keep_playing
-
-# How late a settled burst of a session's progress can be heard.
-TICK_SECONDS = 1.0
-# How late a session whose process died, or one that started unheard, is noticed.
-SWEEP_SECONDS = 2.0
 
 
 @dataclass(frozen=True)
@@ -366,6 +382,8 @@ async def run(
         deltas = Deltas(record, environment, children)
         # Before the hooks are served: a turn that finishes while the models load is named once they have.
         names = Names()
+        # Set by the registry as it changes: the hub's own host reports how its sessions stand then.
+        changed = asyncio.Event()
         sessions = Sessions(
             clock=clock,
             record=record,
@@ -373,14 +391,36 @@ async def run(
             names=names,
             typist=partial(type_into, terminals, fritters),
             keyboards=partial(panes.keyboards, terminals, processes, environment=environment),
+            changed=changed.set,
         )
         # [LAW:single-enforcer] the one reader of Claude Code's statuses and transcripts: on its period, and through now
         # before each turn's hook is applied.
         tails = Tails(sessions)
         reader = Reader(sessions, tails, sessions.apply)
-        hooks = await serve_hooks(home, sessions, names, record, reader)
+        # The hub's own: what is posted here is at the hub already.
+        hooks = await serve_hooks(home, sessions, hook_answers(home, sessions, names, record, reader, lambda: None))
         held.push_async_callback(hooks.cleanup)
         run_start.heard(hooks=home.socket)
+        # [LAW:one-type-per-behavior] every host's sessions reach the hub through one Listener, the hub's own among them.
+        this_host = own_host(socket.gethostname())
+        listener = Listener(this_host, enrolled(home), RecordedReports(record, clock), clock, record)
+        try:
+            identity = hub_identity(clock, home)
+        except Rejected as error:
+            raise CannotStart(
+                f"{error}: once it is removed, the hub makes one anew, and every host joins again"
+            ) from error
+        hosts = await serve_hosts(listener, identity, HUB_HOST, HUB_PORT)
+        held.push_async_callback(hosts.cleanup)
+        # [LAW:no-ambient-temporal-coupling] each host is told how the hub ended before the runner waits on its handlers.
+        held.push_async_exit(partial(hosts_told, listener, stop))
+        admitting = asyncio.create_task(listener.keep_admitting(SWEEP_SECONDS), name="the hosts' admission")
+        # [LAW:no-silent-failure] a hub whose admission died would hold its hosts' connections past their enrollment.
+        admitting.add_done_callback(stopping(stop))
+        held.push_async_callback(cancel_and_wait, admitting)
+        # [LAW:one-source-of-truth] every address the hosts' server bound, one for each address family it listens on, as
+        # the start's event says them.
+        run_start.heard(hosts=tuple(host_port(host, port) for host, port, *_ in hosts.addresses), host=this_host)
         logged = wire_to(record)
         wire = Wire(clock, logged)
         try:
@@ -423,6 +463,20 @@ async def run(
             clock,
         )
         if read is not None:
+            # [LAW:no-ambient-temporal-coupling] once the first sweep has attached every session already running
+            # (`configured`), so the hub's own host's first snapshot holds them all.
+            reporting = asyncio.create_task(
+                until_told(
+                    report_own(listener, Reporter(sessions, changed, clock, SWEEP_SECONDS)),
+                    stop,
+                    "the hub's own host's reports",
+                ),
+                name="the hub's own host's reports",
+            )
+            # [LAW:no-silent-failure] a hub whose own sessions stopped reaching it, failed or ended, would run on as
+            # though they did.
+            reporting.add_done_callback(stopping(stop))
+            held.push_async_callback(cancel_and_wait, reporting)
             config = read.voice
             # [LAW:single-enforcer] one chooser of the voice: the voice tools and the phone's page share its lock, so a
             # hearing or a choice on one never interleaves with the other's in the speaker.
@@ -535,6 +589,39 @@ async def run(
                         gallery,
                     )
     return Ended(None if voice is None else _wall(clock, voice.audio.output().sounded_at), sessions.live_count())
+
+
+async def hosts_told(
+    listener: Listener,
+    stop: Stop,
+    _kind: type[BaseException] | None,
+    raised: BaseException | None,
+    _trace: TracebackType | None,
+) -> bool:
+    """Close every host's connection saying how the hub ended: stopped, which is hands off and silent on its hosts;
+    starting again, silent too while a start takes; refused to start, or failed, either of which each host's hooks say,
+    as the hub's own do. Never swallows `raised`; raises LookupError for a run that ended untold and unraised."""
+    match raised if raised is not None else stop.end:
+        case (CannotStart() as refused) | Failed(errors=(CannotStart() as refused,)):
+            await listener.close_all(Closing(CloseCode.REFUSED, str(refused)))
+        case Failed() as failing:
+            await listener.close_all(failed(failing.raised()))
+        case BaseException() as error:
+            await listener.close_all(failed(error))
+        case "restart":
+            await listener.close_all(Closing(CloseCode.RESTARTING, "the hub is starting again"))
+        case "quit":
+            await listener.close_all(Closing(CloseCode.STOPPED, "the hub stopped"))
+    return False
+
+
+async def report_own(listener: Listener, reporter: Reporter) -> None:
+    """The hub's own host reporting to the Listener in this process, as any host does over the network, until the hub
+    ends the connection; whichever of the two raises ends the other."""
+    connection = InProcess()
+    async with asyncio.TaskGroup() as both:
+        both.create_task(listener.serve_own(connection.hub))
+        both.create_task(reporter.report(connection.host))
 
 
 async def configured(
@@ -652,9 +739,7 @@ async def converse(
     playing = Playing()
     utterances = Utterances(clock, record)
     background = [
-        asyncio.create_task(sessions.keep_time(TICK_SECONDS), name="the progress ticker"),
-        asyncio.create_task(keep_sweeping(processes, home, sessions, SWEEP_SECONDS), name="the session liveness sweep"),
-        asyncio.create_task(reader.keep_reading(READ_SECONDS), name="the status and transcript reader"),
+        *keeping(processes, home, sessions, reader),
         asyncio.create_task(utterances.keep(), name="the utterances"),
         asyncio.create_task(
             relay(
@@ -828,7 +913,7 @@ async def converse(
         logger.info("q: quit.")
     # The run's own signal handler stops the pipeline, so Pipecat installs none of its own.
     runner = WorkerRunner(handle_sigint=False, handle_sigterm=False)
-    pipeline_run = asyncio.create_task(until_told(runner.run(voice.worker), stop), name="the pipeline")
+    pipeline_run = asyncio.create_task(until_told(runner.run(voice.worker), stop, "the pipeline"), name="the pipeline")
     # [LAW:no-ambient-temporal-coupling] added before the wait below adds its own, so a pipeline that ended on its own is
     # told, first, before any teardown, and a Ctrl-C or an edit during the teardown is listed after it.
     pipeline_run.add_done_callback(stop_if_failed)
@@ -860,11 +945,11 @@ def stopping(stop: Stop) -> Callable[[asyncio.Task[None]], None]:
     return stop_if_failed
 
 
-async def until_told(running: Awaitable[None], stop: Stop) -> None:
-    """Await the pipeline `running`, which ends only once the run is told to stop: raises where it ended first, having died."""
+async def until_told(running: Awaitable[None], stop: Stop, what: str) -> None:
+    """Await `running`, `what` the run does until it is told to stop: raises where it ended first, having died."""
     await running
     if not stop.told:
-        raise RuntimeError("the pipeline ended without being told to stop")
+        raise RuntimeError(f"{what} ended without being told to stop")
 
 
 def wire_to(record: Record) -> Callable[[Observed], None]:

@@ -11,6 +11,9 @@ from hands.sessions.membership import Recorded, Unreadable, holders, naming, rec
 from hands.sessions.processes import Processes
 from hands.sessions.registry import Sessions
 
+# How late a session whose process died, or one that started unheard, is noticed.
+SWEEP_SECONDS = 2.0
+
 # Sessions listed while their files were missing at one sweep, which the next one may conclude have ended.
 Unfiled = frozenset[SessionId]
 

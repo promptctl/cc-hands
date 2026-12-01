@@ -121,6 +121,16 @@ class Home:
         is served with, which the daemon alone writes."""
         return self.root / "phone"
 
+    @property
+    def hosts(self) -> Path:
+        """A hub's: the token each host it enrolled is admitted on, and the identity its hosts know it by."""
+        return self.root / "hosts"
+
+    @property
+    def hub(self) -> Path:
+        """A host's: the hub it joined, written by `hands join`, which `hands host` reports to."""
+        return self.root / "hub.json"
+
     def membership(self, session: SessionId) -> Path:
         return self.memberships / f"{session}.json"
 

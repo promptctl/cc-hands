@@ -5,13 +5,16 @@
 It runs in Claude Code's critical path for every subscribed hook, so it imports
 only the standard library and hands' data modules, and it never waits on
 anything but the post. Every post returns at once but a PermissionRequest's,
-which waits for the answer and prints it for Claude Code to read. A start prints
-what the session is told of how to end its turns, before the post.
+which waits for the answer and prints it for Claude Code to read. A start tells
+the session how to end its turns whatever the daemon answers, and says why the
+hook failed, where it did, along with it.
 
 The plugin installs the hooks whether or not hands is running, so a daemon the
 shim cannot reach is judged by its heartbeat: one that was stopped or never ran
 costs the session nothing, and one that died, hung, or left a heartbeat nothing
-can read is reported.
+can read is reported. On a host joined to a hub, where `hands host` takes the
+hooks, one that never ran is reported too, and so is a hook it heard and could
+not pass on to the hub.
 """
 
 import http.client
@@ -21,6 +24,7 @@ import socket
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from http import HTTPStatus
 from pathlib import Path
 from typing import override
 
@@ -118,16 +122,39 @@ def give_back(environ: Mapping[str, str]) -> None:
             sourced.write(untap_script())
 
 
-def told(payload: Payload) -> str:
+# What a hook tells Claude Code, as the fields of the one JSON object it prints: none, for most hooks.
+type Told = dict[str, object]
+
+
+def told(payload: Payload) -> Told:
     """What the hook tells Claude Code of its own, whatever the daemon answers: a start is told how to end its turns.
 
     Told while hands is off too, so a session started before hands is heard in its own words once hands starts.
     """
     match payload.text("hook_event_name"):
         case "SessionStart":
-            return json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": OVERVIEW}})
+            return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": OVERVIEW}}
         case _:
-            return ""
+            return {}
+
+
+def answered(answer: Told, failure: str | None) -> int:
+    """[LAW:single-enforcer] how a hook ends: with what it tells Claude Code, and why it failed, if it did.
+
+    Claude Code reads a hook's JSON or the stderr of its failed exit, never both. So a hook with something to tell says
+    its failure among it, as a systemMessage, and exits 0, and the session is told it whatever hands answers; one with
+    nothing says its failure on stderr and exits FAILED, which Claude Code shows as the hook's error.
+    """
+    match failure:
+        case None:
+            sys.stdout.write(json.dumps(answer) if answer else "")
+            return 0
+        case why if answer:
+            sys.stdout.write(json.dumps(answer | {"systemMessage": f"hands: {why}"}))
+            return 0
+        case why:
+            print(f"hands: {why}", file=sys.stderr)
+            return FAILED
 
 
 def _membership(payload: Payload) -> Membership:
@@ -147,8 +174,9 @@ def _membership(payload: Payload) -> Membership:
     )
 
 
-def post(home: Home, body: bytes, timeout: float) -> str:
-    """The daemon's reply: empty for every hook but a decided permission request."""
+def post(home: Home, body: bytes, timeout: float) -> Told:
+    """What the daemon tells Claude Code: nothing for most hooks; a decided permission request's decision, or the name
+    a prompt is given."""
     connection = _UnixConnection(home.socket, timeout)
     try:
         connection.request("POST", "/hook", body, {"Content-Type": "application/json"})
@@ -160,33 +188,41 @@ def post(home: Home, body: bytes, timeout: float) -> str:
         raise Unreached(f"cannot reach the hands daemon at {home.socket}: {type(error).__name__}: {error}") from error
     finally:
         connection.close()
+    if response.status == HTTPStatus.SERVICE_UNAVAILABLE:
+        # A host's agent heard it, and holds it in its registry, but reaches no hub to tell.
+        raise Refused(f"hands heard this hook and cannot pass it on to its hub: {detail}")
     if response.status >= 300:
         raise Refused(f"the hands daemon refused this hook ({response.status}): {detail}")
-    return detail
+    try:
+        return dict(Payload.parse(detail.encode()).fields) if detail else {}
+    except Rejected as error:
+        raise Refused(f"the hands daemon answered this hook with no JSON object: {error}") from error
 
 
-def unreached(processes: Processes, home: Home, clock: Clock, error: Unreached) -> int:
-    """The exit for a hook no daemon answered: silent when hands is off or starting, loud when it is broken."""
+def unreached(processes: Processes, home: Home, clock: Clock, error: Unreached) -> str | None:
+    """Why a hook no daemon answered failed, as its heartbeat says: None when hands is off or starting, which costs the
+    session nothing."""
     now = clock.wall()
     try:
         verdict = heartbeat.look(processes, home.status, now)
     except OSError as judging:
         # [LAW:no-silent-failure] the kernel would not say whether the heartbeat's pid still runs: nothing is known.
-        print(f"hands: {error}; and whether hands is running could not be judged: {judging}", file=sys.stderr)
-        return FAILED
+        return f"{error}; and whether hands is running could not be judged: {judging}"
     match verdict:
-        # Off is a state the user chose, not a failure. Nothing is printed, so a permission request falls through
-        # to Claude Code's own dialog. A daemon still starting writes its first heartbeat before it serves the
-        # socket, and reads the session files when it does, so it is quiet too.
-        case heartbeat.NeverRan() | heartbeat.Stopped() | heartbeat.Up(status=heartbeat.Status(pipeline="starting")):
-            return 0
+        # [LAW:no-silent-failure] a host joined to a hub sends its sessions nowhere until `hands host` runs there.
+        case heartbeat.NeverRan() if home.hub.exists():
+            return f"{error}; this host joined a hub ({home.hub}), and `hands host` has never run here to report its sessions to it"
+        # Off is a state the user chose, not a failure. Nothing is said, so a permission request falls through to
+        # Claude Code's own dialog. A daemon still starting writes its first heartbeat before it serves the socket,
+        # and reads the session files when it does, so it is quiet too: of either hands.
+        case heartbeat.NeverRan() | heartbeat.Stopped() | heartbeat.Up(status=heartbeat.Status(lifecycle="starting")):
+            return None
         # [LAW:no-silent-failure] a daemon that died, refused to start, hung, or cannot be judged, and one running its pipeline that
         # does not answer, are each reported with what the heartbeat says of it.
         case (
             heartbeat.Down() | heartbeat.Refused() | heartbeat.Unresponsive() | heartbeat.Unreadable() | heartbeat.Up()
         ):
-            print(f"hands: {error}; {heartbeat.describe(verdict, now)}", file=sys.stderr)
-            return FAILED
+            return f"{error}; {heartbeat.describe(verdict, now)}"
 
 
 def main(argv: Sequence[str], clock: Clock, processes: Processes) -> int:
@@ -200,21 +236,24 @@ def main(argv: Sequence[str], clock: Clock, processes: Processes) -> int:
     try:
         home = default_home(os.environ)
     except Rejected as error:
-        print(f"hands: {error}", file=sys.stderr)
-        return FAILED
+        return answered({}, str(error))
+    own: Told = {}
     try:
         payload = Payload.parse(body)
+        # Before the record is written, so a session whose record cannot be is still told how to end its turns.
+        own = told(payload)
         record(processes, home, payload)
-        sys.stdout.write(told(payload))
         reply = post(home, body, post_timeout(payload.text("hook_event_name")))
     except Unreached as error:
-        return unreached(processes, home, clock, error)
+        return answered(own, unreached(processes, home, clock, error))
     except (Rejected, Refused) as error:
-        print(f"hands: {error}", file=sys.stderr)
-        return FAILED
-    # Claude Code reads a permission decision from the hook's stdout.
-    sys.stdout.write(reply)
-    return 0
+        return answered(own, str(error))
+    except OSError as error:
+        # [LAW:no-silent-failure] the hook's own part failed: reading or writing the session's record, or giving a tapped
+        # start's commands back, so hands may not know the session as Claude Code runs it. Said, among what the hook
+        # tells of its own; the error names the file. `post` raises none: it is Unreached.
+        return answered(own, f"the hook failed before it told hands: {type(error).__name__}: {error}")
+    return answered(own | reply, None)
 
 
 def entry() -> int:

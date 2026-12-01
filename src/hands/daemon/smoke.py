@@ -377,10 +377,14 @@ async def _stages(smoked: Run, folder: Path, environment: Mapping[str, str]) -> 
     home = smoked.home
     verdict = heartbeat.look(smoked.processes, home.status, smoked.clock.wall())
     match verdict:
-        case heartbeat.Up():
+        # The run alone: a host's agent hears and says nothing.
+        case heartbeat.Up(status=heartbeat.Status(writer=heartbeat.Run())):
             smoked.reached("up", heartbeat.describe(verdict, smoked.clock.wall()))
         case _:
-            raise NotReached("up", f"{heartbeat.describe(verdict, smoked.clock.wall())}; start it with `hands run`")
+            raise NotReached(
+                "up",
+                f"{heartbeat.describe(verdict, smoked.clock.wall())}; the smoke test needs `hands run` up on this home",
+            )
     # The test's own ear, no part of hands, loaded before the session joins: its failure is the test's, raised, never named
     # as a stage, and no stage's time goes on the load.
     annotate(model=transcription.MODEL, revision=transcription.REVISION)

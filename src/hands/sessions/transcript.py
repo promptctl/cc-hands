@@ -34,11 +34,16 @@ _CUSTOM_TITLE_RECORD = b'"type":"custom-title"'
 
 
 def session_name(transcript: Path) -> str | None:
-    """The newest name the session was given, by `/rename` or by hands through a hook, or None before it has one.
+    """The newest name the session was given, by `/rename` or by hands through a hook, or None before it has one;
+    raises Rejected where the transcript, or a name record in it, cannot be read.
 
     Claude Code's own ai-title is not a name: it runs to twenty-five words and the user never sees it.
     """
-    return Titles().name(transcript)
+    match Titles().name(transcript):
+        case NameRead(name=name, unread=()):
+            return name
+        case NameRead(unread=unread):
+            raise Rejected("; ".join(unread))
 
 
 @dataclass(frozen=True)
@@ -46,6 +51,15 @@ class _Titled:
     # How far the transcript has been read, to the end of its last whole record, and the newest name in what was read.
     read: int
     name: str | None
+
+
+@dataclass(frozen=True)
+class NameRead:
+    """A transcript's newest name, None before it has one, and what kept this read from any of it: each name record
+    it went past, or the transcript itself. The name read before stands."""
+
+    name: str | None
+    unread: tuple[str, ...] = ()
 
 
 class Titles:
@@ -59,8 +73,8 @@ class Titles:
     def __init__(self) -> None:
         self._titled: dict[Path, _Titled] = {}
 
-    def name(self, transcript: Path) -> str | None:
-        """As `session_name`."""
+    def name(self, transcript: Path) -> NameRead:
+        """As `session_name`, with each name record that cannot be read said once, in the read that goes past it."""
         titled = self._titled.get(transcript, _Titled(0, None))
         try:
             with transcript.open("rb") as file:
@@ -69,20 +83,29 @@ class Titles:
                 file.seek(titled.read)
                 raw = file.read()
         except FileNotFoundError:
-            # Claude Code creates the transcript with its first record.
-            return None
+            # Claude Code creates the transcript with its first record, and moves it as the session enters a worktree:
+            # the name read before stands, until the session's record names where it is now.
+            return NameRead(titled.name)
+        except OSError as error:
+            # Read again from where it was read to, the next time, and said each time until it can be.
+            return NameRead(titled.name, (f"the transcript could not be read: {type(error).__name__}: {error}",))
         # [LAW:no-ambient-temporal-coupling] Claude Code appends while this reads, and
         # a record is whole only once its newline is written, so the tail after the
         # last newline is never parsed: it is read again, whole, the next time.
         *complete, unfinished = raw.split(b"\n")
         name = titled.name
+        unread: list[str] = []
         for line in complete:
             if _CUSTOM_TITLE_RECORD in line:
-                record = Payload.parse(line)
-                if record.text("type") == "custom-title":
-                    name = record.text("customTitle")
+                try:
+                    record = Payload.parse(line)
+                    if record.text("type") == "custom-title":
+                        name = record.text("customTitle")
+                except Rejected as fault:
+                    unread.append(str(fault))
+        # [LAW:no-silent-failure] read past, so what is wrong with a record is said once, not at every read after it.
         self._titled[transcript] = _Titled(titled.read + len(raw) - len(unfinished), name)
-        return name
+        return NameRead(name, tuple(unread))
 
 
 # Only these record types carry a turn; the rest (modes, titles, snapshots, every other attachment) are skipped unparsed.
