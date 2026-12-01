@@ -5,6 +5,7 @@ import pytest
 from aiohttp import web
 from fakechildren import exited
 
+from hands.sessions.bound import bound
 from hands.sessions.child import Captured, Kill, Killed, Limit, NeverStarted, Outcome, Ran
 from hands.sessions.wide import WideEvent
 from hands.spotify import TELL_SECONDS, Catalogue, Credentials, Missing, Player, Refused, credentials, link
@@ -230,7 +231,7 @@ async def spotify_api(granted: list[str], searched: list[dict[str, str]]) -> Asy
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", 0).start()
     try:
-        yield f"http://127.0.0.1:{runner.addresses[0][1]}"
+        yield f"http://127.0.0.1:{bound(runner)[0][1]}"
     finally:
         await runner.cleanup()
 
@@ -277,7 +278,7 @@ async def test_spotify_refusing_the_credentials_is_said_with_its_answer() -> Non
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", 0).start()
-    url = f"http://127.0.0.1:{runner.addresses[0][1]}"
+    url = f"http://127.0.0.1:{bound(runner)[0][1]}"
     try:
         catalogue = Catalogue(
             Credentials("id", "wrong"), VirtualClock(), token_url=f"{url}/token", search_url=f"{url}/search"
@@ -294,7 +295,7 @@ async def test_a_search_spotify_cannot_be_reached_for_is_said() -> None:
     runner = web.AppRunner(web.Application())
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", 0).start()
-    url = f"http://127.0.0.1:{runner.addresses[0][1]}"
+    url = f"http://127.0.0.1:{bound(runner)[0][1]}"
     await runner.cleanup()
     catalogue = Catalogue(
         Credentials("id", "secret"), VirtualClock(), token_url=f"{url}/token", search_url=f"{url}/search"

@@ -450,7 +450,8 @@ def test_a_smoke_session_hands_could_not_reap_is_said_whatever_else_failed_the_r
     now = datetime.now(UTC)
     home.memberships.mkdir(parents=True)
     heartbeat.write(
-        home.status, heartbeat.Status(HANDS, now, now, heartbeat.HEARTBEAT, "running", None, 0, False, (), None)
+        home.status,
+        heartbeat.Status(HANDS, now, now, heartbeat.HEARTBEAT, "running", 0, None, heartbeat.Run(None, False, ())),
     )
     real = tmp_path / "real" / "claude"
     real.parent.mkdir()

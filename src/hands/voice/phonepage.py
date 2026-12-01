@@ -26,6 +26,7 @@ from aiohttp import web
 from hands.clock import Clock
 from hands.sessions.audit import Record
 from hands.sessions.backlog import Lit
+from hands.sessions.bound import bound
 from hands.sessions.child import Children
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
@@ -209,7 +210,7 @@ async def serve_phone(
             with continuing(None):
                 await _site(runner, served.context)
             # The port the page was bound on, which a phone's address names.
-            [(_host, port, *_)] = runner.addresses
+            [(_host, port)] = bound(runner)
             annotate(port=port)
         # No renewal is part of whatever unit is open where the page is served.
         with continuing(None):

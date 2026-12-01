@@ -25,6 +25,7 @@ from hands.core.wire import API_HOST, UPSTREAM, Exchanged, MainTurn, Reached, Se
 from hands.daemon.cli import told_on_terminal
 from hands.sessions.audit import Entry, Logged
 from hands.sessions.authority import mint
+from hands.sessions.bound import bound
 from hands.sessions.connect import HANDSHAKE_SECONDS, REACH_SECONDS
 from hands.sessions.proxy import Proxy, serve_proxy
 from hands.sessions.wide import WideEvent, root
@@ -432,7 +433,7 @@ async def elsewhere() -> AsyncIterator[tuple[str, ssl.SSLContext]]:
     trust = ssl.create_default_context()
     trust.load_verify_locations(cadata=signed.certificate.public_bytes(serialization.Encoding.PEM).decode())
     try:
-        yield f"localhost:{runner.addresses[0][1]}", trust
+        yield f"localhost:{bound(runner)[0][1]}", trust
     finally:
         await runner.cleanup()
 
@@ -534,7 +535,7 @@ async def test_a_request_for_another_origin_in_absolute_form_is_relayed_there_as
     runner = web.AppRunner(other)
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", 0).start()
-    origin = f"http://127.0.0.1:{runner.addresses[0][1]}"
+    origin = f"http://127.0.0.1:{bound(runner)[0][1]}"
     upstream, wire = await serve(streamed)
     try:
         # A client given the proxy as its HTTP proxy asks it in absolute form, as aiohttp does here.

@@ -636,7 +636,8 @@ async def test_the_start_beats_while_the_configuration_is_read(tmp_path: Path) -
     while len(beats) < 3:
         status = heartbeat.read(heart.path)
         if status is not None and status.lifecycle == "starting":
-            assert isinstance(status.writer, heartbeat.Run) and status.writer.degraded == (exporting_down,)
+            assert isinstance(status.writer, heartbeat.Run)
+            assert status.writer.degraded == (exporting_down,)
             beats.add(status.written_at)
         await asyncio.sleep(0.005)
     answered.set()

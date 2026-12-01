@@ -45,6 +45,7 @@ from hands.core.wire import (
     classify,
 )
 from hands.sessions.audit import Entry
+from hands.sessions.bound import bound
 from hands.sessions.proxy import Wire, serve_proxy
 from hands.sessions.wide import WideEvent, root
 from hands.virtualclock import VirtualClock
@@ -636,7 +637,7 @@ async def brain(tmp_path: Path) -> AsyncIterator[Callable[[list[Entry]], Awaitab
         clock = VirtualClock(epoch=datetime.fromtimestamp(0, UTC))
         wire = Wire(clock, lambda _observed: None)
         proxy = await serve_proxy(
-            f"http://127.0.0.1:{upstream.addresses[0][1]}",
+            f"http://127.0.0.1:{bound(upstream)[0][1]}",
             wire.observe,
             wire.route,
             clock,

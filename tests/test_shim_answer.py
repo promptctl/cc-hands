@@ -25,6 +25,14 @@ PROMPT = {**COMMON, "hook_event_name": "UserPromptSubmit", "prompt": "hi", "prom
 STARTED = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": OVERVIEW}}
 
 
+def answered(out: str) -> tuple[object, str]:
+    """The shim's one answer, read whole: what it tells Claude Code of the hook, and the message it shows the user."""
+    answer: dict[str, object] = json.loads(out)
+    message = answer["systemMessage"]
+    assert isinstance(message, str)
+    return answer["hookSpecificOutput"], message
+
+
 def hooked(
     home: Home, payload: dict[str, str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> tuple[int, str, str]:
@@ -75,12 +83,10 @@ def test_a_session_started_while_hands_is_broken_is_told_how_to_end_its_turns_an
     code, out, err = hooked(home, START, monkeypatch, capsys)
     # [LAW:no-silent-failure] one answer, read whole: Claude Code reads a hook's JSON or its failed exit, never both.
     assert (code, err) == (0, "")
-    answer = json.loads(out)
-    assert answer["hookSpecificOutput"] == STARTED["hookSpecificOutput"]
-    assert (
-        answer["systemMessage"].startswith(f"hands: cannot reach the hands daemon at {home.socket}")
-        and why in answer["systemMessage"]
-    )
+    told, message = answered(out)
+    assert told == STARTED["hookSpecificOutput"]
+    assert message.startswith(f"hands: cannot reach the hands daemon at {home.socket}")
+    assert why in message
 
 
 def test_a_session_whose_record_cannot_be_written_is_told_how_to_end_its_turns_and_why_hands_cannot_know_it(
@@ -88,12 +94,12 @@ def test_a_session_whose_record_cannot_be_written_is_told_how_to_end_its_turns_a
 ) -> None:
     home = Home(tmp_path)
     # Where the sessions' records go is a file, so no record can be made in it.
-    home.memberships.write_text("")
+    _ = home.memberships.write_text("")
     code, out, err = hooked(home, START, monkeypatch, capsys)
     assert (code, err) == (0, "")
-    answer = json.loads(out)
-    assert answer["hookSpecificOutput"] == STARTED["hookSpecificOutput"]
-    assert answer["systemMessage"].startswith("hands: the hook failed before it told hands: ")
+    told, message = answered(out)
+    assert told == STARTED["hookSpecificOutput"]
+    assert message.startswith("hands: the hook failed before it told hands: ")
 
 
 def test_a_hook_with_nothing_of_its_own_to_tell_says_why_hands_did_not_hear_it_as_the_hooks_error(
@@ -103,4 +109,5 @@ def test_a_hook_with_nothing_of_its_own_to_tell_says_why_hands_did_not_hear_it_a
     down(home)
     code, out, err = hooked(home, PROMPT, monkeypatch, capsys)
     assert (code, out) == (FAILED, "")
-    assert err.startswith(f"hands: cannot reach the hands daemon at {home.socket}") and "hands is down" in err
+    assert err.startswith(f"hands: cannot reach the hands daemon at {home.socket}")
+    assert "hands is down" in err

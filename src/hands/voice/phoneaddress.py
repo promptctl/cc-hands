@@ -206,7 +206,7 @@ def phone_token(clock: Clock, home: Home) -> str:
             os.link(older, path)
         older.unlink(missing_ok=True)
     # Of two tokens made at once, or one made where one is already, the first stands.
-    place_new(path, clock.token(24), 0o600)
+    _ = place_new(path, clock.token(24), 0o600)
     # [LAW:parse-dont-validate] a blank token would let in an offer that carries none.
     match path.read_text().strip():
         case "":

@@ -36,7 +36,8 @@ class UnknownReason:
     name: str
 
 
-_REASONS: dict[str, Reason] = {reason: reason for reason in get_args(Reason)}
+REASONS: tuple[Reason, ...] = get_args(Reason)
+_REASONS: dict[str, Reason] = {reason: reason for reason in REASONS}
 
 
 def reason_named(name: str) -> Reason | UnknownReason:

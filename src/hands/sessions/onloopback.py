@@ -3,6 +3,7 @@
 from aiohttp import web
 
 from hands.core import loopback
+from hands.sessions.bound import bound
 
 
 async def on_loopback(runner: web.BaseRunner, port: int = 0) -> tuple[str, int]:
@@ -15,5 +16,4 @@ async def on_loopback(runner: web.BaseRunner, port: int = 0) -> tuple[str, int]:
     except BaseException:
         await runner.cleanup()
         raise
-    host, port = runner.addresses[0][:2]
-    return host, port
+    return bound(runner)[0]

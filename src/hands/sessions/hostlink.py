@@ -64,7 +64,7 @@ async def serve_hosts(listener: Listener, identity: HubIdentity, host: str | Non
                 return web.Response(status=Refused.UNADMITTED, headers={"WWW-Authenticate": "Bearer"})
 
     app = web.Application()
-    app.router.add_get(HOSTS_ROUTE, connected)
+    _ = app.router.add_get(HOSTS_ROUTE, connected)
     # A hub ending closes each connection itself (Listener.close_all) before this waits on them; a host whose connection
     # drops is heard by its handler as a connection that ended, never cancelled out from under the Listener.
     runner = web.AppRunner(app, access_log=None, handler_cancellation=False)
@@ -73,7 +73,7 @@ async def serve_hosts(listener: Listener, identity: HubIdentity, host: str | Non
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(identity.path)
         await web.TCPSite(runner, host, port, ssl_context=context).start()
-    except (OSError, ssl.SSLError) as error:
+    except OSError as error:
         await runner.cleanup()
         raise RuntimeError(
             f"cannot listen for session hosts on {host or 'every interface'}, port {port}: {error}"
@@ -92,16 +92,18 @@ class HubSocket:
         if (closed := self._ending.closed) is not None:
             return closed
         message = await self._socket.receive()
-        match message.type:
-            case WSMsgType.TEXT | WSMsgType.BINARY if self._ending.closed is None:
-                return message.data
-            case WSMsgType.TEXT | WSMsgType.BINARY:
+        match message:
+            case aiohttp.WSMessage(type=WSMsgType.TEXT | WSMsgType.BINARY, data=str() | bytes() as data) if (
+                self._ending.closed is None
+            ):
+                return data
+            case aiohttp.WSMessage(type=WSMsgType.TEXT | WSMsgType.BINARY):
                 # Read as the hub closed, which reads no frame after its close.
                 pass
             case _:
                 # The host's close; or a closing, handed to a receive waiting as the hub closes, after the hub's close
                 # was set.
-                self._ending.end(_ended_by(message, self._socket.exception()))
+                _ = self._ending.end(_ended_by(message, self._socket.exception()))
         return await self._ending.wait()
 
     async def close(self, closing: Closing) -> None:
@@ -136,7 +138,7 @@ async def connect(
                 return NoAnswer(f"the hub at {joined.address} ended the connection as it was met: {failed}")
             case _:
                 return NotAdmitted(f"the hub at {joined.address} could not be met over TLS: {failed}")
-    except (aiohttp.ClientError, OSError, TimeoutError) as unanswered:
+    except (aiohttp.ClientError, OSError) as unanswered:
         return NoAnswer(f"nothing answered as a hub at {joined.address}: {type(unanswered).__name__}: {unanswered}")
     return _HostSocket(socket)
 
@@ -217,15 +219,15 @@ class _HostSocket:
                 )
             case _:
                 # The hub's close; or a closing, handed to a read waiting as this host closes, after its close was set.
-                self._ending.end(_ended_by(message, self._socket.exception() or self._unsent))
+                _ = self._ending.end(_ended_by(message, self._socket.exception() or self._unsent))
 
 
 def _ended_by(message: aiohttp.WSMessage, error: BaseException | None) -> Closed:
     """[LAW:one-source-of-truth] how either end reads what is no frame: the far end's close, by its code and reason, or
     the connection dropping, with what its socket raised."""
-    match message.type:
-        case WSMsgType.CLOSE:
-            return Closed(message.data, message.extra or "")
+    match message:
+        case aiohttp.WSMessage(type=WSMsgType.CLOSE, data=int(code)):
+            return Closed(code, message.extra or "")
         case _:
             return dropped(
                 "the connection dropped"

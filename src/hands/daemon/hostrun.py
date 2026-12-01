@@ -149,14 +149,14 @@ async def serve_host(
         hooks = await serve_hooks(
             home, sessions, hook_answers(home, sessions, Unnamed(), record, reader, lambda: undelivered(delivering.now))
         )
-        held.push_async_callback(hooks.cleanup)
+        _ = held.push_async_callback(hooks.cleanup)
         display = await serve_display(sessions, DISPLAY_PORT, DISPLAY_PATH, record)
-        held.push_async_callback(display.cleanup)
+        _ = held.push_async_callback(display.cleanup)
         # [LAW:no-ambient-temporal-coupling] every session with a file and a running process is attached before the
         # first snapshot is taken, so the hub is never told a host has none of the sessions it has.
         await sweep(processes, home, sessions, frozenset())
         client = aiohttp.ClientSession()
-        held.push_async_callback(client.close)
+        _ = held.push_async_callback(client.close)
         background = [
             asyncio.create_task(
                 keep_beating(

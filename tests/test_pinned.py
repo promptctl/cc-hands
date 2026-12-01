@@ -19,6 +19,7 @@ from hands.brain import pinned
 from hands.clock import SYSTEM
 from hands.core.session import PinnedClaude
 from hands.sessions.audit import segment
+from hands.sessions.bound import bound
 from hands.sessions.home import Home
 
 RELEASE = b"#!/bin/sh\necho 'the pinned release'\n"
@@ -177,7 +178,7 @@ async def releases() -> AsyncIterator[Served]:
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
-    [(_, port)] = runner.addresses
+    [(_, port)] = bound(runner)
     yield Served(pinned.released(f"http://127.0.0.1:{port}", pinned.STALL_SECONDS), asked)
     await runner.cleanup()
 
@@ -320,7 +321,7 @@ async def stalling() -> AsyncIterator[Stalling]:
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
-    [(_, port)] = runner.addresses
+    [(_, port)] = bound(runner)
     yield Stalling(pinned.released(f"http://127.0.0.1:{port}", 0.5), began)
     done.set()
     await runner.cleanup()

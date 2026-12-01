@@ -135,7 +135,7 @@ def hub_identity(clock: Clock, home: Home) -> HubIdentity:
     and the key it was made with, so no code is printed for a hub that cannot be shown by it."""
     path = home.hosts / "hub.pem"
     # Of two made at once, or one made where one is already, the first stands, its key and its certificate together.
-    place_new(path, _made(clock), 0o600)
+    _ = place_new(path, _made(clock), 0o600)
     try:
         held = path.read_bytes()
         certificate = x509.load_pem_x509_certificate(held)
@@ -208,7 +208,7 @@ def _split(text: str) -> tuple[str, str]:
 
 def _ipv6(host: str, text: str) -> str:
     try:
-        ipaddress.IPv6Address(host)
+        _ = ipaddress.IPv6Address(host)
     except ValueError as error:
         raise Rejected(f"a hub's address names no IPv6 address: {text!r}: {error}") from None
     return host
@@ -274,7 +274,7 @@ def _joined(fields: Payload) -> Joined:
         raise Rejected("a join code carries the token the hub admits the host on")
     certificate = fields.text("certificate")
     try:
-        x509.load_pem_x509_certificate(certificate.encode())
+        _ = x509.load_pem_x509_certificate(certificate.encode())
     except ValueError as error:
         raise Rejected(f"a join code carries the hub's certificate: {error}") from error
     return Joined(hub_address(fields.text("address")), host_name(fields.text("host")), Token(token), certificate)

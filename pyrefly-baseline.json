@@ -3210,6 +3210,41 @@
       "column": 5,
       "path": "src/hands/daemon/cli.py",
       "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `Action` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "src/hands/daemon/cli.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `Action` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "src/hands/daemon/cli.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `Action` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "src/hands/daemon/cli.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `Action` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "src/hands/daemon/cli.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `ArgumentParser` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 5,
+      "path": "src/hands/daemon/cli.py",
+      "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `ArgumentParser` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
@@ -3410,6 +3445,20 @@
       "severity": "error"
     },
     {
+      "column": 79,
+      "path": "src/hands/daemon/cli.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of this argument is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 99,
+      "path": "src/hands/daemon/cli.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `restarted` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 23,
       "path": "src/hands/daemon/cli.py",
       "name": "explicit-any-use",
@@ -3442,6 +3491,48 @@
       "path": "src/hands/daemon/cli.py",
       "name": "explicit-any-use",
       "concise_description": "The type of attribute `command` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 53,
+      "path": "src/hands/daemon/cli.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of this argument is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 63,
+      "path": "src/hands/daemon/cli.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `name` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 69,
+      "path": "src/hands/daemon/cli.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of this argument is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 79,
+      "path": "src/hands/daemon/cli.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `hub` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 48,
+      "path": "src/hands/daemon/cli.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of this argument is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 58,
+      "path": "src/hands/daemon/cli.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `name` is an explicit `Any`",
       "severity": "error"
     },
     {
@@ -3722,6 +3813,97 @@
       "path": "src/hands/daemon/config.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `object` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "src/hands/daemon/hostrun.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/daemon/hostrun.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/daemon/hostrun.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "src/hands/daemon/hostrun.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 44,
+      "path": "src/hands/daemon/hostrun.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `cleanup` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "src/hands/daemon/hostrun.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 46,
+      "path": "src/hands/daemon/hostrun.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `cleanup` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "src/hands/daemon/hostrun.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 45,
+      "path": "src/hands/daemon/hostrun.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "src/hands/daemon/hostrun.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "src/hands/daemon/hostrun.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "src/hands/daemon/hostrun.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "src/hands/daemon/hostrun.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -4127,6 +4309,69 @@
       "column": 40,
       "path": "src/hands/daemon/run.py",
       "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `cleanup` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/daemon/run.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `(_kind: type[BaseException] | None, raised: BaseException | None, _trace: TracebackType | None) -> Coroutine[Unknown, Unknown, bool]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 30,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 41,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 50,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `keep_admitting` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/daemon/run.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `(task: Future[Any], *tasks: Future[Any]) -> Awaitable[None]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 34,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/daemon/run.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `() -> Awaitable[None]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 34,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 40,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
       "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
@@ -4173,20 +4418,6 @@
       "severity": "error"
     },
     {
-      "column": 11,
-      "path": "src/hands/daemon/run.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `display_host` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "src/hands/daemon/run.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `display_port` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 13,
       "path": "src/hands/daemon/run.py",
       "name": "partially-unknown-type",
@@ -4198,6 +4429,34 @@
       "path": "src/hands/daemon/run.py",
       "name": "partially-unknown-type",
       "concise_description": "The return type of this lambda is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "src/hands/daemon/run.py",
+      "name": "unused-call-result",
+      "concise_description": "Result of call expression is of type `(task: Future[Any], *tasks: Future[Any]) -> Awaitable[None]` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -4229,45 +4488,73 @@
       "severity": "error"
     },
     {
+      "column": 28,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close_all` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close_all` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close_all` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close_all` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close_all` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 30,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 39,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `serve_own` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 30,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 39,
+      "path": "src/hands/daemon/run.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `report` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 53,
       "path": "src/hands/daemon/run.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "src/hands/daemon/run.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 38,
-      "path": "src/hands/daemon/run.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `keep_time` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "src/hands/daemon/run.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "src/hands/daemon/run.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 36,
-      "path": "src/hands/daemon/run.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `keep_reading` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -5720,6 +6007,20 @@
       "severity": "error"
     },
     {
+      "column": 35,
+      "path": "src/hands/sessions/channel.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 35,
+      "path": "src/hands/sessions/channel.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `get` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 17,
       "path": "src/hands/sessions/child.py",
       "name": "unused-call-result",
@@ -6357,6 +6658,195 @@
       "severity": "error"
     },
     {
+      "column": 30,
+      "path": "src/hands/sessions/hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `prepare` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "src/hands/sessions/hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `serve` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 41,
+      "path": "src/hands/sessions/hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "src/hands/sessions/hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `setup` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 68,
+      "path": "src/hands/sessions/hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `start` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "src/hands/sessions/hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `cleanup` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "src/hands/sessions/hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `receive` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 35,
+      "path": "src/hands/sessions/hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "src/hands/sessions/hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "src/hands/sessions/hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `send_str` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "src/hands/sessions/hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ended` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "src/hands/sessions/hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_heard` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 54,
+      "path": "src/hands/sessions/hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `receive` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 35,
+      "path": "src/hands/sessions/hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "src/hands/sessions/hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "src/hands/sessions/hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "src/hands/sessions/hostlistener.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_serve` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "src/hands/sessions/hostlistener.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_serve` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 52,
+      "path": "src/hands/sessions/hostlistener.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 52,
+      "path": "src/hands/sessions/hostlistener.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "src/hands/sessions/hostlistener.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 44,
+      "path": "src/hands/sessions/hostlistener.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 35,
+      "path": "src/hands/sessions/hostlistener.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 37,
+      "path": "src/hands/sessions/hostlistener.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_read` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "src/hands/sessions/hostlistener.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 53,
+      "path": "src/hands/sessions/hostlistener.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `receive` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "src/hands/sessions/hostlistener.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 5,
       "path": "src/hands/sessions/kernel.py",
       "name": "explicit-any-use",
@@ -6508,13 +6998,6 @@
       "path": "src/hands/sessions/onloopback.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `cleanup` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "src/hands/sessions/onloopback.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `host` is an explicit `Any`",
       "severity": "error"
     },
     {
@@ -7218,10 +7701,94 @@
       "severity": "error"
     },
     {
-      "column": 47,
-      "path": "src/hands/sessions/server.py",
+      "column": 41,
+      "path": "src/hands/sessions/reporter.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `read` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 46,
+      "path": "src/hands/sessions/reporter.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_send` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 40,
+      "path": "src/hands/sessions/reporter.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 48,
+      "path": "src/hands/sessions/reporter.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ended` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "src/hands/sessions/reporter.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "src/hands/sessions/reporter.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `send` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "src/hands/sessions/reporter.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_woken` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 35,
+      "path": "src/hands/sessions/reporter.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `send` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "src/hands/sessions/reporter.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `send` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 37,
+      "path": "src/hands/sessions/reporter.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 35,
+      "path": "src/hands/sessions/reporter.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `report` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "src/hands/sessions/reporter.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "src/hands/sessions/reporter.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -7243,6 +7810,20 @@
       "path": "src/hands/sessions/server.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 30,
+      "path": "src/hands/sessions/server.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "src/hands/sessions/server.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `read` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -7309,14 +7890,14 @@
       "severity": "error"
     },
     {
-      "column": 9,
+      "column": 13,
       "path": "src/hands/sessions/shim.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `int | Any` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
-      "column": 5,
+      "column": 13,
       "path": "src/hands/sessions/shim.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `int | Any` and is not used; assign to `_` if this is intentional",
@@ -7334,13 +7915,6 @@
       "path": "src/hands/sessions/startsession.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `state` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 51,
-      "path": "src/hands/sessions/statusfile.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `reason` is an explicit `Any`",
       "severity": "error"
     },
     {
@@ -7747,6 +8321,41 @@
       "path": "src/hands/sessions/typing.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 29,
+      "path": "src/hands/sessions/upkeep.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "src/hands/sessions/upkeep.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `keep_time` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 29,
+      "path": "src/hands/sessions/upkeep.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 29,
+      "path": "src/hands/sessions/upkeep.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "src/hands/sessions/upkeep.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `keep_reading` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -11754,27 +12363,6 @@
       "severity": "error"
     },
     {
-      "column": 15,
-      "path": "src/hands/voice/phonepage.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `_host` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "src/hands/voice/phonepage.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `port` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "src/hands/voice/phonepage.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 22,
       "path": "src/hands/voice/phonepage.py",
       "name": "partially-unknown-type",
@@ -14894,6 +15482,181 @@
       "path": "tests/brains.py",
       "name": "protected-access",
       "concise_description": "Protected attribute `_modelled` cannot be accessed outside of its defining class or a subclass",
+      "severity": "error"
+    },
+    {
+      "column": 29,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `connected` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 45,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 50,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ended` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 45,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `receive` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `receive` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 41,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `send` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `receive` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `send` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 41,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 35,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `send` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `receive` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 41,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 43,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ended` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 62,
+      "path": "tests/channelcontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `receive` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -40860,6 +41623,27 @@
       "severity": "error"
     },
     {
+      "column": 31,
+      "path": "tests/test_hook_answers.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 47,
+      "path": "tests/test_hook_answers.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_hook_answers.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 56,
       "path": "tests/test_hookconfig.py",
       "name": "implicit-reexport",
@@ -40969,6 +41753,867 @@
       "path": "tests/test_hooks.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `Abandoned | Attached | CarriedOut | Closed | Continued | Died | Displayed | Ended | Ending | Interrupted | Joined | Launched | Located | MovedOn | Occurred | PermissionRequested | Progressed | Prompted | Read | ReportedBack | StatusReported | Stopped | Taken | Tick | ToolFinished | Unqueued` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close_all` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `cleanup` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 41,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 45,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ended` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `send` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close_all` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `send_str` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 39,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `get` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `prepare` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 41,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `setup` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 68,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `start` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "tests/test_hostlink.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `cleanup` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 1,
+      "path": "tests/test_hostlink_faults.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_hostlink_faults.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `send` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_hostlink_faults.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `send` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 1,
+      "path": "tests/test_hostlink_faults.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 30,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 63,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 77,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `serve` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 35,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hooked` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `started` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `started` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `started` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `started` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 40,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 42,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hooked` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hooked` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `started` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `started` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hooked` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `started` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `started` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 13,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `started` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 39,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 50,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `report` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 30,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `started` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 39,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 30,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 33,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `started` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 34,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hooked` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 66,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 79,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `keep_admitting` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 66,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 79,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `keep_admitting` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `send` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `serve` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 37,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ended` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 1,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `serve` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 47,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `serve` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `send` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 46,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 55,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `serve` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 37,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 46,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `serve` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `send` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close_all` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `serve` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ended` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `send` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `serve` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ended` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 1,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 37,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 46,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `serve_own` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `send` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 17,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 35,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `ended` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `started` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close_all` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hooked` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `started` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hooked` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `stands` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 15,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `started` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "tests/test_hosts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `close_all` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -43923,20 +45568,6 @@
       "path": "tests/test_npm_registry.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `start` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 7,
-      "path": "tests/test_npm_registry.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `_` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 10,
-      "path": "tests/test_npm_registry.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `port` is an explicit `Any`",
       "severity": "error"
     },
     {
@@ -49960,20 +51591,6 @@
       "severity": "error"
     },
     {
-      "column": 7,
-      "path": "tests/test_pinned.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `_` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 10,
-      "path": "tests/test_pinned.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `port` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 18,
       "path": "tests/test_pinned.py",
       "name": "partially-unknown-type",
@@ -50174,20 +51791,6 @@
       "path": "tests/test_pinned.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `start` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 7,
-      "path": "tests/test_pinned.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `_` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 10,
-      "path": "tests/test_pinned.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `port` is an explicit `Any`",
       "severity": "error"
     },
     {
@@ -56680,6 +58283,13 @@
       "severity": "error"
     },
     {
+      "column": 22,
+      "path": "tests/test_shim.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `cleanup` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 1,
       "path": "tests/test_shim.py",
       "name": "partially-unknown-type",
@@ -61759,76 +63369,6 @@
       "path": "tests/test_startsession.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `start` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "tests/test_status.py",
-      "name": "bad-argument-type",
-      "concise_description": "Unpacked keyword argument `object` is not assignable to parameter `pid` with type `int` in function `hands.sessions.heartbeat.Status.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "tests/test_status.py",
-      "name": "bad-argument-type",
-      "concise_description": "Unpacked keyword argument `object` is not assignable to parameter `started_at` with type `datetime` in function `hands.sessions.heartbeat.Status.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "tests/test_status.py",
-      "name": "bad-argument-type",
-      "concise_description": "Unpacked keyword argument `object` is not assignable to parameter `written_at` with type `datetime` in function `hands.sessions.heartbeat.Status.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "tests/test_status.py",
-      "name": "bad-argument-type",
-      "concise_description": "Unpacked keyword argument `object` is not assignable to parameter `heartbeat` with type `timedelta` in function `hands.sessions.heartbeat.Status.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "tests/test_status.py",
-      "name": "bad-argument-type",
-      "concise_description": "Unpacked keyword argument `object` is not assignable to parameter `pipeline` with type `Literal['running', 'starting', 'stopped'] | Refusal` in function `hands.sessions.heartbeat.Status.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "tests/test_status.py",
-      "name": "bad-argument-type",
-      "concise_description": "Unpacked keyword argument `object` is not assignable to parameter `last_audio_out` with type `datetime | None` in function `hands.sessions.heartbeat.Status.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "tests/test_status.py",
-      "name": "bad-argument-type",
-      "concise_description": "Unpacked keyword argument `object` is not assignable to parameter `live_sessions` with type `int` in function `hands.sessions.heartbeat.Status.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "tests/test_status.py",
-      "name": "bad-argument-type",
-      "concise_description": "Unpacked keyword argument `object` is not assignable to parameter `listening` with type `bool` in function `hands.sessions.heartbeat.Status.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "tests/test_status.py",
-      "name": "bad-argument-type",
-      "concise_description": "Unpacked keyword argument `object` is not assignable to parameter `degraded` with type `tuple[Degradation, ...]` in function `hands.sessions.heartbeat.Status.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "tests/test_status.py",
-      "name": "bad-argument-type",
-      "concise_description": "Unpacked keyword argument `object` is not assignable to parameter `runs_from` with type `Path | None` in function `hands.sessions.heartbeat.Status.__init__`",
       "severity": "error"
     },
     {
@@ -67912,20 +69452,6 @@
       "path": "tests/test_tap.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `start` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_tap.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `host` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 11,
-      "path": "tests/test_tap.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `port` is an explicit `Any`",
       "severity": "error"
     },
     {

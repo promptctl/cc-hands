@@ -390,7 +390,7 @@ class Sessions:
         """Answer a held request: decided, and its reply handed to the hook waiting on it, in this call."""
         answered = Answer(request, decision)
         after, outcome, reply = answer(self._registry, answered)
-        self._became(after)
+        _ = self._became(after)
         match reply:
             case None:
                 # NotWaiting or Unfit: nothing changed and nothing is sent, so no event (`_is_no_op`); the tool call that
@@ -418,7 +418,7 @@ class Sessions:
             case drafts.StageDraft() | drafts.AmendDraft() | drafts.DiscardDraft():
                 decidable = request
         after, decided = drafts.decide(self._registry, decidable)
-        self._became(after)
+        _ = self._became(after)
         match decided:
             case Type() as effect:
                 return await self._type(effect)
@@ -542,7 +542,7 @@ class Sessions:
         if read.unread:
             self._unread[id] = read.unread
         else:
-            self._unread.pop(id, None)
+            _ = self._unread.pop(id, None)
         return Listing(session, self._names.current(id, read.name))
 
     async def _perform_all(self, performed: list[Performed], indices: list[int]) -> None:
