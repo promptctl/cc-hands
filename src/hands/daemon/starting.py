@@ -31,7 +31,7 @@ type Ending = Literal["quit", "restart"]
 STOP_SIGNALS: dict[signal.Signals, Ending] = {**dict.fromkeys(QUIT_SIGNALS, "quit"), RESTART_SIGNAL: "restart"}
 # What the last heartbeat of a run says its pipeline is, by how the run ended: a restart is the next run starting, so
 # the indicator never reads the moment between the two as hands having stopped, and posts nothing.
-LAST_BEAT: dict[Ending, heartbeat.PipelineState] = {"quit": "stopped", "restart": "starting"}
+LAST_BEAT: dict[Ending, heartbeat.Lifecycle] = {"quit": "stopped", "restart": "starting"}
 
 
 @dataclass(frozen=True)

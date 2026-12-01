@@ -26,10 +26,10 @@ from hands.sessions.audit import Entry
 from hands.sessions.home import Home
 from hands.sessions.liveness import sweep
 from hands.sessions.membership import read_membership, write_membership
-from hands.sessions.names import NameGiven, Names, NameUnread, NameWithheld
+from hands.sessions.names import NameGiven, Names, NameUnread, NameWithheld, Unnamed
 from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
-from hands.sessions.server import serve_hooks
+from hands.sessions.server import hook_answers, serve_hooks
 from hands.sessions.shim import OVERVIEW
 from hands.sessions.tail import Tails
 from hands.sessions.wide import Fact, WideEvent
@@ -66,7 +66,11 @@ def home() -> Iterator[Home]:
 async def sessions(home: Home) -> AsyncIterator[Sessions]:
     registry = new_sessions(clock=VirtualClock())
     runner = await serve_hooks(
-        home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply)
+        home,
+        registry,
+        hook_answers(
+            home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply), lambda: None
+        ),
     )
     yield registry
     await runner.cleanup()
@@ -105,12 +109,37 @@ def hooks(recorded: list[Entry]) -> list[tuple[str, str | None, dict[str, Fact]]
     ]
 
 
-def beat(home: Home, pid: int, written_ago: timedelta, pipeline: heartbeat.PipelineState = "running") -> None:
+def beat(home: Home, pid: int, written_ago: timedelta, pipeline: heartbeat.Lifecycle = "running") -> None:
     now = datetime.now(UTC)
     heartbeat.write(
         home.status,
-        heartbeat.Status(pid, now, now - written_ago, heartbeat.HEARTBEAT, pipeline, None, 0, False, (), None),
+        heartbeat.Status(
+            pid, now, now - written_ago, heartbeat.HEARTBEAT, pipeline, 0, None, heartbeat.Run(None, False, ())
+        ),
     )
+
+
+async def test_a_hook_a_hosts_agent_heard_and_cannot_pass_on_to_its_hub_is_said_in_its_session(home: Home) -> None:
+    registry = new_sessions(clock=VirtualClock())
+    unreached = "nothing answered as a hub at hub.local:47617"
+    runner = await serve_hooks(
+        home,
+        registry,
+        hook_answers(
+            home,
+            registry,
+            Unnamed(),
+            lambda _: None,
+            Reader(registry, Tails(registry), registry.apply),
+            lambda: unreached,
+        ),
+    )
+    try:
+        code, stdout, stderr = await shim(home, PROMPT)
+    finally:
+        await runner.cleanup()
+    assert (code, stdout) == (1, "")
+    assert stderr == f"hands: hands heard this hook and cannot pass it on to its hub: {unreached}\n"
 
 
 @pytest.mark.parametrize("payload", [PROMPT, ASK], ids=["prompt", "permission"])
@@ -257,7 +286,11 @@ async def test_a_stop_is_decided_on_the_status_and_transcript_claude_code_wrote_
     located = {"transcript_path": str(transcript)}
     registry = new_sessions(clock=VirtualClock())
     runner = await serve_hooks(
-        home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply)
+        home,
+        registry,
+        hook_answers(
+            home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply), lambda: None
+        ),
     )
     try:
         await shim(home, {**START, **located})
@@ -323,7 +356,11 @@ async def test_a_hook_naming_the_transcript_claude_code_moved_moves_the_session_
     recorded: list[Entry] = []
     registry = new_sessions(clock=VirtualClock(), record=recorded.append)
     runner = await serve_hooks(
-        home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply)
+        home,
+        registry,
+        hook_answers(
+            home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply), lambda: None
+        ),
     )
     start, entered = _entered_worktree(tmp_path)
     moved = str(entered["transcript_path"])
@@ -433,7 +470,11 @@ async def test_each_hook_posted_is_one_event_saying_how_it_was_answered(home: Ho
     hold = 0.2
     registry = new_sessions(clock=clock, stop_hold=hold)
     runner = await serve_hooks(
-        home, registry, Names(), recorded.append, Reader(registry, Tails(registry), registry.apply)
+        home,
+        registry,
+        hook_answers(
+            home, registry, Names(), recorded.append, Reader(registry, Tails(registry), registry.apply), lambda: None
+        ),
     )
     try:
         await shim(home, START)
@@ -474,7 +515,11 @@ async def test_a_socket_left_by_a_dead_daemon_is_reclaimed(home: Home) -> None:
     assert home.socket.exists()
     registry = new_sessions(clock=VirtualClock())
     runner = await serve_hooks(
-        home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply)
+        home,
+        registry,
+        hook_answers(
+            home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply), lambda: None
+        ),
     )
     try:
         assert await shim(home, START) == (0, STARTED, "")
@@ -554,7 +599,13 @@ async def test_a_finished_turn_has_its_session_named_and_the_name_is_handed_to_c
     names = Names()
     given: list[Entry] = []
     registry = new_sessions(clock=VirtualClock())
-    runner = await serve_hooks(home, registry, names, given.append, Reader(registry, Tails(registry), registry.apply))
+    runner = await serve_hooks(
+        home,
+        registry,
+        hook_answers(
+            home, registry, names, given.append, Reader(registry, Tails(registry), registry.apply), lambda: None
+        ),
+    )
     try:
         await shim(home, START)
         await shim(home, PROMPT)
@@ -586,7 +637,13 @@ async def test_a_name_set_since_hands_decided_one_is_not_overwritten_by_it(home:
     transcript.write_text('{"type":"custom-title","customTitle":"my thing","sessionId":"s"}\n')
     at = {"transcript_path": str(transcript)}
     registry = new_sessions(clock=VirtualClock())
-    runner = await serve_hooks(home, registry, names, given.append, Reader(registry, Tails(registry), registry.apply))
+    runner = await serve_hooks(
+        home,
+        registry,
+        hook_answers(
+            home, registry, names, given.append, Reader(registry, Tails(registry), registry.apply), lambda: None
+        ),
+    )
     try:
         await shim(home, {**START, **at})
         names.rename(SID, "naming fix", None)
@@ -607,7 +664,13 @@ async def test_a_name_is_not_given_over_a_title_that_cannot_be_read(home: Home, 
     # A directory where the transcript should be: reading the session's title fails.
     at = {"transcript_path": str(tmp_path)}
     registry = new_sessions(clock=VirtualClock())
-    runner = await serve_hooks(home, registry, names, given.append, Reader(registry, Tails(registry), registry.apply))
+    runner = await serve_hooks(
+        home,
+        registry,
+        hook_answers(
+            home, registry, names, given.append, Reader(registry, Tails(registry), registry.apply), lambda: None
+        ),
+    )
     try:
         await shim(home, {**START, **at})
         names.rename(SID, "naming fix", None)
@@ -623,7 +686,13 @@ async def test_a_name_is_not_given_over_a_title_that_cannot_be_read(home: Home, 
 async def test_a_turn_that_closed_on_no_reply_is_not_named(home: Home) -> None:
     names = Names()
     registry = new_sessions(clock=VirtualClock())
-    runner = await serve_hooks(home, registry, names, lambda _: None, Reader(registry, Tails(registry), registry.apply))
+    runner = await serve_hooks(
+        home,
+        registry,
+        hook_answers(
+            home, registry, names, lambda _: None, Reader(registry, Tails(registry), registry.apply), lambda: None
+        ),
+    )
     try:
         await shim(home, START)
         await shim(home, PROMPT)

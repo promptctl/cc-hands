@@ -1,0 +1,1722 @@
+"""A session host's sessions reach its hub: the wire both ends read, where a host's delivery stands, the hub's Listener
+and each host's Reporter over in-process connections, the enrollment a host is admitted on, and what a host's agent
+says of itself. Every party is in this process, on a VirtualClock: what carries their frames between two machines is
+tests/test_hostlink.py's."""
+
+import asyncio
+import io
+import json
+import os
+import stat
+import sys
+from collections import defaultdict
+from collections.abc import AsyncGenerator, Callable, Coroutine
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Literal, TypedDict, override
+
+import pytest
+from aiohttp import web
+from conftest import new_sessions
+from fakeparties import main_on_fakes
+from fakeprocesses import Running, processes
+
+from hands.core.bearer import bearer
+from hands.core.effects import Allow
+from hands.core.session import Membership, RequestId, SessionId
+from hands.core.standing import AtRest, Delegating, NotReported, ShellRunning, UnknownStatus
+from hands.core.status import UnknownReason
+from hands.daemon import exits, indicator, joining, restart
+from hands.daemon.hostrun import UNJOINED, Unstarted, host_here, resumed
+from hands.daemon.restart import RESTART_SIGNAL
+from hands.daemon.run import hosts_told, report_own, until_told
+from hands.daemon.starting import CannotStart, Failing, QuitKey, SettingsEdited, Stop
+from hands.sessions import audit, heartbeat
+from hands.sessions.audit import Entry
+from hands.sessions.channel import Ended, HostEnd, InProcess
+from hands.sessions.delivery import (
+    STOOD_SECONDS,
+    Admitted,
+    Connecting,
+    Delivery,
+    HubRestarting,
+    HubStopped,
+    NoAnswer,
+    NotAdmitted,
+    Reached,
+    Unreached,
+    delivered,
+    undelivered,
+)
+from hands.sessions.enrollment import (
+    HUB_PORT,
+    HubAddress,
+    Joined,
+    NotEnrolled,
+    Token,
+    UnreadEnrollment,
+    enroll,
+    enrolled,
+    hub_address,
+    hub_identity,
+    join_code,
+    own_host,
+    parsed_join_code,
+    read_joined,
+    unenroll,
+    write_joined,
+)
+from hands.sessions.files import place_new
+from hands.sessions.home import Home
+from hands.sessions.hostlink import unadmitted
+from hands.sessions.hostlistener import (
+    ConnectionId,
+    Enrolled,
+    HostOrder,
+    HostReport,
+    Listener,
+    Malformed,
+    RecordedReports,
+    Unenrolled,
+    Unread,
+)
+from hands.sessions.hostreport import (
+    AtWork,
+    CloseCode,
+    Closed,
+    Closing,
+    HeldDialog,
+    HostName,
+    HostSession,
+    HostSnapshot,
+    SessionEnded,
+    SessionUpdate,
+    StatusDialog,
+    UnknownStanding,
+    WireStanding,
+    closed_by,
+    decoded,
+    dropped,
+    encoded,
+    host_name,
+)
+from hands.sessions.membership import write_membership
+from hands.sessions.names import Unnamed
+from hands.sessions.payload import Rejected
+from hands.sessions.reader import Reader
+from hands.sessions.registry import Sessions
+from hands.sessions.reporter import RETRY_SECONDS, Connect, Delivering, Reporter, keep_reporting
+from hands.sessions.server import HookAnswers, hook_answers
+from hands.sessions.shim import Unreached as Unanswering
+from hands.sessions.shim import unreached
+from hands.sessions.tail import Tails
+from hands.sessions.wide import WideEvent, begun, unit
+from hands.tasks import cancel_and_wait
+from hands.virtualclock import VirtualClock
+
+HUB = HostName("hub")
+A = HostName("studio")
+B = HostName("laptop")
+# How often each Reporter reads its sessions again with no change told, and the Listener rereads its store.
+PERIOD = 2.0
+AT = datetime(2026, 11, 29, 9, 0, tzinfo=UTC)
+LATER = AT + timedelta(seconds=30)
+# The hub the host agents of these tests report to, as their heartbeats name it.
+JOINED_AT = str(HubAddress("hub.local", HUB_PORT))
+FIRST = SessionId("0f1e2d3c-aaaa-bbbb-cccc-00000000000a")
+SECOND = SessionId("0f1e2d3c-aaaa-bbbb-cccc-00000000000b")
+# The id a host names a connection by, as Clock.uuid mints it.
+CONNECTION = "0" * 32
+TOOL_INPUT: dict[str, object] = {"command": "rm -r build"}
+ASK: dict[str, object] = {"tool_name": "Bash", "tool_input": TOOL_INPUT, "permission_suggestions": []}
+
+
+def session_id(n: int) -> SessionId:
+    return SessionId(f"0f1e2d3c-aaaa-bbbb-cccc-{n:012d}")
+
+
+# ---- the wire
+
+
+EVERY_STANDING: tuple[WireStanding, ...] = (
+    HeldDialog("permission", RequestId("r1")),
+    HeldDialog("question", RequestId("r2")),
+    HeldDialog("plan", RequestId("r3")),
+    StatusDialog("permission prompt"),
+    StatusDialog("input needed"),
+    StatusDialog(UnknownReason("asleep at the wheel")),
+    AtWork(),
+    Delegating(2),
+    ShellRunning(),
+    AtRest(),
+    NotReported(),
+    UnknownStatus("napping"),
+    UnknownStanding("dreaming"),
+)
+
+
+def test_what_a_host_sends_its_hub_reads_as_it_was_sent_whatever_each_session_stands_at() -> None:
+    # Equality is the criterion: the two ends of one wire must agree, on every field of every session.
+    sessions = tuple(
+        HostSession(session_id(n), Path(f"/code/{n}"), None if n % 2 else f"session {n}", standing)
+        for n, standing in enumerate(EVERY_STANDING)
+    )
+    for message in (HostSnapshot(sessions), HostSnapshot(()), *map(SessionUpdate, sessions), SessionEnded(FIRST)):
+        assert decoded(encoded(message)) == message
+
+
+def test_a_standing_a_newer_hands_reports_is_read_as_unknown_by_its_kind_and_its_session_kept() -> None:
+    frame = json.dumps(
+        {
+            "kind": "update",
+            "session": {
+                "session_id": FIRST,
+                "cwd": "/code/a",
+                "name": None,
+                "standing": {"kind": "at-a-whiteboard", "with": 3},
+            },
+        }
+    )
+    assert decoded(frame) == SessionUpdate(
+        HostSession(FIRST, Path("/code/a"), None, UnknownStanding("at-a-whiteboard"))
+    )
+
+
+SESSION = {"session_id": FIRST, "cwd": "/code/a", "name": None, "standing": {"kind": "at-rest"}}
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "not JSON",
+        json.dumps({"kind": "rumour"}),
+        json.dumps({"kind": "snapshot", "sessions": [SESSION, SESSION]}),
+        json.dumps({"kind": "update", "session": {**SESSION, "cwd": ""}}),
+        json.dumps({"kind": "update", "session": {**SESSION, "session_id": "not a session"}}),
+        json.dumps(
+            {
+                "kind": "update",
+                "session": {**SESSION, "standing": {"kind": "held-dialog", "asks": "permission", "request": ""}},
+            }
+        ),
+        json.dumps(
+            {
+                "kind": "update",
+                "session": {**SESSION, "standing": {"kind": "held-dialog", "asks": "a raise", "request": "r1"}},
+            }
+        ),
+        json.dumps({"kind": "update", "session": {**SESSION, "standing": {"kind": "delegating", "agents": 0}}}),
+        json.dumps({"kind": "update", "session": {**SESSION, "standing": {"kind": ""}}}),
+        json.dumps({"kind": "ended"}),
+    ],
+    ids=[
+        "not JSON",
+        "an unknown kind",
+        "a session twice",
+        "no cwd",
+        "a bad id",
+        "a held dialog naming no request",
+        "a held dialog asking for no answer",
+        "delegating to no one",
+        "a standing of no kind",
+        "an end naming no session",
+    ],
+)
+def test_a_frame_not_in_the_wires_shape_is_rejected_whole(frame: str) -> None:
+    with pytest.raises(Rejected):
+        _ = decoded(frame)
+
+
+def test_a_closes_words_are_cut_to_what_one_close_frame_carries_on_a_character() -> None:
+    cut = Closing(CloseCode.INTERNAL_ERROR, "é" * 100).reason
+    assert len(cut.encode()) <= 123
+    assert cut == "é" * 61
+
+
+# ---- where delivery stands
+
+
+@pytest.mark.parametrize(
+    ("before", "seen", "after"),
+    [
+        (Connecting(), Admitted(), Reached(LATER, LATER)),
+        # Reached, while what it ends began when the hub was first unreached.
+        (Unreached("refused", AT), Admitted(), Reached(LATER, AT)),
+        (HubStopped(AT), Admitted(), Reached(LATER, LATER)),
+        (Connecting(), NoAnswer("nothing answered"), Unreached("nothing answered", LATER)),
+        (Reached(AT, AT), NotAdmitted("refused"), Unreached("refused", LATER)),
+        # Unreached since it first failed, saying why it failed last.
+        (Unreached("refused", AT), NoAnswer("nothing answered"), Unreached("nothing answered", AT)),
+        # A hub that said it stopped answers nothing until it starts again, and is still taken to be off.
+        (HubStopped(AT), NoAnswer("nothing answered"), HubStopped(AT)),
+        (HubStopped(AT), NotAdmitted("refused"), Unreached("refused", LATER)),
+        # A hub that said it is starting again answers nothing while it starts, for as long as a start takes at most.
+        (
+            HubRestarting(LATER - timedelta(seconds=29)),
+            NoAnswer("nothing answered"),
+            HubRestarting(LATER - timedelta(seconds=29)),
+        ),
+        (
+            HubRestarting(AT),
+            NoAnswer("nothing answered"),
+            Unreached("the hub said it was starting again, and has not for 30s: nothing answered", AT),
+        ),
+        (HubRestarting(AT), Admitted(), Reached(LATER, LATER)),
+        (HubRestarting(AT), NotAdmitted("refused"), Unreached("refused", LATER)),
+        (Reached(AT, AT), Closed(CloseCode.STOPPED, "the hub stopped"), HubStopped(LATER)),
+        (Reached(AT, AT), Closed(CloseCode.RESTARTING, "the hub is starting again"), HubRestarting(LATER)),
+        (Reached(AT, AT), Closed(CloseCode.REFUSED, "no key"), Unreached("the hub refused to start: no key", LATER)),
+        (
+            Reached(AT, AT),
+            Closed(CloseCode.UNENROLLED, "removed"),
+            Unreached("the hub ended this host's connection: removed", LATER),
+        ),
+        (
+            Reached(AT, AT),
+            Closed(CloseCode.REPLACED, "replaced"),
+            Unreached(
+                "another connection as this host replaced this one, as a second machine joined with its code would: replaced",
+                LATER,
+            ),
+        ),
+        (
+            Reached(AT, AT),
+            Closed(CloseCode.INVALID_FRAME_PAYLOAD_DATA, "no cwd"),
+            Unreached("the hub could not read what this host sent: no cwd", LATER),
+        ),
+        (
+            Reached(AT, AT),
+            Closed(CloseCode.UNSUPPORTED_DATA, "a hub sends this host nothing to read"),
+            Unreached("a hub sends this host nothing to read", LATER),
+        ),
+        (
+            Reached(AT, AT),
+            Closed(CloseCode.INTERNAL_ERROR, "RuntimeError: boom"),
+            Unreached("the hub failed: RuntimeError: boom", LATER),
+        ),
+        (
+            Reached(AT, AT),
+            Closed(CloseCode.GOING_AWAY, "shutting down"),
+            Unreached("the hub went away: shutting down", LATER),
+        ),
+        # [LAW:no-silent-failure] a close of a newer hands is said by its number, and never taken for one this hands knows.
+        (
+            Reached(AT, AT),
+            Closed(4999, "a newer close"),
+            Unreached(
+                "the hub closed this host's connection with a code this hands does not know (4999): a newer close",
+                LATER,
+            ),
+        ),
+        # A connection that stood, and dropped, is made again: only an attempt that fails says the hub is unreached.
+        (
+            Reached(LATER - timedelta(seconds=STOOD_SECONDS), LATER - timedelta(seconds=STOOD_SECONDS)),
+            dropped("the network went away"),
+            Connecting(),
+        ),
+        # [LAW:no-silent-failure] one that drops sooner never delivered, and is an attempt that failed.
+        (
+            Reached(LATER - timedelta(seconds=19), LATER - timedelta(seconds=19)),
+            dropped("the network went away"),
+            Unreached(
+                "the connection the hub admitted dropped before it stood 20s: the network went away",
+                LATER - timedelta(seconds=19),
+            ),
+        ),
+        # One admitted as the hub was unreached, which drops as soon, ends nothing: the hub is unreached since it first was,
+        # however many connections it admits and drops.
+        (
+            Reached(LATER - timedelta(seconds=19), AT),
+            dropped("the network went away"),
+            Unreached("the connection the hub admitted dropped before it stood 20s: the network went away", AT),
+        ),
+    ],
+)
+def test_delivery_moves_on_each_attempt_and_each_connections_end(
+    before: Delivery, seen: Admitted | NotAdmitted | NoAnswer | Closed, after: Delivery
+) -> None:
+    assert delivered(before, seen, LATER) == after
+
+
+def test_only_a_hub_unreached_leaves_a_hook_undelivered() -> None:
+    each = (Connecting(), Reached(AT, AT), HubStopped(AT), HubRestarting(AT), Unreached("refused", AT))
+    assert [undelivered(delivery) for delivery in each] == [None, None, None, None, "refused"]
+
+
+# ---- the parties
+
+
+@dataclass
+class Heard:
+    """HostReports holding what the Listener handed it, in the hub's order, and waking whoever waits on it."""
+
+    reports: list[HostReport] = field(default_factory=list[HostReport])
+    losses: list[tuple[HostName, int, Closed]] = field(default_factory=list[tuple[HostName, int, Closed]])
+    _told: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def reported(self, report: HostReport) -> None:
+        self.reports.append(report)
+        self._told.set()
+
+    def lost(self, host: HostName, epoch: int, closed: Closed) -> None:
+        self.losses.append((host, epoch, closed))
+        self._told.set()
+
+    async def until(self, holds: Callable[[], bool]) -> None:
+        """Once `holds` does, as what the Listener hands it changes: one that never does is ended by the suite's timeout."""
+        while not holds():
+            self._told.clear()
+            await self._told.wait()
+
+    def standing(self, host: HostName) -> dict[SessionId, HostSession]:
+        """What the hub holds of `host`: its latest snapshot, and what came after it, in the hub's order."""
+        held: dict[SessionId, HostSession] = {}
+        for report in sorted((each for each in self.reports if each.host == host), key=lambda each: each.order):
+            match report.message:
+                case HostSnapshot(sessions=sessions):
+                    held = {each.id: each for each in sessions}
+                case SessionUpdate(session=session):
+                    held[session.id] = session
+                case SessionEnded(session=ended):
+                    del held[ended]
+        return held
+
+    def orders(self, host: HostName) -> list[HostOrder]:
+        return [each.order for each in self.reports if each.host == host]
+
+
+class Hub:
+    """The hub's Listener over a store in `root`, and the connections its hosts make to it, each in this process."""
+
+    def __init__(self, root: Path, clock: VirtualClock) -> None:
+        root.mkdir(parents=True)
+        self.home = Home(root)
+        self.clock = clock
+        self.heard = Heard()
+        self.entries: list[Entry] = []
+        self.listener = Listener(HUB, enrolled(self.home), self.heard, clock, self.entries.append)
+        self.channels: defaultdict[HostName, list[InProcess]] = defaultdict(list)
+        self.serving: list[asyncio.Future[None]] = []
+        # Whether anything answers at the hub's address: a hub that stopped answers nothing.
+        self.up = True
+
+    def enroll(self, host: HostName) -> Token:
+        return enroll(self.clock, self.home, host, HUB)
+
+    def connect(self, host: HostName, token: str) -> Connect:
+        """How `host` reaches this hub on `token`: refused before any frame where the Listener admits it on none, as
+        the hub's server refuses it before the upgrade, telling it nothing of why."""
+
+        async def connected(connection: str) -> HostEnd | NotAdmitted | NoAnswer:
+            if not self.up:
+                return NoAnswer("nothing answered at the hub")
+            match self.listener.admits(host, bearer(token), connection):
+                case Enrolled() as admitted:
+                    channel = InProcess()
+                    self.channels[host].append(channel)
+                    self.serving.append(asyncio.ensure_future(self.listener.serve(admitted, channel.hub)))
+                    return channel.host
+                case _:
+                    return NotAdmitted(f"the hub refused {host}")
+
+        return connected
+
+
+@dataclass
+class Peer:
+    """A host's session parts as its agent composes them (hands.daemon.hostrun), with no hook server: each hook is
+    posted to `answers` as the server hands it on."""
+
+    home: Home
+    sessions: Sessions
+    answers: HookAnswers
+    reporter: Reporter
+    delivering: Delivering
+    # Set by the registry as it changes, as the Reporter is woken by it.
+    changed: asyncio.Event
+
+    async def stands(self, session: SessionId, holds: Callable[[WireStanding], bool]) -> WireStanding:
+        """How `session` stands once `holds` of it, as the registry changes: one that never does is ended by the suite's
+        timeout."""
+        while not holds(standing := self.reporter.standing()[session].standing):
+            self.changed.clear()
+            await self.changed.wait()
+        return standing
+
+    def joined(self, session: SessionId, n: int) -> Membership:
+        """A session the shim recorded, as it does before it posts the session's first hook."""
+        membership = Membership(
+            session, pid=4000 + n, cwd=Path(f"/code/{n}"), transcript=self.home.root / f"{session}.jsonl"
+        )
+        write_membership(self.home, membership)
+        return membership
+
+    async def hooked(self, membership: Membership, event: str, **fields: object) -> web.Response:
+        body = {
+            "session_id": membership.id,
+            "transcript_path": str(membership.transcript),
+            "cwd": str(membership.cwd),
+            "hook_event_name": event,
+            **fields,
+        }
+        posted = json.dumps(body).encode()
+
+        async def read() -> bytes:
+            return posted
+
+        return await self.answers(read)
+
+    async def started(self, session: SessionId, n: int) -> Membership:
+        membership = self.joined(session, n)
+        response = await self.hooked(membership, "SessionStart", source="startup")
+        assert response.status in (204, 503), response.text
+        return membership
+
+
+# Where a host's delivery starts: trying to reach the hub.
+CONNECTING = Connecting()
+
+
+def peer(root: Path, clock: VirtualClock, delivery: Delivery = CONNECTING) -> Peer:
+    root.mkdir(parents=True)
+    home = Home(root)
+    changed = asyncio.Event()
+    sessions = new_sessions(
+        clock=clock, changed=changed.set, story_sink=lambda _story: None, heard_sink=lambda _heard: None
+    )
+    delivering = Delivering(clock, delivery)
+    reader = Reader(sessions, Tails(sessions), sessions.apply)
+    answers = hook_answers(home, sessions, Unnamed(), lambda _: None, reader, lambda: undelivered(delivering.now))
+    return Peer(home, sessions, answers, Reporter(sessions, changed, clock, PERIOD), delivering, changed)
+
+
+@asynccontextmanager
+async def running(hub: Hub, *started: Coroutine[object, object, object]) -> AsyncGenerator[None]:
+    """Each of `started` running for as long as the block, then cancelled with every connection the hub serves."""
+    tasks = [asyncio.ensure_future(each) for each in started]
+    try:
+        yield
+    finally:
+        await cancel_and_wait(*tasks, *hub.serving)
+
+
+def reporting(hub: Hub, host: Peer, name: HostName, token: str) -> Coroutine[object, object, None]:
+    return keep_reporting(hub.connect(name, token), host.reporter, host.delivering, hub.clock, lambda _: None)
+
+
+# ---- what reaches the hub
+
+
+async def test_each_hosts_sessions_reach_the_hub_as_that_hosts_the_hubs_own_among_them(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    a, b, own = peer(tmp_path / "a", clock), peer(tmp_path / "b", clock), peer(tmp_path / "own", clock)
+    # Each started before its host connects: the first snapshot holds it.
+    await a.started(FIRST, 1)
+    await b.started(SECOND, 2)
+    await own.started(session_id(3), 3)
+    async with running(
+        hub,
+        reporting(hub, a, A, hub.enroll(A)),
+        reporting(hub, b, B, hub.enroll(B)),
+        report_own(hub.listener, own.reporter),
+    ):
+        await hub.heard.until(
+            lambda: all(
+                hub.heard.standing(name) == host.reporter.standing() != {}
+                for name, host in ((A, a), (B, b), (HUB, own))
+            )
+        )
+        assert [(name, list(hub.heard.standing(name))) for name in (A, B, HUB)] == [
+            (A, [FIRST]),
+            (B, [SECOND]),
+            (HUB, [session_id(3)]),
+        ]
+        assert hub.heard.standing(A)[FIRST].cwd == Path("/code/1")
+        # One epoch for each connection, the hub's own among them, and each one's snapshot first.
+        orders = [order for name in (A, B, HUB) for order in hub.heard.orders(name)]
+        assert sorted(order.epoch for order in orders) == [1, 2, 3]
+        assert {order.n for order in orders} == {0}
+        assert all(isinstance(report.message, HostSnapshot) for report in hub.heard.reports)
+        assert (a.delivering.now, b.delivering.now) == (
+            Reached(clock.wall(), clock.wall()),
+            Reached(clock.wall(), clock.wall()),
+        )
+
+
+async def test_a_hook_held_at_a_dialog_reaches_the_hub_as_held_and_answering_it_at_the_keyboard_lets_it_go(
+    tmp_path: Path,
+) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    a = peer(tmp_path / "a", clock)
+    membership = await a.started(FIRST, 1)
+    async with running(hub, reporting(hub, a, A, hub.enroll(A))):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        asking = asyncio.ensure_future(a.hooked(membership, "PermissionRequest", **ASK))
+        await hub.heard.until(lambda: isinstance(hub.heard.standing(A)[FIRST].standing, HeldDialog))
+        held = hub.heard.standing(A)[FIRST].standing
+        assert isinstance(held, HeldDialog)
+        assert held.asks == "permission"
+        # The request an answer from the hub would name is the one the host holds.
+        assert held == a.reporter.standing()[FIRST].standing
+        # Answered at the dialog: the tool it asked to run ran.
+        ran = await a.hooked(membership, "PostToolUse", tool_name="Bash", tool_input=TOOL_INPUT, tool_response={})
+        assert ran.status == 204
+        assert (await asking).status == 204
+        await hub.heard.until(lambda: not isinstance(hub.heard.standing(A)[FIRST].standing, HeldDialog))
+        assert hub.heard.standing(A) == a.reporter.standing()
+
+
+async def test_a_session_renamed_reaches_the_hub_with_its_new_name_alone_within_a_period(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    a = peer(tmp_path / "a", clock)
+    membership = await a.started(FIRST, 1)
+    async with running(hub, reporting(hub, a, A, hub.enroll(A))):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        before = hub.heard.standing(A)[FIRST]
+        # `/rename`, which changes nothing the registry holds: the Reporter reads it at its next period.
+        # Written compact, as Claude Code writes its records: a title is found by its bytes before it is parsed.
+        _ = membership.transcript.write_text(
+            json.dumps(
+                {"type": "custom-title", "customTitle": "fix the build", "sessionId": FIRST}, separators=(",", ":")
+            )
+            + "\n"
+        )
+        await clock.scheduled(clock.at + PERIOD)
+        clock.advance(PERIOD)
+        await hub.heard.until(lambda: hub.heard.standing(A)[FIRST].name is not None)
+        assert hub.heard.standing(A)[FIRST] == replace(before, name="fix the build")
+        assert isinstance(hub.heard.reports[-1].message, SessionUpdate)
+
+
+async def test_a_session_that_ends_on_its_host_ends_at_the_hub(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    a = peer(tmp_path / "a", clock)
+    membership = await a.started(FIRST, 1)
+    async with running(hub, reporting(hub, a, A, hub.enroll(A))):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        await a.hooked(membership, "SessionEnd", reason="exit")
+        await hub.heard.until(lambda: FIRST not in hub.heard.standing(A))
+        assert hub.heard.reports[-1].message == SessionEnded(FIRST)
+
+
+async def test_a_dropped_connection_is_made_again_a_retry_later_and_starts_from_a_snapshot_of_then(
+    tmp_path: Path,
+) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    a = peer(tmp_path / "a", clock)
+    await a.started(FIRST, 1)
+    async with running(hub, reporting(hub, a, A, hub.enroll(A))):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        # A connection that stood before it dropped, as one that delivered does.
+        clock.advance(STOOD_SECONDS)
+        hub.channels[A][0].drop("the network went away")
+        await a.started(SECOND, 2)
+        await clock.sleeping(clock.at + RETRY_SECONDS)
+        # Still connecting as it waits: a drop says nothing of the hub until an attempt fails.
+        assert (a.delivering.now, len(hub.channels[A])) == (Connecting(), 1)
+        clock.advance(RETRY_SECONDS)
+        await hub.heard.until(lambda: len(hub.channels[A]) == 2 and SECOND in hub.heard.standing(A))
+        # Lost on its epoch; the next connection's reports are of a later one, its snapshot first.
+        assert hub.heard.losses == [(A, 1, dropped("the network went away"))]
+        later = [report for report in hub.heard.reports if report.order.epoch == 2]
+        assert later[0].order == HostOrder(2, 0)
+        assert isinstance(later[0].message, HostSnapshot)
+        assert hub.heard.standing(A) == a.reporter.standing()
+        assert a.delivering.now == Reached(clock.wall(), clock.wall())
+
+
+@dataclass
+class Stalling:
+    """A host's end that sends its first frame and stalls on every one after, until it is dropped: a connection whose far
+    end stopped reading."""
+
+    sent: list[str] = field(default_factory=list[str])
+    opened: asyncio.Event = field(default_factory=asyncio.Event)
+    stalled: asyncio.Event = field(default_factory=asyncio.Event)
+    _ended: asyncio.Future[Closed] = field(default_factory=lambda: asyncio.get_running_loop().create_future())
+
+    async def send(self, frame: str) -> None:
+        if self.sent:
+            self.stalled.set()
+            raise Ended(await asyncio.shield(self._ended))
+        self.sent.append(frame)
+        self.opened.set()
+
+    async def ended(self) -> Closed:
+        return await asyncio.shield(self._ended)
+
+    async def close(self, closing: Closing) -> None:
+        if not self._ended.done():
+            self._ended.set_result(closed_by(closing))
+
+    def drop(self) -> None:
+        self._ended.set_result(dropped("stalled"))
+
+
+async def test_a_connection_that_ends_while_a_change_is_unsent_says_how_far_behind_it_left_the_hub(
+    tmp_path: Path,
+) -> None:
+    clock = VirtualClock()
+    a = peer(tmp_path / "a", clock)
+    await a.started(FIRST, 1)
+    channel = Stalling()
+    reporting = asyncio.ensure_future(a.reporter.report(channel))
+    try:
+        await channel.opened.wait()
+        # [LAW:no-ambient-temporal-coupling] the end comes while the update is being sent, forced by the stall.
+        await a.started(SECOND, 2)
+        await channel.stalled.wait()
+        channel.drop()
+        reported = await reporting
+    finally:
+        await cancel_and_wait(reporting)
+    assert decoded(channel.sent[0]) == HostSnapshot((a.reporter.standing()[FIRST],))
+    assert (reported.closed, reported.behind) == (dropped("stalled"), 1)
+
+
+# What a hub answers one attempt with: nothing, a refusal, or a connection it admits and ends at once, replaced by
+# another machine's under the same name or as it stops, or that drops as it is made.
+Answer = Literal["nothing", "refused", "replaced", "dropped", "stopped"]
+
+
+@dataclass
+class Scripted:
+    """A hub that answers each attempt as `answers` says, in order."""
+
+    answers: list[Answer]
+
+    async def __call__(self, _connection: str) -> HostEnd | NotAdmitted | NoAnswer:
+        match self.answers.pop(0):
+            case "nothing":
+                return NoAnswer("nothing answered")
+            case "refused":
+                return NotAdmitted("the hub refused studio")
+            case "replaced":
+                return await ended_at_once(
+                    Closing(CloseCode.REPLACED, "a later connection from this host replaced this one")
+                )
+            case "dropped":
+                channel = InProcess()
+                channel.drop("the network went away")
+                return channel.host
+            case "stopped":
+                return await ended_at_once(Closing(CloseCode.STOPPED, "the hub stopped"))
+
+
+async def ended_at_once(closing: Closing) -> HostEnd:
+    """A host's end of a connection its hub ended as it admitted it."""
+    channel = InProcess()
+    await channel.hub.close(closing)
+    return channel.host
+
+
+async def test_attempts_that_fail_wait_twice_as_long_each_to_a_bound_and_only_one_the_hub_ended_well_waits_the_least_again(
+    tmp_path: Path,
+) -> None:
+    clock = VirtualClock(AT)
+    a = peer(tmp_path / "a", clock)
+    # A connection replaced or dropped as it opens is a failure, backed off as one: two machines joined as one host, or
+    # a path that drops each connection, reach the hub less and less often, rather than at once forever.
+    answers: list[Answer] = [
+        "nothing",
+        "nothing",
+        "nothing",
+        "refused",
+        "refused",
+        "refused",
+        "replaced",
+        "dropped",
+        "stopped",
+        "nothing",
+    ]
+    hub = Scripted(answers)
+    entries: list[Entry] = []
+    reporting = asyncio.ensure_future(keep_reporting(hub, a.reporter, a.delivering, clock, entries.append))
+    try:
+        # [LAW:dataflow-not-control-flow] every attempt is followed by its wait, an admitted one's among them.
+        for wait in (1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0, 1.0):
+            await clock.sleeping(clock.at + wait)
+            clock.advance(wait)
+        await clock.sleeping(clock.at + 2.0)
+    finally:
+        await cancel_and_wait(reporting)
+    assert hub.answers == []
+    # [LAW:nothing-unseen] each attempt is an event, failed as the hub stops being reached and again as why changes alone.
+    attempts = [each for each in events(entries) if each.event == "host.connection"]
+    replaced = "another connection as this host replaced this one, as a second machine joined with its code would: a later connection from this host replaced this one"
+    dropped_early = "the connection the hub admitted dropped before it stood 20s: the network went away"
+    assert [each.error for each in attempts] == [
+        "nothing answered",
+        None,
+        None,
+        "the hub refused studio",
+        None,
+        None,
+        replaced,
+        dropped_early,
+        None,
+        None,
+    ]
+
+
+@dataclass
+class Breaking(HostEnd):
+    """A host's end whose every send raises: a fault in the host's own agent, which the hub is told of as it closes."""
+
+    closed: list[Closed] = field(default_factory=list[Closed])
+    _ended: asyncio.Future[Closed] = field(default_factory=lambda: asyncio.get_running_loop().create_future())
+
+    @override
+    async def send(self, frame: str) -> None:
+        raise RuntimeError("boom")
+
+    @override
+    async def ended(self) -> Closed:
+        return await asyncio.shield(self._ended)
+
+    @override
+    async def close(self, closing: Closing) -> None:
+        self.closed.append(closed_by(closing))
+
+
+async def test_a_host_agent_that_stops_or_fails_tells_its_hub_which_as_it_ends(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    a = peer(tmp_path / "a", clock)
+    agent = asyncio.ensure_future(reporting(hub, a, A, hub.enroll(A)))
+    try:
+        await hub.heard.until(lambda: hub.heard.reports != [])
+    finally:
+        await cancel_and_wait(agent)
+    await hub.heard.until(lambda: hub.heard.losses != [])
+    await cancel_and_wait(*hub.serving)
+    assert hub.heard.losses == [(A, 1, Closed(CloseCode.GOING_AWAY, "the host's agent stopped"))]
+    breaking = Breaking()
+
+    async def connect(_connection: str) -> Breaking:
+        return breaking
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await keep_reporting(connect, a.reporter, a.delivering, clock, lambda _: None)
+    assert breaking.closed == [Closed(CloseCode.INTERNAL_ERROR, "the host's agent failed: RuntimeError: boom")]
+
+
+# ---- who is admitted
+
+
+async def test_a_host_the_hub_does_not_hold_or_holds_on_another_token_is_refused_before_any_frame(
+    tmp_path: Path,
+) -> None:
+    clock = VirtualClock(AT)
+    hub = Hub(tmp_path / "hub", clock)
+    _ = hub.enroll(A)
+    stranger, impostor = peer(tmp_path / "c", clock), peer(tmp_path / "a", clock)
+    membership = await stranger.started(FIRST, 1)
+    async with running(
+        hub, reporting(hub, stranger, HostName("cellar"), "made up"), reporting(hub, impostor, A, "not its token")
+    ):
+        await clock.sleeping(1.0, count=2)
+        assert (hub.heard.reports, dict(hub.channels)) == ([], {})
+        assert (stranger.delivering.now, impostor.delivering.now) == (
+            Unreached("the hub refused cellar", AT),
+            Unreached("the hub refused studio", AT),
+        )
+        # [LAW:no-silent-failure] what the host hears and cannot pass on, its sessions are told.
+        refused = await stranger.hooked(
+            membership, "PostToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_response={}
+        )
+        assert (refused.status, refused.text) == (503, "the hub refused cellar")
+
+
+def test_the_hubs_own_name_is_never_admitted_whatever_its_store_holds(tmp_path: Path) -> None:
+    hub_home = Home(tmp_path)
+    with pytest.raises(Rejected, match="this hub's own name"):
+        _ = enroll(VirtualClock(), hub_home, HUB, HUB)
+    hub_home.hosts.mkdir()
+    _ = (hub_home.hosts / "hub.token").write_text("planted")
+    listener = Listener(HUB, enrolled(hub_home), Heard(), VirtualClock(), lambda _: None)
+    assert isinstance(listener.admits(HUB, bearer("planted"), CONNECTION), Unenrolled)
+
+
+def test_each_refusal_says_whose_fault_it_is_on_an_event_of_its_own_which_never_carries_the_token(
+    tmp_path: Path,
+) -> None:
+    hub_home = Home(tmp_path)
+    token = enroll(VirtualClock(), hub_home, A, HUB)
+    entries: list[Entry] = []
+    listener = Listener(HUB, enrolled(hub_home), Heard(), VirtualClock(), entries.append)
+    asked = [
+        ("two words", bearer(token), CONNECTION),
+        (A, bearer(token), "unnamed"),
+        (B, bearer(token), CONNECTION),
+        (A, "", CONNECTION),
+        (A, bearer("not its token"), CONNECTION),
+    ]
+    assert [type(listener.admits(*each)) for each in asked] == [
+        Malformed,
+        Malformed,
+        Unenrolled,
+        Unenrolled,
+        Unenrolled,
+    ]
+    with pytest.raises(Rejected) as unnamed:
+        _ = host_name("two words")
+    assert [event.facts["refused"] for event in events(entries)] == [
+        str(unnamed.value),
+        "a host names each connection in Hands-Connection, by 32 lowercase hex digits",
+        "no host is enrolled at this hub as laptop",
+        "the request carries no Authorization",
+        "studio is enrolled at this hub on another token",
+    ]
+    assert all(token not in str(event.facts) for event in events(entries))
+    # A store the hub cannot read is the hub's fault, said as its own, and never taken for a host it does not hold.
+    _ = (hub_home.hosts / "studio.token").write_bytes(b"\xff")
+    assert isinstance(listener.admits(A, bearer(token), CONNECTION), Unread)
+    # An admission is no event of its own: the connection it opens is one.
+    _ = (hub_home.hosts / "studio.token").write_text(token)
+    assert (listener.admits(A, bearer(token), CONNECTION), len(events(entries))) == (
+        Enrolled(A, token, ConnectionId(CONNECTION)),
+        6,
+    )
+
+
+def events(entries: list[Entry]) -> list[WideEvent]:
+    return [each for each in entries if isinstance(each, WideEvent)]
+
+
+async def test_a_host_unenrolled_while_connected_and_quiet_is_closed_within_a_period_and_refused_again(
+    tmp_path: Path,
+) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    a = peer(tmp_path / "a", clock)
+    async with running(hub, reporting(hub, a, A, hub.enroll(A)), hub.listener.keep_admitting(PERIOD)):
+        await hub.heard.until(lambda: hub.heard.orders(A) == [HostOrder(1, 0)])
+        assert unenroll(hub.home, A)
+        await clock.sleeping(PERIOD)
+        clock.advance(PERIOD)
+        await hub.heard.until(lambda: hub.heard.losses != [])
+        [(host, epoch, closed)] = hub.heard.losses
+        assert (host, epoch, closed.code) == (A, 1, CloseCode.UNENROLLED)
+        # Its next attempt, a retry later, is refused at the door.
+        await clock.sleeping(clock.at + 1.0)
+        clock.advance(1.0)
+        await clock.sleeping(clock.at + 2.0)
+        assert len(hub.channels[A]) == 1
+        # Unreached since its connection was closed, saying why its last attempt failed.
+        assert a.delivering.now == Unreached("the hub refused studio", clock.wall() - timedelta(seconds=1))
+
+
+async def test_a_host_whose_enrollment_the_hub_cannot_read_is_closed_as_the_hubs_failure_saying_why(
+    tmp_path: Path,
+) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    a = peer(tmp_path / "a", clock)
+    async with running(hub, reporting(hub, a, A, hub.enroll(A)), hub.listener.keep_admitting(PERIOD)):
+        await hub.heard.until(lambda: hub.heard.orders(A) == [HostOrder(1, 0)])
+        _ = (hub.home.hosts / "studio.token").write_bytes(b"\xff")
+        await clock.sleeping(PERIOD)
+        clock.advance(PERIOD)
+        await hub.heard.until(lambda: hub.heard.losses != [])
+        [(_, _, closed)] = hub.heard.losses
+        assert closed.code == CloseCode.INTERNAL_ERROR
+        assert closed.reason.startswith("the hub cannot read this host's enrollment: ")
+        # [LAW:nothing-unseen] the hub's own fault, found by the sweep, fails the connection's event as one found at its door does.
+        assert [(each.outcome, each.error) for each in events(hub.entries) if each.event == "host.connection"] == [
+            ("failed", closed.reason)
+        ]
+        await clock.sleeping(clock.at + RETRY_SECONDS)
+        assert a.delivering.now == Unreached(f"the hub failed: {closed.reason}", clock.wall())
+
+
+async def test_a_frame_the_hub_cannot_read_closes_its_connection_and_what_came_validly_before_it_stands() -> None:
+    snapshot = HostSnapshot((HostSession(FIRST, Path("/code/a"), None, AtRest()),))
+    update = SessionUpdate(HostSession(FIRST, Path("/code/a"), "named", AtWork()))
+    for bad in (
+        "not JSON",
+        json.dumps({"kind": "rumour"}),
+        json.dumps({"kind": "update", "session": {**SESSION, "cwd": ""}}),
+    ):
+        heard = Heard()
+        entries: list[Entry] = []
+        listener = Listener(HUB, lambda _: TOKEN, heard, VirtualClock(), entries.append)
+        channel = InProcess()
+        for frame in (encoded(snapshot), encoded(update), bad, encoded(SessionEnded(FIRST))):
+            await channel.host.send(frame)
+        await listener.serve(enrolled_as(CONNECTION), channel.hub)
+        closed = await channel.host.ended()
+        assert closed.code == CloseCode.INVALID_FRAME_PAYLOAD_DATA
+        assert [report.message for report in heard.reports] == [snapshot, update]
+        assert heard.losses == [(A, 1, closed)]
+        assert [(each.outcome, each.error) for each in events(entries) if each.event == "host.connection"] == [
+            ("failed", closed.reason)
+        ]
+
+
+TOKEN = Token("token")
+
+
+def enrolled_as(connection: str) -> Enrolled:
+    """Studio admitted on TOKEN, its connection named `connection`."""
+    return Enrolled(A, TOKEN, ConnectionId(connection))
+
+
+@dataclass
+class Frames:
+    """A hub's end that receives `frames`, then waits until it is closed: a host that sent them and nothing after."""
+
+    frames: list[str | bytes]
+    closed: asyncio.Future[Closed] = field(default_factory=lambda: asyncio.get_running_loop().create_future())
+
+    async def receive(self) -> str | bytes | Closed:
+        return self.frames.pop(0) if self.frames else await asyncio.shield(self.closed)
+
+    async def close(self, closing: Closing) -> None:
+        self.closed.set_result(closed_by(closing))
+
+
+@pytest.mark.parametrize(
+    "first",
+    [encoded(SessionEnded(FIRST)), encoded(HostSnapshot(())).encode()],
+    ids=["an end before any snapshot", "a binary frame"],
+)
+async def test_a_connection_whose_first_frame_is_no_snapshot_in_text_is_closed_unread(first: str | bytes) -> None:
+    heard = Heard()
+    listener = Listener(HUB, lambda _: TOKEN, heard, VirtualClock(), lambda _: None)
+    channel = Frames([first, encoded(HostSnapshot(()))])
+    await listener.serve(enrolled_as(CONNECTION), channel)
+    assert (channel.closed.result().code, heard.reports) == (CloseCode.INVALID_FRAME_PAYLOAD_DATA, [])
+
+
+async def test_a_later_connection_from_a_host_replaces_its_earlier_one() -> None:
+    heard = Heard()
+    listener = Listener(HUB, lambda _: TOKEN, heard, VirtualClock(), lambda _: None)
+    earlier, later = InProcess(), InProcess()
+    serving = [asyncio.ensure_future(listener.serve(enrolled_as("1" * 32), earlier.hub))]
+    try:
+        await earlier.host.send(encoded(HostSnapshot(())))
+        await heard.until(lambda: len(heard.reports) == 1)
+        serving.append(asyncio.ensure_future(listener.serve(enrolled_as("2" * 32), later.hub)))
+        await serving[0]
+        await later.host.close(Closing(CloseCode.GOING_AWAY, "the host's agent stopped"))
+        await serving[1]
+    finally:
+        await cancel_and_wait(*serving)
+    assert heard.losses == [
+        (A, 1, Closed(CloseCode.REPLACED, "a later connection from this host replaced this one")),
+        (A, 2, Closed(CloseCode.GOING_AWAY, "the host's agent stopped")),
+    ]
+
+
+async def test_a_connection_whose_reading_is_cancelled_is_lost_still_as_one_the_hub_stopped_reading() -> None:
+    heard = Heard()
+    listener = Listener(HUB, lambda _: TOKEN, heard, VirtualClock(), lambda _: None)
+    channel = InProcess()
+    serving = asyncio.ensure_future(listener.serve(enrolled_as(CONNECTION), channel.hub))
+    await channel.host.send(encoded(HostSnapshot(())))
+    await heard.until(lambda: heard.reports != [])
+    await cancel_and_wait(serving)
+    assert heard.losses == [(A, 1, dropped("the hub stopped reading this connection"))]
+
+
+async def test_a_connection_served_after_the_hub_ended_is_closed_as_every_other_was() -> None:
+    heard = Heard()
+    listener = Listener(HUB, lambda _: TOKEN, heard, VirtualClock(), lambda _: None)
+    await listener.close_all(Closing(CloseCode.STOPPED, "the hub stopped"))
+    channel = InProcess()
+    await listener.serve(enrolled_as(CONNECTION), channel.hub)
+    assert (await channel.host.ended(), heard.losses) == (
+        Closed(CloseCode.STOPPED, "the hub stopped"),
+        [(A, 1, Closed(CloseCode.STOPPED, "the hub stopped"))],
+    )
+
+
+@dataclass
+class Faulty(Heard):
+    """HostReports that raises on every report it is handed: a fault of the hub's own, past the Listener."""
+
+    @override
+    def reported(self, report: HostReport) -> None:
+        raise RuntimeError("boom")
+
+
+async def test_a_hub_whose_own_reading_of_a_connection_fails_tells_its_host_so_and_raises_on() -> None:
+    reports = Faulty()
+    entries: list[Entry] = []
+    listener = Listener(HUB, lambda _: TOKEN, reports, VirtualClock(), entries.append)
+    channel = InProcess()
+    await channel.host.send(encoded(HostSnapshot(())))
+    with pytest.raises(RuntimeError, match="boom"):
+        await listener.serve(enrolled_as(CONNECTION), channel.hub)
+    # [LAW:no-silent-failure] the host hears that the hub failed, never a drop it would make again at once.
+    closed = Closed(CloseCode.INTERNAL_ERROR, "RuntimeError: boom")
+    assert (await channel.host.ended(), reports.losses) == (closed, [(A, 1, closed)])
+    assert [(each.outcome, each.error) for each in events(entries) if each.event == "host.connection"] == [
+        ("failed", "RuntimeError: boom")
+    ]
+
+
+# ---- how the hub ends
+
+
+@pytest.mark.parametrize(
+    ("cause", "raised", "closed"),
+    [
+        (QuitKey(), None, Closed(CloseCode.STOPPED, "the hub stopped")),
+        (SettingsEdited(), None, Closed(CloseCode.RESTARTING, "the hub is starting again")),
+        (None, CannotStart("no key"), Closed(CloseCode.REFUSED, "no key")),
+        (Failing("the hosts' admission", CannotStart("no key")), None, Closed(CloseCode.REFUSED, "no key")),
+        (None, RuntimeError("boom"), Closed(CloseCode.INTERNAL_ERROR, "RuntimeError: boom")),
+        (
+            Failing("the hosts' admission", RuntimeError("boom")),
+            None,
+            Closed(CloseCode.INTERNAL_ERROR, "RuntimeError: boom"),
+        ),
+    ],
+    ids=["told to stop", "told to start again", "refused to start", "a task refused", "raised", "a task failed"],
+)
+async def test_each_host_is_told_as_the_hub_ends_whether_it_stopped_starts_again_refused_to_start_or_failed(
+    cause: QuitKey | SettingsEdited | Failing | None, raised: BaseException | None, closed: Closed
+) -> None:
+    heard = Heard()
+    listener = Listener(HUB, lambda _: NotEnrolled(), heard, VirtualClock(), lambda _: None)
+    channel = InProcess()
+    serving = asyncio.ensure_future(listener.serve_own(channel.hub))
+    await channel.host.send(encoded(HostSnapshot(())))
+    await heard.until(lambda: heard.reports != [])
+    stop = Stop()
+    if cause is not None:
+        stop.tell(cause)
+    try:
+        assert await hosts_told(listener, stop, None if raised is None else type(raised), raised, None) is False
+        assert await channel.host.ended() == closed
+    finally:
+        await cancel_and_wait(serving)
+
+
+async def test_a_host_told_its_hub_stopped_or_starts_again_is_silent_and_one_told_it_refused_to_start_is_not(
+    tmp_path: Path,
+) -> None:
+    for code, reason, delivery in (
+        (CloseCode.STOPPED, "the hub stopped", HubStopped),
+        (CloseCode.RESTARTING, "the hub is starting again", HubRestarting),
+        (CloseCode.REFUSED, "no key", Unreached),
+    ):
+        await closed_on(tmp_path / code.name, Closing(code, reason), delivery)
+
+
+async def closed_on(root: Path, closing: Closing, delivery: type[HubStopped | HubRestarting | Unreached]) -> None:
+    """A host whose hub closes on it with `closing` holds its delivery as `delivery`, and answers its hooks as silent
+    unless the hub refused it."""
+    clock = VirtualClock()
+    hub = Hub(root / "hub", clock)
+    a = peer(root / "a", clock)
+    membership = await a.started(FIRST, 1)
+    async with running(hub, reporting(hub, a, A, hub.enroll(A))):
+        await hub.heard.until(lambda: hub.heard.orders(A) != [])
+        # Gone as it closes: the attempt made after is answered by nothing.
+        hub.up = False
+        await hub.listener.close_all(closing)
+        await clock.sleeping(clock.at + RETRY_SECONDS)
+        assert isinstance(a.delivering.now, delivery)
+        answered = await a.hooked(
+            membership, "PostToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_response={}
+        )
+        assert answered.status == (503 if delivery is Unreached else 204)
+
+
+async def test_a_permission_decided_while_the_hub_is_unreached_is_still_answered_as_decided(tmp_path: Path) -> None:
+    a = peer(tmp_path / "a", VirtualClock(), Unreached("nothing answered", AT))
+    membership = await a.started(FIRST, 1)
+    asking = asyncio.ensure_future(a.hooked(membership, "PermissionRequest", **ASK))
+    try:
+        held = await a.stands(FIRST, lambda standing: isinstance(standing, HeldDialog))
+        assert isinstance(held, HeldDialog)
+        _ = a.sessions.answer(held.request, Allow())
+        answered = await asking
+    finally:
+        await cancel_and_wait(asking)
+    assert answered.status == 200
+    assert json.loads(answered.text or "")["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
+
+
+def test_a_host_refused_before_the_upgrade_reads_the_refusal_by_its_status_alone() -> None:
+    address = HubAddress("hub.local", HUB_PORT)
+    assert {status: unadmitted(address, status).why for status in (400, 401, 418)} == {
+        400: "the hub at hub.local:47617 could not read this host's request to connect: the two run versions of hands that connect differently",
+        401: (
+            "the hub at hub.local:47617 admits no host by this name on this host's token: the host was unenrolled there or enrolled again, which"
+            " `hands enroll` there and `hands join` here mend, or the hub cannot read its enrollment, as its own events say"
+        ),
+        418: "the hub at hub.local:47617 refused this host with a status this hands does not know (418)",
+    }
+
+
+async def test_the_hubs_own_reporting_ended_before_the_run_was_told_to_stop_is_raised_so_the_run_stops(
+    tmp_path: Path,
+) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    own = peer(tmp_path / "own", clock)
+    await own.started(FIRST, 1)
+    reporting = asyncio.ensure_future(
+        until_told(report_own(hub.listener, own.reporter), Stop(), "the hub's own host's reports")
+    )
+    try:
+        await hub.heard.until(lambda: hub.heard.reports != [])
+        # Ended by the hub's side alone, as a frame it could not read would end it, with nothing told to stop.
+        await hub.listener.close_all(Closing(CloseCode.INVALID_FRAME_PAYLOAD_DATA, "unreadable"))
+        with pytest.raises(RuntimeError, match="the hub's own host's reports ended without being told to stop"):
+            await reporting
+    finally:
+        await cancel_and_wait(reporting)
+
+
+# ---- enrollment
+
+
+def test_a_host_enrolled_joins_with_the_code_its_hub_prints_and_holds_its_token_where_only_its_user_reads_it(
+    tmp_path: Path,
+) -> None:
+    clock = VirtualClock()
+    hub, host = Home(tmp_path / "hub"), Home(tmp_path / "host")
+    token = enroll(clock, hub, A, HUB)
+    identity = hub_identity(clock, hub)
+    joined = Joined(hub_address("hub.local"), A, token, identity.certificate)
+    write_joined(host, parsed_join_code(join_code(joined).encode()))
+    assert read_joined(host) == joined
+    assert joined.address == HubAddress("hub.local", HUB_PORT)
+    assert (enrolled(hub)(A), enrolled(hub)(B)) == (token, NotEnrolled())
+    # The token admits the host, the identity holds the hub's key, and hub.json carries the token: each the user's alone.
+    assert {stat.S_IMODE(path.stat().st_mode) for path in (hub.hosts / "studio.token", identity.path, host.hub)} == {
+        0o600
+    }
+    # Made once: every host joined trusts that one.
+    assert hub_identity(clock, hub) == identity
+    assert identity.certificate == joined.certificate
+
+
+def test_a_host_is_enrolled_once_until_it_is_unenrolled(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Home(tmp_path)
+    first = enroll(clock, hub, A, HUB)
+    with pytest.raises(Rejected, match="enrolled already"):
+        _ = enroll(clock, hub, A, HUB)
+    assert enrolled(hub)(A) == first
+    assert unenroll(hub, A)
+    assert not unenroll(hub, A)
+    assert enrolled(hub)(A) == NotEnrolled()
+    assert enroll(clock, hub, A, HUB) != first
+
+
+@pytest.mark.parametrize(
+    ("held", "why"),
+    [(b"\xff\xfe", "'utf-8' codec can't decode"), (b" \n", "holds no token")],
+    ids=["not UTF-8", "blank"],
+)
+def test_an_enrollment_the_hub_cannot_read_is_unread_saying_why_and_never_taken_for_a_host_it_does_not_hold(
+    tmp_path: Path, held: bytes, why: str
+) -> None:
+    hub = Home(tmp_path)
+    _ = enroll(VirtualClock(), hub, A, HUB)
+    _ = (hub.hosts / "studio.token").write_bytes(held)
+    enrollment = enrolled(hub)(A)
+    assert isinstance(enrollment, UnreadEnrollment)
+    assert str(hub.hosts / "studio.token") in enrollment.why
+    assert why in enrollment.why
+
+
+def test_an_enrollment_that_is_no_file_is_unread(tmp_path: Path) -> None:
+    hub = Home(tmp_path)
+    (hub.hosts / "studio.token").mkdir(parents=True)
+    assert isinstance(enrolled(hub)(A), UnreadEnrollment)
+
+
+def test_a_hub_whose_identity_does_not_parse_or_holds_another_key_enrolls_no_host_and_places_no_token(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clock = VirtualClock()
+    hub = Home(tmp_path / "hub")
+    path = hub_identity(clock, hub).path
+    key = path.read_text().partition("-----END CERTIFICATE-----\n")[2]
+    stranger = hub_identity(clock, Home(tmp_path / "stranger")).certificate
+    for held, why in (
+        ("not a certificate", "holds no certificate and key"),
+        (stranger + key, "holds a key that is not its certificate's"),
+    ):
+        _ = path.write_text(held)
+        with pytest.raises(Rejected, match=f"{path} {why}.*once it is removed, the hub makes one anew"):
+            _ = hub_identity(clock, hub)
+        assert joining.enroll_host(clock, hub, "studio", None, HUB, "hub.local") != 0
+        assert enrolled(hub)(A) == NotEnrolled()
+        assert capsys.readouterr().out == ""
+
+
+def test_a_hub_that_cannot_make_its_identity_refuses_saying_so_and_not_that_removing_it_mends_it(
+    tmp_path: Path,
+) -> None:
+    hub = Home(tmp_path)
+    hub.hosts.mkdir()
+    hub.hosts.chmod(0o500)
+    with pytest.raises(Rejected) as refused:
+        _ = hub_identity(VirtualClock(), hub)
+    assert str(refused.value).startswith(
+        f"{hub.hosts / 'hub.pem'} cannot be made or read: [Errno 13] Permission denied"
+    )
+    assert "anew" not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        b"",
+        b"not a code!",
+        b"\xff\xfebm90IGpzb24",
+        b"bm90IGpzb24",
+        join_code(Joined(HubAddress("hub", 1), A, Token(""), "-----BEGIN CERTIFICATE-----")).encode(),
+    ],
+    ids=["empty", "not base64", "not ASCII", "not JSON", "no token"],
+)
+def test_what_is_no_join_code_is_refused_saying_so(code: bytes) -> None:
+    with pytest.raises(Rejected):
+        _ = parsed_join_code(code)
+
+
+def test_a_hub_json_that_does_not_parse_is_refused_naming_its_path(tmp_path: Path) -> None:
+    home = Home(tmp_path)
+    assert read_joined(home) is None
+    _ = home.hub.write_text("{")
+    with pytest.raises(Rejected, match=str(home.hub)):
+        _ = read_joined(home)
+
+
+@pytest.mark.parametrize(
+    ("text", "address", "written"),
+    [
+        ("hub", HubAddress("hub", HUB_PORT), "hub:47617"),
+        ("hub.local:9000", HubAddress("hub.local", 9000), "hub.local:9000"),
+        ("[fe80::1]:9000", HubAddress("fe80::1", 9000), "[fe80::1]:9000"),
+        ("[fe80::1]", HubAddress("fe80::1", HUB_PORT), "[fe80::1]:47617"),
+        ("fe80::1", HubAddress("fe80::1", HUB_PORT), "[fe80::1]:47617"),
+    ],
+)
+def test_a_hubs_address_names_its_port_or_is_at_the_hubs_own_and_is_written_as_a_url_takes_it(
+    text: str, address: HubAddress, written: str
+) -> None:
+    assert (hub_address(text), str(address), hub_address(written)) == (address, written, address)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", ":9000", "hub:port", "hub:0", "hub:65536", "hub:", "[fe80::1", "[fe80::1]9000", "[hub]:9000", "fe80::zz"],
+)
+def test_an_address_that_names_no_host_or_no_port_is_refused(text: str) -> None:
+    with pytest.raises(Rejected):
+        _ = hub_address(text)
+
+
+@pytest.mark.parametrize(
+    ("hostname", "name"),
+    [
+        ("Studio.local", "studio"),
+        ("brandons-mbp", "brandons-mbp"),
+        ("Brandon's MacBook Pro.local", "brandon-s-macbook-pro"),
+        ("...", "hub"),
+    ],
+)
+def test_the_hubs_own_host_is_named_from_its_machines_hostname_as_one_label(hostname: str, name: str) -> None:
+    assert own_host(hostname) == name
+
+
+@pytest.mark.parametrize("name", ["", "-studio", "studio-", "two words", "a.b", "x" * 64])
+def test_a_host_is_named_by_one_dns_label(name: str) -> None:
+    with pytest.raises(Rejected):
+        _ = host_name(name)
+
+
+def test_a_hosts_name_is_lowercased_as_its_hub_enrolls_it() -> None:
+    assert host_name("Studio") == A
+
+
+def test_a_file_placed_new_is_never_placed_over_one_already_there(tmp_path: Path) -> None:
+    path = tmp_path / "held"
+    assert place_new(path, "first", 0o600)
+    assert not place_new(path, "second", 0o600)
+    assert path.read_text() == "first"
+    assert os.listdir(tmp_path) == ["held"]
+
+
+def test_hands_enroll_prints_the_code_hands_join_takes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    clock = VirtualClock()
+    hub, host = Home(tmp_path / "hub"), Home(tmp_path / "host")
+    assert joining.enroll_host(clock, hub, "Studio", None, HUB, "hub.local") == 0
+    code = capsys.readouterr().out.split("\n\n")[1]
+    assert joining.join_hub(host, lambda: f"{code}\n".encode(), processes(), clock.wall, never_waits) == 0
+    joined = read_joined(host)
+    assert joined is not None
+    assert (joined.host, joined.address, joined.token) == (
+        A,
+        HubAddress("hub.local", HUB_PORT),
+        enrolled(hub)(A),
+    )
+    said = capsys.readouterr().out
+    assert "joined the hub at hub.local:47617 as studio" in said
+    assert "Run `hands host` here" in said
+    assert joining.enroll_host(clock, hub, "studio", None, HUB, "hub.local") == exits.Failed(
+        1, f"{A} is enrolled already: `hands unenroll {A}` ends its access, and it can be enrolled again after"
+    )
+    assert joining.unenroll_host(hub, "studio") == 0
+    assert joining.unenroll_host(hub, "studio") == exits.Failed(1, "studio is not enrolled at this hub")
+    assert joining.join_hub(host, lambda: b"garbage", processes(), clock.wall, never_waits) != 0
+
+
+def test_hands_join_refuses_a_code_piped_in_that_is_not_text_saying_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    host = Home(tmp_path)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"\xff\xfe a code mangled on its way\n")))
+    assert joining.join_hub(host, joining.pasted_code, processes(), VirtualClock().wall, never_waits) != 0
+    assert "hands: not a join code" in capsys.readouterr().err
+    assert read_joined(host) is None
+
+
+def never_waits() -> None:
+    raise AssertionError("waited on a restart nothing was asked for")
+
+
+def test_hands_join_on_a_host_whose_agent_runs_starts_it_again_onto_the_hub_joined(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clock = VirtualClock()
+    hub, host = Home(tmp_path / "hub"), Home(tmp_path / "host")
+    assert joining.enroll_host(clock, hub, "studio", None, HUB, "hub.local") == 0
+    code = capsys.readouterr().out.split("\n\n")[1]
+    before = host_beat(
+        "running", Unreached("the hub at hub.local:47617 admits no host by this name on this host's token", AT)
+    )
+    heartbeat.write(host.status, before)
+    table = processes(Running(4242, caught=frozenset({RESTART_SIGNAL})))
+
+    def started_again() -> None:
+        # [LAW:one-source-of-truth] the agent exec'd in its own place reads the hub this home joined now, as it starts.
+        assert read_joined(host) is not None
+        heartbeat.write(host.status, replace(before, started_at=LATER))
+
+    entries: list[Entry] = []
+    # Inside the command's own event, as every command runs: what the restart came to is said on it.
+    with unit("hands.command", entries.append, begun(clock)):
+        assert joining.join_hub(host, lambda: f"{code}\n".encode(), table, lambda: LATER, started_again) == 0
+    assert table.signalled == [(4242, RESTART_SIGNAL)]
+    assert "hands host restarted" in capsys.readouterr().out
+    [command] = events(entries)
+    assert isinstance(command.facts["restart"], restart.Restarted)
+
+
+def test_hands_join_on_a_home_hands_runs_on_says_a_hosts_agent_runs_there_once_it_stops(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clock = VirtualClock()
+    hub, host = Home(tmp_path / "hub"), Home(tmp_path / "host")
+    assert joining.enroll_host(clock, hub, "studio", None, HUB, "hub.local") == 0
+    code = capsys.readouterr().out.split("\n\n")[1]
+    heartbeat.write(
+        host.status,
+        heartbeat.Status(4242, AT, LATER, heartbeat.HEARTBEAT, "running", 0, None, heartbeat.Run(None, False, ())),
+    )
+    assert (
+        joining.join_hub(host, lambda: f"{code}\n".encode(), processes(Running(4242)), lambda: LATER, never_waits) == 0
+    )
+    said = capsys.readouterr().out
+    assert "hands holds this home as pid 4242" in said
+    assert "Run `hands host`" not in said
+
+
+def test_hands_join_while_the_hosts_agent_is_starting_asks_it_nothing_and_says_how_to_move_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clock = VirtualClock()
+    hub, host = Home(tmp_path / "hub"), Home(tmp_path / "host")
+    assert joining.enroll_host(clock, hub, "studio", None, HUB, "hub.local") == 0
+    code = capsys.readouterr().out.split("\n\n")[1]
+    heartbeat.write(host.status, host_beat("starting", Connecting()))
+    table = processes(Running(4242, caught=frozenset({RESTART_SIGNAL})))
+    # [LAW:no-ambient-temporal-coupling] an agent in its first moments may not yet catch the signal, which would end it.
+    unasked = restart.said(restart.NotRunning(heartbeat.look(table, host.status, LATER)), LATER)
+    entries: list[Entry] = []
+    with unit("hands.command", entries.append, begun(clock)):
+        joined = joining.join_hub(host, lambda: f"{code}\n".encode(), table, lambda: LATER, never_waits)
+    guidance = "Until it starts again it may report to the hub joined before: `hands restart` here once it runs, or `hands host` if it does not."
+    assert joined == exits.Failed(1, f"{unasked} {guidance}")
+    assert table.signalled == []
+    assert capsys.readouterr().err == f"hands: {unasked} {guidance}\n"
+
+
+def test_an_enrollment_that_cannot_be_removed_is_refused_saying_where_it_is(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hub = Home(tmp_path)
+    stuck = hub.hosts / "studio.token"
+    stuck.mkdir(parents=True)
+    unenrolled = joining.unenroll_host(hub, "studio")
+    assert isinstance(unenrolled, exits.Failed)
+    assert unenrolled.why.startswith(f"cannot remove studio's enrollment at {stuck}, which stands as it was: ")
+    assert capsys.readouterr().err == f"hands: {unenrolled.why}\n"
+    assert stuck.is_dir()
+
+
+def test_hands_join_and_enroll_on_a_home_that_cannot_be_written_say_so_and_exit_1(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clock = VirtualClock()
+    hub = Home(tmp_path / "hub")
+    assert joining.enroll_host(clock, hub, "studio", None, HUB, "hub.local") == 0
+    code = capsys.readouterr().out.split("\n\n")[1]
+    # Each home a file, not a directory: nothing can be written under it.
+    _ = (tmp_path / "file").write_text("")
+    unwritable = Home(tmp_path / "file")
+    for done in (
+        joining.join_hub(unwritable, lambda: f"{code}\n".encode(), processes(), clock.wall, never_waits),
+        joining.enroll_host(clock, unwritable, "studio", None, HUB, "hub.local"),
+    ):
+        assert isinstance(done, exits.Failed)
+        assert done.code == 1
+        assert str(tmp_path / "file") in done.why
+    assert capsys.readouterr().err.count("hands: ") == 2
+
+
+def test_hands_join_on_a_home_whose_heartbeat_cannot_be_read_takes_none_for_running_and_says_how_to_move_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clock = VirtualClock()
+    hub, host = Home(tmp_path / "hub"), Home(tmp_path / "host")
+    assert joining.enroll_host(clock, hub, "studio", None, HUB, "hub.local") == 0
+    code = capsys.readouterr().out.split("\n\n")[1]
+    host.root.mkdir()
+    _ = host.status.write_text("{")
+    table = processes(Running(4242, caught=frozenset({RESTART_SIGNAL})))
+    unasked = restart.said(restart.NotRunning(heartbeat.look(table, host.status, LATER)), LATER)
+    entries: list[Entry] = []
+    with unit("hands.command", entries.append, begun(clock)):
+        joined = joining.join_hub(host, lambda: f"{code}\n".encode(), table, lambda: LATER, never_waits)
+    guidance = "Until it starts again it may report to the hub joined before: `hands restart` here once it runs, or `hands host` if it does not."
+    assert joined == exits.Failed(1, f"{unasked} {guidance}")
+    assert table.signalled == []
+    assert read_joined(host) is not None
+
+
+def test_each_report_is_an_event_of_its_host_order_and_standings_never_where_a_session_works() -> None:
+    entries: list[Entry] = []
+    reports = RecordedReports(entries.append, VirtualClock())
+    at_work = HostSession(FIRST, Path("/code/private"), "named", AtWork())
+    for n, message in enumerate(
+        (
+            HostSnapshot((at_work, HostSession(SECOND, Path("/code/elsewhere"), None, AtRest()))),
+            SessionUpdate(at_work),
+            SessionEnded(FIRST),
+        )
+    ):
+        reports.reported(HostReport(A, HostOrder(2, n), AT, message))
+    said = [dict(each.facts) for each in events(entries) if each.event == "host.report"]
+    assert said == [
+        {
+            "host": A,
+            "epoch": 2,
+            "n": 0,
+            "kind": "snapshot",
+            "sessions": 2,
+            "standing.at-work": 1,
+            "standing.at-rest": 1,
+        },
+        {"host": A, "epoch": 2, "n": 1, "kind": "update", "session": FIRST, "standing": "at-work"},
+        {"host": A, "epoch": 2, "n": 2, "kind": "ended", "session": FIRST},
+    ]
+
+
+def test_hands_host_that_will_not_start_says_why_where_it_was_run_and_in_its_event(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home, clock = Home(tmp_path), VirtualClock()
+    assert main_on_fakes(["--home", str(home.root), "host"], clock) == 1
+    _ = home.hub.write_text("{")
+    assert main_on_fakes(["--home", str(home.root), "host"], clock) == 1
+    err = capsys.readouterr().err.splitlines()
+    assert err[0] == f"hands host: {UNJOINED}"
+    assert err[1].startswith("hands host: ")
+    assert str(home.hub) in err[1]
+    entries: list[Said] = [json.loads(line) for line in audit.tail(home.audit, 100)[0]]
+    said = [entry for entry in entries if entry.get("event") == "hands.host"]
+    assert [(each["outcome"], each["facts"]["exit_code"]) for each in said] == [("failed", 1)] * 2
+    assert said[0]["error"] == f"exited 1: it could not start: {UNJOINED}"
+    assert said[1]["error"].startswith("exited 1: it could not start: ")
+    assert str(home.hub) in said[1]["error"]
+
+
+class Said(TypedDict):
+    """An event of the audit log, by the fields a test reads of it."""
+
+    event: str
+    outcome: str
+    error: str
+    facts: dict[str, object]
+
+
+# ---- what a host's agent says of itself
+
+
+def test_a_host_agents_heartbeat_reads_back_as_it_was_written_and_one_with_no_writer_is_the_runs(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "status.json"
+    for delivery in (Connecting(), Reached(AT, AT), HubStopped(AT), HubRestarting(AT), Unreached("refused", AT)):
+        written = replace(host_beat("running", delivery), runs_from=Path("/venv"))
+        heartbeat.write(path, written)
+        assert heartbeat.read(path) == written
+    # An agent that could read no hub this home joined names none.
+    unjoined = replace(
+        host_beat(heartbeat.Refusal("unreadable"), Connecting()), writer=heartbeat.HostAgent(None, Connecting())
+    )
+    heartbeat.write(path, unjoined)
+    assert heartbeat.read(path) == unjoined
+    run = heartbeat.Status(4242, AT, LATER, heartbeat.HEARTBEAT, "running", 0, None, heartbeat.Run(None, False, ()))
+    heartbeat.write(path, run)
+    fields: dict[str, object] = json.loads(path.read_text())
+    del fields["writer"]
+    _ = path.write_text(json.dumps(fields))
+    assert heartbeat.read(path) == run
+    _ = path.write_text(json.dumps({**fields, "writer": "a toaster"}))
+    with pytest.raises(Rejected):
+        _ = heartbeat.read(path)
+
+
+def host_beat(
+    lifecycle: heartbeat.Lifecycle | heartbeat.Refusal, delivery: Delivery, written: datetime = LATER
+) -> heartbeat.Status:
+    return heartbeat.Status(
+        4242, AT, written, heartbeat.HEARTBEAT, lifecycle, 1, None, heartbeat.HostAgent(JOINED_AT, delivery)
+    )
+
+
+def test_hands_status_says_of_a_host_agent_whether_it_reaches_its_hub() -> None:
+    now = LATER + timedelta(seconds=1)
+    deliveries = (
+        ("connecting", Connecting()),
+        ("reached", Reached(AT, AT)),
+        ("stopped", HubStopped(AT)),
+        ("restarting", HubRestarting(AT)),
+        ("unreached", Unreached("nothing answered at hub.local:47617", AT)),
+    )
+    said = {
+        name: heartbeat.describe(heartbeat.Up(host_beat("running", delivery)), now) for name, delivery in deliveries
+    }
+    assert said == {
+        "connecting": "hands host is up, reaching for its hub: pid 4242, up 31s, 1 live session",
+        "reached": "hands host is up, reporting to its hub: pid 4242, up 31s, 1 live session",
+        "stopped": "hands host is up, and its hub stopped 31s ago: pid 4242, up 31s, 1 live session",
+        "restarting": "hands host is up, and its hub began starting again 31s ago: pid 4242, up 31s, 1 live session",
+        "unreached": "hands host is up but has not reached its hub for 31s: nothing answered at hub.local:47617: pid 4242, up 31s, 1 live session",
+    }
+    assert (
+        heartbeat.describe(heartbeat.Stopped(host_beat("stopped", Reached(AT, AT))), now)
+        == "hands host is stopped: pid 4242 stopped 1s ago"
+    )
+    refused = host_beat(heartbeat.Refusal("joined no hub"), Connecting())
+    assert (
+        heartbeat.describe(
+            heartbeat.Refused(heartbeat.Refusal("joined no hub"), refused.written_at, refused.writer), now
+        )
+        == "hands host refused to start 1s ago: joined no hub"
+    )
+
+
+def test_the_tmux_segment_warns_of_a_host_agent_whose_hub_is_unreached_alone() -> None:
+    assert [
+        indicator.segment(heartbeat.Up(host_beat("running", delivery)))
+        for delivery in (Reached(AT, AT), HubStopped(AT), HubRestarting(AT), Unreached("refused", AT))
+    ] == [
+        "#[fg=green]✋#[default]",
+        "#[fg=green]✋#[default]",
+        "#[fg=green]✋#[default]",
+        "#[fg=yellow]⚠︎ hands hub unreached#[default]",
+    ]
+
+
+def test_an_agent_that_stopped_or_starts_is_quiet_in_the_hook_and_one_that_never_ran_on_a_joined_host_is_not(
+    tmp_path: Path,
+) -> None:
+    clock = VirtualClock(LATER)
+    home = Home(tmp_path)
+    error = Unanswering("nothing answered on the socket")
+    # Unjoined, a hands that never ran costs the session nothing.
+    assert unreached(processes(), home, clock, error) is None
+    write_joined(home, Joined(HubAddress("hub", HUB_PORT), A, TOKEN, "certificate"))
+    said = unreached(processes(), home, clock, error)
+    assert said is not None
+    assert "`hands host` has never run here" in said
+    heartbeat.write(home.status, host_beat("starting", Connecting(), LATER))
+    assert unreached(processes(Running(4242)), home, clock, error) is None
+    heartbeat.write(home.status, host_beat("stopped", Reached(AT, AT), LATER))
+    assert unreached(processes(), home, clock, error) is None
+
+
+def test_hands_host_on_a_home_that_joined_no_hub_or_one_it_cannot_read_does_not_start_and_says_why(
+    tmp_path: Path,
+) -> None:
+    clock = VirtualClock(AT)
+    home = Home(tmp_path)
+    heart = heartbeat.Heart(home.status, 4242, AT, heartbeat.HEARTBEAT, lambda: None, clock)
+    assert host_here(clock, processes(), home, heart, lambda _: None) == Unstarted(UNJOINED)
+    assert not home.status.exists()
+    # What a last agent said of its hub is kept through a start that cannot read which hub this home joined.
+    heartbeat.write(home.status, host_beat("stopped", HubStopped(AT)))
+    _ = home.hub.write_text("{")
+    match host_here(clock, processes(), home, heart, lambda _: None):
+        case Unstarted(why=why):
+            assert str(home.hub) in why
+        case other:
+            raise AssertionError(f"started on a hub it cannot read: {other}")
+    # [LAW:no-silent-failure] said where `hands status` and every hook will read it.
+    said = heartbeat.read(home.status)
+    assert said is not None
+    assert said.writer == heartbeat.HostAgent(JOINED_AT, HubStopped(AT))
+    assert str(home.hub) in heartbeat.describe(heartbeat.look(processes(), home.status, AT), AT)
+    # One that cannot be read at all is refused as one that does not parse is.
+    home.hub.unlink()
+    home.hub.mkdir()
+    assert isinstance(host_here(clock, processes(), home, heart, lambda _: None), Unstarted)
+    assert f"{home.hub} cannot be read" in heartbeat.describe(heartbeat.look(processes(), home.status, AT), AT)
+
+
+def test_an_agent_starts_where_the_last_left_its_hub_and_afresh_on_a_hub_joined_since() -> None:
+    stopped = heartbeat.HostAgent(JOINED_AT, HubStopped(AT))
+    assert resumed(stopped, JOINED_AT) == HubStopped(AT)
+    assert resumed(heartbeat.HostAgent(JOINED_AT, HubRestarting(AT)), JOINED_AT) == HubRestarting(AT)
+    # [LAW:one-source-of-truth] what was said of the last hub is not said of a hub joined since, which may never answer:
+    # taken to be off, every hook on this host would be quiet, and `hands status` would speak of a hub it left.
+    assert resumed(stopped, str(HubAddress("other.local", HUB_PORT))) == Connecting()
+    assert resumed(heartbeat.HostAgent(None, HubStopped(AT)), JOINED_AT) == Connecting()
+    assert resumed(heartbeat.HostAgent(JOINED_AT, Reached(AT, AT)), JOINED_AT) == Connecting()
+
+
+def test_hands_restart_asks_a_host_agent_that_is_running_and_says_it_back_once_it_starts_again(tmp_path: Path) -> None:
+    home = Home(tmp_path)
+    before = host_beat("running", Reached(AT, AT))
+    heartbeat.write(home.status, before)
+    table = processes(Running(4242, caught=frozenset({RESTART_SIGNAL})))
+
+    def started_again() -> None:
+        # The agent exec'd in its own place, as `hands host --restarted`: the same pid, started later.
+        heartbeat.write(home.status, replace(before, started_at=LATER))
+
+    outcome = restart.restart(table, home, lambda: LATER, started_again)
+    assert table.signalled == [(4242, RESTART_SIGNAL)]
+    assert (
+        restart.said(outcome, LATER) == "hands host restarted: pid 4242 is running again after 0s, with 1 live session."
+    )

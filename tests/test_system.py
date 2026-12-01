@@ -604,7 +604,7 @@ RUNS, GONE = 4242, 4343
     ],
 )
 def test_a_run_crashed_when_its_last_heartbeat_was_not_a_stop_and_it_is_not_beating(
-    pipeline: heartbeat.PipelineState | None, pid: int, written_ago: int, crashed: bool, tmp_path: Path
+    pipeline: heartbeat.Lifecycle | None, pid: int, written_ago: int, crashed: bool, tmp_path: Path
 ) -> None:
     home = Home(tmp_path)
     now = datetime.now(UTC)
@@ -612,7 +612,14 @@ def test_a_run_crashed_when_its_last_heartbeat_was_not_a_stop_and_it_is_not_beat
         heartbeat.write(
             home.status,
             heartbeat.Status(
-                pid, now, now - timedelta(seconds=written_ago), heartbeat.HEARTBEAT, pipeline, None, 0, False, (), None
+                pid,
+                now,
+                now - timedelta(seconds=written_ago),
+                heartbeat.HEARTBEAT,
+                pipeline,
+                0,
+                None,
+                heartbeat.Run(None, False, ()),
             ),
         )
     assert crashed_before(SYSTEM, processes(Running(RUNS)), home) is crashed
@@ -623,7 +630,10 @@ def test_a_heartbeat_whose_pid_a_later_process_took_is_a_crash(tmp_path: Path) -
     day_ago = datetime.now(UTC) - timedelta(days=1)
     # A process holds the pid, but it started long after the run that wrote the heartbeat.
     heartbeat.write(
-        home.status, heartbeat.Status(RUNS, day_ago, day_ago, heartbeat.HEARTBEAT, "running", None, 0, False, (), None)
+        home.status,
+        heartbeat.Status(
+            RUNS, day_ago, day_ago, heartbeat.HEARTBEAT, "running", 0, None, heartbeat.Run(None, False, ())
+        ),
     )
     assert crashed_before(SYSTEM, processes(Running(RUNS, start=datetime.now(UTC).timestamp())), home) is True
 

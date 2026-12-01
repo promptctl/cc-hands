@@ -5,6 +5,7 @@ import asyncio
 import fcntl
 import os
 import platform
+import socket
 import struct
 import sys
 import tempfile
@@ -335,6 +336,28 @@ def main(
         "--model",
         help="the model to run on in place of the one config.toml names, kept across every restart of this run; a model chosen by voice is refused while it holds",
     )
+    hosting = commands.add_parser(
+        "host",
+        help="run this host's agent in this terminal: it takes this host's sessions' hooks, as `hands run` does, and reports how each session stands to the hub it joined (`hands join`), until Ctrl-C; exits 0 when it was stopped, 1 when it could not start",
+    )
+    hosting.add_argument("--restarted", action="store_true", help="this agent is a restart, which only hands passes")
+    enrolling = commands.add_parser(
+        "enroll",
+        help="on the hub: admit the host NAME, and print the code it joins with, which carries the token it is admitted on and the certificate this hub is known by; exits 1 when NAME is enrolled already, or is this hub's own",
+    )
+    enrolling.add_argument("name", help="the host's name, one DNS label, as the hub will know it")
+    enrolling.add_argument(
+        "--hub", help="host[:port] the host reaches this hub at (default: this machine's hostname, port 47617)"
+    )
+    unenrolling = commands.add_parser(
+        "unenroll",
+        help="on the hub: end the host NAME's access; a hub that is running closes its connection within seconds; exits 1 when NAME is not enrolled",
+    )
+    unenrolling.add_argument("name", help="the host's name, as it was enrolled")
+    commands.add_parser(
+        "join",
+        help="on a session host: join the hub whose code `hands enroll` printed there, read from this terminal or a pipe, never an argument; exits 1 when it is no join code",
+    )
     commands.add_parser("status", help="say whether the daemon is up, from its heartbeat; exits 0 only when it is")
     checking = commands.add_parser(
         "check",
@@ -449,6 +472,8 @@ def main(
                     arguments.model,
                     arguments.listening_mode,
                 )
+            case "host":
+                return host_daemon(clock, parties.processes, home, audit_log, restarted=arguments.restarted)
             case "tmux-status":
                 return show_segment(clock, parties.processes, home)
             case _:
@@ -507,6 +532,63 @@ def model_flag(text: str) -> OfferedModel:
         raise Rejected(f"--model: {error}") from error
 
 
+def host_daemon(clock: Clock, processes: Processes, home: Home, audit_log: audit.AuditLog, *, restarted: bool) -> int:
+    """`hands host`: a host's agent, on a home it holds; started again in this process when it is told to restart.
+
+    [LAW:nothing-unseen] like `hands run`, a command not inside a hands.command event, which held open over the agent
+    would make every unit of work it runs a part of its trace: its one event, `hands.host`, is emitted as it ends."""
+    match hold(clock, home, audit_log.record, restarted=restarted):
+        case Running(pid=pid):
+            # The heartbeat, the socket, and the sessions are the running hands'.
+            print(f"hands host: {holding(home, pid)} is already running on {home.root}, as pid {pid}", file=sys.stderr)
+            return 1
+        case None:
+            pass
+    # Imported here so that no other command loads aiohttp's client and cryptography.
+    from hands.daemon.hostrun import Unstarted, host_here
+
+    began = wide.begun(clock)
+    # No watchdog: an agent whose loop stops turning is read as not responding, from its heartbeat.
+    heart = heartbeat.Heart(home.status, os.getpid(), clock.wall(), heartbeat.HEARTBEAT, lambda: None, clock)
+    try:
+        ended = host_here(clock, processes, home, heart, audit_log.record)
+    except BaseException as error:
+        wide.ended("hands.host", audit_log.record, began, error, pid=os.getpid())
+        raise
+    match ended:
+        case Unstarted(why=why):
+            # [LAW:nothing-unseen] why it would not start is said where it was run and in its event, alike.
+            print(f"hands host: {why}", file=sys.stderr)
+            wide.ended(
+                "hands.host",
+                audit_log.record,
+                began,
+                None,
+                wide.exited(1, f"it could not start: {why}"),
+                pid=os.getpid(),
+                exit_code=1,
+                ended="refused",
+                restarted=restarted,
+            )
+            return 1
+        case "restart" | "quit":
+            wide.ended(
+                "hands.host",
+                audit_log.record,
+                began,
+                None,
+                None,
+                pid=os.getpid(),
+                exit_code=0,
+                ended=ended,
+                restarted=restarted,
+            )
+    if ended == "restart":
+        # [LAW:one-source-of-truth] the agent after a restart is this one again, on the code on disk now.
+        execv(invocation(home, "host", "--restarted"))
+    return 0
+
+
 def run_daemon(
     clock: Clock,
     parties: Parties,
@@ -527,7 +609,7 @@ def run_daemon(
         case Running(pid=pid):
             # Told where it was run, and nothing of the home touched: the heartbeat, the sockets, and the indicator
             # are the running daemon's. A run that never held the home was never a start, so it writes no hands.start.
-            print(f"hands: hands is already running on {home.root}, as pid {pid}", file=sys.stderr)
+            print(f"hands: {holding(home, pid)} is already running on {home.root}, as pid {pid}", file=sys.stderr)
             return 1
         case None:
             pass
@@ -648,6 +730,23 @@ def dispatch(
     match arguments.command:
         case "status":
             return report(clock, processes, home)
+        # Each imported here, so that no other command loads cryptography, which a join code's certificate is read with.
+        case "enroll":
+            from hands.daemon import joining
+            from hands.sessions.enrollment import own_host
+
+            hostname = socket.gethostname()
+            return joining.enroll_host(clock, home, arguments.name, arguments.hub, own_host(hostname), hostname)
+        case "unenroll":
+            from hands.daemon import joining
+
+            return joining.unenroll_host(home, arguments.name)
+        case "join":
+            from hands.daemon import joining
+
+            return joining.join_hub(
+                home, joining.pasted_code, processes, clock.wall, lambda: clock.sleep_blocking(LOOK_SECONDS)
+            )
         case "check":
             from hands.voice import eventtap
 
@@ -765,6 +864,16 @@ def hold(clock: Clock, home: Home, record: Callable[[wide.WideEvent], None], *, 
                         wide.fail(f"a restart's run lost its home to pid {pid}")
                     return Running(pid)
                 wide.count(retries=1)
+
+
+def holding(home: Home, pid: int) -> str:
+    """The hands that holds the home as `pid`, as its heartbeat names it: hands, where the heartbeat is not yet its own."""
+    try:
+        status = heartbeat.read(home.status)
+    except (Rejected, OSError):
+        # What the heartbeat cannot say is the holder's to say: here, only which hands holds the home goes unnamed.
+        return "hands"
+    return heartbeat.who(status.writer) if status is not None and status.pid == pid else "hands"
 
 
 def inherited(path: Path) -> int | None:
@@ -1532,7 +1641,14 @@ def recall_moments(clock: Clock, home: Home, record: audit.Record, words: Sequen
 def crashed_before(clock: Clock, processes: Processes, home: Home) -> bool:
     """Whether the last run ended without being stopped: its heartbeat names a pid that is gone, or one whose heartbeat stopped."""
     now = clock.wall()
-    verdict = heartbeat.look(processes, home.status, now)
-    if isinstance(verdict, heartbeat.Unreadable):
-        print(f"hands run: not counted as a crash, since {heartbeat.describe(verdict, now)}", file=sys.stderr)
-    return isinstance(verdict, heartbeat.Down | heartbeat.Unresponsive)
+    match heartbeat.look(processes, home.status, now):
+        case (
+            heartbeat.Down(status=heartbeat.Status(writer=heartbeat.Run()))
+            | heartbeat.Unresponsive(status=heartbeat.Status(writer=heartbeat.Run()))
+        ):
+            return True
+        case heartbeat.Unreadable() as verdict:
+            print(f"hands run: not counted as a crash, since {heartbeat.describe(verdict, now)}", file=sys.stderr)
+            return False
+        case _:
+            return False

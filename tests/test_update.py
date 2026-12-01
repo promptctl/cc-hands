@@ -459,8 +459,8 @@ def test_an_update_restarts_hands_onto_master_and_says_the_commit_whether_or_not
         event = waited_for(home)
 
         after = heartbeat.read(home.status)
-        assert after is not None
-        assert (after.pid, after.pipeline) == (daemon.pid, "running")
+        assert isinstance(after, heartbeat.Status)
+        assert (after.pid, after.lifecycle) == (daemon.pid, "running")
         assert after.started_at > before.started_at
         facts = event["facts"]
         assert (event["outcome"], facts["command"], facts["exit_code"], facts["sha"], facts["outcome"]["type"]) == (
@@ -547,7 +547,7 @@ def up(home: Home, deadline: float = 10.0) -> heartbeat.Status:
     until = time.monotonic() + deadline
     while time.monotonic() < until:
         status = heartbeat.read(home.status)
-        if status is not None and status.pipeline == "running":
+        if isinstance(status, heartbeat.Status) and status.lifecycle == "running":
             return status
         time.sleep(0.02)
     raise AssertionError(f"the daemon did not say running within {deadline}s: {heartbeat.read(home.status)}")
@@ -632,7 +632,9 @@ def running_hands() -> FakeProcesses:
 
 def status_from(runs_from: Path | None) -> heartbeat.Status:
     now = datetime.now(UTC)
-    return heartbeat.Status(RUNNING, now, now, heartbeat.HEARTBEAT, "running", None, 0, False, (), runs_from)
+    return heartbeat.Status(
+        RUNNING, now, now, heartbeat.HEARTBEAT, "running", 0, runs_from, heartbeat.Run(None, False, ())
+    )
 
 
 def restarting_from(monkeypatch: pytest.MonkeyPatch, runs_from: Path | None) -> None:

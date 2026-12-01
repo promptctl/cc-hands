@@ -1,4 +1,5 @@
-"""`hands restart`: start the running daemon again, so it runs the code, prompt, and brain setup on disk now.
+"""`hands restart`: start the running daemon again, so it runs the code, prompt, and brain setup on disk now; or the
+host's agent, so it runs the code on disk now.
 
 The plugin's /hands:restart skill runs it as the installed hands' own command.
 
@@ -40,7 +41,8 @@ class Restarted:
 
 @dataclass(frozen=True)
 class NotRunning:
-    """Nothing was asked: hands is not running with its pipeline up, which is the only run whose restart is heard."""
+    """Nothing was asked: no hands is up and running here, a run's pipeline running or a host's agent serving, which is
+    the only hands whose restart is heard."""
 
     verdict: heartbeat.Verdict
 
@@ -66,9 +68,9 @@ def restart(
     """Ask the daemon to restart and wait for the run it starts again to be running."""
     asked = now()
     match heartbeat.look(processes, home.status, asked):
-        # [LAW:no-ambient-temporal-coupling] only a running pipeline is asked: by then the run has long since put in
-        # its handler, which a run in its first moments has not, and the signal's default would end it.
-        case heartbeat.Up(status=before) if before.pipeline == "running":
+        # [LAW:no-ambient-temporal-coupling] only a hands that says it is running is asked: by then it has long since
+        # put in its handler, which one in its first moments has not, and the signal's default would end it.
+        case heartbeat.Up(status=heartbeat.Status(lifecycle="running") as before):
             pass
         case verdict:
             return NotRunning(verdict)
@@ -78,8 +80,10 @@ def restart(
     while True:
         at = now()
         match heartbeat.look(processes, home.status, at):
-            # The new run's heartbeat is told from the old one's by when it started: the pid is the same.
-            case heartbeat.Up(status=status) if status.started_at > before.started_at and status.pipeline == "running":
+            # The new one's heartbeat is told from the old one's by when it started: the pid is the same.
+            case heartbeat.Up(status=heartbeat.Status(lifecycle="running") as status) if (
+                status.started_at > before.started_at
+            ):
                 return Restarted(status, at - asked)
             # Gone, or stopped, or unreadable: nothing more is coming, so it is said now rather than at the deadline.
             case (
@@ -100,7 +104,7 @@ def restart(
 def said(outcome: Outcome, now: datetime) -> str:
     match outcome:
         case Restarted(status=status, took=took):
-            return f"hands restarted: pid {status.pid} is running again after {took.total_seconds():.0f}s, with {heartbeat.live_sessions(status)}."
+            return f"{heartbeat.who(status.writer)} restarted: pid {status.pid} is running again after {took.total_seconds():.0f}s, with {heartbeat.live_sessions(status)}."
         case NotRunning(verdict=verdict):
             return f"hands was not restarted: {heartbeat.describe(verdict, now)}."
         case NotBack(verdict=verdict, waited=waited):
