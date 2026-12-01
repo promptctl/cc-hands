@@ -1936,35 +1936,20 @@ async def test_the_brain_runs_in_a_tmux_session_of_its_own_on_the_default_server
     assert tmux_at("has-session", "-t", f"={brain_session(tmp_path / 'brain')}").returncode != 0
 
 
-def _untmuxed() -> dict[str, str]:
-    """The test's environment, out of any tmux the test was started in."""
-    return {name: value for name, value in os.environ.items() if name != "TMUX"}
-
-
 class OwnTmux:
-    """A tmux server of the test's own, under a directory short enough for its socket, as TMUX_TMPDIR names one: a switch
-    or a detach on it moves no client of the user's, as one on their default server would. Its clients are people at
-    terminals of their own, as `tmux attach` attaches one, each typed into through its terminal's primary. `bell` rings
-    as the server says its sessions and clients change (`own_tmux`), and as a person's client draws."""
+    """The test's own tmux server, the one conftest gives each test, as the people at it use it: clients on terminals of
+    their own, as `tmux attach` attaches one, each typed into through its terminal's primary. `bell` rings as the server
+    says its sessions and clients change (`own_tmux`), and as a person's client draws."""
 
     def __init__(self) -> None:
-        self.tmpdir = Path(tempfile.mkdtemp(dir="/tmp"))
-        self.environment = {**_untmuxed(), "TMUX_TMPDIR": str(self.tmpdir)}
         self.bell = Doorbell()
         self._clients: list[asyncio.subprocess.Process] = []
         self._primaries: list[int] = []
 
-    def over(self, station: Station) -> Station:
-        """`station`, its brain run on this server."""
-        return replace(station, inherited={**station.inherited, "TMUX_TMPDIR": str(self.tmpdir)})
-
-    def ask(self, *arguments: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["tmux", *arguments], capture_output=True, text=True, env=self.environment)
-
     def clients(self, session: str | None = None) -> list[str]:
         """The terminals of the people's clients attached to `session`, or to any session of the server's: the control
         client its events are read from (tests/tmuxevents.py) is no person's, and is not one of them."""
-        return self.ask(
+        return tmux_at(
             "list-clients",
             "-F",
             "#{?client_control_mode,,#{client_tty}}",
@@ -1986,7 +1971,7 @@ class OwnTmux:
                 stdin=secondary,
                 stdout=secondary,
                 stderr=secondary,
-                env={**self.environment, "TERM": "xterm-256color"},
+                env={**os.environ, "TERM": "xterm-256color"},
                 start_new_session=True,
             )
         )
@@ -2020,16 +2005,18 @@ class OwnTmux:
             _ = await client.wait()
         for primary in self._primaries:
             os.close(primary)
-        _ = self.ask("kill-server")
-        shutil.rmtree(self.tmpdir)
+        # The server ends with whatever the test left on it, the sessions a person was switched between among them.
+        ended = tmux_at("kill-server")
+        assert ended.returncode == 0 or ended.stderr.startswith("no server running on "), ended.stderr
 
 
 @asynccontextmanager
 async def own_tmux() -> AsyncGenerator[OwnTmux]:
-    """A tmux server of the test's own while the block runs, which rings its bell as its sessions and clients change."""
+    """The test's own tmux server while the block runs, which rings its bell as its sessions and clients change, and is
+    ended as the block ends."""
     tmux = OwnTmux()
     try:
-        async with tmux_events(tmux.bell, tmux.environment):
+        async with tmux_events(tmux.bell):
             yield tmux
     finally:
         await tmux.close()
@@ -2058,7 +2045,7 @@ async def test_a_person_attached_to_the_brain_watches_and_types_into_it_and_neit
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     typed = tmp_path / "typed"
     async with own_tmux() as tmux:
-        station = tmux.over(stationed(tmp_path))
+        station = stationed(tmp_path)
         # What a person types into the pane is kept, line by line, after a line drawn as it starts.
         # Read until the hangup, which alone ends it, `exit 7`: the end of its terminal ends no read of its loop.
         running = await in_tmux(
@@ -2077,24 +2064,24 @@ async def test_a_person_attached_to_the_brain_watches_and_types_into_it_and_neit
         try:
             session = brain_session(station.config_dir)
             # Another session of the person's own, as the one their terminal showed before.
-            assert tmux.ask("new-session", "-d", "-s", "theirs", "sleep 600").returncode == 0
+            assert tmux_at("new-session", "-d", "-s", "theirs", "sleep 600").returncode == 0
             person = await tmux.attach(session)
             await tmux.sees(person, b"brain-drawn")
             _ = os.write(person, b"first\r")
             await watch.until(lambda: typed.exists() and typed.read_text() == "first\n")
             # tmux-resurrect's restore: a switch that names no client moves the one tmux takes for current, the person's.
-            switched = tmux.ask("switch-client", "-t", "=theirs")
+            switched = tmux_at("switch-client", "-t", "=theirs")
             assert (switched.returncode, tmux.clients(session), len(tmux.clients("theirs"))) == (0, [], 1), (
                 switched.stderr
             )
             # Back on it, the person types again: the brain ran on with no client attached to it.
-            assert tmux.ask("switch-client", "-t", f"={session}").returncode == 0
+            assert tmux_at("switch-client", "-t", f"={session}").returncode == 0
             _ = os.write(person, b"second\r")
             await watch.until(lambda: typed.read_text() == "first\nsecond\n")
-            assert tmux.ask("detach-client", "-s", f"={session}").returncode == 0
+            assert tmux_at("detach-client", "-s", f"={session}").returncode == 0
             await tmux.bell.until(lambda: tmux.clients() == [])
             # With no client left on the server, it runs on, and takes what is sent to its pane.
-            assert tmux.ask("send-keys", "-t", f"={session}:", "third", "Enter").returncode == 0
+            assert tmux_at("send-keys", "-t", f"={session}:", "third", "Enter").returncode == 0
             await watch.until(lambda: typed.read_text() == "first\nsecond\nthird\n")
             assert not running.exit.done()
         finally:
@@ -2114,19 +2101,18 @@ async def test_a_switch_that_names_no_client_moves_a_persons_client_during_the_b
     monkeypatch.setenv("STARTS_ONCE", str(gate))
     async with own_tmux() as tmux:
         launched = launch(tmp_path)
-        launched = replace(launched, station=tmux.over(launched.station))
         session = brain_session(launched.station.config_dir)
-        assert tmux.ask("new-session", "-d", "-s", "theirs", "sleep 600").returncode == 0
+        assert tmux_at("new-session", "-d", "-s", "theirs", "sleep 600").returncode == 0
         _ = await tmux.attach("theirs")
 
         def switched() -> None:
             # Onto the brain's session and off it again, each naming no client, as tmux-resurrect's restore does.
             for target in (session, "theirs"):
-                moved = tmux.ask("switch-client", "-t", f"={target}")
+                moved = tmux_at("switch-client", "-t", f"={target}")
                 assert (moved.returncode, len(tmux.clients(target))) == (0, 1), moved.stderr
 
         starting = asyncio.ensure_future(launched_brain(SYSTEM, launched, lambda _entry: None))
-        await tmux.bell.until(lambda: tmux.ask("has-session", "-t", f"={session}").returncode == 0)
+        await tmux.bell.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode == 0)
         switched()
         assert not starting.done()
         gate.touch()
@@ -2221,7 +2207,7 @@ async def test_a_brain_stopped_with_a_person_attached_waits_for_its_fritters_sta
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     try:
         async with own_tmux() as tmux:
-            station = tmux.over(stationed(tmp_path))
+            station = stationed(tmp_path)
             ready = tmp_path / "ready"
             running = await in_tmux(
                 spawned_on(SYSTEM),
@@ -2237,7 +2223,7 @@ async def test_a_brain_stopped_with_a_person_attached_waits_for_its_fritters_sta
             await running.stop()
             # Stopped by hands, with the status what it ran ended with as the hangup reached it.
             assert running.exit.result() == StoppedByHands(FritterEnded(Exited(7)))
-            assert tmux.ask("has-session", "-t", f"={brain_session(station.config_dir)}").returncode != 0
+            assert tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode != 0
     finally:
         shutil.rmtree(workspace)
 
@@ -2360,14 +2346,13 @@ async def test_a_lifeline_killed_under_the_brain_is_said_and_the_brain_runs_on_u
 async def test_a_pane_tmux_makes_after_hands_took_the_claim_ends_never_having_started_fritter(
     tmp_path: Path, watch: Watch
 ) -> None:
-    tmux = OwnTmux()
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     started = tmp_path / "started"
     try:
-        process.write_command(workspace, pane.PaneCommand(["/bin/sh", "-c", f"touch {started}"], _untmuxed()))
+        process.write_command(workspace, pane.PaneCommand(["/bin/sh", "-c", f"touch {started}"], dict(os.environ)))
         # hands ended the brain, taking the claim, before tmux made the session it had been asked for.
         assert pane.claim(workspace, pane.Taker.HANDS)
-        made = tmux.ask(
+        made = tmux_at(
             "new-session",
             "-d",
             "-P",
@@ -2389,7 +2374,6 @@ async def test_a_pane_tmux_makes_after_hands_took_the_claim_ends_never_having_st
             (workspace / pane.ERR).read_text(),
         ) == (False, False, False, "")
     finally:
-        await tmux.close()
         shutil.rmtree(workspace)
 
 
@@ -2444,7 +2428,6 @@ async def test_a_hands_that_dies_without_stopping_its_brain_leaves_nothing_of_it
 
     async with own_tmux() as tmux:
         launched = launch(tmp_path)
-        launched = replace(launched, station=tmux.over(launched.station))
         session = brain_session(launched.station.config_dir)
         hands = await asyncio.create_subprocess_exec(
             sys.executable,
@@ -2469,7 +2452,7 @@ async def test_a_hands_that_dies_without_stopping_its_brain_leaves_nothing_of_it
             hands.stdin.close()
             assert await hands.wait() == 0
             _ = await asyncio.gather(*(watch.exited(pid) for pid in pids))
-            await tmux.bell.until(lambda: tmux.ask("has-session", "-t", f"={session}").returncode != 0)
+            await tmux.bell.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode != 0)
         finally:
             # Whatever failed, nothing it started outlives the test: killing a hands that hangs is itself its brain's
             # hangup.
@@ -2516,7 +2499,7 @@ async def test_a_hands_that_dies_before_it_asks_for_the_session_leaves_the_claim
         assert await hands.wait() == 0
         await lifeline_ended
         # The pane of a session tmux makes after hands' end, from a request hands sent before it.
-        process.write_command(workspace, pane.PaneCommand(["/bin/sh", "-c", f"touch {started}"], _untmuxed()))
+        process.write_command(workspace, pane.PaneCommand(["/bin/sh", "-c", f"touch {started}"], dict(os.environ)))
         late = await asyncio.create_subprocess_exec(sys.executable, "-I", str(process.PANE_PROCESS), str(workspace))
         assert await late.wait() == 0
         assert (os.readlink(workspace / pane.CLAIMED), ended.exists(), err.read_text(), started.exists()) == (
