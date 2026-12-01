@@ -78,6 +78,12 @@ class Printed:
     pane_pid: Pid
 
 
+def _making(arguments: Sequence[str]) -> tuple[str, ...]:
+    """[LAW:one-source-of-truth] `arguments`, which make a pane, made detached, the pane they make printed in PRINTED's
+    format, which `printed` reads."""
+    return (arguments[0], "-d", "-P", "-F", PRINTED, *arguments[1:])
+
+
 def printed(out: bytes) -> Printed | None:
     """[LAW:parse-dont-validate] The pane tmux printed, in PRINTED's format, or None where what it printed names none."""
     if (said := _PRINTED_PANE.fullmatch(out)) is None:
@@ -299,7 +305,7 @@ class TmuxTerminals:
         return await _ran(
             self._children,
             self._tmux,
-            (arguments[0], "-d", "-P", "-F", PRINTED, *arguments[1:]),
+            _making(arguments),
             f"tmux did not answer {arguments[0]}",
             self._opening_limit,
             environment,
@@ -564,7 +570,7 @@ async def made_at(
     return await _ran(
         children,
         tmux,
-        ("-S", str(socket), arguments[0], "-d", "-P", "-F", PRINTED, *arguments[1:]),
+        ("-S", str(socket), *_making(arguments)),
         f"tmux at {socket} did not answer {arguments[0]}",
         OPEN_SECONDS,
         environment,

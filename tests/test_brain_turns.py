@@ -1383,7 +1383,7 @@ class _Keys:
         # Why its screen cannot be read, as a pane that has gone gives: None while it can be.
         self.unreadable: BrainGone | None = None
         # What its fritter wrote to its stderr, None while none is made, or why it could not be read.
-        self.err: str | Unread | None = ""
+        self.err: str | Unread = ""
         # How what ends it at hands' end ended while it ran, None while it has not; and what its stop could not do.
         self.lifeline_lost: str | None = None
         self.unfinished = Unfinished()
@@ -2242,8 +2242,8 @@ async def test_the_brains_run_says_the_lifeline_it_lost_and_its_shutdown_what_it
     recorded: list[Entry] = []
     (tmp_path / "sockets").mkdir()
     brain, keys = _built(VirtualClock(), recorded.append, sockets=tmp_path / "sockets")
-    # A pane whose process made no stderr, and a lifeline lost while the brain ran.
-    keys.err = None
+    # A pane that wrote nothing to its stderr, and a lifeline lost while the brain ran.
+    keys.err = ""
     keys.lifeline_lost = "exited 137"
     keys.exit.set_result(Exited(0))
     assert await brain.exited() == Exited(0)
@@ -2252,7 +2252,7 @@ async def test_the_brains_run_says_the_lifeline_it_lost_and_its_shutdown_what_it
     await brain.stop()
     [ran], [shutdown] = events(recorded, "brain.run"), events(recorded, "brain.shutdown")
     assert (ran.facts, shutdown.facts) == (
-        {"pid": 4241, "ending": "exited", "exit_code": 0, "err": None, "lifeline_lost": "exited 137"},
+        {"pid": 4241, "ending": "exited", "exit_code": 0, "err": "", "lifeline_lost": "exited 137"},
         {"interrupted": False, "waited_on": 0, "waited_after_exit": 0, "session_unended": "server exited unexpectedly"},
     )
 

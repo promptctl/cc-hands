@@ -1,5 +1,5 @@
 """What the brain's pane's process (hands.brain.pane) and hands write to each other in the brain's workspace, and read
-back: the command hands writes it (process.write_command), the claim, who hung the pane up, and how fritter ended. The
+back: the command hands writes it (process.ready_workspace), the claim, who hung the pane up, and how fritter ended. The
 process itself, on tmux and the machine's processes, is test_brain.py's."""
 
 import json
@@ -84,7 +84,7 @@ def test_the_claim_on_the_workspace_is_taken_once_by_whichever_takes_it_first_an
 
 def test_the_command_hands_writes_is_the_one_the_pane_reads_readable_by_hands_alone(tmp_path: Path) -> None:
     command = pane.PaneCommand(["/usr/local/bin/fritter", "--ended", "x y"], {"CLAUDE_CODE_OAUTH_TOKEN": SECRET})
-    process.write_command(tmp_path, command)
+    process.ready_workspace(tmp_path, command)
     assert (pane.PaneCommand.read(tmp_path), stat.S_IMODE((tmp_path / pane.COMMAND).stat().st_mode)) == (
         command,
         0o600,
@@ -125,5 +125,5 @@ def test_a_command_no_program_can_be_handed_is_refused_where_hands_holds_it_nami
     tmp_path: Path, command: pane.PaneCommand, said: str
 ) -> None:
     with pytest.raises(Unstartable, match=said) as refused:
-        process.write_command(tmp_path, command)
+        process.ready_workspace(tmp_path, command)
     assert (SECRET in str(refused.value), (tmp_path / pane.COMMAND).exists()) == (False, False)

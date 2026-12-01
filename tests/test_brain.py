@@ -671,6 +671,15 @@ def running(tmp: Path) -> list[str]:
     return subprocess.run(["pgrep", "-f", str(faked(tmp))], capture_output=True, text=True).stdout.split()
 
 
+async def lifeline_pid(workspace: Path) -> int:
+    """The pid of the one process that runs the lifeline's script, in a workspace no other start shares."""
+    pgrep = await asyncio.create_subprocess_exec(
+        "pgrep", "-f", "-x", f"/bin/sh {workspace / lifeline.SCRIPT}", stdout=asyncio.subprocess.PIPE
+    )
+    found, _ = await pgrep.communicate()
+    return int(found)
+
+
 FORK = Fork()
 
 
@@ -1915,13 +1924,6 @@ async def test_an_asker_that_stops_waiting_leaves_the_turn_to_its_stop_and_the_n
     ]
 
 
-@pytest.fixture
-async def tmux_watching(watch: Watch) -> AsyncGenerator[None]:
-    """`watch` rung as the test's tmux server makes or ends a session, or attaches or detaches a client."""
-    async with tmux_events(watch):
-        yield
-
-
 @pytest.mark.outside
 async def test_the_brain_runs_in_a_tmux_session_of_its_own_on_the_default_server_that_a_person_can_attach_to(
     tmp_path: Path, fake_claude: Path
@@ -2117,11 +2119,18 @@ async def test_a_switch_that_names_no_client_moves_a_persons_client_during_the_b
                 assert (moved.returncode, len(tmux.clients(target))) == (0, 1), moved.stderr
 
         starting = asyncio.ensure_future(launched_brain(SYSTEM, launched, lambda _entry: None))
-        await tmux.bell.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode == 0)
-        switched()
-        assert not starting.done()
-        gate.touch()
-        brain = await starting
+        try:
+            await tmux.bell.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode == 0)
+            switched()
+            assert not starting.done()
+            gate.touch()
+            brain = await starting
+        finally:
+            # A start the test fails within is cancelled, and lets go of all it took.
+            if not starting.done():
+                _ = starting.cancel()
+                with suppress(asyncio.CancelledError):
+                    _ = await starting
         try:
             assert await brain.ask("what is running?", unasked) == BrainAnswered("p1", None)
             switched()
@@ -2142,17 +2151,19 @@ async def test_the_brains_exit_is_its_fritters_status_whether_it_ends_itself_or_
         spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", drawing], workspaces[0]
     )
     try:
-        assert (await exited.exit, exited.err) == (FritterEnded(Exited(3)), "said on stderr")
-        # What the pane drew is kept nowhere: no file of the brain's workspace holds it.
-        holding = await asyncio.to_thread(
-            lambda: [
-                path.name
-                for path in workspaces[0].iterdir()
-                if path.is_file() and "drawn on the pane" in path.read_text(errors="replace")
-            ]
-        )
-        assert holding == []
-        await exited.stop()
+        try:
+            assert (await exited.exit, exited.err) == (FritterEnded(Exited(3)), "said on stderr")
+            # What the pane drew is kept nowhere: no file of the brain's workspace holds it.
+            holding = await asyncio.to_thread(
+                lambda: [
+                    path.name
+                    for path in workspaces[0].iterdir()
+                    if path.is_file() and "drawn on the pane" in path.read_text(errors="replace")
+                ]
+            )
+            assert holding == []
+        finally:
+            await exited.stop()
         with Watch(workspaces[1]) as written:
             ended = await in_tmux(
                 spawned_on(SYSTEM),
@@ -2279,8 +2290,8 @@ async def test_a_pane_whose_process_fails_as_it_starts_is_heard_to_end_at_once_a
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     started = tmp_path / "started"
     try:
-        # Its stderr a directory: the pane's process fails at its first step, before it takes the claim or writes a word
-        # anywhere hands reads, as one whose Python cannot start does.
+        # Its stderr a directory: the pane's launch fails at its first step, putting its stderr there, before its Python
+        # starts, so before it takes the claim or writes a word anywhere hands reads.
         (workspace / pane.ERR).mkdir()
         running = await in_tmux(
             spawned_on(SYSTEM),
@@ -2323,15 +2334,11 @@ async def test_a_lifeline_killed_under_the_brain_is_said_and_the_brain_runs_on_u
         # ends.
         _ = held.push_async_callback(running.stop)
         await watch.until(ready.exists)
-        # The one process that runs the lifeline's script, in a workspace no other start shares.
-        pgrep = await asyncio.create_subprocess_exec(
-            "pgrep", "-f", "-x", f"/bin/sh {workspace / lifeline.SCRIPT}", stdout=asyncio.subprocess.PIPE
-        )
-        found, _ = await pgrep.communicate()
+        found = await lifeline_pid(workspace)
         # Rung as the brain says it lost the lifeline, which it records first.
         rung = logger.add(lambda _message: watch.ring(), level="ERROR", filter="hands")
         try:
-            os.kill(int(found), signal.SIGKILL)
+            os.kill(found, signal.SIGKILL)
             await watch.until(lambda: running.lifeline_lost is not None)
         finally:
             logger.remove(rung)
@@ -2354,7 +2361,7 @@ async def test_a_pane_tmux_makes_after_hands_took_the_claim_ends_never_having_st
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     started = tmp_path / "started"
     try:
-        process.write_command(workspace, pane.PaneCommand(["/bin/sh", "-c", f"touch {started}"], dict(os.environ)))
+        process.ready_workspace(workspace, pane.PaneCommand(["/bin/sh", "-c", f"touch {started}"], dict(os.environ)))
         # hands ended the brain, taking the claim, before tmux made the session it had been asked for.
         assert pane.claim(workspace, pane.Taker.HANDS)
         made = tmux_at(
@@ -2365,10 +2372,7 @@ async def test_a_pane_tmux_makes_after_hands_took_the_claim_ends_never_having_st
             "#{pane_pid}",
             "-s",
             "late",
-            sys.executable,
-            "-I",
-            str(process.PANE_PROCESS),
-            str(workspace),
+            *process.pane_launch(workspace),
         )
         assert made.returncode == 0, made.stderr
         await watch.exited(int(made.stdout))
@@ -2492,6 +2496,11 @@ async def test_a_hands_that_dies_without_stopping_its_brain_leaves_nothing_of_it
             assert await hands.wait() == 0
             _ = await asyncio.gather(*(watch.exited(pid) for pid in pids))
             await tmux.bell.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode != 0)
+            # Its lifeline, at hands' end, found the claim the pane's, which went on to start fritter, and left it so.
+            claimed = await asyncio.to_thread(
+                lambda: [os.readlink(workspace / pane.CLAIMED) for workspace in temp.glob("hands-brain-*")]
+            )
+            assert claimed == [pane.Taker.PANE]
         finally:
             # Whatever failed, nothing it started outlives the test: killing a hands that hangs is itself its brain's
             # hangup.
@@ -2527,19 +2536,15 @@ async def test_a_hands_that_dies_before_it_asks_for_the_session_leaves_the_claim
     assert hands.stderr is not None
     try:
         assert await hands.stdout.readline() == b"armed\n", (await hands.stderr.read()).decode()
-        # The one process that runs the lifeline's script, in a workspace no other start shares.
-        pgrep = await asyncio.create_subprocess_exec(
-            "pgrep", "-f", "-x", f"/bin/sh {workspace / lifeline.SCRIPT}", stdout=asyncio.subprocess.PIPE
-        )
-        found, _ = await pgrep.communicate()
-        lifeline_ended = watch.exited(int(found))
+        found = await lifeline_pid(workspace)
+        lifeline_ended = watch.exited(found)
         hands.stdin.write(b"\n")
         hands.stdin.close()
         assert await hands.wait() == 0
         await lifeline_ended
         # The pane of a session tmux makes after hands' end, from a request hands sent before it.
-        process.write_command(workspace, pane.PaneCommand(["/bin/sh", "-c", f"touch {started}"], dict(os.environ)))
-        late = await asyncio.create_subprocess_exec(sys.executable, "-I", str(process.PANE_PROCESS), str(workspace))
+        process.ready_workspace(workspace, pane.PaneCommand(["/bin/sh", "-c", f"touch {started}"], dict(os.environ)))
+        late = await asyncio.create_subprocess_exec(*process.pane_launch(workspace))
         assert await late.wait() == 0
         assert (os.readlink(workspace / pane.CLAIMED), ended.exists(), err.read_text(), started.exists()) == (
             pane.Taker.LIFELINE,

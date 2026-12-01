@@ -318,7 +318,7 @@ async def test_a_start_whose_pane_is_gone_as_tmux_says_it_made_it_is_refused_wit
     # after the start's first look for the brain.
     with pytest.raises(
         Unstartable,
-        match=r"^the brain's pane never ran while fritter had not started the brain and opened its socket, 0\.0s into its start; its pane's process had made no stderr$",
+        match=r"^the brain's pane never ran while fritter had not started the brain and opened its socket, 0\.0s into its start$",
     ):
         await starting
     # Both its parties made on the one clock and record it was started on.
@@ -356,7 +356,7 @@ async def test_a_pane_whose_process_ends_while_the_brain_starts_fails_the_start_
     parties.processes.end(PANE)
     with pytest.raises(
         Unstartable,
-        match=r"^the brain's pane never ran while fritter had not started the brain and opened its socket, 0\.0s into its start; its pane's process had made no stderr$",
+        match=r"^the brain's pane never ran while fritter had not started the brain and opened its socket, 0\.0s into its start$",
     ):
         await starting
     assert parties.left() == []
@@ -383,9 +383,20 @@ async def test_a_start_makes_the_brains_session_in_hands_own_environment_once_it
         parties.inherited,
         OPEN_SECONDS,
     )
-    # Its pane runs the pane's process on the workspace, in hands' own Python, isolated.
-    at = made.argv.index(sys.executable)
-    assert made.argv[at : at + 4] == (sys.executable, "-I", str(PANE_PROCESS), str(workspace))
+    # Its pane runs the pane's process on the workspace, in hands' own Python, isolated, by a shell that puts its stderr on
+    # the workspace's ERR before that Python starts.
+    at = made.argv.index("/bin/sh")
+    assert made.argv[at : at + 9] == (
+        "/bin/sh",
+        "-c",
+        'exec 2>>"$1" && shift && exec "$@"',
+        "sh",
+        str(workspace / pane.ERR),
+        sys.executable,
+        "-I",
+        str(PANE_PROCESS),
+        str(workspace),
+    )
     _ = starting.cancel()
     with pytest.raises(asyncio.CancelledError):
         await starting

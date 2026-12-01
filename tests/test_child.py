@@ -468,7 +468,7 @@ def followed(
     exited: Callable[[object, int], None] = lambda _watch, _pid: None,
 ) -> tuple[list[str | Lost], list[Written]]:
     """What a child's thread tells its caller, and the event it writes, for a leader whose exit `exited` watches."""
-    monkeypatch.setattr(child, "_exited", exited)
+    monkeypatch.setattr(child, "exited_unreaped", exited)
     settled: list[str | Lost] = []
     written: list[Written] = []
     handed: child.queue.SimpleQueue[child._Supervised | None] = child.queue.SimpleQueue()
@@ -519,7 +519,7 @@ def test_a_cancelled_caller_s_child_whose_answer_is_lost_is_still_said_cancelled
     def exited(_watch: object, _pid: int) -> None:
         pass
 
-    monkeypatch.setattr(child, "_exited", exited)
+    monkeypatch.setattr(child, "exited_unreaped", exited)
     held = child._Supervised(Killed())
     held.signal(Kill(Cancelled()))
     handed: child.queue.SimpleQueue[child._Supervised | None] = child.queue.SimpleQueue()

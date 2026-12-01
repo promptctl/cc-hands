@@ -44,6 +44,14 @@ def exit_watched(watch: select.kqueue, pid: int) -> bool:
     return True
 
 
+def exited_unreaped(watch: select.kqueue, pid: int) -> None:
+    """[LAW:single-enforcer] Return once the child `pid` has exited, `watch` armed with its exit, without reaping it: its
+    pid is its own until its parent reaps it, so one the kernel says has exited already is one waiting to be reaped."""
+    if exit_watched(watch, pid):
+        # Asked again after each handler runs (PEP 475).
+        _ = watch.control(None, 1)
+
+
 def heard(watch: select.kqueue, holds: Callable[[], bool], let_go: Callable[[], None]) -> "asyncio.Future[None]":
     """[LAW:single-enforcer] The word `watch`, armed, waits for: done once an event read off it finds `holds` true, read
     on the running loop as the kqueue turns readable, so no thread waits on it. Once done or cancelled, `watch` is closed

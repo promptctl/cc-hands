@@ -1506,7 +1506,7 @@
       "severity": "error"
     },
     {
-      "column": 84,
+      "column": 67,
       "path": "src/hands/brain/process.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
@@ -22674,6 +22674,20 @@
       "severity": "error"
     },
     {
+      "column": 27,
+      "path": "tests/test_brain.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `create_subprocess_exec` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "tests/test_brain.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `communicate` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 16,
       "path": "tests/test_brain.py",
       "name": "explicit-any-use",
@@ -24480,7 +24494,7 @@
       "severity": "error"
     },
     {
-      "column": 25,
+      "column": 29,
       "path": "tests/test_brain.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
@@ -24515,14 +24529,14 @@
       "severity": "error"
     },
     {
-      "column": 33,
+      "column": 37,
       "path": "tests/test_brain.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 22,
+      "column": 26,
       "path": "tests/test_brain.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
@@ -24659,20 +24673,6 @@
       "path": "tests/test_brain.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 31,
-      "path": "tests/test_brain.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `create_subprocess_exec` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 32,
-      "path": "tests/test_brain.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `communicate` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -24816,6 +24816,13 @@
       "severity": "error"
     },
     {
+      "column": 37,
+      "path": "tests/test_brain.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 33,
       "path": "tests/test_brain.py",
       "name": "partially-unknown-type",
@@ -24848,20 +24855,6 @@
       "path": "tests/test_brain.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `read` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 31,
-      "path": "tests/test_brain.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `create_subprocess_exec` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 32,
-      "path": "tests/test_brain.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `communicate` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

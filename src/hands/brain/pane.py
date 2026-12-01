@@ -1,10 +1,11 @@
 """The process the brain's tmux pane runs, fritter's one supervisor: it starts fritter on the pane's terminal, passes it the
 pane's hangup, and writes how fritter ended.
 
-hands' own Python runs it, isolated (`python -I pane.py <workspace>`), on the brain's workspace (`in_tmux`): what it
-starts is read from a file there, `COMMAND`, since a pane's command goes through tmux, which caps one near 16 KB, and the
-brain's instruction rides fritter's argv. Isolated from the environment's Python settings, not from hands' own package:
-a file written whole and an exit's watch are each done hands' one way (hands.sessions.files, hands.darwin).
+hands' own Python runs it, isolated, on the brain's workspace, its stderr already on the workspace's ERR
+(hands.brain.process.pane_launch): what it starts is read from a file there, `COMMAND`, since a pane's command goes
+through tmux, which caps one near 16 KB, and the brain's instruction rides fritter's argv. Isolated from the
+environment's Python settings, not from hands' own package: a file written whole and an exit's watch are each done hands'
+one way (hands.sessions.files, hands.darwin).
 
 [LAW:one-source-of-truth] each file of the workspace that it, fritter and hands share is named here, and only here, as
 are what is written in them, both ways.
@@ -23,12 +24,13 @@ from pathlib import Path
 from types import FrameType
 from typing import Final, Self
 
-from hands.darwin import exit_watched
+from hands.darwin import exited_unreaped
 from hands.sessions.files import replace_whole
 
 # The mode of each file of the workspace that hands and the pane write: its user's alone.
 PRIVATE: Final = 0o600
-# The end of fritter's stderr, and the pane's own, so a pane that fails says why there. The pane makes it as it starts.
+# The pane's stderr, and so fritter's: hands makes it, and the pane's launch puts its stderr on it before its Python
+# starts, so a pane that fails anywhere says why there.
 ERR: Final = "err"
 # What the pane takes before it starts anything, as hands takes it before it ends the brain, and its lifeline at hands'
 # end: the one that makes it first decides whether fritter is ever started. A symbolic link holding its Taker, as
@@ -184,14 +186,6 @@ def hung_up_by(workspace: Path) -> By:
     return By.STOPPED if (workspace / STOPPING).exists() else By.HUNGUP
 
 
-def _exited(pid: int) -> None:
-    """Return once the child `pid` has exited, leaving it unreaped, so its pid is still its own."""
-    with closing(select.kqueue()) as watch:
-        if exit_watched(watch, pid):
-            # Asked again after each handler runs (PEP 475).
-            _ = watch.control(None, 1)
-
-
 def main(workspace: Path) -> None:
     by: By | None = None
     # [LAW:no-ambient-temporal-coupling] the hangup that ends the pane's session reaches the pane's whole foreground
@@ -199,11 +193,6 @@ def main(workspace: Path) -> None:
     # comes before fritter exists neither ends the pane unsaid nor misses fritter: the pane passes it on once fritter's
     # pid is known. fritter starts with the mask the pane was given, its hangup's default, and the ignores below.
     given = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP})
-    # Before anything else that can fail: what the pane says, a traceback of its own among it, is said by hands
-    # (InTmux.err), and fritter's stderr goes on the end of it.
-    said = os.open(workspace / ERR, os.O_WRONLY | os.O_APPEND | os.O_CREAT, PRIVATE)
-    _ = os.dup2(said, 2)
-    os.close(said)
     if not claim(workspace, Taker.PANE):
         # hands, or its lifeline at hands' end, ended the brain first: a pane tmux made from a request sent before that
         # never starts it.
@@ -247,7 +236,8 @@ def main(workspace: Path) -> None:
             # [LAW:no-silent-failure] said in ERR, which hands reads; fritter runs on, and is waited for all the same.
             print(f"fritter's pid could not be written: {error}", file=sys.stderr, flush=True)
         _ = signal.pthread_sigmask(signal.SIG_SETMASK, given)
-        _exited(fritter)
+        with closing(select.kqueue()) as watch:
+            exited_unreaped(watch, fritter)
         # Not passed on from here: fritter is reaped next, and its pid then names no process of the pane's.
         _ = signal.signal(signal.SIGHUP, signal.SIG_IGN)
         _, wait_status = os.waitpid(fritter, 0)

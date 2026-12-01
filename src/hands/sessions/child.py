@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import IO, Literal, Protocol
 
 from hands.clock import Clock, wait_all
-from hands.darwin import exit_watched
+from hands.darwin import exited_unreaped
 from hands.sessions import wide
 from hands.threads import tell
 
@@ -815,7 +815,7 @@ def _supervise[T](
                 return
             case _Supervised() as child:
                 try:
-                    _exited(watch, child.pid)
+                    exited_unreaped(watch, child.pid)
                 except OSError as error:
                     # hands can no longer see it exit: killed with its group, as a wait that failed kills it, and
                     # reaped once it dies.
@@ -842,13 +842,6 @@ def _supervise[T](
         )
     finally:
         settle(told)
-
-
-def _exited(watch: select.kqueue, pid: int) -> None:
-    """Return once the leader `pid` has exited, without reaping it: hands alone reaps its children, so its child the
-    kernel says has exited already is one waiting to be reaped."""
-    if exit_watched(watch, pid):
-        _ = watch.control(None, 1)
 
 
 def _streams(stdio: Stdio) -> tuple[int, int, int]:

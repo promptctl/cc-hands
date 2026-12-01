@@ -92,7 +92,8 @@ async def started(
         "read _\n"
         # Its failure said with the rest: a claim already there is the pane's, which went on to start fritter, or hands'.
         # [LAW:single-enforcer] exception: pane.claim's rule, in the shell the lifeline is, held to it by test_brain.py's
-        # lifeline test. Never one followed (-h), so a claim is only ever taken whole or refused, as pane.claim takes it.
+        # tests of a hands that dies: a claim free is taken, and one the pane holds left its. Never one followed (-h), so
+        # a claim is only ever taken whole or refused, as pane.claim takes it.
         f"{shlex.join(('ln', '-sh', pane.Taker.LIFELINE, str(workspace / pane.CLAIMED)))}\n"
         f"{shlex.join(ends)} </dev/null >/dev/null\n",
         pane.PRIVATE,

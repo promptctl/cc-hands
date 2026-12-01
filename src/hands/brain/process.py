@@ -790,18 +790,16 @@ class InTmux:
                 return shown
 
     @property
-    def err(self) -> str | Unread | None:
-        """The end of what the brain's launch wrote to its stderr: the pane's word where fritter could not be started, or
-        a failure of its own, and fritter's failures; None while the pane's process has made none, as one whose Python
-        never ran pane.py has not; or why it could not be read. None of it is a screen, since its Claude Code draws on the
-        pty fritter gives it."""
+    def err(self) -> str | Unread:
+        """The end of what the brain's launch wrote to its stderr, which hands made before tmux ran the pane: the pane's
+        word where fritter could not be started, or a failure of its own, its Python's start among them, and fritter's
+        failures; or why it could not be read. None of it is a screen, since its Claude Code draws on the pty fritter
+        gives it."""
         try:
             with (self._workspace / pane.ERR).open("rb") as err:
                 # Only the end is read: a brain that ran for days may have written much more than is said of it.
                 _ = err.seek(max(0, err.seek(0, os.SEEK_END) - ERR_CHARS * 4))
                 return tail(err.read().decode(errors="replace"))
-        except FileNotFoundError:
-            return None
         except OSError as error:
             # [LAW:no-silent-failure] what reads it goes on to end the brain's turns: a stderr unread is said, not raised.
             return Unread(str(error))
@@ -842,10 +840,11 @@ class InTmux:
         return await asyncio.shield(self._stopping)
 
     async def _stop(self) -> Unfinished:
-        unfinished = _stopping(self._workspace)
-        unended = _unended(await end_session(self._children, Path(self._tmux), self._socket, self._session))
+        unfinished = await _session_ended(
+            self._children, Path(self._tmux), self._socket, self._session, self._workspace
+        )
         await self._waited_out()
-        return replace(unfinished, unended=unended, unstopped=await self._lifeline.stop())
+        return replace(unfinished, unstopped=await self._lifeline.stop())
 
     async def _waited_out(self) -> None:
         """Returns once the pane's process has exited, its group killed once it has not within STOP_SECONDS, or once
@@ -888,6 +887,12 @@ class InTmux:
             await asyncio.shield(self.exit)
 
 
+async def _session_ended(children: Children, tmux: Path, socket: Path, session: str, workspace: Path) -> Unfinished:
+    """[LAW:single-enforcer] hands' end of the brain's session: the pane told it is hands', the claim taken, then the
+    session ended; what of them it could not do."""
+    return replace(_stopping(workspace), unended=_unended(await end_session(children, tmux, socket, session)))
+
+
 def _stopping(workspace: Path) -> Unfinished:
     """Tell the brain's pane's process that hands stops it, then take the workspace's claim, so a pane tmux makes after
     never starts fritter: what of the two it could not do. Each is tried whatever the other did."""
@@ -925,9 +930,7 @@ def _lifeline_ended(lost: str) -> None:
 
 async def _unmade(children: Children, tmux: str, socket: Path, session: str, workspace: Path) -> None:
     """End the session tmux was asked to make, before it said what it made: whatever it made never starts fritter."""
-    unfinished = _stopping(workspace)
-    unfinished = replace(unfinished, unended=_unended(await end_session(children, Path(tmux), socket, session)))
-    if facts := unfinished.facts():
+    if facts := (await _session_ended(children, Path(tmux), socket, session, workspace)).facts():
         # [LAW:no-silent-failure] the start fails all the same, and what it may have left is said here.
         logger.warning(f"the brain's failed start could not end what tmux may have made: {facts}")
 
@@ -957,10 +960,11 @@ def _watched(processes: Processes, pid: Pid) -> tuple[asyncio.Future[None], floa
     return exited, starts.get(pid, -math.inf)
 
 
-def write_command(workspace: Path, command: pane.PaneCommand) -> None:
-    """`command` written into `workspace` for the brain's pane to run, whole, and readable by hands alone, never on a
-    command line, which anyone on the machine can read with ps: its environment holds the brain's credentials. Raises
-    Unstartable for one that holds a NUL, which no program can be handed."""
+def ready_workspace(workspace: Path, command: pane.PaneCommand) -> None:
+    """`workspace` made ready for the brain's pane, each file readable by hands alone: `command` written for it to run,
+    whole, never on a command line, which anyone on the machine can read with ps, as its environment holds the brain's
+    credentials; and the stderr its launch (`pane_launch`) appends to, made empty. Raises Unstartable for a command that
+    holds a NUL, which no program can be handed."""
     # [LAW:parse-dont-validate] refused where hands holds it, rather than by the pane's spawn, which hands hears only as
     # the pane's traceback. A variable is named, never its value.
     if any("\0" in word for word in command.argv):
@@ -968,6 +972,23 @@ def write_command(workspace: Path, command: pane.PaneCommand) -> None:
     if held := [name for name, value in command.environment.items() if "\0" in name + value]:
         raise Unstartable(f"the brain's environment holds a NUL in {held!r}, which no program can be handed")
     replace_whole(workspace / pane.COMMAND, command.text(), pane.PRIVATE)
+    (workspace / pane.ERR).touch(mode=pane.PRIVATE)
+
+
+def pane_launch(workspace: Path) -> tuple[str, ...]:
+    """What tmux runs as the brain's pane: hands' own Python on PANE_PROCESS, isolated, by a shell that puts its stderr on
+    the workspace's ERR first, so a pane that fails anywhere from its Python's start on says why there."""
+    return (
+        "/bin/sh",
+        "-c",
+        'exec 2>>"$1" && shift && exec "$@"',
+        "sh",
+        str(workspace / pane.ERR),
+        sys.executable,
+        "-I",
+        str(PANE_PROCESS),
+        str(workspace),
+    )
 
 
 async def in_tmux(
@@ -1017,7 +1038,7 @@ async def in_tmux(
         }.items()
         if name not in pane.TMUX_GIVEN
     }
-    write_command(workspace, pane.PaneCommand(list(argv), env))
+    ready_workspace(workspace, pane.PaneCommand(list(argv), env))
     # [LAW:no-silent-failure] a start that fails, or is cancelled at any of its waits, ends whatever it has made.
     async with contextlib.AsyncExitStack() as made:
         armed = await lifeline.started(
@@ -1048,10 +1069,7 @@ async def in_tmux(
                 str(ROWS),
                 "-c",
                 str(station.cwd),
-                sys.executable,
-                "-I",
-                str(PANE_PROCESS),
-                str(workspace),
+                *pane_launch(workspace),
                 ";",
                 # Named plainly: tmux finds no session by =name in the command list that makes it.
                 # Said here, whatever the user's own tmux.conf says, as the brain's life rests on each: kept with no client
@@ -1716,9 +1734,8 @@ class BrainTerminal(Protocol):
         ...
 
     @property
-    def err(self) -> str | Unread | None:
-        """What its fritter has written to its stderr, which holds nothing of its screen; None while none is made; or why
-        it could not be read."""
+    def err(self) -> str | Unread:
+        """What its fritter has written to its stderr, which holds nothing of its screen; or why it could not be read."""
         ...
 
     @property
@@ -3117,7 +3134,7 @@ async def _input_up(typist: Typist) -> None:
 
 
 def _unstarted(
-    clock: Clock, bound: Bound, exit: asyncio.Future[BrainEnding], err: str | Unread | None, waiting: str
+    clock: Clock, bound: Bound, exit: asyncio.Future[BrainEnding], err: str | Unread, waiting: str
 ) -> Unstartable:
     """[LAW:one-source-of-truth] A launch that did not come up, ended by the brain's end or by its `bound` running out,
     said the same way by every wait of the launch: what it waited for and for how long, how the brain ended if it had,
@@ -3130,17 +3147,14 @@ def _unstarted(
     match err:
         case Unread(reason=reason):
             return Unstartable(f"{why}; its stderr could not be read: {reason}")
-        case None:
-            return Unstartable(f"{why}; its pane's process had made no stderr")
         case "":
             return Unstartable(why)
         case str():
             return Unstartable(f"{why}; its stderr: {err}")
 
 
-def _err_facts(err: str | Unread | None) -> dict[str, Fact]:
-    """The facts the brain's run carries of what its launch wrote to its stderr: its end, None where none was made, or
-    why it could not be read."""
+def _err_facts(err: str | Unread) -> dict[str, Fact]:
+    """The facts the brain's run carries of what its launch wrote to its stderr: its end, or why it could not be read."""
     return {"err_unread": err.reason} if isinstance(err, Unread) else {"err": err}
 
 
