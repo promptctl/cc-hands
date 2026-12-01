@@ -1581,11 +1581,12 @@ from all three rather than storing any of them twice `[LAW:one-source-of-truth]`
   again to what it was, or an idle, busy, idle between two reads, is still heard. A
   status or reason hands does not know arrives as an unknown variant and is logged,
   never read as idle. A file that names another pid or another session is refused. A status
-that has gone unread for 2 s is logged as an error, and not again until one is read: without it a turn stopped with
-Escape, which fires no Stop, is never heard to end. A file that is missing or refused owes it from the first read
-that finds it so. A file that sets no status is a session Claude Code is still bringing up, which owes one only from the
-first prompt of its process, as the registry heard it (`Unreported.prompted`). The wait is the process's, by session id
-and pid, so a session that moves into a worktree is waited on once, and one resumed in another process afresh. The
+that has gone unread for `UNREAD_SECONDS` (2 s) once owed is logged as an error, and not again until one is read: without
+it a turn stopped with Escape, which fires no Stop, is never heard to end. Until a status has been read, it is owed from
+the first prompt of its process, as the registry heard it (`Unreported.prompted`), whatever the file holds: before it,
+Claude Code may still be bringing the session up. Once one has been read, it is owed from the first read that goes
+without it (`status_owed`). The wait is the process's, by session id and pid, so a session that moves into a worktree is
+waited on once, and one resumed in another process afresh. The
   registry holds it as the session's state, `Idle` or `Running`, and only a status read
   moves a session between them. An `idle` ends the open turn, however the turn was
   stopped, with no case for any one way of stopping it. A prompt whose turn is open and

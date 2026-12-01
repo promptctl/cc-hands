@@ -11,7 +11,7 @@ from pathlib import Path
 from loguru import logger
 
 from hands.core.events import StatusReported
-from hands.core.session import Instant, Membership, Session, SessionId, Unreported, status_stamp
+from hands.core.session import Instant, Membership, Session, SessionId, status_owed, status_stamp
 from hands.core.status import Busy, Idle, Report, Shell, Stamp, Status, Unknown, UnknownReason, Waiting, reason_named
 from hands.sessions.payload import Payload, Rejected
 
@@ -57,9 +57,9 @@ def _status(record: Payload, name: str) -> Status:
             return Unknown(other)
 
 
-# How long a session's status may go unread, once it is owed, before that is said: well past the moment Claude Code takes
-# to set one after a prompt's hook, and to run the end hook after removing the file as its process exits
-# (docs/claude-code-behavior.md). A status unread for longer is a status hands does not have.
+# How long a session's status may go unread, once it is owed (status_owed), before that is said: well past the moment
+# Claude Code takes to set busy around a prompt's hook, and to run the end hook after removing the file as its process
+# exits (docs/claude-code-behavior.md). A status unread for longer is a status hands does not have.
 UNREAD_SECONDS = 2.0
 
 
@@ -123,11 +123,11 @@ class Statuses:
                 # second (docs/claude-code-behavior.md); a process killed before its hook runs is found dead by the sweep.
                 # Only a file never read is a status hands cannot have.
                 return None
-            return self._unheard(member, f"Claude Code keeps no status for it at {status_file(member)}", self._clock())
+            return self._unheard(session, f"Claude Code keeps no status for it at {status_file(member)}")
         except (Rejected, OSError) as error:
-            return self._unheard(member, f"its status file is refused: {error}", self._clock())
+            return self._unheard(session, f"its status file is refused: {error}")
         if report is None:
-            return self._unset(session, path)
+            return self._unheard(session, f"its status file at {path} sets no status")
         _ = self._unread.pop(_process(member), None)
         # [LAW:one-source-of-truth] edge-triggered on the stamp the registry holds, not a copy kept here: a status the
         # registry let go of is heard again. [LAW:no-ambient-temporal-coupling] the stamp, not the status, so an idle,
@@ -137,25 +137,18 @@ class Statuses:
         _unknown(member, report.status)
         return StatusReported(member.id, report, self._clock())
 
-    def _unset(self, session: Session, path: Path) -> None:
-        """A file that sets no status: [LAW:one-source-of-truth] owed one from the first prompt the registry heard its
-        process take (Unreported.prompted), and owed none before."""
-        member = session.membership
-        match session.state:
-            case Unreported(prompted=None):
-                _ = self._unread.pop(_process(member), None)
-            case Unreported(prompted=float() as prompted):
-                self._unheard(member, f"its status file at {path} has set no status since its first prompt", prompted)
-            case _:
-                self._unheard(member, f"its status file at {path} sets no status", self._clock())
-
-    def _unheard(self, member: Membership, why: str, owed: Instant) -> None:
+    def _unheard(self, session: Session, why: str) -> None:
         # [LAW:no-silent-failure] said as an error, since the status is what ends a turn no Stop ends: without it a turn
         # stopped at the keyboard runs on until one does. [LAW:no-ambient-temporal-coupling] said once it has gone unread
         # for UNREAD_SECONDS by the clock from when it was owed, whatever the reason on each read, not after a count of
         # reads: a file caught half rewritten is whole well within it, at any period. Said once, with the reason that
         # outlived it.
-        process, now = _process(member), self._clock()
+        member, now = session.membership, self._clock()
+        owed = status_owed(session.state, now)
+        if owed is None:
+            # Before its first prompt Claude Code may still be bringing the session up, and no turn has run to go unheard.
+            return
+        process = _process(member)
         match self._unread.setdefault(process, _Unread(owed)):
             case _Unread(since=since) if now - since >= UNREAD_SECONDS:
                 self._unread[process] = _Said()

@@ -200,7 +200,8 @@ def test_a_start_registers_the_session_with_no_status_read_yet() -> None:
 def test_no_hook_or_record_moves_a_session_between_running_and_not(
     before: SessionState, turn: Turn, event: SessionEvent
 ) -> None:
-    """[LAW:one-source-of-truth] hooks and records say which turn it is and what it did, never whether it runs."""
+    """[LAW:one-source-of-truth] hooks and records say which turn it is and what it did, never whether it runs; a first
+    prompt says only since when an unreported process owes its status."""
     assert live(reduce(holding(before, turn), event)[0]).state == before
 
 

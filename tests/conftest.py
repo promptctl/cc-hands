@@ -343,8 +343,8 @@ def logged() -> Generator[list[Entry]]:
 
 
 def leveled(lines: Sequence[Entry]) -> list[tuple[Severity, str]]:
-    """How bad each line the log was given is, and what it says: [LAW:parse-dont-validate] a warning or an error hands
-    logged, or the test fails."""
+    """How bad each line the log was given is, and what it says: [LAW:parse-dont-validate] a line hands logged, or the
+    test fails."""
     return [_leveled(line) for line in lines]
 
 
