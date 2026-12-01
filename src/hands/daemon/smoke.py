@@ -38,7 +38,7 @@ from hands.clock import Clock
 from hands.core.bearer import bearer
 from hands.core.session import Membership, SessionId
 from hands.daemon.exits import Exit, Failed
-from hands.sessions import audit, child, heartbeat
+from hands.sessions import audit, child, heartbeat, waitstatus
 from hands.sessions.child import Children, NeverStarted
 from hands.sessions.claudestate import FirstScreen, first_screen, held_at, read, state_file, unreadable, untold
 from hands.sessions.files import Unread
@@ -644,7 +644,7 @@ async def _synthesized(children: Children, text: str) -> bytes:
         # The test's own voice, no part of hands: its failure is the test's, raised, never named as a stage of the pipeline.
         ran = await children.run("say", "-o", str(spoken), f"--data-format=LEI16@{RATE}", text, limit=30.0)
         match ran:
-            case child.Ran(ending=child.Exited(code=0)):
+            case child.Ran(ending=waitstatus.Exited(code=0)):
                 pass
             case child.Ran() | child.NeverStarted() | child.Unreaped() | child.Lost():
                 raise RuntimeError(f"`say` could not synthesize what the test says: `say` {child.said(ran)}")

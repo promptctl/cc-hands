@@ -9,9 +9,11 @@ from fakechildren import NOT_THERE, FakeChildren, exited
 from hands.core.effects import Command, Text
 from hands.core.session import CommandName, PromptText
 from hands.core.tmux import Pane, Unanswered
-from hands.sessions.child import Exited, Signalled
+from hands.sessions.child import Ran
+from hands.sessions.processes import parse_pid
 from hands.sessions.terminals import Dead, PaneState, Unconfirmed, UnknownSignal, Unopened, Untyped
-from hands.sessions.tmux import TYPING, NoTmux, TmuxTerminals, on_path
+from hands.sessions.tmux import TYPING, NoTmux, Printed, TmuxTerminals, Unended, end_session, on_path, printed
+from hands.sessions.waitstatus import Exited, Signalled
 from hands.virtualclock import VirtualClock
 
 SOCKET = Path("/tmp/tmux-501/default")
@@ -105,3 +107,58 @@ async def test_a_pane_state_tmux_prints_none_of_is_unanswered_saying_what_it_pri
     assert await terminals.state(SOCKET, "%3") == Unanswered(
         f"tmux at {SOCKET} did not say whether pane %3 runs: it exited 0, printing {b'dead\n'!r}"
     )
+
+
+@pytest.mark.parametrize(
+    ("out", "pane"),
+    [
+        (
+            b"/private/tmp/tmux-501/default %12 4242\n",
+            Printed(Path("/private/tmp/tmux-501/default"), "%12", parse_pid(4242)),
+        ),
+        # A socket's name may hold a space; the pane's id and pid never do.
+        (b"/tmp/tmux-501/my server %3 7", Printed(Path("/tmp/tmux-501/my server"), "%3", parse_pid(7))),
+        (b"%12 4242\n", None),
+        (b"/tmp/tmux-501/default 12 4242\n", None),
+        # A pid of 0 names a group: no pane runs one.
+        (b"/tmp/tmux-501/default %12 0\n", None),
+        (b"/tmp/tmux-501/default %12 4242\noff\n", None),
+        (b"", None),
+    ],
+)
+def test_a_pane_tmux_printed_is_read_as_its_server_its_id_and_its_pid_and_anything_else_as_none(
+    out: bytes, pane: Printed | None
+) -> None:
+    assert printed(out) == pane
+
+
+@pytest.mark.parametrize(
+    ("answer", "ended"),
+    [
+        (exited(0), "ended"),
+        (exited(1, err=b"can't find session: hands-brain-1\n"), "none"),
+        (exited(1, err=b"no server running on /tmp/tmux-501/default\n"), "none"),
+        (exited(1, err=b"error connecting to /tmp/tmux-501/default (No such file or directory)\n"), "none"),
+        (
+            exited(1, err=b"error connecting to /tmp/tmux-501/default (Permission denied)\n"),
+            Unended("error connecting to /tmp/tmux-501/default (Permission denied)"),
+        ),
+        (exited(1, err=b"server exited unexpectedly\n"), Unended("server exited unexpectedly")),
+    ],
+)
+async def test_a_session_is_ended_by_its_exact_name_none_where_tmux_says_it_holds_none_and_unended_in_its_words(
+    tmp_path: Path, answer: Ran, ended: str | Unended
+) -> None:
+    children = FakeChildren(VirtualClock(), {str(tmp_path / "tmux"): answer})
+    assert await end_session(children, tmp_path / "tmux", SOCKET, "hands-brain-1") == ended
+    [asked] = children.asked
+    assert asked.argv == (str(tmp_path / "tmux"), "-S", str(SOCKET), "kill-session", "-t", "=hands-brain-1")
+
+
+async def test_a_session_a_tmux_that_cannot_be_run_was_asked_to_end_is_unended_saying_why(tmp_path: Path) -> None:
+    children = FakeChildren(VirtualClock(), {str(tmp_path / "tmux"): NOT_THERE})
+    match await end_session(children, tmp_path / "tmux", SOCKET, "hands-brain-1"):
+        case Unended(reason=reason):
+            assert reason.startswith("tmux could not be started: ")
+        case other:
+            pytest.fail(f"ended as {other!r}")

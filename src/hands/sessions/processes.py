@@ -1,6 +1,7 @@
 """The processes on the Mac as hands asks after them: the process table, when each started, what one was started as and
-where it runs, whether it reads and writes its terminal, and a signal sent to one or to the group one leads; and, from
-those, which of the user's processes run at a terminal and whether a pid still names the process it named before.
+where it runs, whether it reads and writes its terminal, a signal sent to one or to the group one leads, and a watch on
+one's exit; and, from those, which of the user's processes run at a terminal and whether a pid still names the process it
+named before.
 
 [LAW:effects-at-boundaries] `Processes` is the way hands reaches a process it did not start: the daemon's sessions, a daemon
 before it, and the brain's pane, which tmux runs. `hands.sessions.kernel.KERNEL` asks the kernel, the composition root
@@ -16,9 +17,13 @@ import signal
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, NewType, Protocol
+from typing import TYPE_CHECKING, Literal, NewType, Protocol
 
 from hands.sessions.payload import Rejected
+
+if TYPE_CHECKING:
+    # Only named in a signature: the hook shim imports this module, and asyncio is no part of its start (table_of).
+    import asyncio
 
 # The largest pid macOS hands out.
 PID_MAX = 99999
@@ -150,6 +155,12 @@ class Processes(Protocol):
         """Send `signum` to the process `pid` names: whether it was sent, False where no process has the pid. Raises
         Rejected for a number no process could have, as 0 or a negative one, which would name a group; and OSError where
         the kernel refused it."""
+        ...
+
+    def exited(self, pid: Pid) -> "asyncio.Future[None]":
+        """The process `pid` names, watched from this call on the running loop: done once it has exited, and at once where
+        none has the pid, as one exited is gone. Raises OSError where the kernel refused the watch; cancelled, it watches
+        no more."""
         ...
 
 

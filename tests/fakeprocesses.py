@@ -1,6 +1,7 @@
 """`Processes` as values a test sets: a table of processes, each with the facts the kernel answers from, and the signals sent
 to them."""
 
+import asyncio
 import errno
 import os
 import signal
@@ -21,6 +22,8 @@ from hands.sessions.processes import (
 
 LAUNCHD = 1
 KILL = "kill"
+# The watch on a process's exit, as the kernel refuses a kqueue's kevent.
+WATCH = "kevent"
 PIDPATH = "proc_pidpath"
 PROCARGS2 = "kern.procargs2"
 VNODEPATHINFO = "proc_pidinfo flavor 9"
@@ -88,13 +91,26 @@ class FakeProcesses:
     signalled: list[tuple[int | Group, signal.Signals]] = field(
         default_factory=list[tuple[int | Group, signal.Signals]]
     )
+    # The watches on each running process's exit, each done as it ends.
+    _watches: dict[int, list[asyncio.Future[None]]] = field(default_factory=dict[int, list[asyncio.Future[None]]])
 
     def add(self, *running: Running) -> None:
         self.running.update((each.pid, each) for each in running)
 
     def end(self, pid: int) -> None:
-        """The process exits and is reaped: the kernel has nothing more of it."""
+        """The process exits and is reaped: the kernel has nothing more of it, and each watch on it is done."""
+        self.gone(pid)
+        self.heard(pid)
+
+    def gone(self, pid: int) -> None:
+        """The process exits and is reaped, the word of its exit still on its way to each watch on it."""
         del self.running[pid]
+
+    def heard(self, pid: int) -> None:
+        """The word of the process's exit reaches each watch on it."""
+        for watch in self._watches.pop(pid, []):
+            if not watch.done():
+                watch.set_result(None)
 
     def table(self) -> dict[int, Process]:
         return {each.pid: Process(each.pid, each.parent, each.uid, each.terminal) for each in self.running.values()}
@@ -161,6 +177,16 @@ class FakeProcesses:
             # As os.kill raises it, naming nothing but the errno.
             raise OSError(refusal, os.strerror(refusal))
         return self._sent(pid, [sent] if (sent := self.running.get(pid)) is not None else [], signum)
+
+    def exited(self, pid: Pid) -> asyncio.Future[None]:
+        if (refusal := self._refusal(pid, WATCH)) is not None:
+            raise OSError(refusal, os.strerror(refusal))
+        watch: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        if pid in self.running:
+            self._watches.setdefault(pid, []).append(watch)
+        else:
+            watch.set_result(None)
+        return watch
 
     def _refusal(self, pid: int, call: str) -> int | None:
         found = self.running.get(pid)

@@ -8,8 +8,10 @@ import signal
 import struct
 from collections.abc import Callable, Collection
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from hands.darwin import libc, libproc
+from hands.kqueue import exit_watched, heard
 from hands.sessions.processes import (
     ControllingTerminal,
     Pid,
@@ -19,6 +21,9 @@ from hands.sessions.processes import (
     Undescribed,
     parse_pid,
 )
+
+if TYPE_CHECKING:
+    import asyncio
 
 
 class KernelProcesses:
@@ -76,6 +81,26 @@ class KernelProcesses:
         except ProcessLookupError:
             return False
         return True
+
+    def exited(self, pid: Pid) -> "asyncio.Future[None]":
+        # Imported here rather than with the module, which the hook shim imports: as table_of has it.
+        import asyncio
+        import select
+
+        # [LAW:single-enforcer] the kernel's own word that the process has exited, as hands.sessions.child hears its
+        # children's: a kqueue's NOTE_EXIT, which is heard once.
+        watch = select.kqueue()
+        try:
+            watched = exit_watched(watch, pid)
+        except BaseException:
+            watch.close()
+            raise
+        if watched:
+            return heard(watch, lambda: True, lambda: None)
+        watch.close()
+        exited: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        exited.set_result(None)
+        return exited
 
 
 # [LAW:single-enforcer] the one KernelProcesses: the composition roots hand it on, and nothing else in src imports this

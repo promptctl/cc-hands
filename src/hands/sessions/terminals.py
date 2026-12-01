@@ -11,7 +11,7 @@ from typing import Literal, Protocol
 
 from hands.core.effects import Fritter, Input, Type
 from hands.core.tmux import Pane, Server, Unanswered
-from hands.sessions.child import Exited, Signalled
+from hands.sessions.waitstatus import Exited, Signalled
 
 
 class Untyped(Exception):

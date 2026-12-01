@@ -51,7 +51,8 @@ from hands.sessions.backlog import (
     read_done,
     read_workspace,
 )
-from hands.sessions.child import Children, Exited, Ran
+from hands.sessions.child import Children, Ran
+from hands.sessions.waitstatus import Exited
 
 SIGNER = Person("hands-contract")
 

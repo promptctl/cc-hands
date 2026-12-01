@@ -10,8 +10,9 @@ from pathlib import Path
 
 from fakechildren import Refused, never_started
 
-from hands.sessions.child import Command, Ending, Exited, Kill, Lost, NeverStarted, Stop, Stopped, Unreaped
+from hands.sessions.child import Command, Ending, Kill, Lost, NeverStarted, Stop, Stopped, Unreaped
 from hands.sessions.pseudoterminal import STOP_SECONDS, TERM, ClaudeCode
+from hands.sessions.waitstatus import Exited
 
 # The pid the first start is given, the next the one after, and so on: no process of the machine's.
 FIRST_PID = 90001

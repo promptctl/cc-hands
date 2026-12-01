@@ -59,6 +59,9 @@ The daemon, its sessions and the brain's pane read and signal other processes th
 (hands.sessions.processes), whose one real adapter, hands.sessions.kernel's `KERNEL`, only a composition root imports (tests/test_processes_boundary.py). A test of
 what hands makes of the process table gives its code a fake table, tests/fakeprocesses.py, whose rows hold the facts the
 kernel answers from: which file each process has open as its stdin and stdout, and which call the kernel refuses about it.
+What hands relies on of a process's exit and a signal to its group is a contract, tests/processescontract.py, run
+against the fake in `make check` (test_processes_contract.py) and against `KERNEL` `outside`
+(test_processes_contract_kernel.py).
 The `hands check` diagnostic uses this host's terminal processes to find Claude runs that may have missed registration.
 Registered sessions are identified by the session ID reported by their hooks. In `tests/test_process_discovery.py` the
 process host supplies the executable for a relative invocation, and a process can exit between listing and inspection.
@@ -72,8 +75,8 @@ of a program it was not given is the test's mistake, raised, so no test passes o
 test means to be missing is `NOT_THERE`. What hands relies on of a run is a contract, tests/childrencontract.py, run
 against the fake in `make check` (test_children_contract.py) and against SpawnedChildren, on scripts the test writes,
 `outside` (test_children_contract_spawned.py). An `outside` test hands its code SpawnedChildren itself, or conftest's
-`spawned_on`. A program run on a terminal of hands' own, the brain's tmux client and the smoke test's claude, is started
-through `Pseudoterminals` (hands.sessions.pseudoterminal), whose real adapter `SpawnedPseudoterminals` is named where
+`spawned_on`. A program run on a terminal of hands' own, the lifeline of the brain's session and the smoke test's claude, is
+started through `Pseudoterminals` (hands.sessions.pseudoterminal), whose real adapter `SpawnedPseudoterminals` is named where
 SpawnedChildren is: tests give `main_on_fakes` tests/fakepseudoterminals.py, and tests/pseudoterminalcontract.py holds it
 to `SpawnedPseudoterminals`, on real terminals, `outside`. The menu-bar indicator each run shows is started
 and ended through `Indicators` (hands.daemon.indicatorprocess), apart from Children since it outlives the restart's exec;

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from Foundation import NSAppleScript
 
 from hands.core.front import FrontUnread
-from hands.sessions import child
+from hands.sessions import child, waitstatus
 from hands.sessions.child import Children
 from hands.sessions.screen import FrontApp, FrontTab
 from hands.sessions.terminals import device
@@ -106,7 +106,7 @@ class LaunchServices:
     async def _ran(self, *argv: str) -> str:
         ran = await self._children.run(*argv, limit=2)
         match ran:
-            case child.Ran(ending=child.Exited(code=0), out=out):
+            case child.Ran(ending=waitstatus.Exited(code=0), out=out):
                 return out.text()
             case child.Ran() | child.NeverStarted() | child.Unreaped() | child.Lost():
                 raise _Unread(f"{' '.join(argv)} {child.said(ran)}")

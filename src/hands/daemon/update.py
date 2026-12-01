@@ -46,7 +46,7 @@ from typing import cast
 
 from hands.daemon import readiness
 from hands.daemon.starting import invocation
-from hands.sessions import child
+from hands.sessions import child, waitstatus
 from hands.sessions.child import Children
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import PLUGIN_ID
@@ -204,7 +204,7 @@ def failure(argv: Sequence[str], done: child.Outcome) -> str:
 
 def exited(code: int) -> Callable[[child.Outcome], bool]:
     """A step's command that ran and exited `code`."""
-    return lambda done: isinstance(done, child.Ran) and done.ending == child.Exited(code)
+    return lambda done: isinstance(done, child.Ran) and done.ending == waitstatus.Exited(code)
 
 
 def failed_any_way(_done: child.Outcome) -> bool:
@@ -239,7 +239,7 @@ def install(
     def judged(name: Step, argv: Sequence[str], done: child.Outcome) -> child.Ran:
         """What the step's command did, where it did what the step is for; it stops the update on anything else."""
         match done:
-            case child.Ran(ending=child.Exited(code=0)):
+            case child.Ran(ending=waitstatus.Exited(code=0)):
                 return done
             case _:
                 raise ending(name, failure(argv, done))
@@ -251,9 +251,9 @@ def install(
         """Run a step whose answer nothing after it reads: [LAW:types-are-the-program] a failure `past` takes, however it
         failed, is said and gone past; any other stops the update as a step's does."""
         match ran_step(name, argv, cwd, caller):
-            case child.Ran(ending=child.Exited(code=0)):
+            case child.Ran(ending=waitstatus.Exited(code=0)):
                 pass
-            case child.Ran(ending=child.Exited(), err=err) as failed if past(failed):
+            case child.Ran(ending=waitstatus.Exited(), err=err) as failed if past(failed):
                 advised.append(Advised(name, err.text().strip()))
             case failed if past(failed):
                 advised.append(Advised(name, failure(argv, failed)))
@@ -349,7 +349,7 @@ def install(
         # installed for the user or it is not; no claude at all is no plugin.
         under = readiness.plugin_environment(home, caller)
         match ran_step(Step.PLUGIN_LIST, readiness.PLUGIN_LIST, work, under):
-            case child.NeverStarted() | child.Ran(ending=child.Exited(code=127)) as absent:
+            case child.NeverStarted() | child.Ran(ending=waitstatus.Exited(code=127)) as absent:
                 # No claude that runs, none on PATH, one that is not executable, or a shim that found none (a shell's
                 # 127), is no plugin to bring current.
                 advised.append(Advised(Step.PLUGIN_LIST, f"`claude` {child.said(absent)}"))

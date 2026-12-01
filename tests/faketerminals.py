@@ -14,7 +14,7 @@ from hands.core.effects import Command, Fritter, Input, Key, Text
 from hands.core.front import FrontUnread
 from hands.core.session import Keystroke
 from hands.core.tmux import Listed, Pane, Server, Unanswered
-from hands.sessions import child
+from hands.sessions import waitstatus
 from hands.sessions.panes import socket_directory
 from hands.sessions.screen import FrontApp, FrontTab
 from hands.sessions.terminals import Dead, Opened, PaneState, Unconfirmed, Unopened, Untyped
@@ -39,20 +39,20 @@ class FakePane:
     window: int = 0
     pid: int = 0
     screen: str = ""
-    ended: child.Exited | child.Signalled | None = None
+    ended: waitstatus.Exited | waitstatus.Signalled | None = None
     read: str = ""
     # The variables the window was opened with, beyond its server's environment.
     environment: dict[str, str] = field(default_factory=dict[str, str])
 
-    def end(self, ending: child.Exited | child.Signalled) -> None:
+    def end(self, ending: waitstatus.Exited | waitstatus.Signalled) -> None:
         """Its program ends as `ending` says and the pane is kept, as remain-on-exit keeps one in tmux 3.8: the screen,
         ROWS rows, scrolls a row off, and tmux writes its notice on the bottom row, under every row the program left
         empty."""
         _, *rest = [*(rows := self.screen.split("\n")), *[""] * (ROWS - len(rows))]
         match ending:
-            case child.Exited(code=code):
+            case waitstatus.Exited(code=code):
                 how = f"status {code}"
-            case child.Signalled(signal=died):
+            case waitstatus.Signalled(signal=died):
                 how = f"signal {died.name.removeprefix('SIG').lower()}"
         self.screen = "\n".join([*rest, f"{DEAD} ({how})"])
         self.ended = ending

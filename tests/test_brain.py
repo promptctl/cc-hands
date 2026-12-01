@@ -2,6 +2,7 @@
 side questions hands asks of a Claude Code of their own."""
 
 import asyncio
+import fcntl
 import json
 import os
 import pickle
@@ -9,11 +10,14 @@ import plistlib
 import re
 import shutil
 import signal
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
-from contextlib import suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast, override
@@ -35,14 +39,15 @@ from conftest import (
     taken,
     unread,
 )
-from doorbell import Watch
+from doorbell import Doorbell, Watch
 from fakeparties import main_on_fakes
 from fixtures.fakemachine import UNMANAGED, managed
+from loguru import logger
 from posts import client_without_timeouts
 from tmuxevents import tmux_at, tmux_events
 from turns import RECORDINGS, prompts, stops
 
-from hands.brain import configdir, mcp, pinned, process
+from hands.brain import configdir, lifeline, mcp, pane, pinned, process
 from hands.brain.asides import AsideFailed, Deadline, Unanswered, Within
 from hands.brain.configdir import Unstartable
 from hands.brain.fork import Turn, fork
@@ -69,7 +74,9 @@ from hands.brain.process import (
     FritterEnded,
     HungUp,
     InTmux,
+    KilledByHands,
     Launch,
+    NeverRan,
     NotLoggedIn,
     Resumed,
     Station,
@@ -115,7 +122,7 @@ from hands.daemon.run import mind
 from hands.daemon.starting import CannotStart
 from hands.sessions import wrapper
 from hands.sessions.audit import Entry, Record, segment
-from hands.sessions.child import Children, Exited, NeverStarted, Signalled, SpawnedChildren
+from hands.sessions.child import Children, SpawnedChildren
 from hands.sessions.files import Unread
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import BRAIN_HOOKS, PERMISSION_HOOK_TIMEOUT_SECONDS, POST_TIMEOUT_SECONDS, relayed
@@ -123,12 +130,14 @@ from hands.sessions.kernel import KERNEL
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.proxy import Wire
-from hands.sessions.pseudoterminal import Pseudoterminals
+from hands.sessions.pseudoterminal import STOP_SECONDS, Pseudoterminals
 from hands.sessions.startsession import SESSION_GIVEN
 from hands.sessions.summaries import Summaries
 from hands.sessions.untap import ROUTING, untapped
+from hands.sessions.waitstatus import Exited, Signalled
 from hands.sessions.wide import Fact, WideEvent, begun, here, root, unit, within
 from hands.sessions.wrapper import MARK
+from hands.virtualclock import VirtualClock
 from hands.voice import voicechoice
 from hands.voice.backends import Account, ClaudeCodeBackend
 from hands.voice.braindoor import BrainDoor
@@ -598,7 +607,8 @@ def test_a_claude_code_reached_directly_reaches_the_api_as_hands_environment_doe
     }
 
 
-def station(tmp: Path) -> Station:
+def stationed(tmp: Path) -> Station:
+    """The brain stationed under `tmp`: its config directory made, as the brain's start always finds it."""
     return Station(tmp / "brain", workdir(tmp / "brain"), "claude-sonnet-5-5", THROUGH, dict(os.environ))
 
 
@@ -608,7 +618,7 @@ PLAN = Account("claude.ai", "brain@example.com")
 
 def launch(tmp: Path) -> Launch:
     return Launch(
-        station(tmp),
+        stationed(tmp),
         PLAN,
         "You are hands.",
         '{"mcpServers": {}}',
@@ -660,6 +670,15 @@ async def none_running(watch: Watch, tmp: Path) -> None:
 def running(tmp: Path) -> list[str]:
     """The fake Claude Codes still running."""
     return subprocess.run(["pgrep", "-f", str(faked(tmp))], capture_output=True, text=True).stdout.split()
+
+
+async def lifeline_pid(workspace: Path) -> int:
+    """The pid of the one process that runs the lifeline's script, in a workspace no other start shares."""
+    pgrep = await asyncio.create_subprocess_exec(
+        "pgrep", "-f", "-x", f"/bin/sh {workspace / lifeline.SCRIPT}", stdout=asyncio.subprocess.PIPE
+    )
+    found, _ = await pgrep.communicate()
+    return int(found)
 
 
 FORK = Fork()
@@ -885,12 +904,16 @@ async def test_every_claude_code_of_hands_own_runs_with_its_auto_updater_off(
             spawned_on(SYSTEM),
             spawned_terminals(SYSTEM),
             KERNEL,
-            Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, inherited),
+            replace(stationed(tmp_path), inherited=inherited),
             PLAN,
             [str(recorder)],
             workspace,
         )
-        assert await running.exit == FritterEnded(Exited(0))
+        try:
+            assert await running.exit == FritterEnded(Exited(0))
+        finally:
+            # Its lifeline runs until the brain's stop.
+            await running.stop()
     finally:
         shutil.rmtree(workspace)
     assert (tmp_path / "seen").read_text() == "updater=1"
@@ -1902,13 +1925,6 @@ async def test_an_asker_that_stops_waiting_leaves_the_turn_to_its_stop_and_the_n
     ]
 
 
-@pytest.fixture
-async def tmux_watching(watch: Watch) -> AsyncGenerator[None]:
-    """`watch` rung as the test's tmux server makes or ends a session, or attaches or detaches a client."""
-    async with tmux_events(watch):
-        yield
-
-
 @pytest.mark.outside
 async def test_the_brain_runs_in_a_tmux_session_of_its_own_on_the_default_server_that_a_person_can_attach_to(
     tmp_path: Path, fake_claude: Path
@@ -1928,84 +1944,255 @@ async def test_the_brain_runs_in_a_tmux_session_of_its_own_on_the_default_server
     assert tmux_at("has-session", "-t", f"={brain_session(tmp_path / 'brain')}").returncode != 0
 
 
-@pytest.mark.outside
-@pytest.mark.usefixtures("tmux_watching")
-async def test_a_brain_session_a_person_is_attached_to_outlives_hands_client_and_ends_once_they_leave(
-    tmp_path: Path, watch: Watch
-) -> None:
-    station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
-    workspace = Path(tempfile.mkdtemp(dir="/tmp"))
-    running = await in_tmux(
-        spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", "sleep 60"], workspace
-    )
-    try:
-        session = brain_session(station.config_dir)
-        await watch.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode == 0)
-        # A person attaches, as `tmux attach -t hands-brain` does, on a terminal of their own.
-        person = await spawned_terminals(SYSTEM).start(
-            ["tmux", "attach-session", "-t", session],
-            tmp_path,
-            dict(os.environ),
+class OwnTmux:
+    """The test's own tmux server, the one conftest gives each test, as the people at it use it: clients on terminals of
+    their own, as `tmux attach` attaches one, each typed into through its terminal's primary. `bell` rings as the server
+    says its sessions and clients change (`own_tmux`), and as a person's client draws."""
+
+    def __init__(self) -> None:
+        self.bell = Doorbell()
+        self._clients: list[asyncio.subprocess.Process] = []
+        self._primaries: list[int] = []
+
+    def clients(self, session: str | None = None) -> list[str]:
+        """The terminals of the people's clients attached to `session`, or to any session of the server's: the control
+        client its events are read from (tests/tmuxevents.py) is no person's, and is not one of them."""
+        return tmux_at(
+            "list-clients",
+            "-F",
+            "#{?client_control_mode,,#{client_tty}}",
+            *(() if session is None else ("-t", f"={session}")),
+        ).stdout.split()
+
+    async def attach(self, session: str) -> int:
+        """A person's client, attached to `session`: the primary of its terminal, which what they type is written to and
+        what their client shows is read from."""
+        primary, secondary = os.openpty()
+        _ = fcntl.ioctl(secondary, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 200, 0, 0))
+        attached = len(self.clients())
+        self._clients.append(
+            await asyncio.create_subprocess_exec(
+                "tmux",
+                "attach-session",
+                "-t",
+                f"={session}",
+                stdin=secondary,
+                stdout=secondary,
+                stderr=secondary,
+                env={**os.environ, "TERM": "xterm-256color"},
+                start_new_session=True,
+            )
         )
-        assert not isinstance(person, NeverStarted), person
-        await watch.until(lambda: tmux_at("list-clients", "-t", f"={session}").stdout.count("\n") == 2)
-        await running._client.stop()
-        # hands' client is gone; the brain keeps running while someone is attached.
-        assert tmux_at("has-session", "-t", f"={session}").returncode == 0
-        await person.stop()
-        await watch.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode != 0)
-        # What the pane ran, no fritter, wrote no ending: it was hung up with the session, which hands had not asked
-        # for, and its pane's shell saw it ended by the hangup.
-        assert await running.exit == HungUp(FritterEnded(Signalled(signal.SIGHUP)))
+        os.close(secondary)
+        os.set_blocking(primary, False)
+        self._primaries.append(primary)
+        await self.bell.until(lambda: len(self.clients()) > attached)
+        return primary
+
+    async def sees(self, primary: int, drawn: bytes) -> None:
+        """Until the client on `primary` has shown `drawn`, looked for again each time it draws."""
+        shown = bytearray()
+
+        def drew() -> None:
+            with suppress(BlockingIOError):
+                shown.extend(os.read(primary, 65536))
+            self.bell.ring()
+
+        loop = asyncio.get_running_loop()
+        loop.add_reader(primary, drew)
+        try:
+            await self.bell.until(lambda: drawn in shown)
+        finally:
+            _ = loop.remove_reader(primary)
+
+    async def close(self) -> None:
+        for client in self._clients:
+            # A client the server already let go of has exited, and is only reaped.
+            with suppress(ProcessLookupError):
+                client.kill()
+            _ = await client.wait()
+        for primary in self._primaries:
+            os.close(primary)
+        # The server ends with whatever the test left on it, the sessions a person was switched between among them.
+        ended = tmux_at("kill-server")
+        assert ended.returncode == 0 or ended.stderr.startswith("no server running on "), ended.stderr
+
+
+@asynccontextmanager
+async def own_tmux() -> AsyncGenerator[OwnTmux]:
+    """The test's own tmux server while the block runs, which rings its bell as its sessions and clients change, and is
+    ended as the block ends."""
+    tmux = OwnTmux()
+    try:
+        async with tmux_events(tmux.bell):
+            yield tmux
     finally:
-        await running.stop()
-        shutil.rmtree(workspace)
+        await tmux.close()
+
+
+async def _group(leader: int) -> list[int]:
+    """The processes of the group `leader` leads, as the kernel lists them now."""
+    listed = await asyncio.create_subprocess_exec("pgrep", "-g", str(leader), stdout=subprocess.PIPE)
+    out, _ = await listed.communicate()
+    return [int(pid) for pid in out.split()]
+
+
+def _gone(group: int) -> bool:
+    """Whether no process of `group` is left."""
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return True
+    return False
 
 
 @pytest.mark.outside
-@pytest.mark.usefixtures("tmux_watching")
-async def test_the_brains_exit_is_its_fritters_status_whether_it_ends_itself_or_its_session_is_ended_under_it(
+async def test_a_person_attached_to_the_brain_watches_and_types_into_it_and_neither_their_switch_away_nor_their_detach_ends_it(
     tmp_path: Path, watch: Watch
 ) -> None:
-    station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
+    typed = tmp_path / "typed"
+    async with own_tmux() as tmux:
+        station = stationed(tmp_path)
+        # What a person types into the pane is kept, line by line, after a line drawn as it starts.
+        # Read until the hangup, which alone ends it, `exit 7`: the end of its terminal ends no read of its loop.
+        running = await in_tmux(
+            spawned_on(SYSTEM),
+            spawned_terminals(SYSTEM),
+            KERNEL,
+            station,
+            PLAN,
+            [
+                "/bin/sh",
+                "-c",
+                f"trap 'exit 7' HUP; printf '%s-%s\\n' brain drawn; while :; do read line && echo \"$line\" >> {typed} || sleep 0.05; done",
+            ],
+            workspace,
+        )
+        try:
+            session = brain_session(station.config_dir)
+            # Another session of the person's own, as the one their terminal showed before.
+            assert tmux_at("new-session", "-d", "-s", "theirs", "sleep 600").returncode == 0
+            person = await tmux.attach(session)
+            await tmux.sees(person, b"brain-drawn")
+            _ = os.write(person, b"first\r")
+            await watch.until(lambda: typed.exists() and typed.read_text() == "first\n")
+            # tmux-resurrect's restore: a switch that names no client moves the one tmux takes for current, the person's.
+            switched = tmux_at("switch-client", "-t", "=theirs")
+            assert (switched.returncode, tmux.clients(session), len(tmux.clients("theirs"))) == (0, [], 1), (
+                switched.stderr
+            )
+            # Back on it, the person types again: the brain ran on with no client attached to it.
+            assert tmux_at("switch-client", "-t", f"={session}").returncode == 0
+            _ = os.write(person, b"second\r")
+            await watch.until(lambda: typed.read_text() == "first\nsecond\n")
+            assert tmux_at("detach-client", "-s", f"={session}").returncode == 0
+            await tmux.bell.until(lambda: tmux.clients() == [])
+            # With no client left on the server, it runs on, and takes what is sent to its pane.
+            assert tmux_at("send-keys", "-t", f"={session}:", "third", "Enter").returncode == 0
+            await watch.until(lambda: typed.read_text() == "first\nsecond\nthird\n")
+            assert not running.exit.done()
+        finally:
+            await running.stop()
+            shutil.rmtree(workspace)
+    # What it ran, no fritter, wrote no ending: it ended at hands' hangup.
+    assert running.exit.result() == StoppedByHands(FritterEnded(Exited(7)))
+
+
+@pytest.mark.outside
+@pytest.mark.usefixtures("fake_claude")
+async def test_a_switch_that_names_no_client_moves_a_persons_client_during_the_brains_start_and_once_it_is_up_and_the_brain_takes_its_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The brain's Claude Code is held as it starts, until the test lets it go: the switch lands inside the start.
+    gate = tmp_path / "go"
+    monkeypatch.setenv("STARTS_ONCE", str(gate))
+    async with own_tmux() as tmux:
+        launched = launch(tmp_path)
+        session = brain_session(launched.station.config_dir)
+        assert tmux_at("new-session", "-d", "-s", "theirs", "sleep 600").returncode == 0
+        _ = await tmux.attach("theirs")
+
+        def switched() -> None:
+            # Onto the brain's session and off it again, each naming no client, as tmux-resurrect's restore does.
+            for target in (session, "theirs"):
+                moved = tmux_at("switch-client", "-t", f"={target}")
+                assert (moved.returncode, len(tmux.clients(target))) == (0, 1), moved.stderr
+
+        starting = asyncio.ensure_future(launched_brain(SYSTEM, launched, lambda _entry: None))
+        try:
+            await tmux.bell.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode == 0)
+            switched()
+            assert not starting.done()
+            gate.touch()
+            brain = await starting
+        finally:
+            # A start the test fails within is cancelled, and lets go of all it took.
+            if not starting.done():
+                _ = starting.cancel()
+                with suppress(asyncio.CancelledError):
+                    _ = await starting
+        try:
+            assert await brain.ask("what is running?", unasked) == BrainAnswered("p1", None)
+            switched()
+            assert await brain.ask("and now?", unasked) == BrainAnswered("p2", None)
+        finally:
+            await brain.stop()
+
+
+@pytest.mark.outside
+async def test_the_brains_exit_is_its_fritters_status_whether_it_ends_itself_or_its_session_is_ended_under_it(
+    tmp_path: Path,
+) -> None:
+    station = stationed(tmp_path)
+    workspaces = [Path(tempfile.mkdtemp(dir="/tmp")) for _ in range(2)]
     # A line drawn on the pane and a line written to stderr, each made as it runs, so neither is in the scripts written.
     drawing = "printf '%s%s\\n' 'drawn on ' 'the pane'; printf '%s%s\\n' 'said on ' 'stderr' >&2; exit 3"
     exited = await in_tmux(
-        spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", drawing], workspace
-    )
-    assert (await exited.exit, exited.err) == (FritterEnded(Exited(3)), "said on stderr")
-    # What the pane drew is kept nowhere: no file of the brain's workspace holds it.
-    holding = await asyncio.to_thread(
-        lambda: [
-            path.name
-            for path in workspace.iterdir()
-            if path.is_file() and "drawn on the pane" in path.read_text(errors="replace")
-        ]
-    )
-    assert holding == []
-    (workspace / "status").unlink()
-    (workspace / "pane").unlink()
-    ended = await in_tmux(
-        spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", "sleep 60"], workspace
+        spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", drawing], workspaces[0]
     )
     try:
-        await watch.until(lambda: tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode == 0)
-        tmux_at("kill-session", "-t", f"={brain_session(station.config_dir)}")
-        # The pane's shell outlives the hangup to say what it ran was hung up, by something other than hands, and how
-        # it ended.
-        assert await ended.exit == HungUp(FritterEnded(Signalled(signal.SIGHUP)))
+        try:
+            assert (await exited.exit, exited.err) == (FritterEnded(Exited(3)), "said on stderr")
+            # What the pane drew is kept nowhere: no file of the brain's workspace holds it.
+            holding = await asyncio.to_thread(
+                lambda: [
+                    path.name
+                    for path in workspaces[0].iterdir()
+                    if path.is_file() and "drawn on the pane" in path.read_text(errors="replace")
+                ]
+            )
+            assert holding == []
+        finally:
+            await exited.stop()
+        with Watch(workspaces[1]) as written:
+            ended = await in_tmux(
+                spawned_on(SYSTEM),
+                spawned_terminals(SYSTEM),
+                KERNEL,
+                station,
+                PLAN,
+                ["/bin/sh", "-c", "sleep 60"],
+                workspaces[1],
+            )
+            try:
+                await written.until(lambda: ended.fritter is not None)
+                assert tmux_at("kill-session", "-t", f"={brain_session(station.config_dir)}").returncode == 0
+                # The pane's process outlives the hangup to say what it ran was hung up, by something other than hands,
+                # and how it ended.
+                assert await ended.exit == HungUp(FritterEnded(Signalled(signal.SIGHUP)))
+            finally:
+                await ended.stop()
     finally:
-        await ended.stop()
-        shutil.rmtree(workspace)
+        for workspace in workspaces:
+            shutil.rmtree(workspace)
 
 
 @pytest.mark.outside
-@pytest.mark.usefixtures("tmux_watching")
-async def test_a_person_who_detaches_hands_client_or_opens_a_window_beside_the_brain_neither_ends_it_nor_keeps_it(
-    tmp_path: Path, watch: Watch
+async def test_the_brains_end_is_seen_with_a_window_open_beside_it_and_its_stop_ends_the_session_that_holds_the_window(
+    tmp_path: Path,
 ) -> None:
-    station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
+    station = stationed(tmp_path)
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     go = tmp_path / "go"
     running = await in_tmux(
@@ -2017,37 +2204,123 @@ async def test_a_person_who_detaches_hands_client_or_opens_a_window_beside_the_b
         ["/bin/sh", "-c", f"while [ ! -e {go} ]; do sleep 0.05; done; exit 5"],
         workspace,
     )
+    session = brain_session(station.config_dir)
     try:
-        session = brain_session(station.config_dir)
-        await watch.until(lambda: tmux_at("list-clients", "-t", f"={session}").stdout.count("\n") == 1)
-        # A person attaches as `tmux attach -d` does, detaching every other client: hands' attaches again, and the brain
-        # is not taken for ended.
-        person = await spawned_terminals(SYSTEM).start(
-            ["tmux", "attach-session", "-d", "-t", session],
-            tmp_path,
-            dict(os.environ),
-        )
-        assert not isinstance(person, NeverStarted), person
-        await watch.until(lambda: tmux_at("list-clients", "-t", f"={session}").stdout.count("\n") == 2)
-        assert not running.exit.done()
-        # A window opened beside it does not keep the session once fritter ends.
         assert tmux_at("new-window", "-d", "-t", f"={session}:", "sleep 60").returncode == 0
         go.touch()
+        # The brain's end is its pane's, whatever else its session holds.
         assert await running.exit == FritterEnded(Exited(5))
-        await person.exit
-        await watch.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode != 0)
+        assert tmux_at("has-session", "-t", f"={session}").returncode == 0
     finally:
         await running.stop()
+        shutil.rmtree(workspace)
+    assert tmux_at("has-session", "-t", f"={session}").returncode != 0
+
+
+@pytest.mark.outside
+async def test_a_brain_stopped_with_a_person_attached_waits_for_its_fritters_status_and_leaves_no_session(
+    tmp_path: Path, watch: Watch
+) -> None:
+    workspace = Path(tempfile.mkdtemp(dir="/tmp"))
+    try:
+        async with own_tmux() as tmux:
+            station = stationed(tmp_path)
+            ready = tmp_path / "ready"
+            running = await in_tmux(
+                spawned_on(SYSTEM),
+                spawned_terminals(SYSTEM),
+                KERNEL,
+                station,
+                PLAN,
+                ["/bin/sh", "-c", f"trap 'exit 7' HUP; touch {ready}; while :; do sleep 0.05; done"],
+                workspace,
+            )
+            await watch.until(ready.exists)
+            _ = await tmux.attach(brain_session(station.config_dir))
+            await running.stop()
+            # Stopped by hands, with the status what it ran ended with as the hangup reached it.
+            assert running.exit.result() == StoppedByHands(FritterEnded(Exited(7)))
+            assert tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode != 0
+    finally:
         shutil.rmtree(workspace)
 
 
 @pytest.mark.outside
-async def test_a_stopped_brain_waits_for_its_fritters_status_and_leaves_no_session(
+async def test_a_brain_that_ignores_its_hangup_is_killed_once_its_grace_runs_out_its_session_already_gone(
     tmp_path: Path, watch: Watch
 ) -> None:
-    station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
+    clock = VirtualClock()
+    station = stationed(tmp_path)
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     try:
+        ready = tmp_path / "ready"
+        # The grace is waited out on `clock`, which the test moves once the session is gone. What fritter runs, on a
+        # terminal of its own outside the pane's group, ignores the hangup too, and ends once fritter is gone.
+        running = await in_tmux(
+            spawned_on(clock),
+            spawned_terminals(SYSTEM),
+            KERNEL,
+            station,
+            PLAN,
+            ["/bin/sh", "-c", f"trap '' HUP; touch {ready}; while kill -0 $PPID 2>/dev/null; do sleep 0.05; done"],
+            workspace,
+        )
+        await watch.until(ready.exists)
+        group = running.pane_pid
+        members = await _group(group)
+        stopping = asyncio.ensure_future(running.stop())
+        await clock.scheduled(STOP_SECONDS)
+        assert (
+            tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode != 0,
+            stopping.done(),
+            _gone(group),
+        ) == (True, False, False)
+        clock.advance(STOP_SECONDS)
+        await stopping
+        assert running.exit.result() == KilledByHands()
+        _ = await asyncio.gather(*(watch.exited(pid) for pid in members))
+    finally:
+        shutil.rmtree(workspace)
+
+
+@pytest.mark.outside
+async def test_a_pane_whose_process_fails_as_it_starts_is_heard_to_end_at_once_as_never_having_run(
+    tmp_path: Path,
+) -> None:
+    station = stationed(tmp_path)
+    workspace = Path(tempfile.mkdtemp(dir="/tmp"))
+    started = tmp_path / "started"
+    try:
+        # Its stderr a directory: the pane's launch fails at its first step, putting its stderr there, before its Python
+        # starts, so before it takes the claim or writes a word anywhere hands reads.
+        (workspace / pane.ERR).mkdir()
+        running = await in_tmux(
+            spawned_on(SYSTEM),
+            spawned_terminals(SYSTEM),
+            KERNEL,
+            station,
+            PLAN,
+            ["/bin/sh", "-c", f"touch {started}"],
+            workspace,
+        )
+        assert await running.exit == NeverRan()
+        await running.stop()
+        assert (
+            started.exists(),
+            tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode != 0,
+        ) == (False, True)
+    finally:
+        shutil.rmtree(workspace)
+
+
+@pytest.mark.outside
+async def test_a_lifeline_killed_under_the_brain_is_said_and_the_brain_runs_on_until_its_stop(
+    tmp_path: Path, errors: list[str], watch: Watch
+) -> None:
+    station = stationed(tmp_path)
+    workspace = Path(tempfile.mkdtemp(dir="/tmp"))
+    async with AsyncExitStack() as held:
+        _ = held.callback(shutil.rmtree, workspace)
         ready = tmp_path / "ready"
         running = await in_tmux(
             spawned_on(SYSTEM),
@@ -2058,41 +2331,129 @@ async def test_a_stopped_brain_waits_for_its_fritters_status_and_leaves_no_sessi
             ["/bin/sh", "-c", f"trap 'exit 7' HUP; touch {ready}; while :; do sleep 0.05; done"],
             workspace,
         )
+        # Once the test has killed its lifeline, nothing but the brain's stop ends its session: stopped however the test
+        # ends.
+        _ = held.push_async_callback(running.stop)
         await watch.until(ready.exists)
+        found = await lifeline_pid(workspace)
+        # Rung as the brain says it lost the lifeline, which it records first.
+        rung = logger.add(lambda _message: watch.ring(), level="ERROR", filter="hands")
+        try:
+            os.kill(found, signal.SIGKILL)
+            await watch.until(lambda: running.lifeline_lost is not None)
+        finally:
+            logger.remove(rung)
+        assert taken(errors) == [
+            "the lifeline of the brain's session was ended by SIGKILL: hands' end, a crash among them, no longer ends the brain's session"
+        ]
+        assert (
+            running.lifeline_lost,
+            running.exit.done(),
+            tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode,
+        ) == ("was ended by SIGKILL", False, 0)
         await running.stop()
-        # Stopped by hands, with the status what it ran ended with as the hangup reached it.
         assert running.exit.result() == StoppedByHands(FritterEnded(Exited(7)))
-        assert tmux_at("has-session", "-t", f"={brain_session(station.config_dir)}").returncode != 0
+
+
+@pytest.mark.outside
+async def test_a_pane_tmux_makes_after_hands_took_the_claim_ends_never_having_started_fritter(
+    tmp_path: Path, watch: Watch
+) -> None:
+    workspace = Path(tempfile.mkdtemp(dir="/tmp"))
+    started = tmp_path / "started"
+    try:
+        process.ready_workspace(workspace, pane.PaneCommand(["/bin/sh", "-c", f"touch {started}"], dict(os.environ)))
+        # hands ended the brain, taking the claim, before tmux made the session it had been asked for.
+        assert pane.claim(workspace, pane.Taker.HANDS)
+        made = tmux_at(
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_pid}",
+            "-s",
+            "late",
+            *process.pane_launch(workspace),
+        )
+        assert made.returncode == 0, made.stderr
+        await watch.exited(int(made.stdout))
+        assert (
+            started.exists(),
+            (workspace / pane.FRITTER).exists(),
+            (workspace / pane.Told.STATUS).exists(),
+            (workspace / pane.ERR).read_text(),
+        ) == (False, False, False, "")
     finally:
         shutil.rmtree(workspace)
 
 
 @pytest.mark.outside
-async def test_the_brains_pane_has_none_of_the_tmux_servers_own_environment(tmp_path: Path) -> None:
+async def test_the_brains_pane_has_none_of_the_tmux_servers_own_environment_and_the_terminal_tmux_gives_it(
+    tmp_path: Path,
+) -> None:
     # The test's server holds a key in its environment, as a server the user started holds theirs; the brain is given only
-    # what environment() keeps.
+    # what environment() keeps, and what tmux gives each pane of its terminal (pane.TMUX_GIVEN), never hands' own.
     holder = tmux_at("new-session", "-d", "-s", "theirs", "-e", "ANTHROPIC_API_KEY=theirs", "sleep 60")
     assert holder.returncode == 0, holder.stderr
     tmux_at("set-environment", "-g", "ANTHROPIC_API_KEY", "theirs")
-    station = Station(tmp_path / "brain", tmp_path, "claude-sonnet-5-5", THROUGH, dict(os.environ))
+    station = stationed(tmp_path)
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     try:
         seen = tmp_path / "seen"
-        assert await (
-            await in_tmux(
-                spawned_on(SYSTEM),
-                spawned_terminals(SYSTEM),
-                KERNEL,
-                station,
-                PLAN,
-                ["/bin/sh", "-c", f'printf "%s" "${{ANTHROPIC_API_KEY-unset}} $CLAUDE_CONFIG_DIR" > {seen}'],
-                workspace,
-            )
-        ).exit == FritterEnded(Exited(0))
-        assert seen.read_text() == f"unset {tmp_path / 'brain'}"
+        running = await in_tmux(
+            spawned_on(SYSTEM),
+            spawned_terminals(SYSTEM),
+            KERNEL,
+            station,
+            PLAN,
+            [
+                "/bin/sh",
+                "-c",
+                f'printf "%s" "${{ANTHROPIC_API_KEY-unset}} $CLAUDE_CONFIG_DIR $TERM $TMUX_PANE" > {seen}',
+            ],
+            workspace,
+        )
+        try:
+            assert await running.exit == FritterEnded(Exited(0))
+        finally:
+            # Its lifeline runs until the brain's stop.
+            await running.stop()
+        terminal = tmux_at("show-options", "-gv", "default-terminal").stdout.strip()
+        assert re.fullmatch(rf"unset {re.escape(str(tmp_path / 'brain'))} {re.escape(terminal)} %\d+", seen.read_text())
     finally:
         tmux_at("kill-session", "-t", "=theirs")
         tmux_at("set-environment", "-gu", "ANTHROPIC_API_KEY")
+        shutil.rmtree(workspace)
+
+
+def modes(workspace: Path) -> dict[str, int]:
+    """The mode of each file in `workspace`, by its name: never the claim's, a symbolic link, which holds no more than whose
+    it is."""
+    return {each.name: stat.S_IMODE(each.stat().st_mode) for each in workspace.iterdir() if not each.is_symlink()}
+
+
+@pytest.mark.outside
+async def test_each_file_hands_and_the_brains_pane_write_in_its_workspace_is_its_users_alone(tmp_path: Path) -> None:
+    workspace = Path(tempfile.mkdtemp(dir="/tmp"))
+    try:
+        running = await in_tmux(
+            spawned_on(SYSTEM),
+            spawned_terminals(SYSTEM),
+            KERNEL,
+            stationed(tmp_path),
+            PLAN,
+            ["/usr/bin/true"],
+            workspace,
+        )
+        try:
+            assert await running.exit == FritterEnded(Exited(0))
+        finally:
+            await running.stop()
+        assert modes(workspace) == dict.fromkeys(
+            [pane.ERR, pane.COMMAND, pane.FRITTER, pane.Told.STATUS, pane.STOPPING, lifeline.ARMED, lifeline.SCRIPT],
+            pane.PRIVATE,
+        )
+    finally:
         shutil.rmtree(workspace)
 
 
@@ -2101,8 +2462,10 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 @pytest.mark.outside
-async def test_a_hands_that_dies_without_stopping_its_claude_code_leaves_nothing_it_started_running(
-    tmp_path: Path, fake_claude: Path, watch: Watch
+@pytest.mark.usefixtures("fake_claude")
+@pytest.mark.parametrize("attached", [False, True])
+async def test_a_hands_that_dies_without_stopping_its_brain_leaves_nothing_of_it_running_whether_or_not_a_person_is_attached(
+    tmp_path: Path, attached: bool, watch: Watch
 ) -> None:
     temp = Path(tempfile.mkdtemp(dir="/tmp"))  # short: the sockets in it are held to the unix socket path limit
     pids: list[int] = []
@@ -2114,29 +2477,95 @@ async def test_a_hands_that_dies_without_stopping_its_claude_code_leaves_nothing
             return False
         return True
 
+    async with own_tmux() as tmux:
+        launched = launch(tmp_path)
+        session = brain_session(launched.station.config_dir)
+        hands = await asyncio.create_subprocess_exec(
+            sys.executable,
+            str(FIXTURES / "brain_dies.py"),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={**os.environ, "TMPDIR": str(temp)},
+        )
+        assert hands.stdin is not None
+        assert hands.stdout is not None
+        assert hands.stderr is not None
+        try:
+            hands.stdin.write(pickle.dumps(launched))
+            await hands.stdin.drain()
+            pids = [int(pid) for pid in (await hands.stdout.readline()).split()]
+            assert pids, (await hands.stderr.read()).decode()
+            if attached:
+                # A person attached to the brain as hands dies: the session ends all the same.
+                _ = await tmux.attach(session)
+            hands.stdin.write(b"\n")
+            hands.stdin.close()
+            assert await hands.wait() == 0
+            _ = await asyncio.gather(*(watch.exited(pid) for pid in pids))
+            await tmux.bell.until(lambda: tmux_at("has-session", "-t", f"={session}").returncode != 0)
+            # Its lifeline, at hands' end, found the claim the pane's, which went on to start fritter, and left it so.
+            claimed = await asyncio.to_thread(
+                lambda: [os.readlink(workspace / pane.Told.CLAIMED) for workspace in temp.glob("hands-brain-*")]
+            )
+            assert claimed == [pane.Taker.PANE]
+        finally:
+            # Whatever failed, nothing it started outlives the test: killing a hands that hangs is itself its brain's
+            # hangup.
+            if hands.returncode is None:
+                hands.kill()
+                _ = await hands.wait()
+            for pid in filter(alive, pids):
+                os.kill(pid, signal.SIGKILL)
+            shutil.rmtree(temp)
+
+
+@pytest.mark.outside
+async def test_a_hands_that_dies_before_it_asks_for_the_session_leaves_the_claim_to_its_lifeline_and_no_pane_runs_fritter(
+    tmp_path: Path, watch: Watch
+) -> None:
+    workspace = Path(tempfile.mkdtemp(dir="/tmp"))
+    err = tmp_path / lifeline.ERR
+    ended = tmp_path / "ended"
+    started = tmp_path / "started"
     hands = await asyncio.create_subprocess_exec(
         sys.executable,
-        str(FIXTURES / "brain_dies.py"),
+        str(FIXTURES / "lifeline_dies.py"),
+        str(workspace),
+        str(err),
+        "/usr/bin/touch",
+        str(ended),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env={**os.environ, "TMPDIR": str(temp)},
     )
+    assert hands.stdin is not None
+    assert hands.stdout is not None
+    assert hands.stderr is not None
     try:
-        out, err = await asyncio.wait_for(hands.communicate(pickle.dumps(launch(tmp_path))), 30)
-        assert hands.returncode == 0, err.decode()
-        pids = [int(pid) for pid in out.split()]
-        assert pids
-
-        await asyncio.gather(*(watch.exited(pid) for pid in pids))
+        assert await hands.stdout.readline() == b"armed\n", (await hands.stderr.read()).decode()
+        found = await lifeline_pid(workspace)
+        lifeline_ended = watch.exited(found)
+        hands.stdin.write(b"\n")
+        hands.stdin.close()
+        assert await hands.wait() == 0
+        await lifeline_ended
+        # The pane of a session tmux makes after hands' end, from a request hands sent before it.
+        process.ready_workspace(workspace, pane.PaneCommand(["/bin/sh", "-c", f"touch {started}"], dict(os.environ)))
+        late = await asyncio.create_subprocess_exec(*process.pane_launch(workspace))
+        assert await late.wait() == 0
+        assert (os.readlink(workspace / pane.Told.CLAIMED), ended.exists(), err.read_text(), started.exists()) == (
+            pane.Taker.LIFELINE,
+            True,
+            "",
+            False,
+        )
     finally:
-        # Whatever failed, nothing it started outlives the test: killing a hands that hangs is itself its brain's hangup.
+        # Whatever failed, the lifeline outlives no test: hands' end is its own.
         if hands.returncode is None:
             hands.kill()
-            await hands.wait()
-        for pid in filter(alive, pids):
-            os.kill(pid, signal.SIGKILL)
-        shutil.rmtree(temp)
+            _ = await hands.wait()
+        shutil.rmtree(workspace)
 
 
 @pytest.mark.outside
@@ -2149,9 +2578,29 @@ async def test_a_fritter_that_cannot_be_run_is_refused_with_how_it_ended_and_wha
     monkeypatch.setattr(wrapper, "PACKAGED", unrunnable)
     with pytest.raises(
         Unstartable,
-        match=rf"^fritter exited 126 without saying how the brain ended while .*; its stderr: {re.escape(str(unrunnable))}: Permission denied$",
+        match=rf"^the brain's pane could not start fritter while .*; its stderr: fritter could not be started: \[Errno 13\] Permission denied: '{re.escape(str(unrunnable))}'$",
     ):
         await launched_brain(SYSTEM, launch(tmp_path), lambda _entry: None)
+
+
+@pytest.mark.outside
+@pytest.mark.usefixtures("fake_claude")
+async def test_a_brain_whose_environment_no_program_can_be_handed_is_refused_never_saying_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = "sk-ant-oat01-secret"
+
+    def entrypoint(_account: Account) -> dict[str, str]:
+        # A NUL, which no variable of a program's can hold, in what holds the brain's credentials.
+        return {"CLAUDE_CODE_OAUTH_TOKEN": f"{secret}\0"}
+
+    monkeypatch.setattr("hands.brain.process.entrypoint", entrypoint)
+    with pytest.raises(
+        Unstartable,
+        match=r"^the brain's pane could not start fritter while .*; its stderr: fritter could not be started: embedded null byte$",
+    ) as refused:
+        await launched_brain(SYSTEM, launch(tmp_path), lambda _entry: None)
+    assert secret not in str(refused.value)
 
 
 @pytest.mark.outside

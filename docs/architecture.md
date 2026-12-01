@@ -91,9 +91,10 @@ three speech channels below. It never imports from `daemon`.
 `Config`, builds the sessions package and the voice package from it, runs both under
 one supervisor, publishes the heartbeat, and provides the `hands` CLI. Only `daemon`
 reads the config file `[LAW:one-source-of-truth]`, and the environment is read only
-where a process starts: the daemon, and the two modules of `sessions` that Claude Code
-runs as processes of their own, the hook shim and the attention tool. Every other module
-is handed what it needs from it (`tests/test_environment.py`).
+where a process starts: the daemon; the two modules of `sessions` that Claude Code
+runs as processes of their own, the hook shim and the attention tool; and `brain.pane`,
+the process the brain's tmux pane runs. Every other module is handed what it needs from
+it (`tests/test_environment.py`).
 
 The arrows point one way and never loop `[LAW:one-way-deps]`. When a lower package
 seems to need something from a higher one, the missing thing is a type that belongs in
@@ -1150,10 +1151,10 @@ its `exit_code`, or `signalled`, with the `signal` that ended it, as fritter wri
 `fritter_ended`, fritter having written nothing of its Claude Code, with its own `fritter_exit_code` or
 `fritter_signal`; `stopped` by hands' stop, and `hung_up`, its pane closed under it by something other than hands, each
 with how what the pane ran ended then, in those same names; `killed` by hands, having outlived its stop; `no_status`,
-its pane gone with no status from its shell; `never_ran`; or `unreadable`, with what its pane's shell wrote in its
+its pane gone with no status from its process; `never_ran`; `unreadable`, with what its pane's process wrote in its
 `status` or fritter in its `ended`, or why that file could not be read (`status_unread`, `ended_unread`), which fails the
-run), and the end
-of what tmux, its launch and its fritter wrote to their stderr (`err`, or `err_unread`), never its screen. A launch that
+run; or `unkilled`, a pane that outlived its stop and that hands could not kill, let go of, with why (`unkilled`)), and the end
+of what its pane and its fritter wrote to their stderr (`err`, or `err_unread`), never its screen. A launch that
 fails before its run says how its pane ended in the same facts. Each turn typed into it (`brain.turn`), a part of the `voice.turn` that asked it, runs from its typing to its
 end, with how long it waited for an empty prompt and how many looks at the screen that took (`at_prompt_after`,
 `looks`), how many rows of words it emptied from the input first (`emptied`), the prompt id Claude Code took it under (`taken`), whether that id was of a turn Claude Code already had, so

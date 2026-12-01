@@ -35,7 +35,9 @@ from pathlib import Path
 from typing import IO, Literal, Protocol
 
 from hands.clock import Clock, wait_all
+from hands.kqueue import exited_unreaped
 from hands.sessions import wide
+from hands.sessions.waitstatus import Exited, Signalled, ended
 from hands.threads import tell
 
 # How long a child killed by hands has to be reaped before its caller's wait ends without it: a child in uninterruptible
@@ -134,18 +136,6 @@ type Sent = Kill | Stop
 
 
 @dataclass(frozen=True)
-class Exited:
-    code: int
-
-
-@dataclass(frozen=True)
-class Signalled:
-    """Ended by a signal hands did not send it."""
-
-    signal: signal.Signals
-
-
-@dataclass(frozen=True)
 class Killed:
     """Ended by a kill hands sent its group, which says why."""
 
@@ -166,18 +156,19 @@ def ending(returncode: int, sent: tuple[Sent, ...]) -> Ending:
     """How a child reaped with `returncode`, as `Popen` decodes the wait status, ended, given what hands sent it while it
     was unreaped: ended by the first of those whose signal it died of, else exited or signalled on its own. A child
     that exits 0 while its kill is on its way has exited."""
-    if returncode >= 0:
-        return Exited(returncode)
-    died = signal.Signals(-returncode)
-    for each in sent:
-        match each:
-            case Kill() if died == signal.SIGKILL:
-                return Killed(each)
-            case Stop() if died == signal.SIGTERM:
-                return Stopped(each)
-            case Kill() | Stop():
-                pass
-    return Signalled(died)
+    match own := ended(returncode):
+        case Exited():
+            return own
+        case Signalled(signal=died):
+            for each in sent:
+                match each:
+                    case Kill() if died == signal.SIGKILL:
+                        return Killed(each)
+                    case Stop() if died == signal.SIGTERM:
+                        return Stopped(each)
+                    case Kill() | Stop():
+                        pass
+            return own
 
 
 @dataclass(frozen=True)
@@ -814,7 +805,7 @@ def _supervise[T](
                 return
             case _Supervised() as child:
                 try:
-                    _exited(watch, child.pid)
+                    exited_unreaped(watch, child.pid)
                 except OSError as error:
                     # hands can no longer see it exit: killed with its group, as a wait that failed kills it, and
                     # reaped once it dies.
@@ -841,20 +832,6 @@ def _supervise[T](
         )
     finally:
         settle(told)
-
-
-def _exited(watch: select.kqueue, pid: int) -> None:
-    """Return once the leader `pid` has exited, without reaping it.
-
-    macOS attaches no `NOTE_EXIT` to a process that has exited and is not yet reaped: it answers ESRCH, as for a process
-    that is gone. hands alone reaps its children, so its child answering so is one that has exited already."""
-    try:
-        watch.control(
-            [select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT, select.KQ_NOTE_EXIT)], 0
-        )
-    except ProcessLookupError:
-        return
-    watch.control(None, 1)
 
 
 def _streams(stdio: Stdio) -> tuple[int, int, int]:

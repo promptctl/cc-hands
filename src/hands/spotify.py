@@ -13,7 +13,7 @@ from typing import Literal, cast
 import aiohttp
 
 from hands.clock import Clock
-from hands.sessions import child
+from hands.sessions import child, waitstatus
 from hands.sessions.child import Children, Outcome
 from hands.sessions.wide import annotate
 
@@ -153,13 +153,13 @@ class Player:
     async def _run(self, script: Sequence[str], argv: Sequence[str]) -> str:
         ran = await self._tell(script, argv)
         match ran:
-            case child.Ran(ending=child.Exited(code=0), out=out):
+            case child.Ran(ending=waitstatus.Exited(code=0), out=out):
                 return out.text().strip()
-            case child.Ran(ending=child.Exited(), err=err) if _NOT_PERMITTED in err.text():
+            case child.Ran(ending=waitstatus.Exited(), err=err) if _NOT_PERMITTED in err.text():
                 raise Refused(
                     "macOS has not let hands control Spotify: allow it under System Settings, Privacy & Security, Automation"
                 )
-            case child.Ran(ending=child.Exited(), err=err):
+            case child.Ran(ending=waitstatus.Exited(), err=err):
                 raise Refused(f"Spotify refused: {err.text().strip()}")
             case child.Ran(ending=child.Killed(kill=child.Kill(why=child.Limit()))):
                 raise Refused(f"Spotify did not answer in {TELL_SECONDS:.0f}s")
