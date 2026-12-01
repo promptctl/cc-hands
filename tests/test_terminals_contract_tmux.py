@@ -129,9 +129,8 @@ class Tmux:
         self.terminals = TmuxTerminals(SpawnedChildren(SYSTEM, lambda _: None), Path(tmux), PATIENT, PATIENT)
         self.fritters = FritterSockets(PATIENT)
         self._names = count()
-        # What each window's program recorded, by its pane; and the pane each fritter runs in, by its address.
+        # What each window's program recorded, by its pane.
         self._records: dict[str, Record] = {}
-        self._wrapped: dict[Path, str] = {}
         self._clients: list[subprocess.Popen[bytes]] = []
         # The other end of each client's terminal, held open while it is attached.
         self._primaries: list[int] = []
@@ -231,16 +230,20 @@ class Tmux:
         # At the address fritter gives what it wraps, which hands reads as its programs do (hands.sessions.shim).
         assert record.socket is not None, f"fritter gave pane {opened.pane}'s program no socket"
         fritter = Fritter(Path(record.socket), record.pid)
-        self._wrapped[fritter.socket] = opened.pane
         await self.until(lambda: _pasting(Typist(fritter.socket, fritter.pid)))
         return fritter
+
+    def _run_by(self, socket: Path) -> Record:
+        """The record of the one program the fritter at `socket` runs, as it recorded the socket fritter gave it."""
+        (record,) = (record for record in self._records.values() if record.socket == str(socket))
+        return record
 
     def unheard(self) -> Fritter:
         return Fritter(self._root / "gone.sock", 1)
 
     async def stall(self, fritter: Fritter) -> None:
         # fritter runs the recorder, which names it as its parent.
-        stalled = self._records[self._wrapped[fritter.socket]].parent
+        stalled = self._run_by(fritter.socket).parent
         os.kill(stalled, signal.SIGSTOP)
         self._stopped.append(stalled)
         self.fritters = FritterSockets(AT_ONCE)
@@ -248,7 +251,7 @@ class Tmux:
     async def reads(self, writer: Writer, expected: str) -> str:
         match writer:
             case Fritter(socket=socket):
-                read = self._records[self._wrapped[socket]].read
+                read = self._run_by(socket).read
             case Pane(id=id):
                 read = self._records[id].read
         # Read once as much has arrived as was typed: what it is, whatever it is, is the program's answer.
