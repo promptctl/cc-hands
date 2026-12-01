@@ -244,6 +244,17 @@ def status_stamp(state: SessionState) -> Stamp | None:
             return None
 
 
+def status_owed(state: SessionState, missed: Instant) -> Instant | None:
+    """[LAW:one-source-of-truth] since when the session's process owes hands its status, as of a read at `missed` that
+    went without it: from its first prompt while none has been read, and not before it; from that read once one has been.
+    """
+    match state:
+        case Unreported(prompted=prompted):
+            return prompted
+        case Idle() | Running():
+            return missed
+
+
 # [LAW:types-are-the-program] the turn as hooks and records tell it, one phase at a time, each carrying the ids the turn
 # goes by: its prompt's, or the one Claude went on answering under, and every other id it was read going on under (a
 # flush's is taken seconds before Claude answers under it and the turn is moved to it, and a message queued in between

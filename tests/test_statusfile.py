@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from conftest import leveled, logged
 
-from hands.core.events import Event, Located, Prompted, Stopped
+from hands.core.events import Event, Joined, Located, Prompted, Stopped
 from hands.core.reducer import reduce
 from hands.core.session import Gone, Membership, PromptId, Registry, RequestId, Session, SessionId, Unreported
 from hands.core.status import Busy, Idle, Report, Shell, Stamp, Status, Unknown, UnknownReason, Waiting
@@ -184,8 +184,8 @@ def test_each_time_the_stamp_moves_the_status_is_heard_once(tmp_path: Path) -> N
 def test_a_status_set_again_to_what_it_was_is_heard_because_its_stamp_moved(tmp_path: Path) -> None:
     # An idle, busy, idle between two reads leaves the file idle as it was, with a later stamp.
     live, statuses = Live(tmp_path), Statuses(clock=lambda: 5.0)
-    _ = live.sets("idle", 1000)
-    _ = live.heard(statuses)
+    idle = live.sets("idle", 1000)
+    assert live.heard(statuses) == [idle]
     again = live.sets("idle", 3000)
     assert live.heard(statuses) == [again]
 
@@ -193,7 +193,7 @@ def test_a_status_set_again_to_what_it_was_is_heard_because_its_stamp_moved(tmp_
 def test_a_report_the_registry_does_not_hold_is_heard_again(tmp_path: Path) -> None:
     live, statuses = Live(tmp_path), Statuses(clock=lambda: 5.0)
     idle = live.sets("idle", 1000)
-    _ = live.heard(statuses)
+    assert live.heard(statuses) == [idle]
     live.session = replace(live.session, state=Unreported())
     assert live.heard(statuses) == [idle]
 
@@ -223,6 +223,7 @@ TURN, NEXT = PromptId("p1"), PromptId("p2")
 def test_a_status_unread_for_unread_seconds_is_said_once_with_how_long_not_every_read(tmp_path: Path) -> None:
     live, clock = Live(tmp_path), Clock()
     statuses = Statuses(clock)
+    live.prompted(TURN, at=clock.now)
     with logged() as lines:
         _ = live.heard(statuses)
     assert lines == []
@@ -238,12 +239,15 @@ def test_a_status_unread_for_unread_seconds_is_said_once_with_how_long_not_every
 
 
 def test_a_status_file_removed_as_its_session_exits_is_not_said(tmp_path: Path) -> None:
-    live, statuses = Live(tmp_path), Statuses(clock=lambda: 5.0)
-    _ = live.sets("idle", 1000)
-    _ = live.heard(statuses)
+    live, clock = Live(tmp_path), Clock()
+    statuses = Statuses(clock)
+    idle = live.sets("idle", 1000)
+    assert live.heard(statuses) == [idle]
     status_file(live.member).unlink()
     with logged() as lines:
         heard = live.heard(statuses)
+        clock.now += UNREAD_SECONDS
+        heard += live.heard(statuses)
     assert lines == []
     assert heard == []
     busy = live.sets("busy", 2000)
@@ -252,8 +256,8 @@ def test_a_status_file_removed_as_its_session_exits_is_not_said(tmp_path: Path) 
 
 def test_a_read_that_fails_once_is_neither_heard_again_nor_said(tmp_path: Path) -> None:
     live, statuses = Live(tmp_path), Statuses(clock=lambda: 5.0)
-    _ = live.sets("busy", 1000)
-    _ = live.heard(statuses)
+    busy = live.sets("busy", 1000)
+    assert live.heard(statuses) == [busy]
     live.writes(written("busy")[:40])  # caught half rewritten
     with logged() as lines:
         heard = live.heard(statuses)
@@ -264,8 +268,11 @@ def test_a_read_that_fails_once_is_neither_heard_again_nor_said(tmp_path: Path) 
 
 
 def test_a_status_unread_for_unread_seconds_is_said_whatever_the_reason_on_each_read(tmp_path: Path) -> None:
+    """Once a status has been read, it is owed from the first read that goes without it."""
     live, clock = Live(tmp_path), Clock()
     statuses = Statuses(clock)
+    busy = live.sets("busy", 1000)
+    assert live.heard(statuses) == [busy]
     live.writes(written("busy")[:40])
     _ = live.heard(statuses)
     clock.now += UNREAD_SECONDS
@@ -280,6 +287,7 @@ def test_a_status_unread_for_unread_seconds_is_said_whatever_the_reason_on_each_
 def test_a_status_read_in_between_starts_the_wait_again(tmp_path: Path) -> None:
     live, clock = Live(tmp_path), Clock()
     statuses = Statuses(clock)
+    live.prompted(TURN, at=clock.now)
     live.writes(written("busy")[:40])
     _ = live.heard(statuses)
     clock.now += UNREAD_SECONDS / 2
@@ -293,45 +301,48 @@ def test_a_status_read_in_between_starts_the_wait_again(tmp_path: Path) -> None:
     assert lines == []
 
 
-@pytest.mark.parametrize(
-    "first",
-    [
-        pytest.param(unset("idle"), id="from its first read"),
-        pytest.param(written("busy")[:40], id="caught half written"),
-        pytest.param(None, id="before its file is written"),
-    ],
-)
-def test_a_session_coming_up_is_not_said_however_long_its_file_sets_no_status_and_is_heard_once_set(
+# Each way a file can go without a status as a session comes up: no file, one caught half written, one that sets none.
+COMING_UP = [
+    pytest.param(None, id="no file"),
+    pytest.param(written("busy")[:40], id="caught half written"),
+    pytest.param(unset("idle"), id="sets no status"),
+]
+
+
+@pytest.mark.parametrize("first", COMING_UP)
+def test_a_session_coming_up_is_not_said_however_long_its_status_goes_unread_and_is_heard_once_set(
     tmp_path: Path, first: bytes | None
 ) -> None:
-    """A file that sets no status before any prompt of its process is heard is a session Claude Code is still bringing up,
-    which is owed no status yet (Unreported.prompted)."""
+    """Before the first prompt of its process is heard, a session is one Claude Code may still be bringing up, which owes
+    no status yet (status_owed)."""
     live, clock = Live(tmp_path), Clock()
     statuses = Statuses(clock)
     if first is not None:
         live.writes(first)
+    heard: list[Report] = []
     with logged() as lines:
-        heard = live.heard(statuses)
-        live.writes(unset("idle"))
         for _ in range(3):
-            clock.now += UNREAD_SECONDS
             heard += live.heard(statuses)
+            clock.now += UNREAD_SECONDS
     assert lines == []
     assert heard == []
     idle = live.sets("idle", 1000)
     assert live.heard(statuses) == [idle]
 
 
-def test_a_file_that_sets_no_status_is_said_unread_saying_how_long_since_the_first_prompt_was_heard_however_the_turn_goes(
-    tmp_path: Path,
+@pytest.mark.parametrize("first", COMING_UP)
+def test_a_status_unread_is_said_timed_from_the_first_prompt_as_heard_whatever_was_read_before_it(
+    tmp_path: Path, first: bytes | None
 ) -> None:
-    """The wait is timed from when the prompt was heard, not from the read that first found the session prompted, and runs
-    on past the turn's Stop: a turn whose end went unheard is said however the reads fall."""
+    """Timed from when the prompt was heard: not from a read before it, nor from the read that first found the session
+    prompted. It runs on past the turn's Stop, so a turn whose end went unheard is said however the reads fall."""
     live, clock = Live(tmp_path), Clock()
     statuses = Statuses(clock)
-    live.writes(unset("idle"))
+    if first is not None:
+        live.writes(first)
     _ = live.heard(statuses)
     clock.now += 40.0
+    live.writes(unset("idle"))
     live.prompted(TURN, at=clock.now)
     clock.now += UNREAD_SECONDS / 2
     with logged() as lines:
@@ -342,7 +353,7 @@ def test_a_file_that_sets_no_status_is_said_unread_saying_how_long_since_the_fir
     [(level, line)] = leveled(lines)
     assert level == "error"
     assert "in 2.0s" in line
-    assert "has set no status since its first prompt" in line
+    assert "sets no status" in line
 
 
 def test_a_process_whose_file_never_sets_a_status_is_said_once_not_once_a_turn(tmp_path: Path) -> None:
@@ -383,7 +394,7 @@ def test_a_session_resumed_in_another_process_waits_for_its_status_afresh(tmp_pa
     live.prompted(TURN, at=clock.now)
     clock.now += UNREAD_SECONDS
     _ = live.heard(statuses)
-    live.session = Session(replace(live.member, pid=live.member.pid + 1), Unreported(), mode=None)
+    live.hears(Joined(replace(live.member, pid=live.member.pid + 1), "resume"))
     live.writes(unset("idle", pid=live.member.pid))
     with logged() as lines:
         _ = live.heard(statuses)

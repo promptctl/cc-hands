@@ -464,7 +464,8 @@ def _stated(event: Moving, was: Session) -> SessionState:
             # First read running, as when hands attaches mid-turn: no idle before it was read.
             return Running(going, stamp, idled=None)
         case (Prompted(at=at), Unreported(prompted=None)):
-            # Still unreported, now owed a status: the process is up.
+            # Still unreported, and owed a status from here: the process is up. Only its first prompt sets it, so prompts
+            # that come faster than the wait cannot hold it off.
             return Unreported(prompted=at)
         case (_, state):
             # No hook or record moves it.
