@@ -97,6 +97,18 @@ def printed(out: bytes) -> Printed | None:
         return None
 
 
+def switched(out: bytes) -> bool | None:
+    """[LAW:parse-dont-validate] Whether an option that is on or off is on, as `show-options -v` prints its value, or
+    None for any other answer."""
+    match out:
+        case b"on\n":
+            return True
+        case b"off\n":
+            return False
+        case _:
+            return None
+
+
 @dataclass(frozen=True)
 class Unended:
     """A session tmux was asked to end, which it may still hold: why."""

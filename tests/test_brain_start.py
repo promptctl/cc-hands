@@ -410,7 +410,7 @@ async def test_a_session_tmux_refuses_fails_the_start_in_tmuxs_words_and_ends_al
     recorded: list[Entry] = []
     with pytest.raises(
         Unstartable,
-        match=r"^tmux did not make the brain's session: create window failed: fork failed: Resource temporarily unavailable$",
+        match=r"^tmux refused the commands that make the brain's session: create window failed: fork failed: Resource temporarily unavailable$",
     ):
         await parties.started(VirtualClock(), recorded.append)
     # Its session ended once hands had said it stops it and taken the claim, so a pane tmux makes after never runs.

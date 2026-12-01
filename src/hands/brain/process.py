@@ -137,6 +137,7 @@ from hands.sessions.tmux import (
     made_at,
     printed,
     styled,
+    switched,
 )
 
 # [LAW:effects-at-boundaries] exception: the brain types into its own Claude Code past Fritters, with a chord of its own
@@ -719,10 +720,11 @@ class InTmux:
     watches to its exit; and the session's lifeline (hands.brain.lifeline), which ends the session at hands' end.
 
     [LAW:single-enforcer] the brain's end is its pane's process's exit, which the kernel says to hands however it comes,
-    from the moment tmux made it: that process writes fritter's status as fritter ends, and its exit closes the session's
-    window, so neither a window a person opens beside it nor a client attached, detached or switched elsewhere keeps the
-    brain, or ends it. A window a person opened beside it keeps the session past the brain's end, until hands' stop ends
-    it. hands attaches no client: what a `switch-client` moves is never hands'."""
+    from the moment tmux made it, unless hands lets go of a pane it could not kill (Unkilled): that process writes
+    fritter's status as fritter ends, and its exit closes the session's window, so neither a window a person opens beside
+    it nor a client attached, detached or switched elsewhere keeps the brain, or ends it. A window a person opened beside
+    it keeps the session past the brain's end, until hands' stop ends it. hands attaches no client: what a
+    `switch-client` moves is never hands'."""
 
     def __init__(
         self,
@@ -1088,7 +1090,9 @@ async def in_tmux(
             case TmuxExit(code=0, out=out):
                 answered = out
             case TmuxExit(err=err):
-                raise Unstartable(f"tmux did not make the brain's session: {err.decode(errors='replace').strip()}")
+                raise Unstartable(
+                    f"tmux refused the commands that make the brain's session: {err.decode(errors='replace').strip()}"
+                )
             case TmuxUnstarted(reason=reason):
                 raise Unstartable(f"the brain's tmux server could not be asked: {reason}")
             case Unanswered(reason=reason):
@@ -1115,12 +1119,12 @@ async def in_tmux(
         _ = made.pop_all()
     # [LAW:parse-dont-validate] read once, with the running brain there to stop, so an answer hands cannot read and a
     # refusal each end it the one way it is ended.
-    match unattached:
-        case b"off\n":
+    match switched(unattached):
+        case False:
             return running
-        case b"on\n":
+        case True:
             refused = "the user's tmux server exits once no client is attached to it (exit-unattached on), and the brain runs with none attached"
-        case _:
+        case None:
             refused = unreadable
     await _pane_stopped(running)
     raise Unstartable(refused)

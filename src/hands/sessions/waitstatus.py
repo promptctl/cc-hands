@@ -1,7 +1,7 @@
 """How a process ended, as its wait status says it: it exited, with its code, or a signal ended it.
 
-A leaf, of the standard library alone: the brain's pane, which hands' own Python runs isolated (hands.brain.pane), says
-fritter's end in these words as hands' children are said in them (hands.sessions.child).
+A leaf, of the standard library alone: the brain's pane, which hands' own Python runs isolated (hands.brain.pane), holds
+fritter's end in these types, as hands holds each of its children's (hands.sessions.child).
 """
 
 import signal

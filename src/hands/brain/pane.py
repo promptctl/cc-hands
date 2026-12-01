@@ -232,7 +232,8 @@ def main(workspace: Path) -> None:
         fritter = os.posix_spawn(
             command.argv[0],
             command.argv,
-            {**command.environment, **{name: os.environ[name] for name in TMUX_GIVEN if name in os.environ}},
+            # tmux gives each of them to every pane.
+            {**command.environment, **{name: os.environ[name] for name in TMUX_GIVEN}},
             # What Python sets apart at its start goes back to each signal's default, as for any program a shell runs.
             setsigdef=(signal.SIGHUP, signal.SIGPIPE, signal.SIGXFSZ),
             setsigmask=given,
