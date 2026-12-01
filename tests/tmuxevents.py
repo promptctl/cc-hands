@@ -1,13 +1,12 @@
-"""The default tmux server's own word on what changes, for a test that waits on its sessions and clients: a control-mode client
+"""A tmux server's own word on what changes, for a test that waits on its sessions and clients: a control-mode client
 (tmux's interface for a program that follows a server) of a session of its own, whose notifications ring a doorbell.
 
 [LAW:no-ambient-temporal-coupling] a session made or ended and a client attached or gone are tmux's to say, so a wait on one is
 woken by tmux saying it and looks again at what it asks tmux; it does not look on a clock (tests/doorbell.py)."""
 
 import asyncio
-import os
-import uuid
-from collections.abc import AsyncGenerator, Mapping
+import subprocess
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from subprocess import PIPE
 
@@ -18,39 +17,69 @@ from doorbell import Doorbell
 _RINGING = (b"%sessions-changed", b"%client-session-changed", b"%client-detached")
 
 
-def users_server() -> dict[str, str]:
-    """The environment tmux answers from the server `tmux attach` reaches: a TMUX of the test's own would name another."""
-    return {name: value for name, value in os.environ.items() if name != "TMUX"}
+def tmux_at(*arguments: str) -> subprocess.CompletedProcess[str]:
+    """What the test's tmux server answers `arguments` with: the default server of the environment conftest gives the test,
+    the one `tmux attach` reaches."""
+    return subprocess.run(["tmux", *arguments], capture_output=True, text=True)
 
 
 @asynccontextmanager
-async def tmux_events(bell: Doorbell, environment: Mapping[str, str]) -> AsyncGenerator[None]:
-    """`bell` rung as the tmux server `environment` reaches makes or ends a session, or attaches or detaches a client, while
-    the block runs. Entered once the control client is attached, so nothing the block does is missed."""
-    session = f"hands-test-watch-{uuid.uuid4().hex[:8]}"
+async def tmux_events(bell: Doorbell) -> AsyncGenerator[str]:
+    """`bell` rung as the test's tmux server makes or ends a session, or attaches or detaches a client, while the block runs.
+    Entered once the control client is attached, so nothing the block does is missed, with the id of the session it watches
+    from.
+
+    [LAW:one-source-of-truth] tmux names that session, by an id unique on its server whoever else asks for one, and tmux
+    ends it as its control client goes (destroy-unattached), however the block ends: its end waits on no id reaching the
+    test. tmux ends it once the client has gone, after the block, so a test that asks for the end waits on a bell for it."""
     control = await asyncio.create_subprocess_exec(
-        "tmux", "-C", "new-session", "-s", session, "sleep 3600", stdin=PIPE, stdout=PIPE, env=dict(environment)
+        *("tmux", "-C", "new-session", "-P", "-F", "#{session_id}", "sleep 3600"),
+        *(";", "set-option", "destroy-unattached", "on"),
+        stdin=PIPE,
+        stdout=PIPE,
+        # stderr is the test's own: what tmux says before control mode starts, a socket it cannot reach, is in its report.
     )
     stdin, stdout = control.stdin, control.stdout
     assert stdin is not None
     assert stdout is not None
-    attached = asyncio.Event()
-
-    async def following() -> None:
-        async for line in stdout:
-            if line.startswith(b"%session-changed"):
-                attached.set()
-            if line.startswith(_RINGING):
-                bell.ring()
-
-    reading = asyncio.create_task(following())
+    replied = asyncio.create_task(_replied(stdout))
+    reading = asyncio.create_task(_rung(replied, stdout, bell))
     try:
-        await attached.wait()
-        yield
+        yield await replied
     finally:
-        # A control client ends as its input does, and leaves the session it made: ended here, and said if it will not end.
+        # A control client ends as its input does.
         stdin.close()
         await control.wait()
         await reading
-        ended = await asyncio.create_subprocess_exec("tmux", "kill-session", "-t", f"={session}", env=dict(environment))
-        assert await ended.wait() == 0, f"the watcher's tmux session {session} would not end"
+
+
+async def _replied(stdout: asyncio.StreamReader) -> str:
+    """The id `new-session` replies with, once `set-option` has replied as well, so that the block runs on a session tmux
+    ends as its client goes."""
+    session = await _reply(stdout)
+    _ = await _reply(stdout)
+    return session.strip()
+
+
+async def _reply(stdout: asyncio.StreamReader) -> str:
+    """What the control client's next command printed, which tmux writes between `%begin` and `%end`; a refusal, which it
+    writes between `%begin` and `%error`, fails the entry in tmux's words."""
+    async for line in stdout:
+        if line.startswith(b"%begin"):
+            break
+    printed = b""
+    async for line in stdout:
+        if line.startswith(b"%end"):
+            return printed.decode()
+        if line.startswith(b"%error"):
+            raise AssertionError(f"tmux refused the watcher's control client: {printed.decode()}")
+        printed += line
+    raise AssertionError("the watcher's tmux control client ended before it replied")
+
+
+async def _rung(replied: asyncio.Task[str], stdout: asyncio.StreamReader, bell: Doorbell) -> None:
+    """`bell` rung on each notification that moves what a test asks tmux for, read once the replies have been."""
+    _ = await replied
+    async for line in stdout:
+        if line.startswith(_RINGING):
+            bell.ring()
