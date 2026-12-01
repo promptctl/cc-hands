@@ -1945,7 +1945,7 @@ async def test_a_brain_session_a_person_is_attached_to_outlives_hands_client_and
         person = await spawned_terminals(SYSTEM).start(
             ["tmux", "attach-session", "-t", session],
             tmp_path,
-            {name: value for name, value in os.environ.items() if name != "TMUX"},
+            dict(os.environ),
         )
         assert not isinstance(person, NeverStarted), person
         await watch.until(lambda: tmux_at("list-clients", "-t", f"={session}").stdout.count("\n") == 2)
@@ -2025,7 +2025,7 @@ async def test_a_person_who_detaches_hands_client_or_opens_a_window_beside_the_b
         person = await spawned_terminals(SYSTEM).start(
             ["tmux", "attach-session", "-d", "-t", session],
             tmp_path,
-            {name: value for name, value in os.environ.items() if name != "TMUX"},
+            dict(os.environ),
         )
         assert not isinstance(person, NeverStarted), person
         await watch.until(lambda: tmux_at("list-clients", "-t", f"={session}").stdout.count("\n") == 2)

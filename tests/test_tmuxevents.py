@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 import pytest
+from conftest import executable
 from doorbell import Doorbell
 from tmuxevents import tmux_at, tmux_events
 
@@ -63,14 +64,13 @@ async def test_a_watcher_tmux_refuses_fails_its_entry_in_tmuxs_own_words(
 ) -> None:
     # A tmux that makes the session and refuses its option, written as tmux's control mode writes each reply, and a
     # notification between them.
-    tmux = tmp_path / "tmux"
-    _ = tmux.write_text(
+    tmux = executable(
+        tmp_path / "tmux",
         "#!/bin/sh\n"
         "printf '%%begin 1 1 0\\n$0\\n%%end 1 1 0\\n%%sessions-changed\\n'\n"
-        "printf '%%begin 1 2 0\\ninvalid option: destroy-unattached\\n%%error 1 2 0\\n%%exit\\n'\n"
+        "printf '%%begin 1 2 0\\ninvalid option: destroy-unattached\\n%%error 1 2 0\\n%%exit\\n'\n",
     )
-    tmux.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("PATH", f"{tmux.parent}{os.pathsep}{os.environ['PATH']}")
     with pytest.raises(
         AssertionError, match="refused the watcher's control client: invalid option: destroy-unattached"
     ):
