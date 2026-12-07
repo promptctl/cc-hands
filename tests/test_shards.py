@@ -278,6 +278,14 @@ def test_every_shard_of_one_suite_records_the_same_digest_and_another_suite_anot
     assert json.loads((pytester.path / ".pytest_cache" / "v" / DIGEST).read_text())["digest"] not in digests
 
 
+def test_a_shard_records_the_paths_it_was_given_so_the_verdict_holds_it_to_the_shards_of_those(
+    pytester: pytest.Pytester,
+) -> None:
+    shard_run(pytester, Shard(1, 1), Costs({}, {}, 1.0, 0.0), "test_c.py", "test_a.py")
+    record: dict[str, object] = json.loads((pytester.path / ".pytest_cache" / "v" / DIGEST).read_text())
+    assert (record["paths"], record["weights"]) == (["test_a.py", "test_c.py"], None)
+
+
 def test_a_shard_never_cut_says_so_and_not_that_it_packed_nothing(tmp_path: Path) -> None:
     sharding = Sharding(Shard(1, 4), priced(tmp_path, Costs({}, {}, 0.0, 0.0)))
     assert (

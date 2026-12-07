@@ -4,7 +4,7 @@ Free plan's 5 macOS runners at once, whose shards are every number of their list
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import offline
 import pytest
@@ -77,7 +77,9 @@ def test_the_testbed_writes_the_claude_code_policy_where_the_suites_sandbox_look
 
 
 def test_the_testbeds_policy_allows_the_command_the_pinned_terminal_case_waits_on_a_dialog_for() -> None:
-    (policy,) = re.findall(r"policy='(.*)'", TESTBED.read_text())
+    # (re and json type what they found as Any: the policy is text, its rules a list of text)
+    (policy,) = cast(list[str], re.findall(r"policy='(.*)'", TESTBED.read_text()))
+    allowed = cast(list[str], json.loads(policy)["permissions"]["allow"])
     # A rule `Bash(prefix:*)` allows each command that is the prefix or starts with it and a space.
-    prefixes = [rule.removeprefix("Bash(").removesuffix(":*)") for rule in json.loads(policy)["permissions"]["allow"]]
+    prefixes = [rule.removeprefix("Bash(").removesuffix(":*)") for rule in allowed]
     assert any(prefix == LINK or LINK.startswith(f"{prefix} ") for prefix in prefixes), prefixes

@@ -1,101 +1,127 @@
-"""What an outside job spends of its minutes, and the shards outside.yml's matrix has to have for the tests to fit them.
+"""What an outside job spends of its minutes, and the jobs outside.yml's matrix has to have for the tests to fit them.
 
-A job pays for its checkout, environment and caches before its tests, the weights' restore for the groups its tests load, pytest's
-collection and session start inside the tests' own step, and the report and the post steps after it. The step carries its own
-limit, all the job's limit leaves it, so a test that outgrew its price ends the step and the report still names it, where the
-job's limit would cancel everything and leave a cancellation to read. A set's shards are as few as hold each one's tests inside
-that step.
+A job pays for its checkout, environment and caches before its tests' step, the restore of the groups of weights its tests
+load, the start of uv and pytest inside the step, the session's fetches and the collection of its own modules, and after the step
+the report and the post steps. Its tests' step is bounded in seconds by `--session-timeout`, which tests/timeouts.py holds every
+test's setup and call to: a test that outgrew its price is stopped there and named, and the report still prints each finished
+test's seconds, where the job's own limit would cancel everything and leave a cancellation to read.
 
-Every number is the most outside.yml's dispatched runs measured, the slowest of their jobs: docs/testing.md says which runs, and
-where each is read off a run.
-tests/test_outside_jobs.py holds outside.yml's matrix to `sized` of the outside tests a run collects, and prints the one it asks for.
+A job collects only the modules it runs: each set of tests that load the same groups of weights is cut along module lines, whole
+modules packed into as few jobs as hold them, and a module too big for one job cut by test across as few jobs as hold it, every
+one of them collecting that module alone.
+
+Every fixed cost is the value measured on the runs docs/testing.md names, where it also says which step times each one is. One
+margin, MARGIN, applies once, to the whole job. tests/test_outside_jobs.py holds outside.yml's matrix to `sized` of the outside
+tests a run collects, and prints the one it asks for.
 """
 
 import math
-from collections.abc import Mapping
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from shards import Costs, Packed, Shard, partition
+from costs import module
+from shards import Costs, Shard, partition
 
 from hands.voice.hub import Group
 
-# The limit every job is held to, in minutes. A job pays as many as 4 of them besides its tests, so the limit decides how many jobs
-# the tests take and how much of the runners' time goes to anything but tests: docs/testing.md has the measured tradeoff behind 10.
-LIMIT = 10
-# Checkout, the environment and the caches: what a job pays before it restores weights.
-BEFORE = 98.0
-# What each group's restore adds to that; the cache of a group is as large as its weights.
-RESTORING: Mapping[Group, float] = {"streaming": 59.0, "smart_turn": 3.0, "whisper": 40.0, "voiceprint": 3.0}
-# uv's start, pytest's collection of the whole suite and the session's fetches, inside the step, which every job pays whatever its
-# shard holds.
-COLLECTION = 73.0
-# What a step takes to end after its limit, then what the cost report, the upload and the post steps take after the step.
-ENDING = 15.0
-AFTER = 21.0
-# Seconds on a runner for each second a shard is priced at. The prices are the most any run of the cost file's logs gave, so this is
-# the room beyond the slowest run seen.
-SLOWDOWN = 1.3
+# The limit every job is held to, in minutes: a job that does not fit is a slow job to make faster, not a limit to raise.
+LIMIT = 5
+# Seconds on a runner for each second measured, applied once to everything a job spends: the room for a runner slower than
+# the measured ones.
+MARGIN = 1.25
+# Setting up the job, the checkout, the environment (prepare), the testbed and the small caches: what a job pays before it
+# restores weights.
+BEFORE = 66.0
+# What each group's restore adds to that: the cache of a group is as large as its weights.
+RESTORING: Mapping[Group, float] = {"streaming": 55.0, "smart_turn": 2.0, "whisper": 16.0, "voiceprint": 1.0}
+# The step's start to pytest's configuration, where `--session-timeout` starts counting: make, uv, and the imports of the
+# suite's conftest.
+STARTING = 23.0
+# Inside the session, before the first test: the session's fetches and the collection of the job's own modules.
+COLLECTING = 8.0
+# After the session's bound: the teardown of the test it stopped and the session's end, the cost report, the upload and the post
+# steps.
+AFTER = 10.0
 
 
 def restoring(held: frozenset[Group]) -> float:
     return sum(RESTORING[group] for group in held)
 
 
-def need(packed: float) -> float:
-    """The seconds of step a shard priced at `packed` seconds needs: its tests on a slower runner than any seen, and the rest of
-    the step."""
-    return packed * SLOWDOWN + COLLECTION
+def session(held: frozenset[Group]) -> int:
+    """The seconds a job's pytest session is given, `--session-timeout`: what LIMIT leaves once everything the job spends
+    outside the session is paid at MARGIN, to the whole second below."""
+    return math.floor(LIMIT * 60 - (BEFORE + restoring(held) + STARTING + AFTER) * MARGIN)
 
 
-def budget_of(held: frozenset[Group]) -> int:
-    """The minutes of step a job leaves once it has paid for what comes before the step, the step's ending and what comes after
-    it, to the whole minute below: GitHub cuts a step's limit to its whole minutes (run 45585411605 timed a step of 1.5 out
-    after 1 minute and one of 2.5 after 2, the second as its tests had passed), so a fraction is time the step never has."""
-    return math.floor((LIMIT * 60 - BEFORE - restoring(held) - ENDING - AFTER) / 60)
-
-
-def fits(held: frozenset[Group], packed: Packed) -> bool:
-    """Whether a shard of the tests that load `held` holds a test and fits its step: GitHub's job of a shard of none fails."""
-    return bool(packed.tests) and need(packed.seconds) <= budget_of(held) * 60
+def room(held: frozenset[Group]) -> float:
+    """The measured seconds of setups and tests a job's session holds at MARGIN, once it has fetched and collected."""
+    return session(held) / MARGIN - COLLECTING
 
 
 @dataclass(frozen=True)
 class Entry:
-    """An entry of outside.yml's matrix: the shard of the tests that load the groups `weights`, and its step's minutes."""
+    """An entry of outside.yml's matrix: the tests of `paths` that load exactly the groups `weights`, cut as `shard`."""
 
-    weights: frozenset[Group]
+    weights: tuple[Group, ...]
+    paths: tuple[str, ...]
     shard: Shard
 
     def row(self) -> dict[str, object]:
-        """The entry as outside.yml writes it, the groups sorted, `none` for none."""
+        """The entry as outside.yml writes it: the groups comma-joined, `none` for no group, and the paths space-joined."""
         return {
-            "weights": ",".join(sorted(self.weights)) or "none",
+            "weights": ",".join(self.weights) or "none",
+            "paths": " ".join(self.paths),
             "shard": str(self.shard),
-            "budget": budget_of(self.weights),
+            "session": session(frozenset(self.weights)),
         }
 
     def line(self) -> str:
         row = self.row()
-        return f'          - {{ weights: "{row["weights"]}", shard: {row["shard"]}, budget: {row["budget"]} }}'
+        return f'          - {{ weights: "{row["weights"]}", paths: "{row["paths"]}", shard: {row["shard"]}, session: {row["session"]} }}'
 
 
-def sized(tests_by_set: Mapping[frozenset[Group], list[str]], costs: Costs) -> list[Entry]:
-    """The fewest shards of each set of the tests that load those groups whose every one fits its step.
-
-    [LAW:no-silent-failure] a test that does not fit a step alone is refused by name, since no cut of the tests shortens its job:
-    a job longer than LIMIT is a budget brought to Brandon beside its reason and measured length, not an entry printed."""
+def sized(tests_by_set: Mapping[frozenset[Group], Sequence[str]], costs: Costs) -> list[Entry]:
+    """The jobs that run every test of each set once, each inside its session: whole modules packed into as few jobs as hold
+    them, largest first into the first job with room (first-fit decreasing), and a module bigger than a job cut by test across
+    the fewest that hold it."""
     entries: list[Entry] = []
-    for held, ids in sorted(tests_by_set.items(), key=lambda item: sorted(item[0])):
-        if alone := [test for test in sorted(ids) if not fits(held, partition([test], costs, 1)[0])]:
-            raise ValueError(
-                f"{alone} each need more than the {budget_of(held)} minutes of step a {LIMIT}-minute job of the weights {sorted(held)} leaves, alone"
-            )
-        for total in range(1, len(ids) + 1):
-            if all(fits(held, each) for each in partition(ids, costs, total)):
-                entries += [Entry(held, Shard(index, total)) for index in range(1, total + 1)]
-                break
-        else:
-            raise ValueError(
-                f"no count of shards of the tests that load {sorted(held)} fits each one's tests in its step and holds one"
-            )
-    return entries
+    for held, tests in tests_by_set.items():
+        weights = tuple(sorted(held))
+        fits = room(held)
+        by_module: dict[str, list[str]] = defaultdict(list)
+        for test in tests:
+            by_module[module(test)].append(test)
+        whole = {name: costs.setup(name) + sum(costs.of(test) for test in its) for name, its in by_module.items()}
+        bins: list[tuple[float, list[str]]] = []
+        for name in sorted(whole, key=lambda name: (-whole[name], name)):
+            if whole[name] > fits:
+                entries += cut(weights, name, by_module[name], costs, fits)
+                continue
+            index = next((index for index, (load, _) in enumerate(bins) if load + whole[name] <= fits), len(bins))
+            if index == len(bins):
+                bins.append((0.0, []))
+            load, names = bins[index]
+            bins[index] = (load + whole[name], [*names, name])
+        entries += [Entry(weights, tuple(sorted(names)), Shard(1, 1)) for _, names in bins]
+    return sorted(entries, key=lambda entry: (entry.weights, entry.paths, entry.shard.index))
+
+
+def cut(weights: tuple[Group, ...], name: str, tests: Sequence[str], costs: Costs, fits: float) -> list[Entry]:
+    """A module too big for one job, cut by test (shards.partition) across the fewest jobs whose every one holds its share and
+    the module's setup.
+
+    [LAW:no-silent-failure] a test that does not fit a job with its module's setup is refused by name: no cut of the tests
+    shortens its job, so it is a test to make cheaper."""
+    if alone := [test for test in sorted(tests) if costs.setup(name) + costs.of(test) > fits]:
+        raise ValueError(
+            f"{alone} each need more than the {fits:.0f} s a {LIMIT}-minute job of the weights {list(weights)} holds, with their module's setup: make them cheaper"
+        )
+    # One test a job always fits, so the count is found by len(tests) at the latest.
+    total = next(
+        total
+        for total in range(2, len(tests) + 1)
+        if all(packed.tests and packed.seconds <= fits for packed in partition(tests, costs, total))
+    )
+    return [Entry(weights, (name,), Shard(index, total)) for index in range(1, total + 1)]

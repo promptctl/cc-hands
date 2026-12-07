@@ -2,9 +2,9 @@
 # suite: what test.yml leaves out. They run daily and on request (`gh workflow run outside.yml`), not on a PR or in the merge
 # queue, and the check named `outside` says whether they passed.
 #
-# Every job ends inside 10 minutes (LIMIT, tests/outside_jobs.py), which decides how many jobs there are: docs/testing.md, "Where
-# CI runs the suite", says how many, the runner time and wall time five runners take to work through them, and why 10 and not 5.
-# tests/test_outside_jobs.py holds each job to what its tests cost.
+# Every job ends inside 5 minutes (LIMIT, tests/outside_jobs.py): a job that does not fit is made faster, and the tests are cut into
+# as many jobs as hold them. docs/testing.md, "Where CI runs the suite", says how many, and the runner time and wall time five
+# runners take to work through them. tests/test_outside_jobs.py holds each job to what its tests cost.
 name: outside
 
 on:
@@ -20,12 +20,12 @@ concurrency:
 jobs:
   # A group's weights (src/hands/voice/hub.py) into the hub's cache, saved for the jobs that restore them. [LAW:no-ambient-temporal-coupling]
   # the cache is filled here, never by a test job: a test job cancelled at its limit saves nothing, so a cold cache it had to fill
-  # would stay cold, and cancel the next day's job the same way. Cold, the largest group took 136 s of this job's 10 minutes (run
-  # 46270611842); a warm one is a look at the cache, and the test jobs start when every group's look is done.
+  # would stay cold, and cancel the next day's job the same way. Cold, the largest group's job took 140 s (run 46290255431); a warm
+  # one is a look at the cache, and the test jobs start when every group's look is done.
   weights:
     name: weights ${{ matrix.group }}
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
@@ -66,38 +66,65 @@ jobs:
           lookup-only: true
           fail-on-cache-miss: true
 
-  # [LAW:one-source-of-truth] one entry per shard: `weights` the groups its tests load (src/hands/voice/hub.py, each test's
-  # `weights` mark; `none`, none), `shard` its K/N of the tests that load exactly those, and `budget` the minutes of its tests'
-  # step, all the job's limit leaves after what the job pays around the step. The entries are derived: tests/test_outside_jobs.py
-  # holds them to the ones tests/outside_jobs.py sizes from the outside tests collected and their costs, and prints those when they
-  # differ. fail-fast is off, so a red job does not hide what the others found. [LAW:locality-or-seam] a job waits for the `weights`
-  # jobs and not on their passing: a group that could not be fetched fails the jobs that restore it, and no other.
+  # [LAW:one-source-of-truth] one entry per job: `weights` the groups its tests load (src/hands/voice/hub.py, each test's `weights`
+  # mark; `none`, none), `paths` the modules it collects, and no others, `shard` its K/N of the tests of those modules that load
+  # exactly those groups, and `session` the seconds of its pytest session, all the job's limit leaves after what the job pays
+  # around it. The entries are derived: tests/test_outside_jobs.py holds them to the ones tests/outside_jobs.py sizes from the
+  # outside tests collected and their costs, and prints those when they differ. fail-fast is off, so a red job does not hide what
+  # the others found. [LAW:locality-or-seam] a job waits for the `weights` jobs and not on their passing: a group that could not be
+  # fetched fails the jobs that restore it, and no other.
   tests:
-    name: ${{ matrix.weights }} ${{ matrix.shard }}
+    name: ${{ matrix.weights }} ${{ matrix.shard }} ${{ matrix.paths }}
     needs: weights
     if: ${{ !cancelled() }}
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { weights: "none", shard: 1/5, budget: 7 }
-          - { weights: "none", shard: 2/5, budget: 7 }
-          - { weights: "none", shard: 3/5, budget: 7 }
-          - { weights: "none", shard: 4/5, budget: 7 }
-          - { weights: "none", shard: 5/5, budget: 7 }
-          - { weights: "smart_turn", shard: 1/1, budget: 7 }
-          - { weights: "smart_turn,streaming", shard: 1/1, budget: 6 }
-          - { weights: "streaming", shard: 1/6, budget: 6 }
-          - { weights: "streaming", shard: 2/6, budget: 6 }
-          - { weights: "streaming", shard: 3/6, budget: 6 }
-          - { weights: "streaming", shard: 4/6, budget: 6 }
-          - { weights: "streaming", shard: 5/6, budget: 6 }
-          - { weights: "streaming", shard: 6/6, budget: 6 }
-          - { weights: "voiceprint", shard: 1/1, budget: 7 }
-          - { weights: "whisper", shard: 1/2, budget: 7 }
-          - { weights: "whisper", shard: 2/2, budget: 7 }
+          - { weights: "none", paths: "tests/test_answer_permission.py tests/test_focus.py tests/test_pinnedfile_served.py tests/test_terminals_contract_tmux.py", shard: 1/1, session: 176 }
+          - { weights: "none", paths: "tests/test_asides.py tests/test_brainpage.py tests/test_child.py tests/test_children_contract_spawned.py tests/test_ci_skips.py tests/test_daemon_config.py tests/test_filing.py tests/test_footprint.py tests/test_hermetic.py tests/test_hookconfig.py tests/test_launchservices_lsappinfo.py tests/test_merge_pr.py tests/test_npm_registry.py tests/test_offline.py tests/test_phonepage.py tests/test_pinned.py tests/test_readiness.py tests/test_shards.py tests/test_status.py tests/test_tail.py tests/test_tap.py tests/test_trigger.py tests/test_typing.py tests/test_untap.py tests/test_vocabulary.py tests/test_wake.py tests/test_wide.py", shard: 1/1, session: 176 }
+          - { weights: "none", paths: "tests/test_attention.py tests/test_brain_eval.py tests/test_clockwatch.py tests/test_command_imports.py tests/test_conversationpage.py tests/test_doorbell.py tests/test_dtln.py tests/test_echo.py tests/test_exited_unreaped.py tests/test_gallerypage.py tests/test_listen_contract_loopback.py tests/test_not_rewound.py tests/test_otlp.py tests/test_phonewake.py tests/test_proxy_connect.py tests/test_pseudoterminals_contract_spawned.py tests/test_restart.py tests/test_summary_store.py tests/test_timeouts_session.py tests/test_update.py tests/test_wrapper.py", shard: 1/1, session: 176 }
+          - { weights: "none", paths: "tests/test_backlogpage.py", shard: 1/2, session: 176 }
+          - { weights: "none", paths: "tests/test_backlogpage.py", shard: 2/2, session: 176 }
+          - { weights: "none", paths: "tests/test_brain.py", shard: 1/4, session: 176 }
+          - { weights: "none", paths: "tests/test_brain.py", shard: 2/4, session: 176 }
+          - { weights: "none", paths: "tests/test_brain.py", shard: 3/4, session: 176 }
+          - { weights: "none", paths: "tests/test_brain.py", shard: 4/4, session: 176 }
+          - { weights: "none", paths: "tests/test_costs.py tests/test_delta.py tests/test_display.py tests/test_hostlink.py tests/test_phone_listening.py tests/test_spotify.py tests/test_terminal_contract_pinned.py", shard: 1/1, session: 176 }
+          - { weights: "none", paths: "tests/test_pages.py", shard: 1/2, session: 176 }
+          - { weights: "none", paths: "tests/test_pages.py", shard: 2/2, session: 176 }
+          - { weights: "none", paths: "tests/test_phone.py tests/test_pinned_brain.py tests/test_processes_contract_kernel.py tests/test_proxy.py tests/test_pushtotalk.py tests/test_session_contract_pinned.py tests/test_shim.py tests/test_tmuxevents.py tests/test_watchdog.py", shard: 1/1, session: 176 }
+          - { weights: "none", paths: "tests/test_phonewakepage.py", shard: 1/2, session: 176 }
+          - { weights: "none", paths: "tests/test_phonewakepage.py", shard: 2/2, session: 176 }
+          - { weights: "smart_turn", paths: "tests/test_atdesk.py tests/test_deskdriver_models.py tests/test_wake.py", shard: 1/1, session: 173 }
+          - { weights: "smart_turn,streaming", paths: "tests/test_talking_over.py", shard: 1/1, session: 105 }
+          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 1/6, session: 107 }
+          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 2/6, session: 107 }
+          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 3/6, session: 107 }
+          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 4/6, session: 107 }
+          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 5/6, session: 107 }
+          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 6/6, session: 107 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 1/13, session: 107 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 2/13, session: 107 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 3/13, session: 107 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 4/13, session: 107 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 5/13, session: 107 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 6/13, session: 107 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 7/13, session: 107 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 8/13, session: 107 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 9/13, session: 107 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 10/13, session: 107 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 11/13, session: 107 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 12/13, session: 107 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 13/13, session: 107 }
+          - { weights: "voiceprint", paths: "tests/test_voiceprints.py", shard: 1/1, session: 175 }
+          - { weights: "whisper", paths: "tests/test_whisper_recorded.py", shard: 1/2, session: 156 }
+          - { weights: "whisper", paths: "tests/test_whisper_recorded.py", shard: 2/2, session: 156 }
+          - { weights: "whisper", paths: "tests/test_whisper_takes.py", shard: 1/3, session: 156 }
+          - { weights: "whisper", paths: "tests/test_whisper_takes.py", shard: 2/3, session: 156 }
+          - { weights: "whisper", paths: "tests/test_whisper_takes.py", shard: 3/3, session: 156 }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -160,18 +187,18 @@ jobs:
       - name: The voiceprint weights
         uses: ./.github/actions/weights
         with: { group: voiceprint, weights: "${{ matrix.weights }}" }
-      # [LAW:nothing-unseen] the step's own limit, under the job's: a test that outgrew its price ends this step, and the report
-      # below still runs and names it, where the job's limit would cancel everything and leave a cancellation to read.
+      # [LAW:nothing-unseen] the session's own bound in seconds, under the job's: a test that outgrew its price is stopped there and
+      # named (tests/timeouts.py), and the report below still runs, where the job's limit would cancel everything and leave a
+      # cancellation to read.
       - name: make check-outside
         id: check
-        timeout-minutes: ${{ matrix.budget }}
-        run: make check-outside SHARD=${{ matrix.shard }} WEIGHTS=${{ matrix.weights }}
+        run: make check-outside PATHS="${{ matrix.paths }}" SHARD=${{ matrix.shard }} WEIGHTS=${{ matrix.weights }} SESSION=${{ matrix.session }}
       # What each test cost, into this job's log, so a cancelled or failed run keeps its numbers (the step of test.yml's of the
       # same name).
       - name: What each test cost
         if: always() && steps.check.outcome != 'skipped'
         run: uv run --no-sync python tests/costs.py .pytest_cache/check-outside-log.jsonl
-      # The digest of the test ids this shard collected (tests/shards.py), for the verdict to hold each set's shards to one.
+      # The digest of the test ids this shard collected (tests/shards.py), for the verdict to hold each collection's shards to one.
       - uses: actions/upload-artifact@v4
         with:
           name: collected-${{ strategy.job-index }}
@@ -182,7 +209,7 @@ jobs:
   # Go alone: fritter's tests build no Python and link no PortAudio.
   fritter:
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -194,7 +221,7 @@ jobs:
 
   wake-training:
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:

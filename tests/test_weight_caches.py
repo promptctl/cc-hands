@@ -106,4 +106,4 @@ def test_a_lock_that_pins_a_fetcher_twice_or_not_at_all_is_no_key() -> None:
         locked(huggingface_hub="1.31.0", mlx_audio="0.6.2") + locked(mlx_audio="0.6.3"),
     ):
         with pytest.raises(ValueError, match=r"uv\.lock pins"):
-            weight_caches.key("streaming", lock)
+            _ = weight_caches.key("streaming", lock)

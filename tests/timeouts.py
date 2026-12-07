@@ -15,12 +15,12 @@ from collections.abc import AsyncGenerator, Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from types import AsyncGeneratorType, CoroutineType, FrameType, GeneratorType
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 from _pytest.capture import CaptureManager
 from fixturephases import Phase, bracketed
-from pytest_timeout import Settings, get_env_settings  # (untyped in pytest-timeout)
+from pytest_timeout import SESSION_EXPIRE_KEY, Settings, get_env_settings  # (untyped in pytest-timeout)
 
 
 @dataclass(frozen=True)
@@ -134,7 +134,9 @@ def shared(config: pytest.Config, phase: Phase, fixture: str) -> Generator[None]
     bound = cast(float | None, suite.timeout)  # (untyped in pytest-timeout)
     # A suite with no bound gives its shared fixtures none.
     if bound:
-        config.hook.pytest_timeout_set_timer(item=armed.item, settings=suite)
+        config.hook.pytest_timeout_set_timer(
+            item=armed.item, settings=suite._replace(timeout=capped(bound, session_left(config), phase))
+        )
     try:
         yield
     finally:
@@ -154,7 +156,7 @@ def shared(config: pytest.Config, phase: Phase, fixture: str) -> Generator[None]
                 },
             )
         )
-        resume(config, paused)
+        resume(config, paused, phase)
 
 
 def pause(config: pytest.Config, armed: Armed) -> Paused:
@@ -164,14 +166,37 @@ def pause(config: pytest.Config, armed: Armed) -> Paused:
     return Paused(armed.item, armed.settings, left)
 
 
-def resume(config: pytest.Config, paused: Paused) -> None:
+def resume(config: pytest.Config, paused: Paused, when: Phase | Literal["call"]) -> None:
     """[LAW:single-enforcer] `paused`'s bound re-armed with what it had left. A bound with nothing left has fired, and
     pytest-timeout's timer fires once: a timer re-armed with nothing left would fire at once, inside pytest's own machinery
     rather than in any work it bounds, and report a second timeout for the one the test already has."""
     if paused.left > 0:
-        config.hook.pytest_timeout_set_timer(item=paused.item, settings=paused.settings._replace(timeout=paused.left))
+        config.hook.pytest_timeout_set_timer(
+            item=paused.item, settings=paused.settings._replace(timeout=capped(paused.left, session_left(config), when))
+        )
     else:
         config.stash[BOUND] = None
+
+
+def session_left(config: pytest.Config) -> float | None:
+    """The seconds left of the run's `--session-timeout`, None for a run given none. pytest-timeout itself only stops the run
+    once a test ends past it, so a test still running then would run on to its own bound."""
+    expires = config.stash[SESSION_EXPIRE_KEY]
+    return expires - time.time() if expires else None
+
+
+def capped(bound: float, left: float | None, when: Phase | Literal["call"]) -> float:
+    """[LAW:single-enforcer] a bound armed for a test's setup or call, or a shared fixture's setup, ending no later than the
+    session's `left`: a test still running as the session's time runs out is ended there and named, as its own bound would
+    end it, and the run then stops and reports (pytest-timeout), so the run ends inside its step's limit with each finished
+    test's seconds. A teardown keeps its own bound, so what the work holds is let go however the work ended.
+    [LAW:no-silent-failure] work that starts once the session's time is out fails at once, saying so: pytest-timeout's
+    timer cannot be armed for no time."""
+    if left is None or when == "teardown":
+        return bound
+    if left <= 0:
+        pytest.fail(f"session-timeout: the run's time was out before this work started ({-left:.1f} s past it)")
+    return min(bound, left)
 
 
 # The name a rescoping is recorded under on a test's report.
@@ -201,7 +226,7 @@ def pytest_runtest_protocol(item: pytest.Item) -> Generator[None, object, object
     return (yield)
 
 
-def phase(item: pytest.Item) -> Generator[None, None, None]:
+def phase(item: pytest.Item, when: Phase | Literal["call"]) -> Generator[None, None, None]:
     """[LAW:single-enforcer] the test's bound runs only inside its phases. pytest-timeout arms one timer for the whole
     runtest protocol, so pytest's reporting of each phase runs under it, and a timer that fires there ends the run in
     INTERNALERROR. So the bound pauses as each phase ends, still inside pytest's call of it, where a timer that fires is
@@ -210,7 +235,7 @@ def phase(item: pytest.Item) -> Generator[None, None, None]:
     config = item.config
     paused = config.stash[BOUND]
     if isinstance(paused, Paused):
-        resume(config, paused)
+        resume(config, paused, when)
     try:
         return (yield)
     finally:
@@ -222,17 +247,17 @@ def phase(item: pytest.Item) -> Generator[None, None, None]:
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_setup(item: pytest.Item) -> Generator[None, None, None]:
-    return (yield from phase(item))
+    return (yield from phase(item, "setup"))
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_call(item: pytest.Item) -> Generator[None, None, None]:
-    return (yield from phase(item))
+    return (yield from phase(item, "call"))
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, None, None]:
-    return (yield from phase(item))
+    return (yield from phase(item, "teardown"))
 
 
 def stalled() -> str:

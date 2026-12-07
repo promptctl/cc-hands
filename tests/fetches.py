@@ -18,6 +18,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
+from typing import cast
 
 import httpx
 import huggingface_hub.constants
@@ -98,8 +99,9 @@ class Fetches:
     @staticmethod
     def read(text: str) -> "Fetches":
         read = json.loads(text)
+        named: object = read["weights"]
         weights: frozenset[Group] | None = (
-            None if read["weights"] is None else frozenset(NAMED[name] for name in read["weights"])
+            None if named is None else frozenset(NAMED[str(name)] for name in cast(list[object], named))
         )
         return Fetches(
             Path(read["nltk_data"]),
@@ -234,12 +236,18 @@ def failed(returncode: int) -> str:
     return f"the run's fetches failed with a defect (exit {returncode}): its stack is above"
 
 
+class Told(argparse.Namespace):
+    """What the command line tells the process: the groups whose weights alone it fetches, or None for every fetch of a run."""
+
+    weights: frozenset[Group] | None
+
+
 if __name__ == "__main__":
     arguments = argparse.ArgumentParser(
         description="Every fetch of the run whose Fetches are on stdin, as conftest's child is given them; with --weights, those groups' weights alone, as outside.yml's `weights` jobs fetch them to fill a group's cache."
     )
-    arguments.add_argument("--weights", type=groups, metavar="GROUPS")
-    told: frozenset[Group] | None = arguments.parse_args().weights
+    _ = arguments.add_argument("--weights", type=groups, metavar="GROUPS")
+    told = arguments.parse_args(namespace=Told()).weights
     try:
         if told is None:
             fetch_all(Fetches.read(sys.stdin.read()), partial(print, end="", flush=True))

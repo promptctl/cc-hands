@@ -133,7 +133,14 @@ REFUSED = "the unit layer holds a test to nothing outside the process (tests/uni
 
 def layer_of(config: pytest.Config) -> Layer | None:
     """The run's layer; None for a run given none, which takes every test, held to nothing."""
-    return config.getoption("layer", None)
+    # (pytest types an option's value as Any: --layer parses to a Layer)
+    return cast(Layer | None, config.getoption("layer", None))
+
+
+def weights_told(config: pytest.Config) -> frozenset[Group] | None:
+    """The groups of weights the run was told its tests load; None for a run told none."""
+    # (pytest types an option's value as Any: --weights parses to a set of groups)
+    return cast(frozenset[Group] | None, config.getoption("weights", None))
 
 
 def held(config: pytest.Config) -> bool:
@@ -157,8 +164,9 @@ def fetched_weights(layer: Layer | None, told: frozenset[Group] | None) -> froze
 def weights_of(item: pytest.Item) -> frozenset[Group]:
     """[LAW:one-source-of-truth] the groups of weights (hands/voice/hub.py) a test loads, by its `weights` marks, the one
     statement of them: none for a test with no mark. A mark naming a group there is not stops the run, naming the test."""
-    marked = [name for marker in item.iter_markers("weights") for name in marker.args]
-    if unknown := sorted(str(name) for name in marked if name not in NAMED):
+    # (pytest types a mark's arguments as Any)
+    marked = [str(name) for marker in item.iter_markers("weights") for name in cast(tuple[object, ...], marker.args)]
+    if unknown := sorted(name for name in marked if name not in NAMED):
         raise pytest.UsageError(
             f"{item.nodeid} is marked to load the weights {unknown}, and the groups are {', '.join(NAMED)}"
         )
@@ -303,7 +311,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     config.stash[OUTSIDE_TESTS] = {item.nodeid: weights_of(item) for item in items if needs_the_outside(item)}
     if (layer := layer_of(config)) is not None:
         layered(config, items, layer)
-    if (weights := config.getoption("weights", None)) is not None:
+    if (weights := weights_told(config)) is not None:
         weighed(config, items, weights)
 
 
@@ -975,7 +983,7 @@ def pytest_sessionstart(session: pytest.Session) -> Generator[None]:
     dtln_models = config.cache.mkdir("dtln-aec")
     monkeypatch.setattr(dtln, "CACHE", dtln_models)
     runtime = config.cache.mkdir("onnxruntime-web")
-    weights = fetched_weights(layer_of(config), config.getoption("weights", None))
+    weights = fetched_weights(layer_of(config), weights_told(config))
     fetches = Fetches(
         nltk_data, wake_word, claude_code, config.cache.mkdir("mock-anthropic"), dtln_models, runtime, machine, weights
     )

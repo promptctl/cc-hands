@@ -172,6 +172,7 @@ PERMANENT = {
     "test_session_contract_pinned.py": "it shows a real Claude Code waits on an end's reply by holding the reply for seconds of the machine's time, the time Claude Code waits on",
     "test_terminal_contract_pinned.py": REAL_CLAUDE_CODE,
     "test_terminals_contract_tmux.py": "its tmux server and programs say only by what they leave that they are up",
+    "test_timeouts_session.py": "it holds the suite's bound to a pytest run in a process of its own, whose test pytest-timeout's timer ends on the machine's time",
     "test_whisper_recorded.py": REAL_WHISPER,
     "test_whisper_takes.py": REAL_WHISPER,
 }  # fmt: skip

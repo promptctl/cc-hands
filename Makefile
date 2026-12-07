@@ -19,10 +19,11 @@ check-types:
 	cd wake-training && uv run --locked pyrefly check
 
 # The tests marked `outside`, with no hold: the speech models, the pinned Claude Code, a Chrome page. outside.yml's jobs each run
-# one shard (SHARD=K/N) of the tests that load exactly the groups of weights WEIGHTS names (hands/voice/hub.py, comma-separated,
-# or `none`); with no WEIGHTS the run takes every test and fetches every group, as a developer's whole run does.
+# one shard (SHARD=K/N) of the tests of the modules PATHS names (space-separated) that load exactly the groups of weights WEIGHTS
+# names (hands/voice/hub.py, comma-separated, or `none`), inside SESSION seconds (tests/outside_jobs.py); with none of them the run
+# takes every test and fetches every group, as a developer's whole run does.
 check-outside:
-	uv run pytest --layer=outside --shard=$(SHARD) $(if $(WEIGHTS),--weights=$(WEIGHTS)) --report-log=.pytest_cache/$@-log.jsonl
+	uv run pytest $(PATHS) --layer=outside --shard=$(SHARD) $(if $(WEIGHTS),--weights=$(WEIGHTS)) $(if $(SESSION),--session-timeout=$(SESSION)) --report-log=.pytest_cache/$@-log.jsonl
 
 # outside.yml's `weights` job: the weights of one group, into the hub's cache, which the job saves for the jobs that restore it.
 fetch-weights:

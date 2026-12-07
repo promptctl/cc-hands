@@ -163,8 +163,9 @@ class Sharding:
     def pytest_collection_modifyitems(self, config: pytest.Config, items: list[pytest.Item]) -> None:
         ids = [item.nodeid for item in items]
         self.digest = digest(ids)
-        # [LAW:single-enforcer] "each test is in exactly one shard" holds when every job collected these same ids: the jobs
-        # record the digest, and the verdict holds them to one in each set of weights, named sorted (tests/agreement.py).
+        # [LAW:single-enforcer] "each test is in exactly one shard" holds when every job of a collection collected these same
+        # ids: the jobs record the digest, and the verdict holds them to one in each collection, the groups of weights named
+        # sorted and the paths given (tests/agreement.py).
         weights: frozenset[Group] | None = config.getoption("weights", None)
         config.cache.set(
             DIGEST,
@@ -173,6 +174,7 @@ class Sharding:
                 "total": self.shard.total,
                 "digest": self.digest,
                 "weights": None if weights is None else sorted(weights),
+                "paths": sorted(config.args),
             },
         )
         self.packed = packed = partition(ids, self.costs, self.shard.total)[self.shard.index - 1]
@@ -257,12 +259,19 @@ def folded_mean(seconds: list[float], listed: float) -> float:
     return round(sum(folded) / len(folded), 4)
 
 
+class Chosen(argparse.Namespace):
+    """The command line's logs, and the seconds a test is named in the file from."""
+
+    listed: float
+    logs: list[str]
+
+
 if __name__ == "__main__":
     arguments = argparse.ArgumentParser(description="The cost file of CI job logs, on stdout.")
-    arguments.add_argument(
+    _ = arguments.add_argument(
         "--listed", type=float, default=LISTED, metavar="SECONDS", help="name each test from this many seconds"
     )
-    arguments.add_argument("logs", nargs="+", metavar="JOBLOG")
-    chosen = arguments.parse_args()
+    _ = arguments.add_argument("logs", nargs="+", metavar="JOBLOG")
+    chosen = arguments.parse_args(namespace=Chosen())
     costs = costs_from({each: Path(each).read_text(encoding="utf-8-sig") for each in chosen.logs}, chosen.listed)
     print(json.dumps(asdict(costs), indent=1, sort_keys=True))

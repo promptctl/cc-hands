@@ -10,6 +10,7 @@ import hashlib
 import sys
 import tomllib
 from pathlib import Path
+from typing import cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 # [LAW:one-source-of-truth] the pins, read from the tree by a run with nothing installed
@@ -36,11 +37,12 @@ def directory(pin: hub.Pin) -> str:
 def fetchers(lock: str) -> str:
     """Each of FETCHERS at the version `lock`, uv.lock's text, pins: one, or the read fails naming the package and what the
     lock pins of it."""
-    packages = tomllib.loads(lock)["package"]
+    # (tomllib types what it read as Any: uv.lock's packages are tables)
+    packages = cast(list[dict[str, object]], tomllib.loads(lock)["package"])
     lines: list[str] = []
     for name in FETCHERS:
         match [package["version"] for package in packages if package["name"] == name]:
-            case [version]:
+            case [str(version)]:
                 lines.append(f"{name} {version}")
             case versions:
                 raise ValueError(
@@ -75,4 +77,4 @@ def github_output(lock: str) -> str:
 if __name__ == "__main__":
     if sys.argv[1:] != ["github-output"]:
         sys.exit("usage: weight_caches.py github-output")
-    sys.stdout.write(github_output(LOCK.read_text()))
+    _ = sys.stdout.write(github_output(LOCK.read_text()))

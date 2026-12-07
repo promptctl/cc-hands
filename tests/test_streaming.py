@@ -592,29 +592,29 @@ def test_every_clip_conversation_mode_would_close_has_words_heard_while_it_was_o
     assert heard[0][1].words[0].text.rstrip(".") == "Door was ajar"
 
 
+# Clips 3 to 10 of the reading, each followed by the stop, as conversation mode closes them, heard in two runs of their own so
+# each fits an outside job: 3 to 7, and 7 to 10, so every clip but a run's first follows the clip before it. Their source
+# text: "...and found the bottle as he had been directed. But returning with the bottle, he noticed that the bolts of the
+# front door had been shot back, that the door was in fact simply on the latch. And with a flash of inspiration he connected
+# this with the stranger's room upstairs..." Clip 5 is heard and not asserted: its barge-in falls inside "he noticed that",
+# so the text does not say which word opens it.
+@pytest.mark.parametrize(
+    ("name", "clips", "first"),
+    [
+        ("reader-3-7", range(3, 8), {3: (0, "and"), 4: (0, "but"), 6: (0, "that"), 7: (0, "simply")}),
+        ("reader-7-10", range(7, 11), {7: (0, "simply"), 8: (0, "and"), 9: (0, "he"), 10: (0, "the")}),
+    ],
+    ids=["3-7", "7-10"],
+)
 def test_each_clip_opens_on_its_own_first_word_not_the_last_of_the_clip_before(
-    session: Callable[[str], Session],
+    session: Callable[[str], Session], name: str, clips: range, first: dict[int, tuple[int, str]]
 ) -> None:
-    # Clips 3 to 10 of the reading, each followed by the stop, as conversation mode closes them. Their source text:
-    # "...and found the bottle as he had been directed. But returning with the bottle, he noticed that the bolts of the
-    # front door had been shot back, that the door was in fact simply on the latch. And with a flash of inspiration he
-    # connected this with the stranger's room upstairs..." Clip 5 is heard and not asserted: its barge-in falls inside "he
-    # noticed that", so the text does not say which word opens it.
-    live = Live(session("reader-3-10"))
-    first = {
-        number: spoken_words(live.spoken(np.concatenate([samples, STOP]))[1].words)[0]
-        for number, samples in enumerate(fixture_clips(READER)[2:10], 3)
+    live = Live(session(name))
+    reading = fixture_clips(READER)
+    opened = {
+        number: spoken_words(live.spoken(np.concatenate([reading[number - 1], STOP]))[1].words)[0] for number in clips
     }
-    del first[5]
-    assert first == {
-        3: (0, "and"),
-        4: (0, "but"),
-        6: (0, "that"),
-        7: (0, "simply"),
-        8: (0, "and"),
-        9: (0, "he"),
-        10: (0, "the"),
-    }
+    assert {number: opened[number] for number in first} == first
 
 
 # A woman coughing three times ("Woman coughing three times.wav", Ashe (OwlStorm on Freesound), CC0, from Wikimedia
@@ -920,10 +920,15 @@ def test_a_person_over_hands_cuts_it_off_within_two_seconds_of_each_line_they_sa
                 assert said, (fixture.name, line)
 
 
-# The harness that scores a chain (tests/echoscore.py), held to the real pair it hears through.
+# The harness that scores a chain (tests/echoscore.py), held to the real pair it hears through. How it dates a word is the
+# same on every take, so it is held on one take of each of its branches: the take with no person, and one with a person, the
+# shortest of those to hear. The chain's own quality on every take is the tests above, and test_echoscore's.
+DATED = [echoes.LONG_AND_SLOW, echoes.NO_ECHO_SAME_WORDS]
+
+
 @pytest.mark.outside
 @pytest.mark.weights("streaming")
-@pytest.mark.parametrize("fixture", echoscore.TAKES, ids=lambda fixture: fixture.name)
+@pytest.mark.parametrize("fixture", DATED, ids=lambda fixture: fixture.name)
 def test_the_real_pair_hears_a_take_with_each_word_dated_by_its_own_token_inside_it(pair: Any, fixture: Path) -> None:
     take = echoscore.recorded(fixture)
     heard = echoscore.heard_words(

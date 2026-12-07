@@ -13672,13 +13672,6 @@
       "severity": "error"
     },
     {
-      "column": 43,
-      "path": "src/hands/voice/streaming.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
       "column": 13,
       "path": "src/hands/voice/streaming.py",
       "name": "explicit-any-use",
@@ -13833,20 +13826,6 @@
       "severity": "error"
     },
     {
-      "column": 60,
-      "path": "src/hands/voice/streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `preprocessor_config` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 80,
-      "path": "src/hands/voice/streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `n_fft` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 15,
       "path": "src/hands/voice/streaming.py",
       "name": "explicit-any-use",
@@ -13875,17 +13854,38 @@
       "severity": "error"
     },
     {
-      "column": 58,
-      "path": "src/hands/voice/streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `chunk_mel` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 19,
       "path": "src/hands/voice/streaming.py",
       "name": "explicit-any-use",
       "concise_description": "The type of this argument is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 45,
+      "path": "src/hands/voice/streaming.py",
+      "name": "explicit-any",
+      "concise_description": "Explicit `Any` is not allowed",
+      "severity": "error"
+    },
+    {
+      "column": 73,
+      "path": "src/hands/voice/streaming.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `preprocessor_config` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 93,
+      "path": "src/hands/voice/streaming.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `n_fft` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 71,
+      "path": "src/hands/voice/streaming.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `chunk_mel` is an explicit `Any`",
       "severity": "error"
     },
     {
@@ -18257,20 +18257,6 @@
       "severity": "error"
     },
     {
-      "column": 57,
-      "path": "tests/shards.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `values` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 83,
-      "path": "tests/shards.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `values` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 21,
       "path": "tests/shards.py",
       "name": "explicit-any-use",
@@ -18282,6 +18268,20 @@
       "path": "tests/shards.py",
       "name": "explicit-any-use",
       "concise_description": "The type of this argument is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 81,
+      "path": "tests/shards.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `values` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 107,
+      "path": "tests/shards.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `values` is an explicit `Any`",
       "severity": "error"
     },
     {
@@ -65094,20 +65094,6 @@
       "severity": "error"
     },
     {
-      "column": 74,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The return type of this lambda is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 82,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `name` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 91,
       "path": "tests/test_streaming.py",
       "name": "explicit-any",
@@ -65133,6 +65119,20 @@
       "path": "tests/test_streaming.py",
       "name": "explicit-any-use",
       "concise_description": "The type of this argument is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 64,
+      "path": "tests/test_streaming.py",
+      "name": "explicit-any-use",
+      "concise_description": "The return type of this lambda is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 72,
+      "path": "tests/test_streaming.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `name` is an explicit `Any`",
       "severity": "error"
     },
     {
@@ -75426,13 +75426,6 @@
       "severity": "error"
     },
     {
-      "column": 89,
-      "path": "tests/timeouts.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_replace` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 25,
       "path": "tests/timeouts.py",
       "name": "explicit-any-use",
@@ -75556,6 +75549,20 @@
       "path": "tests/timeouts.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 45,
+      "path": "tests/timeouts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_replace` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 56,
+      "path": "tests/timeouts.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_replace` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

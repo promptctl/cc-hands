@@ -160,7 +160,7 @@ def test_a_weights_mark_naming_a_group_the_pins_do_not_have_stops_the_run_naming
 ) -> None:
     (item,) = pytester.getitems("import pytest\n\n@pytest.mark.weights('wispr')\ndef test_misnamed():\n    pass\n")
     with pytest.raises(pytest.UsageError, match=r"test_misnamed is marked to load the weights \['wispr'\]"):
-        weights_of(item)
+        _ = weights_of(item)
 
 
 def test_an_audit_reads_its_strict_expected_failure_before_a_quarantines(pytester: pytest.Pytester) -> None:
@@ -189,7 +189,7 @@ def test_a_failure_the_unit_layer_refused_says_what_the_layer_is_and_no_other_fa
 def test_a_layer_is_one_of_the_layers_by_its_name_and_nothing_else() -> None:
     assert layer_named("audit") == LAYERS["audit"]
     with pytest.raises(argparse.ArgumentTypeError, match="--layer is unit, audit, outside, not 'units'"):
-        layer_named("units")
+        _ = layer_named("units")
 
 
 def test_a_held_run_fetches_no_weights_and_is_refused_any_and_another_fetches_what_it_is_told_or_every_group() -> None:
