@@ -34,15 +34,16 @@ from hands.sessions.terminals import (
 PASTE_START, PASTE_END = "\x1b[200~", "\x1b[201~"
 # How tmux 3.8 begins the notice it writes on a dead pane's screen: "Pane is dead (signal term, <when>)".
 DEAD = "Pane is dead"
-# The rows of a pane's screen, as tmux sizes a detached session's window.
-ROWS = 24
+# The columns and rows of a pane's screen, as tmux sizes a detached session's window it is given no size for.
+COLUMNS, ROWS = 80, 24
 
 
 @dataclass
 class FakePane:
     """A pane of a fake tmux server: its id, the device of its terminal, the tmux session and window it is in, the pid of
     the process it runs, what its screen shows, how its process ended where it did and the pane was kept (`ended`), what
-    its program read of what was typed into it, and the variables its window was given."""
+    its program read of what was typed into it, the variables its window was given, whether it is kept once its program
+    ends (remain-on-exit), and its columns and rows."""
 
     id: str
     terminal: int
@@ -54,6 +55,8 @@ class FakePane:
     read: str = ""
     # The variables the window was opened with, beyond its server's environment.
     environment: dict[str, str] = field(default_factory=dict[str, str])
+    kept: bool = False
+    size: tuple[int, int] = (COLUMNS, ROWS)
 
     def end(self, ending: waitstatus.Exited | waitstatus.Signalled) -> None:
         """Its program ends as `ending` says and the pane is kept, as remain-on-exit keeps one in tmux 3.8: the screen,
@@ -96,13 +99,18 @@ class Exited:
 @dataclass
 class FakeServer:
     """A fake tmux server: its panes; each client attached to it on a terminal, by its terminal's device, to the id of
-    the pane it shows; whether it answers, or has exited; and whether it exits once no client is attached to it
-    (exit-unattached)."""
+    the pane it shows; whether it answers, or has exited; and, as the user's tmux.conf has them for every session,
+    whether it exits once no client is attached to it (exit-unattached), whether it destroys a session once none is
+    (destroy-unattached), and whether it keeps a pane whose program ended (remain-on-exit); and the sessions that say
+    for themselves they are kept with none attached."""
 
     panes: list[FakePane] = field(default_factory=list[FakePane])
     clients: dict[int, str] = field(default_factory=dict[int, str])
     answering: Answering | Refusing | Wedged | Exited = Answering()
     exits_unattached: bool = False
+    destroys_unattached: bool = False
+    remains: bool = False
+    kept_unattached: set[str] = field(default_factory=set[str])
 
     def pane(self, id: str) -> FakePane | None:
         return next((pane for pane in self.panes if pane.id == id), None)
@@ -110,6 +118,22 @@ class FakeServer:
     def close(self, pane: FakePane) -> None:
         """`pane`'s program ends and its window closes with it."""
         self.panes.remove(pane)
+
+    def kill(self, pane: FakePane, ending: waitstatus.Exited | waitstatus.Signalled) -> None:
+        """`pane`'s program ends as `ending` says: the pane kept where it is (remain-on-exit), its window closed where not."""
+        if pane.kept:
+            pane.end(ending)
+        else:
+            self.close(pane)
+
+    def detach(self, client: int) -> None:
+        """`client` detaches: then, where the server destroys a session no client is attached to, each such session that
+        does not say it is kept, as tmux 3.8a checks every session once a client goes."""
+        del self.clients[client]
+        attached = {pane.session for pane in self.panes if pane.id in self.clients.values()}
+        for pane in [*self.panes]:
+            if self.destroys_unattached and pane.session not in attached | self.kept_unattached:
+                self.close(pane)
 
 
 def ignored(pane: FakePane, command: Sequence[str], environment: Mapping[str, str]) -> None:
@@ -143,11 +167,13 @@ class FakeTerminals:
         opened: Callable[[FakePane, Sequence[str], Mapping[str, str]], None] = ignored,
         user: int = USER,
         closed: Callable[[FakePane], None] = unheeded,
+        starting: Callable[[], FakeServer] = FakeServer,
     ) -> None:
         self.servers = dict(servers or {})
         self._opened = opened
         self._closed = closed
         self._user = user
+        self._starting = starting
         self._ids = count(
             max((int(pane.id[1:]) + 1 for server in self.servers.values() for pane in server.panes), default=0)
         )
@@ -224,10 +250,11 @@ class FakeTerminals:
             case FakeServer(answering=Wedged(said=said)):
                 return Unanswered(f"tmux did not answer new-session: tmux {said}")
             case FakeServer(answering=Answering()) as server:
-                return self._window(socket, server, session, command, window, environment)
+                pass
             case _:
                 # Where none listens, tmux starts a server for the window.
-                return self._window(socket, self._started(socket), session, command, window, environment)
+                server = self._started(socket)
+        return self._window(socket, server, session, command, window, environment, server.remains, (COLUMNS, ROWS))
 
     async def make(
         self,
@@ -250,7 +277,8 @@ class FakeTerminals:
                 pass
             case _:
                 server = self._started(socket)
-        made = self._window(socket, server, session, command, {}, environment)
+        made = self._window(socket, server, session, command, {}, environment, False, (columns, rows))
+        server.kept_unattached.add(session)
         if server.exits_unattached:
             return Unkept(made, "its server exits once no client is attached to it (exit-unattached on)")
         return made
@@ -272,8 +300,16 @@ class FakeTerminals:
             case _:
                 return "none"
 
-    def ending(self, session: str) -> tuple[str, ...]:
+    def ending(self, session: str) -> tuple[str, ...] | Unended:
         return ("tmux", "kill-session", "-t", f"={session}")
+
+    async def ran(self, command: Sequence[str], environment: Mapping[str, str]) -> None:
+        """`command`, as `ending` gives it, run in `environment`."""
+        match tuple(command):
+            case ("tmux", "kill-session", "-t", named) if named.startswith("="):
+                _ = await self.end(named.removeprefix("="), environment)
+            case other:
+                raise AssertionError(f"the fake terminals run no {other}")
 
     async def type(self, pane: Pane, input: Input) -> None:
         match self.servers.get(pane.socket):
@@ -300,6 +336,8 @@ class FakeTerminals:
         command: Sequence[str],
         window: Mapping[str, str],
         environment: Mapping[str, str],
+        kept: bool,
+        size: tuple[int, int],
     ) -> Opened:
         windows = [pane.window for pane in server.panes if pane.session == session]
         pane = FakePane(
@@ -309,6 +347,8 @@ class FakeTerminals:
             max(windows, default=-1) + 1,
             next(self._pids),
             environment=dict(window),
+            kept=kept,
+            size=size,
         )
         server.panes.append(pane)
         self._opened(pane, command, environment)
@@ -316,7 +356,7 @@ class FakeTerminals:
 
     def _started(self, socket: Path) -> FakeServer:
         """A server started at `socket`, in place of one that exited there."""
-        server = self.servers[socket] = FakeServer()
+        server = self.servers[socket] = self._starting()
         return server
 
     def _asked(self, socket: Path, command: str) -> FakeServer | Unanswered | None:

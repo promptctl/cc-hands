@@ -51,7 +51,8 @@ from hands.sessions.child import KILL_GRACE_SECONDS, Children, Ending, Kill, Los
 from hands.sessions.pseudoterminal import COLS, ROWS, STOP_SECONDS, ClaudeCode
 from hands.sessions.startsession import as_from_a_terminal
 from hands.sessions.terminals import Opened, SessionEnd, Unended, Unkept, Unopened
-from hands.sessions.wide import WideEvent
+from hands.sessions.tmux import NoTmux
+from hands.sessions.wide import WideEvent, begun, unit
 from hands.virtualclock import VirtualClock
 from hands.voice.backends import Account
 
@@ -203,18 +204,20 @@ class _Parties:
 
     async def in_tmux(self, clock: Clock) -> InTmux:
         """The brain's fritter in its tmux session, as the start runs it, on these parties: the brain's own start
-        (`started`) on them waits for a fritter none of them runs."""
-        return await in_tmux(
-            clock,
-            self._pseudoterminals_on(clock, lambda _event: None),
-            self.processes,
-            self.tmux,
-            self.station,
-            Account("claude.ai", "brain@example.com"),
-            ["fritter"],
-            # Not one the start makes: the start's own, which it lets go of, is the one `left` looks for.
-            Path(tempfile.mkdtemp(prefix="workspace-")),
-        )
+        (`started`) on them waits for a fritter none of them runs. Within the launch's event, as the start runs it."""
+        with unit("brain.launch", lambda _entry: None, begun(clock)):
+            return await in_tmux(
+                clock,
+                self._pseudoterminals_on(clock, lambda _event: None),
+                self.processes,
+                self.tmux,
+                as_from_a_terminal(self.station.inherited),
+                self.station,
+                Account("claude.ai", "brain@example.com"),
+                ["fritter"],
+                # Not one the start makes: the start's own, which it lets go of, is the one `left` looks for.
+                Path(tempfile.mkdtemp(prefix="workspace-")),
+            )
 
     async def at(self, step: Step) -> None:
         if step == self.held_at:
@@ -423,7 +426,9 @@ async def test_a_start_makes_the_brains_session_as_from_a_terminal_once_its_life
     # The lifeline ends the session as the start's own end of it does, in the same environment.
     assert lifeline.argv == ("/bin/sh", str(workspace / "lifeline.sh"))
     assert parties.terminal.items() <= lifeline.environment.items()
-    assert shlex.join(parties.tmux.ending(brain_session(parties.config_dir))) in (workspace / "lifeline.sh").read_text()
+    ending = parties.tmux.ending(brain_session(parties.config_dir))
+    assert isinstance(ending, tuple), ending
+    assert shlex.join(ending) in (workspace / "lifeline.sh").read_text()
     # As from a terminal outside any session, so on the server every session hands opens is on, and a server it starts
     # gives the user's windows nothing of hands' own; in the brain's size.
     assert parties.tmux.made is not None
@@ -469,6 +474,23 @@ async def test_a_session_tmux_refuses_fails_the_start_in_tmuxs_words_and_ends_al
     assert parties.did[2:] == ["asked tmux for the session", "ended the session", "stopped the lifeline"]
     assert (parties.told, parties.left()) == ({pane.STOPPING, pane.Told.CLAIMED}, [])
     assert _launched(recorded).outcome == "failed"
+
+
+async def test_a_failed_start_whose_session_tmux_did_not_end_says_so_on_its_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parties = _Parties(
+        tmp_path,
+        monkeypatch,
+        made=Unanswered("tmux did not answer new-session: timed out"),
+        pane=None,
+        unended="server exited unexpectedly",
+    )
+    recorded: list[Entry] = []
+    with pytest.raises(Unstartable, match=r"^the brain's tmux server did not say what it made"):
+        await parties.started(VirtualClock(), recorded.append)
+    launched = _launched(recorded)
+    assert (launched.outcome, launched.facts["session_unended"]) == ("failed", "server exited unexpectedly")
 
 
 async def test_an_answer_tmux_never_gives_fails_the_start_saying_it_and_ends_the_session(
@@ -778,6 +800,30 @@ async def test_a_lifeline_that_never_says_its_trap_is_set_fails_the_start_before
         ["ended a session left", "started the lifeline", "stopped the lifeline"],
         [],
     )
+
+
+async def test_a_start_with_no_tmux_to_end_its_session_at_hands_end_makes_none_and_says_there_is_no_tmux(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parties = _Parties(tmp_path, monkeypatch)
+    clock = VirtualClock()
+    with pytest.raises(
+        Unstartable,
+        match=r"^tmux cannot end the brain's session at hands' end, so none is made: no tmux is on the PATH /nowhere$",
+    ):
+        _ = await in_tmux(
+            clock,
+            _Terminals(parties),
+            parties.processes,
+            NoTmux("no tmux is on the PATH /nowhere"),
+            as_from_a_terminal(parties.station.inherited),
+            parties.station,
+            Account("claude.ai", "brain@example.com"),
+            ["fritter"],
+            Path(tempfile.mkdtemp(prefix="workspace-")),
+        )
+    # Nothing asked of tmux, and no lifeline started.
+    assert (parties.did, parties.left()) == ([], [])
 
 
 async def test_a_lifeline_that_ends_before_it_says_its_trap_is_set_fails_the_start_saying_how(

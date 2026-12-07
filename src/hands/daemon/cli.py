@@ -1121,8 +1121,9 @@ def loaded(
     # its terminals, its screen and its configure are built on here, and the run itself runs on. The brain's start makes
     # its own on the same clock and record, as `mind` hands it them.
     children = parties.children_on(clock, record)
-    # [LAW:effects-at-boundaries] the run's one adapter of the user's tmux servers, found on the run's PATH once; its
-    # fritters' and the Mac's screen's are built with the run.
+    # [LAW:effects-at-boundaries] the run's adapter of the user's tmux servers, on its children, found on the run's PATH
+    # once; the brain's start makes its own with `terminals_on`, on the children it makes. Its fritters' and the Mac's
+    # screen's are built with the run.
     terminals = parties.terminals_on(children, path)
     start_brain = brain_start(parties)
     # This run is hands running, and the backend it reaches is the one it was configured on.

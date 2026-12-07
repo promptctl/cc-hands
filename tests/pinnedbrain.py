@@ -46,7 +46,7 @@ from hands.sessions.audit import Entry
 from hands.sessions.home import Home
 from hands.sessions.proxy import Wire, serve_proxy
 from hands.sessions.summaries import Summaries
-from hands.sessions.tmux import TmuxExit, ran_at
+from hands.sessions.tmux import THEN, Then, TmuxExit, ran_at
 from hands.sessions.wide import WideEvent
 from hands.voice import voicechoice
 from hands.voice.backends import Account, ClaudeCodeBackend
@@ -246,7 +246,7 @@ class Hands:
         # Before the brain's first hook there is no session, and nothing is held: a wait on this is for that to change.
         return () if session is None else session.dialogs
 
-    async def at_the_pane(self, *command: str) -> None:
+    async def at_the_pane(self, *command: str | Then) -> None:
         """A tmux command run against the brain's pane, as a terminal attached to it types: tmux writes the keys to the
         pane, and the pane's fritter forwards them to Claude Code byte for byte."""
         claude = self._claude()
@@ -267,7 +267,7 @@ class Hands:
             "-b",
             "pasted",
             text,
-            ";",
+            THEN,
             "paste-buffer",
             "-p",
             "-r",

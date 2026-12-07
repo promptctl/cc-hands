@@ -20,9 +20,7 @@ from hands.sessions.pseudoterminal import SpawnedPseudoterminals
 
 async def main(workspace: Path, err: Path, ends: list[str]) -> None:
     terminals = SpawnedPseudoterminals(SpawnedChildren(SYSTEM, lambda _: None))
-    _ = await lifeline.started(
-        SYSTEM, terminals, workspace, err, ends, lifeline.ARM_SECONDS, workspace, dict(os.environ)
-    )
+    _ = await lifeline.started(SYSTEM, terminals, workspace, err, ends, workspace, dict(os.environ))
     print("armed", flush=True)
     _ = sys.stdin.buffer.readline()
     os._exit(0)

@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import termios
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
@@ -21,7 +21,7 @@ from typing import Self
 
 import pytest
 from doorbell import Watch
-from terminalscontract import COLUMNS, DRAWN, EXITED, ROWS, VALUE, VARIABLE, Ending, TerminalsContract
+from terminalscontract import COLUMNS, DRAWN, EXITED, ROWS, VALUE, VARIABLE, Ending, TerminalsContract, TmuxConf
 
 from hands.clock import SYSTEM
 from hands.core.effects import Fritter, Writer
@@ -29,7 +29,7 @@ from hands.core.tmux import Pane, Unanswered
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.panes import socket_directory
 from hands.sessions.terminals import Opened, Unkept, Unopened, Untyped
-from hands.sessions.tmux import TYPING, TmuxExit, TmuxTerminals, ran_at
+from hands.sessions.tmux import THEN, TYPING, TmuxExit, TmuxTerminals, ran_at
 from hands.sessions.typing import FritterSockets, Typist
 
 pytestmark = pytest.mark.outside
@@ -112,7 +112,8 @@ class Tmux:
         # window's program can end it: by hooks, which append to `rings` as a client attaches or detaches or a pane ends,
         # and by each pane's output, piped to a file of its own by the command that makes the pane.
         rings = self._root / "rings"
-        _ = (self._root / ".tmux.conf").write_text(
+        self._conf = self._root / ".tmux.conf"
+        _ = self._conf.write_text(
             "".join(
                 [
                     *(
@@ -131,9 +132,8 @@ class Tmux:
         self._names = count()
         # What each window's program recorded, by its pane.
         self._records: dict[str, Record] = {}
-        self._clients: list[subprocess.Popen[bytes]] = []
-        # The other end of each client's terminal, held open while it is attached.
-        self._primaries: list[int] = []
+        # Each client attached, by the device of its terminal, with the other end of that terminal, held open while it is.
+        self._clients: dict[int, tuple[subprocess.Popen[bytes], int]] = {}
         # The server and fritters stopped, to go on once the world closes, and whether the server's socket was made to
         # refuse.
         self._stopped: list[int] = []
@@ -169,6 +169,24 @@ class Tmux:
             await self.until(lambda: DRAWN in self._ask("capture-pane", "-p", "-t", made.pane))
         return made
 
+    def configured(self, conf: TmuxConf) -> None:
+        assert not self.socket.exists(), "configured once a server has started"
+        with self._conf.open("a") as written:
+            for option, on in (
+                ("-s exit-unattached", conf.exit_unattached),
+                ("-g destroy-unattached", conf.destroy_unattached),
+                ("-gw remain-on-exit", conf.remain_on_exit),
+            ):
+                _ = written.write(f"set-option {option} {'on' if on else 'off'}\n")
+
+    def size(self, window: Opened) -> tuple[int, int]:
+        columns, rows = self._ask("display-message", "-p", "-t", window.pane, "#{pane_width} #{pane_height}").split()
+        return int(columns), int(rows)
+
+    async def run(self, command: Sequence[str]) -> None:
+        ran = await asyncio.to_thread(subprocess.run, command, env=self._environment, capture_output=True, text=True)
+        assert ran.returncode == 0, f"{list(command)} exited {ran.returncode}: {ran.stderr.strip()}"
+
     def given(self, window: Opened) -> str | None:
         return self._records[window.pane].given
 
@@ -188,28 +206,31 @@ class Tmux:
                 )
             case "closed":
                 os.kill(self.pid(window), signal.SIGKILL)
-                await self.until(lambda: window.pane not in self._ask("list-panes", "-a", "-F", "#{pane_id}").split())
+                # Its window closed, or its pane kept dead, as its remain-on-exit has it: which, is for the case to say.
+                await self.until(lambda: self._panes().get(window.pane, "1") == "1")
 
     async def attach(self, window: Opened) -> int:
         self._ask("select-window", "-t", window.pane)
         primary, secondary = os.openpty()
         fcntl.ioctl(secondary, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-        self._clients.append(
-            await asyncio.to_thread(
-                subprocess.Popen,
-                [self._tmux, "-S", str(self.socket), "attach-session", "-t", window.pane],
-                stdin=secondary,
-                stdout=secondary,
-                stderr=secondary,
-                env=self._environment,
-                start_new_session=True,
-            )
+        client = await asyncio.to_thread(
+            _attached,
+            [self._tmux, "-S", str(self.socket), "attach-session", "-t", window.pane],
+            secondary,
+            self._environment,
         )
         device = os.fstat(secondary).st_rdev
         os.close(secondary)
-        self._primaries.append(primary)
+        self._clients[device] = (client, primary)
         await self.until(lambda: len(self._ask("list-clients", "-F", "#{client_tty}").split()) >= len(self._clients))
         return device
+
+    async def detach(self, client: int) -> None:
+        attached, primary = self._clients.pop(client)
+        attached.kill()
+        _ = await asyncio.to_thread(attached.wait)
+        os.close(primary)
+        await self.until(lambda: len(self._ask("list-clients", "-F", "#{client_tty}").split()) == len(self._clients))
 
     async def stop(self) -> None:
         server = int(self._ask("display-message", "-p", "#{pid}").strip())
@@ -272,10 +293,9 @@ class Tmux:
             os.kill(stopped, signal.SIGCONT)
         if self._refused:
             self.socket.chmod(0o700)
-        for client in self._clients:
+        for client, primary in self._clients.values():
             client.kill()
-            client.wait()
-        for primary in self._primaries:
+            _ = client.wait()
             os.close(primary)
         subprocess.run([self._tmux, "-S", str(self.socket), "kill-server"], capture_output=True)
         self._watch.close()
@@ -322,6 +342,19 @@ class Tmux:
             )
         self._records[opened.pane] = Record.of(recorded, read)
 
+    def _panes(self) -> dict[str, str]:
+        """Whether each pane of the world's server is dead ("1") or not ("0"), by its id: none where no server listens."""
+        asked = subprocess.run(
+            [self._tmux, "-S", str(self.socket), "list-panes", "-a", "-F", "#{pane_id} #{pane_dead}"],
+            capture_output=True,
+            text=True,
+        )
+        if asked.returncode != 0 and ("no server running" in asked.stderr or "error connecting" in asked.stderr):
+            return {}
+        # [LAW:no-silent-failure] refused with what tmux said of it.
+        assert asked.returncode == 0, f"tmux list-panes exited {asked.returncode}: {asked.stderr.strip()}"
+        return dict(line.split() for line in asked.stdout.splitlines())
+
     def _ask(self, *arguments: str) -> str:
         asked = subprocess.run([self._tmux, "-S", str(self.socket), *arguments], capture_output=True, text=True)
         # [LAW:no-silent-failure] refused with what tmux said of it.
@@ -331,6 +364,13 @@ class Tmux:
     async def until(self, done: Callable[[], bool]) -> None:
         """Returns once `done` holds, asked again each time the world rings."""
         await self._watch.until(done)
+
+
+def _attached(command: Sequence[str], terminal: int, environment: Mapping[str, str]) -> subprocess.Popen[bytes]:
+    """A tmux client run by `command` on the terminal whose end is `terminal`, in a session of its own."""
+    return subprocess.Popen(
+        command, stdin=terminal, stdout=terminal, stderr=terminal, env=environment, start_new_session=True
+    )
 
 
 def _pasting(typist: Typist) -> bool:
@@ -407,13 +447,13 @@ async def test_tmux_stops_a_list_at_its_first_failure_having_printed_what_ran_be
             "display-message",
             "-p",
             TYPING,
-            ";",
+            THEN,
             "paste-buffer",
             "-b",
             "hands-none",
             "-t",
             window.pane,
-            ";",
+            THEN,
             "send-keys",
             "-t",
             window.pane,
@@ -425,7 +465,7 @@ async def test_tmux_stops_a_list_at_its_first_failure_having_printed_what_ran_be
         children,
         Path(tmux),
         world.socket,
-        ["send-keys", "-t", "%999999", "-l", "", ";", "display-message", "-p", TYPING],
+        ["send-keys", "-t", "%999999", "-l", "", THEN, "display-message", "-p", TYPING],
         PATIENT,
     )
     match partway, before:

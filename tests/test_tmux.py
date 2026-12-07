@@ -188,8 +188,16 @@ async def test_a_session_made_is_opened_where_its_server_keeps_it_unkept_where_n
     assert (asked.argv[1:4], asked.env) == (("new-session", "-d", "-P"), {"PATH": "/opt"})
 
 
-async def test_a_session_whose_window_tmux_names_unreadably_is_unanswered_so_it_may_have_been_made() -> None:
-    terminals, _ = _tmux(exited(0, out=b"off\n"))
+@pytest.mark.parametrize(
+    "answer",
+    [
+        exited(0, out=b"off\n"),
+        # A list tmux stopped partway: something ran before the command that failed.
+        exited(1, out=b"made it\n", err=b"invalid option: destroy-unattached\n"),
+    ],
+)
+async def test_a_session_whose_window_tmux_names_unreadably_is_unanswered_so_it_may_have_been_made(answer: Ran) -> None:
+    terminals, _ = _tmux(answer)
     assert isinstance(await terminals.make("hands-brain-1", Path("/code"), ["claude"], {}, 100, 30), Unanswered)
 
 
@@ -204,6 +212,15 @@ async def test_a_session_named_for_a_folder_ending_in_a_semicolon_is_passed_to_t
         "NAME=b\\;",
         "a\\;",
     ]
+
+
+async def test_a_session_made_and_ended_by_a_name_ending_in_a_semicolon_is_named_to_tmux_whole() -> None:
+    terminals, children = _tmux(exited(0, out=b"/private/tmp/tmux-501/default %12 4242\noff\n"))
+    _ = await terminals.make("work;", Path("/code"), ["claude"], {}, 100, 30)
+    [asked] = children.asked
+    # Each of its own commands named apart from the next by a ";" of its own.
+    assert [argument for argument in asked.argv if argument.endswith(";")] == ["work\\;", ";", "work\\;", ";", ";"]
+    assert terminals.ending("work;") == (str(TMUX), "kill-session", "-t", "=work\\;")
 
 
 @pytest.mark.parametrize(

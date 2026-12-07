@@ -922,10 +922,9 @@ def _lifeline_ended(lost: str) -> None:
 
 
 async def _unmade(terminals: Terminals, environment: Mapping[str, str], session: str, workspace: Path) -> None:
-    """End the session tmux was asked to make, before it said what it made: whatever it made never starts fritter."""
-    if facts := (await _session_ended(terminals, environment, session, workspace)).facts():
-        # [LAW:no-silent-failure] the start fails all the same, and what it may have left is said here.
-        logger.warning(f"the brain's failed start could not end what tmux may have made: {facts}")
+    """End the session tmux was asked to make, before it said what it made: whatever it made never starts fritter.
+    [LAW:nothing-unseen] the start fails all the same, and its event says what of the end it could not do."""
+    annotate(**(await _session_ended(terminals, environment, session, workspace)).facts())
 
 
 # The pane's process, run by hands' own Python, isolated.
@@ -982,23 +981,26 @@ async def in_tmux(
     pseudoterminals: Pseudoterminals,
     processes: Processes,
     terminals: Terminals,
+    terminal: Mapping[str, str],
     station: Station,
     account: Account,
     argv: Sequence[str],
     workspace: Path,
 ) -> InTmux:
-    """Run a slim Claude Code's command on `account` in the brain's tmux session, on the server tmux picks as from a
-    terminal, the one `tmux attach` there reaches and every session hands opens is in, so a person can watch it and type
-    into it. A start that fails, or is cancelled, leaves nothing of it running: what tmux has not yet made, and makes
-    after, never starts fritter. A start that fails once the running brain exists is stopped, its event saying how it
-    ended (`_pane_stopped`).
+    """Run a slim Claude Code's command on `account` in the brain's tmux session, on the server tmux picks run in
+    `terminal`, as `Terminals.open` picks it, so a person can watch it and type into it. A start that fails, or is
+    cancelled, leaves nothing of it running: what tmux has not yet made, and makes after, never starts fritter. A start
+    that fails once the running brain exists is stopped, its event saying how it ended (`_pane_stopped`).
 
     `workspace` is a private directory, new to each start, for what the pane's process and hands share (pane.py)."""
-    # [LAW:one-source-of-truth] the environment of a terminal outside any session, as every session hands opens is opened
-    # from: it picks the server, and a server the brain's start starts gives the user's own windows it, never the brain's.
-    terminal = as_from_a_terminal(station.inherited)
     session = brain_session(station.config_dir)
     lifeline_err = station.config_dir / lifeline.ERR
+    # The session is made only with a lifeline that ends it at hands' end, which runs this.
+    match terminals.ending(session):
+        case Unended(reason=reason):
+            raise Unstartable(f"tmux cannot end the brain's session at hands' end, so none is made: {reason}")
+        case tuple() as ending:
+            pass
     # Two brains on one config directory would share one conversation: one an earlier hands left is ended first. That
     # hands' lifeline ended its session at its end, so one left is the lifeline's failure, said with what it wrote.
     match await terminals.end(session, terminal):
@@ -1009,7 +1011,6 @@ async def in_tmux(
         case "none":
             pass
         case Unended(reason=reason):
-            # Said whatever kept it unended: no tmux to ask, as well as a server that would not.
             raise Unstartable(f"tmux did not end the brain's session an earlier hands may have left: {reason}")
     # A pane is otherwise given the tmux server's own environment, which would carry what environment() keeps out; and
     # set as it is, by Python, whatever a name holds, which a shell would refuse as no identifier.
@@ -1024,39 +1025,31 @@ async def in_tmux(
     ready_workspace(workspace, pane.PaneCommand(list(argv), env))
     # [LAW:no-silent-failure] a start that fails, or is cancelled at any of its waits, ends whatever it has made.
     async with contextlib.AsyncExitStack() as made:
-        armed = await lifeline.started(
-            clock,
-            pseudoterminals,
-            workspace,
-            lifeline_err,
-            terminals.ending(session),
-            lifeline.ARM_SECONDS,
-            station.cwd,
-            terminal,
-        )
+        armed = await lifeline.started(clock, pseudoterminals, workspace, lifeline_err, ending, station.cwd, terminal)
         _ = made.push_async_callback(armed.let_go)
         # Until tmux has said which pane it made, whatever it makes is ended with the session, and never starts fritter.
         _ = made.push_async_callback(_unmade, terminals, terminal, session, workspace)
+
+        def running(opened: Opened) -> InTmux:
+            """The running brain in the window tmux `opened`."""
+            exited, started_at = _watched(processes, opened.pid)
+            brain = InTmux(clock, processes, terminals, opened, started_at, exited, armed, terminal, session, workspace)
+            # [LAW:single-enforcer] handed over once: from here the running brain's stop ends all the start made.
+            _ = made.pop_all()
+            return brain
+
         match await terminals.make(session, station.cwd, pane_launch(workspace), terminal, COLS, ROWS):
             case Opened() as opened:
-                kept = None
+                return running(opened)
             case Unkept(opened=opened, reason=reason):
-                # The brain runs with no client attached, so a server that will not keep it so ends it.
-                kept = f"the brain's tmux session would not be kept with no client attached: {reason}"
+                # The brain runs with no client attached, so a server that will not keep it so would end it: stopped the
+                # one way the brain is ended, with the running brain there to stop.
+                await _pane_stopped(running(opened))
+                raise Unstartable(f"the brain's tmux session would not be kept with no client attached: {reason}")
             case Unopened(reason=reason):
                 raise Unstartable(f"tmux did not make the brain's session: {reason}")
             case Unanswered(reason=reason):
                 raise Unstartable(f"the brain's tmux server did not say what it made of the brain's session: {reason}")
-        exited, started_at = _watched(processes, opened.pid)
-        running = InTmux(clock, processes, terminals, opened, started_at, exited, armed, terminal, session, workspace)
-        # [LAW:single-enforcer] handed over once: from here the running brain's stop ends all the start made.
-        _ = made.pop_all()
-    # [LAW:parse-dont-validate] a session tmux will not keep is stopped with the running brain there to stop, so it ends the
-    # one way the brain is ended.
-    if kept is not None:
-        await _pane_stopped(running)
-        raise Unstartable(kept)
-    return running
 
 
 class BrainGone(Exception):
@@ -2842,11 +2835,15 @@ async def start(
     [LAW:one-source-of-truth] the brain's one clock and record are `clock` and `record`: every bound it keeps, a typed
     turn's take among them, passes on the one, and its events go to the other, as do those of the parties it makes on
     both. [LAW:effects-at-boundaries] it runs tmux through `terminals_on`, on `children_on`'s children and the tmux on the
-    PATH its station inherited, and the lifeline of its session on
-    `pseudoterminals_on`'s pseudo-terminals, watches its pane's process through `processes`, and hears its hooks
-    through `listen`."""
+    PATH of a terminal (`terminal`), and the lifeline of its session on `pseudoterminals_on`'s pseudo-terminals, watches
+    its pane's process through `processes`, and hears its hooks through `listen`."""
     children, pseudoterminals = children_on(clock, record), pseudoterminals_on(clock, record)
     station = launch.station
+    # [LAW:one-source-of-truth] the environment its station inherited, as a terminal outside any of hands' sessions has
+    # it, as every session hands opens is opened from: the tmux on its PATH is the one asked, and it picks the server
+    # that one picks, the one $TMUX names or else the default. A server the brain's start starts gives the user's own
+    # windows this, never the brain's.
+    terminal = as_from_a_terminal(station.inherited)
     # [LAW:nothing-unseen] the launch is one event, from the spawn until the brain's own start is applied, or what failed it.
     with unit("brain.launch", record, begun(clock)):
         annotate(
@@ -2900,7 +2897,8 @@ async def start(
                     clock,
                     pseudoterminals,
                     processes,
-                    terminals_on(children, as_from_a_terminal(station.inherited).get("PATH", "")),
+                    terminals_on(children, terminal.get("PATH", "")),
+                    terminal,
                     station,
                     launch.account,
                     [

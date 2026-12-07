@@ -54,7 +54,7 @@ class Unkept:
 
 @dataclass(frozen=True)
 class Unended:
-    """A session tmux was asked to end, which it may still hold: why."""
+    """Why a session may be left: tmux, asked to end it, did not say it had; or there is no tmux to end it."""
 
     reason: str
 
@@ -149,9 +149,10 @@ class Terminals(Protocol):
         "none" where that server holds none so named, or none listens."""
         ...
 
-    def ending(self, session: str) -> tuple[str, ...]:
+    def ending(self, session: str) -> tuple[str, ...] | Unended:
         """The command that ends `session` as `end` does, for a process run in the same environment to run where nothing
-        is left to wait on its answer: the brain's lifeline runs it at hands' end (hands.brain.lifeline)."""
+        is left to wait on its answer: the brain's lifeline runs it at hands' end (hands.brain.lifeline). Unended where
+        no tmux is there to run."""
         ...
 
     async def type(self, pane: Pane, input: Input) -> None:

@@ -9,6 +9,7 @@ from fakeindicators import FakeIndicators
 from fakelistener import FakeListener
 from fakeprocesses import processes
 from fakepseudoterminals import FakePseudoterminals
+from faketerminals import FakeTerminals
 from fixtures.fakemachine import UNMANAGED
 
 from hands.brain import configdir, pinned
@@ -16,11 +17,10 @@ from hands.brain.hooklistener import Listen
 from hands.clock import Clock
 from hands.daemon import cli
 from hands.daemon.indicatorprocess import Indicators
-from hands.sessions import tmux
-from hands.sessions.child import ChildrenOn
+from hands.sessions.child import Children, ChildrenOn
 from hands.sessions.processes import Processes
 from hands.sessions.pseudoterminal import PseudoterminalsOn
-from hands.sessions.terminals import TerminalsOn
+from hands.sessions.terminals import Terminals, TerminalsOn
 from hands.voice import library
 
 # A keychain that holds no Hugging Face token, as `security` says of an item it has none of.
@@ -39,6 +39,11 @@ class Parties(TypedDict, total=False):
     listen: Listen
 
 
+def no_terminals(_children: Children, _path: str) -> Terminals:
+    """The user's tmux servers, holding none."""
+    return FakeTerminals()
+
+
 def main_on_fakes(
     argv: Sequence[str],
     clock: Clock,
@@ -48,10 +53,10 @@ def main_on_fakes(
 ) -> int:
     """[LAW:locality-or-seam] the one place a test's command meets the root's parties, so a party the root gains is one
     edit here: a table of launchd alone, indicators that start nothing, a Mac with no managed policy, and children that
-    stand in for `security` alone, a keychain holding no token, pseudo-terminals that stand in for no program, and a
-    listener no hook reaches, where the test names none of its own."""
+    stand in for `security` alone, a keychain holding no token, pseudo-terminals that stand in for no program, tmux
+    servers holding no session, and a listener no hook reaches, where the test names none of its own."""
     return cli.main(argv, clock, pin, release, parties=cli.Parties(
         processes=named.get("processes", processes()), indicators=named.get("indicators", FakeIndicators()), machine=named.get("machine", UNMANAGED),
         children_on=named.get("children_on", Programs({"security": NO_TOKEN})), pseudoterminals_on=named.get("pseudoterminals_on", lambda _clock, _emit: FakePseudoterminals()),
-        terminals_on=named.get("terminals_on", tmux.on_path), listen=named.get("listen", FakeListener().listen),
+        terminals_on=named.get("terminals_on", no_terminals), listen=named.get("listen", FakeListener().listen),
     ))  # fmt: skip

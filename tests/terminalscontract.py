@@ -8,7 +8,8 @@ fritter. A claim they no longer keep fails the outside run, and the fake is chan
 import asyncio
 import re
 import signal
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol, get_args
 
@@ -33,12 +34,24 @@ INPUTS = [
     *(Key(key) for key in get_args(Keystroke)),
 ]
 TYPED = ["text", "command", "bare command", *get_args(Keystroke)]
-# How a pane's program ends: killed with SIGKILL, or exiting EXITED, its pane kept by remain-on-exit either way; or killed
-# with its window closed with it.
+# How a pane's program ends: killed with SIGKILL, or exiting EXITED, its pane kept by remain-on-exit either way; or killed,
+# its pane as its window's remain-on-exit has it: its window closed with it where that is off, as it is unless a user's
+# tmux.conf says otherwise.
 Ending = Literal["killed", "exited", "closed"]
 EXITED = 3
 # The size of a session `made`.
 COLUMNS, ROWS = 100, 30
+
+
+@dataclass(frozen=True)
+class TmuxConf:
+    """What a user's tmux.conf may set for every session of a server it starts, of what hands' own sessions rest on:
+    that the server exits once no client is attached to it (exit-unattached); that it destroys a session once none is
+    (destroy-unattached); and that it keeps a pane whose program ended (remain-on-exit)."""
+
+    exit_unattached: bool = False
+    destroy_unattached: bool = False
+    remain_on_exit: bool = False
 
 
 class World(Protocol):
@@ -77,6 +90,18 @@ class World(Protocol):
         world's environment: once its program is up, where it was made."""
         ...
 
+    def configured(self, conf: TmuxConf) -> None:
+        """Every server the world starts from here is started with `conf` as its user's tmux.conf: before any window."""
+        ...
+
+    def size(self, window: Opened) -> tuple[int, int]:
+        """The columns and rows of `window`'s pane."""
+        ...
+
+    async def run(self, command: Sequence[str]) -> None:
+        """`command` run in the world's environment, as a process outside tmux runs it; returns once it has exited 0."""
+        ...
+
     def given(self, window: Opened) -> str | None:
         """What `window`'s program was given as VARIABLE."""
         ...
@@ -95,6 +120,10 @@ class World(Protocol):
 
     async def attach(self, window: Opened) -> int:
         """A client attached to the server, showing `window`: the device of its terminal."""
+        ...
+
+    async def detach(self, client: int) -> None:
+        """The client attached on the terminal `client` goes; returns once its server has seen it go."""
         ...
 
     async def stop(self) -> None:
@@ -169,6 +198,47 @@ class TerminalsContract:
                 assert [pane.id for pane in panes.values()] == [made.pane]
             case other:
                 pytest.fail(f"listed as {other}")
+
+    async def test_a_session_made_is_its_size_kept_with_no_client_and_closed_as_its_program_ends_whatever_tmux_conf_says(
+        self, world: World
+    ) -> None:
+        world.configured(TmuxConf(destroy_unattached=True, remain_on_exit=True))
+        brain, other = await world.made("brain"), await world.made("other")
+        assert isinstance(brain, Opened), brain
+        assert isinstance(other, Opened), other
+        assert world.size(brain) == (COLUMNS, ROWS)
+        await world.detach(await world.attach(brain))
+        assert await world.terminals.state(world.socket, brain.pane) == "running"
+        await world.end(brain, "closed")
+        assert [await world.terminals.state(world.socket, made.pane) for made in (brain, other)] == [
+            "closed",
+            "running",
+        ]
+
+    async def test_a_session_made_on_a_server_that_exits_once_no_client_is_attached_is_unkept(
+        self, world: World
+    ) -> None:
+        world.configured(TmuxConf(exit_unattached=True))
+        match await world.made("brain"):
+            case Unkept(opened=opened):
+                assert opened.socket == world.socket
+            case other:
+                pytest.fail(f"made as {other}")
+
+    async def test_the_end_ending_gives_ends_its_session_by_its_name_and_leaves_any_whose_name_it_begins(
+        self, world: World
+    ) -> None:
+        brain, kept = await world.made("brain;"), await world.window("brain;-2")
+        assert isinstance(brain, Opened), brain
+        match world.terminals.ending("brain;"):
+            case Unended() as unended:
+                pytest.fail(f"no ending: {unended}")
+            case ending:
+                await world.run(ending)
+        assert [await world.terminals.state(world.socket, window.pane) for window in (brain, kept)] == [
+            "closed",
+            "running",
+        ]
 
     async def test_a_session_named_for_a_folder_ending_in_a_semicolon_is_made_and_opened_into_by_that_name(
         self, world: World

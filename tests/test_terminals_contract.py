@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fakeprocesses import USER
 from faketerminals import Exited, FakeFritters, FakePane, FakeServer, FakeTerminals, Refusing, Wedged
-from terminalscontract import COLUMNS, DRAWN, EXITED, ROWS, VALUE, VARIABLE, Ending, TerminalsContract
+from terminalscontract import COLUMNS, DRAWN, EXITED, ROWS, VALUE, VARIABLE, Ending, TerminalsContract, TmuxConf
 
 from hands.core.effects import Fritter, Writer
 from hands.core.tmux import Pane, Unanswered
@@ -53,6 +53,23 @@ class Fake:
     async def made(self, session: str) -> Opened | Unkept | Unopened | Unanswered:
         return await self.terminals.make(session, Path("/code"), ("program",), ENVIRONMENT, COLUMNS, ROWS)
 
+    def configured(self, conf: TmuxConf) -> None:
+        assert not self.terminals.servers, "configured once a server has started"
+        self.terminals = FakeTerminals(
+            opened=self._drawn,
+            starting=lambda: FakeServer(
+                exits_unattached=conf.exit_unattached,
+                destroys_unattached=conf.destroy_unattached,
+                remains=conf.remain_on_exit,
+            ),
+        )
+
+    def size(self, window: Opened) -> tuple[int, int]:
+        return self._pane(window).size
+
+    async def run(self, command: Sequence[str]) -> None:
+        await self.terminals.ran(command, ENVIRONMENT)
+
     def given(self, window: Opened) -> str | None:
         return self._pane(window).environment.get(VARIABLE)
 
@@ -63,18 +80,24 @@ class Fake:
         return self._pane(window).terminal
 
     async def end(self, window: Opened, ending: Ending) -> None:
+        pane = self._pane(window)
         match ending:
             case "killed":
-                self._pane(window).end(waitstatus.Signalled(signal.SIGKILL))
+                pane.kept = True
+                self._server.kill(pane, waitstatus.Signalled(signal.SIGKILL))
             case "exited":
-                self._pane(window).end(waitstatus.Exited(EXITED))
+                pane.kept = True
+                self._server.kill(pane, waitstatus.Exited(EXITED))
             case "closed":
-                self._server.close(self._pane(window))
+                self._server.kill(pane, waitstatus.Signalled(signal.SIGKILL))
 
     async def attach(self, window: Opened) -> int:
         client = 0x20000000 + len(self._server.clients)
         self._server.clients[client] = window.pane
         return client
+
+    async def detach(self, client: int) -> None:
+        self._server.detach(client)
 
     async def stop(self) -> None:
         self._server.answering = Exited()
