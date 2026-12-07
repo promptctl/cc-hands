@@ -66,7 +66,7 @@ The design also overrules an earlier ticket. `hands-phone-app-bef.3pn`, an earli
 
 ### The engine
 
-**ONNX Runtime Web 1.31.1, its WebAssembly build, on one thread, in a Web Worker the page starts.** It runs the three files the Mac runs (`src/hands/voice/wake.py`, which `src/hands/voice/wakemodels.py` fetches them for): `melspectrogram.onnx`, `embedding_model.onnx`, and the word's own model. The Mac serves the page the very files it loads, so the model is the same, and the phrase is the same, for one of openWakeWord's words and for a word Brandon trained alike. The phrase the page shows and the threshold it holds a score to come from the Mac's own values (`wakeword.Word`, `wakeword.THRESHOLD`), so neither is written twice.
+**ONNX Runtime Web 1.31.1, its WebAssembly build, on one thread, in a Web Worker the page starts.** It runs the three files the Mac runs (`src/hands/voice/wake.py`): `melspectrogram.onnx` and `embedding_model.onnx`, openWakeWord's feature models, which `src/hands/voice/wakemodels.py` fetches, and the word's own model, which ships with hands or is the user's own. The Mac serves the page the very files it loads, so the model is the same, and the phrase is the same, for Hey Hands and for a word the user trained alike. The phrase the page shows and the threshold it holds a score to come from the Mac's own values (`wakeword.Word`, `wakeword.THRESHOLD`), so neither is written twice.
 
 The scores are not the Mac's to the last digit, and are not meant to be: openWakeWord starts its buffer from random noise, and the phone's microphone is not the Mac's. Same model, same threshold, same phrase.
 

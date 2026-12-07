@@ -97,7 +97,7 @@ of 0.5:
 
 | model | recall on 2,000 held-out clips | adversarial-negative false accepts (2,000 clips) | false wakes in 10.7 h of speech, music, noise |
 | --- | --- | --- | --- |
-| Hey Hands, the model hands ships (trained 2026-12-07) | 93.3% | 0.7% | 3 (0.28 per hour) |
+| Hey Hands, the model hands ships (trained 2026-12-07, sha-256 `fc29b2c3fbe9cc05c89dcefe1173beeb13e867f47de6fc477aaec09510a49775`) | 93.3% | 0.7% | 3 (0.28 per hour) |
 | Hey Hands, trained 2026-10-23 | 94.7% | 1.45% | 0 |
 | Okay Hands, trained 2026-10-23 | 94.6% | 1.25% | 0 |
 

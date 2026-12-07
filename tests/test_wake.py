@@ -257,8 +257,11 @@ async def test_a_microphone_at_another_rate_is_refused_out_loud() -> None:
         # is what turns the run red until the mark goes.
         pytest.param(
             "Hey Hands stop",
+            # The defect is the turn's stop never sent: the wait for it stalls. Any other failure is a failure.
             marks=pytest.mark.xfail(
-                strict=True, reason="promptctl-voice-oalb.7ru: the driver hears too little of the ask"
+                raises=TimeoutError,
+                strict=True,
+                reason="promptctl-voice-oalb.7ru: the driver hears too little of the ask",
             ),
         ),
     ],

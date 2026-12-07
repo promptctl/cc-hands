@@ -80,8 +80,8 @@ is not, what does it; it exits 0 only when every step is done.
    Shift for conversation mode, and the same again to turn it off. Its first start
    fetches Whisper's model, about 1.6 GB, NVIDIA's Nemotron Speech Streaming, about
    2.3 GB, Nemotron 3 Diarization on MLX, about 190 MB, and Smart Turn on MLX, about
-   32 MB, from the Hugging Face hub, and the wake word's models, about 3 MB, from
-   openWakeWord's release:
+   32 MB, from the Hugging Face hub, and openWakeWord's two feature models, about
+   2.4 MB, from its release; the wake word's own model ships with hands:
 
    ```
    hands run
@@ -90,9 +90,10 @@ is not, what does it; it exits 0 only when every step is done.
 
    The phone's talk page listens for the wake word by default, Hey Hands, with
    one small button in its corner to turn that off and on; the choice stays in that
-   browser. The phrase is heard on the phone itself, by the same three openWakeWord
-   models running in the page, which hands serves to it on the first Connect with the
-   wake word on (about 3 MB); with it off, none are fetched. Until the phrase is said,
+   browser. The phrase is heard on the phone itself, by the same three models the Mac
+   hears it with, openWakeWord's two feature models and the word's own, running in
+   the page, which hands serves to it on the first Connect with the wake word on
+   (about 3 MB); with it off, none are fetched. Until the phrase is said,
    no microphone audio leaves the phone: hands is sent only a count of the silence, and
    what became of the detector, the score of a phrase it heard while a turn was open, and
    whether the screen is kept awake, none of which is audio. When

@@ -2,8 +2,8 @@
 and the phone's page (`hands.voice.phonewake`) runs them in a browser, so what the two ask for together is fetched once.
 This module loads none of them.
 
-openWakeWord's two feature models are fetched the way every file hands runs a model from is (`hands.voice.pinnedfile`):
-each held to the digest pinned here. The word's own model is never fetched: it is the word's file, shipped in the package
+openWakeWord's two feature models are fetched the way every model file hands fetches is (`hands.voice.pinnedfile`): each
+held to the digest pinned here. The word's own model is never fetched: it is the word's file, shipped in the package
 or kept by the user who trained it (`hands.voice.wakeword`).
 """
 
