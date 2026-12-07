@@ -2072,7 +2072,7 @@ turn's `UserAsked` says it:
 | `push-to-talk` | Right Shift held alone for 600 ms, in any app, in every listening mode (`hands.voice.pushtotalk`) | released, or open five minutes; a key, click or scroll while it is held leaves the turn open |
 | `conversation mode` | in conversation mode, Silero confirms speech on the desk microphone (`hands.voice.deskdriver`) | Smart Turn judges the speech complete, or the silence after it runs past its `stop_secs`, or it is open five minutes; leaving the mode sends it |
 | `phone push-to-talk` | the phone page's talk button pressed | released |
-| `wake word` | in wake word mode, openWakeWord hears the wake word, "Hey Jarvis" unless config.toml names another, on the desk microphone (`hands.voice.wake`) | as `conversation mode`'s, once what is asked has started after the wake word |
+| `wake word` | in wake word mode, openWakeWord hears the wake word, "Hey Hands" unless config.toml names another, on the desk microphone (`hands.voice.wake`) | as `conversation mode`'s, once what is asked has started after the wake word |
 | `follow-up window` | off or in wake word mode, Silero hears speech start within `FOLLOW_UP_WINDOW_SECONDS` of hands stopping speaking at the desk, with a microphone there (`hands.voice.desk`) | as `conversation mode`'s |
 | `phone wake word` | the phone page's detector heard the wake word and sent `wake`, while the phone's listening mode is `wake word` and hands is at the phone (`hands.voice.phone`) | as `wake word`'s, by the same code, followed by the phone's driver (`hands.voice.atphone`) |
 
@@ -2769,8 +2769,8 @@ variant with a real alternative or it does not exist. The fields:
 | `[llm] model` | the model, one of those hands offers (`OfferedModel`, hands.voice.offeredmodels) |
 | `[telemetry] collector` | the OpenTelemetry collector's OTLP/HTTP address each wide event is also sent to |
 | `[talk] personality` | how hands comes across, in the user's words: a section of the conversational model's instruction, last before its closing words, so it sets tone and never what hands does |
-| `[talk] wake_word` | what the `wake word` trigger listens for: one of openWakeWord's own (Hey Jarvis, the default, Hey Mycroft, Hey Rhasspy, Alexa), or with `wake_word_model` the phrase the user's model was trained on |
-| `[talk] wake_word_model` | the full path of an ONNX model the user trained with openWakeWord; checked as the trigger is switched to, as openWakeWord's own are fetched then |
+| `[talk] wake_word` | what the `wake word` trigger listens for: with `wake_word_model`, the phrase the user's model was trained on; with neither, Hey Hands, whose model ships in the package |
+| `[talk] wake_word_model` | the full path of an ONNX model the user trained with openWakeWord, given with `wake_word`; checked as the trigger is switched to, as openWakeWord's feature models are fetched then |
 | `[audio] input_device` | the microphone the desk hears on: `auto`, the default, follows the system's default; a device's name, as the system gives it, keeps to that device whatever the default is, on the default while it is missing; `off` opens none, and a push-to-talk press says so |
 | `[audio] output_device` | the speaker the desk plays on, chosen the same way; `off` plays nothing at the desk (`NoOutput`), and the phone still plays |
 

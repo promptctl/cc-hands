@@ -1,8 +1,8 @@
 """The wake word: in the desk's wake word mode (`hands.voice.desk`), saying it opens a turn with no hand on push-to-talk,
 and end-of-turn detection closes it, with the models conversation mode hears with (`hands.voice.deskdriver`).
 
-The word is config.toml's (`hands.daemon.config`): one of openWakeWord's own, "Hey Jarvis" unless another is named, or
-one the user trained with openWakeWord. Its model listens to the desk's microphone through the echo canceller. It hears
+The word is config.toml's (`hands.daemon.config`): Hey Hands, the word hands ships, unless it names one the user trained
+with openWakeWord. Its model listens to the desk's microphone through the echo canceller. It hears
 what conversation mode hears, the room with hands' own voice taken out by the echo canceller once it has read that
 hands' voice reaches the microphone (`hands.voice.echo.EchoPath`), a quarter of a second into a reply, and a second or
 more where the microphone or speaker opened mid-reply; an echo under the room's own sound is never read, and is heard

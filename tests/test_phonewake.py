@@ -27,13 +27,12 @@ from hands.voice.clips import PRE_ROLL_SECONDS
 from hands.voice.ortweb import BUILD, Build, File
 from hands.voice.phonewake import KEPT_A_YEAR, SCRIPTS, wake_routes
 from hands.voice.pinnedfile import Contents, PinnedCache
-from hands.voice.wakemodels import EMBEDDING, MELSPECTROGRAM, PRETRAINED, ROLES, WakeModels
-from hands.voice.wakeword import THRESHOLD, Pretrained, Trained, Word
+from hands.voice.wakemodels import EMBEDDING, MELSPECTROGRAM, ROLES, WakeModels
+from hands.voice.wakeword import HEY_HANDS, THRESHOLD, Word
 
 pytestmark = pytest.mark.outside
 
 TOKEN = "the-phones-token"
-JARVIS = PRETRAINED["Hey Jarvis"]
 AUTHORISED = {"Authorization": f"Bearer {TOKEN}"}
 
 
@@ -84,7 +83,7 @@ async def serving(tmp_path: Path, word: Word) -> AsyncGenerator[Served]:
 
 @pytest.fixture
 async def served(tmp_path: Path) -> AsyncGenerator[Served]:
-    async for each in serving(tmp_path, Pretrained()):
+    async for each in serving(tmp_path, HEY_HANDS):
         yield each
 
 
@@ -163,7 +162,7 @@ async def test_the_settings_are_the_macs_word_and_threshold_the_second_kept_and_
     response = await served.client.get("/wake/settings", headers=AUTHORISED)
     assert (response.status, response.headers["Cache-Control"]) == (200, "no-store")
     assert await response.json() == {
-        "phrase": "Hey Jarvis",
+        "phrase": "Hey Hands",
         "threshold": THRESHOLD,
         "pre_roll_seconds": PRE_ROLL_SECONDS,
         "runtime": f"/ort/{ortweb.VERSION}/{SCRIPT}",
@@ -174,41 +173,48 @@ async def test_the_settings_are_the_macs_word_and_threshold_the_second_kept_and_
             "word": "/wake/models/word",
         },
     }
-    # The models are held to their digests before the page is told where they are, and the unit says what it fetched for it; the
-    # runtime is fetched when the page asks for it, which is the one ask that waits as long as the file takes.
+    # The feature models are held to their digests before the page is told where they are, and the unit says what it fetched
+    # for it, the word's own being the package's; the runtime is fetched when the page asks for it, which is the one ask
+    # that waits as long as the file takes.
     [event] = served.events("phone.wake.settings")
-    assert (event.facts["phrase"], event.facts["fetched"]) == (
-        "Hey Jarvis",
-        f"{MELSPECTROGRAM.name}, {EMBEDDING.name}, {JARVIS.name}",
-    )
-    assert (served.runtime.names, served.models.names) == ([], [MELSPECTROGRAM.name, EMBEDDING.name, JARVIS.name])
+    assert (event.facts["phrase"], event.facts["fetched"]) == ("Hey Hands", f"{MELSPECTROGRAM.name}, {EMBEDDING.name}")
+    assert (served.runtime.names, served.models.names) == ([], [MELSPECTROGRAM.name, EMBEDDING.name])
 
 
 async def test_each_model_is_the_file_the_mac_runs_and_is_kept_by_no_browser(served: Served) -> None:
-    for role, pin in zip(ROLES, (MELSPECTROGRAM, EMBEDDING, JARVIS), strict=True):
+    files = {
+        "melspectrogram": answer(MELSPECTROGRAM.name),
+        "embedding": answer(EMBEDDING.name),
+        "word": HEY_HANDS.model.read_bytes(),
+    }
+    for role in ROLES:
         response = await served.client.get(f"/wake/models/{role}", headers=AUTHORISED)
-        contents = answer(pin.name)
+        contents = files[role]
         assert (
             response.status,
             response.headers["Cache-Control"],
             response.headers["Repr-Digest"],
             await response.read(),
         ) == (200, "no-store", sent_as(contents), contents)
-    # Each ask fetched its own file and no other, and says so.
-    assert served.models.names == [MELSPECTROGRAM.name, EMBEDDING.name, JARVIS.name]
+    # Each ask fetched its own file and no other, the word's own being the package's, and says so.
+    assert served.models.names == [MELSPECTROGRAM.name, EMBEDDING.name]
     assert [
         (event.facts["model"], event.facts["file"], event.facts["fetched"])
         for event in served.events("phone.wake.model")
-    ] == [(role, pin.name, pin.name) for role, pin in zip(ROLES, (MELSPECTROGRAM, EMBEDDING, JARVIS), strict=True)]
+    ] == [
+        ("melspectrogram", MELSPECTROGRAM.name, MELSPECTROGRAM.name),
+        ("embedding", EMBEDDING.name, EMBEDDING.name),
+        ("word", HEY_HANDS.model.name, ""),
+    ]
 
 
 async def test_a_word_the_user_trained_is_served_from_where_they_keep_it_under_the_same_name(tmp_path: Path) -> None:
-    mine = tmp_path / "mine" / "hey_hands.onnx"
+    mine = tmp_path / "mine" / "hey_computer.onnx"
     mine.parent.mkdir()
     mine.write_bytes(b"my model")
-    async for each in serving(tmp_path, Trained("Hey Hands", mine)):
+    async for each in serving(tmp_path, Word("Hey Computer", mine)):
         settings = await each.client.get("/wake/settings", headers=AUTHORISED)
-        assert (await settings.json())["phrase"] == "Hey Hands"
+        assert (await settings.json())["phrase"] == "Hey Computer"
         response = await each.client.get("/wake/models/word", headers=AUTHORISED)
         assert (response.status, await response.read()) == (200, b"my model")
 
@@ -228,7 +234,7 @@ async def test_a_model_that_is_not_there_is_refused_in_hands_words_naming_it_as_
 ) -> None:
     mine = tmp_path / "hey_hands.onnx"
     made(mine)
-    async for each in serving(tmp_path, Trained("Hey Hands", mine)):
+    async for each in serving(tmp_path, Word("Hey Hands", mine)):
         for path, unit in (("/wake/settings", "phone.wake.settings"), ("/wake/models/word", "phone.wake.model")):
             response = await each.client.get(path, headers=AUTHORISED)
             assert (response.status, await response.text()) == (500, f"no wake word model at {mine}")
@@ -244,7 +250,7 @@ async def test_a_model_hands_may_not_read_is_refused_in_hands_words_naming_it_as
     mine.parent.mkdir()
     mine.touch(mode=0)
     said = f"hands cannot read hey_hands.onnx: [Errno 13] Permission denied: '{mine}'"
-    async for each in serving(tmp_path, Trained("Hey Hands", mine)):
+    async for each in serving(tmp_path, Word("Hey Hands", mine)):
         # The settings say where the model is, which it is; the model's own ask is the one that reads it.
         assert (await each.client.get("/wake/settings", headers=AUTHORISED)).status == 200
         response = await each.client.get("/wake/models/word", headers=AUTHORISED)
@@ -254,7 +260,8 @@ async def test_a_model_hands_may_not_read_is_refused_in_hands_words_naming_it_as
 
 async def test_models_hands_cannot_fetch_are_refused_in_hands_words_naming_why_as_what_may_pass(served: Served) -> None:
     served.models.failure = urllib.error.URLError("the network is down")
-    response = await served.client.get("/wake/models/word", headers=AUTHORISED)
+    # openWakeWord's feature models are fetched; the word's own is its file.
+    response = await served.client.get("/wake/models/melspectrogram", headers=AUTHORISED)
     said = await response.text()
     assert (response.status, "the network is down" in said, said.startswith("hands cannot get openWakeWord")) == (
         503,

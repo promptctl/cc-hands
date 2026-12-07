@@ -26,7 +26,7 @@ from hands.voice.offeredmodels import OFFERED_MODELS, OfferedModel
 from hands.voice.trigger import described
 from hands.voice.voicechoice import VOICES, Chosen, LibraryVoice, Saved, Voice
 from hands.voice.voices import said
-from hands.voice.wakeword import Pretrained
+from hands.voice.wakeword import HEY_HANDS
 
 TOKEN = "the-phones-token"
 BEARING = {"Authorization": f"Bearer {TOKEN}"}
@@ -176,7 +176,7 @@ async def page() -> AsyncGenerator[Page]:
         recorded.append(entry)
         arrived.set()
 
-    gallery = Gallery(voices=voices, modes=modes, desk=desk, own=own, switches=Switches(speaker), wake=Pretrained())
+    gallery = Gallery(voices=voices, modes=modes, desk=desk, own=own, switches=Switches(speaker), wake=HEY_HANDS)
     app = web.Application()
     app.add_routes(gallery_routes(clock, gallery, TOKEN, record))
     async with TestClient(TestServer(app)) as client:
@@ -360,7 +360,7 @@ async def test_a_body_that_is_not_a_request_is_refused_with_what_it_should_be(pa
 async def test_a_listening_mode_is_chosen_and_its_readback_is_the_one_the_voice_tool_gives(page: Page) -> None:
     response = await page.client.post("/gallery/listening-mode", headers=BEARING, json={"listening_mode": "wake word"})
     body = await response.json()
-    assert body == {"listening_mode": "wake word", "was": "off", "readback": described("wake word", Pretrained())}
+    assert body == {"listening_mode": "wake word", "was": "off", "readback": described("wake word", HEY_HANDS)}
     assert page.modes.chosen == [("wake word", "page")]
     [choice] = page.events("gallery.listening_mode")
     assert (choice.outcome, choice.facts["listening_mode"], choice.facts["was"]) == ("ok", "wake word", "off")
@@ -481,7 +481,7 @@ def test_the_routes_are_the_gallery_and_its_seven_choices_and_two_reads() -> Non
         desk=Desk(),
         own=Own(),
         switches=Switches(Speaker(clock)),
-        wake=Pretrained(),
+        wake=HEY_HANDS,
     )
     routes: list[Any] = list(gallery_routes(clock, gallery, TOKEN, lambda _entry: None))
     assert sorted(f"{route.method} {route.path}" for route in routes) == sorted(

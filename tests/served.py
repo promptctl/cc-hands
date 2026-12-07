@@ -27,14 +27,14 @@ from hands.voice.tool import Answer, Tool
 from hands.voice.tools import acts, usage_tool
 from hands.voice.voicechoice import DEFAULT
 from hands.voice.voices import Voices
-from hands.voice.wakeword import Pretrained
+from hands.voice.wakeword import HEY_HANDS
 
 
 def every_act(sessions: Sessions, home: Home) -> list[Tool[Answer]]:
     """Every act a voice turn is served, as the daemon builds them, on `home` and with no Spotify credentials."""
     settings = Settings(None, Config())
     given = acts(
-        sessions, FakeTerminals(), processes(), FakeChildren(sessions.clock), SummaryStore(Summaries(home.root / "summaries.db")), home, HeldSummaries(), FloorControl(sessions.clock, lambda _entry: None).switch, ListeningModes("off"), lambda: None, Pretrained(), OwnModel(home, pinned.PIN, UNMANAGED, {}, settings),
+        sessions, FakeTerminals(), processes(), FakeChildren(sessions.clock), SummaryStore(Summaries(home.root / "summaries.db")), home, HeldSummaries(), FloorControl(sessions.clock, lambda _entry: None).switch, ListeningModes("off"), lambda: None, HEY_HANDS, OwnModel(home, pinned.PIN, UNMANAGED, {}, settings),
         Voices(home, Player(lambda _entry: None).lines, lambda _voice: None, Library(sessions.clock, lambda: []), DEFAULT, SampleLines(home, settings)), Catalogue(Missing("no credentials in tests"), sessions.clock), {"TMUX_TMPDIR": str(home.root)},
         lambda _entry: None,
     )  # fmt: skip

@@ -10,8 +10,8 @@ run runs starts the run again, on the file as edited.
 
     [talk]
     personality = "Dry and wry, with a bit of wit."   # how hands comes across, in the user's words; hands' own by default
-    wake_word = "Hey Mycroft"     # what the desk listens for in wake word mode: Hey Jarvis (the default), Hey Mycroft, Hey Rhasspy, or Alexa
-    wake_word_model = "~/wake/hey_computer.onnx"      # or a model of your own, trained with openWakeWord on wake_word, said as written
+    wake_word = "Hey Computer"    # what the desk listens for in wake word mode: Hey Hands, the word hands ships, unless both keys name another
+    wake_word_model = "~/wake/hey_computer.onnx"      # the model trained on wake_word with openWakeWord (docs/wake-word-training.md)
 
     [audio]
     input_device = "MacBook Pro Microphone"   # auto (the default) follows the system's default; a device's name keeps to it; off opens none
@@ -54,8 +54,7 @@ from hands.threads import off_loop
 from hands.voice.devicechoice import Auto, Choice, Choices, Named, Off
 from hands.voice.offeredmodels import OfferedModel, parse_model
 from hands.voice.voicechoice import Chosen, SampleLine, parse_voice
-from hands.voice.wakemodels import PRETRAINED
-from hands.voice.wakeword import Pretrained, Trained, Word
+from hands.voice.wakeword import HEY_HANDS, Word
 
 # How late an edit to the file is heard.
 EDIT_SECONDS = 1.0
@@ -78,7 +77,7 @@ class Config:
     llm: Claude = Claude()
     collector: str | None = None
     personality: str | None = None
-    wake: Word = field(default_factory=Pretrained)
+    wake: Word = HEY_HANDS
     devices: Choices = field(default_factory=Choices)
 
 
@@ -426,29 +425,24 @@ def _device(table: Mapping[str, object], key: str) -> Choice:
 
 
 def _wake(table: Mapping[str, object]) -> Word:
-    """The wake word: one of openWakeWord's own, matched however it is capitalised, or, with a model, the user's own,
-    said as written. Whether the model is there is the desk's to find as it starts (hands.daemon.run), as it is for
-    openWakeWord's own."""
-    if "wake_word" not in table:
-        if "wake_word_model" in table:
+    """The wake word: Hey Hands, the one hands ships, or, with both keys, one the user trained: wake_word, said as
+    written, and wake_word_model, the model trained on it. Whether the model is there is the desk's to find as it starts
+    (hands.daemon.run)."""
+    match "wake_word" in table, "wake_word_model" in table:
+        case False, False:
+            return HEY_HANDS
+        case True, True:
+            said = " ".join(_text(table, "[talk]", "wake_word", "").split())
+            model = Path(_text(table, "[talk]", "wake_word_model", "")).expanduser()
+            if not model.is_absolute() or model.suffix != ".onnx":
+                raise Rejected(
+                    f"[talk] wake_word_model {str(model)!r} is not a full path to an ONNX model, such as ~/wake/hey_computer.onnx"
+                )
+            return Word(said, model)
+        case _:
             raise Rejected(
-                "[talk] wake_word_model needs wake_word, the phrase the model was trained on, which hands tells you to say"
+                "[talk] wake_word and wake_word_model go together: the phrase of a word you trained, which hands tells you to say, and the model trained on it (docs/wake-word-training.md). Leave both out for Hey Hands, the word hands ships"
             )
-        return Pretrained()
-    said = " ".join(_text(table, "[talk]", "wake_word", "").split())
-    if "wake_word_model" in table:
-        model = Path(_text(table, "[talk]", "wake_word_model", "")).expanduser()
-        if not model.is_absolute() or model.suffix != ".onnx":
-            raise Rejected(
-                f"[talk] wake_word_model {str(model)!r} is not a full path to an ONNX model, such as ~/wake/hey_computer.onnx"
-            )
-        return Trained(phrase=said, model=model)
-    for phrase in PRETRAINED:
-        if said.casefold() == phrase.casefold():
-            return Pretrained(phrase)
-    raise Rejected(
-        f"[talk] wake_word {said!r} is not one of openWakeWord's own: {', '.join(PRETRAINED)}; a wake word of your own takes wake_word_model too, the model you trained on it"
-    )
 
 
 def _personality(table: Mapping[str, object]) -> str | None:

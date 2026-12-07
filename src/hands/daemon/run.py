@@ -120,7 +120,7 @@ from hands.voice.turnstop import Typed
 from hands.voice.utterance import Utterances
 from hands.voice.vocabulary import Vocabulary
 from hands.voice.wakemodels import WakeModels
-from hands.voice.wakeword import Trained, Word
+from hands.voice.wakeword import Word
 from hands.voice.working import Playing, keep_playing
 
 # How late a settled burst of a session's progress can be heard.
@@ -569,8 +569,8 @@ async def configured(
     # from (None where the home has none and every setting is its default), the collector they name, the
     # model the run reaches and the brain's account, the voice it
     # starts speaking in, the one the user kept or the default, the personality it comes across in, None for hands' own,
-    # the wake word the desk listens for in wake word mode, with the model of the user's own it is heard with, None for
-    # openWakeWord's own, and the audio devices config.toml chooses for the desk.
+    # the wake word the desk listens for in wake word mode, with the model it is heard with, the package's for the word
+    # hands ships, and the audio devices config.toml chooses for the desk.
     read_from = read.settings.path(home)
     run_start.heard(
         settings=read_from,
@@ -581,7 +581,7 @@ async def configured(
         voice=str(config.voice),
         personality=config.personality,
         wake_word=config.wake.phrase,
-        wake_word_model=str(config.wake.model) if isinstance(config.wake, Trained) else None,
+        wake_word_model=str(config.wake.model),
         input_device=config.devices.input,
         output_device=config.devices.output,
     )

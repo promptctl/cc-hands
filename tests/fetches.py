@@ -33,7 +33,7 @@ from hands.clock import SYSTEM
 from hands.voice import deskdriver, dtln, ortweb, streaming, transcription, voiceprints
 from hands.voice.pinnedfile import PinnedCache, Unserved
 from hands.voice.wakemodels import WakeModels
-from hands.voice.wakeword import Pretrained
+from hands.voice.wakeword import HEY_HANDS
 
 # The canonical mock of Anthropic's API the brain's end-to-end tests run against, at the release they were written
 # against. Moving it is one commit, and CI's cache of it is keyed on it.
@@ -54,8 +54,8 @@ def loaded_by_mlx_audio(repo: str, revision: str) -> Weights:
     return Weights(f"{repo} at {revision}", partial(get_model_path, repo, revision=revision))
 
 
-# [LAW:one-source-of-truth] every speech weight a test loads, the one list the run fetches and CI keys its cache of the
-# hub on (hub_key): each weight's `what` names the pins its fetch reads.
+# [LAW:one-source-of-truth] every speech weight a test loads from the Hugging Face hub, the one list the run fetches from
+# it and CI keys its cache of the hub on (hub_key): each weight's `what` names the pins its fetch reads.
 WEIGHTS = (
     loaded_by_mlx_audio(streaming.MODEL, streaming.REVISION),
     loaded_by_mlx_audio(streaming.DIARIZATION, streaming.DIARIZATION_REVISION),
@@ -70,10 +70,6 @@ def hub_key() -> str:
     """What CI keys its cache of the hub on: a digest of what of each weight WEIGHTS fetches, so a weight added, or moved
     to another repository, revision or file, is a new key."""
     return hashlib.sha256("\n".join(weights.what for weights in WEIGHTS).encode()).hexdigest()[:16]
-
-
-# The wake words whose models a switch to the wake word loads.
-WAKE_WORDS = (Pretrained("Hey Jarvis"), Pretrained("Hey Mycroft"))
 
 
 @dataclass(frozen=True)
@@ -170,13 +166,13 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
             (httpx.HTTPError, OSError, RevisionResolutionError),
             weights.fetch,
         )
-    for word in WAKE_WORDS:
-        fetching(
-            write,
-            f"the {word.phrase} wake word's models",
-            (Unserved,),
-            partial(asyncio.run, WakeModels(fetches.wake_word, SYSTEM).ensured(word)),
-        )
+    # The models the word hands ships is heard with: openWakeWord's two feature models, fetched, and its own, in the package.
+    fetching(
+        write,
+        f"the {HEY_HANDS.phrase} wake word's models",
+        (Unserved,),
+        partial(asyncio.run, WakeModels(fetches.wake_word, SYSTEM).ensured(HEY_HANDS)),
+    )
     # The runtime the phone's page runs the wake word on, which its page test has the page fetch from hands.
     fetching(
         write,

@@ -653,8 +653,8 @@ def _dead_pid() -> int:
 
 @pytest.fixture(scope="session")
 def models(pytestconfig: pytest.Config) -> Path:
-    """The wake word's models, Hey Jarvis's and Hey Mycroft's, as the run fetched them into pytest's cache, beside Smart
-    Turn in the hub's: every model a switch to the wake word loads."""
+    """openWakeWord's feature models, as the run fetched them into pytest's cache, beside Smart Turn in the hub's and Hey
+    Hands's in the package: every model a switch to the wake word loads."""
     return pytestconfig.stash[RUN].wake_word
 
 
