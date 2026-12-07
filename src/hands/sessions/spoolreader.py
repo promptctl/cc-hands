@@ -2,32 +2,50 @@
 hooks ran, as soon as each is whole.
 
 What a file held as hands started is past: hands was not there to hear it, and it is folded into what hands keeps of
-the session (`Past`), never told as news. What is appended after is live, and each session's is handed on in its own
-order, one record done before the next begins (`Live`), while sessions go on beside each other.
+the session (`catch_up`), never told as news. What is appended after is live, and each session's is handed on in its own
+order, one record done before the next begins (`follow`), while sessions go on beside each other.
 """
 
 import asyncio
 import contextlib
 import os
 import select
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, override
 
-from loguru import logger
-
+from hands.kqueue import directory_watched
 from hands.sessions.payload import Rejected
 from hands.sessions.spool import EVENTS, Position, Spooled, parse_record, read_position, whole_lines, write_position
 
-# A record heard as its hook ran, and when its file was last written as it was read: each is applied before the next.
-type Live = Callable[[Spooled, float], Awaitable[None]]
-# A record spooled before hands started, and when its file was last written as it was read.
-type Past = Callable[[Spooled, float], None]
+
+@dataclass(frozen=True)
+class Torn:
+    """A line of a session's file that is no record: one a killed hook left torn, or one whose payload was no JSON. It is
+    passed, since every record after it is whole."""
+
+    path: Path
+    error: str
+    line: bytes
+
+
+# What one line of a session's file is read as.
+type Read = Spooled | Torn
+# A line heard as its hook ran, and when its file was last written as it was read: each is applied before the next.
+type Live = Callable[[Read, float], Awaitable[None]]
+# A line spooled before hands started, and when its file was last written as it was read.
+type Past = Callable[[Read, float], None]
+
+
+class SpoolGone(Exception):
+    """The spool's directory was removed or moved while hands read it: a hook's next `mkdir` makes another, which nothing
+    here watches, so hands would go on deaf to every session."""
 
 
 class Changes(Protocol):
-    """Each time the spool's directory changed: a file in it began, ended, or was appended to."""
+    """Each time the spool's directory changed: a file in it began, ended, or was appended to. Raises SpoolGone once the
+    directory itself is gone."""
 
     async def changed(self) -> None: ...
 
@@ -38,75 +56,84 @@ class DirectoryChanges(Changes):
     after it is whole, and the directory alone is watched. macOS's, as hands is."""
 
     def __init__(self, directory: Path) -> None:
-        self._directory = os.open(directory, os.O_EVTONLY)
+        self._directory = directory
+        self._descriptor = os.open(directory, os.O_EVTONLY)
         self._queue = select.kqueue()
-        _ = self._queue.control(
-            [
-                select.kevent(
-                    self._directory,
-                    filter=select.KQ_FILTER_VNODE,
-                    flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
-                    fflags=select.KQ_NOTE_WRITE,
-                )
-            ],
-            0,
-        )
+        directory_watched(self._queue, self._descriptor)
         self._loop = asyncio.get_running_loop()
         self._changes = asyncio.Event()
+        self._gone = False
         self._loop.add_reader(self._queue.fileno(), self._heard)
 
     def _heard(self) -> None:
-        _ = self._queue.control(None, 64, 0)
+        for event in self._queue.control(None, 64, 0):
+            self._gone = self._gone or bool(event.fflags & (select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME))
         self._changes.set()
 
     @override
     async def changed(self) -> None:
         await self._changes.wait()
         self._changes.clear()
+        if self._gone:
+            # [LAW:no-silent-failure] said, and the hearing ends with it: a restart reads the spool made since.
+            raise SpoolGone(f"{self._directory} was removed or moved while hands read it")
 
     def close(self) -> None:
         _ = self._loop.remove_reader(self._queue.fileno())
         self._queue.close()
-        os.close(self._directory)
+        os.close(self._descriptor)
+
+
+async def catch_up(spool: Path, past: Past) -> dict[Path, Position]:
+    """Fold every line of every session's file that is whole as this begins, from where it was last read, and mark it
+    read: where each file's reading goes on from."""
+    # [LAW:no-ambient-temporal-coupling] what was there as hands began is past: the bytes each file held when it was
+    # first seen, all folded before anything is heard live.
+    positions: dict[Path, Position] = {}
+    for path in _sizes(spool):
+        try:
+            read, lines, written_at = await asyncio.to_thread(_tail, path, _position(spool, path, past))
+        except FileNotFoundError:
+            # Pruned as hands began.
+            continue
+        for line, _end in lines:
+            past(_parsed(spool, path, line), written_at)
+        positions[path] = read
+        await asyncio.to_thread(write_position, spool, _session(path), read)
+    return positions
 
 
 @dataclass
 class _File:
-    """One session's file, and its size when last seen: its reader is the one task that reads it on."""
+    """One session's file: its size when last seen, and the one task that reads it on."""
 
     size: int
     grown: asyncio.Event
+    reader: "asyncio.Task[None]"
 
 
-async def follow(spool: Path, changes: Changes, past: Past, live: Live, caught_up: asyncio.Event) -> None:
-    """Read every session's file in `spool` on from where it was last read, until cancelled: what each held as this began
-    folded by `past`, `caught_up` set once that is done, and everything after handed to `live`.
+async def follow(spool: Path, changes: Changes, positions: Mapping[Path, Position], live: Live) -> None:
+    """Read every session's file in `spool` on, each from where `positions` says it was read to, or from its start for a
+    file begun since, handing each line to `live`, until cancelled.
 
-    `changes` must be watching `spool` before this is called, so no append between its first look and its first wait
-    goes unseen.
+    `changes` must be watching `spool` before the files were first read, so no append since goes unseen.
     """
-    # [LAW:no-ambient-temporal-coupling] what was there as hands began is past: the bytes each file held when it was
-    # first seen, all folded before anything is heard live.
-    for path, size in _sizes(spool).items():
-        await asyncio.to_thread(_catch_up, spool, path, size, past)
-    caught_up.set()
     files: dict[Path, _File] = {}
-    readers: dict[Path, asyncio.Task[None]] = {}
     try:
         while True:
             present = _sizes(spool)
-            for path in readers.keys() - present.keys():
+            for path in files.keys() - present.keys():
                 # Pruned: the script removed a file a week unwritten.
-                _ = readers.pop(path).cancel()
-                del files[path]
+                _ = files.pop(path).reader.cancel()
             for path, size in present.items():
                 match files.get(path):
                     case None:
-                        file = files[path] = _File(size, asyncio.Event())
-                        readers[path] = asyncio.create_task(
-                            _read(spool, path, file, live), name=f"the reader of {path.name}"
+                        grown = asyncio.Event()
+                        reader = asyncio.create_task(
+                            _read(spool, path, positions.get(path), grown, live), name=f"the reader of {path.name}"
                         )
-                        file.grown.set()
+                        files[path] = _File(size, grown, reader)
+                        grown.set()
                     case file if file.size != size:
                         file.size = size
                         file.grown.set()
@@ -114,23 +141,31 @@ async def follow(spool: Path, changes: Changes, past: Past, live: Live, caught_u
                         pass
             changed = asyncio.ensure_future(changes.changed())
             try:
-                await asyncio.wait({changed, *readers.values()}, return_when=asyncio.FIRST_COMPLETED)
+                _ = await asyncio.wait(
+                    {changed, *(file.reader for file in files.values())}, return_when=asyncio.FIRST_COMPLETED
+                )
             finally:
                 _ = changed.cancel()
-            for reader in readers.values():
-                if reader.done():
+            if changed.done() and not changed.cancelled():
+                changed.result()
+            for file in files.values():
+                if file.reader.done():
                     # [LAW:no-silent-failure] a reader ends only by being cancelled: one that did otherwise is raised.
-                    reader.result()
-                    raise AssertionError(f"{reader.get_name()} ended")
+                    file.reader.result()
+                    raise AssertionError(f"{file.reader.get_name()} ended")
     finally:
-        for reader in readers.values():
-            _ = reader.cancel()
-        await asyncio.gather(*readers.values(), return_exceptions=True)
+        for file in files.values():
+            _ = file.reader.cancel()
+        _ = await asyncio.gather(*(file.reader for file in files.values()), return_exceptions=True)
 
 
 def _sizes(spool: Path) -> dict[Path, int]:
     sizes: dict[Path, int] = {}
-    with os.scandir(spool) as entries:
+    try:
+        listed = os.scandir(spool)
+    except FileNotFoundError as error:
+        raise SpoolGone(f"{spool} was removed or moved while hands read it") from error
+    with listed as entries:
         for entry in entries:
             # A file pruned as it was listed is not there.
             if entry.name.endswith(EVENTS):
@@ -139,77 +174,55 @@ def _sizes(spool: Path) -> dict[Path, int]:
     return sizes
 
 
-def _catch_up(spool: Path, path: Path, size: int, past: Past) -> None:
-    """Fold each record of the file that ends within its first `size` bytes, and mark them read."""
-    session = path.name.removesuffix(EVENTS)
-    try:
-        read, records, written_at = _tail(path, _position(spool, path))
-    except FileNotFoundError:
-        # Pruned as hands began.
-        return
-    folded: Position | None = None
-    for line, end in records:
-        if end > size:
-            break
-        match _parsed(spool, path, line):
-            case None:
-                pass
-            case record:
-                past(record, written_at)
-        folded = Position(read.inode, end)
-    if folded is not None:
-        write_position(spool, session, folded)
-
-
-async def _read(spool: Path, path: Path, file: _File, live: Live) -> None:
-    """Hand each record of the file to `live` as the file grows, one done before the next."""
-    session = path.name.removesuffix(EVENTS)
-    position = _position(spool, path)
+async def _read(spool: Path, path: Path, position: Position | None, grown: asyncio.Event, live: Live) -> None:
+    """Hand each line of the file to `live` as the file grows, one done before the next."""
     while True:
-        await file.grown.wait()
-        file.grown.clear()
+        await grown.wait()
+        grown.clear()
         try:
-            read, records, written_at = await asyncio.to_thread(_tail, path, position)
+            read, lines, written_at = await asyncio.to_thread(_tail, path, position)
         except FileNotFoundError:
             # Pruned before its reader got to it; the follower ends this reader as it sees it gone.
             continue
-        for line, _end in records:
-            match _parsed(spool, path, line):
-                case None:
-                    pass
-                case record:
-                    await live(record, written_at)
+        for line, _end in lines:
+            await live(_parsed(spool, path, line), written_at)
         if read != position:
             position = read
-            await asyncio.to_thread(write_position, spool, session, position)
+            await asyncio.to_thread(write_position, spool, _session(path), position)
 
 
-def _position(spool: Path, path: Path) -> Position | None:
+def _session(path: Path) -> str:
+    return path.name.removesuffix(EVENTS)
+
+
+def _position(spool: Path, path: Path, past: Past) -> Position | None:
     try:
-        return read_position(spool, path.name.removesuffix(EVENTS))
+        return read_position(spool, _session(path))
     except Rejected as error:
-        # [LAW:no-silent-failure] where hands left off is lost, so the file is read again from its start.
-        logger.error(f"cannot read how far {path} was read, so it is read again from its start: {error}")
+        # [LAW:no-silent-failure] where hands left off is lost, so the file is read again from its start, all of it as
+        # past: said as a line of it that could not be read.
+        past(Torn(path, f"how far it was read cannot be read, so it is read again from its start: {error}", b""), 0.0)
         return None
 
 
-def _parsed(spool: Path, path: Path, line: bytes) -> Spooled | None:
+def _parsed(spool: Path, path: Path, line: bytes) -> Read:
     try:
         return parse_record(spool, line)
     except Rejected as error:
-        # [LAW:no-silent-failure] a line a killed hook left torn, or one whose payload was no JSON: said, and passed,
-        # since every record after it is whole.
-        logger.error(f"a record in {path} is unreadable, and is passed: {error}: {line[:200]!r}")
-        return None
+        return Torn(path, str(error), line[:200])
 
 
 def _tail(path: Path, position: Position | None) -> tuple[Position, list[tuple[bytes, int]], float]:
-    """The whole records of the file past `position`, each with where in the file it ends; where they end; and when the
-    file was last written. A file not the one `position` names, or shorter than it, is read from its start."""
+    """The whole lines of the file past `position`, each with where in the file it ends; where they end; and when the
+    file was last written. A file not the one `position` names, a pruned file begun again by its session's next hook, is
+    read from its start."""
     with path.open("rb") as file:
         stat = os.fstat(file.fileno())
         offset = position.offset if position is not None and position.inode == stat.st_ino else 0
-        offset = offset if offset <= stat.st_size else 0
+        if offset > stat.st_size:
+            # [LAW:no-silent-failure] the script only appends, and a pruned file is begun again as another: a file cut
+            # short in place is one something else wrote, and what of it hands has heard is not known.
+            raise ValueError(f"{path} is {stat.st_size} bytes, shorter than the {offset} hands read of it")
         _ = file.seek(offset)
         lines, taken = whole_lines(file.read())
     return Position(stat.st_ino, offset + taken), [(line, offset + end) for line, end in lines], stat.st_mtime

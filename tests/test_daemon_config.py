@@ -8,7 +8,7 @@ import re
 import shutil
 import tempfile
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -62,10 +62,12 @@ from hands.voice.wakeword import HEY_HANDS, Word
 HOME = Home(Path("/Users/someone/.hands"))
 
 
-def caught_up() -> asyncio.Event:
+def caught_up() -> Callable[[], Awaitable[None]]:
     """The spool's hearing, already caught up on what the spool held as the run began."""
-    caught = asyncio.Event()
-    caught.set()
+
+    async def caught() -> None:
+        return None
+
     return caught
 
 

@@ -284,8 +284,10 @@ class Deltas:
     async def snapshot(self, session: SessionId, cwd: Path) -> None:
         """Take the baseline of where the repository stands, before the turn has had the chance to change anything in it.
 
-        Awaited while the prompt's hook waits, which is what makes it a baseline of the turn's beginning rather
-        than of some moment inside it — and why all of it together is given less than that hook can afford.
+        Awaited as the prompt's hook is heard. The brain's prompt hook waits on it, which makes it a baseline of the
+        turn's beginning rather than of some moment inside it; a working session's hook returns as it spools, so its
+        turn can be under way as this reads, and a baseline that takes long holds more of that turn's own changes
+        (promptctl-sessions-iwpa.jzl).
 
         A capture under way is the end of a turn before this one still being read, and this turn is about to begin
         changing the repository it reads. So the baseline waits beside every capture under way, under its one deadline,
@@ -322,8 +324,8 @@ class Deltas:
         seconds, by which time the session may have begun another turn and changed more, and the delta would
         then hold two turns' work and be told as one [LAW:no-ambient-temporal-coupling].
 
-        Nothing is awaited here, and that is the point: this runs while a Stop hook waits on the daemon, and
-        the effect queued after it is the one that has the turn spoken at all. A reading that is slow, that
+        Nothing is awaited here, and that is the point: this runs as a Stop is decided, which the brain's Stop hook
+        waits on, and the effect queued after it is the one that has the turn spoken at all. A reading that is slow, that
         fails, or whose hook gives up and has its handler cancelled must cost the turn its delta and never
         its telling [LAW:no-silent-failure].
         """
@@ -750,7 +752,7 @@ class Deltas:
         The repository's own index is copied rather than started from nothing, and only copied: it carries what
         git already knows about every file, so a snapshot re-reads what changed instead of every file there is.
         Measured on a repository of 20,000 files: 0.105 s copied against 1.409 s from nothing, and this is
-        taken while a prompt's hook waits on it.
+        taken as a prompt is heard, while its turn may already be at work.
         """
         with tempfile.TemporaryDirectory(prefix="hands-index-") as scratch:
             index = Path(scratch) / "index"

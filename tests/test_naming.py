@@ -10,6 +10,7 @@ from hands.core.session import Membership, SessionId
 from hands.sessions.audit import Entry
 from hands.sessions.names import Due, Finished, Names
 from hands.sessions.spool import title
+from hands.sessions.transcript import Held
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice.naming import NAME_ASKED, Judged, NotAName, asked, judge, parsed
@@ -134,7 +135,8 @@ async def test_a_later_name_replaces_one_not_yet_given(tmp_path: Path) -> None:
     await judged(transcript(tmp_path), "second idea", names)
     assert names.pending(SID) == Due("second idea", None)
     # The one left for the session's next prompt is the later.
-    assert json.loads(title(tmp_path / "spool", SID).read_text())["hookSpecificOutput"]["sessionTitle"] == "second idea"
+    _through, offered = title(tmp_path / "spool", SID).read_text().splitlines()
+    assert json.loads(offered)["hookSpecificOutput"]["sessionTitle"] == "second idea"
 
 
 async def test_a_name_decided_and_not_yet_given_is_the_one_judged_and_kept(tmp_path: Path) -> None:
@@ -172,7 +174,7 @@ async def test_a_name_longer_than_three_words_the_session_already_has_is_kept(tm
 
 async def test_the_model_is_shown_the_names_of_the_other_sessions_in_the_project_only(tmp_path: Path) -> None:
     names = Names(tmp_path / "spool")
-    names.rename(SessionId("s3"), "hook tests", None)
+    names.rename(SessionId("s3"), "hook tests", Held(None, 0))
     beside = (
         member(transcript(tmp_path, "naming fix", file="s2.jsonl"), "s2"),
         member(transcript(tmp_path, file="s3.jsonl"), "s3"),

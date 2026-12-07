@@ -146,19 +146,12 @@ async def serve_host(
     reporter = Reporter(sessions, changed, clock, SWEEP_SECONDS)
     async with AsyncExitStack() as held:
         hearing = Hearing(processes, home, sessions, Unnamed(), record, reader, lambda: undelivered(delivering.now))
-        caught_up = asyncio.Event()
-        hearing_task = asyncio.create_task(hear(home, hearing, None, caught_up), name="the spool's hearing")
-        _ = held.push_async_callback(cancel_and_wait, hearing_task)
+        following = hear(home, hearing)
+        _ = held.push_async_callback(cancel_and_wait, following.task)
         # [LAW:no-ambient-temporal-coupling] every session with a file and a running process is attached before the
         # first snapshot is taken, so the hub is never told a host has none of the sessions it has: the files the spool
         # held as this began are kept first.
-        caught = asyncio.ensure_future(caught_up.wait())
-        _ = await asyncio.wait({caught, hearing_task}, return_when=asyncio.FIRST_COMPLETED)
-        _ = caught.cancel()
-        if hearing_task.done():
-            # [LAW:no-silent-failure] it ends only by being cancelled.
-            hearing_task.result()
-            raise AssertionError("the spool's hearing ended")
+        await following.caught_up()
         await sweep(processes, home, sessions, frozenset())
         client = aiohttp.ClientSession()
         _ = held.push_async_callback(client.close)
@@ -171,7 +164,7 @@ async def serve_host(
                 ),
                 name="the heartbeat",
             ),
-            hearing_task,
+            following.task,
             *keeping(processes, home, sessions, reader),
             asyncio.create_task(
                 keep_reporting(partial(connect, clock, client, joined), reporter, delivering, clock, record),

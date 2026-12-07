@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from conftest import new_sessions, patiently
 from loguru import logger
-from spooled import Listening, Waiting, listening
+from spooled import Listening, Waiting, append, listening, record
 from test_narrator import rendered
 
 from hands.core.effects import Allow, Asking, Heard, HookReply, Narrate, Withdraw
@@ -163,6 +163,28 @@ async def test_a_permission_request_held_is_one_event_saying_what_it_was_answere
         await heard.kill(closed)
         await heard.until(lambda: len(held()) >= 2)
     assert [(entry.outcome, entry.facts.get("decided")) for entry in held()] == [("ok", Allow()), ("cancelled", None)]
+
+
+async def test_a_request_read_with_its_hook_s_going_holds_nothing_and_says_it_was_cancelled(
+    home: Home, clock: VirtualClock
+) -> None:
+    recorded: list[Entry] = []
+
+    def held() -> list[WideEvent]:
+        return [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "permission"]
+
+    async with listening(home, new_sessions(clock=clock), record=recorded.append) as heard:
+        _ = await heard.hook(START)
+        _ = await heard.hook(PROMPT)
+        await heard.sessions.apply(StatusReported(SID, BUSY, at=0.0))
+        waiting = Waiting.made(home, SID)
+        waiting.gone()
+        # The user pressed Esc as the dialog came up: the request and what the hook's TERM trap wrote are read in one
+        # go, the second heard before anything has waited on the first.
+        append(home, SID, record(ASK, waiting), waiting.unheard())
+        await heard.until(lambda: len(held()) >= 1)
+        assert not still_held(heard.sessions)
+    assert [(entry.outcome, entry.facts.get("decided")) for entry in held()] == [("cancelled", None)]
 
 
 async def test_voice_answers_to_a_question_are_what_the_waiting_hook_prints_in_its_input(

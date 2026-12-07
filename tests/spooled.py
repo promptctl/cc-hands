@@ -4,6 +4,7 @@ file removed once it is in, which is the change that wakes hands."""
 
 import asyncio
 import fcntl
+import itertools
 import json
 import os
 import sys
@@ -18,7 +19,7 @@ from fakeprocesses import FakeProcesses, Running, processes
 from hands.sessions.audit import Entry, Record
 from hands.sessions.hearing import Hearing, hear
 from hands.sessions.home import Home
-from hands.sessions.names import Names, Naming, Unnamed
+from hands.sessions.names import Naming, Unnamed
 from hands.sessions.processes import Processes
 from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
@@ -35,15 +36,19 @@ def running() -> FakeProcesses:
     return processes(Running(CLAUDE))
 
 
-def append(home: Home, session: str, record: Mapping[str, object]) -> None:
-    """One record appended to the session's file as the script appends it: a newline either side, staged in the spool
-    and removed once it is in."""
+def append(home: Home, session: str, *records: Mapping[str, object]) -> None:
+    """Records appended to the session's file as the script appends one: a newline either side, staged in the spool
+    and removed once it is in. Several are appended at once, so hands reads them together."""
     home.spool.mkdir(parents=True, exist_ok=True)
     staged = home.spool / f".{os.getpid()}.line"
-    _ = staged.write_text(f"\n{json.dumps(record)}\n")
+    _ = staged.write_text("".join(f"\n{json.dumps(record)}\n" for record in records))
     with (home.spool / f"{session}{EVENTS}").open("a") as events:
         _ = events.write(staged.read_text())
     staged.unlink()
+
+
+# The number of each FIFO made here, as the script's pid names its own.
+_FIFOS = itertools.count()
 
 
 @dataclass
@@ -60,7 +65,8 @@ class Waiting:
     def made(cls, home: Home, session: str) -> "Waiting":
         """A FIFO made in the spool and opened, as the script makes one before it spools its request."""
         home.spool.mkdir(parents=True, exist_ok=True)
-        fifo = home.spool / f"{session}.{len(list(home.spool.glob(f'*{REPLIES}')))}{REPLIES}"
+        # Named apart from every other, as the script's is by its pid: never one a hook still waits on.
+        fifo = home.spool / f"{session}.{next(_FIFOS)}{REPLIES}"
         os.mkfifo(fifo)
         return cls(home, session, fifo, os.open(fifo, os.O_RDWR | os.O_NONBLOCK))
 
@@ -86,11 +92,25 @@ class Waiting:
     def kill(self) -> None:
         """Killed as Claude Code kills it at an Esc, or as its session exits: its TERM trap spools that it went unheard."""
         self._gone()
-        append(self.home, self.session, {"unheard": self.reply.name})
+        append(self.home, self.session, self.unheard())
+
+    def unheard(self) -> Mapping[str, object]:
+        """The record its TERM trap spools as it is killed."""
+        return {"unheard": self.reply.name}
+
+    def gone(self) -> None:
+        """Gone without a word of its own yet: its FIFO closed and removed, as its TERM trap leaves it."""
+        self._gone()
 
     def _gone(self) -> None:
         os.close(self.descriptor)
         self.reply.unlink(missing_ok=True)
+
+
+def record(payload: Mapping[str, object], waiting: Waiting | None, pid: int = CLAUDE) -> Mapping[str, object]:
+    """The record the script spools for a hook, `waiting` its PermissionRequest's FIFO."""
+    reply = None if waiting is None else waiting.reply.name
+    return {"pid": pid, "fritter": None, "reply": reply, "title": None, "hook": payload}
 
 
 def spool(
@@ -99,14 +119,15 @@ def spool(
     *,
     pid: int = CLAUDE,
     fritter: str | None = None,
-    given: Mapping[str, object] | None = None,
+    title: Mapping[str, object] | None = None,
 ) -> Waiting | None:
     """Spool one hook as the script does: a PermissionRequest's FIFO made and opened before its request is written, and
-    returned waiting on it; None for every other hook, which waits on nothing."""
+    returned waiting on it; None for every other hook, which waits on nothing. `title` is what a prompt hook did with a
+    name hands left for it, as the script writes it."""
     session = str(payload["session_id"])
     waiting = Waiting.made(home, session) if payload["hook_event_name"] == "PermissionRequest" else None
     reply = None if waiting is None else waiting.reply.name
-    append(home, session, {"pid": pid, "fritter": fritter, "reply": reply, "given": given, "hook": payload})
+    append(home, session, {"pid": pid, "fritter": fritter, "reply": reply, "title": title, "hook": payload})
     return waiting
 
 
@@ -135,11 +156,11 @@ class Listening:
         *,
         pid: int = CLAUDE,
         fritter: str | None = None,
-        given: Mapping[str, object] | None = None,
+        title: Mapping[str, object] | None = None,
     ) -> Waiting | None:
         """Spool one hook, and return once hands has heard it."""
         before = self.heard()
-        waiting = spool(self.home, payload, pid=pid, fritter=fritter, given=given)
+        waiting = spool(self.home, payload, pid=pid, fritter=fritter, title=title)
         await self.until(lambda: self.heard() > before)
         return waiting
 
@@ -175,25 +196,21 @@ async def listening(
         record(entry)
         recording.set()
 
-    naming = names if names is not None else Unnamed()
-    hearing = Hearing(
-        processes if processes is not None else running(),
+    following = hear(
         home,
-        sessions,
-        naming,
-        both,
-        Reader(sessions, Tails(sessions), sessions.apply),
-        undelivered,
+        Hearing(
+            processes if processes is not None else running(),
+            home,
+            sessions,
+            names if names is not None else Unnamed(),
+            both,
+            Reader(sessions, Tails(sessions), sessions.apply),
+            undelivered,
+        ),
     )
-    caught_up = asyncio.Event()
-    task = asyncio.create_task(hear(home, hearing, naming if isinstance(naming, Names) else None, caught_up))
     try:
-        caught = asyncio.ensure_future(caught_up.wait())
-        _ = await asyncio.wait({caught, task}, return_when=asyncio.FIRST_COMPLETED)
-        _ = caught.cancel()
-        if task.done():
-            task.result()
+        await following.caught_up()
         yield Listening(home, sessions, recorded, recording)
     finally:
-        _ = task.cancel()
-        _ = await asyncio.gather(task, return_exceptions=True)
+        _ = following.task.cancel()
+        _ = await asyncio.gather(following.task, return_exceptions=True)

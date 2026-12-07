@@ -61,10 +61,13 @@ def record_hook(processes: Processes, home: Home, event: str, heard: Membership,
 
 
 def write_membership(home: Home, membership: Membership, written_at: float) -> None:
-    """Write the session's file, its modification time `written_at`: when the hook it is read from was spooled, or after.
+    """Write the session's file, its modification time `written_at`: when the session's spool file was last written as
+    the hook was read from it, which is when the hook was spooled, or after.
 
     [LAW:one-source-of-truth] the time is the spool's, not this write's: a session read back after hands was down is
     judged by when its process last spoke, so a pid since reused by a later process is never taken for it (`running`).
+    An earlier hook of the file is stamped later than it spoke, and a later hook of the same file rewrites the same
+    membership file, so what stands is the session as its newest hook names it, stamped when that hook spoke or after.
     """
     path = home.membership(membership.id)
     path.parent.mkdir(parents=True, exist_ok=True)

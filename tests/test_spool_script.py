@@ -16,7 +16,19 @@ from hands.core.session import SessionId
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import OVERVIEW
 from hands.sessions.payload import Rejected
-from hands.sessions.spool import KEPT_DAYS, Heard, Unheard, answer, offer_title, parse_record, title, whole_lines
+from hands.sessions.spool import (
+    KEPT_DAYS,
+    UNNAMED,
+    Heard,
+    TitleGiven,
+    TitleWithheld,
+    Unheard,
+    answer,
+    offer_title,
+    parse_record,
+    title,
+    whole_lines,
+)
 from hands.sessions.spoolreader import DirectoryChanges
 
 pytestmark = pytest.mark.outside
@@ -77,7 +89,7 @@ async def test_a_hook_spools_its_payload_whole_with_its_claude_process_and_retur
     [record] = records(home)
     assert isinstance(record, Heard)
     # The script's parent: the claude process, as Claude Code spawns it; here, this test.
-    assert (record.pid, record.fritter, record.reply, record.given, dict(record.hook.fields)) == (
+    assert (record.pid, record.fritter, record.reply, record.title, dict(record.hook.fields)) == (
         os.getpid(),
         None,
         None,
@@ -107,19 +119,82 @@ async def test_the_fritter_wrapping_the_session_is_recorded_whatever_its_path_ho
     ]
 
 
-async def test_a_session_id_that_could_name_a_path_outside_the_spool_is_spooled_apart(home: Home) -> None:
-    assert await run(home, {**PROMPT, "session_id": "../../escape"}) == (0, "", "")
-    assert [path.name for path in home.spool.iterdir()] == ["_unnamed.jsonl"]
+@pytest.mark.parametrize("session", ["../../escape", "has_underscore"])
+async def test_a_session_id_hands_would_refuse_is_spooled_apart(home: Home, session: str) -> None:
+    assert await run(home, {**PROMPT, "session_id": session}) == (0, "", "")
+    assert [path.name for path in home.spool.iterdir()] == [f"{UNNAMED}.jsonl"]
+    [record] = records(home, UNNAMED)
+    assert isinstance(record, Heard)
+    with pytest.raises(Rejected):
+        _ = record.hook.session_id()
 
 
-async def test_a_name_left_for_the_session_is_given_at_its_next_prompt_once_and_said_in_its_record(home: Home) -> None:
-    named = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "sessionTitle": "naming fix"}}
-    offer_title(home.spool, SessionId(SID), named)
-    code, stdout, stderr = await run(home, PROMPT)
-    assert (code, json.loads(stdout), stderr) == (0, named, "")
+async def test_a_fritter_address_holding_a_line_break_is_no_address(home: Home) -> None:
+    assert await run(home, PROMPT, {"FRITTER_SOCKET": "/tmp/a\nb.sock"}) == (0, "", "")
+    assert [record.fritter for record in records(home) if isinstance(record, Heard)] == [None]
+
+
+NAMED = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "sessionTitle": "naming fix"}}
+
+
+def decided(home: Home, tmp_path: Path) -> dict[str, object]:
+    """A prompt whose transcript is `tmp_path`/t.jsonl, a name hands decided against all of it waiting for it."""
+    transcript = tmp_path / "t.jsonl"
+    _ = transcript.write_text('{"type":"user","message":{"content":"hi"}}\n')
+    offer_title(home.spool, SessionId(SID), NAMED, transcript.stat().st_size)
+    return {**PROMPT, "transcript_path": str(transcript)}
+
+
+async def test_a_name_left_for_the_session_is_given_at_its_next_prompt_once_and_said_in_its_record(
+    home: Home, tmp_path: Path
+) -> None:
+    prompt = decided(home, tmp_path)
+    code, stdout, stderr = await run(home, prompt)
+    assert (code, json.loads(stdout), stderr) == (0, NAMED, "")
     assert not title(home.spool, SessionId(SID)).exists()
-    assert await run(home, {**PROMPT, "prompt_id": "p2"}) == (0, "", "")
-    assert [record.given for record in records(home) if isinstance(record, Heard)] == [named, None]
+    assert await run(home, {**prompt, "prompt_id": "p2"}) == (0, "", "")
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleGiven(NAMED), None]
+
+
+def renamed(transcript: Path) -> None:
+    """The user's /rename, after hands decided its name against the transcript as it was."""
+    with transcript.open("a") as appended:
+        _ = appended.write('{"type":"custom-title","customTitle":"my thing","sessionId":"s"}\n')
+
+
+async def test_a_name_left_for_the_session_is_held_back_over_a_rename_made_since(home: Home, tmp_path: Path) -> None:
+    prompt = decided(home, tmp_path)
+    renamed(Path(str(prompt["transcript_path"])))
+    assert await run(home, prompt) == (0, "", "")
+    assert not title(home.spool, SessionId(SID)).exists()
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleWithheld(NAMED)]
+
+
+async def test_a_name_left_for_the_session_is_held_back_where_its_transcript_cannot_be_read(home: Home) -> None:
+    offer_title(home.spool, SessionId(SID), NAMED, 0)
+    assert await run(home, PROMPT) == (0, "", "")
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleWithheld(NAMED)]
+
+
+async def test_a_relative_home_spools_nothing_and_makes_nothing_where_the_session_works(tmp_path: Path) -> None:
+    home = Home(tmp_path / ".hands")
+    process = await asyncio.create_subprocess_exec(
+        *[argument.replace("${CLAUDE_PLUGIN_ROOT}", str(PLUGIN)) for argument in hook_argv("UserPromptSubmit")],
+        env=environment(home, {"HANDS_HOME": "relhome"}),
+        cwd=tmp_path,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await process.communicate(json.dumps(PROMPT, separators=(",", ":")).encode())
+    assert (process.returncode, stdout, stderr) == (0, b"", b"")
+    assert await asyncio.to_thread(os.listdir, tmp_path) == []
+
+
+async def test_a_home_named_from_the_user_s_home_is_found_there(tmp_path: Path) -> None:
+    home = Home(tmp_path / "hh")
+    assert await run(home, PROMPT, {"HANDS_HOME": "~/hh"}) == (0, "", "")
+    assert [path.name for path in home.spool.iterdir()] == [f"{SID}.jsonl"]
 
 
 async def test_a_permission_request_waits_for_hands_answer_and_prints_it(home: Home) -> None:

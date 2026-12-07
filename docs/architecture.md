@@ -540,7 +540,9 @@ with the running turn's `prompt_id` and leaves the status as it was, so it is in
 the turn it names. Claude Code gives a prompt an id of its own only at its prompt, so a
 prompt under another id means the open turn is over, even when the `idle` between them
 was set and set again inside one status read (93 ms apart): that turn is told,
-compared while the new prompt's hook holds Claude Code, and the new turn is baselined. Any
+compared as the new prompt's hook is heard, and the new turn is baselined. Only the
+brain's prompt hook holds Claude Code meanwhile; a working session's returns as it
+spools, so its new turn can have begun first (promptctl-sessions-iwpa.jzl). Any
 other id a record carries while a turn is open is a flush's, taken seconds before Claude
 answers under it, and joins the ids the turn goes by. A `Stop` carries
 the `prompt_id` of the turn it ends, which is how that turn is found in the tail, and it
@@ -965,7 +967,7 @@ untracked file, and the file a code generator just wrote is exactly what a turn 
 able to name; it also touches the repository's index to do its work. The index is
 copied rather than started from nothing because it carries what git already knows about
 every file: 0.105 s against 1.409 s on a repository of 20,000 files, and this is taken
-while a prompt's hook waits on it `[LAW:carrying-cost]`. The one baseline left behind is one
+as a prompt is heard, while its turn may already be at work `[LAW:carrying-cost]`. The one baseline left behind is one
 unreferenced object per content git has not stored already, which its own housekeeping
 collects. Content is what git names an object by, so a file that does not change costs
 its size once however many turns read it: measured at 1.6 MB the first time two hundred

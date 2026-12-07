@@ -30,7 +30,7 @@ from hands.sessions.payload import Payload, Rejected
 # Records are written without spaces, so this finds every title record cheaply.
 # It also finds a nested object with that type inside another record, so a
 # candidate counts only when the record's own type is the title.
-_CUSTOM_TITLE_RECORD = b'"type":"custom-title"'
+CUSTOM_TITLE_RECORD = b'"type":"custom-title"'
 
 
 def session_name(transcript: Path) -> str | None:
@@ -39,9 +39,24 @@ def session_name(transcript: Path) -> str | None:
 
     Claude Code's own ai-title is not a name: it runs to twenty-five words and the user never sees it.
     """
-    match Titles().name(transcript):
+    return held_name(transcript).name
+
+
+@dataclass(frozen=True)
+class Held:
+    """The newest name a session was given, None before it has one, and how far into its transcript that was read: to
+    the end of its last whole record, so a name set after is in a record past `through`."""
+
+    name: str | None
+    through: int
+
+
+def held_name(transcript: Path) -> Held:
+    """As `session_name`, with how far the transcript was read to say it."""
+    titles = Titles()
+    match titles.name(transcript):
         case NameRead(name=name, unread=()):
-            return name
+            return Held(name, titles.through(transcript))
         case NameRead(unread=unread):
             raise Rejected("; ".join(unread))
 
@@ -73,6 +88,10 @@ class Titles:
     def __init__(self) -> None:
         self._titled: dict[Path, _Titled] = {}
 
+    def through(self, transcript: Path) -> int:
+        """How far the transcript has been read: to the end of its last whole record."""
+        return self._titled.get(transcript, _Titled(0, None)).read
+
     def name(self, transcript: Path) -> NameRead:
         """As `session_name`, with each name record that cannot be read said once, in the read that goes past it."""
         titled = self._titled.get(transcript, _Titled(0, None))
@@ -96,7 +115,7 @@ class Titles:
         name = titled.name
         unread: list[str] = []
         for line in complete:
-            if _CUSTOM_TITLE_RECORD in line:
+            if CUSTOM_TITLE_RECORD in line:
                 try:
                     record = Payload.parse(line)
                     if record.text("type") == "custom-title":

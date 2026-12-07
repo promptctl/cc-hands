@@ -149,15 +149,18 @@ class Home:
 # [LAW:one-source-of-truth] the one variable of hands' own that is read: the start's preflight leaves it, and only it,
 # among the `HANDS_*` variables it refuses.
 HOME_VARIABLE = "HANDS_HOME"
+# Where the home is without it, in the user's own home directory.
+DEFAULT_HOME = ".hands"
 
 
 def default_home(environment: Mapping[str, str]) -> Home:
     """HANDS_HOME, or ~/.hands: what the plugin's attention skill, which Claude Code runs with no arguments of hands', finds
-    as the CLI does. The plugin's hook script names the same default in sh (hands.sessions.hookconfig.script)."""
+    as the CLI does. The plugin's hook script is rendered from the same names, and refuses what this refuses
+    (hands.sessions.hookconfig.script)."""
     # [LAW:one-source-of-truth] the one place the default is named in Python; the CLI's --home and the skill both start here.
     # HANDS_HOME is no setting but where the settings are: the one thing a process started by Claude Code, with no
     # arguments of hands', can be told.
-    root = Path(environment.get(HOME_VARIABLE) or Path.home() / ".hands").expanduser()
+    root = Path(environment.get(HOME_VARIABLE) or Path.home() / DEFAULT_HOME).expanduser()
     # [LAW:parse-dont-validate] a hook runs in its session's directory, so a relative home would be a different
     # home in every project; it is refused here, where every reader of the home gets it.
     if not root.is_absolute():

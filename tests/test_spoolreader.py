@@ -16,17 +16,19 @@ from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import Pid
 from hands.sessions.spool import (
     Heard,
-    Spooled,
+    Position,
+    TitleGiven,
+    TitleWithheld,
     Unheard,
     answer,
     offer_title,
     parse_record,
     title,
     whole_lines,
-    withdraw_title,
     withdraw_titles,
+    write_position,
 )
-from hands.sessions.spoolreader import Changes, DirectoryChanges, follow
+from hands.sessions.spoolreader import Changes, DirectoryChanges, Read, SpoolGone, Torn, catch_up, follow
 
 SID = "0f1e2d3c-aaaa-bbbb-cccc-000000000003"
 
@@ -34,7 +36,7 @@ SID = "0f1e2d3c-aaaa-bbbb-cccc-000000000003"
 def record(n: int) -> bytes:
     return (
         b"\n"
-        + json.dumps({"pid": 4242, "fritter": None, "reply": None, "given": None, "hook": {"n": n}}).encode()
+        + json.dumps({"pid": 4242, "fritter": None, "reply": None, "title": None, "hook": {"n": n}}).encode()
         + b"\n"
     )
 
@@ -64,11 +66,11 @@ class Following:
         self.live: list[object] = []
         self._heard = asyncio.Event()
 
-    def fold(self, spooled: Spooled, _at: float) -> None:
-        self.past.append(_number(spooled))
+    def fold(self, read: Read, _at: float) -> None:
+        self.past.append(_number(read))
 
-    async def hear(self, spooled: Spooled, _at: float) -> None:
-        self.live.append(_number(spooled))
+    async def hear(self, read: Read, _at: float) -> None:
+        self.live.append(_number(read))
         self._heard.set()
 
     def append(self, data: bytes, session: str = SID) -> None:
@@ -82,26 +84,22 @@ class Following:
             self._heard.clear()
 
 
-def _number(spooled: Spooled) -> object:
-    match spooled:
+def _number(read: Read) -> object:
+    match read:
         case Heard(hook=hook):
             return hook.fields["n"]
         case Unheard(reply=reply):
             return reply.name
+        case Torn():
+            return "torn"
 
 
 @asynccontextmanager
 async def following(spool: Path) -> AsyncGenerator[Following]:
     await asyncio.to_thread(spool.mkdir, exist_ok=True)
     reading = Following(spool)
-    caught_up = asyncio.Event()
-    task = asyncio.create_task(follow(spool, reading.changes, reading.fold, reading.hear, caught_up))
+    task = asyncio.create_task(follow(spool, reading.changes, await catch_up(spool, reading.fold), reading.hear))
     try:
-        caught = asyncio.ensure_future(caught_up.wait())
-        _ = await asyncio.wait({caught, task}, return_when=asyncio.FIRST_COMPLETED)
-        _ = caught.cancel()
-        if task.done():
-            task.result()
         yield reading
     finally:
         _ = task.cancel()
@@ -167,25 +165,54 @@ async def test_a_pruned_file_begun_again_by_its_session_is_read_from_its_start(t
     assert reading.live == [1, 2, 3]
 
 
-async def test_a_line_that_is_no_record_is_passed(tmp_path: Path) -> None:
+async def test_a_line_that_is_no_record_is_handed_on_as_torn_and_the_next_is_read(tmp_path: Path) -> None:
     async with following(tmp_path) as reading:
         reading.append(b'\n{"pid": 4242, "hook": {"n"' + record(2))
+        await reading.heard(2)
+    assert reading.live == ["torn", 2]
+
+
+async def test_a_position_that_cannot_be_read_is_folded_as_torn_and_the_file_read_again_as_past(tmp_path: Path) -> None:
+    _ = (tmp_path / f"{SID}.jsonl").write_bytes(record(1) + record(2))
+    _ = (tmp_path / f"{SID}.read").write_text("{not json")
+    async with following(tmp_path) as reading:
+        # Never told as news: what was there as hands began is past, however far hands had heard of it.
+        reading.append(record(3))
         await reading.heard(1)
-    assert reading.live == [2]
+    assert (reading.past, reading.live) == (["torn", 1, 2], [3])
+
+
+async def test_a_file_shorter_than_what_was_read_of_it_ends_the_reading_with_why(tmp_path: Path) -> None:
+    events = tmp_path / f"{SID}.jsonl"
+    _ = events.write_bytes(record(1))
+    write_position(tmp_path, SID, Position(events.stat().st_ino, 500))
+    with pytest.raises(ValueError, match="shorter than the 500 hands read of it"):
+        _ = await catch_up(tmp_path, lambda _read, _at: None)
 
 
 async def test_a_reader_that_fails_ends_the_follower_with_its_error(tmp_path: Path) -> None:
-    async def fails(_spooled: Spooled, _at: float) -> None:
+    async def fails(_read: Read, _at: float) -> None:
         raise RuntimeError("the hearing broke")
 
     changes = Woken()
-    caught_up = asyncio.Event()
-    task = asyncio.create_task(follow(tmp_path, changes, lambda _s, _a: None, fails, caught_up))
-    await caught_up.wait()
+    task = asyncio.create_task(follow(tmp_path, changes, {}, fails))
     await asyncio.to_thread((tmp_path / f"{SID}.jsonl").write_bytes, record(1))
     changes.wake()
     with pytest.raises(RuntimeError, match="the hearing broke"):
         await task
+
+
+async def test_a_spool_directory_removed_while_it_is_read_ends_the_reading(tmp_path: Path) -> None:
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    changes = DirectoryChanges(spool)
+    try:
+        task = asyncio.create_task(follow(spool, changes, {}, Following(spool).hear))
+        spool.rmdir()
+        with pytest.raises(SpoolGone):
+            await task
+    finally:
+        changes.close()
 
 
 async def test_the_directory_is_heard_to_change_as_a_record_s_staged_file_is_removed(tmp_path: Path) -> None:
@@ -204,14 +231,18 @@ def test_whole_lines_are_those_with_their_newline_and_blank_ones_are_none() -> N
     assert whole_lines(b"") == ([], 0)
 
 
-def test_a_record_names_its_hook_s_process_fritter_reply_and_the_name_it_gave(tmp_path: Path) -> None:
+def test_a_record_names_its_hook_s_process_fritter_reply_and_what_it_did_with_a_name(tmp_path: Path) -> None:
     named = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "sessionTitle": "x"}}
     line = json.dumps(
-        {"pid": 4242, "fritter": "/tmp/f.sock", "reply": f"{SID}.7.reply", "given": named, "hook": {"a": 1}}
+        {"pid": 4242, "fritter": "/tmp/f.sock", "reply": f"{SID}.7.reply", "title": {"given": named}, "hook": {"a": 1}}
     )
     assert parse_record(tmp_path, line.encode()) == Heard(
-        Pid(4242), Path("/tmp/f.sock"), tmp_path / f"{SID}.7.reply", named, Payload({"a": 1})
+        Pid(4242), Path("/tmp/f.sock"), tmp_path / f"{SID}.7.reply", TitleGiven(named), Payload({"a": 1})
     )
+    withheld = json.dumps({"pid": 4242, "fritter": None, "reply": None, "title": {"withheld": named}, "hook": {}})
+    parsed = parse_record(tmp_path, withheld.encode())
+    assert isinstance(parsed, Heard)
+    assert parsed.title == TitleWithheld(named)
     assert parse_record(tmp_path, b'{"unheard": "s.7.reply"}') == Unheard(tmp_path / "s.7.reply")
 
 
@@ -219,11 +250,18 @@ def test_a_record_names_its_hook_s_process_fritter_reply_and_the_name_it_gave(tm
     "line",
     [
         b'{"pid": 4242, "hook": {"a"',
-        b'{"pid": 0, "fritter": null, "reply": null, "given": null, "hook": {}}',
-        b'{"pid": 1, "fritter": null, "reply": "../../etc/x.reply", "given": null, "hook": {}}',
-        b'{"pid": 1, "fritter": null, "reply": "a.fifo", "given": null, "hook": {}}',
+        b'{"pid": 0, "fritter": null, "reply": null, "title": null, "hook": {}}',
+        b'{"pid": 1, "fritter": null, "reply": "../../etc/x.reply", "title": null, "hook": {}}',
+        b'{"pid": 1, "fritter": null, "reply": "a.fifo", "title": null, "hook": {}}',
+        b'{"pid": 1, "fritter": null, "reply": null, "title": {"printed": {}}, "hook": {}}',
     ],
-    ids=["torn", "no process", "a reply outside the spool", "a reply that is no fifo"],
+    ids=[
+        "torn",
+        "no process",
+        "a reply outside the spool",
+        "a reply that is no fifo",
+        "a title neither given nor held",
+    ],
 )
 def test_a_line_that_is_no_record_is_refused(tmp_path: Path, line: bytes) -> None:
     with pytest.raises(Rejected):
@@ -231,7 +269,7 @@ def test_a_line_that_is_no_record_is_refused(tmp_path: Path, line: bytes) -> Non
 
 
 def test_an_empty_fritter_address_is_no_address(tmp_path: Path) -> None:
-    line = b'{"pid": 1, "fritter": "", "reply": null, "given": null, "hook": {}}'
+    line = b'{"pid": 1, "fritter": "", "reply": null, "title": null, "hook": {}}'
     spooled = parse_record(tmp_path, line)
     assert isinstance(spooled, Heard)
     assert spooled.fritter is None
@@ -261,13 +299,12 @@ def test_an_answer_to_a_hook_that_is_gone_reaches_nothing(tmp_path: Path) -> Non
     assert not answer(fifo, {"behavior": "allow"})
 
 
-def test_a_name_left_for_a_prompt_is_taken_back_alone_or_with_every_other(tmp_path: Path) -> None:
+def test_a_name_left_for_a_prompt_says_how_far_its_transcript_was_read_and_every_one_is_taken_back(
+    tmp_path: Path,
+) -> None:
     session, other = SessionId(SID), SessionId("0f1e2d3c-aaaa-bbbb-cccc-0000000000f0")
-    offer_title(tmp_path, session, {"sessionTitle": "a"})
-    assert json.loads(title(tmp_path, session).read_text()) == {"sessionTitle": "a"}
-    withdraw_title(tmp_path, session)
-    assert not title(tmp_path, session).exists()
-    offer_title(tmp_path, session, {"sessionTitle": "a"})
-    offer_title(tmp_path, other, {"sessionTitle": "b"})
+    offer_title(tmp_path, session, {"sessionTitle": "a"}, 120)
+    assert title(tmp_path, session).read_text() == '120\n{"sessionTitle": "a"}\n'
+    offer_title(tmp_path, other, {"sessionTitle": "b"}, 0)
     withdraw_titles(tmp_path)
     assert list(tmp_path.iterdir()) == []

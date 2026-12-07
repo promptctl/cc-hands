@@ -8,15 +8,21 @@
 # write whole is one bad line, which the spool's reader reports.
 exec 2>/dev/null
 umask 077
-spool=${HANDS_HOME:-$HOME/.hands}/spool
+home=${HANDS_HOME:-$HOME/.hands}
+case $home in "~") home=$HOME ;; "~/"*) home=$HOME/${home#"~/"} ;; esac
+# A hook runs in its session's directory, so a relative home would be another in every project: hands refuses one
+# (hands.sessions.home.default_home), and so the script spools nothing there.
+case $home in /*) ;; *) exit 0 ;; esac
+spool=$home/spool
 # The whole payload is read before anything is written, so a stdin cut off midway never leaves half an event.
 payload=$(cat)
 # Claude Code writes the hook's own fields before its input, and a name inside a string has its quotes escaped, so the
 # first of each name is the hook's own.
 rest=${payload#*\"session_id\":\"}
 session=${rest%%\"*}
-# The file is named for the session, and an id holding anything else could name a path outside the spool.
-case $session in ''|*[!A-Za-z0-9_-]*) session=_unnamed ;; esac
+# The file is named for the session, and an id holding anything else could name a path outside the spool: such a
+# hook's record goes where no session's can, and hands reports it as naming no session.
+case $session in ''|*[!A-Za-z0-9-]*) session=_unnamed ;; esac
 rest=${payload#*\"hook_event_name\":\"}
 event=${rest%%\"*}
 [ -d "$spool" ] || mkdir -p "$spool"
@@ -24,33 +30,47 @@ events=$spool/$session.jsonl
 
 # One record, appended whole: staged with a newline either side, then copied under an exclusive lock on the file, so
 # two hooks' writes never interleave (sh and cat write 4 KB at a time). The newline before it ends any line a killed
-# hook left torn. Staged in the spool itself: removing it after the append is the change that wakes hands.
+# hook left torn. Staged in the spool itself: removing it after the append is the change that wakes hands, and a hook
+# killed after its append removes it all the same.
+staged=$spool/.$$.line
+trap 'rm -f "$staged"; exit 0' TERM INT HUP
 append() {
-	staged=$spool/.$$.line
 	printf '\n%s\n' "$1" >"$staged"
-	if [ -x /usr/bin/lockf ]; then
-		/usr/bin/lockf -k "$events" cat "$staged" >>"$events"
-	else
-		flock "$events" cat "$staged" >>"$events"
-	fi
+	/usr/bin/lockf -k "$events" cat "$staged" >>"$events"
 	rm -f "$staged"
 }
 
-# The address of the fritter wrapping this session, which only its environment names, as a JSON string.
+# The address of the fritter wrapping this session, which only its environment names, as a JSON string. One that would
+# need more than a backslash or a quote escaped names no socket anyone made.
 fritter=null
 case ${FRITTER_SOCKET-} in
-'') ;;
+''|*[![:print:]]*) ;;
 *[\\\"]*) fritter=\"$(printf '%s' "$FRITTER_SOCKET" | sed 's/[\\"]/\\&/g')\" ;;
 *) fritter=\"$FRITTER_SOCKET\" ;;
 esac
 reply=null
-given=null
+taken=null
 case $event in
 UserPromptSubmit)
-	# A name hands left for the session's next prompt, taken by moving it, so it is given once.
+	# A name hands left for the session's next prompt, taken by moving it, so it is given once: held back where the
+	# transcript names a title set past where it was read as the name was decided, by the user's /rename, which
+	# outranks the older decision, or where the transcript cannot be read to say.
 	if mv "$spool/$session.title" "$spool/.$$.title"; then
-		given=$(cat "$spool/.$$.title")
+		{ IFS= read -r since; IFS= read -r offered; } <"$spool/.$$.title"
 		rm -f "$spool/.$$.title"
+		rest=${payload#*\"transcript_path\":\"}
+		transcript=${rest%%\"*}
+		taken="{\"withheld\":$offered}"
+		# A count that is no number, which only a hands that is wrong leaves, would stop sh at its arithmetic.
+		case $since in
+		''|*[!0-9]*) ;;
+		*)
+			if [ -f "$transcript" ] && [ -r "$transcript" ] && [ $(($(wc -c <"$transcript"))) -ge "$since" ] &&
+				! tail -c +$((since + 1)) "$transcript" | grep -qF '"type":"custom-title"'; then
+				taken="{\"given\":$offered}"
+			fi
+			;;
+		esac
 	fi
 	;;
 PermissionRequest)
@@ -64,7 +84,7 @@ PermissionRequest)
 	;;
 esac
 # The claude process is this script's parent: Claude Code spawns sh itself.
-append "{\"pid\":$PPID,\"fritter\":$fritter,\"reply\":$reply,\"given\":${given:-null},\"hook\":$payload}"
+append "{\"pid\":$PPID,\"fritter\":$fritter,\"reply\":$reply,\"title\":$taken,\"hook\":$payload}"
 
 case $event in
 SessionStart)
@@ -84,11 +104,12 @@ fi
 unset FRITTER_TAP FRITTER_OUTER_HTTPS_PROXY FRITTER_OUTER_https_proxy FRITTER_OUTER_HTTP_PROXY FRITTER_OUTER_http_proxy FRITTER_OUTER_NO_PROXY FRITTER_OUTER_no_proxy FRITTER_OUTER_NODE_EXTRA_CA_CERTS
 UNTAP
 	fi
-	# What hands has had 7 days to read goes, so a machine where hands never runs keeps a week of events.
+	# Every file 7 days unwritten goes, read by hands or not, so a machine where hands never runs keeps a week of
+	# events (hands.sessions.spool.KEPT_DAYS).
 	find "$spool" -mindepth 1 -mtime +7 -delete
 	;;
 UserPromptSubmit)
-	[ "$given" = null ] || printf '%s' "$given"
+	case $taken in "{\"given\":"*) printf '%s' "$offered" ;; esac
 	;;
 PermissionRequest)
 	# hands' answer, or an empty line, which leaves the question to the dialog.

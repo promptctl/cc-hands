@@ -5,22 +5,21 @@ decided, so a session that went idle on the turn that moved its work on is not l
 
 Claude Code holds a session's name, and the latest one set wins, whoever set it: hands keeps no copy of it
 [LAW:one-source-of-truth], only a name it has decided and Claude Code has not yet been given, and the name Claude Code
-held when it was decided, so a name set since, by the user's /rename, is not overwritten by an older decision.
+held when it was decided, so a name set since, by the user's /rename, is not overwritten by an older decision: the
+prompt's hook holds the name back where the transcript names a title set after the decision.
 """
 
 import asyncio
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, override
 
-from hands.clock import Clock
 from hands.core.session import Membership, SessionId
-from hands.sessions.audit import Record
 from hands.sessions.payload import Payload, Rejected
-from hands.sessions.spool import offer_title, withdraw_title
-from hands.sessions.transcript import session_name
-from hands.sessions.wide import annotate, begun, fail, unit
+from hands.sessions.spool import TitleGiven, TitleTaken, TitleWithheld, offer_title
+from hands.sessions.transcript import Held, session_name
+from hands.sessions.wide import annotate, fail
 
 
 @dataclass(frozen=True)
@@ -40,8 +39,8 @@ class NameGiven:
 
 @dataclass(frozen=True)
 class NameWithheld:
-    """A name hands decided and took back before the session's prompt: its title is no longer the one the name was decided
-    against, but `held`, set since by the user's /rename, or none at all."""
+    """A name hands decided that the session's prompt hook held back: its title is no longer the one the name was decided
+    against, but `held`, set since by the user's /rename."""
 
     name: str
     against: str | None
@@ -50,8 +49,8 @@ class NameWithheld:
 
 @dataclass(frozen=True)
 class NameUnread:
-    """A name hands decided and took back before the session's prompt, since its title could not be read: it may be one
-    the user set, and the name is never given over that."""
+    """A name hands decided that the session's prompt hook held back, whose title could not be read: it may be one the
+    user set, and the name is never given over that."""
 
     name: str
     against: str | None
@@ -71,11 +70,20 @@ class Decided(Protocol):
     def current(self, session: SessionId, held: str | None) -> str | None: ...
 
 
-class Names(Decided):
+class Naming(Protocol):
+    """What the spool's hearing asks of whoever names its sessions: a finished turn to judge a name by, and what a prompt
+    hook did with a name left for it."""
+
+    def finished(self, turn: Finished) -> None: ...
+
+    async def taken(self, session: SessionId, transcript: Path, title: TitleTaken) -> None: ...
+
+
+class Names(Naming, Decided):
     """The one owner of what hands means to name its sessions, between the spool's hearing and the naming task.
 
     [LAW:single-enforcer] the one writer of the names left in `spool` for a prompt: each is left as it is decided, and
-    taken back once a /rename outranks it (`keep_current`).
+    the prompt's hook that takes it decides, from the transcript, whether it is still the session's to give.
     """
 
     def __init__(self, spool: Path) -> None:
@@ -83,6 +91,7 @@ class Names(Decided):
         self._finished: asyncio.Queue[Finished] = asyncio.Queue()
         self._due: dict[SessionId, Due] = {}
 
+    @override
     def finished(self, turn: Finished) -> None:
         """Have the session's name judged again, now that it has finished this turn."""
         self._finished.put_nowait(turn)
@@ -90,11 +99,11 @@ class Names(Decided):
     async def next_finished(self) -> Finished:
         return await self._finished.get()
 
-    def rename(self, session: SessionId, name: str, against: str | None) -> None:
-        """Give the session this name at its next prompt, unless Claude Code holds another than `against` before then; a
-        later decision replaces one not yet given."""
-        self._due[session] = Due(name, against)
-        offer_title(self._spool, session, name_output(name))
+    def rename(self, session: SessionId, name: str, against: Held) -> None:
+        """Give the session this name at its next prompt, unless its transcript names a title set past where `against`,
+        the name Claude Code held, was read; a later decision replaces one not yet given."""
+        self._due[session] = Due(name, against.name)
+        offer_title(self._spool, session, name_output(name), against.through)
 
     @override
     def current(self, session: SessionId, held: str | None) -> str | None:
@@ -108,74 +117,38 @@ class Names(Decided):
         """The name decided for the session and not yet given, left waiting for its prompt."""
         return self._due.get(session)
 
-    def given(self, session: SessionId, output: Mapping[str, object]) -> None:
-        """The session's prompt hook gave Claude Code `output`, the name left for it: it waits no more."""
-        _ = self._due.pop(session, None)
+    @override
+    async def taken(self, session: SessionId, transcript: Path, title: TitleTaken) -> None:
+        """The session's prompt hook took the name left for it, and gave it or held it back: that name waits no more, and
+        the prompt's event says which. A name decided after the hook took its file is left, and waits on."""
         try:
-            annotate(name=NameGiven(Payload(Payload(output).mapping("hookSpecificOutput")).text("sessionTitle")))
+            name = Payload(Payload(title.output).mapping("hookSpecificOutput")).text("sessionTitle")
         except Rejected as error:
-            # [LAW:no-silent-failure] it printed what it was left, which hands wrote: never so, unless hands is wrong.
-            fail(f"the prompt hook of session {session} gave a name hands cannot read: {error}")
-
-    async def keep_current(
-        self, membership: Callable[[SessionId], Membership | None], record: Record, clock: Clock, period: float
-    ) -> None:
-        """Once a period until cancelled, take back each name left for a prompt that Claude Code no longer holds the name
-        it was decided against for: a /rename set since outranks the older decision, and a name hands cannot read may be
-        one the user set."""
-        while True:
-            for session, due in list(self._due.items()):
-                match membership(session):
-                    case None:
-                        pass
-                    case Membership(transcript=transcript):
-                        await self._check(session, due, transcript, record, clock)
-            await clock.sleep(period)
-
-    async def _check(self, session: SessionId, due: Due, transcript: Path, record: Record, clock: Clock) -> None:
-        try:
-            held = await asyncio.to_thread(session_name, transcript)
-        except Rejected as error:
-            self._withdraw(session, due, NameUnread(due.name, due.against), str(error), record, clock)
+            # [LAW:no-silent-failure] it took what it was left, which hands wrote: never so, unless hands is wrong.
+            fail(f"the prompt hook of session {session} took a name hands cannot read: {error}")
             return
-        if held != due.against:
-            self._withdraw(session, due, NameWithheld(due.name, due.against, held), None, record, clock)
-
-    def _withdraw(
-        self,
-        session: SessionId,
-        due: Due,
-        why: "NameUnread | NameWithheld",
-        error: str | None,
-        record: Record,
-        clock: Clock,
-    ) -> None:
-        if self._due.get(session) is not due:
-            # Given, or decided again, while its title was read.
-            return
-        # [LAW:nothing-unseen] one event for each name taken back, saying why.
-        with unit("name.withdrawn", record, begun(clock)):
-            annotate(session=session, name=why)
-            if error is not None:
-                fail(
-                    f"cannot read the name of session {session} from its transcript, so {due.name!r} is not given: {error}"
-                )
+        due = self._due.get(session)
+        against = None if due is None else due.against
+        if due is not None and due.name == name:
             del self._due[session]
-            withdraw_title(self._spool, session)
+        match title:
+            case TitleGiven():
+                annotate(name=NameGiven(name))
+            case TitleWithheld():
+                try:
+                    held = await asyncio.to_thread(session_name, transcript)
+                except Rejected as error:
+                    annotate(name=NameUnread(name, against))
+                    fail(
+                        f"the prompt hook of session {session} held {name!r} back over a title that cannot be read: {error}"
+                    )
+                    return
+                annotate(name=NameWithheld(name, against, held))
 
 
 def name_output(name: str) -> Mapping[str, object]:
     """What a UserPromptSubmit hook prints to set its session's name, the title Claude Code shows on its terminal."""
     return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "sessionTitle": name}}
-
-
-class Naming(Protocol):
-    """What the spool's hearing asks of whoever names its sessions: a finished turn to judge a name by, and a name a
-    prompt hook gave."""
-
-    def finished(self, turn: Finished) -> None: ...
-
-    def given(self, session: SessionId, output: Mapping[str, object]) -> None: ...
 
 
 class Unnamed(Naming, Decided):
@@ -189,9 +162,9 @@ class Unnamed(Naming, Decided):
         annotate(unnamed=turn.membership.id)
 
     @override
-    def given(self, session: SessionId, output: Mapping[str, object]) -> None:
+    async def taken(self, session: SessionId, transcript: Path, title: TitleTaken) -> None:
         # [LAW:no-silent-failure] a name in the spool no namer here left: another hands' that shared this home.
-        fail(f"the prompt hook of session {session} gave a name no namer here left: {output}")
+        fail(f"the prompt hook of session {session} took a name no namer here left: {title}")
 
     @override
     def current(self, session: SessionId, held: str | None) -> str | None:

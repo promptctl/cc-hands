@@ -19,9 +19,10 @@ from hands.sessions.audit import Entry
 from hands.sessions.home import Home
 from hands.sessions.liveness import sweep
 from hands.sessions.membership import read_membership, write_membership
-from hands.sessions.names import NameGiven, Names, NameUnread, NameWithheld
+from hands.sessions.names import Due, NameGiven, Names, NameUnread, NameWithheld
 from hands.sessions.registry import Sessions
 from hands.sessions.spool import title
+from hands.sessions.transcript import Held
 from hands.sessions.wide import Fact, WideEvent
 from hands.virtualclock import VirtualClock
 
@@ -310,18 +311,24 @@ async def test_each_hook_heard_is_one_event_saying_how_it_was_taken(tmp_path: Pa
     assert let_go.facts["session"] == SID
 
 
-async def test_a_line_a_killed_hook_left_torn_is_passed_and_every_record_after_it_heard(
+async def test_a_line_a_killed_hook_left_torn_is_said_and_passed_and_every_record_after_it_heard(
     tmp_path: Path, sessions: Sessions
 ) -> None:
     home = Home(tmp_path)
-    async with listening(home, sessions) as heard:
+    recorded: list[Entry] = []
+    async with listening(home, sessions, record=recorded.append) as heard:
         await heard.hook(START)
         # A hook killed partway through its append leaves a line with no end; the next record begins on a line of its
         # own, as the script writes each.
         with (home.spool / f"{SID}.jsonl").open("a") as events:
             _ = events.write('{"pid": 4242, "hook": {"session_id"')
-        await heard.hook(PROMPT)
+        _ = spool(home, PROMPT)
+        await heard.until(lambda: heard.heard() >= 3)
     assert [listing.session.turn for listing in sessions.live()] == [Opened(PromptId("p1"))]
+    [(outcome, error, _facts)] = [each for each in hooks(recorded) if each[0] == "failed"]
+    assert outcome == "failed"
+    assert error is not None
+    assert error.startswith(f"a line of {home.spool / SID}.jsonl is no record, and is passed")
 
 
 async def test_what_the_spool_held_as_hands_started_is_kept_and_never_told(tmp_path: Path, sessions: Sessions) -> None:
@@ -399,11 +406,12 @@ async def test_a_finished_turn_has_its_session_named_and_the_name_is_left_for_th
             Path("/nowhere/t.jsonl"),
             "done",
         )
-        names.rename(SID, "naming fix", None)
-        assert json.loads(title(home.spool, SID).read_text()) == NAMED
+        names.rename(SID, "naming fix", Held(None, 0))
+        through, offered = title(home.spool, SID).read_text().splitlines()
+        assert (through, json.loads(offered)) == ("0", NAMED)
         # The prompt's hook takes it, as the script moves it away and prints it, and its record says so.
         title(home.spool, SID).unlink()
-        await heard.hook({**PROMPT, "prompt_id": "p2"}, given=NAMED)
+        await heard.hook({**PROMPT, "prompt_id": "p2"}, title={"given": NAMED})
         assert names.pending(SID) is None
         await heard.hook({**PROMPT, "prompt_id": "p3"})
     prompts = [facts for _, _, facts in hooks(recorded) if facts["hook"] == "UserPromptSubmit"]
@@ -414,60 +422,61 @@ async def test_a_finished_turn_has_its_session_named_and_the_name_is_left_for_th
     ]
 
 
-async def name_withdrawn(names: Names, registry: Sessions) -> WideEvent:
-    """The event of the first name `names` took back, once its check has run."""
-    recorded: list[Entry] = []
-    withdrawn = asyncio.Event()
-
-    def record(entry: Entry) -> None:
-        recorded.append(entry)
-        if isinstance(entry, WideEvent) and entry.event == "name.withdrawn":
-            withdrawn.set()
-
-    checking = asyncio.create_task(names.keep_current(registry.membership, record, registry.clock, 1.0))
-    try:
-        await withdrawn.wait()
-    finally:
-        _ = checking.cancel()
-        _ = await asyncio.gather(checking, return_exceptions=True)
-    [event] = [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "name.withdrawn"]
-    return event
-
-
-async def test_a_name_set_since_hands_decided_one_is_taken_back_before_the_prompt(tmp_path: Path) -> None:
+async def prompt_taking(heard_title: dict[str, object], transcript: Path, tmp_path: Path) -> tuple[Names, WideEvent]:
+    """The prompt's event, its hook having taken a name hands left and done `heard_title` with it."""
     home = Home(tmp_path / "home")
     names = Names(home.spool)
+    recorded: list[Entry] = []
+    registry = new_sessions(clock=VirtualClock(), names=names)
+    async with listening(home, registry, names=names, record=recorded.append) as heard:
+        await heard.hook({**START, "transcript_path": str(transcript)})
+        names.rename(SID, "naming fix", Held(None, 0))
+        await heard.hook({**PROMPT, "transcript_path": str(transcript)}, title=heard_title)
+    [prompt] = [
+        entry
+        for entry in recorded
+        if isinstance(entry, WideEvent) and entry.event == "hook" and entry.facts["hook"] == "UserPromptSubmit"
+    ]
+    return names, prompt
+
+
+async def test_a_name_the_prompt_held_back_over_a_rename_since_waits_no_more_and_says_the_name_set(
+    tmp_path: Path,
+) -> None:
     transcript = tmp_path / "t.jsonl"
     # The user gave the session a name with /rename after hands decided its own against the session having none.
     _ = transcript.write_text('{"type":"custom-title","customTitle":"my thing","sessionId":"s"}\n')
-    registry = new_sessions(clock=VirtualClock(), names=names)
-    async with listening(home, registry, names=names) as heard:
-        await heard.hook({**START, "transcript_path": str(transcript)})
-        names.rename(SID, "naming fix", None)
-        withdrawn = await name_withdrawn(names, registry)
-    assert (withdrawn.outcome, withdrawn.facts["name"]) == ("ok", NameWithheld("naming fix", None, "my thing"))
+    names, prompt = await prompt_taking({"withheld": NAMED}, transcript, tmp_path)
+    assert (prompt.outcome, prompt.facts["name"]) == ("ok", NameWithheld("naming fix", None, "my thing"))
     assert names.pending(SID) is None
-    assert not title(home.spool, SID).exists()
 
 
-async def test_a_name_is_taken_back_over_a_title_that_cannot_be_read(tmp_path: Path) -> None:
-    home = Home(tmp_path / "home")
+async def test_a_name_the_prompt_held_back_over_a_title_that_cannot_be_read_says_so(tmp_path: Path) -> None:
+    # A directory where the transcript should be: reading the session's title fails.
+    names, prompt = await prompt_taking({"withheld": NAMED}, tmp_path, tmp_path)
+    assert (prompt.outcome, prompt.facts["name"]) == ("failed", NameUnread("naming fix", None))
+    assert prompt.error is not None
+    assert prompt.error.startswith(f"the prompt hook of session {SID} held 'naming fix' back over a title")
+    assert names.pending(SID) is None
+
+
+async def test_a_name_decided_after_the_prompt_took_the_last_one_waits_on(tmp_path: Path) -> None:
+    home = Home(tmp_path)
     names = Names(home.spool)
     registry = new_sessions(clock=VirtualClock(), names=names)
     async with listening(home, registry, names=names) as heard:
-        # A directory where the transcript should be: reading the session's title fails.
-        await heard.hook({**START, "transcript_path": str(tmp_path)})
-        names.rename(SID, "naming fix", None)
-        withdrawn = await name_withdrawn(names, registry)
-    assert (withdrawn.outcome, withdrawn.facts["name"]) == ("failed", NameUnread("naming fix", None))
-    assert withdrawn.error is not None
-    assert withdrawn.error.startswith(f"cannot read the name of session {SID} from its transcript, so 'naming fix'")
-    assert not title(home.spool, SID).exists()
+        await heard.hook(START)
+        names.rename(SID, "naming fix", Held(None, 0))
+        # The prompt's hook took "naming fix"; before its record is heard, hands decides again.
+        names.rename(SID, "billing work", Held(None, 0))
+        await heard.hook(PROMPT, title={"given": NAMED})
+        assert names.pending(SID) == Due("billing work", None)
+        assert title(home.spool, SID).exists()
 
 
 async def test_a_name_left_by_an_earlier_hands_is_taken_back_as_this_one_starts(tmp_path: Path) -> None:
     home = Home(tmp_path)
-    Names(home.spool).rename(SID, "naming fix", None)
+    Names(home.spool).rename(SID, "naming fix", Held(None, 0))
     async with listening(home, new_sessions(clock=VirtualClock())):
         assert not title(home.spool, SID).exists()
 

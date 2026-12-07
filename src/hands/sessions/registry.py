@@ -340,7 +340,8 @@ class Sessions:
 
     def hold(self, event: PermissionRequested) -> "asyncio.Future[HookReply]":
         """Hold a permission request in the model now, as it is called, and return the future its hook is answered
-        through: resolved only by the reply the model decides for it, an answer or a withdrawal, never with an error.
+        through: resolved only by the reply the model decides for it, an answer or a withdrawal, never with an error;
+        cancelled by whoever hears that its hook is gone (hands.sessions.hearing), and by nothing else.
 
         [LAW:no-ambient-temporal-coupling] the future is registered before the event is decided, so no reply can be
         decided before there is somewhere for it to go; and the event is decided in this call, so the request is held
@@ -348,7 +349,7 @@ class Sessions:
         registry's to say, as for any event heard where nothing waits on it (`hear`)."""
         waiting: asyncio.Future[HookReply] = asyncio.get_running_loop().create_future()
         if self._released:
-            # A hook that reached the socket as shutdown began would otherwise wait with nothing left to answer it.
+            # A hook heard as shutdown began would otherwise wait with nothing left to answer it.
             waiting.set_result(Withdraw())
             return waiting
         self._waiting[event.request] = waiting
@@ -367,13 +368,14 @@ class Sessions:
         self._let_go.discard(request)
 
     async def waited(self, event: PermissionRequested, replying: "asyncio.Future[HookReply]") -> HookReply:
-        """The reply a held request's hook is answered with, waited on by the handler its hook posted to."""
+        """The reply a held request's hook is answered with, waited on by what answers its hook."""
         try:
             return await replying
         except asyncio.CancelledError:
-            # The hook's connection closed: the user answered No or Esc at the dialog, which kills the hook, or
-            # Claude Code gave up on it, or exited. No reply can reach it now, so the session stops waiting on that
-            # dialog, and a voice answer after this is told the request is gone.
+            # The hook is gone: the user answered No or Esc at the dialog, which kills the hook, or Claude Code gave
+            # up on it, or exited, as the brain's hook's connection closing or a working session's `unheard` record
+            # says. No reply can reach it now, so the session stops waiting on that dialog, and a voice answer after
+            # this is told the request is gone.
             # [LAW:no-silent-failure] a reply decided in the instant before the close was logged as sent; this says it was not.
             match replying.result() if replying.done() and not replying.cancelled() else None:
                 case None | Withdraw():
