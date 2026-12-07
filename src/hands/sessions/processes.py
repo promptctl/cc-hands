@@ -13,17 +13,14 @@ was already running when it was remembered; one that started later took the numb
 sweep and the daemon's heartbeat both ask that, and both answer it here.
 """
 
+import asyncio
 import signal
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NewType, Protocol
+from typing import Literal, NewType, Protocol
 
 from hands.sessions.payload import Rejected
-
-if TYPE_CHECKING:
-    # Only named in a signature: the hook shim imports this module, and asyncio is no part of its start (table_of).
-    import asyncio
 
 # The largest pid macOS hands out.
 PID_MAX = 99999
@@ -174,9 +171,6 @@ class TableRefused:
 async def table_of(processes: Processes) -> dict[int, Process] | TableRefused:
     """[LAW:single-enforcer] the process table, read off the event loop, or the refusal the kernel answered with, which
     Processes declares and which is no fault of hands'."""
-    # Imported here rather than with the module, which the hook shim imports: as hands.clock has it.
-    import asyncio
-
     try:
         return await asyncio.to_thread(processes.table)
     except OSError as refused:

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from conftest import FILED_AT
 from turns import RECORDINGS, Posted, StatusSet, Written, played, shifted, status_file, stops, transcribed
 
 from hands.brain import pinned
@@ -41,6 +42,7 @@ from hands.sessions.home import Home
 from hands.sessions.hookconfig import plugin_hooks
 from hands.sessions.hooks import Hook, PermissionHook, parse_display, parse_hook
 from hands.sessions.membership import write_membership
+from hands.sessions.payload import Payload
 from hands.sessions.statusfile import parse_report
 from hands.sessions.tail import Tails
 
@@ -82,8 +84,8 @@ async def _told(name: str, schedule: str, tmp: Path) -> Reading:
     transcript.write_text("")
     home = Home(tmp / "home")
     member = Membership(SESSION, pid=PID, cwd=Path("/brain/cwd"), transcript=transcript)
-    # As the shim writes it before the session's first hook posts.
-    write_membership(home, member)
+    # As it is kept before the session's first hook is parsed.
+    write_membership(home, member, FILED_AT)
     registry = Registry(sessions={}, drafts={})
     clock: list[Instant] = [BASE]
 
@@ -154,8 +156,8 @@ async def _told(name: str, schedule: str, tmp: Path) -> Reading:
         clock[0] = line.at
         match line:
             case Posted(body=body) if body["hook_event_name"] == "MessageDisplay":
-                # Posted to the daemon's display route, which takes MessageDisplay alone.
-                apply(parse_display(transcribed({"session_id": SESSION, **body}).encode(), at=line.at))
+                # Spooled as every hook is, and applied as it is heard.
+                apply(parse_display(Payload.parse(transcribed({"session_id": SESSION, **body}).encode()), at=line.at))
                 reached["MessageDisplay"] += 1
                 if schedule != "records at the next status":
                     await read()
@@ -164,7 +166,11 @@ async def _told(name: str, schedule: str, tmp: Path) -> Reading:
                     {"session_id": SESSION, "transcript_path": str(transcript), "cwd": str(member.cwd), **body}
                 ).encode()
                 hook = parse_hook(
-                    raw, home=home, at=line.at, heard=Stamp(round(line.at * 1000)), request=RequestId(f"r{i}")
+                    Payload.parse(raw),
+                    home=home,
+                    at=line.at,
+                    heard=Stamp(round(line.at * 1000)),
+                    request=RequestId(f"r{i}"),
                 )
                 # As the server applies a hook: where its session is first, then what it says.
                 if hook.joining is not None:

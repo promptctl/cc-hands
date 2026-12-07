@@ -20,8 +20,8 @@ from hands.sessions import heartbeat
 from hands.sessions.audit import Record
 from hands.sessions.delivery import Connecting, Delivery, HubRestarting, HubStopped, undelivered
 from hands.sessions.enrollment import Joined, read_joined
+from hands.sessions.hearing import Hearing, hear
 from hands.sessions.home import Home
-from hands.sessions.hookconfig import DISPLAY_PATH, DISPLAY_PORT
 from hands.sessions.hostlink import connect
 from hands.sessions.liveness import SWEEP_SECONDS, sweep
 from hands.sessions.names import Unnamed
@@ -30,7 +30,6 @@ from hands.sessions.processes import Processes
 from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions, unread, untyped
 from hands.sessions.reporter import Delivering, Reporter, keep_reporting
-from hands.sessions.server import hook_answers, serve_display, serve_hooks
 from hands.sessions.tail import Tails
 from hands.sessions.upkeep import keeping
 from hands.tasks import cancel_and_wait
@@ -146,14 +145,13 @@ async def serve_host(
     reader = Reader(sessions, tails, sessions.apply)
     reporter = Reporter(sessions, changed, clock, SWEEP_SECONDS)
     async with AsyncExitStack() as held:
-        hooks = await serve_hooks(
-            home, sessions, hook_answers(home, sessions, Unnamed(), record, reader, lambda: undelivered(delivering.now))
-        )
-        _ = held.push_async_callback(hooks.cleanup)
-        display = await serve_display(sessions, DISPLAY_PORT, DISPLAY_PATH, record)
-        _ = held.push_async_callback(display.cleanup)
+        hearing = Hearing(processes, home, sessions, Unnamed(), record, reader, lambda: undelivered(delivering.now))
+        following = hear(home, hearing)
+        _ = held.push_async_callback(cancel_and_wait, following.task)
         # [LAW:no-ambient-temporal-coupling] every session with a file and a running process is attached before the
-        # first snapshot is taken, so the hub is never told a host has none of the sessions it has.
+        # first snapshot is taken, so the hub is never told a host has none of the sessions it has: the files the spool
+        # held as this began are kept first.
+        await following.caught_up()
         await sweep(processes, home, sessions, frozenset())
         client = aiohttp.ClientSession()
         _ = held.push_async_callback(client.close)
@@ -166,6 +164,7 @@ async def serve_host(
                 ),
                 name="the heartbeat",
             ),
+            following.task,
             *keeping(processes, home, sessions, reader),
             asyncio.create_task(
                 keep_reporting(partial(connect, clock, client, joined), reporter, delivering, clock, record),

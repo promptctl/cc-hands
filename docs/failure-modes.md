@@ -153,16 +153,16 @@ reading" is a weaker signal than "this made me stop using it."
 
 These come from cc-hands' own architecture. No citations — they haven't happened yet.
 
-### 12. A hook shim stalls the agent
+### 12. A hook stalls the agent
 
 Hooks run in Claude Code's critical path with a timeout (`timeoutMs`/`budgetMs`), and
-`MessageDisplay` and `SessionStart` dispatch with `forceSyncExecution: true`. A shim that
-waits on TTS synthesis stutters the agent's own output.
+`MessageDisplay` and `SessionStart` dispatch with `forceSyncExecution: true`. A hook that
+waits on hands, or on TTS synthesis, stutters the agent's own output.
 
-**Rule:** every shim POSTs to the daemon socket and returns immediately. The sole
-exception is `PermissionRequest`, where blocking *is* the feature. `MessageDisplay`,
-which fires for every batch of streamed lines, is an HTTP hook with a short timeout, so
-no process is spawned per batch.
+**Rule:** every hook runs the plugin's sh script, which appends its event to the spool
+and returns, whatever hands' state. The sole exception is `PermissionRequest`, where
+waiting *is* the feature: on a FIFO, while Claude Code shows its dialog. A hook that cannot
+write its own record says so to the session, which is the hook's failure and not hands'.
 
 ### 13. The permission timeout expires mid-sentence
 
@@ -170,25 +170,24 @@ no process is spawned per batch.
 or across the room, or talking to someone else.
 
 **Rule:** the budget is declared, not discovered, and it is never the user's to beat. The
-shim's hook config sets the `timeout` on its `PermissionRequest` entry to a day, and hands
+plugin's hook config sets the `timeout` on its `PermissionRequest` entry to a day, and hands
 puts no deadline of its own on a request, counts nothing down, and denies nothing for
 silence: the request waits on the user as its dialog on the screen does.
 
 ### 14. The daemon dies and everything stays quiet
 
 The worst one, because it's invisible. The daemon is the single process that also holds
-the pipeline, so a dead daemon is also a silent pipeline. Hooks POST and don't care
-about the response, Claude Code runs normally, and the user simply stops hearing things —
+the pipeline, so a dead daemon is also a silent pipeline. Hooks spool their events and
+return, Claude Code runs normally, and the user simply stops hearing things —
 indistinguishable from "the agent is still working."
 
-**Rule:** the daemon emits a heartbeat the user can hear or see, and a shim that can't reach
-the socket leaves a visible trace. Never let a dead pipeline look like a working one with
+**Rule:** the daemon emits a heartbeat the user can hear or see. Never let a dead pipeline look like a working one with
 nothing to say. The design is the "Loud failure" section of `architecture.md`: the
 daemon runs in a terminal, where its death is seen, `status.json` is the heartbeat, the
 menu-bar indicator announces the daemon leaving up, the system speech channel needs no
-model, and the shim exits non-zero when the heartbeat says the daemon died, hung, or
-cannot be read. A daemon that was stopped or never ran is off, not dead, and its shim exits 0
-silently: the hooks are always installed, so off must cost a session nothing.
+model. A session never hears of hands' state at all: its hooks spool their events and
+return whatever hands is doing, so a daemon off, dead, or hung costs a session nothing, and
+hands reads what it missed when it next runs.
 
 ### 15. Two sessions speak at once
 
@@ -237,8 +236,8 @@ keyboard types anything.
 A session dies without `SessionEnd` — crash, closed terminal, killed process — and
 `list_sessions` keeps offering it.
 
-**Rule:** liveness is a process check. The shim reports its parent pid at
-`SessionStart`, and `list_sessions` offers a session while that pid is alive. Silence
+**Rule:** liveness is a process check. Each hook's record carries its claude pid, from
+`SessionStart` on, and `list_sessions` offers a session while that pid is alive. Silence
 measures nothing: a session waiting for input is silent for hours and alive, and a
 session in a tool loop is never silent.
 

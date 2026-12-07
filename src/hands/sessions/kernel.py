@@ -1,14 +1,15 @@
 """`Processes` read from the kernel through libproc and sysctl, the sources ps and lsof read: the one adapter hands
 reaches another process through."""
 
+import asyncio
 import ctypes
 import errno
 import os
+import select
 import signal
 import struct
 from collections.abc import Callable, Collection
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from hands.darwin import libc, libproc
 from hands.kqueue import exit_watched, heard
@@ -21,9 +22,6 @@ from hands.sessions.processes import (
     Undescribed,
     parse_pid,
 )
-
-if TYPE_CHECKING:
-    import asyncio
 
 
 class KernelProcesses:
@@ -83,10 +81,6 @@ class KernelProcesses:
         return True
 
     def exited(self, pid: Pid) -> "asyncio.Future[None]":
-        # Imported here rather than with the module, which the hook shim imports: as table_of has it.
-        import asyncio
-        import select
-
         # [LAW:single-enforcer] the kernel's own word that the process has exited, as hands.sessions.child hears its
         # children's: a kqueue's NOTE_EXIT, which is heard once.
         watch = select.kqueue()

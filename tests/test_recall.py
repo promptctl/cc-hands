@@ -212,7 +212,7 @@ async def test_a_session_goes_by_the_name_its_judging_found_it_with(tmp_path: Pa
     await judge(
         VirtualClock(epoch=MORNING),
         Finished(Membership(BILLING, pid=1, cwd=tmp_path, transcript=transcript), "done"),
-        Names(),
+        Names(tmp_path / "spool"),
         (),
         keeps,
         log.record,

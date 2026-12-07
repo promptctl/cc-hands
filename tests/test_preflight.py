@@ -14,6 +14,7 @@ from fakeprocesses import processes
 from fixtures import pins
 from fixtures.fakemachine import UNMANAGED, managed
 from fixtures.pins import LAID_OUT
+from test_daemon_config import caught_up
 
 from hands.brain import configdir, process
 from hands.daemon import cli, config, readiness, run
@@ -278,6 +279,7 @@ async def test_the_start_records_what_its_preflight_found_before_its_configurati
             {},
             new_sessions(clock=VirtualClock()),
             run_start,
+            caught_up(),
         )
     events: list[WideEvent] = []
     run_start.ended(events.append, None)

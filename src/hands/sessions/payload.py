@@ -9,7 +9,10 @@ from typing import Self, cast
 from hands.core.session import SessionId
 
 # Claude Code's session ids are UUIDs. Anything else could name a path outside the sessions directory.
-_SESSION_ID = re.compile(r"[A-Za-z0-9-]+")
+# [LAW:one-source-of-truth] the characters of a Claude Code session id, which the hook script names its files by too
+# (hands.sessions.hookconfig.script): a bracket expression's inside, in a regular expression and in sh's patterns alike.
+SESSION_ID_CHARACTERS = "A-Za-z0-9-"
+_SESSION_ID = re.compile(f"[{SESSION_ID_CHARACTERS}]+")
 
 
 class Rejected(Exception):

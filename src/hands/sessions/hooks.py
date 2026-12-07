@@ -1,4 +1,4 @@
-"""A hook's POST body, parsed once into a core event, and the reply a blocking hook prints."""
+"""A hook's payload, parsed once into a core event, and the reply a waiting permission hook prints."""
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -65,11 +65,11 @@ class Hook:
 
     name: str
     session: SessionId
-    # The session as its file names it, written by this hook's shim just before it posted: a session running since
-    # before the plugin never fired its start hook, and joins on whatever hook it fires first, and one the registry
-    # holds takes the transcript Claude Code moved. None for a start, which joins by itself; for an end, whose file the
-    # shim has removed; and for a hook whose session has no file, which ended or whose process has moved on to another
-    # session.
+    # The session as its file names it, kept by this very hook just before it is parsed (membership.record_hook): a
+    # session running since before the plugin never fired its start hook, and joins on whatever hook it fires first,
+    # and one the registry holds takes the transcript Claude Code moved. None for a start, which joins by itself; for an
+    # end, whose file is removed; and for a hook whose session has no file, which ended or whose process has moved on to
+    # another session.
     joining: Located | None
     happened: Joined | Ended | Hooked
 
@@ -88,12 +88,11 @@ class PermissionHook:
     asked: PermissionRequested
 
 
-def parse_hook(raw: bytes, *, home: Home, at: Instant, heard: Stamp, request: RequestId) -> Hook | PermissionHook:
+def parse_hook(payload: Payload, *, home: Home, at: Instant, heard: Stamp, request: RequestId) -> Hook | PermissionHook:
     """Raises Rejected, naming the problem, for anything that is not a hook hands handles."""
     # [LAW:parse-dont-validate] past this function nothing looks at hook JSON again.
-    payload = Payload.parse(raw)
     session = payload.session_id()
-    # The shim writes the membership file before it posts, so a start reads it.
+    # The session's file is kept before its hook is parsed, so a start reads it.
     return _parsed(
         payload,
         session,
@@ -108,8 +107,8 @@ def parse_hook(raw: bytes, *, home: Home, at: Instant, heard: Stamp, request: Re
 def parse_own_hook(
     raw: bytes, *, pid: int, cwd: Path, at: Instant, heard: Stamp, request: RequestId
 ) -> Hook | PermissionHook:
-    """A hook of a Claude Code hands started itself, the brain, whose process and directory hands knows: no shim wrote a
-    file for it, so it joins, and is found where it works now, by the transcript the hook names. Raises Rejected as
+    """A hook of a Claude Code hands started itself, the brain, whose process and directory hands knows: no file is kept
+    for it, so it joins, and is found where it works now, by the transcript the hook names. Raises Rejected as
     parse_hook does."""
     payload = Payload.parse(raw)
     session = payload.session_id()
@@ -157,19 +156,18 @@ def _hook(
             return Hook(name, session, joining, happened)
 
 
-def parse_display(raw: bytes, *, at: Instant) -> Displayed:
-    """A MessageDisplay hook's POST body: the lines of Claude's text it displayed, in the turn its prompt_id names.
+def parse_display(payload: Payload, *, at: Instant) -> Displayed:
+    """A MessageDisplay hook's payload: the lines of Claude's text it displayed, in the turn its prompt_id names.
 
-    Raises Rejected for anything else, so the one route that takes this hook takes nothing more. It joins no session:
-    a session hands has not heard of is joined by its next shim hook, and text it displayed before then is behind.
+    Raises Rejected for anything else. It joins no session: a session hands has not heard of is joined by its next hook
+    of another kind, and text it displayed before then is behind.
     """
     # [LAW:parse-dont-validate] past this function nothing looks at hook JSON again.
-    payload = Payload.parse(raw)
     match payload.text("hook_event_name"):
         case "MessageDisplay":
             return Displayed(payload.session_id(), (_prompt(payload),), payload.text("delta"), at)
         case other:
-            raise Rejected(f"hook event {other!r} is not taken here: only MessageDisplay is posted to this route")
+            raise Rejected(f"hook event {other!r} is not MessageDisplay")
 
 
 def _happened(
@@ -369,8 +367,8 @@ def _start_source(source: str) -> StartSource | UnknownSource:
 
 
 def _end_reason(reason: str) -> EndReason:
-    # Not refused: the shim has already removed the file, so a refused end would leave the session listed with nothing
-    # left to end it. A reason this version does not know is spoken as an end nobody
+    # Not refused: its file is already removed, so a refused end would leave the session listed with nothing left to end
+    # it. A reason this version does not know is spoken as an end nobody
     # chose, which is the loud way to be wrong.
     return _KNOWN_REASONS.get(reason, "other")
 
@@ -381,11 +379,6 @@ _MODE_AFTER_PLAN: Mapping[ModeAfterPlan, list[object]] = {
     "acceptEdits": [{"type": "setMode", "mode": "acceptEdits", "destination": "session"}],
     "default": [{"type": "setMode", "mode": "default", "destination": "session"}],
 }
-
-
-def name_output(name: str) -> Mapping[str, object]:
-    """What a UserPromptSubmit hook prints to set its session's name, the title Claude Code shows on its terminal."""
-    return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "sessionTitle": name}}
 
 
 @overload

@@ -111,7 +111,7 @@ class Resumed:
 @dataclass(frozen=True)
 class QueuedBehind:
     """A Stop ended its turn with words still waiting in Claude Code's queue, which it runs next with no prompt hook: the
-    turn they run as is baselined while the Stop's hook holds Claude Code."""
+    turn they run as is baselined as the Stop is heard (hands.core.reducer `_behind`)."""
 
     session: SessionId
     prompt: PromptId

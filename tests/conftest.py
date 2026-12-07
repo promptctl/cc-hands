@@ -367,6 +367,10 @@ def taken(errors: list[str]) -> list[str]:
 # A test passes, by the constructor's own names, what its behavior rests on: the clock it runs on, the audit it reads,
 # its typist or sinks. The clock has no default: a test on the machine's clock names SYSTEM, where the clock boundary
 # sees it. Left unannotated on purpose: `partial[Sessions]` would stop pyrefly checking those names and types.
+# When a membership file a test writes says it was written: after every process a fake table holds started (at 0.0, unless
+# its Running says otherwise), so each such process is the one its file names.
+FILED_AT = 1000.0
+
 new_sessions = partial(Sessions, record=lambda _: None, typist=untyped, keyboards=reads_no_panes)
 
 
@@ -694,7 +698,7 @@ PLUGIN = Path(__file__).resolve().parent.parent / "plugin"
 SYSTEM_PATH = "/usr/bin:/bin"
 
 # The PATH Claude Code runs the plugin's commands on, as it is where hands is installed: the console scripts of the hands
-# under test (`hands-shim`, `hands-attention`, `hands`) beside the system's own directories.
+# under test (`hands-attention`, `hands`) beside the system's own directories.
 PLUGIN_PATH = f"{Path(sys.executable).parent}:{SYSTEM_PATH}"
 
 

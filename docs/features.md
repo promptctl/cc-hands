@@ -37,8 +37,8 @@ because an hour of work is hundreds and all of them at once is a context spent o
 history — never a mark on a call the session has not come back from, whose result
 would otherwise land after the mark and be told to nobody. Two refinements from the
 architecture apply to them and are recorded as comments on the tickets: the reducer
-and its types live in the `core` package with an import-boundary test, and the shim
-writes the session file at `SessionStart`.
+and its types live in the `core` package with an import-boundary test, and the session
+file is written at `SessionStart`.
 
 ## Narration (`hands-narration-2mc`)
 
@@ -166,13 +166,14 @@ closes.
   the transport is rebuilt on the default device. Done by unplugging mid-turn.
 - **Hooks as a plugin.** The repository is a Claude Code marketplace whose plugin
   is its `plugin/` directory, installed and updated by Claude Code with no command of
-  hands' run, its hooks running the installed hands' `hands-shim`, and whose
-  `hooks/hooks.json` is generated from `hookconfig`; installing, disabling, or
-  uninstalling the plugin is how the hooks go on and off. A shim that cannot reach
-  the daemon exits 0 silently when the heartbeat says hands was stopped or never
-  ran, and exits 1 with the reason when it died, hung, or cannot be read. Done when
-  a session with the plugin and no daemon shows no hook error and its own
-  permission dialog, and a daemon killed with -9 shows a hook error.
+  hands' run, every hook running the OS's `sh` on the plugin's own `hooks/spool.sh`,
+  and whose `hooks/hooks.json` and script are generated from `hookconfig`; installing,
+  disabling, or uninstalling the plugin is how the hooks go on and off. Each hook
+  appends its event to the session's file in the spool and returns, whatever state
+  hands is in; hands reads the spool when it runs, so it hears what happened while
+  it was down. Done when a session with the plugin, no daemon, and no `hands` on
+  PATH starts, prompts, runs a tool, shows and answers its own permission dialog,
+  and exits with no hook error and no delay, and hands started after lists it.
 
 ## Whole keyboard by voice (`hands-keyboard-gxr`)
 

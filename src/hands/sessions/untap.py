@@ -40,6 +40,10 @@ def _outer(name: str) -> str:
     return f"FRITTER_OUTER_{name}"
 
 
+# [LAW:one-source-of-truth] `tapped`, as sh: the test the untap script and the plugin's hook script both make.
+TAPPED = '[ -n "${FRITTER_TAP-}" ] && [ "${HTTPS_PROXY-}" = "$FRITTER_TAP" ]'
+
+
 def tapped(environ: Mapping[str, str]) -> bool:
     """Whether environ is a tapped session's, its proxy still the tap's: one set again since is what it was set to."""
     return bool(address := environ.get("FRITTER_TAP")) and environ.get("HTTPS_PROXY") == address
@@ -74,4 +78,4 @@ def untap_script() -> str:
         f'  if [ -n "${{{_outer(name)}+x}}" ]; then export {name}="${_outer(name)}"; else unset {name}; fi\n'
         for name in REPLACED
     )
-    return f'if [ -n "${{FRITTER_TAP-}}" ] && [ "${{HTTPS_PROXY-}}" = "$FRITTER_TAP" ]; then\n{given}fi\nunset {shlex.join(KEPT)}\n'
+    return f"if {TAPPED}; then\n{given}fi\nunset {shlex.join(KEPT)}\n"

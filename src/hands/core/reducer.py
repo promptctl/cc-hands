@@ -408,9 +408,11 @@ def _told_behind(session: Session, stop: Behind, event: Moving) -> tuple[Session
 
 def _behind(session: Session, stop: Behind, event: Moving) -> tuple[Session, list[Effect]]:
     """A Stop whose turn is told and words waited behind, with what it calls for of those still waiting, which Claude Code
-    runs once the Stop's hook returns as a turn no prompt hook opens: baselined while the hook holds Claude Code, so before
-    that turn can have changed anything [LAW:no-ambient-temporal-coupling]. Held until the transcript is read through the
-    Stop's firing, which holds the queue records Claude Code wrote before it that deliver them into the turn.
+    runs once the Stop's hook returns as a turn no prompt hook opens: baselined as the Stop is heard, which is before that
+    turn can have changed anything only where the Stop's hook holds Claude Code, as the brain's does; a working session's
+    returns as it spools, and its next turn can be under way first (promptctl-sessions-iwpa.jzl). Held until the
+    transcript is read through the Stop's firing, which holds the queue records Claude Code wrote before it that deliver
+    them into the turn.
 
     [LAW:single-enforcer] the one place a turn is baselined for words that run with no hook of their own."""
     id = session.membership.id
@@ -587,20 +589,20 @@ def _turned(event: Moving, was: Session) -> tuple[Turn, list[Effect]]:
             # Claude Code took it out of its queue. It baselines nothing, or the baseline would move into the middle of the work
             # it is there to measure: words still waiting when the Stop before them fires are baselined for there (_behind).
             # Behind words already waiting, after the turn is told too: they run first, and the Stop of their turn baselines
-            # for these (see Taken). A turn's own prompt hook, heard after the shim gave up on a slow daemon, is read the
-            # same way.
+            # for these (see Taken). A turn's own prompt hook, heard late, is read the same way.
             return replace(turn, waiting=(*turn.waiting, text)), []
         case (Prompted(prompt=prompt), Told() as told) if _names(told, prompt):
             # Submitted after the wire told the turn, or after its Stop, with nothing waiting before it: filed under the
-            # turn's id and run as its own turn once that Stop's hook returns. Baselined here, while its own prompt hook holds
-            # Claude Code, whether or not the Stop is still to come, so it waits on no Stop for its baseline; its turn opens
-            # when it is taken (see Taken).
+            # turn's id and run as its own turn once that Stop's hook returns. Baselined here, as its own prompt hook is
+            # heard, whether or not the Stop is still to come, so it waits on no Stop for its baseline; its turn opens when
+            # it is taken (see Taken).
             return turn, [Snapshot(id, was.membership.cwd)]
         case (Prompted(prompt=prompt), Opened() as opened):
             # A prompt under an id of its own is one Claude Code took at its prompt, the only place it gives one: the
             # open turn is over, though its idle may never have been read. An Escape and the next prompt set idle and
-            # busy again 93 ms apart, inside one status read. Told as it stands, and compared now, while this
-            # prompt's hook holds Claude Code, so before the next turn has changed anything; then that turn is baselined.
+            # busy again 93 ms apart, inside one status read. Told as it stands, and compared now, as this prompt's hook
+            # is heard; then that turn is baselined. Only the brain's prompt hook holds Claude Code meanwhile: a working
+            # session's returns as it spools, so its next turn can be under way first (promptctl-sessions-iwpa.jzl).
             return Opened(prompt), [*_over(id, opened)[1], *_unbaselined(id, turn), Snapshot(id, was.membership.cwd)]
         case (Prompted(prompt=prompt), Untold() | Told()):
             # A turn opens at the prompt, and is baselined, so what it changes is read against a repository it has not

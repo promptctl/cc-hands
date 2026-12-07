@@ -845,8 +845,8 @@ async def test_a_prompt_and_a_stop_through_the_daemon_read_what_the_turn_changed
 
 @pytest.mark.outside
 async def test_a_baseline_that_would_cost_more_than_the_hook_can_afford_is_not_taken(tmp_path: Path) -> None:
-    """A prompt's hook waits on this one, and the shim gives up after two seconds and says it cannot reach
-    the daemon — on every prompt and every stop. A repository too slow to baseline has its turn told without."""
+    """A baseline is taken as the turn it opens is already at work, so one past its budget holds that turn's own changes.
+    A repository too slow to baseline has its turn told without."""
     root = repo(tmp_path)
     deltas = patient(Deltas, lambda _entry: None, SpawnedChildren, baselining=0.0)
     await deltas.snapshot(SID, root)

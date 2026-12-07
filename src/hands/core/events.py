@@ -49,7 +49,7 @@ class Attached:
 
 @dataclass(frozen=True)
 class Located:
-    """A hook's session as the file its shim wrote just before posting names it: where the session works now.
+    """A hook's session as the membership file written from that hook names it: where the session works now.
 
     [LAW:types-are-the-program] a sweep's Attached may have read the file before a hook landed, so it never moves a
     session the registry holds; this is never older than the hook it came with, so it does: Claude Code moves a

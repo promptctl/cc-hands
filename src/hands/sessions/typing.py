@@ -4,8 +4,8 @@
 fritter runs a session's `claude` on a pseudo-terminal and listens on a unix socket
 beside it; text asked for there is typed into that session's input and sent with Return,
 as someone at the keyboard would. This is the client side of that socket. The other half
-of hands' dependence on fritter is the name `FRITTER_SOCKET`, which
-`hands.sessions.shim` reads out of a wrapped session's environment.
+of hands' dependence on fritter is the name `FRITTER_SOCKET`, which the plugin's hook
+script spools out of a wrapped session's environment (hands.sessions.hookconfig.script).
 
 It decides nothing about *what* to type. Whether a draft is ready, whether a session can
 be sent to, and whether a leading slash is escaped are all settled in the core before anything

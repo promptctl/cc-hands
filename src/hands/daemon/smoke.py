@@ -477,7 +477,7 @@ async def _joined(
 
     def unjoined() -> str:
         waited = f"`{claude}` started in {folder} never joined hands in {JOIN_SECONDS:.0f}s"
-        unwritten = f"{waited}: no hook of its wrote a membership to {home.memberships}"
+        unwritten = f"{waited}: hands kept no membership for it in {home.memberships} from what its hooks spooled in {home.spool}"
         # Read as the deadline passes: what Claude Code's state says then, the state the session was started on, never
         # what its terminal shows.
         match state_file(started_with, folder):

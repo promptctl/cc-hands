@@ -96,9 +96,11 @@ def test_a_number_no_process_can_have_is_not_a_pid(number: int) -> None:
 
 def test_an_unreadable_file_is_removed_and_a_staging_file_is_not_read(tmp_path: Path) -> None:
     home = Home(tmp_path)
-    write_membership(home, member("good", RUNNING))
+    write_membership(home, member("good", RUNNING), time.time())
     home.membership(SessionId("bad")).write_text("{not json")
-    (home.memberships / "half.tmp").write_text("{")
+    # Half written, under the name hands.sessions.files stages a session's file as until it is in place.
+    staging = home.memberships / f".{home.membership(SessionId('half')).name}.x1y2.partial"
+    _ = staging.write_text("{")
     records, unreadable = recorded(home)
     assert [record.membership.id for record in records] == ["good"]
     assert [file.path for file in unreadable] == [home.membership(SessionId("bad"))]
@@ -106,12 +108,12 @@ def test_an_unreadable_file_is_removed_and_a_staging_file_is_not_read(tmp_path: 
     assert home.membership(SessionId("bad")).exists()
     asyncio.run(sweep(processes(*TABLE), home, new_sessions(clock=VirtualClock()), frozenset()))
     assert not home.membership(SessionId("bad")).exists()
-    assert (home.memberships / "half.tmp").exists()
+    assert staging.exists()
 
 
 def test_a_dead_sessions_file_is_kept_when_a_new_process_has_rewritten_it(tmp_path: Path) -> None:
     home = Home(tmp_path)
-    write_membership(home, member("a", RUNNING))
+    write_membership(home, member("a", RUNNING), time.time())
     remove_ended_membership(home, member("a", GONE))
     assert home.membership(SessionId("a")).exists()
     remove_ended_membership(home, member("a", RUNNING))
@@ -127,7 +129,7 @@ async def test_a_sweep_attaches_the_running_ends_the_dead_and_the_reused_and_spe
     written, started = 1000.0, 2000.0
     table = processes(Running(RUNNING), Running(OTHER, start=started))
     for membership in (running, dead, reused):
-        write_membership(home, membership)
+        write_membership(home, membership, time.time())
     os.utime(home.membership(reused.id), (written, written))
     registry = new_sessions(clock=VirtualClock())
     for membership in (running, dead, reused):
@@ -150,10 +152,10 @@ async def test_a_restart_lists_the_session_a_cleared_process_holds_now_not_the_o
     tmp_path: Path, stale: str
 ) -> None:
     home = Home(tmp_path)
-    write_membership(home, member(stale, RUNNING))
+    write_membership(home, member(stale, RUNNING), time.time())
     long_ago = time.time() - 60
     os.utime(home.membership(SessionId(stale)), (long_ago, long_ago))
-    write_membership(home, member("m-current", RUNNING))
+    write_membership(home, member("m-current", RUNNING), time.time())
     registry = new_sessions(clock=VirtualClock())
     await sweep(processes(*TABLE), home, registry, frozenset())
     assert [listing.session.membership.id for listing in registry.live()] == ["m-current"]
@@ -176,7 +178,7 @@ async def test_a_session_whose_end_hook_was_lost_after_its_file_went_is_ended_by
 async def test_a_restarted_daemon_lists_the_sessions_the_last_one_did(tmp_path: Path) -> None:
     home = Home(tmp_path)
     for name, pid in (("one", RUNNING), ("two", OTHER)):
-        write_membership(home, member(name, pid))
+        write_membership(home, member(name, pid), time.time())
     before, after = new_sessions(clock=VirtualClock()), new_sessions(clock=VirtualClock())
     await sweep(processes(*TABLE), home, before, frozenset())
     await sweep(processes(*TABLE), home, after, frozenset())
@@ -200,7 +202,7 @@ async def test_after_a_reboot_the_files_of_sessions_that_did_not_survive_are_rem
 ) -> None:
     home = Home(tmp_path)
     for number, name in enumerate(("one", "two", "three")):
-        write_membership(home, member(name, GONE + number))
+        write_membership(home, member(name, GONE + number), time.time())
     registry = new_sessions(clock=VirtualClock())
     await sweep(processes(*TABLE), home, registry, frozenset())
     assert registry.live() == []

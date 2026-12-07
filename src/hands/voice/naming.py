@@ -14,7 +14,7 @@ from hands.core.session import Membership
 from hands.sessions.audit import Record
 from hands.sessions.names import Finished, Names
 from hands.sessions.payload import Rejected
-from hands.sessions.transcript import session_name
+from hands.sessions.transcript import held_name, session_name
 from hands.sessions.wide import annotate, begun, fail, unit
 from hands.voice.summary import Summariser, SummaryFailed
 
@@ -90,8 +90,8 @@ async def judge(
     with unit("name.judged", record, begun(clock)):
         annotate(session=session)
         try:
-            held = await asyncio.to_thread(
-                lambda: [session_name(each.transcript) for each in (turn.membership, *others)]
+            own, held = await asyncio.to_thread(
+                lambda: (held_name(turn.membership.transcript), [session_name(each.transcript) for each in others])
             )
         except Rejected as error:
             # [LAW:no-silent-failure] names hands cannot read cannot be judged against; the session keeps its own.
@@ -101,7 +101,8 @@ async def judge(
         # [LAW:one-source-of-truth] a name decided and not yet given is the session's name from its next prompt on, so
         # it is the one judged, and the one the others' are.
         before, *beside = [
-            names.current(each.id, given) for each, given in zip((turn.membership, *others), held, strict=True)
+            names.current(each.id, given)
+            for each, given in zip((turn.membership, *others), (own.name, *held), strict=True)
         ]
         # `pending` beside `before` says which won: a decision `before` is not the name of was overruled by a /rename.
         annotate(before=before, pending=names.pending(session))
@@ -122,7 +123,7 @@ async def judge(
         if decided == before:
             annotate(judged=Judged.KEPT)
             return
-        names.rename(session, decided, held[0])
+        names.rename(session, decided, own)
         annotate(judged=Judged.RENAMED)
 
 

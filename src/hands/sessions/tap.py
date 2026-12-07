@@ -41,7 +41,6 @@ from hands.core.wire import (
 from hands.sessions.audit import CopiesLost, Record
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.replies import Reader, reply_reader, sent_of, shielded
-from hands.sessions.server import claim_socket
 from hands.sessions.wide import root
 
 # The longest line a copy may hold: a request carries a session's whole history, base64 in JSON.
@@ -381,3 +380,13 @@ def _stopped(error: BaseException) -> str:
             return "hands stopped reading the copy: cancelled, as hands stopped"
         case _:
             return f"hands stopped reading the copy: {type(error).__name__}: {error}"
+
+
+def claim_socket(path: Path) -> None:
+    """Clear a socket an earlier daemon left in the home, so this one can listen there.
+
+    [LAW:single-enforcer] the daemon holds the home's lock before it listens (hands.daemon.cli.hold), so any socket here
+    is an earlier run's, never a live daemon's.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)

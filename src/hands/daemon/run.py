@@ -2,9 +2,9 @@
 
     uv run hands run                          # on the brain, logged in with `hands login` (hands.daemon.config)
 
-Sessions join through the hook socket at ~/.hands/hands.sock (the home is
-HANDS_HOME when that is set). A Claude Code session is registered when the hands
-plugin is installed and enabled; its hooks are plugin/hooks/hooks.json.
+Sessions join through the spool at ~/.hands/spool (the home is HANDS_HOME when
+that is set), where the hands plugin's hooks write every hook of a session whether
+or not hands runs; its hooks are plugin/hooks/hooks.json.
 
 Every heartbeat rewrites ~/.hands/status.json, which `hands status` and the
 menu-bar indicator read. Right Shift held by itself, in any app, is
@@ -78,8 +78,8 @@ from hands.sessions.connect import host_port
 from hands.sessions.delta import Deltas
 from hands.sessions.enrollment import HUB_HOST, HUB_PORT, enrolled, hub_identity, own_host
 from hands.sessions.front import read_front
+from hands.sessions.hearing import Hearing, hear
 from hands.sessions.home import Home
-from hands.sessions.hookconfig import DISPLAY_PATH, DISPLAY_PORT
 from hands.sessions.hostlink import serve_hosts
 from hands.sessions.hostlistener import Listener, RecordedReports
 from hands.sessions.hostreport import CloseCode, Closing, failed
@@ -93,7 +93,6 @@ from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
 from hands.sessions.reporter import Reporter
 from hands.sessions.screen import Screen
-from hands.sessions.server import hook_answers, serve_display, serve_hooks
 from hands.sessions.summaries import Summaries
 from hands.sessions.tail import Tails
 from hands.sessions.tap import serve_tap, tap_observer
@@ -382,7 +381,7 @@ async def run(
         # What each turn changed in the repository it ran in, which no transcript record need name.
         deltas = Deltas(record, environment, children)
         # Before the hooks are served: a turn that finishes while the models load is named once they have.
-        names = Names()
+        names = Names(home.spool)
         # Set by the registry as it changes: the hub's own host reports how its sessions stand then.
         changed = asyncio.Event()
         sessions = Sessions(
@@ -398,10 +397,13 @@ async def run(
         # before each turn's hook is applied.
         tails = Tails(sessions)
         reader = Reader(sessions, tails, sessions.apply)
-        # The hub's own: what is posted here is at the hub already.
-        hooks = await serve_hooks(home, sessions, hook_answers(home, sessions, names, record, reader, lambda: None))
-        held.push_async_callback(hooks.cleanup)
-        run_start.heard(hooks=home.socket)
+        # The hub's own: what is heard here is at the hub already. Heard from before the models load: what the spool
+        # held as this began is past, and is never told.
+        hearing = hear(home, Hearing(processes, home, sessions, names, record, reader, lambda: None))
+        # [LAW:no-silent-failure] a daemon that hears no hooks would run deaf to every session.
+        hearing.task.add_done_callback(stopping(stop))
+        _ = held.push_async_callback(cancel_and_wait, hearing.task)
+        run_start.heard(spool=home.spool)
         # [LAW:one-type-per-behavior] every host's sessions reach the hub through one Listener, the hub's own among them.
         this_host = own_host(socket.gethostname())
         listener = Listener(this_host, enrolled(home), RecordedReports(record, clock), clock, record)
@@ -434,11 +436,6 @@ async def run(
         tap = await serve_tap(home.wire, tap_observer(logged, sessions.hear), record, clock=clock)
         held.push_async_callback(tap.close)
         run_start.heard(tap=home.wire)
-        display = await serve_display(sessions, DISPLAY_PORT, DISPLAY_PATH, record)
-        held.push_async_callback(display.cleanup)
-        # [LAW:one-source-of-truth] the address the server bound, which the hooks' DISPLAY_URL must name.
-        [(display_host, display_port)] = bound(display)
-        run_start.heard(display=f"http://{display_host}:{display_port}{DISPLAY_PATH}")
         store = SummaryStore(Summaries(home.summaries))
         # [LAW:one-source-of-truth] one holder of each session's last turn: the narrator fills it, tell_turn reads it.
         held_summaries = HeldSummaries()
@@ -454,7 +451,9 @@ async def run(
         idle_cues = IdleCues(clock)
         # [LAW:one-source-of-truth] the one environment the run was handed: the settings' secrets, git's, and the brain's alike.
         read = await start(
-            lambda: configured(configure, survey, processes, home, pin, machine, environment, sessions, run_start),
+            lambda: configured(
+                configure, survey, processes, home, pin, machine, environment, sessions, run_start, hearing.caught_up
+            ),
             heart,
             sessions.live_count,
             degraded,
@@ -633,10 +632,13 @@ async def configured(
     environment: Mapping[str, str],
     sessions: Sessions,
     run_start: Start,
+    caught_up: Callable[[], Awaitable[None]],
 ) -> Configured:
     """The configuration, once the sessions already running are listed and what hands is missing has been said;
     CannotStart once it has been said, where hands cannot run on the settings."""
-    # A restart is back where it was before anything slow: every session with a file and a running process is listed.
+    # A restart is back where it was before anything slow: every session with a file and a running process is listed,
+    # the files the spool held as hands began kept first. [LAW:no-silent-failure] a hearing that fails first is raised.
+    await caught_up()
     await sweep(processes, home, sessions, frozenset())
     # [LAW:single-enforcer] the start's one preflight, the same the weighs of an edit call, before the login, the one
     # refusal only a Claude Code can say. [LAW:no-ambient-temporal-coupling] its facts reach the start's event here, on
@@ -728,7 +730,7 @@ async def converse(
     # [LAW:no-silent-failure] without the ticker no settled burst of progress is heard, without the sweep a dead
     # session stays listed, without the reader no record becomes a step and no status Claude Code sets is heard, without the relay
     # nothing is asked aloud, without the progress player the focus is not heard working, without the narrator no finished turn or ended session is heard, without the summary store no backlog or unheard turn is ever said, without the namer no session is given a name, without the heartbeat the daemon looks dead while it runs, without the memory sampler its memory grows unseen, without the cue player a turn received and hands acting are never heard, without the device follower an unplugged headset leaves it deaf and mute and a device config.toml names is never returned to, without the talk key no turn starts, and without the pipeline nothing is heard or said at all, so any of
-    # them failing stops the run where it can be seen: in its terminal, and as down to the shim and the indicator.
+    # them failing stops the run where it can be seen: in its terminal, and as down to `hands status` and the indicator.
     stop_if_failed = stopping(stop)
 
     # First sight of every project a session is already working in: its backlog is said before anyone asks for it.

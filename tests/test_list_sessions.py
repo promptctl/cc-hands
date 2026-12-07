@@ -22,7 +22,7 @@ from hands.sessions.panes import socket_directory
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import ControllingTerminal
 from hands.sessions.registry import Sessions
-from hands.sessions.transcript import NameRead, Titles, session_name
+from hands.sessions.transcript import NameRead, Titles, held_name, session_name
 from hands.virtualclock import VirtualClock
 from hands.voice.tools import list_sessions_tool, read_screen_tool
 
@@ -217,12 +217,12 @@ async def test_a_session_idle_since_the_turn_that_renamed_it_is_listed_by_its_ne
     idle, renamed = membership(tmp_path, "idle"), membership(tmp_path, "renamed")
     named(idle.transcript, "pr 231 review")
     named(renamed.transcript, "auth refactor")
-    names = Names()
+    names = Names(tmp_path / "spool")
     sessions = new_sessions(clock=VirtualClock(), names=names)
     for event in (Joined(idle, "startup"), Joined(renamed, "startup")):
         await sessions.apply(event)
-    names.rename(idle.id, "monetization review", "pr 231 review")
-    names.rename(renamed.id, "naming fix", "auth refactor")
+    names.rename(idle.id, "monetization review", held_name(idle.transcript))
+    names.rename(renamed.id, "naming fix", held_name(renamed.transcript))
     # The user's /rename since the decision outranks it.
     named(renamed.transcript, "auth refactor", "my own name")
     assert [listing.name for listing in sessions.live()] == ["monetization review", "my own name"]

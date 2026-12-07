@@ -1,17 +1,12 @@
 """The kernel's word, through a kqueue, on a process's exit, a signal's coming and a file's writes, heard hands' one
 way."""
 
+import asyncio
 import os
 import select
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    # Only named in a signature: the hook shim imports this module, through hands.sessions.kernel, and asyncio is no
-    # part of its start.
-    import asyncio
 
 
 def exit_watched(watch: select.kqueue, pid: int) -> bool:
@@ -48,8 +43,6 @@ def heard(watch: select.kqueue, holds: Callable[[], bool], let_go: Callable[[], 
     """[LAW:single-enforcer] The word `watch`, armed, waits for: done once an event read off it finds `holds` true, read
     on the running loop as the kqueue turns readable, so no thread waits on it. Once done or cancelled, `watch` is closed
     and `let_go` run."""
-    import asyncio
-
     loop = asyncio.get_running_loop()
     done: asyncio.Future[None] = loop.create_future()
 
@@ -68,6 +61,22 @@ def heard(watch: select.kqueue, holds: Callable[[], bool], let_go: Callable[[], 
     loop.add_reader(watch.fileno(), readable)
     done.add_done_callback(unwatched)
     return done
+
+
+def directory_watched(watch: select.kqueue, directory: int) -> None:
+    """[LAW:single-enforcer] `watch` armed with each change to the open directory `directory`: an entry made, removed or
+    renamed in it (NOTE_WRITE), and the directory's own removal or move (NOTE_DELETE, NOTE_RENAME)."""
+    _ = watch.control(
+        [
+            select.kevent(
+                directory,
+                select.KQ_FILTER_VNODE,
+                select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                select.KQ_NOTE_WRITE | select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME,
+            )
+        ],
+        0,
+    )
 
 
 def written_to(path: Path) -> "asyncio.Future[None]":
