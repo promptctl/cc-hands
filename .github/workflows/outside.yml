@@ -219,14 +219,16 @@ jobs:
       - name: make check-fritter
         run: make check-fritter
 
+  # uv alone: wake-training's suite is its own locked environment, which builds no fritter and links no PortAudio, and its cache
+  # is keyed on that lock, apart from the one setup keys on hands' own.
   wake-training:
     runs-on: macos-15
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
         with:
-          fetch-depth: 0
-      - uses: ./.github/actions/setup
+          cache-dependency-glob: wake-training/uv.lock
       - name: make check-wake-training
         run: make check-wake-training
 
