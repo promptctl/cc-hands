@@ -42,7 +42,11 @@ offer=$spool/$session.title
 staged=$spool/.$$.line
 # A name taken for this prompt and not yet recorded is left again for the next, unless hands has left a newer one.
 taking=$spool/.$$.taking
-trap 'rm -f "$staged"; mv -n "$taking" "$offer"; rm -f "$taking"; exit 0' TERM INT HUP
+leave_name() {
+	mv -n "$taking" "$offer"
+	rm -f "$taking"
+}
+trap 'rm -f "$staged"; leave_name; exit 0' TERM INT HUP
 append() {
 	printf '\n%s\n' "$1" >"$staged" && /usr/bin/lockf -k "$events" cat "$staged" >>"$events"
 	appended=$?
@@ -98,8 +102,8 @@ UserPromptSubmit)
 PermissionRequest)
 	# Waited on only while a hands hears the spool, which holds the lock on its hearing file for as long as it does: a
 	# lock that cannot be taken at once is held. With none hearing, nothing would answer, and its dialog alone does.
-	# Hooks ask one at a time, each under the asking lock, which hands never takes: so the hearing lock held as a hook
-	# asks is a hands', never another hook's asking.
+	# Hooks ask one at a time, each under the asking lock, under which hands takes the hearing lock too: so the hearing
+	# lock held as a hook asks is a hands', never another hook's asking.
 	/usr/bin/lockf -k "$spool/.asking" /usr/bin/lockf -k -t 0 "$spool/.hearing" true
 	if [ $? -eq 75 ]; then
 		# Opened read and write before the request is written: hands never finds it without its reader, and the open
@@ -120,8 +124,7 @@ if [ $recorded -eq 0 ]; then
 	rm -f "$taking"
 else
 	# A name hands never heard was given is not given: it is left for the next prompt, as a killed hook leaves it.
-	mv -n "$taking" "$offer"
-	rm -f "$taking"
+	leave_name
 	given=
 	where=$(printf '%s' "$spool" | tr -d '[:cntrl:]' | sed 's/[\\"]/\\&/g')
 	told="\"systemMessage\":\"hands cannot hear this session: its hooks cannot write to $where\""
@@ -148,7 +151,7 @@ UNTAP
 	# Every file 7 days unwritten goes, read by hands or not, so a machine where hands never runs keeps no session's
 	# events past a week of its going quiet (hands.sessions.spool.KEPT_DAYS); but the files a hands locks as it hears,
 	# which it may hold longer.
-	find "$spool" -mindepth 1 ! -name .hearing ! -name .hearer ! -name .asking -mtime +7 -delete
+	find "$spool" -mindepth 1 ! -name .hearing ! -name .asking -mtime +7 -delete
 	;;
 UserPromptSubmit)
 	if [ -n "$told" ]; then

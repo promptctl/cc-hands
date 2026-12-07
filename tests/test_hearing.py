@@ -6,6 +6,7 @@ import asyncio
 import fcntl
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from hands.core.events import Located, StatusReported
 from hands.core.session import Membership, Opened, PromptId, Session, SessionId, Told, Unreported
 from hands.core.status import Busy, Report, Stamp
 from hands.sessions import hearing as hearing_module
+from hands.sessions.appended import Position
 from hands.sessions.audit import Entry
 from hands.sessions.hearing import SpoolHeard, hear
 from hands.sessions.home import Home
@@ -25,7 +27,7 @@ from hands.sessions.liveness import sweep
 from hands.sessions.membership import read_membership, write_membership
 from hands.sessions.names import Due, NameGiven, Names, NameUnread, NameWithheld
 from hands.sessions.registry import Sessions
-from hands.sessions.spool import HEARER, HEARING, title
+from hands.sessions.spool import ASKING, HEARING, title, write_position
 from hands.sessions.transcript import Held
 from hands.sessions.wide import Fact, WideEvent
 from hands.virtualclock import VirtualClock
@@ -403,21 +405,8 @@ async def test_a_second_hands_hearing_the_same_spool_is_refused(tmp_path: Path, 
                 pass
 
 
-def held_elsewhere(path: Path) -> bool:
-    """Whether another open of the file holds its exclusive lock."""
-    descriptor = os.open(path, os.O_RDWR)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return True
-    else:
-        return False
-    finally:
-        os.close(descriptor)
-
-
 def gate_taking(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
-    """Set as hands begins to wait for the hearing lock."""
+    """Set as hands begins to wait for the asking lock, under which it takes the hearing lock."""
     waiting = asyncio.Event()
     take = hearing_module._taken
 
@@ -429,20 +418,34 @@ def gate_taking(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
     return waiting
 
 
-def hook_asking(home: Home) -> int:
-    """A PermissionRequest hook's moment of asking: it holds the hearing lock, as its `lockf -t 0` does."""
-    home.spool.mkdir(parents=True)
-    asking = os.open(home.spool / HEARING, os.O_RDWR | os.O_CREAT, 0o600)
-    fcntl.flock(asking, fcntl.LOCK_EX)
-    return asking
+@dataclass
+class HookAsking:
+    """A PermissionRequest hook's moment of asking, as its script takes it: the asking lock, and under it the hearing
+    lock, which its `lockf -t 0` takes."""
+
+    held: list[int]
+
+    @classmethod
+    def taken(cls, home: Home) -> "HookAsking":
+        home.spool.mkdir(parents=True)
+        held: list[int] = []
+        for name in (ASKING, HEARING):
+            descriptor = os.open(home.spool / name, os.O_RDWR | os.O_CREAT, 0o600)
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            held.append(descriptor)
+        return cls(held)
+
+    def done(self) -> None:
+        for descriptor in reversed(self.held):
+            os.close(descriptor)
 
 
-async def test_a_hands_ended_while_it_waits_out_a_hook_s_asking_lets_both_locks_go(
+async def test_a_hands_ended_while_it_waits_out_a_hook_s_asking_lets_the_asking_lock_go(
     tmp_path: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = Home(tmp_path)
     waiting = gate_taking(monkeypatch)
-    asking = hook_asking(home)
+    asking = HookAsking.taken(home)
     following = hear(home, heard_by(home, sessions))
     await waiting.wait()
     # Ended twice over as it waits, as a second interrupt at shutdown does.
@@ -450,8 +453,8 @@ async def test_a_hands_ended_while_it_waits_out_a_hook_s_asking_lets_both_locks_
     _ = following.task.cancel()
     _ = await asyncio.gather(following.task, return_exceptions=True)
     assert following.task.cancelled()
-    os.close(asking)
-    # The hearing lock, taken after its hands had ended, is let go: another hands hears the spool.
+    asking.done()
+    # The asking lock, taken after its hands had ended, is let go: another hands hears the spool.
     async with listening(home, new_sessions(clock=VirtualClock())):
         pass
 
@@ -461,7 +464,7 @@ async def test_a_hands_starting_while_a_hook_asks_whether_one_hears_waits_out_th
 ) -> None:
     home = Home(tmp_path)
     waiting = gate_taking(monkeypatch)
-    asking = hook_asking(home)
+    asking = HookAsking.taken(home)
     heard = asyncio.Event()
 
     async def hearing() -> None:
@@ -470,12 +473,28 @@ async def test_a_hands_starting_while_a_hook_asks_whether_one_hears_waits_out_th
 
     started = asyncio.create_task(hearing())
     await waiting.wait()
-    # Past the one check that another hands hears the spool, it holds the hearer's lock, and waits on the asking.
-    assert held_elsewhere(home.spool / HEARER)
     assert not heard.is_set()
-    os.close(asking)
+    asking.done()
     await started
     assert heard.is_set()
+
+
+async def test_a_hook_a_hands_that_died_left_waiting_is_let_go_as_the_next_one_begins(
+    tmp_path: Path, sessions: Sessions
+) -> None:
+    home = Home(tmp_path)
+    _ = spool(home, START)
+    waiting = spool(home, ASK)
+    assert waiting is not None
+    # The hands that died had read past its request, as one holding it for a voice answer has.
+    found = (home.spool / f"{SID}.jsonl").stat()
+    write_position(home.spool, SID, Position(found.st_size, (found.st_dev, found.st_ino)))
+    recorded: list[Entry] = []
+    async with listening(home, sessions, record=recorded.append):
+        # Let go, its dialog standing.
+        assert await waiting.printed() == ""
+    [caught] = [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "spool.caught_up"]
+    assert dict(caught.counts) == {"records": 0, "torn": 0, "let_go": 1}
 
 
 async def test_a_session_s_file_pruned_while_hands_hears_it_is_said(tmp_path: Path, sessions: Sessions) -> None:

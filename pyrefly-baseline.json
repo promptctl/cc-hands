@@ -6714,6 +6714,13 @@
       "severity": "error"
     },
     {
+      "column": 36,
+      "path": "src/hands/sessions/hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 54,
       "path": "src/hands/sessions/hearing.py",
       "name": "partially-unknown-type",
@@ -41879,6 +41886,13 @@
       "path": "tests/test_hearing.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 30,
+      "path": "tests/test_hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `printed` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

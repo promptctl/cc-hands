@@ -26,7 +26,7 @@ from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
-from hands.sessions.spool import HEARER, HEARING, Heard, Unheard, answer, withdraw_titles
+from hands.sessions.spool import ASKING, HEARING, REPLIES, Heard, Unheard, answer, withdraw_titles
 from hands.sessions.spoolreader import DirectoryChanges, Read, Torn, catch_up, follow
 from hands.sessions.wide import Begun, annotate, begun, count, fail, unit
 from hands.threads import settles_off_loop
@@ -94,8 +94,7 @@ class Hearing:
                 except Rejected as error:
                     # [LAW:no-silent-failure] a hook that names no session hands can keep is said, and passed.
                     fail(f"a spooled hook from before hands started names no session hands can keep: {error}")
-                # Its dialog has stood alone since; a hook still waiting on it prints nothing, and goes.
-                count(let_go=int(_let_go(heard)))
+                # A hook still waiting on it was let go as this hearing began (`_let_go_earlier`).
 
     async def live(self, read: Read, written_at: float) -> None:
         """A line spooled as its hook ran, heard to the end before the session's next."""
@@ -124,9 +123,9 @@ class Hearing:
                         await self._heard(heard, written_at)
                     except Rejected as error:
                         fail(f"rejected hook: {error}")
-                        # A request hands will not hold is let go, its dialog standing, as one heard before hands
-                        # started is (`past`): [LAW:single-enforcer] `_let_go` lets go of every hook hands holds no
-                        # question for.
+                        # A request hands will not hold is let go, its dialog standing: [LAW:single-enforcer] `_let_go`
+                        # lets go of every hook heard live that hands holds no question for, as `_let_go_earlier` lets
+                        # go of every hook an earlier hands left waiting.
                         annotate(let_go=await asyncio.to_thread(_let_go, heard))
             match self._undelivered():
                 case None:
@@ -285,23 +284,34 @@ class SpoolHeard(Exception):
 
 async def _hear(home: Home, hearing: Hearing, caught_up: asyncio.Event) -> None:
     home.spool.mkdir(parents=True, exist_ok=True)
-    # [LAW:single-enforcer] both held for as long as this hears the spool, and let go by the kernel however it ends.
-    # The hearer's lock, which no hook takes, says whether another hands hears the spool. The hearing lock is what a
-    # PermissionRequest hook takes for a moment to ask whether anything will answer it, one hook at a time
-    # (hands.sessions.hookconfig.script), so it is waited for: with no other hands, only such a moment holds it.
-    hearer_lock = os.open(home.spool / HEARER, os.O_RDWR | os.O_CREAT, 0o600)
+    # [LAW:single-enforcer] the hearing lock, held for as long as this hears the spool and let go by the kernel however
+    # it ends, is what a PermissionRequest hook asks to know whether anything will answer it. Hooks ask one at a time
+    # under the asking lock (hands.sessions.hookconfig.script), and it is under that lock that this takes the hearing
+    # lock: with no hook asking, the hearing lock held is another hands'. And no hook has asked this one yet, so every
+    # hook waiting in the spool waits on an earlier hands, which can never answer it: each is let go here.
+    asking = await _taken(home.spool / ASKING)
     try:
+        hearing_lock = os.open(home.spool / HEARING, os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(hearer_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise SpoolHeard(f"another hands hears {home.spool} already") from error
-        hearing_lock = await _taken(home.spool / HEARING)
-        try:
-            await _heard_while_locked(home, hearing, caught_up)
-        finally:
+            fcntl.flock(hearing_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            let_go = await asyncio.to_thread(_let_go_earlier, home.spool)
+        except BaseException as error:
             os.close(hearing_lock)
+            if isinstance(error, BlockingIOError):
+                raise SpoolHeard(f"another hands hears {home.spool} already") from error
+            raise
     finally:
-        os.close(hearer_lock)
+        os.close(asking)
+    try:
+        await _heard_while_locked(home, hearing, caught_up, let_go)
+    finally:
+        os.close(hearing_lock)
+
+
+def _let_go_earlier(spool: Path) -> int:
+    """Let go every PermissionRequest hook waiting in the spool, printing nothing, so its dialog stands: how many were
+    still waiting."""
+    return sum(answer(reply, None) for reply in spool.glob(f"*{REPLIES}"))
 
 
 async def _taken(lock: Path) -> int:
@@ -334,13 +344,14 @@ def _released(taking: asyncio.Future[int]) -> None:
         os.close(taking.result())
 
 
-async def _heard_while_locked(home: Home, hearing: Hearing, caught_up: asyncio.Event) -> None:
+async def _heard_while_locked(home: Home, hearing: Hearing, caught_up: asyncio.Event, let_go: int) -> None:
     withdraw_titles(home.spool)
     # [LAW:no-ambient-temporal-coupling] watching before the spool is first read, so nothing appended between goes unseen.
     changes = DirectoryChanges(home.spool)
     try:
         # [LAW:nothing-unseen] one event for catching up: how much was folded, and what of it could not be.
         with unit("spool.caught_up", hearing.record, begun(hearing.clock), _CAUGHT_UP):
+            count(let_go=let_go)
             positions = await catch_up(home.spool, hearing.past)
             annotate(files=len(positions))
         caught_up.set()

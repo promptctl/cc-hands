@@ -105,8 +105,9 @@ class Names(Naming, Decided):
     def rename(self, session: SessionId, name: str, against: Held) -> None:
         """Give the session this name at its next prompt, unless the newest title its transcript names past where
         `against`, the name Claude Code held, was read is another; a later decision replaces one not yet given."""
-        self._due[session] = Due(name, against.name, against.through)
+        # Left in the spool first, so what is due here is never a name no prompt hook can take.
         offer_title(self._spool, session, name_output(name), against.name, against.through)
+        self._due[session] = Due(name, against.name, against.through)
 
     @override
     def current(self, session: SessionId, held: str | None) -> str | None:

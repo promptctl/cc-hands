@@ -19,7 +19,6 @@ from hands.sessions.hookconfig import OVERVIEW
 from hands.sessions.payload import Rejected
 from hands.sessions.spool import (
     ASKING,
-    HEARER,
     HEARING,
     KEPT_DAYS,
     UNNAMED,
@@ -452,7 +451,7 @@ async def test_a_line_a_killed_hook_left_torn_stays_one_bad_line_and_the_next_re
 async def test_a_start_prunes_what_has_gone_a_week_unwritten(home: Home) -> None:
     await asyncio.to_thread(home.spool.mkdir, parents=True)
     old, recent = home.spool / "old.jsonl", home.spool / "recent.jsonl"
-    locks = [home.spool / name for name in (HEARING, HEARER, ASKING)]
+    locks = [home.spool / name for name in (HEARING, ASKING)]
     for path in (old, recent, *locks):
         await asyncio.to_thread(path.write_text, "")
     week = (KEPT_DAYS + 1) * 86400
@@ -461,7 +460,7 @@ async def test_a_start_prunes_what_has_gone_a_week_unwritten(home: Home) -> None
     assert await run(home, START) == (0, told(("hookSpecificOutput", STARTED)), "")
     # The lock files, which a hands may hold for longer than a week, are kept however long unwritten.
     assert sorted(path.name for path in home.spool.iterdir()) == sorted(
-        [ASKING, HEARER, HEARING, "recent.jsonl", f"{SID}.jsonl"]
+        [ASKING, HEARING, "recent.jsonl", f"{SID}.jsonl"]
     )
 
 
