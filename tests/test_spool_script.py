@@ -40,7 +40,18 @@ COMMON = {"session_id": SID, "transcript_path": "/nowhere/t.jsonl", "cwd": "/cod
 START = {**COMMON, "hook_event_name": "SessionStart", "source": "startup"}
 PROMPT = {**COMMON, "hook_event_name": "UserPromptSubmit", "prompt": "hi", "prompt_id": "p1"}
 ASK = {**COMMON, "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": {"command": "ls"}}
-STARTED = json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": OVERVIEW}})
+STARTED = {"hookEventName": "SessionStart", "additionalContext": OVERVIEW}
+COMPACT = (",", ":")
+
+
+def told(*answer: tuple[str, object]) -> str:
+    """What a hook prints: an answer Claude Code reads as JSON, written compact."""
+    return json.dumps(dict(answer), separators=COMPACT)
+
+
+def unwritable(home: Home) -> tuple[str, str]:
+    """What a hook that could not write its record tells its session."""
+    return ("systemMessage", f"hands cannot hear this session: its hooks cannot write to {home.spool}")
 
 
 def environment(home: Home, given: Mapping[str, str] = {}) -> dict[str, str]:
@@ -61,7 +72,7 @@ async def started(
     )
     assert process.stdin is not None
     # Compact, as Claude Code writes a hook's payload (JSON.stringify).
-    process.stdin.write(json.dumps(payload, separators=(",", ":")).encode())
+    process.stdin.write(json.dumps(payload, separators=COMPACT).encode())
     process.stdin.close()
     return process
 
@@ -125,7 +136,18 @@ async def test_a_big_payload_is_spooled_whole(home: Home) -> None:
 
 
 async def test_a_session_is_told_as_it_starts_to_end_every_turn_on_a_speakable_overview(home: Home) -> None:
-    assert await run(home, START) == (0, STARTED, "")
+    assert await run(home, START) == (0, told(("hookSpecificOutput", STARTED)), "")
+
+
+async def test_a_session_whose_hooks_cannot_write_to_the_spool_is_told_so_where_its_user_reads_them(home: Home) -> None:
+    # Where the spool would be is a file, so no record can be made in it.
+    home.root.mkdir()
+    _ = home.spool.write_text("")
+    assert await run(home, START) == (0, told(("hookSpecificOutput", STARTED), unwritable(home)), "")
+    assert await run(home, PROMPT) == (0, told(unwritable(home)), "")
+    assert await run(home, ASK) == (0, told(unwritable(home)), "")
+    # In the background, where what a hook says goes to the model and not to its user, it says nothing.
+    assert await run(home, {**COMMON, "hook_event_name": "PostToolUse", "tool_name": "Bash"}) == (0, "", "")
 
 
 async def test_the_fritter_wrapping_the_session_is_recorded_whatever_its_path_holds(home: Home) -> None:
@@ -177,6 +199,17 @@ async def test_a_name_left_for_the_session_is_given_at_its_next_prompt_once_and_
     assert not title(home.spool, SessionId(SID)).exists()
     assert await run(home, {**prompt, "prompt_id": "p2"}) == (0, "", "")
     assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleGiven(NAMED, DECIDED), None]
+
+
+async def test_a_name_whose_prompt_could_not_be_recorded_is_not_given_but_left_for_the_next(
+    home: Home, tmp_path: Path
+) -> None:
+    prompt = decided(home, tmp_path)
+    left = title(home.spool, SessionId(SID)).read_bytes()
+    # Where the session's records would go is a directory, so its record cannot be appended.
+    (home.spool / f"{SID}.jsonl").mkdir()
+    assert await run(home, prompt) == (0, told(unwritable(home)), "")
+    assert title(home.spool, SessionId(SID)).read_bytes() == left
 
 
 def written(transcript: Path, record: str) -> None:
@@ -233,7 +266,7 @@ async def test_a_relative_home_spools_nothing_and_makes_nothing_where_the_sessio
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout, stderr = await process.communicate(json.dumps(PROMPT, separators=(",", ":")).encode())
+    stdout, stderr = await process.communicate(json.dumps(PROMPT, separators=COMPACT).encode())
     assert (process.returncode, stdout, stderr) == (0, b"", b"")
     assert await asyncio.to_thread(os.listdir, tmp_path) == []
 
@@ -350,7 +383,7 @@ async def test_a_start_prunes_what_has_gone_a_week_unwritten(home: Home) -> None
     week = (KEPT_DAYS + 1) * 86400
     for path in (old, hearing):
         os.utime(path, (os.stat(path).st_mtime - week, os.stat(path).st_mtime - week))
-    assert await run(home, START) == (0, STARTED, "")
+    assert await run(home, START) == (0, told(("hookSpecificOutput", STARTED)), "")
     # The hearing file a hands may hold for longer than a week is kept, however long unwritten.
     assert sorted(path.name for path in home.spool.iterdir()) == sorted([HEARING, "recent.jsonl", f"{SID}.jsonl"])
 
@@ -372,7 +405,11 @@ async def test_a_tapped_session_s_commands_run_with_what_its_tap_replaced_given_
 ) -> None:
     # Claude Code sources this file before each of the session's commands, in the session's environment.
     commands = tmp_path / "sessionstart-hook-0.sh"
-    assert await run(home, START, {**TAPPED, "CLAUDE_ENV_FILE": str(commands)}) == (0, STARTED, "")
+    assert await run(home, START, {**TAPPED, "CLAUDE_ENV_FILE": str(commands)}) == (
+        0,
+        told(("hookSpecificOutput", STARTED)),
+        "",
+    )
     ran = await asyncio.to_thread(
         subprocess.run,
         [
@@ -391,5 +428,5 @@ async def test_a_tapped_session_s_commands_run_with_what_its_tap_replaced_given_
 async def test_an_untapped_session_s_commands_are_given_nothing(home: Home, tmp_path: Path) -> None:
     commands = tmp_path / "sessionstart-hook-0.sh"
     given = {"HTTPS_PROXY": "http://corp:3128", "CLAUDE_ENV_FILE": str(commands)}
-    assert await run(home, START, given) == (0, STARTED, "")
+    assert await run(home, START, given) == (0, told(("hookSpecificOutput", STARTED)), "")
     assert not commands.exists()

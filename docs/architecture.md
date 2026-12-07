@@ -649,19 +649,22 @@ and returns: the payload verbatim, the claude pid (the script's `$PPID`), and th
 address from `FRITTER_SOCKET`, which only the hook's environment has. The home is
 `HANDS_HOME`, or `~/.hands`. The script reads the whole payload before it writes, stages the
 record beside the file with a newline either side, and copies it in under an exclusive
-`lockf` (macOS) or `flock` (Linux) on the file: a session's hooks overlap, as parallel tool
-calls fire their async hooks at once, and `sh` and `cat` write 4 KB at a time, so two big
+`lockf` on the file: a session's hooks overlap, as parallel tool calls fire their async
+hooks at once, and `sh` and `cat` write 4 KB at a time, so two big
 records would interleave without the lock. The kernel lock dies with a killed hook. The
 newline before each record ends any line a killed hook left torn, so a torn line is one
 bad line, which the reader reports and passes. The script exits 0 with no output on
 stderr whatever happens, so no session ever shows a hook notice because of hands' state:
 measured on Claude Code 2.1.330, an HTTP hook to a hands that is down shows `ECONNREFUSED`
 on every prompt and tool call, one to a hands that hangs stalls the session for its
-whole timeout, and `SessionStart` cannot be an HTTP hook at all. At `SessionStart` the
-script prints the turn-end instruction (`hookconfig.OVERVIEW`), gives a tapped session's
+whole timeout, and `SessionStart` cannot be an HTTP hook at all. A record the script cannot
+write at all is the hook's own failure, not a state of hands', and the session is told it
+as a `systemMessage` where its user reads what a hook says: as it starts, at each prompt,
+and at a permission dialog; never from an async hook, whose output goes to the model. At
+`SessionStart` the script prints the turn-end instruction (`hookconfig.OVERVIEW`), gives a tapped session's
 commands back what its tap replaced through `CLAUDE_ENV_FILE`, and prunes files in the
 spool unwritten for a week (`spool.KEPT_DAYS`), so a machine whose hands never runs keeps
-a week of events.
+no session's events past a week of its going quiet.
 
 The daemon reads the spool (`hands.sessions.spoolreader`), woken by a kqueue on the
 directory: removing a record's staged file after the append is the change that wakes it.

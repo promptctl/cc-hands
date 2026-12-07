@@ -337,7 +337,8 @@ no command to accept. Every hook runs the OS's own `sh` on a script inside the p
 the session's file in `~/.hands/spool` and returns. hands reads that spool whenever it runs,
 so a session started, prompted, or ended while hands was stopped is still heard once it
 starts. A permission dialog shows as always; while hands runs, it can answer it by voice too.
-The spool keeps a week of events, pruned as each session starts.
+A session's file is pruned a week after it was last written, as each session starts. A
+session whose hooks cannot write to the spool is told so as it starts and at each prompt.
 
 ```
 claude plugin marketplace add brandon-fryslie/cc-hands   # once; a checkout's path works too

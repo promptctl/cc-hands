@@ -41,7 +41,8 @@ HEARING = ".hearing"
 UNNAMED = "_unnamed"
 
 # [LAW:carrying-cost] how long a file is kept after it was last written, read by hands or not: the script prunes the
-# spool as each session starts, so a machine whose hands never runs keeps a week of events and no more. What hands reads
+# spool as each session starts, so a machine whose hands never runs keeps no session's events past a week of its going
+# quiet; a session still running keeps all of its own, which grow as its transcript does. What hands reads
 # of a time it was down only keeps its sessions' membership, which hands holds in its home and not in the spool, so a
 # file pruned unread costs at most the membership of a session idle all week, which its next hook joins again.
 KEPT_DAYS = 7

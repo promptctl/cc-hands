@@ -6,12 +6,12 @@ The file's name is the session id, so the id is not repeated inside it.
 """
 
 import json
-import os
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from hands.core.session import Membership, SessionId
+from hands.sessions.files import replace_stamped
 from hands.sessions.home import Home
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import Processes, parse_pid, still_running
@@ -69,8 +69,6 @@ def write_membership(home: Home, membership: Membership, written_at: float) -> N
     An earlier hook of the file is stamped later than it spoke, and a later hook of the same file rewrites the same
     membership file, so what stands is the session as its newest hook names it, stamped when that hook spoke or after.
     """
-    path = home.membership(membership.id)
-    path.parent.mkdir(parents=True, exist_ok=True)
     body = json.dumps(
         {
             "pid": membership.pid,
@@ -81,11 +79,12 @@ def write_membership(home: Home, membership: Membership, written_at: float) -> N
             "fritter_socket": None if membership.fritter is None else str(membership.fritter),
         }
     )
-    # [LAW:no-ambient-temporal-coupling] written beside and renamed into place, so nothing reading it sees half a file.
-    staging = path.with_suffix(f".{os.getpid()}.tmp")
-    staging.write_text(body)
-    os.utime(staging, (written_at, written_at))
-    staging.replace(path)
+    # [LAW:no-ambient-temporal-coupling] stamped before it is in place, so nothing reading it sees it with this write's time.
+    replace_stamped(home.membership(membership.id), body, _READABLE, written_at)
+
+
+# Read by the user's other processes as well as hands: the sweep, the CLI, the attention skill.
+_READABLE = 0o644
 
 
 def remove_membership(home: Home, session: SessionId) -> None:
@@ -149,7 +148,7 @@ def recorded(home: Home) -> tuple[list[Recorded], list[Unreadable]]:
     """Every membership file that parses, and every one that does not; nothing is removed here."""
     records: list[Recorded] = []
     unreadable: list[Unreadable] = []
-    # A staging file ends in .tmp until it is renamed into place.
+    # A file being written is staged under another suffix until it is renamed into place (hands.sessions.files).
     for path in sorted(home.memberships.glob("*.json")):
         try:
             written_at = path.stat().st_mtime

@@ -98,7 +98,9 @@ def test_an_unreadable_file_is_removed_and_a_staging_file_is_not_read(tmp_path: 
     home = Home(tmp_path)
     write_membership(home, member("good", RUNNING), time.time())
     home.membership(SessionId("bad")).write_text("{not json")
-    (home.memberships / "half.tmp").write_text("{")
+    # Half written, under the name hands.sessions.files stages a session's file as until it is in place.
+    staging = home.memberships / f".{home.membership(SessionId('half')).name}.x1y2.partial"
+    _ = staging.write_text("{")
     records, unreadable = recorded(home)
     assert [record.membership.id for record in records] == ["good"]
     assert [file.path for file in unreadable] == [home.membership(SessionId("bad"))]
@@ -106,7 +108,7 @@ def test_an_unreadable_file_is_removed_and_a_staging_file_is_not_read(tmp_path: 
     assert home.membership(SessionId("bad")).exists()
     asyncio.run(sweep(processes(*TABLE), home, new_sessions(clock=VirtualClock()), frozenset()))
     assert not home.membership(SessionId("bad")).exists()
-    assert (home.memberships / "half.tmp").exists()
+    assert staging.exists()
 
 
 def test_a_dead_sessions_file_is_kept_when_a_new_process_has_rewritten_it(tmp_path: Path) -> None:

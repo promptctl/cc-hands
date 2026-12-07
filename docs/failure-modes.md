@@ -161,7 +161,8 @@ waits on hands, or on TTS synthesis, stutters the agent's own output.
 
 **Rule:** every hook runs the plugin's sh script, which appends its event to the spool
 and returns, whatever hands' state. The sole exception is `PermissionRequest`, where
-waiting *is* the feature: on a FIFO, while Claude Code shows its dialog.
+waiting *is* the feature: on a FIFO, while Claude Code shows its dialog. A hook that cannot
+write its own record says so to the session, which is the hook's failure and not hands'.
 
 ### 13. The permission timeout expires mid-sentence
 

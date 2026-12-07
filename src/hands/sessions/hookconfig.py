@@ -117,7 +117,7 @@ def declared(event: str) -> dict[str, object]:
 
 def script() -> str:
     """The script every hook runs, byte for byte as it is checked in: what it writes is what hands.sessions.spool reads."""
-    started = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": OVERVIEW}}
+    started = {"hookEventName": "SessionStart", "additionalContext": OVERVIEW}
     values = {
         "home_variable": HOME_VARIABLE,
         "default_home": DEFAULT_HOME,
@@ -141,7 +141,7 @@ def script() -> str:
         "custom_title": CUSTOM_TITLE_RECORD.decode(),
         "hook": spool.HOOK,
         "unheard": spool.UNHEARD,
-        "started": shlex.quote(json.dumps(started)),
+        "started": shlex.quote(json.dumps(started, separators=(",", ":"))),
         "tapped": TAPPED,
         "untap": untap_script(),
         "days": spool.KEPT_DAYS,
@@ -159,10 +159,11 @@ _SCRIPT = r"""#!/bin/sh
 # a PermissionRequest waits, on a FIFO hands answers through, and only while a hands hears the spool; Claude Code shows
 # its dialog meanwhile, so a hands that never answers costs the session nothing.
 #
-# [LAW:no-silent-failure] exception: it says nothing in the session whatever happens, since a hook's stderr is a notice
-# the user sees and hands' state is no business of the session's. What it can see go wrong while it can still write is
-# in its record (no FIFO, a name held back unread); a record it could not write whole is one bad line, which the spool's
-# reader reports; a spool it cannot write to at all is one nothing written there could report.
+# [LAW:no-silent-failure] exception: its stderr carries nothing, since a hook's stderr is a notice the user sees and
+# hands' state is no business of the session's. What it can see go wrong while it can still write is in its record (no
+# FIFO, a name held back unread); a record it could not write whole is one bad line, which the spool's reader reports. A
+# record it could not write at all is the hook's own failure, not hands': the session is told so where its user reads
+# what a hook says, as it starts, at each prompt, and at a permission dialog hands cannot ask.
 exec 2>/dev/null
 umask 077
 home=${@home_variable@:-$HOME/@default_home@}
@@ -212,6 +213,7 @@ case ${FRITTER_SOCKET-} in
 esac
 reply=null
 taken=null
+given=
 case $event in
 UserPromptSubmit)
 	# A name hands left for the session's next prompt, taken by moving it, so it is given once. Held back where the
@@ -234,6 +236,7 @@ UserPromptSubmit)
 					taken="{\"@renamed@\":$offered,\"@through@\":$since}"
 				else
 					taken="{\"@given@\":$offered,\"@through@\":$since}"
+					given=$offered
 				fi
 			fi
 			;;
@@ -258,26 +261,42 @@ esac
 # The claude process is this script's parent: Claude Code spawns sh itself.
 append "{\"@pid@\":$PPID,\"@fritter@\":$fritter,\"@reply@\":$reply,\"@title_taken@\":$taken,\"@hook@\":$payload}"
 recorded=$?
-rm -f "$taking"
+told=
+if [ $recorded -eq 0 ]; then
+	rm -f "$taking"
+else
+	# A name hands never heard was given is not given: it is left for the next prompt, as a killed hook leaves it.
+	mv -n "$taking" "$offer"
+	rm -f "$taking"
+	given=
+	where=$(printf '%s' "$spool" | tr -d '[:cntrl:]' | sed 's/[\\"]/\\&/g')
+	told="\"systemMessage\":\"hands cannot hear this session: its hooks cannot write to $where\""
+fi
 
 case $event in
 SessionStart)
-	printf '%s' @started@
+	printf '{"hookSpecificOutput":%s%s}' @started@ "${told:+,$told}"
 	# A tapped session's shell commands are given back what its tap replaced, as they run outside it.
 	if [ -n "${CLAUDE_ENV_FILE-}" ] && @tapped@; then
 		cat >>"$CLAUDE_ENV_FILE" <<'UNTAP'
 @untap@UNTAP
 	fi
-	# Every file @days@ days unwritten goes, read by hands or not, so a machine where hands never runs keeps a week of
-	# events (hands.sessions.spool.KEPT_DAYS); but the hearing file, which a hands may hold longer.
+	# Every file @days@ days unwritten goes, read by hands or not, so a machine where hands never runs keeps no session's
+	# events past a week of its going quiet (hands.sessions.spool.KEPT_DAYS); but the hearing file, which a hands may
+	# hold longer.
 	find "$spool" -mindepth 1 ! -name @hearing@ -mtime +@days@ -delete
 	;;
 UserPromptSubmit)
-	case $taken in "{\"@given@\":"*) printf '%s' "$offered" ;; esac
+	if [ -n "$told" ]; then
+		printf '{%s}' "$told"
+	elif [ -n "$given" ]; then
+		printf '%s' "$given"
+	fi
 	;;
 PermissionRequest)
 	# hands' answer, or an empty line, which leaves the question to the dialog; nothing, where its request is not in the
 	# spool for hands to answer.
+	[ -z "$told" ] || printf '{%s}' "$told"
 	if [ "$reply" != null ]; then
 		if [ $recorded -eq 0 ]; then
 			IFS= read -r answer <&3
