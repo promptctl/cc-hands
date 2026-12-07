@@ -40,13 +40,13 @@ from hands.voice.milestone import ClipDiscarded, ClipOpened, TurnUnopened
 from hands.voice.phone import CallLeft
 from hands.voice.phoneaddress import address_with_token
 from hands.voice.phonepage import APP_PATHS, ROW
-from hands.voice.pinnedfile import Pin
+from hands.voice.pinnedfile import Pin, contents_of
 from hands.voice.tool import audited, tool
 from hands.voice.transcript import Heard
 from hands.voice.voicechoice import VOICES, Voice
 from hands.voice.wake import WakeWord
-from hands.voice.wakemodels import PRETRAINED, ROLES, Files, WakeModels
-from hands.voice.wakeword import THRESHOLD, Pretrained, Trained
+from hands.voice.wakemodels import ROLES, Files, WakeModels
+from hands.voice.wakeword import HEY_HANDS, THRESHOLD, Word
 
 pytestmark = pytest.mark.outside
 
@@ -288,8 +288,8 @@ async def test_a_tool_call_opened_on_the_conversation_page_stays_open_as_the_con
     await audited(SYSTEM, tool(set_trigger), hands.log.record).body(trigger="wake word")
     page = await browser.open(hands.address("/conversation"))
     await page.get_by_text("called set_trigger").click()
-    hands.log.record(Replied("Okay. Say Hey Jarvis, then what you want.", False))
-    await expect(page.locator("#moments")).to_contain_text("Okay. Say Hey Jarvis")
+    hands.log.record(Replied("Okay. Say Hey Hands, then what you want.", False))
+    await expect(page.locator("#moments")).to_contain_text("Okay. Say Hey Hands")
     await expect(page.locator("details")).to_have_attribute("open", "")
 
 
@@ -328,8 +328,8 @@ async def test_a_note_saved_on_the_backlog_page_is_kept_by_lit_on_its_ticket(
 
 # The wake word on the phone: a page's own code runs the Mac's models on the audio it is given. What it is given is
 # recordings of speech, as a phone's microphone would give them, at 48 kHz in pieces of 20 ms.
-PHRASE = "Hey Jarvis. What is the status of the build?"
-IN_PASSING = "I was talking with Jarvis earlier about the build, and it was fine."
+PHRASE = "Hey Hands. What is the status of the build?"
+IN_PASSING = "I was washing my hands earlier, and the build was fine."
 PHONE_RATE = 48_000
 PIECE = PHONE_RATE // 50
 
@@ -385,7 +385,7 @@ async def test_the_phone_hears_the_wake_word_where_the_mac_does_and_asks_nothing
     asked_of = list[str]()
     browser.context.on("request", lambda request: asked_of.append(request.url))
     page = await browser.open(hands.address("/"))
-    # Jarvis named in passing comes first, with a second of silence either side: the word is in what comes after it.
+    # Hands said in passing comes first, with a second of silence either side: the word is in what comes after it.
     before = silence(1.0) + spoken(IN_PASSING) + silence(1.0)
     said = silence(1.0) + spoken(PHRASE) + silence(1.0)
     # All of it is fed as the detector starts, before its models have loaded: it is heard once they have, and in the order it came.
@@ -395,17 +395,17 @@ async def test_the_phone_hears_the_wake_word_where_the_mac_does_and_asks_nothing
     [ready, *_, heard] = await page.evaluate("events")
     assert ready == {
         "kind": "ready",
-        "phrase": "Hey Jarvis",
+        "phrase": "Hey Hands",
         "threshold": THRESHOLD,
         "preRollSeconds": PRE_ROLL_SECONDS,
     }
     assert heard["kind"] == "heard"
     assert heard["score"] >= THRESHOLD
-    # Not in the sentence that names Jarvis in passing, but in the one that says the word: and where the Mac hears it, to
+    # Not in the sentence that says hands in passing, but in the one that says the word: and where the Mac hears it, to
     # within what the phone's chunks and its own resampling move it by.
     assert len(before) / (RATE * 2) < heard["at"]
     assert (
-        abs(heard["at"] - mac_hears_at((await WakeModels(models, SYSTEM).ensured(Pretrained())).files, before + said))
+        abs(heard["at"] - mac_hears_at((await WakeModels(models, SYSTEM).ensured(HEY_HANDS)).files, before + said))
         < 0.5
     )
     # Everything the page and its worker loaded came from hands, the runtime and the models among it: the runtime's script is
@@ -435,7 +435,7 @@ async def test_a_second_page_runs_the_runtime_from_the_browsers_copy(keeping_bro
     assert len(runtime()) == 2
 
 
-READY = {"kind": "ready", "phrase": "Hey Jarvis", "threshold": THRESHOLD, "preRollSeconds": PRE_ROLL_SECONDS}
+READY = {"kind": "ready", "phrase": "Hey Hands", "threshold": THRESHOLD, "preRollSeconds": PRE_ROLL_SECONDS}
 WASM = f"{ortweb.PREFIX}{ortweb.WASM.pin.name}"
 WORD = "/wake/models/word"
 
@@ -522,7 +522,7 @@ async def test_a_file_that_arrives_as_other_bytes_each_time_the_page_asks_fails_
     hands.faults[WORD] = [rebodied(lambda _: other)] * 3
     page = await browser.open(hands.address("/"))
     await detecting(page)
-    why = arrived_as(WORD, other, PRETRAINED["Hey Jarvis"].digest)
+    why = arrived_as(WORD, other, contents_of(HEY_HANDS.model).digest)
     await until_said(page)
     assert await page.evaluate("events") == [
         {"kind": "waiting", "why": why},
@@ -542,7 +542,7 @@ async def test_asks_that_failed_on_their_way_count_none_against_the_answers_of_o
     hands.faults[WORD] = [unavailable, unavailable, rebodied(lambda _: other), rebodied(lambda _: other)]
     page = await browser.open(hands.address("/"))
     await detecting(page)
-    why = arrived_as(WORD, other, PRETRAINED["Hey Jarvis"].digest)
+    why = arrived_as(WORD, other, contents_of(HEY_HANDS.model).digest)
     await until_said(page)
     assert await page.evaluate("events") == [
         {"kind": "waiting", "why": "hands is fetching it"},
@@ -567,7 +567,7 @@ async def test_hands_is_told_each_new_way_a_file_reached_the_detector_on_the_cal
         return [(event.facts["state"], event.facts.get("why")) for event in events(hands.recorded, "phone.detector")]
 
     await hands.until(lambda: ("loaded", None) in told())
-    sent = PRETRAINED["Hey Jarvis"].digest
+    sent = contents_of(HEY_HANDS.model).digest
     assert told() == [
         ("waiting", arrived_as(WORD, cut, sent)),
         ("waiting", arrived_as(WORD, other, sent)),
@@ -602,7 +602,7 @@ async def test_models_hands_cannot_fetch_reach_the_page_as_why_it_waits_in_hands
 
 
 # A word the user trained is theirs, held to no pin, as a model that scores two words would be.
-@pytest.mark.parametrize("wake_word", [Trained("Hey Two Words", TWO_WORDS)], indirect=True)
+@pytest.mark.parametrize("wake_word", [Word("Hey Two Words", TWO_WORDS)], indirect=True)
 async def test_a_model_that_scores_two_words_is_refused_by_the_phone_as_the_desk_refuses_it(
     browser: Opened, hands: Hands
 ) -> None:

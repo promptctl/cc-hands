@@ -9,7 +9,7 @@ from dataclasses import replace
 import pytest
 
 from hands.voice.pinnedfile import Contents, Pin
-from hands.voice.wakemodels import EMBEDDING, MELSPECTROGRAM, PRETRAINED, Release
+from hands.voice.wakemodels import EMBEDDING, MELSPECTROGRAM, Release
 
 
 def answer(name: str) -> bytes:
@@ -28,7 +28,7 @@ def like(pin: Pin) -> Pin:
 
 
 # openWakeWord's release as a test's download answers it.
-OPENWAKEWORD = Release(like(MELSPECTROGRAM), like(EMBEDDING), {phrase: like(pin) for phrase, pin in PRETRAINED.items()})
+OPENWAKEWORD = Release(like(MELSPECTROGRAM), like(EMBEDDING))
 
 
 class Downloads:

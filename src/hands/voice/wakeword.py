@@ -1,35 +1,25 @@
-"""Which wake word the desk listens for in wake word mode (`hands.voice.wake`): one of openWakeWord's own, or
-one the user trained with openWakeWord. config.toml names it (`hands.daemon.config`), which reads it without loading the
-models, so nothing here does either.
+"""Which wake word the desk listens for in wake word mode (`hands.voice.wake`): a phrase and the openWakeWord model
+trained on it. hands ships Hey Hands, trained with this repo's pipeline (wake-training/, docs/wake-word-training.md);
+config.toml names another the user trained (`hands.daemon.config`). Nothing here loads a model.
 """
 
 from dataclasses import dataclass
+from importlib.resources import files
 from pathlib import Path
-from typing import Literal
 
-# openWakeWord's own wake words, by how each is said.
-type Phrase = Literal["Hey Jarvis", "Hey Mycroft", "Hey Rhasspy", "Alexa"]
-
-
-# openWakeWord's own default: its pretrained models are tuned to score a wake word above it and little else.
+# openWakeWord's default threshold, the one the training pipeline measures a model's recall and false wakes at.
 THRESHOLD = 0.5
 
 
 @dataclass(frozen=True)
-class Pretrained:
-    """One of openWakeWord's own wake words, its model fetched from openWakeWord's release."""
-
-    phrase: Phrase = "Hey Jarvis"
-
-
-@dataclass(frozen=True)
-class Trained:
-    """A wake word of the user's own: the ONNX model they trained with openWakeWord, and the phrase it was trained on,
-    which is what hands tells them to say."""
+class Word:
+    """A wake word: the phrase it was trained on, which is what hands tells the user to say, and the ONNX model trained on
+    it with openWakeWord."""
 
     phrase: str
     model: Path
 
 
-# [LAW:one-type-per-behavior] a word whose model hands fetches, or one whose model the user keeps.
-type Word = Pretrained | Trained
+# [LAW:one-type-per-behavior] the word hands ships is a word like any the user trains: a phrase and its model, here one
+# in the package.
+HEY_HANDS = Word("Hey Hands", Path(str(files("hands.voice") / "hey_hands.onnx")))

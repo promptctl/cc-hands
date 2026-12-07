@@ -33,7 +33,7 @@ from hands.clock import SYSTEM
 from hands.voice import deskdriver, dtln, ortweb, streaming, transcription, voiceprints
 from hands.voice.pinnedfile import PinnedCache, Unserved
 from hands.voice.wakemodels import WakeModels
-from hands.voice.wakeword import Pretrained
+from hands.voice.wakeword import HEY_HANDS
 
 # The canonical mock of Anthropic's API the brain's end-to-end tests run against, at the release they were written
 # against. Moving it is one commit, and CI's cache of it is keyed on it.
@@ -70,10 +70,6 @@ def hub_key() -> str:
     """What CI keys its cache of the hub on: a digest of what of each weight WEIGHTS fetches, so a weight added, or moved
     to another repository, revision or file, is a new key."""
     return hashlib.sha256("\n".join(weights.what for weights in WEIGHTS).encode()).hexdigest()[:16]
-
-
-# The wake words whose models a switch to the wake word loads.
-WAKE_WORDS = (Pretrained("Hey Jarvis"), Pretrained("Hey Mycroft"))
 
 
 @dataclass(frozen=True)
@@ -170,13 +166,13 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
             (httpx.HTTPError, OSError, RevisionResolutionError),
             weights.fetch,
         )
-    for word in WAKE_WORDS:
-        fetching(
-            write,
-            f"the {word.phrase} wake word's models",
-            (Unserved,),
-            partial(asyncio.run, WakeModels(fetches.wake_word, SYSTEM).ensured(word)),
-        )
+    # The feature models every wake word is heard with: the word's own is in the package.
+    fetching(
+        write,
+        "openWakeWord's feature models",
+        (Unserved,),
+        partial(asyncio.run, WakeModels(fetches.wake_word, SYSTEM).ensured(HEY_HANDS)),
+    )
     # The runtime the phone's page runs the wake word on, which its page test has the page fetch from hands.
     fetching(
         write,

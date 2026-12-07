@@ -29,7 +29,7 @@ from hands.voice.trigger import PHONE_WAKE
 
 pytestmark = pytest.mark.outside
 
-LISTENING = 'Connected. Say "Hey Jarvis", or hold the button.'
+LISTENING = 'Connected. Say "Hey Hands", or hold the button.'
 LOADING = "Connected. Hold the button and speak."
 
 # The page's microphone is a recording the test plays when it means the page to hear it, and silence otherwise; and everything the
@@ -482,7 +482,7 @@ async def test_a_wakes_turn_hands_threw_away_says_nothing_was_heard_after_the_ph
         await speak(page, spoken(PHRASE))
         await hands.until(lambda: hands.gate.gate.turn_open)
         hands_ends_the_turn(hands, "drop")
-        await expect(page.locator("#state")).to_have_text('Heard nothing after "Hey Jarvis".')
+        await expect(page.locator("#state")).to_have_text('Heard nothing after "Hey Hands".')
         await speak(page, spoken(PHRASE))
         await hands.until(lambda: hands.gate.gate.turn_open)
         assert hands.gate.gate.ended == ("dropped",)

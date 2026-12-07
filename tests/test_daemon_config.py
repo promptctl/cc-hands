@@ -58,7 +58,7 @@ from hands.voice.desk import Desk, Loaded, Resting
 from hands.voice.devicechoice import Auto, Choices, Named, Off
 from hands.voice.listening import Driving, Listening, ListeningMode, ListeningModes
 from hands.voice.offeredmodels import OFFERED_MODELS, OfferedModel
-from hands.voice.wakeword import Pretrained, Trained
+from hands.voice.wakeword import HEY_HANDS, Word
 
 HOME = Home(Path("/Users/someone/.hands"))
 
@@ -98,19 +98,17 @@ def test_the_file_names_how_hands_comes_across_in_the_users_words(fake_claude: P
     assert config.parse("").personality is None
 
 
-def test_the_file_names_the_wake_word_one_of_openwakewords_own_or_the_users_own_model() -> None:
-    # Left out, it is Hey Jarvis; one of openWakeWord's own is matched however it is capitalised and spaced.
-    assert config.parse("").wake == Pretrained("Hey Jarvis")
-    assert config.parse('[talk]\nwake_word = "hey  mycroft"\n').wake == Pretrained("Hey Mycroft")
-    assert config.parse('[talk]\nwake_word = "ALEXA"\n').wake == Pretrained("Alexa")
-    # The user's own is said as written, spaced as one of openWakeWord's is, and its model's path may start at the home
-    # directory.
+def test_the_file_names_the_wake_word_hey_hands_the_one_hands_ships_or_the_users_own_model() -> None:
+    # Left out, it is Hey Hands, heard with the model in the package.
+    assert config.parse("").wake == HEY_HANDS
+    assert HEY_HANDS.model.is_file()
+    # The user's own is said as written, its spaces collapsed, and its model's path may start at the home directory.
     assert config.parse(
         '[talk]\nwake_word = "Hey Computer"\nwake_word_model = "~/wake/hey_computer.onnx"\n'
-    ).wake == Trained("Hey Computer", Path.home() / "wake" / "hey_computer.onnx")
+    ).wake == Word("Hey Computer", Path.home() / "wake" / "hey_computer.onnx")
     assert config.parse(
         '[talk]\nwake_word = " Hey   Computer "\nwake_word_model = "/wake/hey_computer.onnx"\n'
-    ).wake == Trained("Hey Computer", Path("/wake/hey_computer.onnx"))
+    ).wake == Word("Hey Computer", Path("/wake/hey_computer.onnx"))
 
 
 @pytest.mark.outside
@@ -164,13 +162,17 @@ def test_the_file_names_the_audio_devices_each_auto_off_or_a_device_by_name(fake
         ('llm = "claude"\n', "llm should be a table"),
         ('[talk]\npersonality = "  "\n', "[talk] personality should be a non-empty string"),
         ('[talk]\nmood = "dry"\n', "[talk] has no 'mood'; it takes personality, wake_word, wake_word_model"),
-        # A phrase openWakeWord has no model of could never be heard, so it is refused, naming those it has.
+        # A phrase with no model could never be heard: hands ships none of openWakeWord's own words, so one of them named
+        # alone is refused like any other, saying what to write instead.
         (
-            '[talk]\nwake_word = "Hey Computer"\n',
-            "[talk] wake_word 'Hey Computer' is not one of openWakeWord's own: Hey Jarvis, Hey Mycroft, Hey Rhasspy, Alexa",
+            '[talk]\nwake_word = "Hey Jarvis"\n',
+            "[talk] wake_word and wake_word_model go together: the phrase of a word you trained, which hands tells you to say, and the model trained on it (docs/wake-word-training.md). Leave both out for Hey Hands, the word hands ships",
         ),
-        ('[talk]\nwake_word = " "\n', "[talk] wake_word should be a non-empty string"),
-        ('[talk]\nwake_word_model = "/models/hey_computer.onnx"\n', "wake_word_model needs wake_word"),
+        ('[talk]\nwake_word_model = "/models/hey_computer.onnx"\n', "wake_word and wake_word_model go together"),
+        (
+            '[talk]\nwake_word = " "\nwake_word_model = "/models/hey_computer.onnx"\n',
+            "[talk] wake_word should be a non-empty string",
+        ),
         (
             '[talk]\nwake_word = "Hey Computer"\nwake_word_model = "models/hey_computer.onnx"\n',
             "is not a full path to an ONNX model",
@@ -597,7 +599,7 @@ def _starting(tmp_path: Path) -> tuple[Home, Sessions, heartbeat.Heart, run.Voic
         ),
         voice=voicechoice.DEFAULT,
         personality="Dry and wry.",
-        wake=Trained("Hey Computer", Path("/wake/hey_computer.onnx")),
+        wake=Word("Hey Computer", Path("/wake/hey_computer.onnx")),
         devices=Choices(Named("MacBook Pro Microphone"), Auto()),
     )
     return Home(tmp_path), sessions, heart, config

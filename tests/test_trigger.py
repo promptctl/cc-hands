@@ -13,8 +13,8 @@ from hands.voice.listening import ListeningMode, ListeningModes
 from hands.voice.tools import listening_tools
 from hands.voice.trigger import PHONE_WAKE_BUTTON, PhoneListeningMode, by_hand, place_of, turn_start
 from hands.voice.wake import Unheard, WakeWord
-from hands.voice.wakemodels import EMBEDDING, MELSPECTROGRAM, PRETRAINED, Files
-from hands.voice.wakeword import Pretrained, Trained
+from hands.voice.wakemodels import EMBEDDING, MELSPECTROGRAM, Files
+from hands.voice.wakeword import HEY_HANDS, Word
 
 # A model of two words, as openWakeWord scores them, which no wake word is: tests/fixtures/two_words.onnx scores both 0.5.
 TWO_WORDS = Path(__file__).parent / "fixtures" / "two_words.onnx"
@@ -29,13 +29,13 @@ OFF = "The microphone is off between turns, but for a few seconds after each rep
 
 
 async def test_the_listening_mode_is_said_and_starts_off() -> None:
-    said, _ = listening_tools(ListeningModes("off"), lambda: None, Pretrained())
+    said, _ = listening_tools(ListeningModes("off"), lambda: None, HEY_HANDS)
     assert await said.body() == {"mode": "off", "readback": OFF}
 
 
 async def test_a_restarts_listening_mode_is_not_said_until_the_desk_listens_in_it() -> None:
     modes = ListeningModes("conversation")
-    said, _ = listening_tools(modes, lambda: None, Pretrained())
+    said, _ = listening_tools(modes, lambda: None, HEY_HANDS)
     # The run carried conversation mode, and its desk is yet to step it: the microphone is closed, and the tool says so.
     assert await said.body() == {"mode": "off", "readback": OFF}
     modes.stepped(listening_at("conversation"))
@@ -43,13 +43,13 @@ async def test_a_restarts_listening_mode_is_not_said_until_the_desk_listens_in_i
 
 
 async def test_a_listening_mode_not_built_is_refused() -> None:
-    _, choose = listening_tools(ListeningModes("off"), lambda: None, Pretrained())
+    _, choose = listening_tools(ListeningModes("off"), lambda: None, HEY_HANDS)
     assert "error" in await choose.body(mode="clap")
 
 
 async def test_a_listening_mode_chosen_goes_to_the_desk_and_is_said_once_the_desk_is_in_it() -> None:
     modes = ListeningModes("off")
-    said, choose = listening_tools(modes, lambda: None, Pretrained())
+    said, choose = listening_tools(modes, lambda: None, HEY_HANDS)
     asked: list[str] = []
 
     async def driver() -> None:
@@ -63,7 +63,7 @@ async def test_a_listening_mode_chosen_goes_to_the_desk_and_is_said_once_the_des
     driving = asyncio.create_task(driver())
     chosen = await choose.body(mode="wake word")
     assert (chosen["mode"], chosen["was"]) == ("wake word", "off")
-    assert str(chosen["readback"]).startswith("Okay. The wake word: say Hey Jarvis, then what you want;")
+    assert str(chosen["readback"]).startswith("Okay. The wake word: say Hey Hands, then what you want;")
     assert (await said.body())["mode"] == "wake word"
     assert str((await choose.body(mode="wake word"))["readback"]).startswith("Already. The wake word")
     assert asked == ["wake word by tool", "wake word by tool"]
@@ -72,8 +72,8 @@ async def test_a_listening_mode_chosen_goes_to_the_desk_and_is_said_once_the_des
 
 async def test_the_wake_word_the_settings_name_is_the_one_said(tmp_path: Path) -> None:
     for word, phrase in (
-        (Pretrained("Hey Mycroft"), "Hey Mycroft"),
-        (Trained("Hey Computer", tmp_path / "hey_computer.onnx"), "Hey Computer"),
+        (HEY_HANDS, "Hey Hands"),
+        (Word("Hey Computer", tmp_path / "hey_computer.onnx"), "Hey Computer"),
     ):
         modes = ListeningModes("off")
         modes.stepped(listening_at("wake word"))
@@ -83,9 +83,9 @@ async def test_the_wake_word_the_settings_name_is_the_one_said(tmp_path: Path) -
 
 @pytest.mark.outside
 async def test_a_trained_wake_word_is_heard_with_its_own_model(tmp_path: Path, models: Path) -> None:
-    # openWakeWord's Hey Mycroft model stands in for one the user trained, under a name of their own.
+    # The shipped Hey Hands model stands in for one the user trained, under a name of their own.
     trained = tmp_path / "hey_computer.onnx"
-    trained.write_bytes((models / PRETRAINED["Hey Mycroft"].name).read_bytes())
+    trained.write_bytes(HEY_HANDS.model.read_bytes())
     WakeWord(Files(models / MELSPECTROGRAM.name, models / EMBEDDING.name, trained))
 
 
@@ -138,7 +138,7 @@ async def test_where_hands_is_at_the_phone_the_tools_say_the_phones_listening_mo
     mode: PhoneListeningMode, listens: bool
 ) -> None:
     modes = ListeningModes("off")
-    said, choose = listening_tools(modes, lambda: mode, Pretrained())
+    said, choose = listening_tools(modes, lambda: mode, HEY_HANDS)
     readback = str((await said.body())["readback"])
     assert (await said.body())["mode"] == mode
     assert PHONE_WAKE_BUTTON in readback

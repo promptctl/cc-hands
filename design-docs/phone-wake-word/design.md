@@ -4,7 +4,7 @@ Written 2026-11-23 from a conversation between Brandon and Claude. Ticket `promp
 
 ## The idea in one paragraph
 
-The phone page listens for the wake word itself. A small detector runs inside the page, on the phone, on the same model files the Mac runs, so the phrase is the Mac's: "Hey Jarvis" unless `config.toml` names another, a word Brandon trained included. Until the detector hears the word, no microphone sample leaves the phone. When it hears it, the page sends the second it kept from before the detection, then the microphone as it comes, and hands opens a turn at the phone. The turn ends as a wake word turn ends at the desk, by end-of-turn detection on the Mac, and the page goes back to waiting for the word. A small button in the corner of the page turns this off and on. It is on by default.
+The phone page listens for the wake word itself. A small detector runs inside the page, on the phone, on the same model files the Mac runs, so the phrase is the Mac's: "Hey Hands" unless `config.toml` names another the user trained. Until the detector hears the word, no microphone sample leaves the phone. When it hears it, the page sends the second it kept from before the detection, then the microphone as it comes, and hands opens a turn at the phone. The turn ends as a wake word turn ends at the desk, by end-of-turn detection on the Mac, and the page goes back to waiting for the word. A small button in the corner of the page turns this off and on. It is on by default.
 
 ## The picture
 
@@ -36,8 +36,8 @@ The phone page listens for the wake word itself. A small detector runs inside th
 
 ## A turn, step by step
 
-1. Brandon opens the page and taps Connect, as today. The call comes up and hands is at the phone. The page loads the detector, tells hands that the phone listens for the wake word, and its line reads `Connected. Say "Hey Jarvis", or hold the button.` From here the page sends hands a quiet marker every 20 ms, and no microphone sample.
-2. He says "Hey Jarvis, what's on the backlog." The detector scores the microphone every 80 ms. A score at or above the Mac's threshold is the word.
+1. Brandon opens the page and taps Connect, as today. The call comes up and hands is at the phone. The page loads the detector, tells hands that the phone listens for the wake word, and its line reads `Connected. Say "Hey Hands", or hold the button.` From here the page sends hands a quiet marker every 20 ms, and no microphone sample.
+2. He says "Hey Hands, what's on the backlog." The detector scores the microphone every 80 ms. A score at or above the Mac's threshold is the word.
 3. The page sends the last second it kept, then a `wake` message with the score, then the microphone as it comes.
 4. On the Mac the gate opens a turn at the phone, by a trigger of its own, in the step that reads the `wake`. The tone that opens a turn plays on the phone, and the page is told which clip the turn is recorded in.
 5. The phone's driver on the Mac hears the call from the wake on. Once he has spoken and stopped, Smart Turn judges the turn over and the gate sends it. The page is told its clip was released, and goes back to quiet markers.
@@ -53,7 +53,7 @@ Each of these is Claude's, and Brandon's to overrule.
 **The call stays up; only the microphone waits.** The request says the page opens the audio connection to the Mac only after the wake word. In this design the call is connected from the tap on Connect, and what waits for the wake word is the microphone's audio. The promise the request was after holds exactly: no audio leaves the phone before the wake word. The reasons for keeping the call up:
 
 - hands speaks to the phone on the call: replies, tones, a task that finishes ten minutes later. hands is "at the phone" only while a call is up. With no call between turns, anything said after a turn ended would play at the desk, to an empty room.
-- Opening a call takes a round trip to hands and two handshakes before the first sample can go. Paid on every turn, that is a pause after every "Hey Jarvis".
+- Opening a call takes a round trip to hands and two handshakes before the first sample can go. Paid on every turn, that is a pause after every "Hey Hands".
 - It adds no privacy. The page decides what it sends in either design, and the phone's microphone reaches the Mac only as messages the page chooses to put on the data channel: the call carries no microphone track.
 
 **The button's turns hold the microphone back too.** Today the page sends the microphone for the whole call and the Mac silences it outside a press. In this design the page has one rule, whichever way a turn opens: microphone samples leave the phone only inside a turn. With the wake word off, nothing leaves until the button is down. One rule is less to get wrong than two, and the corner button then only chooses whether the wake word may open a turn.
@@ -86,7 +86,7 @@ On the Mac that second becomes the start of the clip by the mechanism the desk a
 
 What the second is for:
 
-- The words said right after the wake word. The detector is sure of the word a little after it ends, and "Hey Jarvis what time is it" has no gap to be sure in.
+- The words said right after the wake word. The detector is sure of the word a little after it ends, and "Hey Hands what time is it" has no gap to be sure in.
 - The wake word itself, so Whisper hears the sentence whole, as it does at the desk.
 - Cutting hands off. A turn the voice opened stops hands' reply once a person is heard in it, and the wake word in the kept second is that person.
 
@@ -96,7 +96,7 @@ The second is not there to cover a connection opening, since the call is already
 
 The ring holds only audio from after the last turn closed, as the clip owner's recording does (it clears as each clip ends). The page empties its ring where a turn closes, so a word said within a second of a turn's end does not send that turn's last words again ahead of `wake`.
 
-The phone's driver does not hear the kept second. It hears from the wake on, as the desk's driver hears afresh from the wake, because Smart Turn judges "Hey Jarvis" alone to be a finished sentence.
+The phone's driver does not hear the kept second. It hears from the wake on, as the desk's driver hears afresh from the wake, because Smart Turn judges "Hey Hands" alone to be a finished sentence.
 
 ### Listening again after a turn
 
@@ -147,7 +147,7 @@ What differs, and why:
 - **The default.** Off at the desk, on at the phone. That is why the level cannot be one setting for both places: a phone page that is on by default must not open the Mac's microphone to the room.
 - **Who owns it.** The page's stored choice. The page tells hands the phone listens once the wake word is on and the detector is ready, and tells it each change after. hands holds the level for as long as the call lasts, and a new call starts at `off`.
 
-**A wake at the phone opens a turn only while hands is at the phone.** This is the gate's rule today for every voice: "a voice the desk hears, which can be anyone's or nobody's, opens turns only where hands is" (`docs/architecture.md`). A call that comes takes hands to the phone, so the plain case works with no hand at all. After a turn at the desk's talk key, hands is at the desk, and a wake at the phone opens nothing: the page says hands is at the desk and that holding the button brings it back. The rule earns its place when the phone and the desk are in one room. One "Hey Jarvis" then opens one turn, where hands is, and a word the phone mishears cannot take a reply off the desk.
+**A wake at the phone opens a turn only while hands is at the phone.** This is the gate's rule today for every voice: "a voice the desk hears, which can be anyone's or nobody's, opens turns only where hands is" (`docs/architecture.md`). A call that comes takes hands to the phone, so the plain case works with no hand at all. After a turn at the desk's talk key, hands is at the desk, and a wake at the phone opens nothing: the page says hands is at the desk and that holding the button brings it back. The rule earns its place when the phone and the desk are in one room. One "Hey Hands" then opens one turn, where hands is, and a word the phone mishears cannot take a reply off the desk.
 
 **A press over a wake's turn sends it and opens the button's own**, as the talk key does over a voice turn at the desk. What was said before the press and what is said under it are two clips. The cost is that a sentence the button interrupts is heard in two pieces, as it is at the desk today.
 
@@ -161,11 +161,11 @@ The options page already has a control headed `Listening`, which sets the desk's
 
 | | the page's line |
 |---|---|
-| wake word on and ready | `Connected. Say "Hey Jarvis", or hold the button.` |
+| wake word on and ready | `Connected. Say "Hey Hands", or hold the button.` |
 | wake word off, or still loading | `Connected. Hold the button and speak.` |
 | the detector could not load | the same line, and why the wake word is not listening |
 | a wake with hands at the desk | `hands is at the desk. Hold the button to bring it here.` |
-| a wake with nothing asked after it | `Heard nothing after "Hey Jarvis".` |
+| a wake with nothing asked after it | `Heard nothing after "Hey Hands".` |
 | a press whose turn hands never heard, or threw away | `Heard nothing from that press.` |
 
 - Connect is still the one tap. A browser gives a page the microphone and sound only after a tap, so the wake word listens from Connect on, not from the page opening. When the call drops and the page calls again by itself, as it does today, it listens again without a tap.
@@ -230,10 +230,9 @@ A page's message is never exactly 20 ms: it is cut at the first 128-sample block
   - In September 2026 a commenter measured iOS 26.6.2 still killing a page, four times in four. That page ran SQLite, not ONNX Runtime, in a WebAssembly build made with Emscripten's Asyncify. The same code built without Asyncify was not killed in three tries. WebKit asked for that to be filed as a new bug.
   - Checked here: the script of the runtime build this design uses has no Asyncify code in it (the word does not appear in the file), and ONNX Runtime's documentation lists this build, WebAssembly on the CPU, as supported in Safari on iOS. The 14.8 MB WebAssembly file itself was not opened.
   - Not known: whether Safari keeps this page up on Brandon's iPhone. Nothing here can answer that, and the last ticket is that check. If Safari cannot keep the page up, that comes back to this document; it is not for the build to work around. Until then the corner button, off before Connect, keeps the detector from loading at all.
-- **hands' own voice says the phrase.** On the phone's speaker, hands saying "Hey Jarvis" in a reply reaches the microphone through the browser's echo canceller, which may not take all of it out. Such a wake shows in its event as heard while hands was speaking. Earbuds remove it.
+- **hands' own voice says the phrase.** On the phone's speaker, hands saying "Hey Hands" in a reply reaches the microphone through the browser's echo canceller, which may not take all of it out. Such a wake shows in its event as heard while hands was speaking. Earbuds remove it.
 - **A word misheard.** As at the desk: the turn is thrown away after eight seconds with nothing asked, and each wake is an event with its score.
 - **Battery.** A screen that stays on and a model that runs cost battery. The corner button is how to stop both.
-- **The licence of the pretrained words.** openWakeWord's code is Apache 2.0; its pretrained models are CC BY-NC-SA 4.0, non-commercial. That is the Mac's position today, and serving the same files to the phone does not change it.
 
 ## Why this and not the alternatives
 

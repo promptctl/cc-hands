@@ -33,7 +33,7 @@ from hands.voice.phonepage import phone_pages
 from hands.voice.pinnedfile import Download, PinnedCache
 from hands.voice.summaries import SummaryStore
 from hands.voice.wakemodels import WakeModels
-from hands.voice.wakeword import Pretrained, Word
+from hands.voice.wakeword import HEY_HANDS, Word
 
 # The deadline Playwright gives an `expect` of its own accord (`self._timeout or 5_000` in playwright/_impl/assertions.py),
 # which no page test's wait has.
@@ -114,8 +114,8 @@ def wake_models(request: pytest.FixtureRequest, models: Path, tmp_path: Path) ->
 
 @pytest.fixture
 def wake_word(request: pytest.FixtureRequest) -> Word:
-    """The word the page hears: openWakeWord's Hey Jarvis, unless a test parametrizes this with another."""
-    return getattr(request, "param", Pretrained())
+    """The word the page hears: Hey Hands, the one hands ships, unless a test parametrizes this with another."""
+    return getattr(request, "param", HEY_HANDS)
 
 
 @pytest.fixture

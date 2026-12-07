@@ -36,7 +36,7 @@ from hands.voice.pushtotalk import (
 from hands.voice.tools import listening_tools
 from hands.voice.wake import SAMPLE_RATE
 from hands.voice.wakemodels import WakeModels
-from hands.voice.wakeword import Pretrained
+from hands.voice.wakeword import HEY_HANDS
 
 pytestmark = pytest.mark.outside
 
@@ -146,9 +146,9 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
             ready.set()
 
     ask = "create a ticket to read session history."
-    off, wake, conversation, deaf = map(spoken, [ask, "Hey Jarvis. What is the status of the build?", ask, ask])
+    off, wake, conversation, deaf = map(spoken, [ask, "Hey Hands. What is the status of the build?", ask, ask])
 
-    said, choose = listening_tools(modes, lambda: None, Pretrained())
+    said, choose = listening_tools(modes, lambda: None, HEY_HANDS)
     # Whether hands' voice is in what a turn would keep, and the desk is on the Mac's own microphone and speakers.
     echoed = [False]
     serving = asyncio.create_task(
@@ -161,7 +161,7 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
             over_hands=lambda: echoed[0],
             built_in=lambda: echoed[0],
             models=WakeModels(models, SYSTEM),
-            word=Pretrained(),
+            word=HEY_HANDS,
             taken=took,
             beat=partial(beats.append, None),
             record=record,
@@ -221,7 +221,7 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
     await until(lambda: modes.mode == "wake word")
     assert speaker.cues == [WAKE_WORD]
     assert floor_control.gate.state == "listening"
-    assert str((await said.body())["readback"]).startswith("The wake word: say Hey Jarvis")
+    assert str((await said.body())["readback"]).startswith("The wake word: say Hey Hands")
     await settled()
     del taken[:]
 
@@ -286,10 +286,11 @@ async def test_the_desk_served_talks_by_push_to_talk_switches_by_taps_and_tools_
         await serving
     assert len(beats) == 3, "each change of listening mode is beaten, so the indicator reads it at once"
     fetched = [event for event in events if event.event == "desk.fetched"]
-    # The files are the run's own, already kept: none is said to have been fetched, or written over.
+    # The files are the run's own, already kept, and the word's is the package's: none is said to have been fetched, or
+    # written over.
     assert [
         (event.outcome, event.facts["files"], event.facts["fetched"], event.facts["replaced"]) for event in fetched
-    ] == [("ok", "melspectrogram.onnx, embedding_model.onnx, hey_jarvis_v0.1.onnx", "", "")]
+    ] == [("ok", "melspectrogram.onnx, embedding_model.onnx, hey_hands.onnx", "", "")]
     changed = [
         (event.facts["was"], event.facts["now"], event.facts["by"])
         for event in events

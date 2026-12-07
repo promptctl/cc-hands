@@ -1,9 +1,9 @@
 # Training a wake word
 
-hands listens for one of openWakeWord's own phrases unless you give it a model of your own, and this repo
-trains one on the Mac. With the 17 GB corpus already on disk, a word takes about 25 minutes and 1.5–1.7 GB.
-The two words trained so far, Hey Hands and Okay Hands, hear their phrase on 94.7% and 94.6% of held-out clips,
-and neither woke once in 10.7 hours of speech, music, and noise.
+hands listens for Hey Hands, a word trained with this pipeline, whose model ships in the package
+(`src/hands/voice/hey_hands.onnx`), unless you give it a model of your own; this repo trains one on the Mac. With the
+17 GB corpus already on disk, a word takes about 25 minutes and 1.5–1.7 GB. The model hands ships hears its phrase on
+93.3% of held-out clips, and woke 3 times in 10.7 hours of speech, music, and noise.
 
 ## Train a word
 
@@ -93,18 +93,18 @@ existed, so how long they take to download is not measured.
 ## How good the models are
 
 `evaluate` scores a model with openWakeWord's runtime `Model`, the one hands listens with, at hands' threshold
-of 0.5. These are the shipped models:
+of 0.5:
 
-| word | recall on 2,000 held-out clips | adversarial-negative false accepts (2,000 clips) | false wakes in 10.7 h of speech, music, noise |
+| model | recall on 2,000 held-out clips | adversarial-negative false accepts (2,000 clips) | false wakes in 10.7 h of speech, music, noise |
 | --- | --- | --- | --- |
-| Hey Hands | 94.7% | 1.45% | 0 |
-| Okay Hands | 94.6% | 1.25% | 0 |
+| Hey Hands, the model hands ships (trained 2026-12-07) | 93.3% | 0.7% | 3 (0.28 per hour) |
+| Hey Hands, trained 2026-10-23 | 94.7% | 1.45% | 0 |
+| Okay Hands, trained 2026-10-23 | 94.6% | 1.25% | 0 |
 
-Through hands' own `WakeWord` class, streaming 300 held-out clips, Hey Hands woke on 296 of 300 "hey hands" and 10
-of 300 "okay hands"; Okay Hands woke on 286 of 300 "okay hands" and 26 of 300 "hey hands".
-
-For scale, the same false-wake measure on openWakeWord's own models gives 0.47 per hour for Hey Jarvis (hands'
-default), 0.56 for Hey Mycroft, and 2.7 for Alexa.
+The two models of 2026-10-23 were kept only outside the repo, and their files are gone; the model hands ships was
+trained afresh with the same pipeline and recipe, and is kept in the repo so it cannot be lost that way again.
+Through hands' own `WakeWord` class, streaming 300 held-out clips, the October Hey Hands woke on 296 of 300 "hey hands"
+and 10 of 300 "okay hands"; Okay Hands woke on 286 of 300 "okay hands" and 26 of 300 "hey hands".
 
 False wakes are counted the way hands wakes. A score at the threshold is one wake. The model is then deaf for the
 5 frames that openWakeWord scores 0 after a reset, as hands resets it after each wake. hands scores the frames after
@@ -130,5 +130,5 @@ worse: 1.7 per hour.
 
 Two runs of one recipe can differ by more than any of those changes. Retrained from the same clips, Hey Hands came
 out at 91.4% recall and 0.28 false wakes per hour, and Okay Hands at 87.1% recall, on the same held-out clips the
-shipped models score 94.7% and 94.6% on with no false wakes. Train a word more than once and keep the best model:
+October models scored 94.7% and 94.6% on with no false wakes. Train a word more than once and keep the best model:
 each run installs over the model in `--to`, so give each run its own `--to` and compare their `evaluate` lines.

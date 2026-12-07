@@ -50,7 +50,7 @@ def config(word: Word, corpus: Corpus, run: Path) -> dict[str, object]:
     """The trainer's config for `word`, its clips, features and model made under `run`. The keys are those of
     openWakeWord's examples/custom_model.yml; the values not about this word or this corpus are that file's own, but
     for the model's width and its weight on negatives, which are doubled: on "Hey Hands", that took false wakes from
-    1.1 an hour to 0.4, under Hey Jarvis's 0.5, for recall 98% to 97% (docs/wake-word-training.md)."""
+    1.1 an hour to 0.4, for recall 98% to 97% (docs/wake-word-training.md)."""
     return {
         **clips(word, corpus),
         "model_name": word.name,

@@ -88,7 +88,7 @@ is not, what does it; it exits 0 only when every step is done.
    hands check        # in another terminal: every line ✓
    ```
 
-   The phone's talk page listens for the wake word by default, the Hey Jarvis phrase, with
+   The phone's talk page listens for the wake word by default, Hey Hands, with
    one small button in its corner to turn that off and on; the choice stays in that
    browser. The phrase is heard on the phone itself, by the same three openWakeWord
    models running in the page, which hands serves to it on the first Connect with the
@@ -210,7 +210,8 @@ collector = "http://otel.example:4318"   # an OpenTelemetry collector's OTLP/HTT
 
 [talk]
 personality = "Dry and wry, with a bit of wit."   # how hands comes across, in your own words
-wake_word = "Hey Mycroft"     # what the desk listens for in wake word mode
+wake_word = "Hey Computer"    # what the desk listens for in wake word mode: Hey Hands unless both of these name another
+wake_word_model = "~/wake/hey_computer.onnx"   # the model trained on wake_word
 
 [audio]
 input_device = "MacBook Pro Microphone"   # auto (the default), a device's name, or off
@@ -224,10 +225,9 @@ charles = "Charles here. A session is waiting for you."   # what a voice says wh
 `personality` changes hands' tone and choice of words, and nothing else: replies stay short and
 spoken, and hands does only what you tell it to. Leave it out and hands talks in its own plain way.
 
-`wake_word` is one of openWakeWord's own: Hey Jarvis (the default), Hey Mycroft, Hey Rhasspy, or Alexa. For
-any other phrase, train an ONNX model on it with `uv run --project wake-training train-wake-word "Hey Computer"`
-([docs/wake-word-training.md](docs/wake-word-training.md)), and name it beside the phrase:
-`wake_word_model = "~/wake/hey_computer.onnx"`.
+The wake word is Hey Hands, whose model ships with hands. For any other phrase, train an ONNX model on it with
+`uv run --project wake-training train-wake-word "Hey Computer"` ([docs/wake-word-training.md](docs/wake-word-training.md)),
+and name both: `wake_word`, the phrase, and `wake_word_model`, the model.
 
 `[sample_lines]` gives a voice the line it says when you hear it, in the gallery's Play or by asking hands to let you
 hear voices, by the voice's name (`bill_boerst`) or, for a library voice, its path there. A voice given none says hands'

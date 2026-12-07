@@ -71,14 +71,14 @@ async def test_the_page_is_served_to_anyone(page: Page) -> None:
 async def test_the_conversation_is_what_the_user_and_hands_said_and_each_tool_hands_called(page: Page) -> None:
     page.log.record(Transcribed("switch to the wake word"))
     assert "trigger" in await audited(SYSTEM, tool(set_trigger), page.log.record).body(trigger="wake word")
-    page.log.record(Replied("Okay. Say Hey Jarvis, then what you want.", False))
+    page.log.record(Replied("Okay. Say Hey Hands, then what you want.", False))
     read = await page.client.get("/conversation/moments", headers=BEARING)
     assert read.status == 200
     body = await read.json()
     assert [(moment["kind"], moment["heading"], moment["text"]) for moment in body["shown"]["moments"]] == [
         ("heard", "user", "switch to the wake word"),
         ("called", "called set_trigger", '{"trigger": "wake word"}\n{"trigger": "wake word"}'),
-        ("said", "you", "Okay. Say Hey Jarvis, then what you want."),
+        ("said", "you", "Okay. Say Hey Hands, then what you want."),
     ]
     assert body["shown"]["moments"][0]["at"] == MORNING.isoformat()
     assert body["seen"] == 3

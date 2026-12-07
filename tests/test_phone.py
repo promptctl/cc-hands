@@ -83,13 +83,13 @@ from hands.voice.summaries import SummaryStore
 from hands.voice.synthesis import Ended, Synthesis
 from hands.voice.transcript import BargeIn, Heard, Line, Saying, Spoken
 from hands.voice.wakemodels import WakeModels
-from hands.voice.wakeword import Pretrained
+from hands.voice.wakeword import HEY_HANDS
 
 
 def unused_gallery() -> Gallery:
     """A gallery no request in these tests reads: the page's own routes are tested in test_gallerypage, and the one check
     that the phone's server mounts them is made on the port below."""
-    return Gallery(voices=Mock(), modes=Mock(), desk=Mock(), own=Mock(), switches=Mock(), wake=Pretrained())
+    return Gallery(voices=Mock(), modes=Mock(), desk=Mock(), own=Mock(), switches=Mock(), wake=HEY_HANDS)
 
 
 def unused_wake(home: Home) -> tuple[WakeModels, PinnedCache]:

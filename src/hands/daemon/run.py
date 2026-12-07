@@ -120,7 +120,7 @@ from hands.voice.turnstop import Typed
 from hands.voice.utterance import Utterances
 from hands.voice.vocabulary import Vocabulary
 from hands.voice.wakemodels import WakeModels
-from hands.voice.wakeword import Trained, Word
+from hands.voice.wakeword import Word
 from hands.voice.working import Playing, keep_playing
 
 # How late a settled burst of a session's progress can be heard.
@@ -581,7 +581,7 @@ async def configured(
         voice=str(config.voice),
         personality=config.personality,
         wake_word=config.wake.phrase,
-        wake_word_model=str(config.wake.model) if isinstance(config.wake, Trained) else None,
+        wake_word_model=str(config.wake.model),
         input_device=config.devices.input,
         output_device=config.devices.output,
     )

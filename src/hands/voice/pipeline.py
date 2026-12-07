@@ -40,7 +40,7 @@ from hands.voice.turnstart import TriggerTurnStart, interrupting
 from hands.voice.turnstop import ClipsResolvedTurnStop
 from hands.voice.utterance import Audible
 from hands.voice.voices import SaidInTTS
-from hands.voice.wakeword import Pretrained, Word
+from hands.voice.wakeword import HEY_HANDS, Word
 from hands.voice.whisper import Whisper
 
 
@@ -53,7 +53,7 @@ class VoiceConfig:
     # How the model comes across, in the user's words; None is hands' own.
     personality: str | None = None
     # What the desk listens for in wake word mode.
-    wake: Word = field(default_factory=Pretrained)
+    wake: Word = HEY_HANDS
     # The audio devices the desk hears and speaks on.
     devices: Choices = field(default_factory=Choices)
 
