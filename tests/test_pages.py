@@ -74,7 +74,6 @@ async def test_a_fault_in_a_pages_own_code_is_caught_by_the_check(chrome: Browse
     assert any("uncaught" in error and "a error of the page" in error for error in errors)
 
 
-@pytest.mark.quarantined("promptctl-phone-app-9d9y.yrr", until="2026-12-06")
 async def test_connect_calls_hands_and_the_page_says_it_is_on_the_call(browser: Opened, hands: Hands) -> None:
     await browser.context.add_init_script(WAKE_OFF)
     page = await browser.open(hands.address("/"))

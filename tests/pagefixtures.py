@@ -12,7 +12,7 @@ from aiohttp import web
 from aiohttp.test_utils import BaseTestServer, TestServer
 from conftest import consuming, spawned_on
 from doorbell import Doorbell
-from playwright.async_api import Browser, BrowserContext, ConsoleMessage, Page, async_playwright
+from playwright.async_api import Browser, BrowserContext, ConsoleMessage, Page, async_playwright, expect
 from test_brainpage import Brain
 from test_conversationpage import a_log
 from test_gallerypage import Desk, Listening, Own, Speaker, Voicing
@@ -33,6 +33,14 @@ from hands.voice.pinnedfile import Download, PinnedCache
 from hands.voice.summaries import SummaryStore
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Pretrained, Word
+
+# [LAW:single-enforcer] a page wait has no deadline of its own: pytest-timeout ends one that never ends (docs/testing.md).
+# Playwright reads an `expect` timeout of 0 as none given and waits its own 5 s, which a loaded machine outran while the
+# phone page's detector loaded (promptctl-phone-app-9d9y.e58), so `expect` is given the longest a timer in Playwright's
+# Node.js can hold, 2**31 - 1 ms (about 25 days; a longer one fires at once). Every other wait a page's context makes is
+# given none (`Opened.watching`).
+expect.set_options(timeout=2**31 - 1)
+
 
 # What the way from hands to the page does to one of hands' answers, as it goes.
 type Fault = Callable[[web.Response], None]
@@ -73,9 +81,9 @@ class Hands:
     bell: Doorbell
 
     async def until(self, check: Callable[[], bool]) -> None:
-        """Until `check` holds of hands, looked at again as hands records, types or receives."""
-        async with asyncio.timeout(15):
-            await self.bell.until(check)
+        """Until `check` holds of hands, looked at again as hands records, types or receives: one that never does is
+        ended by the suite's timeout."""
+        await self.bell.until(check)
 
     def address(self, path: str, **query: str) -> str:
         """`path` on this server, carrying the phone's token as `hands phone` prints it."""
@@ -199,6 +207,8 @@ class Opened:
     @classmethod
     async def watching(cls, context: BrowserContext) -> "Opened":
         opened = cls(context)
+        # No deadline of its own on a wait, a navigation or an action: pytest-timeout is the one (`expect.set_options`).
+        context.set_default_timeout(0)
         await opened.context.add_init_script(MARKED)
         # Every page the context opens, those a page's link opens among them.
         opened.context.on("page", opened._watched)

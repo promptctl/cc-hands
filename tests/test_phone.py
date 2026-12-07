@@ -691,21 +691,31 @@ def zero_audio(samples: int) -> bytes:
     return bytes(2 * samples)
 
 
+def turns_opened(received: Sequence[GateWritten | GatedAudio]) -> int:
+    """How many turns the gate opened in what the pipeline received: each write that put it down from another state."""
+    states = [each.gate.state for each in received if isinstance(each, GateWritten)]
+    return sum(1 for before, now in zip(["up", *states], states, strict=False) if now == "down" and before != "down")
+
+
 async def heard_from(script: Sequence[bytes | str]) -> list[tuple[str, int, int, int, bytes]]:
     """What the pipeline hears of `script` sent by a page on a call of its own, each frame with the gate as it was."""
     async with calling() as up:
         for said in [*script, "press"]:
             up.page.send(said)
-        # The last press is the script's end: the channel is ordered, so everything before it has been heard.
-        await up.until(lambda: up.phone.moves.qsize() == script.count("press") + script.count("release") + 1)
+        # The last press is the script's end. The pipeline receives the gate's writes and the frames in the order the page
+        # sent what made them, so once it has received the last press's write it has received every frame of the script:
+        # what is compared is what is waited on, and not the phone's moves, which can be taken before the frames ahead of
+        # them have been handed on.
+        received = list[GateWritten | GatedAudio]()
+        while turns_opened(received) <= script.count("press"):
+            received.append(await up.received.get())
         return [
             (gate.state, gate.ended.count("sent"), gate.turn, frame.sample_rate, frame.audio)
-            for gate, frame in captured_under(up.drain())
+            for gate, frame in captured_under(received)
         ]
 
 
 @pytest.mark.outside
-@pytest.mark.quarantined("promptctl-testing-c3u.hi9", until="2026-12-06")
 async def test_a_silence_is_heard_as_the_zero_audio_it_counts_and_a_turn_around_it_is_heard_as_ever() -> None:
     held = await heard_from(around_a_press(silence_message))
     zeros = await heard_from(around_a_press(zero_audio))

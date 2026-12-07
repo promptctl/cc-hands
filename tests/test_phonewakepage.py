@@ -27,7 +27,7 @@ from hands.voice.floorcontrol import Ending
 from hands.voice.latency import LatencyObserver
 from hands.voice.trigger import PHONE_WAKE
 
-pytestmark = [pytest.mark.outside, pytest.mark.quarantined("promptctl-phone-app-9d9y.e58", until="2026-12-06")]
+pytestmark = pytest.mark.outside
 
 LISTENING = 'Connected. Say "Hey Jarvis", or hold the button.'
 LOADING = "Connected. Hold the button and speak."
@@ -253,6 +253,23 @@ async def test_a_browser_that_never_opened_the_page_has_the_wake_word_on_and_the
     assert loaded.facts["state"] == "loaded"
     assert "Chrome" in str(loaded.facts["browser"])
     await hands.until(lambda: hands.gate.gate.phone_mode == "wake word")
+
+
+# Playwright's own deadline on an `expect`, which no page test's wait has (tests/pagefixtures.py).
+PLAYWRIGHTS_OWN_SECONDS = 5.0
+
+
+async def test_a_detector_that_loads_for_longer_than_playwrights_own_deadline_is_waited_on_until_it_listens(
+    browser: Opened, hands: Hands
+) -> None:
+    # A loaded machine, as the page meets it: the word's model comes in a second past the deadline Playwright would have set.
+    held = asyncio.Event()
+    await browser.context.route("**/wake/models/word", partial(held_open, held))
+    page = await connected(browser, hands)
+    asyncio.get_running_loop().call_later(PLAYWRIGHTS_OWN_SECONDS + 1, held.set)
+    # Begun before the model comes, the wait can end only after it has.
+    await expect(page.locator("#state")).to_have_text(LISTENING)
+    await hands.until(lambda: "loaded" in detector_states(hands))
 
 
 async def test_turned_off_the_choice_survives_a_reload_and_a_page_off_before_connect_asks_hands_for_none_of_the_detector(
