@@ -177,6 +177,27 @@ class Listening:
         await self.until(lambda: self.heard() > before)
 
 
+def heard_by(
+    home: Home,
+    sessions: Sessions,
+    *,
+    names: Naming | None = None,
+    record: Record = lambda _entry: None,
+    processes: Processes | None = None,
+    undelivered: Callable[[], str | None] = lambda: None,
+) -> Hearing:
+    """What hears the spool of `home` into `sessions`."""
+    return Hearing(
+        processes if processes is not None else running(),
+        home,
+        sessions,
+        names if names is not None else Unnamed(),
+        record,
+        Reader(sessions, Tails(sessions), sessions.apply),
+        undelivered,
+    )
+
+
 @asynccontextmanager
 async def listening(
     home: Home,
@@ -197,16 +218,7 @@ async def listening(
         recording.set()
 
     following = hear(
-        home,
-        Hearing(
-            processes if processes is not None else running(),
-            home,
-            sessions,
-            names if names is not None else Unnamed(),
-            both,
-            Reader(sessions, Tails(sessions), sessions.apply),
-            undelivered,
-        ),
+        home, heard_by(home, sessions, names=names, record=both, processes=processes, undelivered=undelivered)
     )
     try:
         await following.caught_up()

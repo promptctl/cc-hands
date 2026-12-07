@@ -34,11 +34,14 @@ READ = ".read"
 STAGED = ".line"
 TAKING = ".taking"
 # The file every hands hearing the spool holds an exclusive lock on for as long as it hears it: what a PermissionRequest
-# hook asks whether anything will answer it (hands.sessions.hearing). Never pruned.
+# hook asks whether anything will answer it (hands.sessions.hearing), taking it for a moment if it can. Never pruned.
 HEARING = ".hearing"
 # The file the one hands hearing the spool holds an exclusive lock on first, which no hook ever takes: so one held is
-# another hands', and never a hook's brief hold of HEARING as it asks. Never pruned.
+# another hands', and never a hook's moment of asking. Never pruned.
 HEARER = ".hearer"
+# The file a PermissionRequest hook holds an exclusive lock on as it asks, which hands never takes: hooks ask one at a
+# time, so HEARING held as one asks is a hands', and never another hook's asking. Never pruned.
+ASKING = ".asking"
 # The file of a hook whose payload names no session id: no session's file can have its name, as no id holds an
 # underscore (hands.sessions.payload.SESSION_ID_CHARACTERS), and each of its records is reported as naming no session.
 UNNAMED = "_unnamed"

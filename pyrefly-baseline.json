@@ -6714,27 +6714,6 @@
       "severity": "error"
     },
     {
-      "column": 37,
-      "path": "src/hands/sessions/hearing.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 45,
-      "path": "src/hands/sessions/hearing.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "src/hands/sessions/hearing.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 54,
       "path": "src/hands/sessions/hearing.py",
       "name": "partially-unknown-type",
@@ -41871,14 +41850,21 @@
       "column": 27,
       "path": "tests/test_hearing.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_locked` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `_taken` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 52,
+      "column": 51,
       "path": "tests/test_hearing.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -59036,6 +59022,13 @@
       "path": "tests/test_spool_script.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "tests/test_spool_script.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `communicate` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

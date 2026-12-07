@@ -29,6 +29,7 @@ from hands.sessions.registry import Sessions
 from hands.sessions.spool import HEARER, HEARING, Heard, Unheard, answer, withdraw_titles
 from hands.sessions.spoolreader import DirectoryChanges, Read, Torn, catch_up, follow
 from hands.sessions.wide import Begun, annotate, begun, count, fail, unit
+from hands.threads import settles_off_loop
 
 # The counts of the event of catching up: every line folded, the ones that were no record, and the permission hooks of
 # them still waiting that were let go.
@@ -286,32 +287,51 @@ async def _hear(home: Home, hearing: Hearing, caught_up: asyncio.Event) -> None:
     home.spool.mkdir(parents=True, exist_ok=True)
     # [LAW:single-enforcer] both held for as long as this hears the spool, and let go by the kernel however it ends.
     # The hearer's lock, which no hook takes, says whether another hands hears the spool. The hearing lock is what a
-    # PermissionRequest hook takes for a moment to ask whether anything will answer it
+    # PermissionRequest hook takes for a moment to ask whether anything will answer it, one hook at a time
     # (hands.sessions.hookconfig.script), so it is waited for: with no other hands, only such a moment holds it.
     hearer_lock = os.open(home.spool / HEARER, os.O_RDWR | os.O_CREAT, 0o600)
-    hearing_lock = os.open(home.spool / HEARING, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         try:
             fcntl.flock(hearer_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise SpoolHeard(f"another hands hears {home.spool} already") from error
-        await _locked(hearing_lock)
-        await _heard_while_locked(home, hearing, caught_up)
+        hearing_lock = await _taken(home.spool / HEARING)
+        try:
+            await _heard_while_locked(home, hearing, caught_up)
+        finally:
+            os.close(hearing_lock)
     finally:
-        os.close(hearing_lock)
         os.close(hearer_lock)
 
 
-async def _locked(descriptor: int) -> None:
-    """Take an exclusive lock on `descriptor`, waiting for it in a thread: returning, even cancelled, only once that thread
-    has, so the descriptor is never closed under the wait."""
-    locking = asyncio.ensure_future(asyncio.to_thread(fcntl.flock, descriptor, fcntl.LOCK_EX))
+async def _taken(lock: Path) -> int:
+    """A descriptor of `lock` holding its exclusive lock, opened and waited for on a thread of its own.
+
+    [LAW:single-enforcer] the descriptor is the waiting thread's until it is handed over: to the caller, or, where the
+    caller was cancelled as it waited, to the lock's own taking, which lets it go as soon as it is held. So no one
+    closes it under the wait, however often the caller is cancelled."""
+    taking = settles_off_loop(lambda: _lock(lock), f"taking {lock}")
     try:
-        await asyncio.shield(locking)
+        return await asyncio.shield(taking)
     except asyncio.CancelledError:
-        # What holds it is a hook's moment of asking, so this waits no longer than that.
-        _ = await asyncio.wait([locking])
+        taking.add_done_callback(_released)
         raise
+
+
+def _lock(lock: Path) -> int:
+    descriptor = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def _released(taking: asyncio.Future[int]) -> None:
+    # A lock that could not be taken holds nothing to let go; the hearing it was for has ended, and says so.
+    if taking.exception() is None:
+        os.close(taking.result())
 
 
 async def _heard_while_locked(home: Home, hearing: Hearing, caught_up: asyncio.Event) -> None:

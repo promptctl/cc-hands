@@ -98,7 +98,9 @@ UserPromptSubmit)
 PermissionRequest)
 	# Waited on only while a hands hears the spool, which holds the lock on its hearing file for as long as it does: a
 	# lock that cannot be taken at once is held. With none hearing, nothing would answer, and its dialog alone does.
-	/usr/bin/lockf -k -t 0 "$spool/.hearing" true
+	# Hooks ask one at a time, each under the asking lock, which hands never takes: so the hearing lock held as a hook
+	# asks is a hands', never another hook's asking.
+	/usr/bin/lockf -k "$spool/.asking" /usr/bin/lockf -k -t 0 "$spool/.hearing" true
 	if [ $? -eq 75 ]; then
 		# Opened read and write before the request is written: hands never finds it without its reader, and the open
 		# waits for no writer. A hook killed while it waits, at an Esc, or as the session exits, says so.
@@ -146,7 +148,7 @@ UNTAP
 	# Every file 7 days unwritten goes, read by hands or not, so a machine where hands never runs keeps no session's
 	# events past a week of its going quiet (hands.sessions.spool.KEPT_DAYS); but the files a hands locks as it hears,
 	# which it may hold longer.
-	find "$spool" -mindepth 1 ! -name .hearing ! -name .hearer -mtime +7 -delete
+	find "$spool" -mindepth 1 ! -name .hearing ! -name .hearer ! -name .asking -mtime +7 -delete
 	;;
 UserPromptSubmit)
 	if [ -n "$told" ]; then

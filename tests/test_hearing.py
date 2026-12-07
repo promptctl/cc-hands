@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from conftest import new_sessions
 from fakeprocesses import Running, processes
-from spooled import CLAUDE, listening, running, spool
+from spooled import CLAUDE, heard_by, listening, running, spool
 
 from hands.core.effects import Summarise, ToldByStop
 from hands.core.events import Located, StatusReported
@@ -19,7 +19,7 @@ from hands.core.session import Membership, Opened, PromptId, Session, SessionId,
 from hands.core.status import Busy, Report, Stamp
 from hands.sessions import hearing as hearing_module
 from hands.sessions.audit import Entry
-from hands.sessions.hearing import SpoolHeard
+from hands.sessions.hearing import SpoolHeard, hear
 from hands.sessions.home import Home
 from hands.sessions.liveness import sweep
 from hands.sessions.membership import read_membership, write_membership
@@ -416,22 +416,52 @@ def held_elsewhere(path: Path) -> bool:
         os.close(descriptor)
 
 
+def gate_taking(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
+    """Set as hands begins to wait for the hearing lock."""
+    waiting = asyncio.Event()
+    take = hearing_module._taken
+
+    async def gated(lock: Path) -> int:
+        waiting.set()
+        return await take(lock)
+
+    monkeypatch.setattr(hearing_module, "_taken", gated)
+    return waiting
+
+
+def hook_asking(home: Home) -> int:
+    """A PermissionRequest hook's moment of asking: it holds the hearing lock, as its `lockf -t 0` does."""
+    home.spool.mkdir(parents=True)
+    asking = os.open(home.spool / HEARING, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(asking, fcntl.LOCK_EX)
+    return asking
+
+
+async def test_a_hands_ended_while_it_waits_out_a_hook_s_asking_lets_both_locks_go(
+    tmp_path: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = Home(tmp_path)
+    waiting = gate_taking(monkeypatch)
+    asking = hook_asking(home)
+    following = hear(home, heard_by(home, sessions))
+    await waiting.wait()
+    # Ended twice over as it waits, as a second interrupt at shutdown does.
+    _ = following.task.cancel()
+    _ = following.task.cancel()
+    _ = await asyncio.gather(following.task, return_exceptions=True)
+    assert following.task.cancelled()
+    os.close(asking)
+    # The hearing lock, taken after its hands had ended, is let go: another hands hears the spool.
+    async with listening(home, new_sessions(clock=VirtualClock())):
+        pass
+
+
 async def test_a_hands_starting_while_a_hook_asks_whether_one_hears_waits_out_the_asking(
     tmp_path: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = Home(tmp_path)
-    waiting = asyncio.Event()
-    take = hearing_module._locked
-
-    async def gated(descriptor: int) -> None:
-        waiting.set()
-        await take(descriptor)
-
-    monkeypatch.setattr(hearing_module, "_locked", gated)
-    home.spool.mkdir(parents=True)
-    # A PermissionRequest hook's moment of asking: it holds the hearing lock, as its `lockf -t 0` does.
-    asking = os.open(home.spool / HEARING, os.O_RDWR | os.O_CREAT, 0o600)
-    fcntl.flock(asking, fcntl.LOCK_EX)
+    waiting = gate_taking(monkeypatch)
+    asking = hook_asking(home)
     heard = asyncio.Event()
 
     async def hearing() -> None:

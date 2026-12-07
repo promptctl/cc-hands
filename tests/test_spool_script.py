@@ -18,6 +18,7 @@ from hands.sessions.home import Home
 from hands.sessions.hookconfig import OVERVIEW
 from hands.sessions.payload import Rejected
 from hands.sessions.spool import (
+    ASKING,
     HEARER,
     HEARING,
     KEPT_DAYS,
@@ -339,6 +340,25 @@ async def test_a_permission_request_with_no_hands_hearing_waits_on_nothing(home:
     assert list(home.spool.glob("*.reply")) == []
 
 
+async def test_a_permission_request_asking_as_another_hook_asks_takes_it_for_no_hands(home: Home) -> None:
+    home.spool.mkdir(parents=True)
+    # Another hook's moment of asking, as its script takes it: the asking lock, and under it the hearing lock.
+    asking = os.open(home.spool / ASKING, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(asking, fcntl.LOCK_EX)
+    hearing = os.open(home.spool / HEARING, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(hearing, fcntl.LOCK_EX)
+    process = await started(home, ASK)
+    # That hook is done asking.
+    os.close(hearing)
+    os.close(asking)
+    stdout, stderr = await process.communicate()
+    assert (process.returncode, stdout, stderr) == (0, b"", b"")
+    [record] = records(home)
+    assert isinstance(record, Heard)
+    assert record.reply is None
+    assert list(home.spool.glob("*.reply")) == []
+
+
 async def test_a_permission_request_waits_for_hands_answer_and_prints_it(home: Home) -> None:
     with hands_hearing(home):
         process = await started(home, ASK)
@@ -432,16 +452,16 @@ async def test_a_line_a_killed_hook_left_torn_stays_one_bad_line_and_the_next_re
 async def test_a_start_prunes_what_has_gone_a_week_unwritten(home: Home) -> None:
     await asyncio.to_thread(home.spool.mkdir, parents=True)
     old, recent = home.spool / "old.jsonl", home.spool / "recent.jsonl"
-    hearing, hearer = home.spool / HEARING, home.spool / HEARER
-    for path in (old, recent, hearing, hearer):
+    locks = [home.spool / name for name in (HEARING, HEARER, ASKING)]
+    for path in (old, recent, *locks):
         await asyncio.to_thread(path.write_text, "")
     week = (KEPT_DAYS + 1) * 86400
-    for path in (old, hearing, hearer):
+    for path in (old, *locks):
         os.utime(path, (os.stat(path).st_mtime - week, os.stat(path).st_mtime - week))
     assert await run(home, START) == (0, told(("hookSpecificOutput", STARTED)), "")
-    # The files a hands locks as it hears, which it may hold for longer than a week, are kept however long unwritten.
+    # The lock files, which a hands may hold for longer than a week, are kept however long unwritten.
     assert sorted(path.name for path in home.spool.iterdir()) == sorted(
-        [HEARER, HEARING, "recent.jsonl", f"{SID}.jsonl"]
+        [ASKING, HEARER, HEARING, "recent.jsonl", f"{SID}.jsonl"]
     )
 
 
