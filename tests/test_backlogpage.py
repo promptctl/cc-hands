@@ -1270,6 +1270,7 @@ async def test_a_rank_lit_is_killed_on_after_writing_it_is_a_drop_that_landed(
         (refusing("workspace_busy", "locked"), "workspace_busy"),
         ("echo not a listing", "a line of lit's listing is 6 fields"),
     ],
+    ids=["busy", "not a listing"],
 )
 async def test_a_read_lit_cannot_give_is_a_failure_on_the_page_and_its_event(
     page: Page, workspace: Workspace, tmp_path: Path, listing: str, why: str

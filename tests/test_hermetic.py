@@ -17,7 +17,7 @@ from conftest import executable, hermetic, without_claude
 from fetches import CANNOT_FETCH, Fetches, failed, fetching
 from huggingface_hub.errors import OfflineModeIsEnabled
 
-from hands.voice.deskdriver import SMART_TURN
+from hands.voice import hub
 
 
 def test_a_path_without_claude_finds_the_tools_beside_it(tmp_path: Path) -> None:
@@ -137,15 +137,15 @@ def test_what_a_test_leaves_in_its_home_or_its_tmux_directory_no_other_test_find
 
 
 def test_a_test_reaches_no_hub_for_a_weight() -> None:
-    # The run fetched every weight before the first test, and left the hub in this process offline once it had.
+    # The run fetched the weights its tests load before the first test, and left the hub in this process offline once it had.
     with pytest.raises(OfflineModeIsEnabled):
-        huggingface_hub.HfApi().model_info(SMART_TURN)
+        huggingface_hub.HfApi().model_info(hub.SMART_TURN.repo)
 
 
 @pytest.mark.outside
 def test_a_child_reaches_no_hub_for_a_weight_either() -> None:
     asked = subprocess.run(
-        [sys.executable, "-c", f"import huggingface_hub; huggingface_hub.HfApi().model_info({SMART_TURN!r})"],
+        [sys.executable, "-c", f"import huggingface_hub; huggingface_hub.HfApi().model_info({hub.SMART_TURN.repo!r})"],
         capture_output=True,
         text=True,
     )
@@ -196,6 +196,7 @@ def test_what_the_fetches_need_reaches_their_process_as_it_was_given() -> None:
         Path("/cache/dtln-aec"),
         Path("/cache/onnxruntime-web"),
         {"PATH": "/usr/bin", "GOPATH": "/go"},
+        frozenset({"whisper"}),
     )
 
     assert Fetches.read(fetches.written()) == fetches

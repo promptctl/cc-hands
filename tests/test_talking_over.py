@@ -40,7 +40,7 @@ from hands.voice.pushtotalk import KeyEvent
 from hands.voice.turnlife import TurnDetector
 from hands.voice.turnstop import SpeechHeard
 
-pytestmark = pytest.mark.outside
+pytestmark = [pytest.mark.outside, pytest.mark.weights("streaming", "smart_turn")]
 
 FRAME = 320
 

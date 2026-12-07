@@ -221,6 +221,7 @@ def pair() -> streaming.Session:
 
 
 @pytest.mark.outside
+@pytest.mark.weights("streaming")
 @pytest.mark.parametrize("fixture", TAKES, ids=lambda fixture: fixture.name)
 def test_the_desks_canceller_lets_none_of_hands_words_through_and_keeps_a_persons_words_on_every_take(
     fixture: Path, pair: streaming.Session

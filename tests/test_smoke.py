@@ -55,7 +55,7 @@ from hands.sessions.liveness import live
 from hands.sessions.startsession import joined
 from hands.sessions.wide import Fact, Outcome, WideEvent, begun, unit
 from hands.virtualclock import VirtualClock
-from hands.voice import transcription
+from hands.voice import hub, transcription
 from hands.voice.mlxthread import OnMLX
 
 SESSION = SessionId("5086f176-e3cf-4222-bdb9-d7993c507d33")
@@ -380,7 +380,7 @@ def test_a_run_that_stops_after_up_says_on_its_event_what_it_reached_and_why_it_
     facts = command["facts"]
     assert facts["word"] in WORDS
     assert facts["folder"] == str((home.root / FOLDER).resolve())
-    assert facts["model"] == transcription.MODEL
+    assert facts["model"] == hub.WHISPER.repo
     assert (facts["reached"], facts["failed_at"], facts["daemon_errors"]) == ("up", "joined", [])
     assert command["error"] == "exited 1: joined: there is no `claude` on PATH"
     assert isinstance(facts["up_ms"], int)

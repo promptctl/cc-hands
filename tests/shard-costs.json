@@ -1,5 +1,6 @@
 {
  "fallback": 0.0042,
+ "setup_fallback": 0.0174,
  "setups": {
   "tests/test_asides.py": 0.06,
   "tests/test_attention.py": 0.17,

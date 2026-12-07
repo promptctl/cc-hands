@@ -51,7 +51,7 @@ from hands.sessions.startsession import as_from_a_terminal, joined
 from hands.sessions.wide import annotate
 from hands.sessions.wrapper import EVERY_RUN
 from hands.threads import off_loop
-from hands.voice import clips, mlxthread, transcription
+from hands.voice import clips, hub, mlxthread, transcription
 from hands.voice.phone import silence_message
 from hands.voice.phoneaddress import PHONE_PORT, phone_token
 
@@ -387,7 +387,7 @@ async def _stages(smoked: Run, folder: Path, environment: Mapping[str, str]) -> 
             )
     # The test's own ear, no part of hands, loaded before the session joins: its failure is the test's, raised, never named
     # as a stage, and no stage's time goes on the load.
-    annotate(model=transcription.MODEL, revision=transcription.REVISION)
+    annotate(model=hub.WHISPER.repo, revision=hub.WHISPER.revision)
     weights = await off_loop(transcription.weights, "fetching the smoke test's Whisper")
     await mlxthread.settles(lambda on: transcription.load(on, weights))
     claude = shutil.which("claude", path=environment.get("PATH"))
