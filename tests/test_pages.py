@@ -74,7 +74,6 @@ async def test_a_fault_in_a_pages_own_code_is_caught_by_the_check(chrome: Browse
     assert any("uncaught" in error and "a error of the page" in error for error in errors)
 
 
-@pytest.mark.quarantined("promptctl-phone-app-9d9y.yrr", until="2026-12-06")
 async def test_connect_calls_hands_and_the_page_says_it_is_on_the_call(browser: Opened, hands: Hands) -> None:
     await browser.context.add_init_script(WAKE_OFF)
     page = await browser.open(hands.address("/"))
@@ -212,9 +211,8 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
     assert [each["button"] for each in timeline if "button" in each] == ["press", "release"] * 2
     # What the pipeline received: the tone inside the turns, and the second clip ended by the silence that follows it.
     received: list[GateWritten | GatedAudio] = []
-    async with asyncio.timeout(10):
-        while not any(isinstance(each, GateWritten) and len(each.gate.ended) == 2 for each in received):
-            received.append(await hands.received.get())
+    while not any(isinstance(each, GateWritten) and len(each.gate.ended) == 2 for each in received):
+        received.append(await hands.received.get())
     assert any(any(frame.audio) for gate, frame in captured_under(received) if gate.state == "down")
     # And hands could read every message the page sent: it counted what the page held back and rejected nothing.
     await hands.phone.stop()
@@ -237,8 +235,7 @@ async def test_the_page_says_it_heard_nothing_from_a_press_hands_opened_no_clip_
 
     async def until_moved(count: int) -> None:
         """Until hands has taken `count` moves of the page's button, so what it tells of a press finds the press."""
-        async with asyncio.timeout(10):
-            await patiently(lambda: hands.phone.moves.qsize() >= count, lambda: hands.phone.moves.qsize())
+        await patiently(lambda: hands.phone.moves.qsize() >= count, lambda: hands.phone.moves.qsize())
 
     # hands numbers the call's presses as the page does: the first press opened the gate's turn 0, and says no clip came of it.
     await page.mouse.down()
@@ -916,9 +913,8 @@ async def test_a_press_begun_on_the_circle_and_held_as_the_view_scrolls_past_mel
     await expect(page.locator("#talk")).not_to_have_class("held")
     # hands took one clip: opened by the press, sent by the release.
     taken = list[str]()
-    async with asyncio.timeout(10):
-        while "stop" not in taken:
-            taken.append(await hands.phone.moves.get())
+    while "stop" not in taken:
+        taken.append(await hands.phone.moves.get())
     assert [move for move in taken if move in ("start", "stop")] == ["start", "stop"]
     assert hands.phone.moves.empty()
     timeline: list[dict[str, int | str]] = await page.evaluate("timeline")

@@ -5,7 +5,7 @@ import datetime
 import itertools
 import json
 import ssl
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -179,20 +179,29 @@ class Call:
     bell: Doorbell
 
     async def until(self, done: Callable[[], bool]) -> None:
-        async with asyncio.timeout(5):
-            await self.bell.until(done)
+        await self.bell.until(done)
 
-    def drain(self) -> list[GateWritten | GatedAudio]:
-        """What the pipeline has received and the test has not yet drained."""
-        drained: list[GateWritten | GatedAudio] = []
-        while not self.received.empty():
-            drained.append(self.received.get_nowait())
-        return drained
+    async def through(self, written: Callable[[Gate], bool]) -> list[GateWritten | GatedAudio]:
+        """What the pipeline received that the test has not yet read, up to and with the first gate write `written` holds
+        of. The gate's writes and the frames arrive in the order the gate took them, so every frame taken before that
+        write is in what this returns, however late the task forwarding them hands them on: an absence is read up to a
+        write the test made after what it says was not heard."""
+        received = list[GateWritten | GatedAudio]()
+        while not (received and isinstance(last := received[-1], GateWritten) and written(last.gate)):
+            received.append(await self.received.get())
+        return received
+
+
+async def at_once() -> None:
+    """Each frame and gate write handed on to the pipeline as it comes."""
 
 
 @asynccontextmanager
-async def calling(clock: Clock = SYSTEM) -> AsyncGenerator[Call, None]:
-    """A call up, hands at the phone, ended as the block ends, its watch on `clock`."""
+async def calling(
+    clock: Clock = SYSTEM, handed_on: Callable[[], Awaitable[object]] = at_once
+) -> AsyncGenerator[Call, None]:
+    """A call up, hands at the phone, ended as the block ends, its watch on `clock`; each of the pipeline's inputs
+    handed on once `handed_on` returns, as a loaded machine's forwarding task may hand it on late."""
     bell, recorded = Doorbell(), list[Entry]()
     # [LAW:one-source-of-truth] the gate and the phone write one record, as the daemon runs them.
     record = bell.after(recorded.append)
@@ -208,6 +217,7 @@ async def calling(clock: Clock = SYSTEM) -> AsyncGenerator[Call, None]:
     received: asyncio.Queue[GateWritten | GatedAudio] = asyncio.Queue()
 
     async def kept(item: GateWritten | GatedAudio) -> None:
+        await handed_on()
         await received.put(item)
         bell.ring()
 
@@ -247,8 +257,7 @@ async def test_the_moves_a_call_makes_are_part_of_its_trace() -> None:
     )
     page, offer = await a_page(FIRST, Doorbell())
     await page.peer.setRemoteDescription(await answered(phone, offer, "192.168.7.20"))
-    async with asyncio.timeout(10):
-        await patiently(lambda: floor_control.gate.place == "phone", lambda: floor_control.gate.place)
+    await patiently(lambda: floor_control.gate.place == "phone", lambda: floor_control.gate.place)
     await phone.hang_up("hung up")
     [made] = calls(recorded)
     moves = [(move.facts["after"], move.trace_id, move.parent_id) for move in events(recorded, "place.moved")]
@@ -259,11 +268,10 @@ async def test_the_moves_a_call_makes_are_part_of_its_trace() -> None:
 
 @pytest.mark.outside
 async def test_a_turn_holds_what_was_said_while_the_button_was_down_and_nothing_else(call: Call) -> None:
-    for said in [LOUD, "press", LOUD, LOUD, "release", LOUD]:
+    script: list[bytes | str] = [LOUD, "press", LOUD, LOUD, "release", LOUD]
+    for said in [*script, "press"]:
         call.page.send(said)
-    await call.until(lambda: call.phone.moves.qsize() == 2 and call.received.qsize() >= 4)
-    await asyncio.sleep(0.1)
-    frames = captured_under(call.drain())
+    frames = captured_under(await call.through(closing_press(script)))
     # Each message is resampled to the pipeline's rate and delivered behind the button's write as it stood when the
     # message arrived: the order of the pipeline's input is the order the page sent it in.
     states = [(gate.state, any(frame.audio)) for gate, frame in frames]
@@ -278,8 +286,7 @@ async def test_a_turn_holds_what_was_said_while_the_button_was_down_and_nothing_
     assert all(state == "up" for state, _ in states[:first_down])
     assert all(state == "up" for state, _ in states[last_down + 1 :])
     assert all(frame.sample_rate == 16000 for _, frame in frames)
-    assert [call.phone.moves.get_nowait(), call.phone.moves.get_nowait()] == ["start", "stop"]
-    assert call.floor_control.gate.state == "up"
+    assert [call.phone.moves.get_nowait() for _ in range(3)] == ["start", "stop", "start"]
 
 
 @pytest.mark.outside
@@ -293,7 +300,7 @@ async def test_the_desk_cannot_end_a_turn_held_at_the_phone(call: Call) -> None:
 @pytest.mark.outside
 async def test_what_hands_says_is_played_on_the_phone(call: Call) -> None:
     speech = (np.full(24000 // 10, 6000, dtype=np.int16)).tobytes()  # 100 ms at the played rate
-    await asyncio.wait_for(call.phone.play(speech), 5)
+    await call.phone.play(speech)
     await call.until(lambda: any(np.abs(frame.to_ndarray()).max() > 1000 for frame in call.page.played))
 
 
@@ -495,7 +502,7 @@ async def test_the_page_hanging_up_puts_hands_back_at_the_desk_and_ends_what_was
     await call.until(lambda: call.floor_control.gate.place == "desk")
     # The clip open at the phone is sent as it stands.
     assert (call.floor_control.gate.state, call.floor_control.gate.ended) == ("up", ("sent",))
-    await asyncio.wait_for(playing, 1)
+    await playing
     [event] = calls(call.recorded)
     assert (event.outcome, event.parent_id, event.facts["remote"]) == ("ok", None, "192.168.7.20")
     ended = left(event)
@@ -554,11 +561,10 @@ async def connected(phone: Phone, asked: Asked, bell: Doorbell, remote: str = "1
     """A page `asked` called from `remote`, answered, and hands at it."""
     page, offer = await a_page(asked, bell)
     await page.peer.setRemoteDescription(await answered(phone, offer, remote))
-    async with asyncio.timeout(10):
-        await patiently(
-            lambda: page.opened.is_set() and phone._call is not None and phone._call.asked == asked,
-            lambda: phone._call,
-        )
+    await patiently(
+        lambda: page.opened.is_set() and phone._call is not None and phone._call.asked == asked,
+        lambda: phone._call,
+    )
     return page
 
 
@@ -691,21 +697,46 @@ def zero_audio(samples: int) -> bytes:
     return bytes(2 * samples)
 
 
+def heard(received: Sequence[GateWritten | GatedAudio]) -> list[tuple[str, int, int, int, bytes]]:
+    """Each frame the pipeline received, with the gate as it was."""
+    return [
+        (gate.state, gate.ended.count("sent"), gate.turn, frame.sample_rate, frame.audio)
+        for gate, frame in captured_under(received)
+    ]
+
+
+def closing_press(script: Sequence[bytes | str]) -> Callable[[Gate], bool]:
+    """Whether a gate write is the end of `script` sent with a press after it: the turn that press opens, numbered by the
+    turns the script ended."""
+    return lambda gate: gate.turn_open and gate.turn == script.count("press")
+
+
 async def heard_from(script: Sequence[bytes | str]) -> list[tuple[str, int, int, int, bytes]]:
-    """What the pipeline hears of `script` sent by a page on a call of its own, each frame with the gate as it was."""
+    """What the pipeline hears of `script` sent by a page on a call of its own."""
     async with calling() as up:
         for said in [*script, "press"]:
             up.page.send(said)
-        # The last press is the script's end: the channel is ordered, so everything before it has been heard.
-        await up.until(lambda: up.phone.moves.qsize() == script.count("press") + script.count("release") + 1)
-        return [
-            (gate.state, gate.ended.count("sent"), gate.turn, frame.sample_rate, frame.audio)
-            for gate, frame in captured_under(up.drain())
-        ]
+        return heard(await up.through(closing_press(script)))
 
 
 @pytest.mark.outside
-@pytest.mark.quarantined("promptctl-testing-c3u.hi9", until="2026-12-06")
+async def test_a_script_is_heard_whole_when_its_frames_reach_the_pipeline_after_the_phone_has_taken_every_move() -> (
+    None
+):
+    script = around_a_press(zero_audio)
+    late = asyncio.Event()
+    async with calling(handed_on=late.wait) as up:
+        for said in [*script, "press"]:
+            up.page.send(said)
+        # The phone has taken every move of the script and its end, and the pipeline has been handed none of it.
+        await up.until(lambda: up.phone.moves.qsize() == script.count("press") + script.count("release") + 1)
+        assert up.received.empty()
+        late.set()
+        late_heard = heard(await up.through(closing_press(script)))
+    assert late_heard == await heard_from(script)
+
+
+@pytest.mark.outside
 async def test_a_silence_is_heard_as_the_zero_audio_it_counts_and_a_turn_around_it_is_heard_as_ever() -> None:
     held = await heard_from(around_a_press(silence_message))
     zeros = await heard_from(around_a_press(zero_audio))
@@ -800,7 +831,8 @@ async def test_what_hands_cannot_read_is_said_makes_no_silence_and_is_counted_on
         await call.until(lambda: bool(errors))
     finally:
         logger.remove(sink)
-    assert captured_under(call.drain()) == []
+    call.page.send("press")
+    assert captured_under(await call.through(lambda gate: gate.turn_open)) == []
     assert call.floor_control.gate.place == "phone"
     await call.phone.stop()
     [event] = calls(call.recorded)
@@ -994,8 +1026,7 @@ async def test_an_offer_without_the_phone_token_is_refused_and_recorded(page_ser
     taken = await client.post("/offer", data=body, headers={"Authorization": f"Bearer {TOKEN}"})
     assert taken.status == 200
     await page.peer.setRemoteDescription(RTCSessionDescription(**await taken.json()))
-    async with asyncio.timeout(10):
-        await patiently(lambda: floor_control.gate.place == "phone", lambda: floor_control.gate.place)
+    await patiently(lambda: floor_control.gate.place == "phone", lambda: floor_control.gate.place)
     await phone.hang_up("hung up")
     [_, up] = calls(recorded)
     assert (up.facts["remote"], left(up).reason) == ("127.0.0.1", "hung up")
@@ -1041,8 +1072,7 @@ async def test_a_resume_the_page_server_declines_is_a_conflict_the_page_can_tell
     taker, offer = await a_page(FIRST, Doorbell())
     taken = await client.post("/offer", data=offered(offer), headers={"Authorization": f"Bearer {TOKEN}"})
     await taker.peer.setRemoteDescription(RTCSessionDescription(**await taken.json()))
-    async with asyncio.timeout(10):
-        await patiently(lambda: floor_control.gate.place == "phone", lambda: floor_control.gate.place)
+    await patiently(lambda: floor_control.gate.place == "phone", lambda: floor_control.gate.place)
     _, resumed = await a_page(Asked("another page", "resume"), Doorbell())
     declined = await client.post("/offer", data=offered(resumed), headers={"Authorization": f"Bearer {TOKEN}"})
     assert declined.status == 409
@@ -1142,12 +1172,12 @@ async def test_while_hands_is_at_the_phone_the_desk_is_neither_heard_nor_played_
     call.page.send("press")  # ...and one opened at the phone takes it back
     await call.until(lambda: call.floor_control.gate.place == "phone")
     transport.input()._captured(echo, b"\x7f\x7f" * 320, 320, None, 0)
-    await asyncio.sleep(0.05)
-    # The page sent no audio, so any frame received would be the desk's.
-    assert captured_under(call.drain()) == []
+    # The page sent no audio, so any frame received before its release ends its turn would be the desk's.
+    call.page.send("release")
+    assert captured_under(await call.through(lambda gate: len(gate.ended) == 2)) == []
     speech = (np.full(24000 // 25, 6000, dtype=np.int16)).tobytes()
-    assert await asyncio.wait_for(
-        transport.output().write_audio_frame(OutputAudioRawFrame(audio=speech, sample_rate=24000, num_channels=1)), 5
+    assert await transport.output().write_audio_frame(
+        OutputAudioRawFrame(audio=speech, sample_rate=24000, num_channels=1)
     )
     assert desk.written == []
     await call.until(lambda: any(np.abs(frame.to_ndarray()).max() > 1000 for frame in call.page.played))
@@ -1209,14 +1239,8 @@ async def _shown(port: int, server_name: str | None) -> bytes:
 
 
 async def _asked_at(clock: VirtualClock, due: float) -> None:
-    """Once the page waits to ask Tailscale again at `due`; said with every wait it began, if it never does."""
-    try:
-        async with asyncio.timeout(5):
-            await clock.sleeping(due)
-    except TimeoutError:
-        raise AssertionError(
-            f"Tailscale was not to be asked again at {due}s: the waits begun were {clock.begun}"
-        ) from None
+    """Once the page waits to ask Tailscale again at `due`."""
+    await clock.sleeping(due)
 
 
 async def _served(
@@ -1259,8 +1283,7 @@ async def _served(
     )
     with unit("hands.start", recorded.append, begun(clock)):
         serving = asyncio.create_task(phonepage.serve_phone(clock, pages, home, asked, recorded.append))
-    async with asyncio.timeout(5):
-        await patiently(lambda: bool(events(recorded, "phone.served")), lambda: len(recorded))
+    await patiently(lambda: bool(events(recorded, "phone.served")), lambda: len(recorded))
     # A wait after each answer: the last is the one the page is left waiting out.
     *renewals, left = itertools.accumulate(waits)
     for due in renewals:
@@ -1427,8 +1450,7 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
             recorded.append,
         )
     )
-    async with asyncio.timeout(5):
-        await patiently(lambda: len(recorded) > 0, lambda: len(recorded))
+    await patiently(lambda: len(recorded) > 0, lambda: len(recorded))
     [served] = recorded
     assert isinstance(served, WideEvent)
     unverified = ssl.create_default_context()

@@ -12,7 +12,8 @@ from aiohttp import web
 from aiohttp.test_utils import BaseTestServer, TestServer
 from conftest import consuming, spawned_on
 from doorbell import Doorbell
-from playwright.async_api import Browser, BrowserContext, ConsoleMessage, Page, async_playwright
+from playwright.async_api import Browser, BrowserContext, ConsoleMessage, Page, async_playwright, expect
+from playwright.async_api import Error as PlaywrightError
 from test_brainpage import Brain
 from test_conversationpage import a_log
 from test_gallerypage import Desk, Listening, Own, Speaker, Voicing
@@ -33,6 +34,23 @@ from hands.voice.pinnedfile import Download, PinnedCache
 from hands.voice.summaries import SummaryStore
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Pretrained, Word
+
+# The deadline Playwright gives an `expect` of its own accord (`self._timeout or 5_000` in playwright/_impl/assertions.py),
+# which no page test's wait has.
+PLAYWRIGHTS_OWN_SECONDS = 5.0
+
+# How long a page has to say what it shows as its test ends: a read of the page's own, for the report alone.
+SHOWN_SECONDS = 1.0
+
+
+def pytest_configure() -> None:
+    """[LAW:single-enforcer] a page wait has no deadline of its own: pytest-timeout ends one that never ends
+    (docs/testing.md), and what the pages showed is on the test's report beside it (`shown`). Playwright reads an
+    `expect` timeout of 0 as none given and waits PLAYWRIGHTS_OWN_SECONDS, so `expect` is given the longest a timer in
+    Playwright's Node.js can hold, 2**31 - 1 ms; a longer one fires at once. A context's own waits are given none as it
+    is opened (`Opened.watching`)."""
+    expect.set_options(timeout=2**31 - 1)
+
 
 # What the way from hands to the page does to one of hands' answers, as it goes.
 type Fault = Callable[[web.Response], None]
@@ -73,9 +91,9 @@ class Hands:
     bell: Doorbell
 
     async def until(self, check: Callable[[], bool]) -> None:
-        """Until `check` holds of hands, looked at again as hands records, types or receives."""
-        async with asyncio.timeout(15):
-            await self.bell.until(check)
+        """Until `check` holds of hands, looked at again as hands records, types or receives: one that never does is
+        ended by the suite's timeout."""
+        await self.bell.until(check)
 
     def address(self, path: str, **query: str) -> str:
         """`path` on this server, carrying the phone's token as `hands phone` prints it."""
@@ -199,6 +217,8 @@ class Opened:
     @classmethod
     async def watching(cls, context: BrowserContext) -> "Opened":
         opened = cls(context)
+        # No deadline of its own on a wait, a navigation or an action (pytest_configure).
+        context.set_default_timeout(0)
         await opened.context.add_init_script(MARKED)
         # Every page the context opens, those a page's link opens among them.
         opened.context.on("page", opened._watched)
@@ -224,6 +244,18 @@ class Opened:
             await page.get_by_role("link", name=link).click()
         return await popup.value
 
+    async def shown(self) -> str:
+        """[LAW:nothing-unseen] what each open page shows, by its address: a wait that never ends is ended by the suite's
+        timeout, whose report says where the test waited and not what the page showed. A page that cannot say, its own
+        code wedged or its document gone, is said as such, never raised: the read is for the report, not the verdict."""
+        said = list[str]()
+        for page in self.context.pages:
+            try:
+                said.append(f"{page.url}\n{await page.locator('body').inner_text(timeout=SHOWN_SECONDS * 1000)}")
+            except PlaywrightError as error:
+                said.append(f"{page.url}\ncould not be read: {error.message}")
+        return "\n\n".join(said)
+
     async def closed(self) -> list[str]:
         """Every error the pages made, once each is closed: [LAW:no-ambient-temporal-coupling] Playwright delivers a page's
         events before its close resolves, so none is still on its way."""
@@ -243,15 +275,16 @@ async def chrome(hands: Hands) -> AsyncGenerator[Browser]:
 
 
 @pytest.fixture
-async def browser(chrome: Browser) -> AsyncGenerator[Opened]:
+async def browser(chrome: Browser, request: pytest.FixtureRequest) -> AsyncGenerator[Opened]:
     """The pages a test opens, checked once it is over, passed or failed: a page error fails it."""
     opened = await Opened.made(chrome)
     yield opened
+    request.node.add_report_section("teardown", "pages", await opened.shown())
     assert await opened.closed() == []
 
 
 @pytest.fixture
-async def keeping_browser(hands: Hands, tmp_path: Path) -> AsyncGenerator[Opened]:
+async def keeping_browser(hands: Hands, tmp_path: Path, request: pytest.FixtureRequest) -> AsyncGenerator[Opened]:
     """As `browser`, with a profile on disk, as a phone's browser has: a throwaway profile keeps its cache in memory, which
     holds no file of 15 MB. It takes `hands` so it ends first, as `chrome` does."""
     async with async_playwright() as playwright:
@@ -261,6 +294,7 @@ async def keeping_browser(hands: Hands, tmp_path: Path) -> AsyncGenerator[Opened
             )
         )
         yield opened
+        request.node.add_report_section("teardown", "pages", await opened.shown())
         errors = await opened.closed()
         await opened.context.close()
     assert errors == []

@@ -14,7 +14,7 @@ from typing import Any
 import numpy as np
 import pytest
 from conftest import events, running
-from pagefixtures import Hands, Opened
+from pagefixtures import PLAYWRIGHTS_OWN_SECONDS, Hands, Opened
 from playwright.async_api import Page, Route, expect
 from speech import spoken
 from test_clipowner import Heeding, Scripted
@@ -27,7 +27,7 @@ from hands.voice.floorcontrol import Ending
 from hands.voice.latency import LatencyObserver
 from hands.voice.trigger import PHONE_WAKE
 
-pytestmark = [pytest.mark.outside, pytest.mark.quarantined("promptctl-phone-app-9d9y.e58", until="2026-12-06")]
+pytestmark = pytest.mark.outside
 
 LISTENING = 'Connected. Say "Hey Jarvis", or hold the button.'
 LOADING = "Connected. Hold the button and speak."
@@ -253,6 +253,20 @@ async def test_a_browser_that_never_opened_the_page_has_the_wake_word_on_and_the
     assert loaded.facts["state"] == "loaded"
     assert "Chrome" in str(loaded.facts["browser"])
     await hands.until(lambda: hands.gate.gate.phone_mode == "wake word")
+
+
+async def test_a_detector_that_loads_for_longer_than_playwrights_own_deadline_is_waited_on_until_it_listens(
+    browser: Opened, hands: Hands
+) -> None:
+    # A loaded machine, as the page meets it: the word's model comes a second past Playwright's own deadline, counted from
+    # when the page asks for it, so the wait for the page to listen outlasts that deadline whenever the page asks.
+    async def late(route: Route) -> None:
+        await asyncio.sleep(PLAYWRIGHTS_OWN_SECONDS + 1)
+        await route.continue_()
+
+    await browser.context.route("**/wake/models/word", late)
+    await listening(browser, hands)
+    await hands.until(lambda: "loaded" in detector_states(hands))
 
 
 async def test_turned_off_the_choice_survives_a_reload_and_a_page_off_before_connect_asks_hands_for_none_of_the_detector(
@@ -498,7 +512,7 @@ async def test_a_call_that_ends_while_the_detectors_script_comes_in_starts_no_de
 
     await browser.context.route("**/detector.js", hold_the_script)
     page = await connected(browser, hands)
-    await asyncio.wait_for(arrived.wait(), 15)
+    await arrived.wait()
     await hands.phone.hang_up("hung up")
     await expect(page.locator("#state")).to_contain_text("Calling again")
     await expect(page.locator("#state")).to_have_text(LOADING)
