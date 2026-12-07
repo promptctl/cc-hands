@@ -56,6 +56,8 @@ def appended(path: Path, at: Position, through: int | None = None) -> Appended:
         start = at.offset if restarted is None else 0
         _ = file.seek(start)
         raw = file.read() if through is None else file.read(max(0, through - start))
+        # Stamped as read: no byte read was written later than this.
+        written_at = os.fstat(file.fileno()).st_mtime
     # [LAW:no-ambient-temporal-coupling] a line is whole only once its newline is written, so the bytes after the last
     # newline stay unread until the write that ends them.
     *complete, unfinished = raw.split(b"\n")
@@ -64,5 +66,5 @@ def appended(path: Path, at: Position, through: int | None = None) -> Appended:
         Position(start + len(raw) - len(unfinished), identity),
         restarted,
         bool(unfinished),
-        found.st_mtime,
+        written_at,
     )

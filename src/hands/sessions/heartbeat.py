@@ -69,7 +69,9 @@ class Degradation:
 NO_MICROPHONE = Degradation("no-microphone", "can't hear", "cannot hear, as there is no microphone")
 LOGIN_EXPIRED = Degradation("login-expired", "brain's login expired", LOGIN_EXPIRED_SAID)
 # What a host's agent that reaches no hub is degraded by: never written, but read from where its delivery stands.
-UNREACHED = Degradation(None, "hub unreached", "reports its sessions to no hub, so their hooks say they cannot pass on")
+UNREACHED = Degradation(
+    None, "hub unreached", "reports its sessions to no hub, so what their hooks tell it goes no further"
+)
 
 
 @dataclass(frozen=True)
