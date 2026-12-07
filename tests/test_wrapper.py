@@ -12,13 +12,14 @@ import pytest
 from conftest import SYSTEM_PATH, executable
 from fakeparties import main_on_fakes
 
+from hands.brain import process
 from hands.clock import SYSTEM
+from hands.core.wire import ThroughProxy
 from hands.sessions import wrapper
 from hands.sessions.audit import segment
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.files import Unread
 from hands.sessions.home import Home
-from hands.sessions.proxyenv import through
 from hands.sessions.wrapper import shim_script
 
 # Each stand-in says what it was run with, and whether it carries a fritter address.
@@ -365,29 +366,41 @@ OWN = {
     "NODE_EXTRA_CA_CERTS": "/home/a/corp.pem",
 }
 OWN_REACH = "api=https://gateway.example proxy=http://corp:3128 trust=/home/a/corp.pem mark=unset"
-# The brain's shell: hands' proxy in place of the user's own, marked, and what it replaced kept.
-FROM_THE_BRAIN = {**OWN, **through(OWN, "http://127.0.0.1:50000", "/tmp/hands/trusted.pem", "127.0.0.1,localhost")}
+# The brain's shell, in the environment hands gives the brain when started from that terminal: hands' proxy in place of
+# the user's own, marked, what it replaced kept, and never a gateway's base URL.
+FROM_THE_BRAIN = process.environment(
+    Path("/tmp/hands/brain"), ThroughProxy("127.0.0.1:50000", "secret", Path("/tmp/hands/trusted.pem")), OWN
+)
+# A claude run there: the user's own proxy and trust given back, and still no base URL, which the brain never had.
+BRAIN_REACH = "api=unset proxy=http://corp:3128 trust=/home/a/corp.pem mark=unset"
+STARTED = pytest.mark.parametrize(
+    ("given", "reach"),
+    [(OWN, OWN_REACH), (FROM_THE_BRAIN, BRAIN_REACH)],
+    ids=["from a terminal", "from the brain's shell"],
+)
 
 
 @pytest.mark.outside
-@pytest.mark.parametrize("given", [OWN, FROM_THE_BRAIN], ids=["from a terminal", "from the brain's shell"])
-def test_a_session_runs_under_fritter_on_the_users_own_way_to_the_api(root: Path, given: dict[str, str]) -> None:
+@STARTED
+def test_a_session_runs_under_fritter_on_the_users_own_way_to_the_api(
+    root: Path, given: dict[str, str], reach: str
+) -> None:
     # fritter only types into the session: the session, and every command it runs, reaches the API as the user's terminal
     # would have it. A claude run from the brain's shell is given back what routed the brain through hands' proxy.
     bin = root / "bin"
     executable(bin / "fritter", REACH_RECORDER)
     executable(root / "real" / "claude", RECORDER)
     shim = executable(bin / "claude", shim_script(bin / "fritter"))
-    assert on_a_terminal([str(shim)], f"{bin}:{root / 'real'}:{SYSTEM_PATH}", given) == f"fritter {OWN_REACH}\n"
+    assert on_a_terminal([str(shim)], f"{bin}:{root / 'real'}:{SYSTEM_PATH}", given) == f"fritter {reach}\n"
 
 
 @pytest.mark.outside
-@pytest.mark.parametrize("given", [OWN, FROM_THE_BRAIN], ids=["from a terminal", "from the brain's shell"])
-def test_a_print_run_reaches_the_api_on_the_users_own_way_to_it(root: Path, given: dict[str, str]) -> None:
+@STARTED
+def test_a_print_run_reaches_the_api_on_the_users_own_way_to_it(root: Path, given: dict[str, str], reach: str) -> None:
     shim = installed_shim(root)
     executable(root / "real" / "claude", REACH_RECORDER)
     ran = on_a_pipe([str(shim), "-p", "hello"], f"{root / 'bin'}:{root / 'real'}:{SYSTEM_PATH}", given)
-    assert ran.stdout == f"claude {OWN_REACH}\n"
+    assert ran.stdout == f"claude {reach}\n"
 
 
 @pytest.mark.outside
@@ -399,10 +412,7 @@ def test_a_proxy_set_again_in_the_brain_s_shell_is_the_one_a_claude_run_there_re
         f"{root / 'bin'}:{root / 'real'}:{SYSTEM_PATH}",
         {**FROM_THE_BRAIN, "HTTPS_PROXY": "http://other:8080"},
     )
-    assert (
-        ran.stdout
-        == "claude api=https://gateway.example proxy=http://other:8080 trust=/tmp/hands/trusted.pem mark=unset\n"
-    )
+    assert ran.stdout == "claude api=unset proxy=http://other:8080 trust=/tmp/hands/trusted.pem mark=unset\n"
 
 
 @pytest.mark.outside

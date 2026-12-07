@@ -259,8 +259,7 @@ Heard = Narrate | Progress | Tell
 
 @dataclass(frozen=True)
 class ToldByStop:
-    """A turn's end as Claude Code itself gave it: its Stop or StopFailure, or the reply's close on the wire that its
-    Stop would tell."""
+    """A turn's end as Claude Code itself gave it: its Stop or StopFailure."""
 
     # The reply the turn closed with; None where there was none.
     closing: str | None

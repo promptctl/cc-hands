@@ -162,8 +162,7 @@ def shim_of(path: Path) -> Shim | Stale | Unread | None:
     except ValueError:  # an unclosed quote: not a line shim_script writes
         words = []
     # [LAW:one-source-of-truth] the shim is shim_script written out for the fritter it names, and `hands check` asks run
-    # what that script does, so one an older hands wrote, one that had fritter tap its session among them, is Stale,
-    # never taken to do what this one would.
+    # what that script does, so one an older hands wrote is Stale, never taken to do what this one would.
     match words:
         case [fritter] if text == shim_script(Path(fritter)):
             return Shim(Path(fritter))

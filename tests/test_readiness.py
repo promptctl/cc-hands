@@ -243,7 +243,13 @@ def runs_subcommands_as_sessions(text: str) -> str:
 
 
 def while_fritter_tapped(text: str) -> str:
-    return text.replace('exec "$fritter" -- ', 'exec "$fritter" --tap https://api.anthropic.com --tap-to "$wire" -- ')
+    # As hands wrote it then: the wire fritter copied each session's API traffic to, named under the fritter, and the tap.
+    fritter = text.splitlines()[2]
+    return text.replace(f"{fritter}\n", f"{fritter}\nwire=/home/.hands/wire.sock\n").replace(
+        'exec "$fritter" -- ',
+        'exec "$fritter" --tap "${ANTHROPIC_BASE_URL:-https://api.anthropic.com}" --tap-ca NODE_EXTRA_CA_CERTS'
+        ' --tap-to "$wire" -- ',
+    )
 
 
 @pytest.mark.parametrize("older", [runs_subcommands_as_sessions, while_fritter_tapped])
@@ -264,7 +270,7 @@ def test_a_shim_an_older_hands_wrote_says_to_install_it_again(
     )
 
 
-def test_another_homes_current_shim_is_ready_by_the_wire_it_names(root: Path, fritter: Path) -> None:
+def test_another_homes_current_shim_is_ready_by_the_fritter_it_names(root: Path, fritter: Path) -> None:
     # As a probe's temporary home checked while ~/.hands/bin is first on PATH.
     home, other = Home(root / "home"), Home(root / "other")
     other.bin.mkdir(parents=True)

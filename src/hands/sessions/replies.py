@@ -1,7 +1,7 @@
 """An exchange as hands reads it off the wire: the request classified, and the reply's bytes, decoded as their
 Content-Encoding says, into typed events.
 
-Read the same way however hands was handed the bytes: the proxy forwarding them, or fritter's copy of them.
+The bytes are those hands' proxy forwards.
 """
 
 import json

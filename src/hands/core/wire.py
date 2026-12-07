@@ -904,7 +904,7 @@ class Unkept:
     key made for it, Remote Control's tokens - is the user's credentials, never the session speaking. Its size is on its
     exchange.
 
-    `cut` is how it ended before its end, as fritter told it - the server reset the stream, the client hung up - or None
+    `cut` is how it ended before its end, as its reader was told (replies.Reader) - the server reset the stream, the client hung up - or None
     when it came whole. Nothing of it was read, so nothing of the reading failed: an early end is the reply's.
     """
 

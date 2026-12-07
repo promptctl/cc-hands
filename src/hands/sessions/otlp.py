@@ -167,8 +167,8 @@ class Exports:
 
 
 def traced(entry: Entry) -> WideEvent | None:
-    """The span a line of the audit log is in a trace: a wide event as it is, and the record of an exchange the proxy or
-    tap handled, as the part of the unit of work it was made for, such as a voice turn's round trip to the model, or as
+    """The span a line of the audit log is in a trace: a wide event as it is, and the record of an exchange hands' proxy
+    handled, as the part of the unit of work it was made for, such as a voice turn's round trip to the model, or as
     the root of a trace of its own; None for a line in no trace."""
     match entry:
         case WideEvent():

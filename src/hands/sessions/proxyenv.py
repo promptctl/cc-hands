@@ -70,6 +70,8 @@ def restored(environ: Mapping[str, str]) -> dict[str, str]:
 
 def restore_script() -> str:
     """`restored`, as sh run in the environment to give back."""
+    # [LAW:one-source-of-truth] `routed` and `restored` again, from the same names: tests/test_proxyenv.py runs both on
+    # each case and holds them equal.
     given = "".join(
         f'  if [ -n "${{{_outer(name)}+x}}" ]; then export {name}="${_outer(name)}"; else unset {name}; fi\n'
         for name in REPLACED

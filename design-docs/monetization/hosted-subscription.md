@@ -48,27 +48,23 @@ pseudo-terminal and leaves the binary unchanged, and the brain signs in through 
 Code's own flow (`hands login`), on any login Claude Code takes from Anthropic: a Claude
 plan, an Anthropic Console key (`hands login --console`), or a token. Only a provider
 other than Anthropic's API is refused, because hands' proxy forwards to that API alone
-(`logged_in`, `src/hands/brain/process.py`). Two things do not fit as built:
+(`logged_in`, `src/hands/brain/process.py`). One thing does not fit as built: the
+brain's proxy edits plan-billed requests. hands' own proxy is the brain's HTTPS proxy
+and ends its TLS to Anthropic with a certificate authority made on the user's machine
+(`environment`, `src/hands/brain/process.py`; `src/hands/sessions/authority.py`), and a
+brain logged in on a Claude plan has its requests billed to that plan. The proxy
+rewrites request bodies, answers some requests itself with a reply written as the
+model's (`src/hands/sessions/proxy.py`), and turns some API refusals into its own final
+502. That is hands sitting between a subscription and its requests, which is closest to
+what the terms forbid.
 
-- **The brain's proxy edits plan-billed requests.** The brain's `ANTHROPIC_BASE_URL`
-  is hands' own proxy (`src/hands/brain/process.py:274`), and a brain logged in on a
-  Claude plan has its requests billed to that plan. The proxy rewrites request bodies, answers some requests itself
-  with a reply written as the model's (`src/hands/sessions/proxy.py:141`), and turns
-  some API refusals into its own final 502. That is hands sitting between a
-  subscription and its requests, which is closest to what the terms forbid.
-- **fritter's tap is an intermediary.** It decrypts each session's traffic to
-  Anthropic with a certificate authority hands supplies (`--tap-ca`,
-  `src/hands/sessions/wrapper.py:234`) and copies every exchange to hands. It passes
-  requests and replies through unchanged, drops credential headers from the copies
-  (`fritter/tap.go:69`), and runs on the user's machine, so it neither resells nor
-  bills usage and hands never holds the session's token. But it is a TLS
-  man-in-the-middle on plan-billed traffic, and "intermediate" is the terms' own word.
+The sessions the user works in are not behind anything of hands': fritter only types
+into them, and each reaches Anthropic's API directly.
 
 A brain on a Console key is behind the proxy on the user's own API account, not on a
-plan. Whether the proxy may keep editing a brain on a plan, and whether the tap is
-allowed, needs written confirmation from Anthropic sales, which the terms name as the
-contact for questions about authentication. [terms-question.md](terms-question.md) is
-that question.
+plan. Whether the proxy may keep editing a brain on a plan needs written confirmation
+from Anthropic sales, which the terms name as the contact for questions about
+authentication. [terms-question.md](terms-question.md) is that question.
 
 ## What the subscription sells
 

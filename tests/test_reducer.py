@@ -2061,6 +2061,33 @@ def test_an_open_turn_stopping_again_is_read_against_its_own_prompt_s_baseline()
     ]
 
 
+# A turn Claude Code said idle at, told by its transcript read past its window, before its Stop is heard.
+TOLD_BY_ITS_RECORD = [said(status.Idle(), at=10.0), Read(ONE.id, Stamp(WINDOW + 5000))]
+
+
+def test_a_message_queued_between_a_record_telling_a_turn_and_its_stop_is_baselined_and_the_turn_told_once() -> None:
+    """Claude Code files it under the told turn's id, as it does one queued behind a running turn, and runs it once
+    that turn's Stop hook returns: baselined as its own prompt hook is heard."""
+    state, summary_effects = told(
+        [*TOLD_BY_ITS_RECORD, Prompted(ONE.id, at=11.0, mode=None, prompt=TURN, text=""), STOP]
+    )
+    assert summary_effects == [*TOLD, Snapshot(ONE.id, ONE.cwd)]
+    assert live(state).turn == Told(TURN)
+
+
+def test_the_stop_of_a_turn_a_record_told_with_words_waiting_tells_nothing_and_holds_behind_them() -> None:
+    told_with_words, summary_effects = told(
+        [Prompted(ONE.id, at=5.0, mode=None, prompt=TURN, text=WORDS), *TOLD_BY_ITS_RECORD]
+    )
+    assert summary_effects == [
+        Compare(ONE.id, again=False),
+        Summarise(ONE.id, TURN, ToldByRecord(), (WORDS,), ids=frozenset({TURN})),
+    ]
+    held, effects = reduce(told_with_words, STOP)
+    assert effects == [Audit(HoldingBehind(ONE.id, TURN, 1))]
+    assert live(held).turn == Told(TURN, waiting=(WORDS,))
+
+
 AGENT = AgentId("a587b79fd8308e5bc")
 OTHER_AGENT = AgentId("a1f0")
 # Claude Code's busy from the turn that launched the subagent, kept up while it works.
