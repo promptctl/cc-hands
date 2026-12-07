@@ -6,7 +6,8 @@ decided, so a session that went idle on the turn that moved its work on is not l
 Claude Code holds a session's name, and the latest one set wins, whoever set it: hands keeps no copy of it
 [LAW:one-source-of-truth], only a name it has decided and Claude Code has not yet been given, and the name Claude Code
 held when it was decided, so a name set since, by the user's /rename, is not overwritten by an older decision: the
-prompt's hook holds the name back where the transcript names a title set after the decision.
+prompt's hook holds the name back where the newest title the transcript names after the decision is another than the
+one held as it was made: Claude Code writes a session's title again as it goes on, so a title record alone is no rename.
 """
 
 import asyncio
@@ -102,10 +103,10 @@ class Names(Naming, Decided):
         return await self._finished.get()
 
     def rename(self, session: SessionId, name: str, against: Held) -> None:
-        """Give the session this name at its next prompt, unless its transcript names a title set past where `against`,
-        the name Claude Code held, was read; a later decision replaces one not yet given."""
+        """Give the session this name at its next prompt, unless the newest title its transcript names past where
+        `against`, the name Claude Code held, was read is another; a later decision replaces one not yet given."""
         self._due[session] = Due(name, against.name, against.through)
-        offer_title(self._spool, session, name_output(name), against.through)
+        offer_title(self._spool, session, name_output(name), against.name, against.through)
 
     @override
     def current(self, session: SessionId, held: str | None) -> str | None:

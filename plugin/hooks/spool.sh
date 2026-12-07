@@ -64,11 +64,12 @@ given=
 case $event in
 UserPromptSubmit)
 	# A name hands left for the session's next prompt, taken by moving it, so it is given once. Held back where the
-	# transcript holds a title record past where it was read as the name was decided: the user's /rename, which
-	# outranks the older decision. Held back too where the transcript cannot be read to say. What came of it, and why,
-	# is in the record.
+	# newest title the transcript names past where it was read as the name was decided is another than the one held
+	# then: the user's /rename, which outranks the older decision. Claude Code writes a session's title again as it goes
+	# on, so a title record alone is no rename. Held back too where the transcript cannot be read to say. What came of
+	# it, and why, is in the record.
 	if mv "$offer" "$taking"; then
-		{ IFS= read -r since; IFS= read -r offered; } <"$taking"
+		{ IFS= read -r since; IFS= read -r against; IFS= read -r offered; } <"$taking"
 		rest=${payload#*\"transcript_path\":\"}
 		transcript=${rest%%\"*}
 		taken="{\"unreadable\":$offered,\"through\":null}"
@@ -78,8 +79,11 @@ UserPromptSubmit)
 		*)
 			taken="{\"unreadable\":$offered,\"through\":$since}"
 			if [ -f "$transcript" ] && [ -r "$transcript" ] && [ $(($(wc -c <"$transcript"))) -ge "$since" ]; then
-				# Claude Code writes each title record as a line of its own that begins so.
-				if tail -c +$((since + 1)) "$transcript" | grep -q '^{"type":"custom-title"'; then
+				# Claude Code writes each title record as a line of its own that begins so; its title, as the JSON string
+				# it wrote, is compared as it stands with the one hands held.
+				latest=$(tail -c +$((since + 1)) "$transcript" | grep '^{"type":"custom-title"' | tail -n 1)
+				held=$(printf '%s' "$latest" | sed -nE 's/^.*"customTitle":("([^"\\]|\\.)*").*$/\1/p')
+				if [ -n "$latest" ] && [ "$held" != "$against" ]; then
 					taken="{\"renamed\":$offered,\"through\":$since}"
 				else
 					taken="{\"given\":$offered,\"through\":$since}"

@@ -450,8 +450,8 @@ async def test_a_finished_turn_has_its_session_named_and_the_name_is_left_for_th
             "done",
         )
         names.rename(SID, "naming fix", Held(None, 0))
-        through, offered = title(home.spool, SID).read_text().splitlines()
-        assert (through, json.loads(offered)) == ("0", NAMED)
+        through, against, offered = title(home.spool, SID).read_text().splitlines()
+        assert (through, against, json.loads(offered)) == ("0", "null", NAMED)
         # The prompt's hook takes it, as the script moves it away and prints it, and its record says so.
         title(home.spool, SID).unlink()
         await heard.hook({**PROMPT, "prompt_id": "p2"}, title={"given": NAMED, "through": 0})

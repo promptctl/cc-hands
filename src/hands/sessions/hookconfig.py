@@ -17,7 +17,7 @@ from pathlib import Path
 from hands.sessions import spool
 from hands.sessions.home import DEFAULT_HOME, HOME_VARIABLE
 from hands.sessions.payload import SESSION_ID_CHARACTERS
-from hands.sessions.transcript import CUSTOM_TITLE_RECORD
+from hands.sessions.transcript import CUSTOM_TITLE_FIELD, CUSTOM_TITLE_RECORD
 from hands.sessions.untap import TAPPED, untap_script
 
 # [LAW:single-enforcer] Claude Code kills a PermissionRequest hook after this many seconds. The hooks below declare
@@ -139,6 +139,7 @@ def script() -> str:
         "unreadable": spool.UNREADABLE,
         "through": spool.THROUGH,
         "custom_title": CUSTOM_TITLE_RECORD.decode(),
+        "custom_title_field": CUSTOM_TITLE_FIELD,
         "hook": spool.HOOK,
         "unheard": spool.UNHEARD,
         "started": shlex.quote(json.dumps(started, separators=(",", ":"))),
@@ -217,11 +218,12 @@ given=
 case $event in
 UserPromptSubmit)
 	# A name hands left for the session's next prompt, taken by moving it, so it is given once. Held back where the
-	# transcript holds a title record past where it was read as the name was decided: the user's /rename, which
-	# outranks the older decision. Held back too where the transcript cannot be read to say. What came of it, and why,
-	# is in the record.
+	# newest title the transcript names past where it was read as the name was decided is another than the one held
+	# then: the user's /rename, which outranks the older decision. Claude Code writes a session's title again as it goes
+	# on, so a title record alone is no rename. Held back too where the transcript cannot be read to say. What came of
+	# it, and why, is in the record.
 	if mv "$offer" "$taking"; then
-		{ IFS= read -r since; IFS= read -r offered; } <"$taking"
+		{ IFS= read -r since; IFS= read -r against; IFS= read -r offered; } <"$taking"
 		rest=${payload#*\"transcript_path\":\"}
 		transcript=${rest%%\"*}
 		taken="{\"@unreadable@\":$offered,\"@through@\":null}"
@@ -231,8 +233,11 @@ UserPromptSubmit)
 		*)
 			taken="{\"@unreadable@\":$offered,\"@through@\":$since}"
 			if [ -f "$transcript" ] && [ -r "$transcript" ] && [ $(($(wc -c <"$transcript"))) -ge "$since" ]; then
-				# Claude Code writes each title record as a line of its own that begins so.
-				if tail -c +$((since + 1)) "$transcript" | grep -q '^{@custom_title@'; then
+				# Claude Code writes each title record as a line of its own that begins so; its title, as the JSON string
+				# it wrote, is compared as it stands with the one hands held.
+				latest=$(tail -c +$((since + 1)) "$transcript" | grep '^{@custom_title@' | tail -n 1)
+				held=$(printf '%s' "$latest" | sed -nE 's/^.*"@custom_title_field@":("([^"\\]|\\.)*").*$/\1/p')
+				if [ -n "$latest" ] && [ "$held" != "$against" ]; then
 					taken="{\"@renamed@\":$offered,\"@through@\":$since}"
 				else
 					taken="{\"@given@\":$offered,\"@through@\":$since}"

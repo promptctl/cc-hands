@@ -177,16 +177,20 @@ async def test_a_fritter_address_holding_a_line_break_is_no_address(home: Home) 
 NAMED = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "sessionTitle": "naming fix"}}
 
 
+# The title the session held as its name was decided, as Claude Code writes it (JSON.stringify).
+HELD = "tmux pr review"
+TITLED = '{"type":"custom-title","customTitle":"tmux pr review","sessionId":"s"}'
 # The transcript a name is decided against, and how far it was read to decide it: all of it.
-TRANSCRIPT = '{"type":"user","message":{"content":"hi"}}\n'
+TRANSCRIPT = f'{TITLED}\n{{"type":"user","message":{{"content":"hi"}}}}\n'
 DECIDED = len(TRANSCRIPT)
 
 
-def decided(home: Home, tmp_path: Path) -> dict[str, object]:
-    """A prompt whose transcript is `tmp_path`/t.jsonl, a name hands decided against all of it waiting for it."""
+def decided(home: Home, tmp_path: Path, against: str | None = HELD) -> dict[str, object]:
+    """A prompt whose transcript is `tmp_path`/t.jsonl, a name hands decided against all of it, Claude Code holding
+    `against`, waiting for it."""
     transcript = tmp_path / "t.jsonl"
     _ = transcript.write_text(TRANSCRIPT)
-    offer_title(home.spool, SessionId(SID), NAMED, DECIDED)
+    offer_title(home.spool, SessionId(SID), NAMED, against, DECIDED)
     return {**PROMPT, "transcript_path": str(transcript)}
 
 
@@ -239,8 +243,49 @@ async def test_a_name_left_for_the_session_is_held_back_over_a_rename_made_since
     assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleRenamed(NAMED, DECIDED)]
 
 
+async def test_the_title_claude_code_writes_again_as_the_session_goes_on_is_no_rename(
+    home: Home, tmp_path: Path
+) -> None:
+    prompt = decided(home, tmp_path)
+    # Claude Code writes the session's title again at turn ends and as a queued prompt is taken, with no /rename.
+    for _ in range(3):
+        written(Path(str(prompt["transcript_path"])), TITLED)
+    code, stdout, _ = await run(home, prompt)
+    assert (code, json.loads(stdout)) == (0, NAMED)
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleGiven(NAMED, DECIDED)]
+
+
+async def test_the_newest_title_decides_so_a_rename_claude_code_writes_again_holds_the_name_back(
+    home: Home, tmp_path: Path
+) -> None:
+    prompt = decided(home, tmp_path)
+    renamed(Path(str(prompt["transcript_path"])))
+    renamed(Path(str(prompt["transcript_path"])))
+    assert await run(home, prompt) == (0, "", "")
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleRenamed(NAMED, DECIDED)]
+
+
+async def test_a_title_set_where_the_session_held_none_is_a_rename(home: Home, tmp_path: Path) -> None:
+    prompt = decided(home, tmp_path, against=None)
+    written(Path(str(prompt["transcript_path"])), TITLED)
+    assert await run(home, prompt) == (0, "", "")
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleRenamed(NAMED, DECIDED)]
+
+
+async def test_a_title_holding_quotes_a_backslash_and_more_than_ascii_is_compared_as_claude_code_writes_it(
+    home: Home, tmp_path: Path
+) -> None:
+    prompt = decided(home, tmp_path, against='pr "119" \\ ✓')
+    # Written by hand as JSON.stringify writes it: the quotes and the backslash escaped, the check mark as it is.
+    written(
+        Path(str(prompt["transcript_path"])), r'{"type":"custom-title","customTitle":"pr \"119\" \\ ✓","sessionId":"s"}'
+    )
+    code, stdout, _ = await run(home, prompt)
+    assert (code, json.loads(stdout)) == (0, NAMED)
+
+
 async def test_a_name_left_for_the_session_is_held_back_where_its_transcript_cannot_be_read(home: Home) -> None:
-    offer_title(home.spool, SessionId(SID), NAMED, 0)
+    offer_title(home.spool, SessionId(SID), NAMED, HELD, 0)
     assert await run(home, PROMPT) == (0, "", "")
     assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleUnreadable(NAMED, 0)]
 
@@ -249,7 +294,7 @@ async def test_a_name_left_for_the_session_is_held_back_where_its_transcript_is_
     home: Home, tmp_path: Path
 ) -> None:
     prompt = decided(home, tmp_path)
-    offer_title(home.spool, SessionId(SID), NAMED, DECIDED + 1)
+    offer_title(home.spool, SessionId(SID), NAMED, HELD, DECIDED + 1)
     assert await run(home, prompt) == (0, "", "")
     assert [record.title for record in records(home) if isinstance(record, Heard)] == [
         TitleUnreadable(NAMED, DECIDED + 1)

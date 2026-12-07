@@ -324,8 +324,8 @@ def test_a_name_left_for_a_prompt_says_how_far_its_transcript_was_read_and_every
     tmp_path: Path,
 ) -> None:
     session, other = SessionId(SID), SessionId("0f1e2d3c-aaaa-bbbb-cccc-0000000000f0")
-    offer_title(tmp_path, session, {"sessionTitle": "a"}, 120)
-    assert title(tmp_path, session).read_text() == '120\n{"sessionTitle": "a"}\n'
-    offer_title(tmp_path, other, {"sessionTitle": "b"}, 0)
+    offer_title(tmp_path, session, {"sessionTitle": "a"}, "pr ✓", 120)
+    assert title(tmp_path, session).read_text() == '120\n"pr ✓"\n{"sessionTitle": "a"}\n'
+    offer_title(tmp_path, other, {"sessionTitle": "b"}, None, 0)
     withdraw_titles(tmp_path)
     assert list(tmp_path.iterdir()) == []

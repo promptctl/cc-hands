@@ -145,7 +145,7 @@ async def test_a_later_name_replaces_one_not_yet_given(tmp_path: Path) -> None:
     await judged(transcript(tmp_path), "second idea", names)
     assert names.pending(SID) == Due("second idea", None, through())
     # The one left for the session's next prompt is the later.
-    _through, offered = title(tmp_path / "spool", SID).read_text().splitlines()
+    _through, _against, offered = title(tmp_path / "spool", SID).read_text().splitlines()
     assert json.loads(offered)["hookSpecificOutput"]["sessionTitle"] == "second idea"
 
 

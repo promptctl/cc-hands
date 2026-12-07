@@ -31,6 +31,8 @@ from hands.sessions.payload import Payload, Rejected
 # It also finds a nested object with that type inside another record, so a
 # candidate counts only when the record's own type is the title.
 CUSTOM_TITLE_RECORD = b'"type":"custom-title"'
+# The field of that record which holds the title.
+CUSTOM_TITLE_FIELD = "customTitle"
 
 
 def session_name(transcript: Path) -> str | None:
@@ -119,7 +121,7 @@ class Titles:
                 try:
                     record = Payload.parse(line)
                     if record.text("type") == "custom-title":
-                        name = record.text("customTitle")
+                        name = record.text(CUSTOM_TITLE_FIELD)
                 except Rejected as fault:
                     unread.append(str(fault))
         # [LAW:no-silent-failure] read past, so what is wrong with a record is said once, not at every read after it.

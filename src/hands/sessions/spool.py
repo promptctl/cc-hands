@@ -75,8 +75,8 @@ class TitleGiven:
 
 @dataclass(frozen=True)
 class TitleRenamed:
-    """A name hands left for a prompt, held back by its hook: the transcript holds a title set past `through`, where it
-    was read as the name was decided, by the user's /rename."""
+    """A name hands left for a prompt, held back by its hook: the newest title the transcript holds past `through`, where
+    it was read as the name was decided, is another than the one held then, which the user's /rename set."""
 
     output: Mapping[str, object]
     through: int
@@ -217,14 +217,20 @@ def write_position(spool: Path, session: str, position: Position) -> None:
             )
 
 
-def offer_title(spool: Path, session: SessionId, output: Mapping[str, object], through: int) -> None:
-    """Leave what the session's next prompt hook prints to give it a name, decided against the transcript as it was read
-    through byte `through`: that hook takes it, and gives it once, unless the transcript names a title set past there.
+def offer_title(
+    spool: Path, session: SessionId, output: Mapping[str, object], against: str | None, through: int
+) -> None:
+    """Leave what the session's next prompt hook prints to give it a name, decided against `against`, the title Claude
+    Code held as its transcript was read through byte `through`: that hook takes it, and gives it once, unless the newest
+    title the transcript names past there is another, which the user's /rename set.
 
     [LAW:no-ambient-temporal-coupling] whether a /rename came after the decision is a fact of the transcript at the
     prompt, so the hook that would give the name reads it there, with nothing of hands' timing in between."""
+    # As Claude Code writes the title in its record (JSON.stringify), for the hook to compare as it stands: a title the
+    # two would write apart is taken for another, and the name is held back over it, never given over the user's.
+    held = json.dumps(against, ensure_ascii=False)
     # Replaced whole, so a prompt hook never takes half of it.
-    replace_whole(title(spool, session), f"{through}\n{json.dumps(output)}\n", _OWN)
+    replace_whole(title(spool, session), f"{through}\n{held}\n{json.dumps(output)}\n", _OWN)
 
 
 # The spool's files are the user's alone, as the script's umask makes its own.
