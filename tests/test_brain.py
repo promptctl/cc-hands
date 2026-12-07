@@ -125,7 +125,7 @@ from hands.sessions.audit import Entry, Record, segment
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.files import Unread
 from hands.sessions.home import Home
-from hands.sessions.hookconfig import BRAIN_HOOKS, PERMISSION_HOOK_TIMEOUT_SECONDS, POST_TIMEOUT_SECONDS, relayed
+from hands.sessions.hookconfig import BRAIN_HOOK_MARGIN_SECONDS, BRAIN_HOOKS, PERMISSION_HOOK_TIMEOUT_SECONDS, relayed
 from hands.sessions.kernel import KERNEL
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import Processes
@@ -793,18 +793,19 @@ def test_the_brain_is_interactive_on_its_own_setup_beside_hands_server_and_its_o
     assert "permissions" not in settings
     hooks = settings["hooks"]
     # The order of the brain's turns rests on its prompt hook and its Stop being waited on: a prompt's as long as a typed
-    # turn has to be taken, and a Stop's past the hold the model puts on it, as the shim's outlives a working session's.
+    # turn has to be taken, and a Stop's past the hold the model puts on it.
     # Its end too: Claude Code enters the session a /clear or a /resume moves it to only once the end is answered. A
     # dialog an MCP server opens is declined as it comes.
     waits = dict.fromkeys(
-        ("UserPromptSubmit", "Stop", "StopFailure", "SessionEnd", "Elicitation"), TAKE_SECONDS + POST_TIMEOUT_SECONDS
+        ("UserPromptSubmit", "Stop", "StopFailure", "SessionEnd", "Elicitation"),
+        TAKE_SECONDS + BRAIN_HOOK_MARGIN_SECONDS,
     )
     assert {event: hooks.pop(event) for event in waits} == {
         event: [{"hooks": [{"type": "http", "url": f"http://127.0.0.1:7/{event}", "timeout": wait}]}]
         for event, wait in waits.items()
     }
     # Claude Code runs no HTTP hook for a start: curl posts it, and prints hands' answer as the hook's, failing on any other.
-    wait = TAKE_SECONDS + POST_TIMEOUT_SECONDS
+    wait = TAKE_SECONDS + BRAIN_HOOK_MARGIN_SECONDS
     assert hooks.pop("SessionStart") == [{"hooks": [relayed("http://127.0.0.1:7/SessionStart", wait)]}]
     # A permission is held while the user is asked, as long as a working session's is.
     assert hooks == {

@@ -2385,8 +2385,7 @@ class Brain:
 
     async def posted(self, event: str, body: bytes) -> Mapping[str, object]:
         """A hook the brain posted, to the path of its event, as it was posted, and the body its post is answered with:
-        each handled as it arrives, in a handler of its own, as a working session's is (serve_hooks), so none waits
-        behind another. What it does is a part of the brain's launch, where no turn it is found a part of says else."""
+        each handled as it arrives, in a handler of its own, so none waits behind another. What it does is a part of the brain's launch, where no turn it is found a part of says else."""
         with continuing(self._launched):
             try:
                 return await self._posted(event, body)
@@ -2419,7 +2418,7 @@ class Brain:
             case PermissionHook():
                 return hook_output(await self._permit(hook))
             case Hook():
-                # Answered once it is applied, whatever it says, as a working session's hook is (serve_hooks): Claude Code
+                # Answered once it is applied, whatever it says: Claude Code
                 # goes on only once the model has it, so nothing it writes after is read before it.
                 arrived = self._clock.now()
                 try:

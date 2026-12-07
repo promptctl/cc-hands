@@ -81,8 +81,7 @@ from hands.core.tmux import Keyboard, NotInTmux, PaneUnread
 from hands.sessions import wide
 from hands.sessions.audit import Record, Typing, TypingConfirmed, TypingFailed, TypingUnconfirmed
 from hands.sessions.delta import Changes, NoChanges
-from hands.sessions.hookconfig import STOP_HOLD_SECONDS
-from hands.sessions.names import Names
+from hands.sessions.names import Decided, Unnamed
 from hands.sessions.terminals import Unconfirmed, Untyped
 from hands.sessions.transcript import Titles
 from hands.sessions.wide import Begun, annotate, begun, continuing, count, here, since, unit
@@ -126,6 +125,14 @@ class Listing[S: Known]:
     name: str | None  # the session's name as it stands (Names.current), absent until it has one
 
 
+# [LAW:single-enforcer] how long a Stop is waited on for the transcript to say whose Stop it is: past the second the
+# reducer waits for that record (UNTOLD), and a tail read after it. Past this the Stop tells its turn once decided.
+STOP_HOLD_SECONDS = 1.5
+
+# The names of a registry whose sessions hands decides none for: each is listed by the name Claude Code holds.
+NONE_DECIDED: Decided = Unnamed()
+
+
 class Sessions:
     """Applies events, draft and keyboard requests, and answers to waiting sessions through the core, performs their effects, and answers who is running."""
 
@@ -138,7 +145,7 @@ class Sessions:
         keyboards: Callable[[Sequence[int]], Awaitable[list[Keyboard]]],
         changes: Changes | None = None,
         stop_hold: float = STOP_HOLD_SECONDS,
-        names: Names | None = None,
+        names: Decided = NONE_DECIDED,
         story_sink: Callable[[Story], None] | None = None,
         heard_sink: Callable[[Heard], None] | None = None,
         submitted_sink: Callable[[Submitted], None] = lambda _submitted: None,
@@ -162,7 +169,7 @@ class Sessions:
         self._keyboards = keyboards
         # The names hands decided and has not yet given, which every listing names its session by. A daemon given none
         # has decided none.
-        self._names = names or Names()
+        self._names = names
         # The name each session's transcript holds, read on from where it was last read, so a listing reads no transcript
         # whole but the first time.
         self._titles = Titles()
@@ -306,9 +313,10 @@ class Sessions:
         """Apply a Stop, and return once the reducer has decided whose it is, or once the hold has passed without that,
         saying which.
 
-        Claude Code waits on the hook meanwhile, so what deciding it calls for, a comparison and the baseline of a turn
-        queued behind it, is done before Claude Code goes on [LAW:no-ambient-temporal-coupling]. The hold is the one
-        bound on that wait, whatever the transcript's reading costs: past it, the hook is let go.
+        The brain's Claude Code waits on its hook meanwhile, so what deciding it calls for, a comparison and the baseline
+        of a turn queued behind it, is done before it goes on [LAW:no-ambient-temporal-coupling]; a working session's
+        spooled Stop holds only the hearing of that session's next record (hands.sessions.spoolreader). The hold is the
+        one bound on that wait, whatever the transcript's reading costs: past it, the hook is let go.
         """
         waiting = asyncio.get_running_loop().create_future()
         self._waiting[event.request] = waiting

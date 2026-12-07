@@ -1,9 +1,8 @@
 """The heartbeat file: what the hands holding the home last said about itself, and what a reader can conclude from it.
 
 The hands holding the home is the file's only writer, `hands run` or a host's agent, `hands host`, and the file says
-which. `hands status`, the menu-bar indicator, and the hook shim only read it, so there is one clock that says whether
-hands is up. It lives beside the shim, below the daemon, because the shim reads it and imports only the standard library
-and hands' data modules.
+which. `hands status` and the menu-bar indicator only read it, so there is one clock that says whether hands is up. It lives
+below the daemon, and imports only the standard library and hands' data modules.
 """
 
 import json
@@ -330,7 +329,7 @@ def last_said(verdict: Verdict) -> tuple[Degradation, ...]:
 def look(processes: Processes, path: Path, now: datetime) -> Verdict:
     """What the heartbeat file says of the daemon now, by whether `processes` still runs the one that wrote it: the one
     way anything outside the daemon learns whether it is up."""
-    # [LAW:single-enforcer] `hands status`, the crash check at start, the menu-bar indicator, and the shim all judge through here.
+    # [LAW:single-enforcer] `hands status`, the crash check at start, and the menu-bar indicator all judge through here.
     try:
         last = read(path)
     except (Rejected, OSError) as error:

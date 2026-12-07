@@ -31,15 +31,13 @@ from hands.core.session import SessionId
 from hands.sessions import child, waitstatus
 from hands.sessions.audit import Record, said
 from hands.sessions.child import Children
-from hands.sessions.hookconfig import POST_TIMEOUT_SECONDS
 from hands.sessions.wide import annotate, begun, count, unit
 from hands.tasks import settled
 
-# What a baseline may spend, all its git commands together. It is taken while a prompt's hook waits on the daemon,
-# and the shim gives up after POST_TIMEOUT_SECONDS and prints that it cannot reach the daemon — so a baseline that
-# costs more than the hook can afford is worse than no baseline at all, and the half second is the rest of the
-# round trip [LAW:carrying-cost]. A repository too slow for this has its turn told by its steps alone.
-BASELINING = POST_TIMEOUT_SECONDS - 0.5
+# What a baseline may spend, all its git commands together. It is taken as a prompt is heard, while the turn it opens
+# is already at work, so a baseline that takes long holds more of that turn's own changes, and is worse than none
+# [LAW:carrying-cost]. A repository too slow for this has its turn told by its steps alone.
+BASELINING = 1.5
 
 # What reading a delta may spend. Nothing holds a hook open for this: it runs on its own once the turn has
 # stopped, and the only thing waiting is a narrator about to spend seconds on a model.

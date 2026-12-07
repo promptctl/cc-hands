@@ -47,7 +47,6 @@ from hands.sessions import audit, heartbeat
 from hands.sessions.audit import Entry, SettingsEdited
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.home import Home
-from hands.sessions.hookconfig import DISPLAY_PATH
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import parse_pid
 from hands.sessions.registry import Sessions
@@ -61,6 +60,13 @@ from hands.voice.offeredmodels import OFFERED_MODELS, OfferedModel
 from hands.voice.wakeword import HEY_HANDS, Word
 
 HOME = Home(Path("/Users/someone/.hands"))
+
+
+def caught_up() -> asyncio.Event:
+    """The spool's hearing, already caught up on what the spool held as the run began."""
+    caught = asyncio.Event()
+    caught.set()
+    return caught
 
 
 def test_no_file_is_the_brain_on_sonnet(tmp_path: Path) -> None:
@@ -622,7 +628,7 @@ async def test_the_start_beats_while_the_configuration_is_read(tmp_path: Path) -
     starting = asyncio.create_task(
         start(
             lambda: run.configured(
-                prompted, lambda _: None, processes(), home, LAID_OUT, UNMANAGED, {}, sessions, run_start
+                prompted, lambda _: None, processes(), home, LAID_OUT, UNMANAGED, {}, sessions, run_start, caught_up()
             ),
             heart,
             sessions.live_count,
@@ -708,6 +714,7 @@ async def test_a_stop_during_the_configuration_read_ends_the_start(tmp_path: Pat
                 {},
                 sessions,
                 Start(restarted=False, clock=SYSTEM),
+                caught_up(),
             ),
             heart,
             sessions.live_count,
@@ -741,6 +748,7 @@ def test_a_refused_configuration_stops_the_start(tmp_path: Path) -> None:
                     {},
                     sessions,
                     Start(restarted=False, clock=SYSTEM),
+                    caught_up(),
                 ),
                 heart,
                 sessions.live_count,
@@ -781,6 +789,7 @@ def test_a_restart_lists_its_running_sessions_before_the_configuration_is_read(
                 {},
                 sessions,
                 Start(restarted=False, clock=SYSTEM),
+                caught_up(),
             ),
             heart,
             sessions.live_count,
@@ -797,8 +806,7 @@ async def test_a_start_says_where_the_run_listens_as_it_serves_each(monkeypatch:
     # A unix socket path is capped near 104 bytes on macOS, so not under pytest's long tmp_path.
     root = Path(tempfile.mkdtemp(prefix="hands-"))
     home = Home(root)
-    # The system picks the display's port and the hosts', so a hands running on this machine keeps its own.
-    monkeypatch.setattr(run, "DISPLAY_PORT", 0)
+    # The system picks the hosts' port, so a hands running on this machine keeps its own.
     monkeypatch.setattr(run, "HUB_PORT", 0)
     heart = heartbeat.Heart(
         root / "status.json",
@@ -849,19 +857,17 @@ async def test_a_start_says_where_the_run_listens_as_it_serves_each(monkeypatch:
         shutil.rmtree(root)
     # Refused at its settings, after every server was up: the start says where each listened.
     [event] = [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "hands.start"]
-    proxy, display = event.facts["proxy"], event.facts["display"]
-    assert (event.outcome, event.facts["hooks"], event.facts["upstream"], event.facts["tap"]) == (
+    proxy = event.facts["proxy"]
+    assert (event.outcome, event.facts["spool"], event.facts["upstream"], event.facts["tap"]) == (
         "failed",
-        home.socket,
+        home.spool,
         UPSTREAM,
         home.wire,
     )
     assert isinstance(proxy, str)
     assert re.fullmatch(r"http://127\.0\.0\.1:[1-9]\d*", proxy)
-    # The port the display was bound on, not the 0 it was asked for; and the hosts' likewise, on every address family
-    # the machine has, each its own.
-    assert isinstance(display, str)
-    assert re.fullmatch(rf"http://127\.0\.0\.1:[1-9]\d*{DISPLAY_PATH}", display)
+    # The port the hosts' server was bound on, not the 0 it was asked for, on every address family the machine has, each
+    # its own.
     hosts = event.facts["hosts"]
     assert isinstance(hosts, tuple)
     assert "0.0.0.0" in {str(each).rsplit(":", 1)[0] for each in hosts}
@@ -908,7 +914,16 @@ def test_a_start_refused_says_why_in_the_audit_log_and_in_hands_status(
             configure = partial(run.configured_from, parties.children_on(clock, record), home, settings)
             await start(
                 lambda: run.configured(
-                    configure, lambda _: None, parties.processes, home, pin, UNMANAGED, environment, sessions, run_start
+                    configure,
+                    lambda _: None,
+                    parties.processes,
+                    home,
+                    pin,
+                    UNMANAGED,
+                    environment,
+                    sessions,
+                    run_start,
+                    caught_up(),
                 ),
                 heart,
                 sessions.live_count,

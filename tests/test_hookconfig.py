@@ -1,5 +1,5 @@
 """The plugin's hooks: one declared permission timeout, every other permission time derived from it, and a hooks.json
-that is hookconfig's table and nothing else."""
+and hook script that are hookconfig's and nothing else."""
 
 import http.server
 import importlib.util
@@ -21,29 +21,32 @@ from hands.core.reducer import UNTOLD
 from hands.sessions.hookconfig import (
     BRAIN_HOOKS,
     BRAIN_REPLY_BY_SECONDS,
+    HOOK_SCRIPT,
     HOOKS_FILE,
     PERMISSION_HOOK_TIMEOUT_SECONDS,
     PLUGIN_ID,
-    POST_TIMEOUT_SECONDS,
     REPLY_MARGIN_SECONDS,
-    SHIM_COMMAND,
-    STOP_HOLD_SECONDS,
     SUBSCRIBED,
     plugin_hooks,
-    post_timeout,
     relayed,
     rendered,
+    script,
 )
 from hands.sessions.hooks import hook_output
+from hands.sessions.registry import STOP_HOLD_SECONDS
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 
 
-def test_every_subscribed_hook_runs_the_shim_the_permission_hook_waits_and_tool_hooks_run_in_the_background() -> None:
+def test_every_subscribed_hook_runs_the_script_the_permission_hook_waits_and_tool_hooks_run_in_the_background() -> None:
     hooks = cast(dict[str, object], plugin_hooks()["hooks"])
-    # MessageDisplay is posted to the daemon with no shim: tests/test_display.py.
-    assert list(hooks) == [*SUBSCRIBED, "MessageDisplay"]
-    command: dict[str, object] = {"type": "command", "command": SHIM_COMMAND, "args": []}
+    assert list(hooks) == list(SUBSCRIBED)
+    assert "MessageDisplay" in SUBSCRIBED
+    command: dict[str, object] = {
+        "type": "command",
+        "command": "/bin/sh",
+        "args": [f"${{CLAUDE_PLUGIN_ROOT}}/{HOOK_SCRIPT}"],
+    }
     background = {"async": True}
     for event in SUBSCRIBED:
         entries = hooks[event]
@@ -62,50 +65,40 @@ def test_every_subscribed_hook_runs_the_shim_the_permission_hook_waits_and_tool_
         assert entries == [{**matched, "hooks": [{**command, **declared}]}]
 
 
-def test_every_command_the_plugin_runs_is_a_script_the_wheel_installs() -> None:
-    # The plugin is a plain directory, so nothing renders its commands: a hook or skill naming a script pyproject does not
+def test_every_command_the_plugin_runs_is_the_os_s_or_a_script_the_wheel_installs() -> None:
+    # The plugin is a plain directory, so nothing renders its commands: a skill naming a script pyproject does not
     # define (renamed in one place, not the other) fails in every session, and only here is that seen before a release.
     scripts = set(tomllib.loads((REPOSITORY / "pyproject.toml").read_text())["project"]["scripts"])
     hooks = cast(
         dict[str, list[dict[str, list[dict[str, str]]]]], json.loads((PLUGIN / HOOKS_FILE).read_text())["hooks"]
     )
-    run = {
-        hook["command"]
-        for groups in hooks.values()
-        for group in groups
-        for hook in group["hooks"]
-        if hook["type"] == "command"
-    }
-    run |= {shlex.split(skill_command(skill.parent.name))[0] for skill in PLUGIN.glob("skills/*/SKILL.md")}
+    assert {hook["command"] for groups in hooks.values() for group in groups for hook in group["hooks"]} == {"/bin/sh"}
+    run = {shlex.split(skill_command(skill.parent.name))[0] for skill in PLUGIN.glob("skills/*/SKILL.md")}
     message = f"{sorted(run - scripts)} are run by the plugin and not defined in pyproject's [project.scripts]"
     assert run, message
     assert run <= scripts, message
 
 
-def test_the_checked_in_hooks_json_is_what_hookconfig_declares() -> None:
-    # [LAW:one-source-of-truth] hooks.json is generated from hookconfig; a hand edit, or a change to hookconfig not
-    # regenerated with `python -m hands.sessions.hookconfig > plugin/hooks/hooks.json`, fails here.
+def test_the_checked_in_hooks_json_and_script_are_what_hookconfig_renders() -> None:
+    # [LAW:one-source-of-truth] both are generated from hookconfig; a hand edit, or a change to hookconfig not
+    # regenerated with `python -m hands.sessions.hookconfig plugin`, fails here.
     assert (PLUGIN / HOOKS_FILE).read_text(encoding="utf-8") == rendered()
+    assert (PLUGIN / HOOK_SCRIPT).read_text(encoding="utf-8") == script()
 
 
 @pytest.mark.outside
-def test_the_module_prints_the_hooks_json() -> None:
-    printed = subprocess.run(
-        [sys.executable, "-m", "hands.sessions.hookconfig"], capture_output=True, text=True, check=True
-    )
-    assert printed.stdout == rendered()
-    assert set(json.loads(printed.stdout)["hooks"]) == {*SUBSCRIBED, "MessageDisplay"}
+def test_the_module_writes_the_hooks_json_and_the_script(tmp_path: Path) -> None:
+    (tmp_path / "hooks").mkdir()
+    _ = subprocess.run([sys.executable, "-m", "hands.sessions.hookconfig", str(tmp_path)], check=True)
+    assert (tmp_path / HOOKS_FILE).read_text() == rendered()
+    assert (tmp_path / HOOK_SCRIPT).read_text() == script()
 
 
-def test_the_shim_waits_a_whole_day_as_claude_code_holds_the_hook_and_only_the_brain_replies_before_it_ends() -> None:
+def test_a_permission_hook_waits_a_whole_day_and_only_the_brain_replies_before_it_ends() -> None:
     assert PERMISSION_HOOK_TIMEOUT_SECONDS == 86400
-    assert post_timeout("PermissionRequest") == PERMISSION_HOOK_TIMEOUT_SECONDS
     assert BRAIN_REPLY_BY_SECONDS == PERMISSION_HOOK_TIMEOUT_SECONDS - REPLY_MARGIN_SECONDS
-    # A Stop's hook is held past the window the reducer waits for the record that names it, and the shim waits the
-    # hold longer than for any other hook.
+    # A Stop is held past the window the reducer waits for the record that names it.
     assert STOP_HOLD_SECONDS > UNTOLD / 1000
-    assert post_timeout("Stop") == POST_TIMEOUT_SECONDS + STOP_HOLD_SECONDS
-    assert post_timeout("Notification") == POST_TIMEOUT_SECONDS
 
 
 def test_a_reply_is_printed_in_the_shape_claude_code_reads() -> None:

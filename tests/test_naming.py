@@ -9,6 +9,7 @@ import pytest
 from hands.core.session import Membership, SessionId
 from hands.sessions.audit import Entry
 from hands.sessions.names import Due, Finished, Names
+from hands.sessions.spool import title
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice.naming import NAME_ASKED, Judged, NotAName, asked, judge, parsed
@@ -53,7 +54,7 @@ async def judged(
 
 
 async def test_a_session_whose_work_moved_on_is_given_a_new_name_at_its_next_prompt(tmp_path: Path) -> None:
-    names = Names()
+    names = Names(tmp_path / "spool")
     heard: list[str] = []
     line = await judged(transcript(tmp_path, "auth refactor"), '"Naming fix."', names, heard)
     assert (line.outcome, line.facts["judged"], line.facts["before"], line.facts["name"]) == (
@@ -62,7 +63,7 @@ async def test_a_session_whose_work_moved_on_is_given_a_new_name_at_its_next_pro
         "auth refactor",
         "Naming fix",
     )
-    assert names.due(SID) == Due("Naming fix", "auth refactor")
+    assert names.pending(SID) == Due("Naming fix", "auth refactor")
     # The model is shown the name the session has now, and the last thing it said.
     assert heard == [asked("auth refactor", [], "I fixed how sessions are named.")]
     assert "Its name now: auth refactor" in heard[0]
@@ -70,22 +71,22 @@ async def test_a_session_whose_work_moved_on_is_given_a_new_name_at_its_next_pro
 
 
 async def test_a_session_with_no_name_yet_is_given_its_first(tmp_path: Path) -> None:
-    names = Names()
+    names = Names(tmp_path / "spool")
     line = await judged(transcript(tmp_path), "naming fix", names)
     assert (line.facts["judged"], line.facts["before"], line.facts["name"]) == (Judged.RENAMED, None, "naming fix")
-    assert names.due(SID) == Due("naming fix", None)
+    assert names.pending(SID) == Due("naming fix", None)
 
 
 async def test_a_name_that_still_fits_is_kept_and_nothing_is_given(tmp_path: Path) -> None:
-    names = Names()
+    names = Names(tmp_path / "spool")
     # Whoever set it: a name given at the keyboard is judged as one hands gave.
     line = await judged(transcript(tmp_path, "old name", "naming fix"), "naming fix", names)
     assert (line.outcome, line.facts["judged"], line.facts["name"]) == ("ok", Judged.KEPT, "naming fix")
-    assert names.due(SID) is None
+    assert names.pending(SID) is None
 
 
 async def test_a_reply_longer_than_three_words_is_refused_and_the_session_keeps_its_name(tmp_path: Path) -> None:
-    names = Names()
+    names = Names(tmp_path / "spool")
     line = await judged(transcript(tmp_path, "auth refactor"), "fixing the session naming bug", names)
     assert (line.outcome, line.facts["judged"], line.facts["reply"]) == (
         "failed",
@@ -93,11 +94,11 @@ async def test_a_reply_longer_than_three_words_is_refused_and_the_session_keeps_
         "fixing the session naming bug",
     )
     assert "name" not in line.facts
-    assert names.due(SID) is None
+    assert names.pending(SID) is None
 
 
 async def test_a_model_that_fails_leaves_the_name_as_it_is_and_says_why(tmp_path: Path) -> None:
-    names = Names()
+    names = Names(tmp_path / "spool")
     recorded: list[Entry] = []
 
     async def failing(_text: str) -> str:
@@ -115,27 +116,29 @@ async def test_a_model_that_fails_leaves_the_name_as_it_is_and_says_why(tmp_path
     assert isinstance(line, WideEvent)
     assert (line.outcome, line.facts["judged"]) == ("failed", Judged.FAILED)
     assert "no summary" in (line.error or "")
-    assert names.due(SID) is None
+    assert names.pending(SID) is None
 
 
 async def test_a_name_that_cannot_be_read_is_not_judged(tmp_path: Path) -> None:
     path = tmp_path / "s1.jsonl"
     path.write_text('{"type":"custom-title"}\n')
     heard: list[str] = []
-    line = await judged(path, "naming fix", Names(), heard)
+    line = await judged(path, "naming fix", Names(tmp_path / "spool"), heard)
     assert (line.outcome, line.facts["judged"]) == ("failed", Judged.UNREAD)
     assert heard == []
 
 
 async def test_a_later_name_replaces_one_not_yet_given(tmp_path: Path) -> None:
-    names = Names()
+    names = Names(tmp_path / "spool")
     await judged(transcript(tmp_path), "first idea", names)
     await judged(transcript(tmp_path), "second idea", names)
-    assert (names.due(SID), names.due(SID)) == (Due("second idea", None), None)
+    assert names.pending(SID) == Due("second idea", None)
+    # The one left for the session's next prompt is the later.
+    assert json.loads(title(tmp_path / "spool", SID).read_text())["hookSpecificOutput"]["sessionTitle"] == "second idea"
 
 
 async def test_a_name_decided_and_not_yet_given_is_the_one_judged_and_kept(tmp_path: Path) -> None:
-    names = Names()
+    names = Names(tmp_path / "spool")
     path = transcript(tmp_path, "auth refactor")
     await judged(path, "naming fix", names)
     heard: list[str] = []
@@ -143,12 +146,12 @@ async def test_a_name_decided_and_not_yet_given_is_the_one_judged_and_kept(tmp_p
     line = await judged(path, "naming fix", names, heard)
     assert (line.facts["judged"], line.facts["before"]) == (Judged.KEPT, "naming fix")
     assert "Its name now: naming fix" in heard[0]
-    # Still decided against the name Claude Code holds, which is what the prompt checks before giving it.
-    assert names.due(SID) == Due("naming fix", "auth refactor")
+    # Still decided against the name Claude Code holds, which is what it is taken back by if Claude Code's changes.
+    assert names.pending(SID) == Due("naming fix", "auth refactor")
 
 
 async def test_a_rename_since_a_decision_is_the_name_judged(tmp_path: Path) -> None:
-    names = Names()
+    names = Names(tmp_path / "spool")
     await judged(transcript(tmp_path, "auth refactor"), "naming fix", names)
     heard: list[str] = []
     line = await judged(transcript(tmp_path, "auth refactor", "my own name"), "my own name", names, heard)
@@ -161,14 +164,14 @@ async def test_a_rename_since_a_decision_is_the_name_judged(tmp_path: Path) -> N
 
 
 async def test_a_name_longer_than_three_words_the_session_already_has_is_kept(tmp_path: Path) -> None:
-    names = Names()
+    names = Names(tmp_path / "spool")
     line = await judged(transcript(tmp_path, "auth token refresh rework"), "auth token refresh rework", names)
     assert (line.facts["judged"], line.facts["name"]) == (Judged.KEPT, "auth token refresh rework")
-    assert names.due(SID) is None
+    assert names.pending(SID) is None
 
 
 async def test_the_model_is_shown_the_names_of_the_other_sessions_in_the_project_only(tmp_path: Path) -> None:
-    names = Names()
+    names = Names(tmp_path / "spool")
     names.rename(SessionId("s3"), "hook tests", None)
     beside = (
         member(transcript(tmp_path, "naming fix", file="s2.jsonl"), "s2"),

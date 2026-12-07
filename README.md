@@ -332,8 +332,12 @@ hands hears a session through Claude Code hooks, and they come from a plugin. Th
 repository is a marketplace whose one entry is that plugin, the `plugin/` directory, and
 installing it installs the hooks in every session, with nothing merged into your settings
 by hand. Claude Code copies the directory and runs nothing of hands' to do it, so there is
-no command to accept. What the hooks run is the hands you installed: `hands-shim`, a script
-installed beside `hands`.
+no command to accept. Every hook runs the OS's own `sh` on a script inside the plugin,
+`hooks/spool.sh`, which needs nothing hands installs or runs: it appends the hook's event to
+the session's file in `~/.hands/spool` and returns. hands reads that spool whenever it runs,
+so a session started, prompted, or ended while hands was stopped is still heard once it
+starts. A permission dialog shows as always; while hands runs, it can answer it by voice too.
+The spool keeps a week of events, pruned as each session starts.
 
 ```
 claude plugin marketplace add brandon-fryslie/cc-hands   # once; a checkout's path works too
@@ -347,13 +351,6 @@ claude plugin marketplace remove cc-hands         # and the marketplace with the
 The same commands work as `/plugin ...` inside a session. After upgrading hands, take the
 plugin's newest hooks and skills with `claude plugin marketplace update cc-hands` and
 `claude plugin update hands@cc-hands`, then `/reload-plugins` in a session already running; `hands update` runs those two for you.
-`hands-shim` must be on the `PATH` Claude Code runs with, as `hands` is. For a checkout,
-link the checkout's own script there, not a wrapper that runs `uv run`: the shim has to be
-the process Claude Code spawned.
-
-```
-ln -s <checkout>/.venv/bin/hands-shim ~/.local/bin/hands-shim
-```
 
 The plugin also holds two skills. `/hands:restart` restarts a running hands from the
 session you are in, so it runs the code, the brain's prompt, and the brain's setup on
@@ -487,7 +484,7 @@ make check-rest                         # every other test that needs the outsid
 `hands check` looks at each step of [Installing on a new Mac](#installing-on-a-new-mac)
 and gives it one line: ✓ done, ✗ missing with the command that fixes it, or ? when it
 could not be looked at. `hands check -v` says each in full beneath its line. The steps: the native `claude` on this `PATH`; PortAudio;
-`hands` on this `PATH` being this hands, with the `hands-shim` the plugin's hooks run beside it;
+`hands` on this `PATH` being this hands, whose `hands-attention` the plugin's attention skill runs;
 `claude` on this `PATH` being hands' shim; the plugin, installed and enabled; the
 brain's own Claude Code, the release hands pins, which `hands install-brain` fetches; the brain's login; this terminal's Input Monitoring grant; hands running; each running session hands
 knows of that cannot be typed into, through its fritter or the tmux pane it is in front of; and each running session hands has no record of, such

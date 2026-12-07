@@ -8,8 +8,8 @@ from clockscan import METHODS, UNTYPED, WAITS, offenders, reached
 import hands
 
 # The composition roots, each binding the machine's clock for its process and reaching nothing else of the machine's time:
-# every hands command's, and the hook shim's, a process of its own that must not import the CLI in Claude Code's path.
-ROOTS = ("daemon/cli.py", "sessions/shim.py")
+# every hands command's.
+ROOTS = ("daemon/cli.py",)
 
 
 def test_only_the_clock_adapter_reaches_real_time_and_randomness() -> None:

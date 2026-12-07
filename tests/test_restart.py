@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import PLUGIN_PATH, skill_command, standin, unedited
+from conftest import FILED_AT, PLUGIN_PATH, skill_command, standin, unedited
 from fakeindicators import FIRST, FakeIndicators
 from fakeparties import main_on_fakes
 from loguru import logger
@@ -93,7 +93,7 @@ def test_a_restart_asked_through_the_plugin_brings_the_daemon_back_with_its_sess
     tmp_path: Path, session: Membership
 ) -> None:
     home = Home(tmp_path / "home")
-    write_membership(home, session)
+    write_membership(home, session, FILED_AT)
     before_start = datetime.now(UTC)
     daemon = standin(home)
     try:
@@ -147,7 +147,7 @@ def test_an_edit_to_the_settings_brings_the_daemon_back_on_them_with_its_session
     tmp_path: Path, session: Membership
 ) -> None:
     home = Home(tmp_path / "home")
-    write_membership(home, session)
+    write_membership(home, session, FILED_AT)
     before_start = datetime.now(UTC)
     daemon = standin(home)
     try:

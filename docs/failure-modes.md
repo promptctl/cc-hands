@@ -186,9 +186,9 @@ the socket leaves a visible trace. Never let a dead pipeline look like a working
 nothing to say. The design is the "Loud failure" section of `architecture.md`: the
 daemon runs in a terminal, where its death is seen, `status.json` is the heartbeat, the
 menu-bar indicator announces the daemon leaving up, the system speech channel needs no
-model, and the shim exits non-zero when the heartbeat says the daemon died, hung, or
-cannot be read. A daemon that was stopped or never ran is off, not dead, and its shim exits 0
-silently: the hooks are always installed, so off must cost a session nothing.
+model. A session never hears of hands' state at all: its hooks spool their events and
+return whatever hands is doing, so a daemon off, dead, or hung costs a session nothing, and
+hands reads what it missed when it next runs.
 
 ### 15. Two sessions speak at once
 

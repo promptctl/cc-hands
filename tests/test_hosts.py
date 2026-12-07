@@ -10,7 +10,7 @@ import os
 import stat
 import sys
 from collections import defaultdict
-from collections.abc import AsyncGenerator, Callable, Coroutine
+from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -18,10 +18,10 @@ from pathlib import Path
 from typing import Literal, TypedDict, override
 
 import pytest
-from aiohttp import web
-from conftest import new_sessions
+from conftest import FILED_AT, new_sessions
 from fakeparties import main_on_fakes
 from fakeprocesses import Running, processes
+from spooled import Waiting
 
 from hands.core.bearer import bearer
 from hands.core.effects import Allow
@@ -33,7 +33,7 @@ from hands.daemon.hostrun import UNJOINED, Unstarted, host_here, resumed
 from hands.daemon.restart import RESTART_SIGNAL
 from hands.daemon.run import hosts_told, report_own, until_told
 from hands.daemon.starting import CannotStart, Failing, QuitKey, SettingsEdited, Stop
-from hands.sessions import audit, heartbeat
+from hands.sessions import audit, heartbeat, spool
 from hands.sessions.audit import Entry
 from hands.sessions.channel import Ended, HostEnd, InProcess
 from hands.sessions.delivery import (
@@ -69,6 +69,7 @@ from hands.sessions.enrollment import (
     write_joined,
 )
 from hands.sessions.files import place_new
+from hands.sessions.hearing import Hearing
 from hands.sessions.home import Home
 from hands.sessions.hostlink import unadmitted
 from hands.sessions.hostlistener import (
@@ -104,15 +105,13 @@ from hands.sessions.hostreport import (
 )
 from hands.sessions.membership import write_membership
 from hands.sessions.names import Unnamed
-from hands.sessions.payload import Rejected
+from hands.sessions.payload import Payload, Rejected
+from hands.sessions.processes import parse_pid
 from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
 from hands.sessions.reporter import RETRY_SECONDS, Connect, Delivering, Reporter, keep_reporting
-from hands.sessions.server import HookAnswers, hook_answers
-from hands.sessions.shim import Unreached as Unanswering
-from hands.sessions.shim import unreached
 from hands.sessions.tail import Tails
-from hands.sessions.wide import WideEvent, begun, unit
+from hands.sessions.wide import Fact, WideEvent, begun, unit
 from hands.tasks import cancel_and_wait
 from hands.virtualclock import VirtualClock
 
@@ -426,12 +425,13 @@ class Hub:
 
 @dataclass
 class Peer:
-    """A host's session parts as its agent composes them (hands.daemon.hostrun), with no hook server: each hook is
-    posted to `answers` as the server hands it on."""
+    """A host's session parts as its agent composes them (hands.daemon.hostrun), with no spool read: each hook is handed
+    to `hearing` as the spool's reader hands it on, and its event recorded in `recorded`."""
 
     home: Home
     sessions: Sessions
-    answers: HookAnswers
+    hearing: Hearing
+    recorded: list[Entry]
     reporter: Reporter
     delivering: Delivering
     # Set by the registry as it changes, as the Reporter is woken by it.
@@ -446,14 +446,28 @@ class Peer:
         return standing
 
     def joined(self, session: SessionId, n: int) -> Membership:
-        """A session the shim recorded, as it does before it posts the session's first hook."""
+        """A session whose file is kept, as it is before the session's first hook is applied."""
         membership = Membership(
             session, pid=4000 + n, cwd=Path(f"/code/{n}"), transcript=self.home.root / f"{session}.jsonl"
         )
-        write_membership(self.home, membership)
+        write_membership(self.home, membership, FILED_AT)
         return membership
 
-    async def hooked(self, membership: Membership, event: str, **fields: object) -> web.Response:
+    async def hooked(self, membership: Membership, event: str, **fields: object) -> Fact | None:
+        """Hand the host a hook of the session, and return why its event says it went no further: None for nowhere."""
+        await self._heard(membership, event, None, fields)
+        [*_, taken] = [entry for entry in self.recorded if isinstance(entry, WideEvent) and entry.event == "hook"]
+        return taken.facts.get("undelivered")
+
+    async def asked(self, membership: Membership, **fields: object) -> Waiting:
+        """Hand the host a PermissionRequest of the session, its hook waiting on a FIFO as the script waits."""
+        waiting = Waiting.made(self.home, membership.id)
+        await self._heard(membership, "PermissionRequest", waiting.reply, fields)
+        return waiting
+
+    async def _heard(
+        self, membership: Membership, event: str, reply: Path | None, fields: Mapping[str, object]
+    ) -> None:
         body = {
             "session_id": membership.id,
             "transcript_path": str(membership.transcript),
@@ -461,17 +475,11 @@ class Peer:
             "hook_event_name": event,
             **fields,
         }
-        posted = json.dumps(body).encode()
-
-        async def read() -> bytes:
-            return posted
-
-        return await self.answers(read)
+        await self.hearing.live(spool.Heard(parse_pid(membership.pid), None, reply, None, Payload(body)), FILED_AT)
 
     async def started(self, session: SessionId, n: int) -> Membership:
         membership = self.joined(session, n)
-        response = await self.hooked(membership, "SessionStart", source="startup")
-        assert response.status in (204, 503), response.text
+        _ = await self.hooked(membership, "SessionStart", source="startup")
         return membership
 
 
@@ -488,8 +496,17 @@ def peer(root: Path, clock: VirtualClock, delivery: Delivery = CONNECTING) -> Pe
     )
     delivering = Delivering(clock, delivery)
     reader = Reader(sessions, Tails(sessions), sessions.apply)
-    answers = hook_answers(home, sessions, Unnamed(), lambda _: None, reader, lambda: undelivered(delivering.now))
-    return Peer(home, sessions, answers, Reporter(sessions, changed, clock, PERIOD), delivering, changed)
+    recorded: list[Entry] = []
+    hearing = Hearing(
+        processes(*(Running(4000 + n) for n in range(1, 10))),
+        home,
+        sessions,
+        Unnamed(),
+        recorded.append,
+        reader,
+        lambda: undelivered(delivering.now),
+    )
+    return Peer(home, sessions, hearing, recorded, Reporter(sessions, changed, clock, PERIOD), delivering, changed)
 
 
 @asynccontextmanager
@@ -555,7 +572,7 @@ async def test_a_hook_held_at_a_dialog_reaches_the_hub_as_held_and_answering_it_
     membership = await a.started(FIRST, 1)
     async with running(hub, reporting(hub, a, A, hub.enroll(A))):
         await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
-        asking = asyncio.ensure_future(a.hooked(membership, "PermissionRequest", **ASK))
+        asking = await a.asked(membership, **ASK)
         await hub.heard.until(lambda: isinstance(hub.heard.standing(A)[FIRST].standing, HeldDialog))
         held = hub.heard.standing(A)[FIRST].standing
         assert isinstance(held, HeldDialog)
@@ -564,8 +581,9 @@ async def test_a_hook_held_at_a_dialog_reaches_the_hub_as_held_and_answering_it_
         assert held == a.reporter.standing()[FIRST].standing
         # Answered at the dialog: the tool it asked to run ran.
         ran = await a.hooked(membership, "PostToolUse", tool_name="Bash", tool_input=TOOL_INPUT, tool_response={})
-        assert ran.status == 204
-        assert (await asking).status == 204
+        assert ran is None
+        # Let go with nothing printed: the answer given at the dialog stands.
+        assert await asking.printed() == ""
         await hub.heard.until(lambda: not isinstance(hub.heard.standing(A)[FIRST].standing, HeldDialog))
         assert hub.heard.standing(A) == a.reporter.standing()
 
@@ -828,11 +846,11 @@ async def test_a_host_the_hub_does_not_hold_or_holds_on_another_token_is_refused
             Unreached("the hub refused cellar", AT),
             Unreached("the hub refused studio", AT),
         )
-        # [LAW:no-silent-failure] what the host hears and cannot pass on, its sessions are told.
+        # [LAW:no-silent-failure] what the host hears and cannot pass on, its hook's event says.
         refused = await stranger.hooked(
             membership, "PostToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_response={}
         )
-        assert (refused.status, refused.text) == (503, "the hub refused cellar")
+        assert refused == "the hub refused cellar"
 
 
 def test_the_hubs_own_name_is_never_admitted_whatever_its_store_holds(tmp_path: Path) -> None:
@@ -1114,8 +1132,8 @@ async def test_a_host_told_its_hub_stopped_or_starts_again_is_silent_and_one_tol
 
 
 async def closed_on(root: Path, closing: Closing, delivery: type[HubStopped | HubRestarting | Unreached]) -> None:
-    """A host whose hub closes on it with `closing` holds its delivery as `delivery`, and answers its hooks as silent
-    unless the hub refused it."""
+    """A host whose hub closes on it with `closing` holds its delivery as `delivery`, and its hooks' events say nothing
+    went undelivered unless the hub refused it."""
     clock = VirtualClock()
     hub = Hub(root / "hub", clock)
     a = peer(root / "a", clock)
@@ -1130,22 +1148,17 @@ async def closed_on(root: Path, closing: Closing, delivery: type[HubStopped | Hu
         answered = await a.hooked(
             membership, "PostToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_response={}
         )
-        assert answered.status == (503 if delivery is Unreached else 204)
+        assert (answered is not None) == (delivery is Unreached)
 
 
 async def test_a_permission_decided_while_the_hub_is_unreached_is_still_answered_as_decided(tmp_path: Path) -> None:
     a = peer(tmp_path / "a", VirtualClock(), Unreached("nothing answered", AT))
     membership = await a.started(FIRST, 1)
-    asking = asyncio.ensure_future(a.hooked(membership, "PermissionRequest", **ASK))
-    try:
-        held = await a.stands(FIRST, lambda standing: isinstance(standing, HeldDialog))
-        assert isinstance(held, HeldDialog)
-        _ = a.sessions.answer(held.request, Allow())
-        answered = await asking
-    finally:
-        await cancel_and_wait(asking)
-    assert answered.status == 200
-    assert json.loads(answered.text or "")["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
+    asking = await a.asked(membership, **ASK)
+    held = await a.stands(FIRST, lambda standing: isinstance(standing, HeldDialog))
+    assert isinstance(held, HeldDialog)
+    _ = a.sessions.answer(held.request, Allow())
+    assert json.loads(await asking.printed())["hookSpecificOutput"]["decision"] == {"behavior": "allow"}
 
 
 def test_a_host_refused_before_the_upgrade_reads_the_refusal_by_its_status_alone() -> None:
@@ -1646,24 +1659,6 @@ def test_the_tmux_segment_warns_of_a_host_agent_whose_hub_is_unreached_alone() -
         "#[fg=green]✋#[default]",
         "#[fg=yellow]⚠︎ hands hub unreached#[default]",
     ]
-
-
-def test_an_agent_that_stopped_or_starts_is_quiet_in_the_hook_and_one_that_never_ran_on_a_joined_host_is_not(
-    tmp_path: Path,
-) -> None:
-    clock = VirtualClock(LATER)
-    home = Home(tmp_path)
-    error = Unanswering("nothing answered on the socket")
-    # Unjoined, a hands that never ran costs the session nothing.
-    assert unreached(processes(), home, clock, error) is None
-    write_joined(home, Joined(HubAddress("hub", HUB_PORT), A, TOKEN, "certificate"))
-    said = unreached(processes(), home, clock, error)
-    assert said is not None
-    assert "`hands host` has never run here" in said
-    heartbeat.write(home.status, host_beat("starting", Connecting(), LATER))
-    assert unreached(processes(Running(4242)), home, clock, error) is None
-    heartbeat.write(home.status, host_beat("stopped", Reached(AT, AT), LATER))
-    assert unreached(processes(), home, clock, error) is None
 
 
 def test_hands_host_on_a_home_that_joined_no_hub_or_one_it_cannot_read_does_not_start_and_says_why(

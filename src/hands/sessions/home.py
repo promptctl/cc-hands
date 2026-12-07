@@ -1,4 +1,4 @@
-"""Where the daemon and the shims meet on disk."""
+"""Where the daemon and the hooks of the sessions it hears meet on disk."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -6,15 +6,12 @@ from pathlib import Path
 
 from hands.core.session import SessionId
 from hands.sessions.payload import Rejected
+from hands.sessions.spool import SPOOL
 
 
 @dataclass(frozen=True)
 class Home:
     root: Path
-
-    @property
-    def socket(self) -> Path:
-        return self.root / "hands.sock"
 
     @property
     def wire(self) -> Path:
@@ -92,8 +89,14 @@ class Home:
 
     @property
     def memberships(self) -> Path:
-        """One file per session, written by its shim: the set of sessions hands is attached to."""
+        """One file per session, written by the daemon from what the session's hooks spooled: the set of sessions hands is
+        attached to."""
         return self.root / "sessions"
+
+    @property
+    def spool(self) -> Path:
+        """Every working session's hooks, written by the plugin's hook script whether or not hands runs (hands.sessions.spool)."""
+        return self.root / SPOOL
 
     @property
     def bin(self) -> Path:
@@ -149,8 +152,9 @@ HOME_VARIABLE = "HANDS_HOME"
 
 
 def default_home(environment: Mapping[str, str]) -> Home:
-    """HANDS_HOME, or ~/.hands: the hook shim, which Claude Code runs with no arguments of hands', finds it as the CLI does."""
-    # [LAW:one-source-of-truth] the one place the default is named; the CLI's --home and the shim both start here.
+    """HANDS_HOME, or ~/.hands: what the plugin's attention skill, which Claude Code runs with no arguments of hands', finds
+    as the CLI does. The plugin's hook script names the same default in sh (hands.sessions.hookconfig.script)."""
+    # [LAW:one-source-of-truth] the one place the default is named in Python; the CLI's --home and the skill both start here.
     # HANDS_HOME is no setting but where the settings are: the one thing a process started by Claude Code, with no
     # arguments of hands', can be told.
     root = Path(environment.get(HOME_VARIABLE) or Path.home() / ".hands").expanduser()

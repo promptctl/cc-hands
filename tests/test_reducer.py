@@ -1033,8 +1033,8 @@ def test_a_record_naming_another_turn_while_one_is_open_ends_nothing(before: Reg
 
 
 def test_a_prompts_record_read_before_its_own_late_hook_opens_the_turn_and_the_session_runs_it_throughout() -> None:
-    """hands-status-tlo.tmp: the shim gave up on a slow daemon, so Claude Code wrote the prompt's record before hands
-    heard its hook. The record opens the turn, the status says it runs, and the hook heard late opens nothing more."""
+    """hands-status-tlo.tmp: Claude Code wrote the prompt's record before hands heard its hook, as it does whenever hands
+    hears a hook late. The record opens the turn, the status says it runs, and the hook heard late opens nothing more."""
     at_prompt = holding(Idle(status.Idle(), Stamp(900), after=TURN), Told(TURN))
     state, summary_effects = told(
         [
@@ -1615,7 +1615,7 @@ def test_a_turn_set_going_again_is_over_only_at_a_record_of_another_id_written_s
 
 
 def test_a_stop_heard_after_the_turn_queued_behind_it_began_still_leaves_that_turn_told_by_its_own_stop() -> None:
-    """joined_as_next_prompt with Stop(p1) heard late, as when the shim gave up on a slow daemon: Claude Code set idle
+    """joined_as_next_prompt with Stop(p1) heard late, as nothing holds Claude Code on a working session's Stop: it set idle
     and busy for the queued turn and wrote its records, stamped before that idle, before hands heard the Stop."""
     events = [
         QUEUED,

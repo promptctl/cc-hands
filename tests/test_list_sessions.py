@@ -217,7 +217,7 @@ async def test_a_session_idle_since_the_turn_that_renamed_it_is_listed_by_its_ne
     idle, renamed = membership(tmp_path, "idle"), membership(tmp_path, "renamed")
     named(idle.transcript, "pr 231 review")
     named(renamed.transcript, "auth refactor")
-    names = Names()
+    names = Names(tmp_path / "spool")
     sessions = new_sessions(clock=VirtualClock(), names=names)
     for event in (Joined(idle, "startup"), Joined(renamed, "startup")):
         await sessions.apply(event)

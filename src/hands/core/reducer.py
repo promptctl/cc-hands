@@ -587,8 +587,7 @@ def _turned(event: Moving, was: Session) -> tuple[Turn, list[Effect]]:
             # Claude Code took it out of its queue. It baselines nothing, or the baseline would move into the middle of the work
             # it is there to measure: words still waiting when the Stop before them fires are baselined for there (_behind).
             # Behind words already waiting, after the turn is told too: they run first, and the Stop of their turn baselines
-            # for these (see Taken). A turn's own prompt hook, heard after the shim gave up on a slow daemon, is read the
-            # same way.
+            # for these (see Taken). A turn's own prompt hook, heard late, is read the same way.
             return replace(turn, waiting=(*turn.waiting, text)), []
         case (Prompted(prompt=prompt), Told() as told) if _names(told, prompt):
             # Submitted after the wire told the turn, or after its Stop, with nothing waiting before it: filed under the

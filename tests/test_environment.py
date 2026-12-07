@@ -10,7 +10,7 @@ SOURCE = Path(hands.__file__).parent
 # Where a process starts: the daemon and its CLI, and the three modules Claude Code, a skill and the brain's tmux pane run
 # as processes of their own. The settings come from the home's config.toml, and only secrets and the home's own path
 # from here.
-STARTS = ("hands.daemon", "hands.sessions.shim", "hands.sessions.attention", "hands.brain.pane")
+STARTS = ("hands.daemon", "hands.sessions.attention", "hands.brain.pane")
 
 READS = {"environ", "environb", "getenv", "getenvb", "putenv", "unsetenv"}
 

@@ -1,19 +1,17 @@
-"""A permission hook against the real shim and socket: it waits, and the voice answer or the deadline decides it."""
+"""A permission hook as the plugin's script spools it and waits on its FIFO: it waits, and the voice answer or the deadline
+decides it."""
 
 import asyncio
 import json
 import os
-import shutil
-import sys
-import tempfile
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
 
 import pytest
 from conftest import new_sessions, patiently
 from loguru import logger
+from spooled import Listening, Waiting, listening
 from test_narrator import rendered
-from test_shim import STARTED
 
 from hands.core.effects import Allow, Asking, Heard, HookReply, Narrate, Withdraw
 from hands.core.events import Joined, Located, PermissionRequested, StatusReported, Tick, ToolFinished
@@ -22,10 +20,8 @@ from hands.core.status import Busy, Idle, Report, Stamp
 from hands.sessions.audit import Entry
 from hands.sessions.home import Home
 from hands.sessions.hooks import PermissionHook
-from hands.sessions.names import Names
 from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
-from hands.sessions.server import hook_answers, serve_hooks
 from hands.sessions.tail import Tails
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
@@ -49,15 +45,9 @@ LATE = 86400.0
 BUSY = Report(Busy(), Stamp(1))
 
 
-WAIT_SECONDS = 5.0
-
-
 @pytest.fixture
-def home() -> Iterator[Home]:
-    # A unix socket path is capped near 104 bytes on macOS, so not under pytest's long tmp_path.
-    root = Path(tempfile.mkdtemp(prefix="hands-"))
-    yield Home(root)
-    shutil.rmtree(root)
+def home(tmp_path: Path) -> Home:
+    return Home(tmp_path)
 
 
 @pytest.fixture
@@ -66,44 +56,19 @@ def clock() -> VirtualClock:
 
 
 @pytest.fixture
-async def sessions(home: Home, clock: VirtualClock) -> AsyncIterator[Sessions]:
-    registry = new_sessions(clock=clock)
-    runner = await serve_hooks(
-        home,
-        registry,
-        hook_answers(
-            home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply), lambda: None
-        ),
-    )
-    yield registry
-    await runner.cleanup()
+async def heard(home: Home, clock: VirtualClock) -> AsyncIterator[Listening]:
+    async with listening(home, new_sessions(clock=clock)) as hearing:
+        yield hearing
 
 
-class Shim:
-    """One hook command, run as Claude Code runs it, its output read when it exits."""
+@pytest.fixture
+def sessions(heard: Listening) -> Sessions:
+    return heard.sessions
 
-    def __init__(self, process: asyncio.subprocess.Process) -> None:
-        self.process = process
 
-    @classmethod
-    async def run(cls, home: Home, payload: Mapping[str, object]) -> "Shim":
-        process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-m",
-            "hands.sessions.shim",
-            env={**os.environ, "HANDS_HOME": str(home.root)},
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        assert process.stdin is not None
-        process.stdin.write(json.dumps(payload).encode())
-        process.stdin.close()
-        return cls(process)
-
-    async def finished(self) -> tuple[int | None, str, str]:
-        stdout, stderr = await asyncio.wait_for(self.process.communicate(), WAIT_SECONDS)
-        return self.process.returncode, stdout.decode(), stderr.decode()
+def still_held(sessions: Sessions) -> bool:
+    """Whether a dialog is still held: no reply has been decided for it."""
+    return any(listing.session.dialogs for listing in sessions.live())
 
 
 QUESTIONS: dict[str, object] = {
@@ -137,16 +102,16 @@ PLAN: dict[str, object] = {
 }
 
 
-async def asked(home: Home, sessions: Sessions, payload: Mapping[str, object] = ASK) -> tuple[Shim, Asking]:
-    assert await (await Shim.run(home, START)).finished() == (0, STARTED, "")
+async def asked(heard: Listening, payload: Mapping[str, object] = ASK) -> tuple[Waiting, Asking]:
+    _ = await heard.hook(START)
     # A request is asked inside the turn a prompt opened, and the Stop that ends that turn names it.
-    assert await (await Shim.run(home, PROMPT)).finished() == (0, "", "")
+    _ = await heard.hook(PROMPT)
     # Claude Code set the session busy before the prompt's hooks ran: only a running session can be held at a dialog.
-    await sessions.apply(StatusReported(SID, BUSY, at=0.0))
-    shim = await Shim.run(home, payload)
-    heard = await asyncio.wait_for(sessions.heard(), WAIT_SECONDS)
-    assert isinstance(heard, Narrate)
-    return shim, heard.moment
+    await heard.sessions.apply(StatusReported(SID, BUSY, at=0.0))
+    shim = await heard.ask(payload)
+    narrated = await heard.sessions.heard()
+    assert isinstance(narrated, Narrate)
+    return shim, narrated.moment
 
 
 def named(sessions: Sessions, name: str) -> Tool[Result]:
@@ -162,78 +127,57 @@ def decision(stdout: str) -> object:
     return json.loads(stdout)["hookSpecificOutput"]["decision"]
 
 
-@pytest.mark.outside
-async def test_a_voice_allow_is_what_the_waiting_hook_prints(home: Home, sessions: Sessions) -> None:
-    shim, moment = await asked(home, sessions)
+async def test_a_voice_allow_is_what_the_waiting_hook_prints(heard: Listening, sessions: Sessions) -> None:
+    shim, moment = await asked(heard)
     assert [[(held.on, held.request) for held in listing.session.dialogs] for listing in sessions.live()] == [
         [(moment.on, moment.request)]
     ]
-    assert shim.process.returncode is None, "the hook returned before anyone answered"
+    assert shim.unanswered(), "the hook returned before anyone answered"
 
     tool = named(sessions, "answer_permission")
     assert await call(tool, request=moment.request, decision="allow") == {"readback": "Allowed Bash for cc-hands."}
-    code, stdout, _ = await shim.finished()
-    assert (code, decision(stdout)) == (0, {"behavior": "allow"})
+    stdout = await shim.printed()
+    assert decision(stdout) == {"behavior": "allow"}
     assert [listing.session.dialogs for listing in sessions.live()] == [()]
     assert await call(tool, request=moment.request, decision="deny") == {
         "readback": "That request is no longer waiting for a voice answer: it was already answered, by voice or at the keyboard, or the session moved on past it."
     }
 
 
-@pytest.mark.outside
-async def test_a_permission_hook_is_one_event_saying_what_it_was_answered_or_that_its_session_closed_it(
+async def test_a_permission_request_held_is_one_event_saying_what_it_was_answered_or_that_its_hook_was_killed(
     home: Home, clock: VirtualClock
 ) -> None:
     recorded: list[Entry] = []
 
-    def asks() -> list[WideEvent]:
-        return [
-            entry
-            for entry in recorded
-            if isinstance(entry, WideEvent) and entry.facts.get("hook") == "PermissionRequest"
-        ]
+    def held() -> list[WideEvent]:
+        return [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "permission"]
 
-    sessions = new_sessions(clock=clock)
-    runner = await serve_hooks(
-        home,
-        sessions,
-        hook_answers(
-            home, sessions, Names(), recorded.append, Reader(sessions, Tails(sessions), sessions.apply), lambda: None
-        ),
-    )
-    try:
-        shim, moment = await asked(home, sessions)
+    async with listening(home, new_sessions(clock=clock), record=recorded.append) as heard:
+        sessions = heard.sessions
+        shim, moment = await asked(heard)
         await call(named(sessions, "answer_permission"), request=moment.request, decision="allow")
-        await shim.finished()
-        closed = await Shim.run(home, ASK)
-        await asyncio.wait_for(sessions.heard(), WAIT_SECONDS)
+        _ = await shim.printed()
+        closed = await heard.ask(ASK)
+        await sessions.heard()
         # The user answered at the dialog, which kills the hook.
-        closed.process.kill()
-        await closed.process.wait()
-        # [LAW:no-ambient-temporal-coupling] the daemon has noticed the closed connection once the hook's event is out,
-        # and before shutdown, which would let the hook go instead.
-        async with asyncio.timeout(WAIT_SECONDS):
-            await patiently(lambda: len(asks()) >= 2, lambda: len(asks()))
-    finally:
-        await runner.cleanup()
-    assert [(entry.outcome, entry.facts.get("reply")) for entry in asks()] == [("ok", Allow()), ("cancelled", None)]
+        await heard.kill(closed)
+        await heard.until(lambda: len(held()) >= 2)
+    assert [(entry.outcome, entry.facts.get("decided")) for entry in held()] == [("ok", Allow()), ("cancelled", None)]
 
 
-@pytest.mark.outside
 async def test_voice_answers_to_a_question_are_what_the_waiting_hook_prints_in_its_input(
-    home: Home, sessions: Sessions
+    heard: Listening, sessions: Sessions
 ) -> None:
-    shim, moment = await asked(home, sessions, QUESTION)
-    assert shim.process.returncode is None, "the hook returned before anyone answered"
+    shim, moment = await asked(heard, QUESTION)
+    assert shim.unanswered(), "the hook returned before anyone answered"
     assert await call(named(sessions, "answer_question"), request=moment.request, answers=["green", "pear, plum"]) == {
         "readback": "Answered green; pear, plum for cc-hands."
     }
-    code, stdout, _ = await shim.finished()
+    stdout = await shim.printed()
     answers = {"Which color?": "green", "Which fruits?": "pear, plum"}
-    assert (code, decision(stdout)) == (0, {"behavior": "allow", "updatedInput": {**QUESTIONS, "answers": answers}})
+    assert decision(stdout) == {"behavior": "allow", "updatedInput": {**QUESTIONS, "answers": answers}}
 
 
-@pytest.mark.outside
 @pytest.mark.parametrize(
     ("tool", "arguments", "readback"),
     [
@@ -242,33 +186,31 @@ async def test_voice_answers_to_a_question_are_what_the_waiting_hook_prints_in_i
     ],
 )
 async def test_an_answer_that_does_not_fit_the_question_sends_nothing_and_it_still_waits(
-    home: Home, sessions: Sessions, tool: str, arguments: dict[str, object], readback: str
+    heard: Listening, sessions: Sessions, tool: str, arguments: dict[str, object], readback: str
 ) -> None:
-    shim, moment = await asked(home, sessions, QUESTION)
+    shim, moment = await asked(heard, QUESTION)
     assert readback in str((await call(named(sessions, tool), request=moment.request, **arguments))["readback"])
-    await asyncio.sleep(0.2)
-    assert shim.process.returncode is None, "the hook was answered with something that does not answer it"
+    assert shim.unanswered(), "the hook was answered with something that does not answer it"
+    assert still_held(sessions), "the hook was answered with something that does not answer it"
     assert [[(held.on, held.request) for held in listing.session.dialogs] for listing in sessions.live()] == [
         [(moment.on, moment.request)]
     ]
     await call(named(sessions, "answer_question"), request=moment.request, answers=["red", "pear"])
-    await shim.finished()
+    _ = await shim.printed()
 
 
-@pytest.mark.outside
-async def test_an_empty_answer_leaves_its_question_unanswered(home: Home, sessions: Sessions) -> None:
-    shim, moment = await asked(home, sessions, QUESTION)
+async def test_an_empty_answer_leaves_its_question_unanswered(heard: Listening, sessions: Sessions) -> None:
+    shim, moment = await asked(heard, QUESTION)
     assert await call(named(sessions, "answer_question"), request=moment.request, answers=["green", ""]) == {
         "readback": "Answered green; nothing for cc-hands."
     }
-    _, stdout, _ = await shim.finished()
+    stdout = await shim.printed()
     assert decision(stdout) == {
         "behavior": "allow",
         "updatedInput": {**QUESTIONS, "answers": {"Which color?": "green", "Which fruits?": ""}},
     }
 
 
-@pytest.mark.outside
 @pytest.mark.parametrize(
     ("answers", "error"),
     [("green", "answers should be a list"), ([3], "answers[0] should be a string, got int")],
@@ -308,60 +250,54 @@ def test_a_question_reaches_the_model_whole_with_its_options_and_request_id() ->
     assert "cut short" not in content
 
 
-@pytest.mark.outside
 @pytest.mark.parametrize(
     ("message", "agent_reads"), [("use git clean instead", "use git clean instead"), ("", DENIED_BY_VOICE)]
 )
 async def test_a_voice_deny_carries_its_message_to_the_agent(
-    home: Home, sessions: Sessions, message: str, agent_reads: str
+    heard: Listening, sessions: Sessions, message: str, agent_reads: str
 ) -> None:
-    shim, moment = await asked(home, sessions)
+    shim, moment = await asked(heard)
     assert await call(
         named(sessions, "answer_permission"), request=moment.request, decision="deny", message=message
     ) == {"readback": "Denied Bash for cc-hands."}
-    code, stdout, _ = await shim.finished()
-    assert (code, decision(stdout)) == (0, {"behavior": "deny", "message": agent_reads})
+    stdout = await shim.printed()
+    assert decision(stdout) == {"behavior": "deny", "message": agent_reads}
 
 
-@pytest.mark.outside
 async def test_a_request_nobody_answers_waits_past_any_clock_and_a_voice_answer_still_reaches_it(
-    home: Home, sessions: Sessions, clock: VirtualClock
+    heard: Listening, sessions: Sessions, clock: VirtualClock
 ) -> None:
     """No answer is timed. Ticks well past where the old deadline stood, and past a day of them,
     neither deny it nor say anything of it, and the user's answer then is the one the hook prints."""
-    shim, moment = await asked(home, sessions)
+    shim, moment = await asked(heard)
     for clock.at in (85.0, 90.0, 3600.0, LATE):
         await sessions.apply(Tick(clock.at))
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(sessions.heard(), 0.1)
-    assert shim.process.returncode is None
+    assert shim.unanswered()
     assert await call(named(sessions, "answer_permission"), request=moment.request, decision="allow") == {
         "readback": "Allowed Bash for cc-hands."
     }
-    code, stdout, _ = await shim.finished()
-    assert (code, decision(stdout)) == (0, {"behavior": "allow"})
+    stdout = await shim.printed()
+    assert decision(stdout) == {"behavior": "allow"}
 
 
-@pytest.mark.outside
-async def test_a_session_that_moves_on_lets_its_hook_return_undecided(home: Home, sessions: Sessions) -> None:
-    shim, _ = await asked(home, sessions)
+async def test_a_session_that_moves_on_lets_its_hook_return_undecided(heard: Listening, sessions: Sessions) -> None:
+    shim, _ = await asked(heard)
     # Claude Code says it is at its prompt: the dialog was answered at the keyboard, or escaped, and the turn is over.
     await sessions.apply(StatusReported(SID, Report(Idle(), Stamp(2)), at=1.0))
     # Empty output decides nothing, so Claude Code's own dialog, or the keyboard answer it already had, stands.
-    assert await shim.finished() == (0, "", "")
+    assert await shim.printed() == ""
 
 
-@pytest.mark.outside
 async def test_a_hook_that_went_away_is_neither_answered_nor_spoken_of(
-    home: Home, sessions: Sessions, clock: VirtualClock
+    heard: Listening, sessions: Sessions, clock: VirtualClock
 ) -> None:
     logged: list[str] = []
     sink = logger.add(lambda message: logged.append(message.record["message"]), level="INFO")
     try:
-        shim, moment = await asked(home, sessions)
-        shim.process.kill()
-        await shim.process.wait()
-        await asyncio.sleep(0.2)  # the daemon notices the closed connection
+        shim, moment = await asked(heard)
+        await heard.kill(shim)
         clock.at = LATE
         await sessions.apply(Tick(clock.at))
     finally:
@@ -373,22 +309,24 @@ async def test_a_hook_that_went_away_is_neither_answered_nor_spoken_of(
     ]
 
 
-async def asking_in_process(home: Home, sessions: Sessions) -> tuple[PermissionRequested, asyncio.Task[HookReply]]:
+async def asking_in_process(heard: Listening) -> tuple[PermissionRequested, asyncio.Task[HookReply]]:
     """A permission request r1 asked straight of the registry, as a hook handler would, once its dialog is heard."""
-    assert await (await Shim.run(home, START)).finished() == (0, STARTED, "")
+    sessions = heard.sessions
+    _ = await heard.hook(START)
     await sessions.apply(StatusReported(SID, BUSY, at=0.0))
     request = PermissionRequested(SID, at=0.0, request=RequestId("r1"), on=Permission("Bash", {}), mode=None)
     waiting = asyncio.create_task(sessions.waited(request, sessions.hold(request)))
-    await asyncio.wait_for(sessions.heard(), WAIT_SECONDS)
+    await sessions.heard()
     return request, waiting
 
 
-@pytest.mark.outside
-async def test_a_reply_decided_as_the_hook_closes_is_logged_as_never_delivered(home: Home, sessions: Sessions) -> None:
+async def test_a_reply_decided_as_the_hook_closes_is_logged_as_never_delivered(
+    heard: Listening, sessions: Sessions
+) -> None:
     logged: list[str] = []
     sink = logger.add(lambda message: logged.append(message.record["message"]), level="INFO")
     try:
-        request, waiting = await asking_in_process(home, sessions)
+        request, waiting = await asking_in_process(heard)
         sessions.answer(request.request, Allow())
         waiting.cancel()  # the connection closes before the handler resumes with the reply
         with pytest.raises(asyncio.CancelledError):
@@ -406,15 +344,14 @@ async def waits_on_its_reply(handler: asyncio.Task[HookReply], sessions: Session
     )
 
 
-@pytest.mark.outside
 async def test_a_reply_decided_while_a_closed_hooks_cancellation_is_in_flight_is_dropped(
-    home: Home, sessions: Sessions
+    heard: Listening, sessions: Sessions
 ) -> None:
     logged: list[str] = []
     sink = logger.add(lambda message: logged.append(message.record["message"]), level="INFO")
     try:
-        request, waiting = await asking_in_process(home, sessions)
-        await asyncio.wait_for(waits_on_its_reply(waiting, sessions, request.request), WAIT_SECONDS)
+        request, waiting = await asking_in_process(heard)
+        await waits_on_its_reply(waiting, sessions, request.request)
         waiting.cancel()  # cancels the request's future at once; the handler forgets the request only when it next runs
         # A voice answer is decided, and its reply performed, before the handler has run.
         sessions.answer(request.request, Allow())
@@ -425,14 +362,13 @@ async def test_a_reply_decided_while_a_closed_hooks_cancellation_is_in_flight_is
     assert f"reply Allow() for session {SID} request r1 was never delivered: its hook has closed" in logged
 
 
-@pytest.mark.outside
 async def test_a_reply_decided_after_shutdown_let_its_hook_go_is_logged_as_never_delivered(
-    home: Home, sessions: Sessions
+    heard: Listening, sessions: Sessions
 ) -> None:
     logged: list[str] = []
     sink = logger.add(lambda message: logged.append(message.record["message"]), level="INFO")
     try:
-        request, waiting = await asking_in_process(home, sessions)
+        request, waiting = await asking_in_process(heard)
         sessions.release_waiting()
         # A voice answer is decided, and its reply performed, before the handler has run with its Withdraw.
         sessions.answer(request.request, Allow())
@@ -445,33 +381,22 @@ async def test_a_reply_decided_after_shutdown_let_its_hook_go_is_logged_as_never
     )
 
 
-@pytest.mark.outside
 async def test_a_daemon_shutting_down_lets_a_waiting_hook_go_instead_of_waiting_out_its_day(
     home: Home, clock: VirtualClock
 ) -> None:
-    registry = new_sessions(clock=clock)
-    runner = await serve_hooks(
-        home,
-        registry,
-        hook_answers(
-            home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply), lambda: None
-        ),
-    )
-    shim, _ = await asked(home, registry)
-    await asyncio.wait_for(runner.cleanup(), WAIT_SECONDS)
+    async with listening(home, new_sessions(clock=clock)) as heard:
+        shim, _ = await asked(heard)
     # Empty output decides nothing: Claude Code's own dialog stands.
-    assert await shim.finished() == (0, "", "")
+    assert await shim.printed() == ""
 
 
-@pytest.mark.outside
-async def test_a_hook_that_asks_after_shutdown_began_is_let_go_at_once(home: Home, sessions: Sessions) -> None:
-    assert await (await Shim.run(home, START)).finished() == (0, STARTED, "")
+async def test_a_hook_that_asks_after_shutdown_began_is_let_go_at_once(heard: Listening, sessions: Sessions) -> None:
+    _ = await heard.hook(START)
     sessions.release_waiting()
     request = PermissionRequested(SID, at=0.0, request=RequestId("late"), on=Permission("Bash", {}), mode=None)
-    assert await asyncio.wait_for(sessions.waited(request, sessions.hold(request)), WAIT_SECONDS) == Withdraw()
+    assert await sessions.waited(request, sessions.hold(request)) == Withdraw()
 
 
-@pytest.mark.outside
 async def test_tool_calls_from_a_session_that_never_joined_are_not_warned_about(sessions: Sessions) -> None:
     # Every tool call of a session started before the daemon would otherwise bury the warnings that matter.
     levels: list[str] = []
@@ -483,38 +408,33 @@ async def test_tool_calls_from_a_session_that_never_joined_are_not_warned_about(
     assert levels == ["DEBUG"]
 
 
-@pytest.mark.outside
 async def test_a_request_from_a_session_this_daemon_never_met_joins_it_and_is_answered_aloud(
-    home: Home, sessions: Sessions
+    heard: Listening, sessions: Sessions
 ) -> None:
     # A session running since before the plugin was: no SessionStart ever fired, so the request is where it joins.
-    shim = await Shim.run(home, ASK)
-    heard = await asyncio.wait_for(sessions.heard(), WAIT_SECONDS)
-    assert isinstance(heard, Narrate)
-    assert await call(named(sessions, "answer_permission"), request=heard.moment.request, decision="allow") == {
+    shim = await heard.ask(ASK)
+    narrated = await sessions.heard()
+    assert isinstance(narrated, Narrate)
+    assert await call(named(sessions, "answer_permission"), request=narrated.moment.request, decision="allow") == {
         "readback": "Allowed Bash for cc-hands."
     }
-    code, stdout, _ = await shim.finished()
-    assert (code, decision(stdout)) == (0, {"behavior": "allow"})
+    stdout = await shim.printed()
+    assert decision(stdout) == {"behavior": "allow"}
 
 
-@pytest.mark.outside
 async def test_a_voice_answer_after_the_hook_went_away_is_told_nothing_was_answered(
-    home: Home, sessions: Sessions, clock: VirtualClock
+    heard: Listening, sessions: Sessions
 ) -> None:
-    shim, moment = await asked(home, sessions)
-    shim.process.kill()
-    await shim.process.wait()
-    await asyncio.sleep(0.2)  # the daemon notices the closed connection
+    shim, moment = await asked(heard)
+    await heard.kill(shim)
     assert [listing.session.dialogs for listing in sessions.live()] == [()]
     assert await call(named(sessions, "answer_permission"), request=moment.request, decision="allow") == {
         "readback": "That request is no longer waiting for a voice answer: it was already answered, by voice or at the keyboard, or the session moved on past it."
     }
 
 
-@pytest.mark.outside
-async def test_the_tool_running_after_a_keyboard_answer_lets_the_hook_go(home: Home, sessions: Sessions) -> None:
-    shim, _ = await asked(home, sessions)
+async def test_the_tool_running_after_a_keyboard_answer_lets_the_hook_go(heard: Listening) -> None:
+    shim, _ = await asked(heard)
     finished = {
         **COMMON,
         "hook_event_name": "PostToolUse",
@@ -523,11 +443,10 @@ async def test_the_tool_running_after_a_keyboard_answer_lets_the_hook_go(home: H
         "tool_use_id": "t",
         "tool_response": {},
     }
-    assert await (await Shim.run(home, finished)).finished() == (0, "", "")
-    assert await shim.finished() == (0, "", "")
+    _ = await heard.hook(finished)
+    assert await shim.printed() == ""
 
 
-@pytest.mark.outside
 @pytest.mark.parametrize(
     ("arguments", "error"),
     [
@@ -542,7 +461,6 @@ async def test_an_answer_that_does_not_parse_is_refused_out_loud(
     assert error in str((await call(named(sessions, "answer_permission"), **arguments))["error"])
 
 
-@pytest.mark.outside
 def test_the_tools_say_their_arguments(sessions: Sessions) -> None:
     tools = permission_tools(sessions)
     assert [(tool.name, tool.required) for tool in tools] == [
@@ -568,7 +486,6 @@ SET_MODE = (
 )
 
 
-@pytest.mark.outside
 @pytest.mark.parametrize(
     ("choice", "permissions", "readback"),
     [
@@ -579,60 +496,58 @@ SET_MODE = (
     ],
 )
 async def test_a_plan_approved_by_voice_leaves_plan_mode_for_the_mode_chosen(
-    home: Home, sessions: Sessions, choice: str, permissions: list[object], readback: str
+    heard: Listening, sessions: Sessions, choice: str, permissions: list[object], readback: str
 ) -> None:
-    shim, moment = await asked(home, sessions, PLAN)
+    shim, moment = await asked(heard, PLAN)
     assert moment.on == Plan(PLAN_TEXT)
-    assert shim.process.returncode is None, "the hook returned before anyone answered"
+    assert shim.unanswered(), "the hook returned before anyone answered"
     assert await call(named(sessions, "answer_plan"), request=moment.request, decision=choice) == {"readback": readback}
-    code, stdout, _ = await shim.finished()
-    assert (code, decision(stdout)) == (0, {"behavior": "allow", "updatedInput": {}, "updatedPermissions": permissions})
+    stdout = await shim.printed()
+    assert decision(stdout) == {"behavior": "allow", "updatedInput": {}, "updatedPermissions": permissions}
 
 
-@pytest.mark.outside
 @pytest.mark.parametrize(
     ("message", "agent_reads"), [("split step 2 in two", "split step 2 in two"), ("", SENT_BACK_BY_VOICE)]
 )
 async def test_a_plan_sent_back_by_voice_tells_the_agent_what_to_change(
-    home: Home, sessions: Sessions, message: str, agent_reads: str
+    heard: Listening, sessions: Sessions, message: str, agent_reads: str
 ) -> None:
-    shim, moment = await asked(home, sessions, PLAN)
+    shim, moment = await asked(heard, PLAN)
     assert await call(
         named(sessions, "answer_plan"), request=moment.request, decision="keep planning", message=message
     ) == {"readback": "Sent its plan back to keep planning for cc-hands."}
-    code, stdout, _ = await shim.finished()
-    assert (code, decision(stdout)) == (0, {"behavior": "deny", "message": agent_reads})
+    stdout = await shim.printed()
+    assert decision(stdout) == {"behavior": "deny", "message": agent_reads}
 
 
-@pytest.mark.outside
-async def test_a_plan_allowed_as_a_permission_sends_nothing_and_it_still_waits(home: Home, sessions: Sessions) -> None:
-    shim, moment = await asked(home, sessions, PLAN)
+async def test_a_plan_allowed_as_a_permission_sends_nothing_and_it_still_waits(
+    heard: Listening, sessions: Sessions
+) -> None:
+    shim, moment = await asked(heard, PLAN)
     assert "that request is a plan" in str(
         (await call(named(sessions, "answer_permission"), request=moment.request, decision="allow"))["readback"]
     )
-    await asyncio.sleep(0.2)
-    assert shim.process.returncode is None, "a plain allow would leave plan mode for a mode nobody chose"
+    assert shim.unanswered(), "a plain allow would leave plan mode for a mode nobody chose"
+    assert still_held(sessions), "a plain allow would leave plan mode for a mode nobody chose"
     await call(named(sessions, "answer_plan"), request=moment.request, decision="keep planning")
-    await shim.finished()
+    _ = await shim.printed()
 
 
-@pytest.mark.outside
 async def test_feedback_for_a_plan_sent_to_a_permission_sends_nothing_and_it_still_waits(
-    home: Home, sessions: Sessions
+    heard: Listening, sessions: Sessions
 ) -> None:
-    shim, moment = await asked(home, sessions)
+    shim, moment = await asked(heard)
     assert "that request is a permission" in str(
         (await call(named(sessions, "answer_plan"), request=moment.request, decision="keep planning", message="x"))[
             "readback"
         ]
     )
-    await asyncio.sleep(0.2)
-    assert shim.process.returncode is None, "a tool was refused with feedback meant for a plan"
+    assert shim.unanswered(), "a tool was refused with feedback meant for a plan"
+    assert still_held(sessions), "a tool was refused with feedback meant for a plan"
     await call(named(sessions, "answer_permission"), request=moment.request, decision="deny")
-    await shim.finished()
+    _ = await shim.printed()
 
 
-@pytest.mark.outside
 @pytest.mark.parametrize(
     ("arguments", "error"),
     [
@@ -663,9 +578,8 @@ def test_a_plan_reaches_the_model_whole_with_its_request_id() -> None:
     assert "answer_plan" in content
 
 
-@pytest.mark.outside
 async def test_a_permission_request_is_held_in_the_model_before_reader_asked_returns_with_its_session_joined(
-    home: Home, sessions: Sessions
+    heard: Listening, sessions: Sessions
 ) -> None:
     """[LAW:no-ambient-temporal-coupling] held as its hook arrives: nothing is awaited between the post and the hold, so no
     hook still being applied and no read of Claude Code through now comes first."""
@@ -681,9 +595,8 @@ async def test_a_permission_request_is_held_in_the_model_before_reader_asked_ret
     assert replying.result() == Allow()
 
 
-@pytest.mark.outside
-async def test_an_answer_has_replied_to_its_hook_by_the_time_it_returns(home: Home, sessions: Sessions) -> None:
-    assert await (await Shim.run(home, START)).finished() == (0, STARTED, "")
+async def test_an_answer_has_replied_to_its_hook_by_the_time_it_returns(heard: Listening, sessions: Sessions) -> None:
+    _ = await heard.hook(START)
     asked = PermissionRequested(SID, at=0.0, request=RequestId("r1"), on=Permission("Bash", {}), mode=None)
     replying = sessions.hold(asked)
     sessions.answer(asked.request, Allow())

@@ -1,6 +1,6 @@
-"""The membership file: written by the shim at SessionStart, or at the first hook of a session that never fired one, and
-its transcript rewritten by the hook that names where Claude Code moved it, as the session enters a worktree;
-read by the daemon.
+"""The membership file: written by the daemon from what a session's hooks spooled, at its SessionStart, or at the first
+hook of a session that never fired one, and its transcript rewritten by the hook that names where Claude Code moved it,
+as the session enters a worktree.
 
 The file's name is the session id, so the id is not repeated inside it.
 """
@@ -8,7 +8,7 @@ The file's name is the session id, so the id is not repeated inside it.
 import json
 import os
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from hands.core.session import Membership, SessionId
@@ -17,7 +17,55 @@ from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import Processes, parse_pid, still_running
 
 
-def write_membership(home: Home, membership: Membership) -> None:
+def record_hook(processes: Processes, home: Home, event: str, heard: Membership, written_at: float) -> None:
+    """Keep the session's file as one of its hooks says, `heard` being the session as that hook names it, and
+    `written_at` when it was spooled, as its file's modification time says or later.
+
+    [LAW:single-enforcer] the one writer of membership files, for a hook heard as it ran and one read back from the
+    spool after hands was down alike.
+    """
+    match event:
+        case "SessionStart":
+            write_membership(home, heard, written_at)
+        case "SessionEnd":
+            remove_membership(home, heard.id)
+        case "MessageDisplay":
+            # Displayed text joins no session (hands.sessions.hooks.parse_display): one hands has not heard of is joined
+            # by its next hook of another kind, and what it displayed before then is behind.
+            pass
+        case _:
+            match holder(processes, home, heard.pid):
+                case None:
+                    # A session running before the plugin was installed, or before `/reload-plugins`, never fires its
+                    # start hook, so its first hook of any kind is where it joins. The daemon reads this file for every
+                    # hook but a start or an end [LAW:one-source-of-truth]. A file left by a dead process under this
+                    # session's id names another pid, so it is replaced.
+                    write_membership(home, heard, written_at)
+                case Membership(id=heard.id) as recorded if (
+                    not recorded.transcript.exists() and heard.transcript.exists()
+                ):
+                    # Claude Code renames the transcript when the session enters a worktree, and every hook after names
+                    # where it is now, so the file follows it: to the transcript that is there. A background hook that
+                    # fired before the rename lands late naming the path it left, which is gone, so the file names
+                    # where it is however the hooks land. Only the transcript: a hook's cwd is the shell's, which a
+                    # `cd` moves, and the session's project is where it started.
+                    write_membership(home, replace(recorded, transcript=heard.transcript), written_at)
+                case Membership(id=heard.id):
+                    # The file names the transcript that is there, or nothing is there yet to name.
+                    pass
+                case Membership():
+                    # Keyed on the process, not the session: a late hook of a session this process has since moved on
+                    # from (a /clear, a resume, a /branch) writes nothing, since the newest file naming a process is the
+                    # session it holds, and a write would make the old session's the newest.
+                    pass
+
+
+def write_membership(home: Home, membership: Membership, written_at: float) -> None:
+    """Write the session's file, its modification time `written_at`: when the hook it is read from was spooled, or after.
+
+    [LAW:one-source-of-truth] the time is the spool's, not this write's: a session read back after hands was down is
+    judged by when its process last spoke, so a pid since reused by a later process is never taken for it (`running`).
+    """
     path = home.membership(membership.id)
     path.parent.mkdir(parents=True, exist_ok=True)
     body = json.dumps(
@@ -30,11 +78,10 @@ def write_membership(home: Home, membership: Membership) -> None:
             "fritter_socket": None if membership.fritter is None else str(membership.fritter),
         }
     )
-    # [LAW:no-ambient-temporal-coupling] written beside and renamed into place,
-    # so the daemon reading it never sees half a file. Named for the writing shim:
-    # a session's first hooks can run at once, parallel tool calls each firing one.
+    # [LAW:no-ambient-temporal-coupling] written beside and renamed into place, so nothing reading it sees half a file.
     staging = path.with_suffix(f".{os.getpid()}.tmp")
     staging.write_text(body)
+    os.utime(staging, (written_at, written_at))
     staging.replace(path)
 
 
@@ -63,7 +110,7 @@ class Recorded:
 def holders(records: Collection[Recorded], started: Mapping[int, float]) -> dict[int, Membership]:
     """The session each running process holds, by pid: of the files naming it, the newest.
 
-    [LAW:single-enforcer] the one rule for which session a process holds, which the sweep judges by and the shim writes by.
+    [LAW:single-enforcer] the one rule for which session a process holds, which the sweep judges by and `record_hook` writes by.
     """
     alive = [record for record in records if running(record, started)]
     return {record.membership.pid: record.membership for record in sorted(alive, key=lambda record: record.written_at)}
@@ -99,7 +146,7 @@ def recorded(home: Home) -> tuple[list[Recorded], list[Unreadable]]:
     """Every membership file that parses, and every one that does not; nothing is removed here."""
     records: list[Recorded] = []
     unreadable: list[Unreadable] = []
-    # A shim's staging file ends in .tmp until it is renamed into place.
+    # A staging file ends in .tmp until it is renamed into place.
     for path in sorted(home.memberships.glob("*.json")):
         try:
             written_at = path.stat().st_mtime

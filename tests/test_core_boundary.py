@@ -53,5 +53,5 @@ def test_core_imports_nothing_that_reaches_the_world() -> None:
 
 
 def test_the_check_catches_what_the_architecture_names() -> None:
-    source = "import subprocess\nimport socket\nfrom asyncio import streams\nfrom pipecat.frames import frames\ndef f():\n    import hands.sessions.shim\n"
-    assert forbidden(source) == {"subprocess", "socket", "asyncio", "pipecat.frames", "hands.sessions.shim"}
+    source = "import subprocess\nimport socket\nfrom asyncio import streams\nfrom pipecat.frames import frames\ndef f():\n    import hands.sessions.spool\n"
+    assert forbidden(source) == {"subprocess", "socket", "asyncio", "pipecat.frames", "hands.sessions.spool"}

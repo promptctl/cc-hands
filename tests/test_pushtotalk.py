@@ -282,7 +282,7 @@ def test_a_second_run_on_a_home_a_daemon_holds_is_refused_and_leaves_its_heartbe
             home.status, holder.pid, datetime.now(UTC), timedelta(seconds=2), kick_watchdog=lambda: None, clock=SYSTEM
         ).beat("running", None, 1, listening=True, degraded=())
         live = home.status.read_bytes()
-        listening.bind(str(home.socket))
+        listening.bind(str(home.wire))
         listening.listen()
         # The ticket's repro: the second run is in a terminal without the grant, and is told the daemon runs, not
         # asked for a grant it does not need.
@@ -293,8 +293,8 @@ def test_a_second_run_on_a_home_a_daemon_holds_is_refused_and_leaves_its_heartbe
         assert f"hands is already running on {root}, as pid {holder.pid}" in capsys.readouterr().err
         assert asked == []
         assert home.status.read_bytes() == live
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as shim:
-            shim.connect(str(home.socket))
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as tapped:
+            tapped.connect(str(home.wire))
         # The lock's answer, and no start.
         [answered] = [json.loads(line) for line in audit.tail(home.audit, 10)[0]]
         assert (answered["event"], answered["level"], answered["outcome"]) == ("hands.hold", level, outcome)

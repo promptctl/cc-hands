@@ -5,8 +5,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "hands-shim",
-            "args": []
+            "command": "/bin/sh",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/spool.sh"
+            ]
           }
         ]
       }
@@ -16,8 +18,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "hands-shim",
-            "args": []
+            "command": "/bin/sh",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/spool.sh"
+            ]
           }
         ]
       }
@@ -27,8 +31,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "hands-shim",
-            "args": []
+            "command": "/bin/sh",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/spool.sh"
+            ]
           }
         ]
       }
@@ -38,8 +44,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "hands-shim",
-            "args": [],
+            "command": "/bin/sh",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/spool.sh"
+            ],
             "timeout": 86400
           }
         ]
@@ -50,8 +58,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "hands-shim",
-            "args": [],
+            "command": "/bin/sh",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/spool.sh"
+            ],
             "async": true
           }
         ]
@@ -62,8 +72,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "hands-shim",
-            "args": [],
+            "command": "/bin/sh",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/spool.sh"
+            ],
             "async": true
           }
         ]
@@ -74,8 +86,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "hands-shim",
-            "args": []
+            "command": "/bin/sh",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/spool.sh"
+            ]
           }
         ]
       }
@@ -85,8 +99,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "hands-shim",
-            "args": [],
+            "command": "/bin/sh",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/spool.sh"
+            ],
             "async": true
           }
         ]
@@ -98,8 +114,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "hands-shim",
-            "args": [],
+            "command": "/bin/sh",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/spool.sh"
+            ],
             "async": true
           }
         ]
@@ -111,8 +129,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "hands-shim",
-            "args": [],
+            "command": "/bin/sh",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/spool.sh"
+            ],
             "async": true
           }
         ]
@@ -123,8 +143,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "hands-shim",
-            "args": [],
+            "command": "/bin/sh",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/spool.sh"
+            ],
             "async": true
           }
         ]
@@ -135,8 +157,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "hands-shim",
-            "args": [],
+            "command": "/bin/sh",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/spool.sh"
+            ],
             "async": true
           }
         ]
@@ -147,8 +171,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "hands-shim",
-            "args": [],
+            "command": "/bin/sh",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/spool.sh"
+            ],
             "async": true
           }
         ]
@@ -158,9 +184,11 @@
       {
         "hooks": [
           {
-            "type": "http",
-            "url": "http://127.0.0.1:47615/hands/display",
-            "timeout": 2
+            "type": "command",
+            "command": "/bin/sh",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/spool.sh"
+            ]
           }
         ]
       }
