@@ -41770,6 +41770,27 @@
       "severity": "error"
     },
     {
+      "column": 21,
+      "path": "tests/test_hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hook` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hook` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hook` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 36,
       "path": "tests/test_hearing.py",
       "name": "partially-unknown-type",
@@ -59232,6 +59253,34 @@
       "path": "tests/test_spoolreader.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/test_spoolreader.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 75,
+      "path": "tests/test_spoolreader.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 83,
+      "path": "tests/test_spoolreader.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hear` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "tests/test_spoolreader.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `heard` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

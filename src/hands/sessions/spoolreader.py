@@ -95,19 +95,19 @@ class DirectoryChanges(Changes):
 async def catch_up(spool: Path, past: Past) -> dict[Path, Position]:
     """Fold every line of every session's file that is whole as this begins, from where it was last read, and mark it
     read: where each file's reading goes on from. The files are read and folded off the event loop."""
-    # [LAW:no-ambient-temporal-coupling] what was there as hands began is past: the bytes each file held when it was
-    # first seen, all folded before anything is heard live.
+    # [LAW:no-ambient-temporal-coupling] what was there as hands began is past: the bytes each file held when the spool
+    # was listed, all folded before anything is heard live; what a hook appends while they are folded is live.
     positions: dict[Path, Position] = {}
-    for path in _sizes(spool):
+    for path, size in _sizes(spool).items():
         try:
-            positions[path] = await asyncio.to_thread(_fold, spool, path, past)
+            positions[path] = await asyncio.to_thread(_fold, spool, path, size, past)
         except FileNotFoundError:
             # Pruned as hands began.
             continue
     return positions
 
 
-def _fold(spool: Path, path: Path, past: Past) -> Position:
+def _fold(spool: Path, path: Path, size: int, past: Past) -> Position:
     try:
         at = read_position(spool, _session(path))
     except Rejected as error:
@@ -115,7 +115,7 @@ def _fold(spool: Path, path: Path, past: Past) -> Position:
         # past: said as a line of it that could not be read.
         past(Torn(path, f"how far it was read cannot be read, so it is read again from its start: {error}", b""), 0.0)
         at = Position()
-    read = _read_on(path, at)
+    read = _read_on(path, at, size)
     for line in _whole(read):
         past(_parsed(spool, path, line), read.written_at)
     write_position(spool, _session(path), read.at)
@@ -223,10 +223,10 @@ def _parsed(spool: Path, path: Path, line: bytes) -> Read:
         return Torn(path, str(error), line[:200])
 
 
-def _read_on(path: Path, at: Position) -> Appended:
+def _read_on(path: Path, at: Position, through: int | None = None) -> Appended:
     """What the file gained past `at`: a file not the one `at` names, a pruned file begun again by its session's next
     hook, is read from its start."""
-    read = appended(path, at)
+    read = appended(path, at, through)
     match read.restarted:
         case "is shorter than what was read of it":
             # [LAW:no-silent-failure] the script only appends, and a pruned file is begun again as another: a file cut

@@ -28,7 +28,9 @@ def record_hook(processes: Processes, home: Home, event: str, heard: Membership,
         case "SessionStart":
             write_membership(home, heard, written_at)
         case "SessionEnd":
-            remove_membership(home, heard.id)
+            # [LAW:single-enforcer] removed as the sweep removes it, only while it names the process that ended: one
+            # resumed in another terminal has rewritten it, and lives on.
+            remove_ended_membership(home, heard)
         case "MessageDisplay":
             # Displayed text joins no session (hands.sessions.hooks.parse_display): one hands has not heard of is joined
             # by its next hook of another kind, and what it displayed before then is behind.
@@ -87,13 +89,9 @@ def write_membership(home: Home, membership: Membership, written_at: float) -> N
 _READABLE = 0o644
 
 
-def remove_membership(home: Home, session: SessionId) -> None:
-    # A session that started before the hooks were installed never had a file to remove.
-    home.membership(session).unlink(missing_ok=True)
-
-
 def remove_ended_membership(home: Home, ended: Membership) -> None:
-    """Remove the file of a session the sweep found over, unless a new process has since started the session again."""
+    """Remove the file of a session found over, by its end hook or the sweep, unless a new process has since started the
+    session again."""
     try:
         current = read_membership(home, ended.id)
     except Rejected:

@@ -222,6 +222,18 @@ async def test_a_late_hook_of_a_session_its_process_has_moved_on_from_writes_not
     assert [listing.session.membership.id for listing in sessions.live()] == [SID]
 
 
+async def test_a_session_resumed_in_another_terminal_is_kept_as_its_first_process_ends(
+    tmp_path: Path, sessions: Sessions
+) -> None:
+    home = Home(tmp_path)
+    resumed = CLAUDE + 1
+    async with listening(home, sessions) as heard:
+        await heard.hook(START)
+        await heard.hook(START, pid=resumed)
+        await heard.hook(END)
+    assert read_membership(home, SID).pid == resumed
+
+
 async def test_a_hook_that_lands_after_its_session_ended_does_not_bring_it_back(
     tmp_path: Path, sessions: Sessions
 ) -> None:

@@ -39,8 +39,9 @@ class Appended:
     written_at: float
 
 
-def appended(path: Path, at: Position) -> Appended:
-    """What the file gained past `at`. Raises OSError for one that cannot be read, one not written yet among them."""
+def appended(path: Path, at: Position, through: int | None = None) -> Appended:
+    """What the file gained past `at`, up to byte `through` where one is given, else to its end. Raises OSError for one
+    that cannot be read, one not written yet among them."""
     with path.open("rb") as file:
         found = os.fstat(file.fileno())
         identity = (found.st_dev, found.st_ino)
@@ -54,7 +55,7 @@ def appended(path: Path, at: Position) -> Appended:
         )
         start = at.offset if restarted is None else 0
         _ = file.seek(start)
-        raw = file.read()
+        raw = file.read() if through is None else file.read(max(0, through - start))
     # [LAW:no-ambient-temporal-coupling] a line is whole only once its newline is written, so the bytes after the last
     # newline stay unread until the write that ends them.
     *complete, unfinished = raw.split(b"\n")

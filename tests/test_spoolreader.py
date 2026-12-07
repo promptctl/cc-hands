@@ -117,6 +117,33 @@ async def following(spool: Path) -> AsyncGenerator[Following]:
         _ = await asyncio.gather(task, return_exceptions=True)
 
 
+async def test_a_record_a_hook_appends_while_the_spool_is_folded_is_heard_live(tmp_path: Path) -> None:
+    reading = Following(tmp_path)
+    other = "0f1e2d3c-aaaa-bbbb-cccc-0000000000f1"
+    sessions = {1: SID, 10: other}
+    for n, session in sessions.items():
+        reading.append(record(n), session)
+
+    def fold(read: Read, at: float) -> None:
+        reading.fold(read, at)
+        # As hands folds the first file, a hook appends to the other, listed already and not yet folded.
+        if len(reading.past) == 1:
+            [later] = [n for n in sessions if n not in reading.past]
+            reading.append(record(later + 1), sessions[later])
+
+    task = asyncio.create_task(
+        follow(tmp_path, reading.changes, await catch_up(tmp_path, fold), reading.hear, reading.end)
+    )
+    try:
+        await reading.heard(1)
+    finally:
+        _ = task.cancel()
+        _ = await asyncio.gather(task, return_exceptions=True)
+    [first] = reading.past[:1]
+    [later] = [n for n in sessions if n != first]
+    assert (set(reading.past), reading.live) == ({1, 10}, [later + 1])
+
+
 async def test_a_record_is_heard_only_once_it_is_whole(tmp_path: Path) -> None:
     async with following(tmp_path) as reading:
         whole = record(1)
