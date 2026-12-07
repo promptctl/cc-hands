@@ -59,9 +59,7 @@ TWO_WORDS = Path(__file__).parent / "fixtures" / "two_words.onnx"
 WAKE_OFF = 'if (location.protocol.startsWith("http")) localStorage.setItem("wake word", "off")'
 
 
-async def test_a_fault_in_a_pages_own_code_is_caught_by_the_check(
-    chrome: Browser, hands: Hands, request: pytest.FixtureRequest
-) -> None:
+async def test_a_fault_in_a_pages_own_code_is_caught_by_the_check(chrome: Browser, hands: Hands) -> None:
     # The check's own pages, not the fixture's, so the errors made here are this test's to assert.
     opened = await Opened.made(chrome)
     page = await opened.open(hands.address("/"))
@@ -71,7 +69,7 @@ async def test_a_fault_in_a_pages_own_code_is_caught_by_the_check(
     # And an error nothing catches.
     async with page.expect_event("pageerror"):
         await page.evaluate("setTimeout(() => { throw new Error('a error of the page') })")
-    errors = await opened.closed(request.node)
+    errors = await opened.closed()
     assert any("console.error" in error for error in errors)
     assert any("uncaught" in error and "a error of the page" in error for error in errors)
 

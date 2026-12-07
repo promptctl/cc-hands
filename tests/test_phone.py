@@ -268,10 +268,10 @@ async def test_the_moves_a_call_makes_are_part_of_its_trace() -> None:
 
 @pytest.mark.outside
 async def test_a_turn_holds_what_was_said_while_the_button_was_down_and_nothing_else(call: Call) -> None:
-    # The second press is the script's end, after which nothing is read.
-    for said in [LOUD, "press", LOUD, LOUD, "release", LOUD, "press"]:
+    script: list[bytes | str] = [LOUD, "press", LOUD, LOUD, "release", LOUD]
+    for said in [*script, "press"]:
         call.page.send(said)
-    frames = captured_under(await call.through(lambda gate: gate.turn_open and gate.turn == 1))
+    frames = captured_under(await call.through(closing_press(script)))
     # Each message is resampled to the pipeline's rate and delivered behind the button's write as it stood when the
     # message arrived: the order of the pipeline's input is the order the page sent it in.
     states = [(gate.state, any(frame.audio)) for gate, frame in frames]
@@ -705,7 +705,7 @@ def heard(received: Sequence[GateWritten | GatedAudio]) -> list[tuple[str, int, 
     ]
 
 
-def ended(script: Sequence[bytes | str]) -> Callable[[Gate], bool]:
+def closing_press(script: Sequence[bytes | str]) -> Callable[[Gate], bool]:
     """Whether a gate write is the end of `script` sent with a press after it: the turn that press opens, numbered by the
     turns the script ended."""
     return lambda gate: gate.turn_open and gate.turn == script.count("press")
@@ -716,7 +716,7 @@ async def heard_from(script: Sequence[bytes | str]) -> list[tuple[str, int, int,
     async with calling() as up:
         for said in [*script, "press"]:
             up.page.send(said)
-        return heard(await up.through(ended(script)))
+        return heard(await up.through(closing_press(script)))
 
 
 @pytest.mark.outside
@@ -732,7 +732,7 @@ async def test_a_script_is_heard_whole_when_its_frames_reach_the_pipeline_after_
         await up.until(lambda: up.phone.moves.qsize() == script.count("press") + script.count("release") + 1)
         assert up.received.empty()
         late.set()
-        late_heard = heard(await up.through(ended(script)))
+        late_heard = heard(await up.through(closing_press(script)))
     assert late_heard == await heard_from(script)
 
 
@@ -1239,8 +1239,8 @@ async def _shown(port: int, server_name: str | None) -> bytes:
 
 
 async def _asked_at(clock: VirtualClock, due: float) -> None:
-    """Once the page waits to ask Tailscale again at `due`; a stall says every wait it began."""
-    await patiently(lambda: due in clock.waking, lambda: clock.begun)
+    """Once the page waits to ask Tailscale again at `due`."""
+    await clock.sleeping(due)
 
 
 async def _served(

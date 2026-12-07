@@ -16752,10 +16752,10 @@
       "severity": "error"
     },
     {
-      "column": 44,
+      "column": 71,
       "path": "tests/pagefixtures.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `evaluate` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `inner_text` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -47993,6 +47993,13 @@
       "severity": "error"
     },
     {
+      "column": 17,
+      "path": "tests/test_phone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 9,
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
@@ -49096,13 +49103,6 @@
       "path": "tests/test_phonewakepage.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 42,
-      "path": "tests/test_phonewakepage.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `to_have_text` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

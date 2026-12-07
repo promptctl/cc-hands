@@ -13,6 +13,7 @@ from aiohttp.test_utils import BaseTestServer, TestServer
 from conftest import consuming, spawned_on
 from doorbell import Doorbell
 from playwright.async_api import Browser, BrowserContext, ConsoleMessage, Page, async_playwright, expect
+from playwright.async_api import Error as PlaywrightError
 from test_brainpage import Brain
 from test_conversationpage import a_log
 from test_gallerypage import Desk, Listening, Own, Speaker, Voicing
@@ -34,13 +35,20 @@ from hands.voice.summaries import SummaryStore
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Pretrained, Word
 
+# The deadline Playwright gives an `expect` of its own accord (`self._timeout or 5_000` in playwright/_impl/assertions.py),
+# which no page test's wait has.
+PLAYWRIGHTS_OWN_SECONDS = 5.0
+
+# How long a page has to say what it shows as its test ends: a read of the page's own, for the report alone.
+SHOWN_SECONDS = 1.0
+
 
 def pytest_configure() -> None:
     """[LAW:single-enforcer] a page wait has no deadline of its own: pytest-timeout ends one that never ends
-    (docs/testing.md), and what the pages showed is reported beside it (`Opened.closed`). Playwright reads an `expect`
-    timeout of 0 as none given and waits its own 5 s, so `expect` is given the longest a timer in Playwright's Node.js can
-    hold, 2**31 - 1 ms; a longer one fires at once. A context's own waits are given none as it is opened
-    (`Opened.watching`)."""
+    (docs/testing.md), and what the pages showed is on the test's report beside it (`shown`). Playwright reads an
+    `expect` timeout of 0 as none given and waits PLAYWRIGHTS_OWN_SECONDS, so `expect` is given the longest a timer in
+    Playwright's Node.js can hold, 2**31 - 1 ms; a longer one fires at once. A context's own waits are given none as it
+    is opened (`Opened.watching`)."""
     expect.set_options(timeout=2**31 - 1)
 
 
@@ -236,14 +244,21 @@ class Opened:
             await page.get_by_role("link", name=link).click()
         return await popup.value
 
-    async def closed(self, test: pytest.Item) -> list[str]:
-        """Every error the pages made, once each is closed: [LAW:no-ambient-temporal-coupling] Playwright delivers a page's
-        events before its close resolves, so none is still on its way.
+    async def shown(self) -> str:
+        """[LAW:nothing-unseen] what each open page shows, by its address: a wait that never ends is ended by the suite's
+        timeout, whose report says where the test waited and not what the page showed. A page that cannot say, its own
+        code wedged or its document gone, is said as such, never raised: the read is for the report, not the verdict."""
+        said = list[str]()
+        for page in self.context.pages:
+            try:
+                said.append(f"{page.url}\n{await page.locator('body').inner_text(timeout=SHOWN_SECONDS * 1000)}")
+            except PlaywrightError as error:
+                said.append(f"{page.url}\ncould not be read: {error.message}")
+        return "\n\n".join(said)
 
-        [LAW:nothing-unseen] what each page showed as the test ended is on its report, which a failure prints: a wait that
-        never ends is ended by the suite's timeout, whose report says where the test waited and not what it waited on."""
-        shown = [f"{page.url}\n{await page.evaluate('document.body.innerText')}" for page in self.context.pages]
-        test.add_report_section("teardown", "pages", "\n\n".join(shown))
+    async def closed(self) -> list[str]:
+        """Every error the pages made, once each is closed: [LAW:no-ambient-temporal-coupling] Playwright delivers a page's
+        events before its close resolves, so none is still on its way."""
         for page in self.context.pages:
             await page.close()
         return self.errors
@@ -264,7 +279,8 @@ async def browser(chrome: Browser, request: pytest.FixtureRequest) -> AsyncGener
     """The pages a test opens, checked once it is over, passed or failed: a page error fails it."""
     opened = await Opened.made(chrome)
     yield opened
-    assert await opened.closed(request.node) == []
+    request.node.add_report_section("teardown", "pages", await opened.shown())
+    assert await opened.closed() == []
 
 
 @pytest.fixture
@@ -278,6 +294,7 @@ async def keeping_browser(hands: Hands, tmp_path: Path, request: pytest.FixtureR
             )
         )
         yield opened
-        errors = await opened.closed(request.node)
+        request.node.add_report_section("teardown", "pages", await opened.shown())
+        errors = await opened.closed()
         await opened.context.close()
     assert errors == []

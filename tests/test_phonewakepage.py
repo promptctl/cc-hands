@@ -14,7 +14,7 @@ from typing import Any
 import numpy as np
 import pytest
 from conftest import events, running
-from pagefixtures import Hands, Opened
+from pagefixtures import PLAYWRIGHTS_OWN_SECONDS, Hands, Opened
 from playwright.async_api import Page, Route, expect
 from speech import spoken
 from test_clipowner import Heeding, Scripted
@@ -255,11 +255,6 @@ async def test_a_browser_that_never_opened_the_page_has_the_wake_word_on_and_the
     await hands.until(lambda: hands.gate.gate.phone_mode == "wake word")
 
 
-# The deadline Playwright gives an `expect` of its own accord, 5_000 ms in playwright/_impl/assertions.py, which no page
-# test's wait has (tests/pagefixtures.py): the test below outlasts it.
-PLAYWRIGHTS_OWN_SECONDS = 5.0
-
-
 async def test_a_detector_that_loads_for_longer_than_playwrights_own_deadline_is_waited_on_until_it_listens(
     browser: Opened, hands: Hands
 ) -> None:
@@ -270,8 +265,7 @@ async def test_a_detector_that_loads_for_longer_than_playwrights_own_deadline_is
         await route.continue_()
 
     await browser.context.route("**/wake/models/word", late)
-    page = await connected(browser, hands)
-    await expect(page.locator("#state")).to_have_text(LISTENING)
+    await listening(browser, hands)
     await hands.until(lambda: "loaded" in detector_states(hands))
 
 
