@@ -100,18 +100,7 @@ def _reset(reset: str) -> Seconds | None:
 
 
 class Reader(Protocol):
-    """A reply's bytes as they come, and its body once it has ended: read to its end when `cut` is None, and otherwise
-    ended early, as `cut` says."""
-
-    def feed(self, plain: bytes, /) -> None: ...
-    # [LAW:single-enforcer] the one place that says what a reply known to have ended early is: garbled when hands was
-    # reading it, unkept when it was reading none of it. The proxy cannot yet tell an early end from its own failure
-    # (promptctl-warnings-2d80.sj1), so it never has a cut to pass.
-    def finish(self, cut: str | None, /) -> Body: ...
-
-
-class _Plain(Protocol):
-    """What reads a model reply's bytes once their Content-Encoding is off; how the reply ended is `_Decoded`'s."""
+    """A reply's bytes as they come, and its body once it has ended."""
 
     def feed(self, plain: bytes, /) -> None: ...
     def finish(self) -> Body: ...
@@ -140,8 +129,8 @@ class _Unread:
     def feed(self, plain: bytes) -> None:
         pass
 
-    def finish(self, cut: str | None) -> Body:
-        return Unkept(cut)
+    def finish(self) -> Body:
+        return Unkept()
 
 
 class _Events:
@@ -191,7 +180,7 @@ class _Whole:
 class _Decoded:
     """A reader handed the reply's bytes with their Content-Encoding taken off; what cannot be read is the reply's record."""
 
-    def __init__(self, encoding: str, reader: _Plain) -> None:
+    def __init__(self, encoding: str, reader: Reader) -> None:
         self._decode = _decoder(encoding)
         self._reader = reader
         self._error: str | None = None
@@ -204,12 +193,9 @@ class _Decoded:
         except Exception as error:
             self._fail(error)
 
-    def finish(self, cut: str | None) -> Body:
-        # hands' reading failing comes before the reply's end, and is what the record says when both happened.
+    def finish(self) -> Body:
         if self._error is not None:
             return Garbled(self._error)
-        if cut is not None:
-            return Garbled(cut)
         try:
             return self._reader.finish()
         except Exception as error:

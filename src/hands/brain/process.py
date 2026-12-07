@@ -87,6 +87,7 @@ from hands.core.tmux import Unanswered
 from hands.core.trace import Span
 from hands.core.wire import ApiRoute, Direct, MainTurn, Observed, Sent, ThroughProxy, tool_names
 from hands.sessions.audit import LoginReported, Record
+from hands.sessions.autoupdater import UPDATER_OFF
 from hands.sessions.child import (
     ERR_CHARS,
     KILL_GRACE_SECONDS,
@@ -139,7 +140,7 @@ from hands.sessions.terminals import (
 from hands.sessions.typing import Typist
 from hands.sessions.waitstatus import Exited, Signalled
 from hands.sessions.wide import Begun, Fact, annotate, begun, continuing, ended, fail, here, unit, within
-from hands.sessions.wrapper import UPDATER_OFF, Unpackaged, packaged
+from hands.sessions.wrapper import Unpackaged, packaged
 from hands.tasks import cancel_and_wait
 from hands.voice.backends import Account
 from hands.voice.offeredmodels import OfferedModel

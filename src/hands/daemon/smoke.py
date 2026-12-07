@@ -39,6 +39,7 @@ from hands.core.bearer import bearer
 from hands.core.session import Membership, SessionId
 from hands.daemon.exits import Exit, Failed
 from hands.sessions import audit, child, heartbeat, waitstatus
+from hands.sessions.autoupdater import UPDATER_OFF
 from hands.sessions.child import Children, NeverStarted
 from hands.sessions.claudestate import FirstScreen, first_screen, held_at, read, state_file, unreadable, untold
 from hands.sessions.files import Unread
@@ -49,7 +50,6 @@ from hands.sessions.processes import Processes
 from hands.sessions.pseudoterminal import ClaudeCode, Pseudoterminals
 from hands.sessions.startsession import as_from_a_terminal, joined
 from hands.sessions.wide import annotate
-from hands.sessions.wrapper import UPDATER_OFF
 from hands.threads import off_loop
 from hands.voice import clips, mlxthread, transcription
 from hands.voice.phone import silence_message

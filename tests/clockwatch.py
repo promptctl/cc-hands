@@ -121,7 +121,6 @@ TO_MOVE = frozenset({
     "test_system.py",
     "test_tail.py",
     "test_talking_over.py",
-    "test_tap.py",
     "test_tool_runs.py",
     "test_transcript.py",
     "test_transcription_weights.py",

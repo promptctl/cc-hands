@@ -334,7 +334,7 @@ async def serve_proxy(
                 if reached.status < 400 and is_stream(reached.headers.get("Content-Type", "")):
                     response = await _streamed(request, reached, heard())
                     ended = clock.wall().timestamp()
-                    reply = reader.finish(None)
+                    reply = reader.finish()
                 else:
                     # A reply sent whole is read whole before it is answered: a message is heard only once it is all
                     # here, and a refusal is held final or not on what it says. Held final, it reaches the client as the
@@ -343,7 +343,7 @@ async def serve_proxy(
                     # autoContinueAtUsageLimit); whoever speaks the turn's failure reads it off the wire.
                     parts = [chunk async for chunk in heard()]
                     ended = clock.wall().timestamp()
-                    reply = reader.finish(None)
+                    reply = reader.finish()
                     final = refusal == "final" and (
                         limit is not None or _asked_again(reached.status, reached.headers, reply)
                     )

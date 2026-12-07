@@ -123,6 +123,7 @@ from hands.daemon.run import mind
 from hands.daemon.starting import CannotStart
 from hands.sessions import wrapper
 from hands.sessions.audit import Entry, Record, segment
+from hands.sessions.autoupdater import UPDATER_OFF
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.files import Unread
 from hands.sessions.home import Home
@@ -611,7 +612,7 @@ def test_a_claude_code_reached_directly_reaches_the_api_as_hands_environment_doe
         "PATH": "/bin",
         **corporate,
         **SLIM,
-        **wrapper.UPDATER_OFF,
+        **UPDATER_OFF,
         **REQUEST_CLASS,
         "CLAUDE_CONFIG_DIR": str(tmp_path / "brain"),
     }
@@ -863,7 +864,7 @@ def test_the_brain_is_interactive_on_its_own_setup_beside_hands_server_and_its_o
         **routed,
         **exempt,
         **SLIM,
-        **wrapper.UPDATER_OFF,
+        **UPDATER_OFF,
         **REQUEST_CLASS,
         "CLAUDE_CONFIG_DIR": str(tmp_path / "brain"),
     }

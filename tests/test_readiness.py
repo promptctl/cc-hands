@@ -24,6 +24,7 @@ from conftest import (
     pin,
     shell_without_hands_settings,
     spawned_on,
+    while_fritter_tapped,
 )
 from fakechildren import NOT_THERE, Answer, FakeChildren, Programs, Refused, exited
 from fakeparties import main_on_fakes
@@ -240,16 +241,6 @@ def test_a_hands_built_without_its_fritter_names_the_rebuild_not_install_fritter
 
 def runs_subcommands_as_sessions(text: str) -> str:
     return text.replace("session=no ;;", ";;")
-
-
-def while_fritter_tapped(text: str) -> str:
-    # As hands wrote it then: the wire fritter copied each session's API traffic to, named under the fritter, and the tap.
-    fritter = text.splitlines()[2]
-    return text.replace(f"{fritter}\n", f"{fritter}\nwire=/home/.hands/wire.sock\n").replace(
-        'exec "$fritter" -- ',
-        'exec "$fritter" --tap "${ANTHROPIC_BASE_URL:-https://api.anthropic.com}" --tap-ca NODE_EXTRA_CA_CERTS'
-        ' --tap-to "$wire" -- ',
-    )
 
 
 @pytest.mark.parametrize("older", [runs_subcommands_as_sessions, while_fritter_tapped])

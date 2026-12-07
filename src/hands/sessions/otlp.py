@@ -226,10 +226,7 @@ def _said(body: Body) -> Mapping[str, Fact]:
         case Written(streamed=streamed):
             # A message says which way it came: streamed, or sent whole when Claude Code asked again without a stream.
             return {"streamed": streamed}
-        case Unkept(cut=cut):
-            # How a reply from elsewhere ended, None when it came whole: an early end is no failure, so no error says it.
-            return {"cut": cut}
-        case Garbled() | Answered():
+        case Garbled() | Answered() | Unkept():
             return {}
 
 

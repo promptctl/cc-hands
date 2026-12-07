@@ -2088,6 +2088,30 @@ def test_the_stop_of_a_turn_a_record_told_with_words_waiting_tells_nothing_and_h
     assert live(held).turn == Told(TURN, waiting=(WORDS,))
 
 
+def test_words_submitted_after_a_record_tells_the_turn_behind_words_waiting_are_baselined_by_the_stop_before_them() -> (
+    None
+):
+    """Told by its record with words waiting, more submitted under its id run after those: their baseline is taken at the
+    Stop of the turn the first words run as, never at their own hook, which the baseline for the first words would
+    overwrite."""
+    later = Prompted(ONE.id, at=6.0, mode=None, prompt=TURN, text="And 4+4?")
+    state, summary_effects = told([QUEUED, *TOLD_BY_ITS_RECORD, later], in_turn(RUNNING))
+    assert (live(state).turn.waiting, Snapshot(ONE.id, ONE.cwd) in summary_effects) == ((WORDS, "And 4+4?"), False)
+    held, _ = reduce(state, STOP)
+    state, effects = reduce(held, READ_STOP)
+    assert effects == [Audit(QueuedBehind(ONE.id, TURN, 2)), Snapshot(ONE.id, ONE.cwd), LET_STOP]
+    # Taken after the idle its record told the turn by.
+    state, summary_effects = told([DEQUEUED, taken(NEXT, Stamp(WINDOW + 6000))], state)
+    assert (live(state).turn, summary_effects) == (Opened(NEXT, waiting=("And 4+4?",)), [])
+    second = Stopped(ONE.id, "8", mode=None, prompt=NEXT, again=False, heard=Stamp(WINDOW + 6500), request=STOP_REQUEST)
+    _, summary_effects = told([second, Read(ONE.id, Stamp(WINDOW + 6500))], state)
+    assert summary_effects == [
+        Compare(ONE.id, again=False),
+        Summarise(ONE.id, NEXT, ToldByStop("8"), ("And 4+4?",), ids=frozenset({NEXT})),
+        Snapshot(ONE.id, ONE.cwd),
+    ]
+
+
 AGENT = AgentId("a587b79fd8308e5bc")
 OTHER_AGENT = AgentId("a1f0")
 # Claude Code's busy from the turn that launched the subagent, kept up while it works.
