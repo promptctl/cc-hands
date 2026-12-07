@@ -59,7 +59,9 @@ TWO_WORDS = Path(__file__).parent / "fixtures" / "two_words.onnx"
 WAKE_OFF = 'if (location.protocol.startsWith("http")) localStorage.setItem("wake word", "off")'
 
 
-async def test_a_fault_in_a_pages_own_code_is_caught_by_the_check(chrome: Browser, hands: Hands) -> None:
+async def test_a_fault_in_a_pages_own_code_is_caught_by_the_check(
+    chrome: Browser, hands: Hands, request: pytest.FixtureRequest
+) -> None:
     # The check's own pages, not the fixture's, so the errors made here are this test's to assert.
     opened = await Opened.made(chrome)
     page = await opened.open(hands.address("/"))
@@ -69,7 +71,7 @@ async def test_a_fault_in_a_pages_own_code_is_caught_by_the_check(chrome: Browse
     # And an error nothing catches.
     async with page.expect_event("pageerror"):
         await page.evaluate("setTimeout(() => { throw new Error('a error of the page') })")
-    errors = await opened.closed()
+    errors = await opened.closed(request.node)
     assert any("console.error" in error for error in errors)
     assert any("uncaught" in error and "a error of the page" in error for error in errors)
 
@@ -211,9 +213,8 @@ async def test_the_page_sends_its_microphone_only_inside_a_turn_and_counts_what_
     assert [each["button"] for each in timeline if "button" in each] == ["press", "release"] * 2
     # What the pipeline received: the tone inside the turns, and the second clip ended by the silence that follows it.
     received: list[GateWritten | GatedAudio] = []
-    async with asyncio.timeout(10):
-        while not any(isinstance(each, GateWritten) and len(each.gate.ended) == 2 for each in received):
-            received.append(await hands.received.get())
+    while not any(isinstance(each, GateWritten) and len(each.gate.ended) == 2 for each in received):
+        received.append(await hands.received.get())
     assert any(any(frame.audio) for gate, frame in captured_under(received) if gate.state == "down")
     # And hands could read every message the page sent: it counted what the page held back and rejected nothing.
     await hands.phone.stop()
@@ -236,8 +237,7 @@ async def test_the_page_says_it_heard_nothing_from_a_press_hands_opened_no_clip_
 
     async def until_moved(count: int) -> None:
         """Until hands has taken `count` moves of the page's button, so what it tells of a press finds the press."""
-        async with asyncio.timeout(10):
-            await patiently(lambda: hands.phone.moves.qsize() >= count, lambda: hands.phone.moves.qsize())
+        await patiently(lambda: hands.phone.moves.qsize() >= count, lambda: hands.phone.moves.qsize())
 
     # hands numbers the call's presses as the page does: the first press opened the gate's turn 0, and says no clip came of it.
     await page.mouse.down()
@@ -915,9 +915,8 @@ async def test_a_press_begun_on_the_circle_and_held_as_the_view_scrolls_past_mel
     await expect(page.locator("#talk")).not_to_have_class("held")
     # hands took one clip: opened by the press, sent by the release.
     taken = list[str]()
-    async with asyncio.timeout(10):
-        while "stop" not in taken:
-            taken.append(await hands.phone.moves.get())
+    while "stop" not in taken:
+        taken.append(await hands.phone.moves.get())
     assert [move for move in taken if move in ("start", "stop")] == ["start", "stop"]
     assert hands.phone.moves.empty()
     timeline: list[dict[str, int | str]] = await page.evaluate("timeline")

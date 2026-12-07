@@ -16752,6 +16752,13 @@
       "severity": "error"
     },
     {
+      "column": 44,
+      "path": "tests/pagefixtures.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `evaluate` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 24,
       "path": "tests/pagefixtures.py",
       "name": "partially-unknown-type",
@@ -45060,7 +45067,7 @@
       "severity": "error"
     },
     {
-      "column": 50,
+      "column": 46,
       "path": "tests/test_pages.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `get` is partially unknown; it contains an implicit `Any`",
@@ -46271,7 +46278,7 @@
       "severity": "error"
     },
     {
-      "column": 50,
+      "column": 46,
       "path": "tests/test_pages.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `get` is partially unknown; it contains an implicit `Any`",
@@ -46726,10 +46733,24 @@
       "severity": "error"
     },
     {
-      "column": 29,
+      "column": 25,
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 49,
+      "path": "tests/test_phone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `get` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 1,
+      "path": "tests/test_phone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -46810,17 +46831,10 @@
       "severity": "error"
     },
     {
-      "column": 16,
+      "column": 40,
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_phone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `through` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -46849,13 +46863,6 @@
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `full` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_phone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait_for` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -47090,13 +47097,6 @@
       "severity": "error"
     },
     {
-      "column": 19,
-      "path": "tests/test_phone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait_for` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 1,
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
@@ -47167,21 +47167,21 @@
       "severity": "error"
     },
     {
-      "column": 52,
+      "column": 48,
       "path": "tests/test_phone.py",
       "name": "protected-access",
       "concise_description": "Protected attribute `_call` cannot be accessed outside of its defining class or a subclass",
       "severity": "error"
     },
     {
-      "column": 80,
+      "column": 76,
       "path": "tests/test_phone.py",
       "name": "protected-access",
       "concise_description": "Protected attribute `_call` cannot be accessed outside of its defining class or a subclass",
       "severity": "error"
     },
     {
-      "column": 27,
+      "column": 23,
       "path": "tests/test_phone.py",
       "name": "protected-access",
       "concise_description": "Protected attribute `_call` cannot be accessed outside of its defining class or a subclass",
@@ -47391,10 +47391,45 @@
       "severity": "error"
     },
     {
-      "column": 47,
+      "column": 31,
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `get` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `through` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 1,
+      "path": "tests/test_phone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/test_phone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 39,
+      "path": "tests/test_phone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 18,
+      "path": "tests/test_phone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 37,
+      "path": "tests/test_phone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `through` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -47507,6 +47542,13 @@
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "tests/test_phone.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `through` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -47888,10 +47930,10 @@
       "severity": "error"
     },
     {
-      "column": 19,
+      "column": 38,
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
+      "concise_description": "The type of attribute `through` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -47902,21 +47944,7 @@
       "severity": "error"
     },
     {
-      "column": 26,
-      "path": "tests/test_phone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait_for` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/test_phone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
+      "column": 37,
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `write_audio_frame` is partially unknown; it contains an implicit `Any`",
@@ -47962,13 +47990,6 @@
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wait_closed` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "tests/test_phone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sleeping` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -49050,6 +49071,20 @@
       "severity": "error"
     },
     {
+      "column": 23,
+      "path": "tests/test_phonewakepage.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `sleep` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/test_phonewakepage.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `continue_` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 27,
       "path": "tests/test_phonewakepage.py",
       "name": "partially-unknown-type",
@@ -49061,13 +49096,6 @@
       "path": "tests/test_phonewakepage.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_phonewakepage.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `TimerHandle` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -49562,20 +49590,6 @@
     },
     {
       "column": 19,
-      "path": "tests/test_phonewakepage.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `wait_for` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/test_phonewakepage.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 36,
       "path": "tests/test_phonewakepage.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",

@@ -255,19 +255,22 @@ async def test_a_browser_that_never_opened_the_page_has_the_wake_word_on_and_the
     await hands.until(lambda: hands.gate.gate.phone_mode == "wake word")
 
 
-# Playwright's own deadline on an `expect`, which no page test's wait has (tests/pagefixtures.py).
+# The deadline Playwright gives an `expect` of its own accord, 5_000 ms in playwright/_impl/assertions.py, which no page
+# test's wait has (tests/pagefixtures.py): the test below outlasts it.
 PLAYWRIGHTS_OWN_SECONDS = 5.0
 
 
 async def test_a_detector_that_loads_for_longer_than_playwrights_own_deadline_is_waited_on_until_it_listens(
     browser: Opened, hands: Hands
 ) -> None:
-    # A loaded machine, as the page meets it: the word's model comes in a second past the deadline Playwright would have set.
-    held = asyncio.Event()
-    await browser.context.route("**/wake/models/word", partial(held_open, held))
+    # A loaded machine, as the page meets it: the word's model comes a second past Playwright's own deadline, counted from
+    # when the page asks for it, so the wait for the page to listen outlasts that deadline whenever the page asks.
+    async def late(route: Route) -> None:
+        await asyncio.sleep(PLAYWRIGHTS_OWN_SECONDS + 1)
+        await route.continue_()
+
+    await browser.context.route("**/wake/models/word", late)
     page = await connected(browser, hands)
-    asyncio.get_running_loop().call_later(PLAYWRIGHTS_OWN_SECONDS + 1, held.set)
-    # Begun before the model comes, the wait can end only after it has.
     await expect(page.locator("#state")).to_have_text(LISTENING)
     await hands.until(lambda: "loaded" in detector_states(hands))
 
@@ -515,7 +518,7 @@ async def test_a_call_that_ends_while_the_detectors_script_comes_in_starts_no_de
 
     await browser.context.route("**/detector.js", hold_the_script)
     page = await connected(browser, hands)
-    await asyncio.wait_for(arrived.wait(), 15)
+    await arrived.wait()
     await hands.phone.hang_up("hung up")
     await expect(page.locator("#state")).to_contain_text("Calling again")
     await expect(page.locator("#state")).to_have_text(LOADING)

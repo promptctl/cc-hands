@@ -34,12 +34,14 @@ from hands.voice.summaries import SummaryStore
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import Pretrained, Word
 
-# [LAW:single-enforcer] a page wait has no deadline of its own: pytest-timeout ends one that never ends (docs/testing.md).
-# Playwright reads an `expect` timeout of 0 as none given and waits its own 5 s, which a loaded machine outran while the
-# phone page's detector loaded (promptctl-phone-app-9d9y.e58), so `expect` is given the longest a timer in Playwright's
-# Node.js can hold, 2**31 - 1 ms (about 25 days; a longer one fires at once). Every other wait a page's context makes is
-# given none (`Opened.watching`).
-expect.set_options(timeout=2**31 - 1)
+
+def pytest_configure() -> None:
+    """[LAW:single-enforcer] a page wait has no deadline of its own: pytest-timeout ends one that never ends
+    (docs/testing.md), and what the pages showed is reported beside it (`Opened.closed`). Playwright reads an `expect`
+    timeout of 0 as none given and waits its own 5 s, so `expect` is given the longest a timer in Playwright's Node.js can
+    hold, 2**31 - 1 ms; a longer one fires at once. A context's own waits are given none as it is opened
+    (`Opened.watching`)."""
+    expect.set_options(timeout=2**31 - 1)
 
 
 # What the way from hands to the page does to one of hands' answers, as it goes.
@@ -207,7 +209,7 @@ class Opened:
     @classmethod
     async def watching(cls, context: BrowserContext) -> "Opened":
         opened = cls(context)
-        # No deadline of its own on a wait, a navigation or an action: pytest-timeout is the one (`expect.set_options`).
+        # No deadline of its own on a wait, a navigation or an action (pytest_configure).
         context.set_default_timeout(0)
         await opened.context.add_init_script(MARKED)
         # Every page the context opens, those a page's link opens among them.
@@ -234,9 +236,14 @@ class Opened:
             await page.get_by_role("link", name=link).click()
         return await popup.value
 
-    async def closed(self) -> list[str]:
+    async def closed(self, test: pytest.Item) -> list[str]:
         """Every error the pages made, once each is closed: [LAW:no-ambient-temporal-coupling] Playwright delivers a page's
-        events before its close resolves, so none is still on its way."""
+        events before its close resolves, so none is still on its way.
+
+        [LAW:nothing-unseen] what each page showed as the test ended is on its report, which a failure prints: a wait that
+        never ends is ended by the suite's timeout, whose report says where the test waited and not what it waited on."""
+        shown = [f"{page.url}\n{await page.evaluate('document.body.innerText')}" for page in self.context.pages]
+        test.add_report_section("teardown", "pages", "\n\n".join(shown))
         for page in self.context.pages:
             await page.close()
         return self.errors
@@ -253,15 +260,15 @@ async def chrome(hands: Hands) -> AsyncGenerator[Browser]:
 
 
 @pytest.fixture
-async def browser(chrome: Browser) -> AsyncGenerator[Opened]:
+async def browser(chrome: Browser, request: pytest.FixtureRequest) -> AsyncGenerator[Opened]:
     """The pages a test opens, checked once it is over, passed or failed: a page error fails it."""
     opened = await Opened.made(chrome)
     yield opened
-    assert await opened.closed() == []
+    assert await opened.closed(request.node) == []
 
 
 @pytest.fixture
-async def keeping_browser(hands: Hands, tmp_path: Path) -> AsyncGenerator[Opened]:
+async def keeping_browser(hands: Hands, tmp_path: Path, request: pytest.FixtureRequest) -> AsyncGenerator[Opened]:
     """As `browser`, with a profile on disk, as a phone's browser has: a throwaway profile keeps its cache in memory, which
     holds no file of 15 MB. It takes `hands` so it ends first, as `chrome` does."""
     async with async_playwright() as playwright:
@@ -271,6 +278,6 @@ async def keeping_browser(hands: Hands, tmp_path: Path) -> AsyncGenerator[Opened
             )
         )
         yield opened
-        errors = await opened.closed()
+        errors = await opened.closed(request.node)
         await opened.context.close()
     assert errors == []
