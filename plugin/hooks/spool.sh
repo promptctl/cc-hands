@@ -133,21 +133,6 @@ fi
 case $event in
 SessionStart)
 	printf '{"hookSpecificOutput":%s%s}' '{"hookEventName":"SessionStart","additionalContext":"The user may be away from the screen, and hands has the end of each of your turns said aloud to them. End every turn with a concise, speakable overview: what you did and where it stands, in a few plain sentences a person could say aloud, and any question you need answered."}' "${told:+,$told}"
-	# A tapped session's shell commands are given back what its tap replaced, as they run outside it.
-	if [ -n "${CLAUDE_ENV_FILE-}" ] && [ -n "${FRITTER_TAP-}" ] && [ "${HTTPS_PROXY-}" = "$FRITTER_TAP" ]; then
-		cat >>"$CLAUDE_ENV_FILE" <<'UNTAP'
-if [ -n "${FRITTER_TAP-}" ] && [ "${HTTPS_PROXY-}" = "$FRITTER_TAP" ]; then
-  if [ -n "${FRITTER_OUTER_HTTPS_PROXY+x}" ]; then export HTTPS_PROXY="$FRITTER_OUTER_HTTPS_PROXY"; else unset HTTPS_PROXY; fi
-  if [ -n "${FRITTER_OUTER_https_proxy+x}" ]; then export https_proxy="$FRITTER_OUTER_https_proxy"; else unset https_proxy; fi
-  if [ -n "${FRITTER_OUTER_HTTP_PROXY+x}" ]; then export HTTP_PROXY="$FRITTER_OUTER_HTTP_PROXY"; else unset HTTP_PROXY; fi
-  if [ -n "${FRITTER_OUTER_http_proxy+x}" ]; then export http_proxy="$FRITTER_OUTER_http_proxy"; else unset http_proxy; fi
-  if [ -n "${FRITTER_OUTER_NO_PROXY+x}" ]; then export NO_PROXY="$FRITTER_OUTER_NO_PROXY"; else unset NO_PROXY; fi
-  if [ -n "${FRITTER_OUTER_no_proxy+x}" ]; then export no_proxy="$FRITTER_OUTER_no_proxy"; else unset no_proxy; fi
-  if [ -n "${FRITTER_OUTER_NODE_EXTRA_CA_CERTS+x}" ]; then export NODE_EXTRA_CA_CERTS="$FRITTER_OUTER_NODE_EXTRA_CA_CERTS"; else unset NODE_EXTRA_CA_CERTS; fi
-fi
-unset FRITTER_TAP FRITTER_OUTER_HTTPS_PROXY FRITTER_OUTER_https_proxy FRITTER_OUTER_HTTP_PROXY FRITTER_OUTER_http_proxy FRITTER_OUTER_NO_PROXY FRITTER_OUTER_no_proxy FRITTER_OUTER_NODE_EXTRA_CA_CERTS
-UNTAP
-	fi
 	# Every file 7 days unwritten goes, read by hands or not, so a machine where hands never runs keeps no session's
 	# events past a week of its going quiet (hands.sessions.spool.KEPT_DAYS); but the files a hands locks as it hears,
 	# which it may hold longer.

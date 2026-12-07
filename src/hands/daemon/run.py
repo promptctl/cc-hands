@@ -95,7 +95,6 @@ from hands.sessions.reporter import Reporter
 from hands.sessions.screen import Screen
 from hands.sessions.summaries import Summaries
 from hands.sessions.tail import Tails
-from hands.sessions.tap import serve_tap, tap_observer
 from hands.sessions.terminals import Fritters, Terminals, type_into
 from hands.sessions.upkeep import keeping
 from hands.spotify import Catalogue, credentials
@@ -422,8 +421,7 @@ async def run(
         # [LAW:one-source-of-truth] every address the hosts' server bound, one for each address family it listens on, as
         # the start's event says them.
         run_start.heard(hosts=tuple(host_port(host, port) for host, port in bound(hosts)), host=this_host)
-        logged = wire_to(record)
-        wire = Wire(clock, logged)
+        wire = Wire(clock, wire_to(record))
         try:
             proxy = await serve_proxy(UPSTREAM, wire.observe, wire.route, clock, environment, home.trust, record)
         except Uninterceptable as error:
@@ -433,9 +431,6 @@ async def run(
         # The proxy's origin, which the brain's HTTPS_PROXY names with the run's credential, never recorded; and the file
         # its NODE_EXTRA_CA_CERTS names.
         run_start.heard(proxy=proxy.through.origin, trust=proxy.through.trust, upstream=UPSTREAM)
-        tap = await serve_tap(home.wire, tap_observer(logged, sessions.hear), record, clock=clock)
-        held.push_async_callback(tap.close)
-        run_start.heard(tap=home.wire)
         store = SummaryStore(Summaries(home.summaries))
         # [LAW:one-source-of-truth] one holder of each session's last turn: the narrator fills it, tell_turn reads it.
         held_summaries = HeldSummaries()

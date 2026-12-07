@@ -175,7 +175,7 @@ def test_no_claude_to_ask_is_unknown_saying_it_could_not_be_started(root: Path) 
 def test_the_plugin_is_asked_of_the_shim_as_a_session_would_ask_it(root: Path) -> None:
     # Off a terminal the shim runs the real claude, so the answer is the real one, not fritter's.
     executable(root / "bin" / "fritter", "#!/bin/sh\necho fritter ran >&2\nexit 9\n")
-    executable(root / "bin" / "claude", shim_script(root / "bin" / "fritter", root / "wire.sock"))
+    executable(root / "bin" / "claude", shim_script(root / "bin" / "fritter"))
     path = claude_listing(root, [listed(PLUGIN_ID, True)])
     assert isinstance(readiness.plugin(spawned_on(SYSTEM), Home(root / "home"), f"{root / 'bin'}:{path}"), Ready)
 
@@ -187,14 +187,14 @@ def test_the_shim_first_on_path_is_ready(root: Path, fritter: Path) -> None:
     home = Home(root / "home")
     home.bin.mkdir(parents=True)
     shutil.copy2(fritter, home.bin / "fritter")
-    executable(home.shim, shim_script(home.bin / "fritter", home.wire))
+    executable(home.shim, shim_script(home.bin / "fritter"))
     executable(root / "real" / "claude", "#!/bin/sh\n")
     assert isinstance(readiness.shim(home, f"{home.bin}:{root / 'real'}"), Ready)
 
 
 def test_an_installed_shim_behind_the_real_claude_wants_only_the_path(root: Path) -> None:
     home = Home(root / "home")
-    executable(home.shim, shim_script(home.bin / "fritter", home.wire))
+    executable(home.shim, shim_script(home.bin / "fritter"))
     executable(root / "real" / "claude", "#!/bin/sh\n")
     found = readiness.shim(home, f"{root / 'real'}:{home.bin}")
     assert isinstance(found, Missing)
@@ -205,7 +205,7 @@ def test_an_installed_shim_behind_the_real_claude_wants_only_the_path(root: Path
 
 def test_a_shim_whose_fritter_is_gone_is_missing(root: Path) -> None:
     home = Home(root / "home")
-    executable(home.shim, shim_script(home.bin / "fritter", home.wire))
+    executable(home.shim, shim_script(home.bin / "fritter"))
     found = readiness.shim(home, f"{home.bin}")
     assert isinstance(found, Missing)
     assert f"its fritter {home.bin / 'fritter'} is not there to run" in found.said
@@ -215,7 +215,7 @@ def test_a_shim_whose_fritter_is_not_the_one_hands_carries_says_to_install_it_ag
     # As after hands is upgraded: the home's copy is the old hands' fritter.
     home = Home(root / "home")
     executable(home.bin / "fritter", "#!/bin/sh\n")
-    executable(home.shim, shim_script(home.bin / "fritter", home.wire))
+    executable(home.shim, shim_script(home.bin / "fritter"))
     found = readiness.shim(home, f"{home.bin}")
     assert isinstance(found, Missing)
     assert f"its fritter {home.bin / 'fritter'} is not the one this hands carries, {wrapper.PACKAGED}" in found.detail
@@ -229,7 +229,7 @@ def test_a_hands_built_without_its_fritter_names_the_rebuild_not_install_fritter
     home = Home(root / "home")
     if installed:
         executable(home.bin / "fritter", "#!/bin/sh\n")
-        executable(home.shim, shim_script(home.bin / "fritter", home.wire))
+        executable(home.shim, shim_script(home.bin / "fritter"))
     monkeypatch.setattr(wrapper, "PACKAGED", root / "package" / "bin" / "fritter")
     found = readiness.shim(home, f"{home.bin}")
     assert isinstance(found, Missing)
@@ -242,20 +242,20 @@ def runs_subcommands_as_sessions(text: str) -> str:
     return text.replace("session=no ;;", ";;")
 
 
-def before_the_wire(text: str) -> str:
-    return "\n".join(text.splitlines()[:3])
+def while_fritter_tapped(text: str) -> str:
+    return text.replace('exec "$fritter" -- ', 'exec "$fritter" --tap https://api.anthropic.com --tap-to "$wire" -- ')
 
 
-@pytest.mark.parametrize("older", [runs_subcommands_as_sessions, before_the_wire])
+@pytest.mark.parametrize("older", [runs_subcommands_as_sessions, while_fritter_tapped])
 def test_a_shim_an_older_hands_wrote_says_to_install_it_again(
     root: Path, fritter: Path, older: Callable[[str], str]
 ) -> None:
     # As after hands is upgraded: the shim is not the script this hands writes, so it may not run what `run` says it does;
-    # the second is one written before the wire, with no wire line.
+    # the second is one written while fritter tapped each session, which this hands' fritter would refuse.
     home = Home(root / "home")
     home.bin.mkdir(parents=True)
     shutil.copy2(fritter, home.bin / "fritter")
-    executable(home.shim, older(shim_script(home.bin / "fritter", home.wire)))
+    executable(home.shim, older(shim_script(home.bin / "fritter")))
     found = readiness.shim(home, f"{home.bin}")
     assert found == Missing(
         "claude shim out of date",
@@ -269,7 +269,7 @@ def test_another_homes_current_shim_is_ready_by_the_wire_it_names(root: Path, fr
     home, other = Home(root / "home"), Home(root / "other")
     other.bin.mkdir(parents=True)
     shutil.copy2(fritter, other.bin / "fritter")
-    executable(other.shim, shim_script(other.bin / "fritter", other.wire))
+    executable(other.shim, shim_script(other.bin / "fritter"))
     assert isinstance(readiness.shim(home, f"{other.bin}"), Ready)
 
 
@@ -1240,7 +1240,7 @@ def set_up(root: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, plugins: 
     home = Home(root / "home")
     home.bin.mkdir(parents=True)
     shutil.copy2(fritter, home.bin / "fritter")
-    executable(home.shim, shim_script(home.bin / "fritter", home.wire))
+    executable(home.shim, shim_script(home.bin / "fritter"))
     beating(home)
     laid_out(home)
     monkeypatch.setattr(readiness, "resolve", logged_in)

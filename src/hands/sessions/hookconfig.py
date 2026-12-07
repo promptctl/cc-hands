@@ -18,7 +18,6 @@ from hands.sessions import spool
 from hands.sessions.home import DEFAULT_HOME, HOME_VARIABLE
 from hands.sessions.payload import SESSION_ID_CHARACTERS
 from hands.sessions.transcript import CUSTOM_TITLE_FIELD, CUSTOM_TITLE_RECORD
-from hands.sessions.untap import TAPPED, untap_script
 
 # [LAW:single-enforcer] Claude Code kills a PermissionRequest hook after this many seconds. The hooks below declare
 # it. It is hands' own choice, a day, so that no answer by voice is ever hurried: hands puts no deadline of its own on a
@@ -144,8 +143,6 @@ def script() -> str:
         "hook": spool.HOOK,
         "unheard": spool.UNHEARD,
         "started": shlex.quote(json.dumps(started, separators=(",", ":"))),
-        "tapped": TAPPED,
-        "untap": untap_script(),
         "days": spool.KEPT_DAYS,
     }
     return _rendered(_SCRIPT, values)
@@ -288,11 +285,6 @@ fi
 case $event in
 SessionStart)
 	printf '{"hookSpecificOutput":%s%s}' @started@ "${told:+,$told}"
-	# A tapped session's shell commands are given back what its tap replaced, as they run outside it.
-	if [ -n "${CLAUDE_ENV_FILE-}" ] && @tapped@; then
-		cat >>"$CLAUDE_ENV_FILE" <<'UNTAP'
-@untap@UNTAP
-	fi
 	# Every file @days@ days unwritten goes, read by hands or not, so a machine where hands never runs keeps no session's
 	# events past a week of its going quiet (hands.sessions.spool.KEPT_DAYS); but the files a hands locks as it hears,
 	# which it may hold longer.

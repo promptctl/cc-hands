@@ -5,7 +5,6 @@ import asyncio
 import fcntl
 import json
 import os
-import subprocess
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -464,44 +463,8 @@ async def test_a_start_prunes_what_has_gone_a_week_unwritten(home: Home) -> None
     )
 
 
-TAP = "http://127.0.0.1:40000"
-TAPPED = {
-    "FRITTER_TAP": TAP,
-    "HTTPS_PROXY": TAP,
-    "https_proxy": TAP,
-    "HTTP_PROXY": TAP,
-    "http_proxy": TAP,
-    "NODE_EXTRA_CA_CERTS": "/tmp/fritter-1/trusted.pem",
-    "FRITTER_OUTER_HTTPS_PROXY": "http://corp:3128",
-}
-
-
-async def test_a_tapped_session_s_commands_run_with_what_its_tap_replaced_given_back(
-    home: Home, tmp_path: Path
-) -> None:
-    # Claude Code sources this file before each of the session's commands, in the session's environment.
-    commands = tmp_path / "sessionstart-hook-0.sh"
-    assert await run(home, START, {**TAPPED, "CLAUDE_ENV_FILE": str(commands)}) == (
-        0,
-        told(("hookSpecificOutput", STARTED)),
-        "",
-    )
-    ran = await asyncio.to_thread(
-        subprocess.run,
-        [
-            "/bin/sh",
-            "-c",
-            f'. {commands}; echo "$HTTPS_PROXY ${{http_proxy-unset}} ${{NODE_EXTRA_CA_CERTS-unset}} ${{FRITTER_TAP-unset}}"',
-        ],
-        env=TAPPED,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert ran.stdout == "http://corp:3128 unset unset unset\n"
-
-
-async def test_an_untapped_session_s_commands_are_given_nothing(home: Home, tmp_path: Path) -> None:
+async def test_a_session_s_commands_are_given_nothing_by_its_start_hook(home: Home, tmp_path: Path) -> None:
+    # The session's proxy is the user's own, and its commands keep it: nothing of hands' ever routes a session.
     commands = tmp_path / "sessionstart-hook-0.sh"
     given = {"HTTPS_PROXY": "http://corp:3128", "CLAUDE_ENV_FILE": str(commands)}
     assert await run(home, START, given) == (0, told(("hookSpecificOutput", STARTED)), "")

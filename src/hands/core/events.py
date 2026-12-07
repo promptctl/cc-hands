@@ -110,18 +110,6 @@ class Stopped:
 
 
 @dataclass(frozen=True)
-class Closed:
-    """The model ended a turn with a reply of text (stop_reason end_turn), as it came back on the wire: the turn's closing
-    reply, heard before Claude Code fires the Stop hook that carries it too.
-
-    Never made of a reply with no text, to which Claude Code answers by asking again: that turn goes on."""
-
-    session: SessionId
-    prompt: PromptId
-    closing: str
-
-
-@dataclass(frozen=True)
 class Interrupted:
     """The user stopped the turn at the keyboard, with Escape or Ctrl-C: no Stop hook fires for that, so it is read
     from the record Claude Code writes in the transcript instead."""
@@ -330,7 +318,6 @@ class Tick:
 Moving = (
     Prompted
     | Stopped
-    | Closed
     | Interrupted
     | CarriedOut
     | Taken

@@ -19,7 +19,7 @@ from hands.sessions.claudestate import STATE, Absent, State, unreadable
 from hands.sessions.claudestate import read as read_state
 from hands.sessions.files import Unread
 from hands.sessions.payload import Payload, Rejected
-from hands.sessions.untap import ROUTING
+from hands.sessions.proxyenv import ROUTING
 
 
 class Unstartable(Exception):

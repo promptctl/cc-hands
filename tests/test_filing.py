@@ -118,7 +118,6 @@ def test_a_line_that_is_no_json_object_is_counted_unreadable_and_one_of_a_kind_h
 ALWAYS_INFO = {
     "Typing",
     "TypingConfirmed",
-    "CopiesLost",
     "Transcribed",
     "ClipHeard",
     "Replied",

@@ -57,8 +57,8 @@ write, the session files kept from it, Claude Code's own status files, the JSONL
 process-liveness check, the audit log, and the wire proxy the brain reaches
 the API through, which passes every byte unchanged and reads a
 copy into `core.wire`'s typed events, one `Exchanged` audit line per request. The brain is
-given the proxy as its HTTPS proxy (`HTTPS_PROXY`, set in fritter's tap's mark so what the
-brain runs gets hands' own values back) and the proxy's trust file as `NODE_EXTRA_CA_CERTS`,
+given the proxy as its HTTPS proxy (`HTTPS_PROXY`, marked by `sessions/proxyenv.py` so what the
+brain starts gets hands' own values back) and the proxy's trust file as `NODE_EXTRA_CA_CERTS`,
 and no `ANTHROPIC_BASE_URL`: it reaches `https://api.anthropic.com` as Claude Code reaches
 Anthropic's own API, so it behaves first-party (its main turns carry `cc_prompt_id`). The proxy ends that TLS itself, inside hands' process, with a certificate
 for the API's host signed by an authority it mints as it starts (`sessions/authority.py`),
@@ -69,11 +69,9 @@ its outer proxy, unless its `no_proxy` names the host. Every request the proxy i
 Proxy-Authorization, which the brain sends from its proxy url's userinfo; hands' side questions post to the proxy's
 origin presenting it. The brain's MCP server and hooks' listener are on loopback, which its
 `NO_PROXY` names, so they are reached directly. `hands login` and the `claude auth status`
-the start asks run while no proxy may, in hands' environment as it stands. The
-working sessions' exchanges reach the same observer by another path, the tap
-(`sessions/tap.py`): each session's fritter is its proxy, forwards its requests to the API it
-still names, and copies each exchange to `<hands home>/wire.sock`, read into the same values, so a session
-never waits on the daemon and has no route through it. The one
+the start asks run while no proxy may, in hands' environment as it stands. Only the brain
+reaches the API through the proxy: a working session reaches it on its own, with nothing of hands' in its path or its
+environment, and fritter only types into it. The one
 listener joined to it (the brain's stage, with the keeper of the brain's context) routes
 each request: sent with the changes hands makes to it (none, hands' tail appended to its
 newest message, old tool results as one line each, a compaction's prompt replaced), or
@@ -661,8 +659,7 @@ whole timeout, and `SessionStart` cannot be an HTTP hook at all. A record the sc
 write at all is the hook's own failure, not a state of hands', and the session is told it
 as a `systemMessage` where its user reads what a hook says: as it starts, at each prompt,
 and at a permission dialog; never from an async hook, whose output goes to the model. At
-`SessionStart` the script prints the turn-end instruction (`hookconfig.OVERVIEW`), gives a tapped session's
-commands back what its tap replaced through `CLAUDE_ENV_FILE`, and prunes files in the
+`SessionStart` the script prints the turn-end instruction (`hookconfig.OVERVIEW`) and prunes files in the
 spool unwritten for a week (`spool.KEPT_DAYS`), so a machine whose hands never runs keeps
 no session's events past a week of its going quiet.
 
@@ -1121,7 +1118,7 @@ it, timed as the stage heard it on the wire. Each model round trip is the proxy'
 span inside the turn's (`span`), and reaches the collector as a `proxy.exchange` span under it: no second record of a
 round trip is kept. The brain's other requests in a turn, a subagent's or a fork's, and one hands held, are the turn's
 too, a side question hands forks from the brain's newest main turn among them. The router decides each exchange's span as it routes it,
-and an exchange made for no unit of work, a wrapped session's through the tap or the brain's outside a turn, is a
+and an exchange made for no unit of work, the brain's outside a turn, is a
 `proxy.exchange` span at the root of a trace of its own, saying its session, kind and path. A turn hands stopped mid-way
 still emits its event, cancelled, with what it had done.
 The event also says what was typed into the brain (`asked`), whether the user barged in on the turn (`interrupted`), how
@@ -1873,7 +1870,7 @@ and its newlines stay inside the prompt because fritter pastes it.
 the environment hands was started in, which is the user's: the brain's shell holds an environment hands made the
 brain's, without the user's credentials, so a session started from it would not be the user's. It runs hands' own
 `claude`, the shim in its bin, in a new window of the tmux session named for the folder, made when there is none, through
-`/bin/sh` that leaves out what fritter's tap and a Claude Code session give the processes they run, since a tmux server
+`/bin/sh` that leaves out the brain's route through hands' proxy and what a Claude Code session gives the processes it runs, since a tmux server
 already running gives a window its own environment, which holds a session's when the server was started inside one; the
 home the session reports to is given its window by name. It is launched trusting the folder's project MCP servers
 (`--settings` with `enableAllProjectMcpServers`), as the dialog's "use this and all future MCP servers" would, since that
@@ -2731,7 +2728,7 @@ long hands took to be ready. It says which run it is (`pid`, `restarted`, `after
 of the `previous_indicator`: ended, killed, exited on its own, or reaped already),
 which settings won (the file, the collector, the backend, server,
 model, and account, the voice), and what the run listens on (the hook socket, the proxy
-and its upstream, the tap, the display route), each added as the step that learns it is
+and its upstream, the display route), each added as the step that learns it is
 taken, so a start that ended first says how far it got; the display's is the address it
 was bound on. It says how big hands was as it ended (`footprint_mb`); the models that load after
 it say theirs on their own loads' events. No one body runs a start, so its event is emitted as it ends (`wide.ended`)

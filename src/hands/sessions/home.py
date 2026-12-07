@@ -14,11 +14,6 @@ class Home:
     root: Path
 
     @property
-    def wire(self) -> Path:
-        """Where each wrapped session's fritter sends a copy of every exchange the session has with the API."""
-        return self.root / "wire.sock"
-
-    @property
     def trust(self) -> Path:
         """The certificates the brain trusts, hands' proxy's authority among them, written by the daemon's proxy as it
         starts (`hands.sessions.authority`)."""

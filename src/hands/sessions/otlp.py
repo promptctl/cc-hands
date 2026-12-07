@@ -38,7 +38,6 @@ from hands.core.wire import (
     Garbled,
     Reached,
     Synthetic,
-    Uncopied,
     Unfinished,
     Unkept,
     Unreached,
@@ -67,8 +66,8 @@ _STATUS: Mapping[Outcome, int] = {"cancelled": 0, "ok": 1, "failed": 2}
 _INTERNAL = 1
 # OTLP's SeverityNumber of each audit level: INFO, WARN, and ERROR.
 _SEVERITY: Mapping[Level, int] = {"info": 9, "warning": 13, "error": 17}
-# Straight to the address the settings name, past every proxy: the environment's, which in a session fritter taps is the
-# tap (hands.sessions.untap), and the system's.
+# Straight to the address the settings name, past every proxy: the environment's, which in a hands started from the
+# brain's shell is hands' own (hands.sessions.proxyenv), and the system's.
 _DIRECT = build_opener(ProxyHandler({}))
 
 
@@ -207,11 +206,7 @@ def traced(entry: Entry) -> WideEvent | None:
 def _reply_end(sent_at: float, reply: Ending) -> tuple[float, str | None, Mapping[str, Fact]]:
     """When a request's reply ended, what it failed of where it did, and what it says of the reply."""
     match reply:
-        case (
-            Unreached(error=error, failed_at=at)
-            | Uncopied(reason=error, lost_at=at)
-            | Unfinished(reason=error, stopped_at=at)
-        ):
+        case Unreached(error=error, failed_at=at) | Unfinished(reason=error, stopped_at=at):
             return at, error, {}
         case Synthetic(written=written, answered_at=at):
             return at, None, _said(written)

@@ -53,7 +53,7 @@ def _reads(
 def _stale_shim(home: Home) -> None:
     # As an older hands wrote it: without what this one writes into it.
     home.bin.mkdir(parents=True, exist_ok=True)
-    home.shim.write_text(wrapper.shim_script(home.fritter, home.wire).replace("export DISABLE_AUTOUPDATER=1\n", ""))
+    home.shim.write_text(wrapper.shim_script(home.fritter).replace("export DISABLE_AUTOUPDATER=1\n", ""))
 
 
 def _unpinned(home: Home, _monkeypatch: pytest.MonkeyPatch) -> None:
@@ -93,7 +93,7 @@ def _dangling_fritter(home: Home) -> None:
 
 def _unreadable_shim(home: Home) -> None:
     home.bin.mkdir(parents=True, exist_ok=True)
-    home.shim.write_text(wrapper.shim_script(home.fritter, home.wire))
+    home.shim.write_text(wrapper.shim_script(home.fritter))
     _unreadable(home.shim)
 
 

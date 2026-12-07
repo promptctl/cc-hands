@@ -71037,13 +71037,6 @@
       "severity": "error"
     },
     {
-      "column": 17,
-      "path": "tests/test_untap.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `CompletedProcess[bytes]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
       "column": 80,
       "path": "tests/test_update.py",
       "name": "unused-parameter",

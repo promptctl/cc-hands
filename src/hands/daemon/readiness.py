@@ -313,7 +313,7 @@ def plugin_environment(home: Home, caller: Mapping[str, str]) -> dict[str, str]:
     brain = "CLAUDE_CONFIG_DIR" in caller and config_dir(caller, Path.cwd()) == Path(os.path.realpath(home.brain))
     return {
         **{name: value for name, value in caller.items() if not (brain and name == "CLAUDE_CONFIG_DIR")},
-        **wrapper.EVERY_RUN,
+        **wrapper.UPDATER_OFF,
     }
 
 

@@ -414,20 +414,9 @@ this hands carries, or on a shim that is not the one it writes, and `hands check
 when the copy, or the shim, is not the one this hands would install. A session started
 before the shim stays unreachable until it ends.
 
-A session under fritter reaches the API through its own fritter, which is the session's
-proxy: the session still names the API it would have used, fritter answers its
-connections to that API's host with a certificate of its own that only the session is
-given to trust, forwards each request on, and sends hands a copy of the exchange, so the
-audit log holds every request each session makes, under its session id. Every other
-connection goes through fritter unopened. Because the session still names Anthropic's
-API, Claude Code keeps all it keeps for it, Remote Control included. The session never
-waits on hands: with hands stopped, its requests go through as before, and the copies it
-could not hand over are counted in the next one hands takes. The session's shell
-commands, and any `claude` started from it, run with the proxy the session had before
-fritter. A firewall that asks per program, such as Little Snitch, sees the session's
-connections as fritter's and holds each one until it is answered: allow
-`~/.hands/bin/fritter` out, and again after `install-fritter` copies a new one, which
-happens only when hands itself is a new build.
+fritter only types into a session. The session reaches the API on its own, as it would
+without the shim, and it and every command it runs keep the proxy and certificates your
+terminal gave them: nothing of hands' or fritter's is in their path.
 
 The hooks are on whether or not hands is running. While hands is stopped, has never
 run, or is still starting, they cost a session nothing: no hook error, and a permission

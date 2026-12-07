@@ -42,7 +42,6 @@ from hands.core.effects import (
     Type,
     Typed,
     Unbaselined,
-    Unclosed,
     Unfiled,
     Unmatched,
     Unregistered,
@@ -681,11 +680,6 @@ def _audited(record: AuditRecord) -> tuple[str, str]:
             return (
                 "INFO",
                 f"Stop of turn {prompt} in session {session} ended nothing: its turn was told, or no record read through it names its id",
-            )
-        case Unclosed(session=session, prompt=prompt):
-            return (
-                "INFO",
-                f"reply closing turn {prompt} in session {session} on the wire ended nothing: its turn was told, or its session is in no turn by that id",
             )
         case Holding(session=session, prompt=prompt):
             return "DEBUG", f"Stop of turn {prompt} in session {session} is held until a record names its id"

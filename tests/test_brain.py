@@ -57,6 +57,7 @@ from hands.brain.process import (
     INTERRUPT_SECONDS,
     KEYBINDINGS,
     NOBODY,
+    REQUEST_CLASS,
     SLIM,
     STOPPED,
     SUBMIT,
@@ -130,12 +131,12 @@ from hands.sessions.kernel import KERNEL
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.proxy import Wire
+from hands.sessions.proxyenv import ROUTING, restored
 from hands.sessions.pseudoterminal import STOP_SECONDS, Pseudoterminals
 from hands.sessions.startsession import SESSION_GIVEN
 from hands.sessions.summaries import Summaries
 from hands.sessions.terminals import Terminals
 from hands.sessions.tmux import found_in
-from hands.sessions.untap import ROUTING, untapped
 from hands.sessions.waitstatus import Exited, Signalled
 from hands.sessions.wide import Fact, WideEvent, begun, here, root, unit, within
 from hands.sessions.wrapper import MARK
@@ -610,7 +611,8 @@ def test_a_claude_code_reached_directly_reaches_the_api_as_hands_environment_doe
         "PATH": "/bin",
         **corporate,
         **SLIM,
-        **wrapper.EVERY_RUN,
+        **wrapper.UPDATER_OFF,
+        **REQUEST_CLASS,
         "CLAUDE_CONFIG_DIR": str(tmp_path / "brain"),
     }
 
@@ -834,37 +836,39 @@ def test_the_brain_is_interactive_on_its_own_setup_beside_hands_server_and_its_o
             "ANTHROPIC_BASE_URL": "http://elsewhere",
             # A provider other than Anthropic's API is the brain's settings' to choose, never the shell hands was started in.
             "CLAUDE_CODE_USE_BEDROCK": "1",
-            # A daemon started inside a tapped session inherits the session's tap; the brain is not that session.
-            "FRITTER_TAP": "http://127.0.0.1:40000",
+            # A daemon started from a brain's shell inherits that brain's route through hands' proxy; this brain is not
+            # that one.
+            "PROXIED_THROUGH": "http://127.0.0.1:40000",
             "HTTPS_PROXY": "http://127.0.0.1:40000",
-            "NODE_EXTRA_CA_CERTS": "/tmp/fritter-1/trusted.pem",
-            "FRITTER_OUTER_HTTPS_PROXY": "http://corp:3128",
+            "NODE_EXTRA_CA_CERTS": "/tmp/hands-1/trusted.pem",
+            "PROXIED_OUTER_HTTPS_PROXY": "http://corp:3128",
             # What started hands is never what starts the brain.
             "CLAUDE_CODE_ENTRYPOINT": "cli",
         },
     )
     # It reaches the API as Claude Code reaches Anthropic's own, at no base URL: hands' proxy is its proxy for every host
-    # but loopback's, where hands serves it, and the proxy's authority is among what it trusts. Set in the tap's mark, the
-    # values hands' environment held before are kept beside them for what the brain runs.
-    tapped = dict.fromkeys(("FRITTER_TAP", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"), THROUGH.url)
+    # but loopback's, where hands serves it, and the proxy's authority is among what it trusts. Marked, the values hands'
+    # environment held before are kept beside them for what the brain starts.
+    routed = dict.fromkeys(("PROXIED_THROUGH", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"), THROUGH.url)
     exempt = {
         "NO_PROXY": loopback.HOST,
         "no_proxy": loopback.HOST,
         "NODE_EXTRA_CA_CERTS": str(THROUGH.trust),
-        "FRITTER_OUTER_HTTPS_PROXY": "http://corp:3128",
+        "PROXIED_OUTER_HTTPS_PROXY": "http://corp:3128",
     }
     assert env == {
         "PATH": "/bin",
         "HOME": "/home/u",
         "FIRECRAWL_API_KEY": "fc",
-        **tapped,
+        **routed,
         **exempt,
         **SLIM,
-        **wrapper.EVERY_RUN,
+        **wrapper.UPDATER_OFF,
+        **REQUEST_CLASS,
         "CLAUDE_CONFIG_DIR": str(tmp_path / "brain"),
     }
-    # What the brain runs is given hands' own environment's way to the world back, as fritter's untap gives it.
-    assert {name: value for name, value in untapped(env).items() if name in ROUTING} == {
+    # What the brain starts is given hands' own environment's way to the world back.
+    assert {name: value for name, value in restored(env).items() if name in ROUTING} == {
         "HTTPS_PROXY": "http://corp:3128"
     }
     # The account's claude.ai connectors stay out of every request, whatever the brain's own setup names.
