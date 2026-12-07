@@ -6,6 +6,7 @@ import asyncio
 import fcntl
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from hands.sessions.membership import read_membership, write_membership
 from hands.sessions.names import Due, NameGiven, Names, NameUnread, NameWithheld
 from hands.sessions.registry import Sessions
 from hands.sessions.spool import ASKING, HEARING, title, write_position
+from hands.sessions.spoolreader import Read
 from hands.sessions.transcript import Held
 from hands.sessions.wide import Fact, WideEvent
 from hands.virtualclock import VirtualClock
@@ -477,6 +479,51 @@ async def test_a_hands_starting_while_a_hook_asks_whether_one_hears_waits_out_th
     asking.done()
     await started
     assert heard.is_set()
+
+
+def held_elsewhere(path: Path) -> bool:
+    """Whether another open of the file holds its exclusive lock: whether a hook asking now would wait."""
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    else:
+        return False
+    finally:
+        os.close(descriptor)
+
+
+async def test_no_hook_can_ask_a_hands_until_what_the_spool_held_is_folded_so_every_request_after_is_heard_live(
+    tmp_path: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = Home(tmp_path)
+    _ = spool(home, START)
+    folding, folded = asyncio.Event(), asyncio.Event()
+    fold = hearing_module.catch_up
+
+    async def gated(spool: Path, past: Callable[[Read, float], None]) -> dict[Path, Position]:
+        folding.set()
+        await folded.wait()
+        return await fold(spool, past)
+
+    monkeypatch.setattr(hearing_module, "catch_up", gated)
+    async with asyncio.TaskGroup() as group:
+        _ = group.create_task(_listened(home, sessions))
+        await folding.wait()
+        # A hook asking as hands folds what the spool held waits, so its request cannot be folded as past.
+        assert held_elsewhere(home.spool / ASKING)
+        folded.set()
+
+
+async def _listened(home: Home, sessions: Sessions) -> None:
+    async with listening(home, sessions) as heard:
+        # Caught up: a hook asks now, and finds this hands.
+        assert not held_elsewhere(home.spool / ASKING)
+        waiting = await heard.hook(ASK)
+        assert waiting is not None
+        [listing] = sessions.live()
+        assert listing.session.dialogs
 
 
 async def test_a_hook_a_hands_that_died_left_waiting_is_let_go_as_the_next_one_begins(

@@ -94,7 +94,7 @@ class Hearing:
                 except Rejected as error:
                     # [LAW:no-silent-failure] a hook that names no session hands can keep is said, and passed.
                     fail(f"a spooled hook from before hands started names no session hands can keep: {error}")
-                # A hook still waiting on it was let go as this hearing began (`_let_go_earlier`).
+                # A hook still waiting on it is let go as catching up ends (`_let_go_earlier`).
 
     async def live(self, read: Read, written_at: float) -> None:
         """A line spooled as its hook ran, heard to the end before the session's next."""
@@ -287,25 +287,32 @@ async def _hear(home: Home, hearing: Hearing, caught_up: asyncio.Event) -> None:
     # [LAW:single-enforcer] the hearing lock, held for as long as this hears the spool and let go by the kernel however
     # it ends, is what a PermissionRequest hook asks to know whether anything will answer it. Hooks ask one at a time
     # under the asking lock (hands.sessions.hookconfig.script), and it is under that lock that this takes the hearing
-    # lock: with no hook asking, the hearing lock held is another hands'. And no hook has asked this one yet, so every
-    # hook waiting in the spool waits on an earlier hands, which can never answer it: each is let go here.
+    # lock: with no hook asking, the hearing lock held is another hands'. The asking lock is held on through catching up
+    # (`_heard_while_locked`), so a hook first finds this hands as what it has not heard yet is all live.
     asking = await _taken(home.spool / ASKING)
     try:
-        hearing_lock = os.open(home.spool / HEARING, os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            fcntl.flock(hearing_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            let_go = await asyncio.to_thread(_let_go_earlier, home.spool)
-        except BaseException as error:
-            os.close(hearing_lock)
-            if isinstance(error, BlockingIOError):
-                raise SpoolHeard(f"another hands hears {home.spool} already") from error
-            raise
-    finally:
+        hearing_lock = _hearing_taken(home.spool)
+    except BaseException:
         os.close(asking)
+        raise
     try:
-        await _heard_while_locked(home, hearing, caught_up, let_go)
+        await _heard_while_locked(home, hearing, caught_up, asking)
     finally:
         os.close(hearing_lock)
+
+
+def _hearing_taken(spool: Path) -> int:
+    """A descriptor of the spool's hearing lock, holding it; SpoolHeard where another hands holds it."""
+    hearing_lock = os.open(spool / HEARING, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(hearing_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as error:
+        os.close(hearing_lock)
+        raise SpoolHeard(f"another hands hears {spool} already") from error
+    except BaseException:
+        os.close(hearing_lock)
+        raise
+    return hearing_lock
 
 
 def _let_go_earlier(spool: Path) -> int:
@@ -344,16 +351,28 @@ def _released(taking: asyncio.Future[int]) -> None:
         os.close(taking.result())
 
 
-async def _heard_while_locked(home: Home, hearing: Hearing, caught_up: asyncio.Event, let_go: int) -> None:
-    withdraw_titles(home.spool)
-    # [LAW:no-ambient-temporal-coupling] watching before the spool is first read, so nothing appended between goes unseen.
-    changes = DirectoryChanges(home.spool)
+async def _heard_while_locked(home: Home, hearing: Hearing, caught_up: asyncio.Event, asking: int) -> None:
+    """Hear the spool, the asking lock held until what it held as this began is folded, and closed then."""
     try:
-        # [LAW:nothing-unseen] one event for catching up: how much was folded, and what of it could not be.
-        with unit("spool.caught_up", hearing.record, begun(hearing.clock), _CAUGHT_UP):
-            count(let_go=let_go)
-            positions = await catch_up(home.spool, hearing.past)
-            annotate(files=len(positions))
+        withdraw_titles(home.spool)
+        # [LAW:no-ambient-temporal-coupling] watching before the spool is first read, so nothing appended between goes
+        # unseen.
+        changes = DirectoryChanges(home.spool)
+    except BaseException:
+        os.close(asking)
+        raise
+    try:
+        try:
+            # [LAW:nothing-unseen] one event for catching up: how much was folded, and what of it could not be.
+            with unit("spool.caught_up", hearing.record, begun(hearing.clock), _CAUGHT_UP):
+                positions = await catch_up(home.spool, hearing.past)
+                # [LAW:no-ambient-temporal-coupling] no hook has asked this hands yet, as it holds the asking lock, so
+                # every hook waiting in the spool waits on an earlier one, which can never answer it: each is let go.
+                count(let_go=await asyncio.to_thread(_let_go_earlier, home.spool))
+                annotate(files=len(positions))
+        finally:
+            # Past ends here: a hook that asks from now on finds this hands, and its request is heard live.
+            os.close(asking)
         caught_up.set()
         await follow(home.spool, changes, positions, hearing.live, hearing.ended)
     finally:

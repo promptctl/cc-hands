@@ -6714,7 +6714,7 @@
       "severity": "error"
     },
     {
-      "column": 36,
+      "column": 44,
       "path": "src/hands/sessions/hearing.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
@@ -41886,6 +41886,55 @@
       "path": "tests/test_hearing.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 12,
+      "path": "tests/test_hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of `fold` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "tests/test_hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `catch_up` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "tests/test_hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 53,
+      "path": "tests/test_hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "tests/test_hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "tests/test_hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "tests/test_hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `hook` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

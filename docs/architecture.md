@@ -730,10 +730,11 @@ it has stacked, in the order asked (`Session.dialogs`), and each waits for its o
 that the request is gone rather than that it went through; an answer that finds the FIFO without a reader is lost the
 same way. That is how a keyboard refusal arrives: answering No or Esc at the dialog fires no post-tool hook and no
 `Stop`, but Claude Code aborts the turn, which kills the waiting hook. A request spooled while hands was down is past:
-its dialog has stood alone since. Every hook waiting as hands starts waits on an earlier hands, one that was down or
-died holding it, and is let go as hands starts: hooks ask whether a hands hears one at a time, each under the lock on
-`.asking`, and hands takes its lock on `.hearing` under that lock too, so no hook has asked it yet, and a `.hearing` it
-finds held is another hands', which it refuses to hear beside. A permission
+its dialog has stood alone since. Hooks ask whether a hands hears one at a time, each under the lock on `.asking`, and
+hands takes its lock on `.hearing` under that lock too, so a `.hearing` it finds held is another hands', which it
+refuses to hear beside. It holds `.asking` on until it has caught up, so no hook asks it before past ends: every hook
+still waiting then waits on an earlier hands, one that was down or died holding it, and is let go, and every request
+after is heard live. A permission
 request from a session the daemon has not heard of joins the session first, so it is
 asked aloud like any other.
 
