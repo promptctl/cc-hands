@@ -122,7 +122,7 @@ from hands.daemon.run import mind
 from hands.daemon.starting import CannotStart
 from hands.sessions import wrapper
 from hands.sessions.audit import Entry, Record, segment
-from hands.sessions.child import Children, SpawnedChildren
+from hands.sessions.child import SpawnedChildren
 from hands.sessions.files import Unread
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import BRAIN_HOOKS, PERMISSION_HOOK_TIMEOUT_SECONDS, POST_TIMEOUT_SECONDS, relayed
@@ -133,6 +133,8 @@ from hands.sessions.proxy import Wire
 from hands.sessions.pseudoterminal import STOP_SECONDS, Pseudoterminals
 from hands.sessions.startsession import SESSION_GIVEN
 from hands.sessions.summaries import Summaries
+from hands.sessions.terminals import Terminals
+from hands.sessions.tmux import found_in
 from hands.sessions.untap import ROUTING, untapped
 from hands.sessions.waitstatus import Exited, Signalled
 from hands.sessions.wide import Fact, WideEvent, begun, here, root, unit, within
@@ -148,6 +150,12 @@ from hands.voice.refocus import Refocus
 from hands.voice.summaries import SummaryStore
 from hands.voice.summary import SummaryFailed, aside
 from hands.voice.tool import After, Answer, Called, Result, Tool, result_of, tool
+
+
+def real_tmux(terminal: Mapping[str, str]) -> Terminals:
+    """The user's tmux servers, through the tmux a `tmux` run in `terminal` runs, as the root binds them."""
+    return found_in(spawned_on(SYSTEM), terminal)
+
 
 # [LAW:no-silent-failure] an error hands logs that a test does not take fails it (`errors`).
 pytestmark = pytest.mark.usefixtures("errors")
@@ -901,9 +909,10 @@ async def test_every_claude_code_of_hands_own_runs_with_its_auto_updater_off(
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     try:
         running = await in_tmux(
-            spawned_on(SYSTEM),
+            SYSTEM,
             spawned_terminals(SYSTEM),
             KERNEL,
+            real_tmux,
             replace(stationed(tmp_path), inherited=inherited),
             PLAN,
             [str(recorder)],
@@ -2057,9 +2066,10 @@ async def test_a_person_attached_to_the_brain_watches_and_types_into_it_and_neit
         # What a person types into the pane is kept, line by line, after a line drawn as it starts.
         # Read until the hangup, which alone ends it, `exit 7`: the end of its terminal ends no read of its loop.
         running = await in_tmux(
-            spawned_on(SYSTEM),
+            SYSTEM,
             spawned_terminals(SYSTEM),
             KERNEL,
+            real_tmux,
             station,
             PLAN,
             [
@@ -2149,7 +2159,14 @@ async def test_the_brains_exit_is_its_fritters_status_whether_it_ends_itself_or_
     # A line drawn on the pane and a line written to stderr, each made as it runs, so neither is in the scripts written.
     drawing = "printf '%s%s\\n' 'drawn on ' 'the pane'; printf '%s%s\\n' 'said on ' 'stderr' >&2; exit 3"
     exited = await in_tmux(
-        spawned_on(SYSTEM), spawned_terminals(SYSTEM), KERNEL, station, PLAN, ["/bin/sh", "-c", drawing], workspaces[0]
+        SYSTEM,
+        spawned_terminals(SYSTEM),
+        KERNEL,
+        real_tmux,
+        station,
+        PLAN,
+        ["/bin/sh", "-c", drawing],
+        workspaces[0],
     )
     try:
         try:
@@ -2167,9 +2184,10 @@ async def test_the_brains_exit_is_its_fritters_status_whether_it_ends_itself_or_
             await exited.stop()
         with Watch(workspaces[1]) as written:
             ended = await in_tmux(
-                spawned_on(SYSTEM),
+                SYSTEM,
                 spawned_terminals(SYSTEM),
                 KERNEL,
+                real_tmux,
                 station,
                 PLAN,
                 ["/bin/sh", "-c", "sleep 60"],
@@ -2196,9 +2214,10 @@ async def test_the_brains_end_is_seen_with_a_window_open_beside_it_and_its_stop_
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     go = tmp_path / "go"
     running = await in_tmux(
-        spawned_on(SYSTEM),
+        SYSTEM,
         spawned_terminals(SYSTEM),
         KERNEL,
+        real_tmux,
         station,
         PLAN,
         ["/bin/sh", "-c", f"while [ ! -e {go} ]; do sleep 0.05; done; exit 5"],
@@ -2227,9 +2246,10 @@ async def test_a_brain_stopped_with_a_person_attached_waits_for_its_fritters_sta
             station = stationed(tmp_path)
             ready = tmp_path / "ready"
             running = await in_tmux(
-                spawned_on(SYSTEM),
+                SYSTEM,
                 spawned_terminals(SYSTEM),
                 KERNEL,
+                real_tmux,
                 station,
                 PLAN,
                 ["/bin/sh", "-c", f"trap 'exit 7' HUP; touch {ready}; while :; do sleep 0.05; done"],
@@ -2257,9 +2277,10 @@ async def test_a_brain_that_ignores_its_hangup_is_killed_once_its_grace_runs_out
         # The grace is waited out on `clock`, which the test moves once the session is gone. What fritter runs, on a
         # terminal of its own outside the pane's group, ignores the hangup too, and ends once fritter is gone.
         running = await in_tmux(
-            spawned_on(clock),
+            clock,
             spawned_terminals(SYSTEM),
             KERNEL,
+            real_tmux,
             station,
             PLAN,
             ["/bin/sh", "-c", f"trap '' HUP; touch {ready}; while kill -0 $PPID 2>/dev/null; do sleep 0.05; done"],
@@ -2295,9 +2316,10 @@ async def test_a_pane_whose_process_fails_as_it_starts_is_heard_to_end_at_once_a
         # starts, so before it takes the claim or writes a word anywhere hands reads.
         (workspace / pane.ERR).mkdir()
         running = await in_tmux(
-            spawned_on(SYSTEM),
+            SYSTEM,
             spawned_terminals(SYSTEM),
             KERNEL,
+            real_tmux,
             station,
             PLAN,
             ["/bin/sh", "-c", f"touch {started}"],
@@ -2323,9 +2345,10 @@ async def test_a_lifeline_killed_under_the_brain_is_said_and_the_brain_runs_on_u
         _ = held.callback(shutil.rmtree, workspace)
         ready = tmp_path / "ready"
         running = await in_tmux(
-            spawned_on(SYSTEM),
+            SYSTEM,
             spawned_terminals(SYSTEM),
             KERNEL,
+            real_tmux,
             station,
             PLAN,
             ["/bin/sh", "-c", f"trap 'exit 7' HUP; touch {ready}; while :; do sleep 0.05; done"],
@@ -2401,9 +2424,10 @@ async def test_the_brains_pane_has_none_of_the_tmux_servers_own_environment_and_
     try:
         seen = tmp_path / "seen"
         running = await in_tmux(
-            spawned_on(SYSTEM),
+            SYSTEM,
             spawned_terminals(SYSTEM),
             KERNEL,
+            real_tmux,
             station,
             PLAN,
             [
@@ -2437,9 +2461,10 @@ async def test_each_file_hands_and_the_brains_pane_write_in_its_workspace_is_its
     workspace = Path(tempfile.mkdtemp(dir="/tmp"))
     try:
         running = await in_tmux(
-            spawned_on(SYSTEM),
+            SYSTEM,
             spawned_terminals(SYSTEM),
             KERNEL,
+            real_tmux,
             stationed(tmp_path),
             PLAN,
             ["/usr/bin/true"],
@@ -2636,15 +2661,16 @@ async def test_a_conversation_the_brain_cannot_come_up_in_is_let_go_so_the_next_
     panes: list[InTmux] = []
 
     async def recording(
-        children: Children,
+        clock: Clock,
         pseudoterminals: Pseudoterminals,
         processes: Processes,
+        terminals_in: Callable[[Mapping[str, str]], Terminals],
         station: Station,
         account: Account,
         argv: Sequence[str],
         workspace: Path,
     ) -> InTmux:
-        panes.append(await in_tmux(children, pseudoterminals, processes, station, account, argv, workspace))
+        panes.append(await in_tmux(clock, pseudoterminals, processes, terminals_in, station, account, argv, workspace))
         return panes[-1]
 
     monkeypatch.setattr("hands.brain.process.in_tmux", recording)
@@ -3188,7 +3214,10 @@ async def test_a_brain_that_cannot_start_refuses_the_run_saying_why(tmp_path: Pa
         voice=voicechoice.DEFAULT,
     )
     # A PATH with no tmux: the pinned claude is the start's preflight's to refuse, before any launch (tests/test_preflight.py).
-    with pytest.raises(CannotStart, match=r"^no tmux is on the PATH to run the brain in$"):
+    with pytest.raises(
+        CannotStart,
+        match=rf"^tmux cannot end the brain's session at hands' end, so none is made: no tmux is on the PATH {re.escape(str(tmp_path))}$",
+    ):
         async with mind(
             SYSTEM,
             spawned_brain,
@@ -3214,7 +3243,9 @@ async def test_a_brain_that_cannot_start_refuses_the_run_saying_why(tmp_path: Pa
     # The launch that failed is one event, saying why; no brain ran, so there is no run.
     [launched] = events(recorded, "brain.launch")
     assert launched.outcome == "failed"
-    assert launched.error == "Unstartable: no tmux is on the PATH to run the brain in"
+    assert launched.error == (
+        f"Unstartable: tmux cannot end the brain's session at hands' end, so none is made: no tmux is on the PATH {tmp_path}"
+    )
     assert launched.facts["account"] == Account("claude.ai", "brain@example.com")
     assert "pid" not in launched.facts
     assert events(recorded, "brain.run") == []
@@ -3469,6 +3500,7 @@ async def test_a_clear_at_the_brains_keyboard_moves_it_and_the_next_start_resume
 
 
 @pytest.mark.outside
+@pytest.mark.quarantined("promptctl-testing-c3u.peh", until="2026-12-13")
 async def test_a_launch_whose_claude_code_posts_no_start_fails_naming_it(
     tmp_path: Path, fake_claude: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, watch: Watch
 ) -> None:

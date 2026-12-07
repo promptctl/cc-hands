@@ -4,13 +4,15 @@ the clients attached to it (`Terminals`), and the fritters that wrapped sessions
 every other module is handed the interface."""
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
 from hands.core.effects import Fritter, Input, Type
 from hands.core.tmux import Pane, Server, Unanswered
+from hands.sessions.child import Children
+from hands.sessions.processes import Pid
 from hands.sessions.waitstatus import Exited, Signalled
 
 
@@ -31,7 +33,7 @@ class Opened:
     made: bool
     socket: Path
     pane: str
-    pid: int
+    pid: Pid
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,26 @@ class Unopened:
     """tmux answered that it opened no window, and why."""
 
     reason: str
+
+
+@dataclass(frozen=True)
+class Unkept:
+    """A session tmux made (`Terminals.make`), its window `opened` and running, whose server will not keep it with no
+    client attached, or did not say whether it will: why."""
+
+    opened: Opened
+    reason: str
+
+
+@dataclass(frozen=True)
+class Unended:
+    """Why a session may be left: tmux, asked to end it, did not say it had; or there is no tmux to end it."""
+
+    reason: str
+
+
+# A session ended by its name, or none there by that name to end.
+type SessionEnd = Literal["ended", "none"]
 
 
 @dataclass(frozen=True)
@@ -83,6 +105,11 @@ class Terminals(Protocol):
         tmux's notice that it is dead, which takes a line of what its program drew off the screen (tmux 3.8)."""
         ...
 
+    async def styled(self, socket: Path, pane: str) -> str | Unanswered:
+        """What pane `pane` of the server at `socket` shows now, as `shown` says it, with the attributes each character is
+        drawn in kept as SGR: what tells Claude Code's dim placeholder from words (hands.core.screen)."""
+        ...
+
     async def state(self, socket: Path, pane: str) -> PaneState | Unanswered:
         """Whether pane `pane` of the server at `socket` still runs its process, and how a dead one's ended."""
         ...
@@ -101,10 +128,42 @@ class Terminals(Protocol):
         Unanswered where tmux gave no answer, so a window may have opened."""
         ...
 
+    async def make(
+        self,
+        session: str,
+        folder: Path,
+        command: Sequence[str],
+        environment: Mapping[str, str],
+        columns: int,
+        rows: int,
+    ) -> Opened | Unkept | Unopened | Unanswered:
+        """Make tmux session `session`, `columns` by `rows`, its one window in `folder` running `command`, in the server
+        `open` reaches in `environment`, kept with no client attached and its window closed as `command` ends, whatever
+        the user's own tmux.conf says. Unopened where tmux made none, as where a session by that name is there already;
+        Unkept where its server exits once no client is attached, or did not say whether it does; Unanswered where tmux
+        gave no answer, so it may have made it."""
+        ...
+
+    async def end(self, session: str, environment: Mapping[str, str]) -> SessionEnd | Unended:
+        """End tmux session `session`, and no other whose name it begins, in the server `open` reaches in `environment`:
+        "none" where that server holds none so named, or none listens."""
+        ...
+
+    def ending(self, session: str) -> tuple[str, ...] | Unended:
+        """The command that ends `session` as `end` does, for a process run in the same environment to run where nothing
+        is left to wait on its answer: the brain's lifeline runs it at hands' end (hands.brain.lifeline). Unended where
+        no tmux is there to run."""
+        ...
+
     async def type(self, pane: Pane, input: Input) -> None:
         """Type `input` into `pane` as someone at its keyboard would. Raises Untyped saying why nothing was typed, or
         Unconfirmed where tmux gave no answer, so it may have been."""
         ...
+
+
+# The user's tmux servers, asked through `Children` with the tmux a `tmux` run in an environment runs: what a composition
+# root binds.
+type TerminalsOn = Callable[[Children, Mapping[str, str]], Terminals]
 
 
 class Fritters(Protocol):

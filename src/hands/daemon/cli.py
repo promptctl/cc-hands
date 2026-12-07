@@ -54,7 +54,7 @@ from hands.sessions.otlp import Exports, exporting
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Pid, Processes, parse_pid
 from hands.sessions.pseudoterminal import PseudoterminalsOn, SpawnedPseudoterminals
-from hands.sessions.terminals import Terminals
+from hands.sessions.terminals import Terminals, TerminalsOn
 from hands.tasks import cancel_and_wait
 from hands.threads import off_loop
 from hands.visible import VISIBLE
@@ -256,6 +256,7 @@ class Parties:
     machine: configdir.Machine
     children_on: ChildrenOn
     pseudoterminals_on: PseudoterminalsOn
+    terminals_on: TerminalsOn
     listen: Listen
 
 
@@ -268,6 +269,7 @@ def parties_on(machine: configdir.Machine) -> Parties:
         machine=machine,
         children_on=SpawnedChildren,
         pseudoterminals_on=spawned_pseudoterminals,
+        terminals_on=tmux.found_in,
         listen=listen_on_loopback,
     )
 
@@ -280,7 +282,7 @@ def entry() -> int:
 
 
 def brain_start(parties: Parties) -> "BrainStart":
-    """[LAW:one-source-of-truth] the brain's start, as every run binds it: on the children and the pseudo-terminals
+    """[LAW:one-source-of-truth] the brain's start, as every run binds it: on the children, pseudo-terminals and tmux servers
     `parties` make for it, on the clock and record of the unit that starts it, and on their processes and hook listener."""
     # Imported here, so that `hands status` answers without loading Pipecat.
     from hands.brain import process
@@ -289,6 +291,7 @@ def brain_start(parties: Parties) -> "BrainStart":
         process.start,
         children_on=parties.children_on,
         pseudoterminals_on=parties.pseudoterminals_on,
+        terminals_on=parties.terminals_on,
         processes=parties.processes,
         listen=parties.listen,
     )
@@ -750,7 +753,9 @@ def dispatch(
         case "check":
             from hands.voice import eventtap
 
-            return check(children, processes, home, pin, machine, eventtap.granted(), arguments.verbose)
+            return check(
+                children, processes, parties.terminals_on, home, pin, machine, eventtap.granted(), arguments.verbose
+            )
         case "log":
             return tail_log(clock, home, arguments.lines)
         case "file-tickets":
@@ -1116,9 +1121,10 @@ def loaded(
     # its terminals, its screen and its configure are built on here, and the run itself runs on. The brain's start makes
     # its own on the same clock and record, as `mind` hands it them.
     children = parties.children_on(clock, record)
-    # [LAW:effects-at-boundaries] the run's one adapter of the user's tmux servers, found on the run's PATH once; its
+    # [LAW:effects-at-boundaries] the run's adapter of the user's tmux servers, on its children, through the tmux the run's
+    # environment runs, found once; the brain's start makes its own with `terminals_on`, on the children it makes. Its
     # fritters' and the Mac's screen's are built with the run.
-    terminals = tmux.on_path(children, path)
+    terminals = parties.terminals_on(children, environment)
     start_brain = brain_start(parties)
     # This run is hands running, and the backend it reaches is the one it was configured on.
     running = readiness.Ready("hands running", f"hands is running here: pid {os.getpid()}")
@@ -1201,6 +1207,7 @@ def show_segment(clock: Clock, processes: Processes, home: Home) -> int:
 def check(
     children: Children,
     processes: Processes,
+    terminals_on: TerminalsOn,
     home: Home,
     pin: pinned.Pin,
     machine: configdir.Machine,
@@ -1220,7 +1227,7 @@ def check(
         granted,
         reached,
         readiness.daemon(running, now),
-        partial(keyboards, tmux.on_path(children, path), processes),
+        partial(keyboards, terminals_on(children, os.environ), processes),
     )
     wide.annotate(findings=tuple(findings))
     print(checklist(findings, verbose))

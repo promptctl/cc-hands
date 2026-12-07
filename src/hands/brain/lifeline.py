@@ -31,6 +31,8 @@ ARMED = "armed"
 # What the lifeline of the brain's last session wrote to its stderr, kept in the brain's home, where the next start reads
 # it of a session that lifeline left (`left`).
 ERR = "lifeline.err"
+# How long the lifeline has to say its trap is set: one that has not is wedged.
+ARM_SECONDS = 5.0
 
 
 class Lifeline:
@@ -71,7 +73,6 @@ async def started(
     workspace: Path,
     err: Path,
     ends: Sequence[str],
-    within: float,
     cwd: Path,
     environment: Mapping[str, str],
 ) -> Lifeline:
@@ -80,7 +81,7 @@ async def started(
 
     [LAW:no-ambient-temporal-coupling] the session is made only once its lifeline is armed: a hangup of hands' end that
     came before would end the lifeline unsaid, and leave the session it never ends. Unstartable where it could not be
-    started, or ended or said nothing within `within` seconds first; a lifeline that fails its start is stopped."""
+    started, or ended or said nothing within ARM_SECONDS first; a lifeline that fails its start is stopped."""
     armed = workspace / ARMED
     armed.touch(mode=pane.PRIVATE)
     script = workspace / SCRIPT
@@ -112,7 +113,7 @@ async def started(
             case held:
                 lifeline = Lifeline(held)
         try:
-            await _armed(clock, armed, word, lifeline, within)
+            await _armed(clock, armed, word, lifeline)
         except BaseException:
             await lifeline.let_go()
             raise
@@ -121,10 +122,10 @@ async def started(
     return lifeline
 
 
-async def _armed(clock: Clock, armed: Path, word: asyncio.Future[None], lifeline: Lifeline, within: float) -> None:
+async def _armed(clock: Clock, armed: Path, word: asyncio.Future[None], lifeline: Lifeline) -> None:
     """Returns once the lifeline has written its word into `armed`, its trap set, as `word` wakes the start to read;
-    Unstartable where it ended first, or wrote none within `within` seconds."""
-    await wait_first(clock, (word, lifeline.lost), within)
+    Unstartable where it ended first, or wrote none within ARM_SECONDS."""
+    await wait_first(clock, (word, lifeline.lost), ARM_SECONDS)
     # [LAW:one-source-of-truth] the file says it, whether or not its watch has been read yet: a lifeline that wrote its
     # word and ended after is armed, and its end is the running brain's to say.
     if (await asyncio.to_thread(armed.stat)).st_size:
@@ -133,7 +134,7 @@ async def _armed(clock: Clock, armed: Path, word: asyncio.Future[None], lifeline
         raise Unstartable(
             f"the lifeline of the brain's session {lifeline.lost.result()} before it said its trap was set"
         )
-    raise Unstartable(f"the lifeline of the brain's session had not said its trap was set after {within:g}s")
+    raise Unstartable(f"the lifeline of the brain's session had not said its trap was set after {ARM_SECONDS:g}s")
 
 
 def left(written: str | Unread | None) -> str:
