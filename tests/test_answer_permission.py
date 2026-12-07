@@ -601,7 +601,7 @@ def test_a_plan_reaches_the_model_whole_with_its_request_id() -> None:
 
 
 async def test_a_permission_request_is_held_in_the_model_before_reader_asked_returns_with_its_session_joined(
-    heard: Listening, sessions: Sessions
+    sessions: Sessions,
 ) -> None:
     """[LAW:no-ambient-temporal-coupling] held as its hook arrives: nothing is awaited between the post and the hold, so no
     hook still being applied and no read of Claude Code through now comes first."""
