@@ -36,6 +36,9 @@ TAKING = ".taking"
 # The file every hands hearing the spool holds an exclusive lock on for as long as it hears it: what a PermissionRequest
 # hook asks whether anything will answer it (hands.sessions.hearing). Never pruned.
 HEARING = ".hearing"
+# The file the one hands hearing the spool holds an exclusive lock on first, which no hook ever takes: so one held is
+# another hands', and never a hook's brief hold of HEARING as it asks. Never pruned.
+HEARER = ".hearer"
 # The file of a hook whose payload names no session id: no session's file can have its name, as no id holds an
 # underscore (hands.sessions.payload.SESSION_ID_CHARACTERS), and each of its records is reported as naming no session.
 UNNAMED = "_unnamed"
@@ -226,9 +229,10 @@ def offer_title(
 
     [LAW:no-ambient-temporal-coupling] whether a /rename came after the decision is a fact of the transcript at the
     prompt, so the hook that would give the name reads it there, with nothing of hands' timing in between."""
-    # As Claude Code writes the title in its record (JSON.stringify), for the hook to compare as it stands: a title the
-    # two would write apart is taken for another, and the name is held back over it, never given over the user's.
-    held = json.dumps(against, ensure_ascii=False)
+    # As Claude Code writes the title in its record (JSON.stringify), for the hook to compare as it stands: every
+    # character as it is, but a lone surrogate, which it escapes as \udxxx, as backslashreplace does. A title the two
+    # would write apart is taken for another, and the name is held back over it, never given over the user's.
+    held = json.dumps(against, ensure_ascii=False).encode("utf-8", "backslashreplace").decode("utf-8")
     # Replaced whole, so a prompt hook never takes half of it.
     replace_whole(title(spool, session), f"{through}\n{held}\n{json.dumps(output)}\n", _OWN)
 

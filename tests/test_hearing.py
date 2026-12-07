@@ -3,7 +3,9 @@ session's file kept as each hook says, its events applied, what the spool held a
 name left for the session's next prompt."""
 
 import asyncio
+import fcntl
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,7 @@ from hands.core.effects import Summarise, ToldByStop
 from hands.core.events import Located, StatusReported
 from hands.core.session import Membership, Opened, PromptId, Session, SessionId, Told, Unreported
 from hands.core.status import Busy, Report, Stamp
+from hands.sessions import hearing as hearing_module
 from hands.sessions.audit import Entry
 from hands.sessions.hearing import SpoolHeard
 from hands.sessions.home import Home
@@ -22,7 +25,7 @@ from hands.sessions.liveness import sweep
 from hands.sessions.membership import read_membership, write_membership
 from hands.sessions.names import Due, NameGiven, Names, NameUnread, NameWithheld
 from hands.sessions.registry import Sessions
-from hands.sessions.spool import title
+from hands.sessions.spool import HEARER, HEARING, title
 from hands.sessions.transcript import Held
 from hands.sessions.wide import Fact, WideEvent
 from hands.virtualclock import VirtualClock
@@ -400,6 +403,51 @@ async def test_a_second_hands_hearing_the_same_spool_is_refused(tmp_path: Path, 
                 pass
 
 
+def held_elsewhere(path: Path) -> bool:
+    """Whether another open of the file holds its exclusive lock."""
+    descriptor = os.open(path, os.O_RDWR)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    else:
+        return False
+    finally:
+        os.close(descriptor)
+
+
+async def test_a_hands_starting_while_a_hook_asks_whether_one_hears_waits_out_the_asking(
+    tmp_path: Path, sessions: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = Home(tmp_path)
+    waiting = asyncio.Event()
+    take = hearing_module._locked
+
+    async def gated(descriptor: int) -> None:
+        waiting.set()
+        await take(descriptor)
+
+    monkeypatch.setattr(hearing_module, "_locked", gated)
+    home.spool.mkdir(parents=True)
+    # A PermissionRequest hook's moment of asking: it holds the hearing lock, as its `lockf -t 0` does.
+    asking = os.open(home.spool / HEARING, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(asking, fcntl.LOCK_EX)
+    heard = asyncio.Event()
+
+    async def hearing() -> None:
+        async with listening(home, sessions):
+            heard.set()
+
+    started = asyncio.create_task(hearing())
+    await waiting.wait()
+    # Past the one check that another hands hears the spool, it holds the hearer's lock, and waits on the asking.
+    assert held_elsewhere(home.spool / HEARER)
+    assert not heard.is_set()
+    os.close(asking)
+    await started
+    assert heard.is_set()
+
+
 async def test_a_session_s_file_pruned_while_hands_hears_it_is_said(tmp_path: Path, sessions: Sessions) -> None:
     home = Home(tmp_path)
     recorded: list[Entry] = []
@@ -416,6 +464,29 @@ async def test_a_session_s_file_pruned_while_hands_hears_it_is_said(tmp_path: Pa
         await pruned.wait()
     [event] = [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "spool.pruned"]
     assert event.facts["file"] == str(home.spool / f"{SID}.jsonl")
+
+
+async def test_catching_up_is_one_event_counting_what_the_spool_held_what_of_it_was_torn_and_each_hook_let_go(
+    tmp_path: Path, sessions: Sessions
+) -> None:
+    home = Home(tmp_path)
+    _ = spool(home, START)
+    # A hook killed partway through its append, while hands was down.
+    with (home.spool / f"{SID}.jsonl").open("a") as events:
+        _ = events.write('{"pid": 4242, "hook": {"session_id"')
+    # A permission request still waiting on a hands that was down.
+    waiting = spool(home, ASK)
+    assert waiting is not None
+    recorded: list[Entry] = []
+    async with listening(home, sessions, record=recorded.append):
+        pass
+    [caught] = [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "spool.caught_up"]
+    # The torn line fails the event, which says it.
+    assert (caught.outcome, dict(caught.counts), caught.facts["files"]) == (
+        "failed",
+        {"records": 3, "torn": 1, "let_go": 1},
+        1,
+    )
 
 
 async def test_a_permission_request_whose_hook_has_gone_while_hands_was_down_is_passed(

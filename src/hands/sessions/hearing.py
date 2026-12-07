@@ -16,7 +16,7 @@ from pathlib import Path
 from hands.clock import Clock
 from hands.core.effects import HookReply
 from hands.core.events import Abandoned, Prompted, Stopped
-from hands.core.session import Membership, RequestId, SessionId
+from hands.core.session import Membership, RequestId
 from hands.sessions.audit import Record
 from hands.sessions.home import Home
 from hands.sessions.hooks import PermissionHook, hook_output, parse_display, parse_hook
@@ -26,7 +26,7 @@ from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
-from hands.sessions.spool import HEARING, Heard, Unheard, answer, withdraw_titles
+from hands.sessions.spool import HEARER, HEARING, Heard, Unheard, answer, withdraw_titles
 from hands.sessions.spoolreader import DirectoryChanges, Read, Torn, catch_up, follow
 from hands.sessions.wide import Begun, annotate, begun, count, fail, unit
 
@@ -221,9 +221,6 @@ class Hearing:
     def clock(self) -> Clock:
         return self._sessions.clock
 
-    def membership(self, session: SessionId) -> Membership | None:
-        return self._sessions.membership(session)
-
     async def release(self) -> None:
         """At shutdown, let every waiting hook go undecided, its session's own dialog standing, once each has heard so.
         What answering one raised is on its `permission` event."""
@@ -287,17 +284,34 @@ class SpoolHeard(Exception):
 
 async def _hear(home: Home, hearing: Hearing, caught_up: asyncio.Event) -> None:
     home.spool.mkdir(parents=True, exist_ok=True)
-    # [LAW:single-enforcer] held for as long as this hears the spool, and let go by the kernel however it ends: what a
-    # PermissionRequest hook asks to know whether anything will answer it (hands.sessions.hookconfig.script).
+    # [LAW:single-enforcer] both held for as long as this hears the spool, and let go by the kernel however it ends.
+    # The hearer's lock, which no hook takes, says whether another hands hears the spool. The hearing lock is what a
+    # PermissionRequest hook takes for a moment to ask whether anything will answer it
+    # (hands.sessions.hookconfig.script), so it is waited for: with no other hands, only such a moment holds it.
+    hearer_lock = os.open(home.spool / HEARER, os.O_RDWR | os.O_CREAT, 0o600)
     hearing_lock = os.open(home.spool / HEARING, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         try:
-            fcntl.flock(hearing_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(hearer_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise SpoolHeard(f"another hands hears {home.spool} already") from error
+        await _locked(hearing_lock)
         await _heard_while_locked(home, hearing, caught_up)
     finally:
         os.close(hearing_lock)
+        os.close(hearer_lock)
+
+
+async def _locked(descriptor: int) -> None:
+    """Take an exclusive lock on `descriptor`, waiting for it in a thread: returning, even cancelled, only once that thread
+    has, so the descriptor is never closed under the wait."""
+    locking = asyncio.ensure_future(asyncio.to_thread(fcntl.flock, descriptor, fcntl.LOCK_EX))
+    try:
+        await asyncio.shield(locking)
+    except asyncio.CancelledError:
+        # What holds it is a hook's moment of asking, so this waits no longer than that.
+        _ = await asyncio.wait([locking])
+        raise
 
 
 async def _heard_while_locked(home: Home, hearing: Hearing, caught_up: asyncio.Event) -> None:

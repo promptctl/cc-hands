@@ -6714,6 +6714,27 @@
       "severity": "error"
     },
     {
+      "column": 37,
+      "path": "src/hands/sessions/hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 45,
+      "path": "src/hands/sessions/hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `to_thread` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "src/hands/sessions/hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 54,
       "path": "src/hands/sessions/hearing.py",
       "name": "partially-unknown-type",
@@ -7061,20 +7082,6 @@
       "path": "src/hands/sessions/lines.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "src/hands/sessions/membership.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "src/hands/sessions/membership.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Path` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -41854,6 +41861,41 @@
       "severity": "error"
     },
     {
+      "column": 12,
+      "path": "tests/test_hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of `take` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "tests/test_hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_locked` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 52,
+      "path": "tests/test_hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 35,
+      "path": "tests/test_hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 19,
+      "path": "tests/test_hearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 21,
       "path": "tests/test_hearing.py",
       "name": "partially-unknown-type",
@@ -43489,13 +43531,6 @@
       "path": "tests/test_liveness.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `Pid` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_liveness.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {

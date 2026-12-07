@@ -18,6 +18,7 @@ from hands.sessions.home import Home
 from hands.sessions.hookconfig import OVERVIEW
 from hands.sessions.payload import Rejected
 from hands.sessions.spool import (
+    HEARER,
     HEARING,
     KEPT_DAYS,
     UNNAMED,
@@ -265,6 +266,14 @@ async def test_the_newest_title_decides_so_a_rename_claude_code_writes_again_hol
     assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleRenamed(NAMED, DECIDED)]
 
 
+async def test_a_title_record_whose_title_cannot_be_read_holds_the_name_back_unread(home: Home, tmp_path: Path) -> None:
+    prompt = decided(home, tmp_path)
+    # Torn by a Claude Code killed as it wrote it.
+    written(Path(str(prompt["transcript_path"])), '{"type":"custom-title","customTi')
+    assert await run(home, prompt) == (0, "", "")
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleUnreadable(NAMED, DECIDED)]
+
+
 async def test_a_title_set_where_the_session_held_none_is_a_rename(home: Home, tmp_path: Path) -> None:
     prompt = decided(home, tmp_path, against=None)
     written(Path(str(prompt["transcript_path"])), TITLED)
@@ -422,15 +431,18 @@ async def test_a_line_a_killed_hook_left_torn_stays_one_bad_line_and_the_next_re
 
 async def test_a_start_prunes_what_has_gone_a_week_unwritten(home: Home) -> None:
     await asyncio.to_thread(home.spool.mkdir, parents=True)
-    old, recent, hearing = home.spool / "old.jsonl", home.spool / "recent.jsonl", home.spool / HEARING
-    for path in (old, recent, hearing):
+    old, recent = home.spool / "old.jsonl", home.spool / "recent.jsonl"
+    hearing, hearer = home.spool / HEARING, home.spool / HEARER
+    for path in (old, recent, hearing, hearer):
         await asyncio.to_thread(path.write_text, "")
     week = (KEPT_DAYS + 1) * 86400
-    for path in (old, hearing):
+    for path in (old, hearing, hearer):
         os.utime(path, (os.stat(path).st_mtime - week, os.stat(path).st_mtime - week))
     assert await run(home, START) == (0, told(("hookSpecificOutput", STARTED)), "")
-    # The hearing file a hands may hold for longer than a week is kept, however long unwritten.
-    assert sorted(path.name for path in home.spool.iterdir()) == sorted([HEARING, "recent.jsonl", f"{SID}.jsonl"])
+    # The files a hands locks as it hears, which it may hold for longer than a week, are kept however long unwritten.
+    assert sorted(path.name for path in home.spool.iterdir()) == sorted(
+        [HEARER, HEARING, "recent.jsonl", f"{SID}.jsonl"]
+    )
 
 
 TAP = "http://127.0.0.1:40000"

@@ -130,6 +130,7 @@ def script() -> str:
         "staged": spool.STAGED,
         "taking": spool.TAKING,
         "hearing": spool.HEARING,
+        "hearer": spool.HEARER,
         "pid": spool.PID,
         "fritter": spool.FRITTER,
         "reply": spool.REPLY,
@@ -237,11 +238,12 @@ UserPromptSubmit)
 				# it wrote, is compared as it stands with the one hands held.
 				latest=$(tail -c +$((since + 1)) "$transcript" | grep '^{@custom_title@' | tail -n 1)
 				held=$(printf '%s' "$latest" | sed -nE 's/^.*"@custom_title_field@":("([^"\\]|\\.)*").*$/\1/p')
-				if [ -n "$latest" ] && [ "$held" != "$against" ]; then
-					taken="{\"@renamed@\":$offered,\"@through@\":$since}"
-				else
+				# A title record whose title cannot be read, torn or no string, says nothing either way: unreadable.
+				if [ -z "$latest" ] || [ "$held" = "$against" ]; then
 					taken="{\"@given@\":$offered,\"@through@\":$since}"
 					given=$offered
+				elif [ -n "$held" ]; then
+					taken="{\"@renamed@\":$offered,\"@through@\":$since}"
 				fi
 			fi
 			;;
@@ -287,9 +289,9 @@ SessionStart)
 @untap@UNTAP
 	fi
 	# Every file @days@ days unwritten goes, read by hands or not, so a machine where hands never runs keeps no session's
-	# events past a week of its going quiet (hands.sessions.spool.KEPT_DAYS); but the hearing file, which a hands may
-	# hold longer.
-	find "$spool" -mindepth 1 ! -name @hearing@ -mtime +@days@ -delete
+	# events past a week of its going quiet (hands.sessions.spool.KEPT_DAYS); but the files a hands locks as it hears,
+	# which it may hold longer.
+	find "$spool" -mindepth 1 ! -name @hearing@ ! -name @hearer@ -mtime +@days@ -delete
 	;;
 UserPromptSubmit)
 	if [ -n "$told" ]; then

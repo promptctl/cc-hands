@@ -83,11 +83,12 @@ UserPromptSubmit)
 				# it wrote, is compared as it stands with the one hands held.
 				latest=$(tail -c +$((since + 1)) "$transcript" | grep '^{"type":"custom-title"' | tail -n 1)
 				held=$(printf '%s' "$latest" | sed -nE 's/^.*"customTitle":("([^"\\]|\\.)*").*$/\1/p')
-				if [ -n "$latest" ] && [ "$held" != "$against" ]; then
-					taken="{\"renamed\":$offered,\"through\":$since}"
-				else
+				# A title record whose title cannot be read, torn or no string, says nothing either way: unreadable.
+				if [ -z "$latest" ] || [ "$held" = "$against" ]; then
 					taken="{\"given\":$offered,\"through\":$since}"
 					given=$offered
+				elif [ -n "$held" ]; then
+					taken="{\"renamed\":$offered,\"through\":$since}"
 				fi
 			fi
 			;;
@@ -143,9 +144,9 @@ unset FRITTER_TAP FRITTER_OUTER_HTTPS_PROXY FRITTER_OUTER_https_proxy FRITTER_OU
 UNTAP
 	fi
 	# Every file 7 days unwritten goes, read by hands or not, so a machine where hands never runs keeps no session's
-	# events past a week of its going quiet (hands.sessions.spool.KEPT_DAYS); but the hearing file, which a hands may
-	# hold longer.
-	find "$spool" -mindepth 1 ! -name .hearing -mtime +7 -delete
+	# events past a week of its going quiet (hands.sessions.spool.KEPT_DAYS); but the files a hands locks as it hears,
+	# which it may hold longer.
+	find "$spool" -mindepth 1 ! -name .hearing ! -name .hearer -mtime +7 -delete
 	;;
 UserPromptSubmit)
 	if [ -n "$told" ]; then
