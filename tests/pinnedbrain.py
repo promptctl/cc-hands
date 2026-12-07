@@ -12,6 +12,7 @@ imported by the modules that use them."""
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
@@ -249,7 +250,9 @@ class Hands:
         """A tmux command run against the brain's pane, as a terminal attached to it types: tmux writes the keys to the
         pane, and the pane's fritter forwards them to Claude Code byte for byte."""
         claude = self._claude()
-        ran = await ran_at(spawned_on(SYSTEM), Path(claude._tmux), claude._socket, command)
+        tmux = shutil.which("tmux")
+        assert tmux is not None, "the brain's pane is reached through tmux, and no tmux is on the PATH"
+        ran = await ran_at(spawned_on(SYSTEM), Path(tmux), claude._made.socket, command)
         assert isinstance(ran, TmuxExit), ran
         assert ran.code == 0, ran
 

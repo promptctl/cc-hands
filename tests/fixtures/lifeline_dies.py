@@ -16,12 +16,13 @@ from hands.brain import lifeline
 from hands.clock import SYSTEM
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.pseudoterminal import SpawnedPseudoterminals
-from hands.sessions.tmux import OPEN_SECONDS
 
 
 async def main(workspace: Path, err: Path, ends: list[str]) -> None:
     terminals = SpawnedPseudoterminals(SpawnedChildren(SYSTEM, lambda _: None))
-    _ = await lifeline.started(SYSTEM, terminals, workspace, err, ends, OPEN_SECONDS, workspace, dict(os.environ))
+    _ = await lifeline.started(
+        SYSTEM, terminals, workspace, err, ends, lifeline.ARM_SECONDS, workspace, dict(os.environ)
+    )
     print("armed", flush=True)
     _ = sys.stdin.buffer.readline()
     os._exit(0)

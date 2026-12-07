@@ -16,8 +16,19 @@ from hands.core.session import Keystroke
 from hands.core.tmux import Listed, Pane, Server, Unanswered
 from hands.sessions import waitstatus
 from hands.sessions.panes import socket_directory
+from hands.sessions.processes import Pid
 from hands.sessions.screen import FrontApp, FrontTab
-from hands.sessions.terminals import Dead, Opened, PaneState, Unconfirmed, Unopened, Untyped
+from hands.sessions.terminals import (
+    Dead,
+    Opened,
+    PaneState,
+    SessionEnd,
+    Unconfirmed,
+    Unended,
+    Unkept,
+    Unopened,
+    Untyped,
+)
 
 # How a program that asked for bracketed paste reads a paste, as tmux and fritter bracket it.
 PASTE_START, PASTE_END = "\x1b[200~", "\x1b[201~"
@@ -85,11 +96,13 @@ class Exited:
 @dataclass
 class FakeServer:
     """A fake tmux server: its panes; each client attached to it on a terminal, by its terminal's device, to the id of
-    the pane it shows; and whether it answers, or has exited."""
+    the pane it shows; whether it answers, or has exited; and whether it exits once no client is attached to it
+    (exit-unattached)."""
 
     panes: list[FakePane] = field(default_factory=list[FakePane])
     clients: dict[int, str] = field(default_factory=dict[int, str])
     answering: Answering | Refusing | Wedged | Exited = Answering()
+    exits_unattached: bool = False
 
     def pane(self, id: str) -> FakePane | None:
         return next((pane for pane in self.panes if pane.id == id), None)
@@ -100,6 +113,10 @@ class FakeServer:
 
 
 def ignored(pane: FakePane, command: Sequence[str], environment: Mapping[str, str]) -> None:
+    pass
+
+
+def unheeded(pane: FakePane) -> None:
     pass
 
 
@@ -117,16 +134,19 @@ def reached(environment: Mapping[str, str], user: int) -> Path:
 class FakeTerminals:
     """Terminals that hold `servers` by socket, of the user `user`. A window opened is a new pane of the server tmux would
     pick, started there where none listens, handed to `opened` with what it runs and the environment it was opened in,
-    for a test to put its process in a fake table."""
+    for a test to put its process in a fake table; a pane of a session ended is handed to `closed`, as tmux hangs up the
+    process it runs."""
 
     def __init__(
         self,
         servers: Mapping[Path, FakeServer] | None = None,
         opened: Callable[[FakePane, Sequence[str], Mapping[str, str]], None] = ignored,
         user: int = USER,
+        closed: Callable[[FakePane], None] = unheeded,
     ) -> None:
         self.servers = dict(servers or {})
         self._opened = opened
+        self._closed = closed
         self._user = user
         self._ids = count(
             max((int(pane.id[1:]) + 1 for server in self.servers.values() for pane in server.panes), default=0)
@@ -172,6 +192,10 @@ class FakeTerminals:
             case Unanswered() as unanswered:
                 return unanswered
 
+    async def styled(self, socket: Path, pane: str) -> str | Unanswered:
+        # A fake screen holds what is drawn, its attributes among it as SGR where a test draws them.
+        return await self.shown(socket, pane)
+
     async def state(self, socket: Path, pane: str) -> PaneState | Unanswered:
         match self._asked(socket, "list-panes"):
             case Unanswered() as unanswered:
@@ -204,6 +228,52 @@ class FakeTerminals:
             case _:
                 # Where none listens, tmux starts a server for the window.
                 return self._window(socket, self._started(socket), session, command, window, environment)
+
+    async def make(
+        self,
+        session: str,
+        folder: Path,
+        command: Sequence[str],
+        environment: Mapping[str, str],
+        columns: int,
+        rows: int,
+    ) -> Opened | Unkept | Unopened | Unanswered:
+        socket = reached(environment, self._user)
+        match self.servers.get(socket):
+            case FakeServer(answering=Refusing(said=said)):
+                return Unopened(f"tmux could not make session {session}: {said}")
+            case FakeServer(answering=Wedged(said=said)):
+                return Unanswered(f"tmux did not answer new-session: tmux {said}")
+            case FakeServer(answering=Answering()) as server if any(pane.session == session for pane in server.panes):
+                return Unopened(f"tmux could not make session {session}: duplicate session: {session}")
+            case FakeServer(answering=Answering()) as server:
+                pass
+            case _:
+                server = self._started(socket)
+        made = self._window(socket, server, session, command, {}, environment)
+        if server.exits_unattached:
+            return Unkept(made, "its server exits once no client is attached to it (exit-unattached on)")
+        return made
+
+    async def end(self, session: str, environment: Mapping[str, str]) -> SessionEnd | Unended:
+        socket = reached(environment, self._user)
+        match self.servers.get(socket):
+            case FakeServer(answering=Refusing(said=said)):
+                return Unended(said)
+            case FakeServer(answering=Wedged(said=said)):
+                return Unended(f"tmux did not answer kill-session: tmux {said}")
+            case FakeServer(answering=Answering()) as server if ended := [
+                pane for pane in server.panes if pane.session == session
+            ]:
+                for pane in ended:
+                    server.close(pane)
+                    self._closed(pane)
+                return "ended"
+            case _:
+                return "none"
+
+    def ending(self, session: str) -> tuple[str, ...]:
+        return ("tmux", "kill-session", "-t", f"={session}")
 
     async def type(self, pane: Pane, input: Input) -> None:
         match self.servers.get(pane.socket):
@@ -242,7 +312,7 @@ class FakeTerminals:
         )
         server.panes.append(pane)
         self._opened(pane, command, environment)
-        return Opened(not windows, socket, pane.id, pane.pid)
+        return Opened(not windows, socket, pane.id, Pid(pane.pid))
 
     def _started(self, socket: Path) -> FakeServer:
         """A server started at `socket`, in place of one that exited there."""

@@ -1,5 +1,6 @@
 """The user's tmux servers as tmux answers for them: the one real adapter of `hands.sessions.terminals.Terminals`, which
-runs tmux against a server's socket, or, to open a window, as from a terminal, in the server tmux picks.
+runs tmux against a server's socket, or, to make, open into or end a session, as from a terminal, in the server tmux
+picks.
 
 What hands asks a terminal is decided in `hands.sessions.panes` and `hands.sessions.startsession`; the tmux commands that
 ask it are here alone.
@@ -12,7 +13,6 @@ import signal
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
 from hands.core.effects import Command, Input, Key, Text
 from hands.core.session import Keystroke
@@ -20,13 +20,16 @@ from hands.core.tmux import Listed, Pane, Server, Unanswered
 from hands.sessions import child, waitstatus
 from hands.sessions.child import Children
 from hands.sessions.payload import Rejected
-from hands.sessions.processes import Pid, parse_pid
+from hands.sessions.processes import parse_pid
 from hands.sessions.terminals import (
     Dead,
     Opened,
     PaneState,
+    SessionEnd,
     Terminals,
     Unconfirmed,
+    Unended,
+    Unkept,
     UnknownSignal,
     Unopened,
     Untyped,
@@ -70,71 +73,16 @@ class TmuxUnstarted:
     reason: str
 
 
-@dataclass(frozen=True)
-class Printed:
-    """A pane tmux made, as it printed it (-P, in PRINTED's format): the socket of its server, by its real path; its id
-    (`%12`); and the pid of the process it runs."""
-
-    socket: Path
-    pane_id: str
-    pane_pid: Pid
-
-
 def _making(arguments: Sequence[str]) -> tuple[str, ...]:
     """[LAW:one-source-of-truth] `arguments`, which make a pane, made detached, the pane they make printed in PRINTED's
     format, which `printed` reads."""
     return (arguments[0], "-d", "-P", "-F", PRINTED, *arguments[1:])
 
 
-def printed(out: bytes) -> Printed | None:
-    """[LAW:parse-dont-validate] The pane tmux printed, in PRINTED's format, or None where what it printed names none."""
-    if (said := _PRINTED_PANE.fullmatch(out)) is None:
-        return None
-    try:
-        # The socket's path as the file system has it, whatever its bytes.
-        return Printed(Path(os.fsdecode(said["socket"])), said["pane_id"].decode(), parse_pid(int(said["pane_pid"])))
-    except Rejected:
-        return None
-
-
-def switched(out: bytes) -> bool | None:
-    """[LAW:parse-dont-validate] Whether an option that is on or off is on, as `show-options -v` prints its value, or
-    None for any other answer."""
-    match out:
-        case b"on\n":
-            return True
-        case b"off\n":
-            return False
-        case _:
-            return None
-
-
-@dataclass(frozen=True)
-class Unended:
-    """A session tmux was asked to end, which it may still hold: why."""
-
-    reason: str
-
-
-def ending(session: str) -> tuple[str, ...]:
+def _ending(session: str) -> tuple[str, ...]:
     """[LAW:one-source-of-truth] the tmux command that ends the session named `session`, and no other whose name it
-    begins."""
-    return ("kill-session", "-t", f"={session}")
-
-
-async def end_session(children: Children, tmux: Path, socket: Path, session: str) -> Literal["ended", "none"] | Unended:
-    """[LAW:single-enforcer] End the session named `session` on the tmux server at `socket`: "ended" once it has, "none"
-    where the server held none so named or no server listens there, or why it may hold it still."""
-    match await ran_at(children, tmux, socket, ending(session)):
-        case TmuxExit(code=0):
-            return "ended"
-        # [LAW:parse-dont-validate] tmux says, on its stderr, that it holds no session by the name it was given.
-        case TmuxExit(err=err) if _NO_SESSION.match(err) is not None or _NO_SERVER.match(err) is not None:
-            return "none"
-        case TmuxExit(err=err):
-            return Unended(err.decode(errors="replace").strip())
-        case TmuxUnstarted(reason=reason) | Unanswered(reason=reason):
-            return Unended(reason)
+    begins: what `end` runs, and what `ending` hands a process that runs it at hands' end."""
+    return ("kill-session", "-t", _literal(f"={session}"))
 
 
 def on_path(children: Children, path: str) -> Terminals:
@@ -201,6 +149,9 @@ class TmuxTerminals:
     async def shown(self, socket: Path, pane: str) -> str | Unanswered:
         return await _capture(self._children, self._tmux, socket, pane, ("-p",), self._answer)
 
+    async def styled(self, socket: Path, pane: str) -> str | Unanswered:
+        return await _capture(self._children, self._tmux, socket, pane, ("-p", "-e"), self._answer)
+
     async def state(self, socket: Path, pane: str) -> PaneState | Unanswered:
         # list-panes, since display-message answers for a pane that is gone as though it were there (tmux 3.6).
         match await ran_at(
@@ -236,20 +187,14 @@ class TmuxTerminals:
         # [LAW:single-enforcer] no -S: tmux picks the server, as it does for a `tmux` typed at a terminal, and makes its
         # directory, refusing one another user could reach. [LAW:no-ambient-temporal-coupling] made or not is what tmux
         # answers the making with, never a look beforehand that a second open could make stale.
-        opening = (
-            "-c",
-            str(folder),
-            *(part for name, value in window.items() for part in ("-e", f"{name}={value}")),
-            "--",
-            *command,
-        )
-        match await self._opened_by(environment, "new-session", "-s", session, *opening):
-            case TmuxExit(code=0) as made:
-                return _opened(True, made)
+        opening = _window(folder, command, window)
+        match await self._opened_by(environment, "new-session", "-s", _literal(session), *opening):
+            case TmuxExit(code=0, out=out):
+                return _opened(True, out)
             case TmuxExit(err=err) if err.startswith(DUPLICATE):
-                match await self._opened_by(environment, "new-window", "-t", f"={session}:", *opening):
-                    case TmuxExit(code=0) as opened:
-                        return _opened(False, opened)
+                match await self._opened_by(environment, "new-window", "-t", _literal(f"={session}:"), *opening):
+                    case TmuxExit(code=0, out=out):
+                        return _opened(False, out)
                     case TmuxExit() as refused:
                         return Unopened(f"tmux could not open a window in session {session}: {_said(refused)}")
                     case TmuxUnstarted(reason=reason):
@@ -262,6 +207,79 @@ class TmuxTerminals:
                 return Unopened(reason)
             case Unanswered() as unanswered:
                 return unanswered
+
+    async def make(
+        self,
+        session: str,
+        folder: Path,
+        command: Sequence[str],
+        environment: Mapping[str, str],
+        columns: int,
+        rows: int,
+    ) -> Opened | Unkept | Unopened | Unanswered:
+        # [LAW:no-ambient-temporal-coupling] how it lives is said in the command list that makes it, so it holds from the
+        # moment it is made; a session there already by its name stops the list, so nothing opens in it. Named plainly
+        # in the options: tmux finds no session by =name in the command list that makes it.
+        named = _literal(session)
+        match await self._opened_by(
+            environment,
+            "new-session",
+            "-s",
+            named,
+            "-x",
+            str(columns),
+            "-y",
+            str(rows),
+            *_window(folder, command, {}),
+            ";",
+            "set-option",
+            "-t",
+            named,
+            "destroy-unattached",
+            "off",
+            ";",
+            "set-option",
+            "-w",
+            "-t",
+            _literal(f"{session}:"),
+            "remain-on-exit",
+            "off",
+            # Read, not said, as it is the server's, for all of the user's sessions.
+            ";",
+            "show-options",
+            "-sv",
+            "exit-unattached",
+        ):
+            case TmuxExit(code=0, out=out):
+                return _made(out)
+            case TmuxExit(out=out) as refused if isinstance(made := _opened(True, out.partition(b"\n")[0]), Opened):
+                # tmux stops a command list at its first failure, keeping what ran: the session made, and how it lives
+                # refused.
+                return Unkept(made, f"tmux made it and refused how it is kept: {_said(refused)}")
+            case TmuxExit() as refused:
+                return Unopened(f"tmux could not make session {session}: {_said(refused)}")
+            case TmuxUnstarted(reason=reason):
+                return Unopened(reason)
+            case Unanswered() as unanswered:
+                return unanswered
+
+    async def end(self, session: str, environment: Mapping[str, str]) -> SessionEnd | Unended:
+        # No -S, as `open` and `make`: the server tmux picks in `environment`.
+        match await _ran(
+            self._children, self._tmux, _ending(session), "tmux did not answer kill-session", self._answer, environment
+        ):
+            case TmuxExit(code=0):
+                return "ended"
+            # [LAW:parse-dont-validate] tmux says, on its stderr, that it holds no session by the name it was given.
+            case TmuxExit(err=err) if _NO_SESSION.match(err) is not None or _NO_SERVER.match(err) is not None:
+                return "none"
+            case TmuxExit() as refused:
+                return Unended(_said(refused))
+            case TmuxUnstarted(reason=reason) | Unanswered(reason=reason):
+                return Unended(reason)
+
+    def ending(self, session: str) -> tuple[str, ...]:
+        return (str(self._tmux), *_ending(session))
 
     async def type(self, pane: Pane, input: Input) -> None:
         """Type `input` into `pane` as someone at its keyboard would.
@@ -345,6 +363,9 @@ class NoTmux:
     async def shown(self, socket: Path, pane: str) -> str | Unanswered:
         return Unanswered(self._reason)
 
+    async def styled(self, socket: Path, pane: str) -> str | Unanswered:
+        return Unanswered(self._reason)
+
     async def state(self, socket: Path, pane: str) -> PaneState | Unanswered:
         return Unanswered(self._reason)
 
@@ -357,6 +378,24 @@ class NoTmux:
         environment: Mapping[str, str],
     ) -> Opened | Unopened | Unanswered:
         return Unopened(self._reason)
+
+    async def make(
+        self,
+        session: str,
+        folder: Path,
+        command: Sequence[str],
+        environment: Mapping[str, str],
+        columns: int,
+        rows: int,
+    ) -> Opened | Unkept | Unopened | Unanswered:
+        return Unopened(self._reason)
+
+    async def end(self, session: str, environment: Mapping[str, str]) -> SessionEnd | Unended:
+        return Unended(self._reason)
+
+    def ending(self, session: str) -> tuple[str, ...]:
+        # [LAW:no-silent-failure] run, it fails saying why, as `end` answers.
+        return ("/bin/sh", "-c", 'printf "%s\\n" "$1" >&2; exit 1', "sh", self._reason)
 
     async def type(self, pane: Pane, input: Input) -> None:
         raise Untyped(self._reason)
@@ -389,13 +428,55 @@ def _devices(socket: Path, ttys: Sequence[str]) -> dict[str, int | None] | Unans
         return Unanswered(f"a terminal tmux at {socket} named could not be read: {error}")
 
 
-def _opened(made: bool, opened: TmuxExit) -> Opened | Unanswered:
-    match printed(opened.out):
-        case Printed(socket=socket, pane_id=pane_id, pane_pid=pane_pid):
-            return Opened(made, socket, pane_id, pane_pid)
-        case None:
-            # [LAW:parse-dont-validate] tmux opened something it did not name: a window may be running.
-            return Unanswered(f"tmux opened a window and named it {opened.out!r}, which is no socket, pane and pid")
+def _opened(made: bool, out: bytes) -> Opened | Unanswered:
+    """[LAW:parse-dont-validate] The window tmux opened, as it printed it in PRINTED's format, or that what it printed
+    names none: a window may be running."""
+    unnamed = Unanswered(f"tmux opened a window and named it {out!r}, which is no socket, pane and pid")
+    if (said := _PRINTED_PANE.fullmatch(out)) is None:
+        return unnamed
+    try:
+        # The socket's path as the file system has it, whatever its bytes.
+        return Opened(
+            made, Path(os.fsdecode(said["socket"])), said["pane_id"].decode(), parse_pid(int(said["pane_pid"]))
+        )
+    except Rejected:
+        return unnamed
+
+
+def _made(out: bytes) -> Opened | Unkept | Unanswered:
+    """[LAW:parse-dont-validate] The session `make` made, as tmux answered its command list: the window it printed, then
+    whether its server exits once no client is attached to it."""
+    first, _, unattached = out.partition(b"\n")
+    match _opened(True, first), unattached:
+        case Unanswered() as unanswered, _:
+            return unanswered
+        case Opened() as made, b"off\n":
+            return made
+        case Opened() as made, b"on\n":
+            return Unkept(made, "its server exits once no client is attached to it (exit-unattached on)")
+        case Opened() as made, _:
+            return Unkept(
+                made,
+                f"tmux did not say whether its server exits once no client is attached to it: it printed {unattached!r}",
+            )
+
+
+def _literal(value: str) -> str:
+    """[LAW:single-enforcer] `value`, a caller's, as an argument tmux passes on whole: tmux ends a command at any argument
+    that ends in `;` unless a backslash is before that `;`, which it takes off (tmux 3.8a)."""
+    return f"{value[:-1]}\\;" if value.endswith(";") else value
+
+
+def _window(folder: Path, command: Sequence[str], window: Mapping[str, str]) -> tuple[str, ...]:
+    """The arguments that have a window opened in `folder` run `command`, given the variables `window`, each passed on
+    whole."""
+    return (
+        "-c",
+        _literal(str(folder)),
+        *(part for name, value in window.items() for part in ("-e", _literal(f"{name}={value}"))),
+        "--",
+        *map(_literal, command),
+    )
 
 
 # What list-panes prints of a pane's state: whether it is dead, and a dead one's exit status, or the signal that ended it.
@@ -429,12 +510,6 @@ def _signal(said: str) -> signal.Signals | None:
 
 def _said(ran: TmuxExit) -> str:
     return ran.err.decode(errors="replace").strip()
-
-
-async def styled(children: Children, tmux: Path, socket: Path, pane: str) -> str | Unanswered:
-    """What pane `pane` of the server at `socket` shows, with the attributes each character is drawn in kept as SGR
-    (`-e`): what tells Claude Code's dim placeholder from words (hands.core.screen)."""
-    return await _capture(children, tmux, socket, pane, ("-p", "-e"), ANSWER_SECONDS)
 
 
 async def _capture(
@@ -575,23 +650,6 @@ async def ran_at(
     )
 
 
-async def made_at(
-    children: Children, tmux: Path, socket: Path, arguments: Sequence[str], environment: Mapping[str, str]
-) -> TmuxExit | TmuxUnstarted | Unanswered:
-    """How the tmux server at `socket` exited from `arguments`, which make a pane: its first command's pane printed in
-    PRINTED's format, before anything the rest print. In `environment`, which a server it starts gives every window, so
-    the server holds what the caller gave it and nothing else; within an open's time, as it may start that server, which
-    loads its user's configuration first."""
-    return await _ran(
-        children,
-        tmux,
-        ("-S", str(socket), *_making(arguments)),
-        f"tmux at {socket} did not answer {arguments[0]}",
-        OPEN_SECONDS,
-        environment,
-    )
-
-
 async def _ran(
     children: Children,
     tmux: Path,
@@ -603,7 +661,7 @@ async def _ran(
 ) -> TmuxExit | TmuxUnstarted | Unanswered:
     """[LAW:single-enforcer] the one run of tmux that hands waits on: its exit, or that it did nothing, or `unanswered`
     and why. [LAW:single-enforcer] exception: the brain's lifeline runs one of its own at hands' end, which nothing is
-    left to wait on (hands.brain.lifeline), given it by hands.brain.process.in_tmux."""
+    left to wait on (hands.brain.lifeline), given it by `ending`."""
     ran = await children.run(str(tmux), *arguments, limit=limit, env=environment, given=given)
     match ran:
         case child.Ran(ending=waitstatus.Exited(code=code), out=out, err=err):

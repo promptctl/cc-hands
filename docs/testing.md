@@ -91,7 +91,8 @@ The daemon reads and types into the user's tmux panes through `Terminals`, types
 hands.sessions.terminals), and reads which app is in front through `Screen` (hands.sessions.screen). Their real
 adapters, hands.sessions.tmux's `TmuxTerminals`, hands.sessions.typing's `FritterSockets` and
 hands.sessions.launchservices' `LaunchServices`, only a composition root imports (tests/test_terminals_boundary.py); the
-brain's tmux and fritter on its own pane are the exception left, until promptctl-testing-c3u.fhu.
+brain makes, reads and ends its own tmux session through `Terminals` too, and its typing into its own fritter is the
+exception left, until promptctl-testing-c3u.fhu.
 Which servers may hold a session's pane, and which pane it is, is hands' own logic over Terminals and Processes
 (hands.sessions.panes), tested on tests/faketerminals.py: tmux servers, their panes and clients as values, and what a
 session's program read of what was typed into it. What hands relies on of tmux and fritter is a contract,

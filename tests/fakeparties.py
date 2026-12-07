@@ -16,9 +16,11 @@ from hands.brain.hooklistener import Listen
 from hands.clock import Clock
 from hands.daemon import cli
 from hands.daemon.indicatorprocess import Indicators
+from hands.sessions import tmux
 from hands.sessions.child import ChildrenOn
 from hands.sessions.processes import Processes
 from hands.sessions.pseudoterminal import PseudoterminalsOn
+from hands.sessions.terminals import TerminalsOn
 from hands.voice import library
 
 # A keychain that holds no Hugging Face token, as `security` says of an item it has none of.
@@ -33,6 +35,7 @@ class Parties(TypedDict, total=False):
     machine: configdir.Machine
     children_on: ChildrenOn
     pseudoterminals_on: PseudoterminalsOn
+    terminals_on: TerminalsOn
     listen: Listen
 
 
@@ -50,5 +53,5 @@ def main_on_fakes(
     return cli.main(argv, clock, pin, release, parties=cli.Parties(
         processes=named.get("processes", processes()), indicators=named.get("indicators", FakeIndicators()), machine=named.get("machine", UNMANAGED),
         children_on=named.get("children_on", Programs({"security": NO_TOKEN})), pseudoterminals_on=named.get("pseudoterminals_on", lambda _clock, _emit: FakePseudoterminals()),
-        listen=named.get("listen", FakeListener().listen),
+        terminals_on=named.get("terminals_on", tmux.on_path), listen=named.get("listen", FakeListener().listen),
     ))  # fmt: skip

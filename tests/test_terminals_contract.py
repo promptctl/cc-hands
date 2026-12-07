@@ -8,13 +8,13 @@ from pathlib import Path
 import pytest
 from fakeprocesses import USER
 from faketerminals import Exited, FakeFritters, FakePane, FakeServer, FakeTerminals, Refusing, Wedged
-from terminalscontract import DRAWN, EXITED, VALUE, VARIABLE, Ending, TerminalsContract
+from terminalscontract import COLUMNS, DRAWN, EXITED, ROWS, VALUE, VARIABLE, Ending, TerminalsContract
 
 from hands.core.effects import Fritter, Writer
-from hands.core.tmux import Pane
+from hands.core.tmux import Pane, Unanswered
 from hands.sessions import waitstatus
 from hands.sessions.panes import socket_directory
-from hands.sessions.terminals import Opened
+from hands.sessions.terminals import Opened, Unkept, Unopened
 
 ENVIRONMENT = {"TMUX_TMPDIR": "/private/tmp/hands-contract"}
 
@@ -49,6 +49,9 @@ class Fake:
         )
         assert isinstance(opened, Opened)
         return opened
+
+    async def made(self, session: str) -> Opened | Unkept | Unopened | Unanswered:
+        return await self.terminals.make(session, Path("/code"), ("program",), ENVIRONMENT, COLUMNS, ROWS)
 
     def given(self, window: Opened) -> str | None:
         return self._pane(window).environment.get(VARIABLE)

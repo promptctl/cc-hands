@@ -21,14 +21,14 @@ from typing import Self
 
 import pytest
 from doorbell import Watch
-from terminalscontract import DRAWN, EXITED, VALUE, VARIABLE, Ending, TerminalsContract
+from terminalscontract import COLUMNS, DRAWN, EXITED, ROWS, VALUE, VARIABLE, Ending, TerminalsContract
 
 from hands.clock import SYSTEM
 from hands.core.effects import Fritter, Writer
-from hands.core.tmux import Pane
+from hands.core.tmux import Pane, Unanswered
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.panes import socket_directory
-from hands.sessions.terminals import Opened, Unopened, Untyped
+from hands.sessions.terminals import Opened, Unkept, Unopened, Untyped
 from hands.sessions.tmux import TYPING, TmuxExit, TmuxTerminals, ran_at
 from hands.sessions.typing import FritterSockets, Typist
 
@@ -161,6 +161,14 @@ class Tmux:
         await self.until(lambda: DRAWN in self._ask("capture-pane", "-p", "-t", opened.pane))
         return opened
 
+    async def made(self, session: str) -> Opened | Unkept | Unopened | Unanswered:
+        where, command = self._program([])
+        made = await self.terminals.make(session, self._root, command, self._environment, COLUMNS, ROWS)
+        if isinstance(made, Opened):
+            await self._recorded(made, where)
+            await self.until(lambda: DRAWN in self._ask("capture-pane", "-p", "-t", made.pane))
+        return made
+
     def given(self, window: Opened) -> str | None:
         return self._records[window.pane].given
 
@@ -275,31 +283,35 @@ class Tmux:
     async def window_under(self, session: str, wrapper: list[str], environment: Mapping[str, str]) -> Opened:
         """A window opened in tmux session `session`, its program RECORDER under `wrapper`, in `environment` over the
         world's own, once its program has recorded itself."""
-        where = self._root / f"w{next(self._names)}"
-        where.mkdir()
-        err, recorded, read = where / "err", where / "recorded", where / "read"
-        err.touch()
+        where, command = self._program(wrapper)
         opened = await self.terminals.open(
-            session,
-            self._root,
-            [
-                *wrapper,
-                sys.executable,
-                "-c",
-                RECORDER,
-                str(err),
-                str(recorded),
-                str(read),
-                DRAWN,
-                VARIABLE,
-                # The variable fritter gives what it wraps its socket's address in.
-                "FRITTER_SOCKET",
-                str(EXITED),
-            ],
-            {VARIABLE: VALUE},
-            {**self._environment, **environment},
+            session, self._root, command, {VARIABLE: VALUE}, {**self._environment, **environment}
         )
         assert isinstance(opened, Opened), opened
+        await self._recorded(opened, where)
+        return opened
+
+    def _program(self, wrapper: list[str]) -> tuple[Path, list[str]]:
+        """A directory of its own for a window's program, and the command that runs it there: RECORDER under `wrapper`."""
+        where = self._root / f"w{next(self._names)}"
+        where.mkdir()
+        (where / "err").touch()
+        return where, [
+            *wrapper,
+            sys.executable,
+            "-c",
+            RECORDER,
+            *(str(where / name) for name in ("err", "recorded", "read")),
+            DRAWN,
+            VARIABLE,
+            # The variable fritter gives what it wraps its socket's address in.
+            "FRITTER_SOCKET",
+            str(EXITED),
+        ]
+
+    async def _recorded(self, opened: Opened, where: Path) -> None:
+        """Returns once the program `opened` runs, from `where`, has recorded itself."""
+        err, recorded, read = where / "err", where / "recorded", where / "read"
         # [LAW:no-silent-failure] its program's record, or the end of the pane's process before there was one, which is
         # said at once with what the program wrote to its stderr.
         ended = self._watch.exited(opened.pid)
@@ -309,7 +321,6 @@ class Tmux:
                 f"pane {opened.pane}'s program ended without recording itself, its stderr: {err.read_text()!r}"
             )
         self._records[opened.pane] = Record.of(recorded, read)
-        return opened
 
     def _ask(self, *arguments: str) -> str:
         asked = subprocess.run([self._tmux, "-S", str(self.socket), *arguments], capture_output=True, text=True)

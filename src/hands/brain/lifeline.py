@@ -31,6 +31,8 @@ ARMED = "armed"
 # What the lifeline of the brain's last session wrote to its stderr, kept in the brain's home, where the next start reads
 # it of a session that lifeline left (`left`).
 ERR = "lifeline.err"
+# How long the lifeline has to say its trap is set: one that has not is wedged.
+ARM_SECONDS = 5.0
 
 
 class Lifeline:

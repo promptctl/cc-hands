@@ -4,15 +4,25 @@ import signal
 from pathlib import Path
 
 import pytest
-from fakechildren import NOT_THERE, FakeChildren, exited
+from fakechildren import NOT_THERE, Answer, FakeChildren, exited
 
 from hands.core.effects import Command, Text
 from hands.core.session import CommandName, PromptText
 from hands.core.tmux import Pane, Unanswered
 from hands.sessions.child import Ran
 from hands.sessions.processes import parse_pid
-from hands.sessions.terminals import Dead, PaneState, Unconfirmed, UnknownSignal, Unopened, Untyped
-from hands.sessions.tmux import TYPING, NoTmux, Printed, TmuxTerminals, Unended, end_session, on_path, printed
+from hands.sessions.terminals import (
+    Dead,
+    Opened,
+    PaneState,
+    Unconfirmed,
+    Unended,
+    Unkept,
+    UnknownSignal,
+    Unopened,
+    Untyped,
+)
+from hands.sessions.tmux import TYPING, NoTmux, TmuxTerminals, on_path
 from hands.sessions.waitstatus import Exited, Signalled
 from hands.virtualclock import VirtualClock
 
@@ -35,9 +45,12 @@ async def test_with_no_tmux_on_the_path_every_ask_says_so_and_nothing_is_opened_
         await terminals.panes(SOCKET),
         await terminals.clients(SOCKET),
         await terminals.shown(SOCKET, "%0"),
+        await terminals.styled(SOCKET, "%0"),
         await terminals.state(SOCKET, "%0"),
-    ] == [Unanswered(reason)] * 4
+    ] == [Unanswered(reason)] * 5
     assert await terminals.open("billing", tmp_path, ["claude"], {}, {}) == Unopened(reason)
+    assert await terminals.make("hands-brain-1", tmp_path, ["claude"], {}, 80, 24) == Unopened(reason)
+    assert await terminals.end("hands-brain-1", {}) == Unended(reason)
     with pytest.raises(Untyped, match=reason):
         await terminals.type(Pane(SOCKET, "%0", "billing", 0), Text(PromptText("hello")))
 
@@ -109,27 +122,88 @@ async def test_a_pane_state_tmux_prints_none_of_is_unanswered_saying_what_it_pri
     )
 
 
+TMUX = Path("/opt/tmux/bin/tmux")
+MADE = Opened(True, Path("/private/tmp/tmux-501/default"), "%12", parse_pid(4242))
+
+
+def _tmux(answer: Answer) -> tuple[TmuxTerminals, FakeChildren]:
+    children = FakeChildren(VirtualClock(), {str(TMUX): answer})
+    return TmuxTerminals(children, TMUX), children
+
+
 @pytest.mark.parametrize(
-    ("out", "pane"),
+    ("out", "opened"),
     [
-        (
-            b"/private/tmp/tmux-501/default %12 4242\n",
-            Printed(Path("/private/tmp/tmux-501/default"), "%12", parse_pid(4242)),
-        ),
+        (b"/private/tmp/tmux-501/default %12 4242\n", MADE),
         # A socket's name may hold a space; the pane's id and pid never do.
-        (b"/tmp/tmux-501/my server %3 7", Printed(Path("/tmp/tmux-501/my server"), "%3", parse_pid(7))),
+        (b"/tmp/tmux-501/my server %3 7", Opened(True, Path("/tmp/tmux-501/my server"), "%3", parse_pid(7))),
         (b"%12 4242\n", None),
         (b"/tmp/tmux-501/default 12 4242\n", None),
         # A pid of 0 names a group: no pane runs one.
         (b"/tmp/tmux-501/default %12 0\n", None),
-        (b"/tmp/tmux-501/default %12 4242\noff\n", None),
         (b"", None),
     ],
 )
-def test_a_pane_tmux_printed_is_read_as_its_server_its_id_and_its_pid_and_anything_else_as_none(
-    out: bytes, pane: Printed | None
+async def test_a_window_tmux_printed_is_opened_as_its_server_its_id_and_its_pid_and_anything_else_unanswered(
+    out: bytes, opened: Opened | None
 ) -> None:
-    assert printed(out) == pane
+    terminals, _ = _tmux(exited(0, out=out))
+    answered = await terminals.open("billing", Path("/code"), ["claude"], {}, {})
+    assert answered == opened if opened is not None else isinstance(answered, Unanswered)
+
+
+@pytest.mark.parametrize(
+    ("answer", "made"),
+    [
+        (exited(0, out=b"/private/tmp/tmux-501/default %12 4242\noff\n"), MADE),
+        (
+            exited(0, out=b"/private/tmp/tmux-501/default %12 4242\non\n"),
+            Unkept(MADE, "its server exits once no client is attached to it (exit-unattached on)"),
+        ),
+        (
+            exited(0, out=b"/private/tmp/tmux-501/default %12 4242\nmaybe\n"),
+            Unkept(
+                MADE,
+                "tmux did not say whether its server exits once no client is attached to it: it printed b'maybe\\n'",
+            ),
+        ),
+        # tmux stops a command list at its first failure, keeping the session it made.
+        (
+            exited(1, out=b"/private/tmp/tmux-501/default %12 4242\n", err=b"invalid option: destroy-unattached\n"),
+            Unkept(MADE, "tmux made it and refused how it is kept: invalid option: destroy-unattached"),
+        ),
+        (
+            exited(1, err=b"duplicate session: hands-brain-1\n"),
+            Unopened("tmux could not make session hands-brain-1: duplicate session: hands-brain-1"),
+        ),
+    ],
+)
+async def test_a_session_made_is_opened_where_its_server_keeps_it_unkept_where_not_and_unopened_where_tmux_made_none(
+    answer: Ran, made: Opened | Unkept | Unopened
+) -> None:
+    terminals, children = _tmux(answer)
+    assert await terminals.make("hands-brain-1", Path("/code"), ["claude"], {"PATH": "/opt"}, 100, 30) == made
+    [asked] = children.asked
+    # Made as from a terminal, in the server tmux picks: no -S.
+    assert (asked.argv[1:4], asked.env) == (("new-session", "-d", "-P"), {"PATH": "/opt"})
+
+
+async def test_a_session_whose_window_tmux_names_unreadably_is_unanswered_so_it_may_have_been_made() -> None:
+    terminals, _ = _tmux(exited(0, out=b"off\n"))
+    assert isinstance(await terminals.make("hands-brain-1", Path("/code"), ["claude"], {}, 100, 30), Unanswered)
+
+
+async def test_a_session_named_for_a_folder_ending_in_a_semicolon_is_passed_to_tmux_whole() -> None:
+    terminals, children = _tmux(exited(0, out=b"/private/tmp/tmux-501/default %12 4242\n"))
+    _ = await terminals.open("work;", Path("/code;"), ["claude", "--name", "a;"], {"NAME": "b;"}, {})
+    [asked] = children.asked
+    # tmux ends a command at an argument ending in ";" that no backslash is before (tmux 3.8a).
+    assert [argument for argument in asked.argv if argument.endswith(";")] == [
+        "work\\;",
+        "/code\\;",
+        "NAME=b\\;",
+        "a\\;",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -147,17 +221,19 @@ def test_a_pane_tmux_printed_is_read_as_its_server_its_id_and_its_pid_and_anythi
     ],
 )
 async def test_a_session_is_ended_by_its_exact_name_none_where_tmux_says_it_holds_none_and_unended_in_its_words(
-    tmp_path: Path, answer: Ran, ended: str | Unended
+    answer: Ran, ended: str | Unended
 ) -> None:
-    children = FakeChildren(VirtualClock(), {str(tmp_path / "tmux"): answer})
-    assert await end_session(children, tmp_path / "tmux", SOCKET, "hands-brain-1") == ended
+    terminals, children = _tmux(answer)
+    assert await terminals.end("hands-brain-1", {"PATH": "/opt"}) == ended
     [asked] = children.asked
-    assert asked.argv == (str(tmp_path / "tmux"), "-S", str(SOCKET), "kill-session", "-t", "=hands-brain-1")
+    # In the server tmux picks, as `ending` hands a process that ends it at hands' end.
+    assert (asked.argv, asked.env) == (terminals.ending("hands-brain-1"), {"PATH": "/opt"})
+    assert asked.argv == (str(TMUX), "kill-session", "-t", "=hands-brain-1")
 
 
-async def test_a_session_a_tmux_that_cannot_be_run_was_asked_to_end_is_unended_saying_why(tmp_path: Path) -> None:
-    children = FakeChildren(VirtualClock(), {str(tmp_path / "tmux"): NOT_THERE})
-    match await end_session(children, tmp_path / "tmux", SOCKET, "hands-brain-1"):
+async def test_a_session_a_tmux_that_cannot_be_run_was_asked_to_end_is_unended_saying_why() -> None:
+    terminals, _ = _tmux(NOT_THERE)
+    match await terminals.end("hands-brain-1", {}):
         case Unended(reason=reason):
             assert reason.startswith("tmux could not be started: ")
         case other:

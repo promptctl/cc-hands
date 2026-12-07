@@ -2346,6 +2346,34 @@
       "severity": "error"
     },
     {
+      "column": 37,
+      "path": "src/hands/brain/process.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `styled` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 75,
+      "path": "src/hands/brain/process.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `end` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "src/hands/brain/process.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `end` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "src/hands/brain/process.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `make` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 33,
       "path": "src/hands/brain/stage.py",
       "name": "implicit-reexport",
@@ -3536,20 +3564,6 @@
       "severity": "error"
     },
     {
-      "column": 87,
-      "path": "src/hands/daemon/cli.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 97,
-      "path": "src/hands/daemon/cli.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `verbose` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 42,
       "path": "src/hands/daemon/cli.py",
       "name": "explicit-any-use",
@@ -3792,6 +3806,20 @@
       "path": "src/hands/daemon/cli.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `comment` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 100,
+      "path": "src/hands/daemon/cli.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of this argument is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 110,
+      "path": "src/hands/daemon/cli.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `verbose` is an explicit `Any`",
       "severity": "error"
     },
     {
@@ -8202,6 +8230,90 @@
       "path": "src/hands/sessions/tmux.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `run` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 26,
+      "path": "src/hands/sessions/tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_opened_by` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "src/hands/sessions/tmux.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `socket` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 42,
+      "path": "src/hands/sessions/tmux.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `pane` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/sessions/tmux.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `session` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/sessions/tmux.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `folder` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/sessions/tmux.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `command` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/sessions/tmux.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `environment` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/sessions/tmux.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `columns` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "src/hands/sessions/tmux.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `rows` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "src/hands/sessions/tmux.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `session` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 39,
+      "path": "src/hands/sessions/tmux.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `environment` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 22,
+      "path": "src/hands/sessions/tmux.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `session` is unused",
       "severity": "error"
     },
     {
@@ -16472,14 +16584,14 @@
       "severity": "error"
     },
     {
-      "column": 36,
+      "column": 90,
       "path": "tests/fakeparties.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 51,
+      "column": 105,
       "path": "tests/fakeparties.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `listen` is partially unknown; it contains an implicit `Any`",
@@ -16511,6 +16623,34 @@
       "path": "tests/faketerminals.py",
       "name": "unused-parameter",
       "concise_description": "Parameter `folder` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "tests/faketerminals.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `shown` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/faketerminals.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `folder` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/faketerminals.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `columns` is unused",
+      "severity": "error"
+    },
+    {
+      "column": 9,
+      "path": "tests/faketerminals.py",
+      "name": "unused-parameter",
+      "concise_description": "Parameter `rows` is unused",
       "severity": "error"
     },
     {
@@ -17732,34 +17872,6 @@
       "severity": "error"
     },
     {
-      "column": 53,
-      "path": "tests/pinnedbrain.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 60,
-      "path": "tests/pinnedbrain.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `_tmux` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 68,
-      "path": "tests/pinnedbrain.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 75,
-      "path": "tests/pinnedbrain.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `_socket` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 20,
       "path": "tests/pinnedbrain.py",
       "name": "partially-unknown-type",
@@ -17862,6 +17974,27 @@
       "path": "tests/pinnedbrain.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `int` and is not used; assign to `_` if this is intentional",
+      "severity": "error"
+    },
+    {
+      "column": 60,
+      "path": "tests/pinnedbrain.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of this argument is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 67,
+      "path": "tests/pinnedbrain.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `_made` is an explicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 73,
+      "path": "tests/pinnedbrain.py",
+      "name": "explicit-any-use",
+      "concise_description": "The type of attribute `socket` is an explicit `Any`",
       "severity": "error"
     },
     {
@@ -18877,6 +19010,146 @@
       "path": "tests/terminalscontract.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `type` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `panes` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `made` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `styled` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 39,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `made` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 39,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `made` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 39,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `made` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 37,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `panes` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 37,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `panes` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 36,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `made` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 63,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `window` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 35,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `made` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 62,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `window` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `end` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `end` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `end` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `state` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `state` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 21,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 49,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `end` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 49,
+      "path": "tests/terminalscontract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `end` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -26461,20 +26734,6 @@
       "severity": "error"
     },
     {
-      "column": 59,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 64,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_tmux` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 13,
       "path": "tests/test_brain_start.py",
       "name": "partially-unknown-type",
@@ -26514,27 +26773,6 @@
       "path": "tests/test_brain_start.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `listen` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `at` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `at` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `at` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -26818,13 +27056,6 @@
       "severity": "error"
     },
     {
-      "column": 1,
-      "path": "tests/test_brain_start.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 29,
       "path": "tests/test_brain_start.py",
       "name": "partially-unknown-type",
@@ -26927,6 +27158,48 @@
       "path": "tests/test_brain_start.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `scheduled` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "tests/test_brain_start.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `at` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 34,
+      "path": "tests/test_brain_start.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `end` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
+      "path": "tests/test_brain_start.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `end` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "tests/test_brain_start.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `at` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 23,
+      "path": "tests/test_brain_start.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `at` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 38,
+      "path": "tests/test_brain_start.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `make` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -69574,6 +69847,13 @@
       "severity": "error"
     },
     {
+      "column": 37,
+      "path": "tests/test_terminals_contract.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `make` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 29,
       "path": "tests/test_terminals_contract_tmux.py",
       "name": "partially-unknown-type",
@@ -69760,6 +70040,34 @@
       "path": "tests/test_terminals_contract_tmux.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `open` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 37,
+      "path": "tests/test_terminals_contract_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `make` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/test_terminals_contract_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_recorded` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
+      "path": "tests/test_terminals_contract_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 20,
+      "path": "tests/test_terminals_contract_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_recorded` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -69956,6 +70264,83 @@
       "path": "tests/test_tmux.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `styled` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "tests/test_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `make` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "tests/test_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `make` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "tests/test_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `end` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 28,
+      "path": "tests/test_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `end` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 1,
+      "path": "tests/test_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 1,
+      "path": "tests/test_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 32,
+      "path": "tests/test_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `open` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 39,
+      "path": "tests/test_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `make` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 25,
+      "path": "tests/test_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `open` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 27,
+      "path": "tests/test_tmux.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `end` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
