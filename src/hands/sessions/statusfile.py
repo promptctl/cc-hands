@@ -11,7 +11,7 @@ from pathlib import Path
 from loguru import logger
 
 from hands.core.events import StatusReported
-from hands.core.session import Instant, Membership, Session, SessionId, status_stamp
+from hands.core.session import Instant, Membership, Session, SessionId, status_owed, status_stamp
 from hands.core.status import Busy, Idle, Report, Shell, Stamp, Status, Unknown, UnknownReason, Waiting, reason_named
 from hands.sessions.payload import Payload, Rejected
 
@@ -27,8 +27,8 @@ def status_file(membership: Membership) -> Path:
 
 def parse_report(membership: Membership, raw: bytes) -> Report | None:
     """The status the file sets for the member's session, None while it sets none yet, refused if the file speaks for
-    another process or session. Claude Code writes the file as the session starts and sets a status in it a moment later
-    and its own reader passes over a session with none: until then there is nothing set to hear."""
+    another process or session. Claude Code's own reader passes over a session with none: until it sets one there is
+    nothing set to hear."""
     record = Payload.parse(raw)
     # A pid is handed out again, and a process that /clears or resumes holds a new session: the file is only this
     # session's while it names both.
@@ -57,31 +57,41 @@ def _status(record: Payload, name: str) -> Status:
             return Unknown(other)
 
 
-# How long a session's status may go unread before that is said. Claude Code sets a status within a second of writing the
-# file (91 ms in the latest measurement, 793 ms in an earlier one), and runs the end hook 330 to 640 ms after removing
-# it as its process exits: a status unread for longer is a status hands does not have.
+# How long a session's status may go unread, once it is owed (status_owed), before that is said: well past the moment
+# Claude Code takes to set busy around a prompt's hook, and to run the end hook after removing the file as its process
+# exits (docs/claude-code-behavior.md). A status unread for longer is a status hands does not have.
 UNREAD_SECONDS = 2.0
 
 
 @dataclass(frozen=True)
 class _Unread:
-    """A session whose status has not been read since `since`, not yet said."""
+    """A process whose status has been owed, and not read, since `since`; not yet said."""
 
     since: Instant
 
 
 @dataclass(frozen=True)
 class _Said:
-    """A session whose status went unread for UNREAD_SECONDS and was said, not said again until its status is read."""
+    """A process whose status went unread for UNREAD_SECONDS and was said, not said again until its status is read."""
+
+
+# [LAW:one-source-of-truth] a process by what its status file names, as parse_report checks it: the session it holds and
+# its pid. A session that moves into a worktree is the same process; one resumed in another is not.
+type _Process = tuple[SessionId, int]
+
+
+def _process(member: Membership) -> _Process:
+    return member.id, member.pid
 
 
 class Statuses:
-    """Since when each live session's status has not been read, so that is said once it outlives UNREAD_SECONDS."""
+    """Since when each live session's process has been owed its status without it being read, so that is said once it
+    outlives UNREAD_SECONDS."""
 
     def __init__(self, clock: Callable[[], Instant]) -> None:
         # [LAW:effects-at-boundaries] the registry's one clock, as a hook is stamped from when it arrives.
         self._clock = clock
-        self._unread: dict[SessionId, _Unread | _Said] = {}
+        self._unread: dict[_Process, _Unread | _Said] = {}
 
     def read(
         self, live: Collection[SessionId], session: Callable[[SessionId], Session | None]
@@ -92,7 +102,8 @@ class Statuses:
         stands then, so one applied at once is the status the session has now: no hook can be applied between the read
         and the report, as one could while an earlier session's report is applied.
         """
-        self._unread = {id: unread for id in live if (unread := self._unread.get(id)) is not None}
+        running = {_process(now.membership) for id in live if (now := session(id)) is not None}
+        self._unread = {process: unread for process, unread in self._unread.items() if process in running}
         for id in live:
             match session(id):
                 case Session() as now if (reported := self._read(now)) is not None:
@@ -108,16 +119,16 @@ class Statuses:
             report = parse_report(member, path.read_bytes())
         except FileNotFoundError:
             if status_stamp(session.state) is not None:
-                # Claude Code removes the file it kept as its process exits, then runs the end hook, which lands 330 to
-                # 640 ms later; a process killed before its hook runs is found dead by the sweep. Only a file
-                # never read is a status hands cannot have.
+                # Claude Code removes the file it kept as its process exits, then runs the end hook, which lands within a
+                # second (docs/claude-code-behavior.md); a process killed before its hook runs is found dead by the sweep.
+                # Only a file never read is a status hands cannot have.
                 return None
-            return self._unheard(member, f"Claude Code keeps no status for it at {status_file(member)}")
+            return self._unheard(session, f"Claude Code keeps no status for it at {status_file(member)}")
         except (Rejected, OSError) as error:
-            return self._unheard(member, f"its status file is refused: {error}")
+            return self._unheard(session, f"its status file is refused: {error}")
         if report is None:
-            return self._unheard(member, f"its status file at {path} sets no status")
-        self._unread.pop(member.id, None)
+            return self._unheard(session, f"its status file at {path} sets no status")
+        _ = self._unread.pop(_process(member), None)
         # [LAW:one-source-of-truth] edge-triggered on the stamp the registry holds, not a copy kept here: a status the
         # registry let go of is heard again. [LAW:no-ambient-temporal-coupling] the stamp, not the status, so an idle,
         # busy, idle between two reads is still a status set, and still heard.
@@ -126,15 +137,21 @@ class Statuses:
         _unknown(member, report.status)
         return StatusReported(member.id, report, self._clock())
 
-    def _unheard(self, member: Membership, why: str) -> None:
+    def _unheard(self, session: Session, why: str) -> None:
         # [LAW:no-silent-failure] said as an error, since the status is what ends a turn no Stop ends: without it a turn
         # stopped at the keyboard runs on until one does. [LAW:no-ambient-temporal-coupling] said once it has gone unread
-        # for UNREAD_SECONDS by the clock, whatever the reason on each read, not after a count of reads: a file caught
-        # half rewritten or not yet set is whole well within it, at any period. Said once, with the reason that outlived it.
-        now = self._clock()
-        match self._unread.setdefault(member.id, _Unread(now)):
+        # for UNREAD_SECONDS by the clock from when it was owed, whatever the reason on each read, not after a count of
+        # reads: a file caught half rewritten is whole well within it, at any period. Said once, with the reason that
+        # outlived it.
+        member, now = session.membership, self._clock()
+        owed = status_owed(session.state, now)
+        if owed is None:
+            # Before its first prompt Claude Code may still be bringing the session up, and no turn has run to go unheard.
+            return
+        process = _process(member)
+        match self._unread.setdefault(process, _Unread(owed)):
             case _Unread(since=since) if now - since >= UNREAD_SECONDS:
-                self._unread[member.id] = _Said()
+                self._unread[process] = _Said()
                 logger.error(
                     f"no status for session {member.id} in {now - since:.1f}s: {why}, so its transcript is read only when a Stop tells a turn, and a turn stopped with Escape or gone on under a queued message is not heard"
                 )

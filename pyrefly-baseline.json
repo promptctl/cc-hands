@@ -7919,13 +7919,6 @@
     },
     {
       "column": 9,
-      "path": "src/hands/sessions/statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `_Said | _Unread | None` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 9,
       "path": "src/hands/sessions/summaries.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `Cursor` and is not used; assign to `_` if this is intentional",
@@ -63820,143 +63813,10 @@
       "severity": "error"
     },
     {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Report` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `list[Report]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `list[Report]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
       "column": 74,
       "path": "tests/test_statusfile.py",
       "name": "unused-parameter",
       "concise_description": "Parameter `tmp_path` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `object` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Report` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `list[Report]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Report` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `list[Report]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Report` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `list[Report]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `list[Report]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Report` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `list[Report]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `list[Report]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `list[Report]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Report` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Report` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Report` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_statusfile.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Report` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {

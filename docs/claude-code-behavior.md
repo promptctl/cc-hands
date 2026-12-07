@@ -1,6 +1,6 @@
 # Claude Code behavior hands depends on
 
-Every fact here was seen in a Claude Code release, named in its line as `(measured on X.Y.Z)`. This is the one place in the repo that names those releases. Code comments describe the behavior and link here instead, so a new release changes this file and nothing else.
+Every fact here names the Claude Code release it holds of, in its line as `(measured on X.Y.Z)`; a fact, or part of one, read from that release's source rather than seen run says so in its line, as `(read from its source, not measured)`. This is the one place in the repo that names those releases. Code comments describe the behavior and link here instead, so a new release changes this file and nothing else.
 
 When a fact is re-measured on a newer release, add its release here rather than editing a code comment. A fact whose release is a range (`from X to Y`) was seen across those releases. Each line keeps the area it came from in bold.
 
@@ -14,15 +14,15 @@ When a fact is re-measured on a newer release, add its release here rather than 
 - **status:** Claude Code sets idle for about 3 ms between a turn and the message queued behind it (measured on 2.1.282).
 - **status:** an Escape and the next prompt set idle and busy again 93 ms apart (measured on 2.1.283).
 - **statusfile:** Claude Code keeps a session's status at sessions/<pid>.json in its config directory, which holds the transcript at projects/<project>/<session>.jsonl (measured on 2.1.282)
-- **statusfile:** Claude Code writes the status file as the session starts and sets a status in it a moment later (measured on 2.1.299)
 - **statusfile:** Claude Code set a status 91 ms after writing the file; an earlier release took 793 ms, a figure whose release was not recorded (measured on 2.1.299)
+- **statusfile:** Claude Code writes the status file as it registers the session, with no status set, and sets the first status once the session is up: the interactive interface's status effect sets it after its first render, and print mode sets it as it sets up. A file sets no status for as long as that takes, which was a moment when measured. In its source, the registration is the write that fails with `[concurrentSessions] updatePidFile failed`, and print mode's writer is the one mapping `running` to `busy` (measured on 2.1.299; the first status's writers read from its source, not measured)
+- **statusfile:** every later write of the status file merges into what it holds, and none removes the status, so a file that has set a status sets one until the file is removed. In its source, that is the update that sets `statusUpdatedAt` only when it carries a status (read from its source, not measured) (measured on 2.1.308)
 - **statusfile:** Claude Code runs the end hook 330 to 640 ms after it removes the status file as its process exits (measured on 2.1.283)
 - **queued message status:** a message queued behind a turn has no prompt of its own, so the earlier turn's Stop baselines it, and its hook holds Claude Code (measured on 2.1.282)
 - **background subagent busy state:** after a turn that starts a subagent in the background, Claude Code is busy from that turn on (measured on 2.1.289)
 - **cleared session with background shell:** a session cleared while a background poll it started still runs is reported as running a shell, though it sits at its prompt doing nothing (measured on 2.1.289)
 - **background subagent busy state until report:** Claude Code stays busy from a background subagent's launch until the turn reporting it back ends, after the launching turn has stopped (measured on 2.1.289)
 - **status file:** Claude Code's status of a session is in the bytes of the files it writes, and is heard each time it is set (measured on 2.1.282)
-- **status file at start:** a status file as first written at session start has no status set (measured on 2.1.299)
 - **busy at prompt with background shell:** at its prompt with a background shell command running, Claude Code runs no turn (measured on 2.1.289)
 - **busy before prompt hooks:** Claude Code sets busy before a prompt's hooks run, so the status can be read before the hook lands (measured on 2.1.282)
 - **busy between blocked stop and next stop:** the status file says busy between a Stop blocked by a Stop hook and the Stop after it [ref: hands-status-bpp.55k] (measured on 2.1.282)

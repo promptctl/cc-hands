@@ -202,6 +202,11 @@ class Held:
 class Unreported:
     """Heard of, with no status read for it yet."""
 
+    # When hands heard the first prompt of its process, from which a status is owed: Claude Code sets one within a moment
+    # of a prompt's hook, and none before the session is up, however long that takes (docs/claude-code-behavior.md). None
+    # until a prompt is heard; a new process starts with none.
+    prompted: Instant | None = None
+
 
 @dataclass(frozen=True)
 class Idle:
@@ -237,6 +242,17 @@ def status_stamp(state: SessionState) -> Stamp | None:
             return stamp
         case Unreported():
             return None
+
+
+def status_owed(state: SessionState, missed: Instant) -> Instant | None:
+    """[LAW:one-source-of-truth] since when the session's process owes hands its status, as of a read at `missed` that
+    went without it: from its first prompt while none has been read, and not before it; from that read once one has been.
+    """
+    match state:
+        case Unreported(prompted=prompted):
+            return prompted
+        case Idle() | Running():
+            return missed
 
 
 # [LAW:types-are-the-program] the turn as hooks and records tell it, one phase at a time, each carrying the ids the turn

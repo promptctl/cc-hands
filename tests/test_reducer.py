@@ -185,14 +185,41 @@ def test_a_start_registers_the_session_with_no_status_read_yet() -> None:
     assert reduce(registry(), Joined(ONE, "startup")) == (holding(Unreported()), [])
 
 
-@pytest.mark.parametrize("before", LIVE)
+@pytest.mark.parametrize(
+    ("before", "event"),
+    # Every hook, in every live state, a process owed its status among them; but the first prompt of an unreported one,
+    # which says when it became owed (the test below).
+    [
+        (before, event)
+        for before in [*LIVE, Unreported(prompted=1.0)]
+        for event in HEARD
+        if not (before == Unreported() and isinstance(event, Prompted))
+    ],
+)
 @pytest.mark.parametrize("turn", [Told(TURN), Opened(TURN), Untold(TURN, frozenset(), by=Stamp(99))])
-@pytest.mark.parametrize("event", HEARD)
 def test_no_hook_or_record_moves_a_session_between_running_and_not(
     before: SessionState, turn: Turn, event: SessionEvent
 ) -> None:
-    """[LAW:one-source-of-truth] hooks and records say which turn it is and what it did, never whether it runs."""
+    """[LAW:one-source-of-truth] hooks and records say which turn it is and what it did, never whether it runs; a first
+    prompt says only since when an unreported process owes its status."""
     assert live(reduce(holding(before, turn), event)[0]).state == before
+
+
+@pytest.mark.parametrize(
+    ("source", "after"),
+    [("resume", Unreported()), ("startup", Unreported()), ("compact", Unreported(prompted=5.0))],
+    ids=["a new process", "a new session", "compacted, in the same process"],
+)
+def test_an_unreported_process_is_owed_its_status_from_the_first_prompt_heard_of_it(
+    source: StartSource, after: Unreported
+) -> None:
+    """Claude Code sets a status within a moment of a prompt's hook, and none before its session is up, however long that
+    takes: the instant the status reader times its wait from (statusfile)."""
+    first = live(reduce(holding(Unreported()), Prompted(ONE.id, at=5.0, mode=None, prompt=TURN, text=""))[0])
+    assert first.state == Unreported(prompted=5.0)
+    again = live(reduce(registry(first), Prompted(ONE.id, at=9.0, mode=None, prompt=NEXT, text=""))[0])
+    assert again.state == Unreported(prompted=5.0)
+    assert live(reduce(registry(again), Joined(ONE, source))[0]).state == after
 
 
 @pytest.mark.parametrize(

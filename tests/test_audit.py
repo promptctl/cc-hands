@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, override
 
 import pytest
-from conftest import new_sessions, patiently
+from conftest import leveled, new_sessions, patiently
 from fakeparties import main_on_fakes
 from fixtures.clocks import Interrupting
 from loguru import logger
@@ -607,11 +607,7 @@ def test_a_warning_and_an_error_the_terminal_shows_are_logged_lines_at_their_lev
     finally:
         logger.remove(sink)
     # A library's warning is shown on the terminal, so it is on the log too: the terminal's rule is the log's.
-    assert [(entry.level, entry.message) for entry in recorded if isinstance(entry, Logged)] == [
-        ("warning", "a warning"),
-        ("error", "an error"),
-    ]
-    assert all(isinstance(entry, Logged) for entry in recorded)
+    assert leveled(recorded) == [("warning", "a warning"), ("error", "an error")]
 
 
 def test_the_log_keeps_only_what_the_terminal_shows() -> None:
@@ -621,7 +617,7 @@ def test_the_log_keeps_only_what_the_terminal_shows() -> None:
         _hands_logs()
     finally:
         logger.remove(sink)
-    assert [(entry.level, entry.message) for entry in recorded if isinstance(entry, Logged)] == [("error", "an error")]
+    assert leveled(recorded) == [("error", "an error")]
 
 
 def test_the_log_failing_while_it_keeps_warnings_is_said_on_the_terminal_and_never_written_back_to_it(
