@@ -189,8 +189,8 @@ class Kept:
     changes made before the route's own, and each exchange heard too by whatever else reads it: the brain, and what
     answers hands' side questions.
 
-    Every exchange on the proxy is taken as the brain's, whatever session it names, as a /clear or a /resume moves it.
-    The working sessions' tapped traffic is never told to the wire (`hands.daemon.run`)."""
+    Every exchange on the proxy is taken as the brain's, whatever session it names, as a /clear or a /resume moves it:
+    only the brain reaches the API through it."""
 
     def __init__(self, stage: Listener, keeper: Keeper, asides: Asking, *others: Hearing) -> None:
         self._stage = stage

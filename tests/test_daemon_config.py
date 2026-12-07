@@ -860,12 +860,7 @@ async def test_a_start_says_where_the_run_listens_as_it_serves_each(monkeypatch:
     # Refused at its settings, after every server was up: the start says where each listened.
     [event] = [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "hands.start"]
     proxy = event.facts["proxy"]
-    assert (event.outcome, event.facts["spool"], event.facts["upstream"], event.facts["tap"]) == (
-        "failed",
-        home.spool,
-        UPSTREAM,
-        home.wire,
-    )
+    assert (event.outcome, event.facts["spool"], event.facts["upstream"]) == ("failed", home.spool, UPSTREAM)
     assert isinstance(proxy, str)
     assert re.fullmatch(r"http://127\.0\.0\.1:[1-9]\d*", proxy)
     # The port the hosts' server was bound on, not the 0 it was asked for, on every address family the machine has, each

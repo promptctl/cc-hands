@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 from hands.core.effects import Input, Type
 from hands.core.session import SessionId
 from hands.core.trace import Span
-from hands.core.wire import Ending, Exchanged, Garbled, Reached, Synthetic, Uncopied, Unfinished, Unreached
+from hands.core.wire import Ending, Exchanged, Garbled, Reached, Synthetic, Unfinished, Unreached
 from hands.sessions.lines import before, complete, held, newest_first, text
 from hands.sessions.wide import WideEvent, chain
 
@@ -77,15 +77,6 @@ class TypingUnconfirmed:
 
     effect: Type[Input]
     reason: str
-
-
-@dataclass(frozen=True)
-class CopiesLost:
-    """Copies of a session's exchanges that its fritter could not hand to hands, told with the first copy since that it
-    did: hands was down, or was not reading them. The session's own exchanges went on regardless."""
-
-    session: str | None
-    lost: int
 
 
 @dataclass(frozen=True)
@@ -282,7 +273,6 @@ Entry = (
     | TypingUnconfirmed
     | SettingsEdited
     | LoginReported
-    | CopiesLost
     | Exchanged
     | Transcribed
     | ClipHeard
@@ -330,7 +320,6 @@ def level(entry: Entry) -> Level:
             Typing()
             | TypingConfirmed()
             | Exported()
-            | CopiesLost()
             | Transcribed()
             | ClipHeard()
             | Replied()
@@ -347,7 +336,7 @@ def level(entry: Entry) -> Level:
 
 def _reply_level(reply: Ending) -> Level:
     match reply:
-        case Unreached() | Uncopied() | Unfinished() | Reached(body=Garbled()):
+        case Unreached() | Unfinished() | Reached(body=Garbled()):
             return "error"
         case Reached(status=status):
             return "error" if status >= 400 else "info"
@@ -379,7 +368,7 @@ def segments(directory: Path) -> list[int]:
 
 class AuditLog:
     def __init__(self, directory: Path, clock: Callable[[], datetime], segment_bytes: int = SEGMENT_BYTES) -> None:
-        # The log holds what every tapped session said, as the tap's socket does: the user's alone to read.
+        # The log holds what the brain said and was sent: the user's alone to read.
         try:
             directory.mkdir(parents=True, exist_ok=True)
             directory.chmod(0o700)

@@ -143,10 +143,10 @@ def test_a_terminal_outside_any_session_has_nothing_of_one_and_keeps_the_users_o
         **dict.fromkeys(SESSION_GIVEN, "given"),
         # hands' own Hugging Face token is withheld too: the brain reads these windows.
         "HF_TOKEN": "a-hub-token",
-        # fritter's tap of the session hands was started in, and the proxy it replaced.
-        "FRITTER_TAP": "http://127.0.0.1:9",
+        # The brain's route through hands' proxy, where hands was started from the brain's shell, and the proxy it replaced.
+        "PROXIED_THROUGH": "http://127.0.0.1:9",
         "HTTPS_PROXY": "http://127.0.0.1:9",
-        "FRITTER_OUTER_HTTPS_PROXY": "http://proxy.lan:3128",
+        "PROXIED_OUTER_HTTPS_PROXY": "http://proxy.lan:3128",
     }
     users = {
         "PATH": "/Users/me/.hands/bin:/usr/bin",

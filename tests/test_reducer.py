@@ -28,7 +28,6 @@ from hands.core.effects import (
     ToldByRecord,
     ToldByStop,
     Unbaselined,
-    Unclosed,
     Unfiled,
     Unmatched,
     Unregistered,
@@ -39,7 +38,6 @@ from hands.core.events import (
     Abandoned,
     Attached,
     CarriedOut,
-    Closed,
     Continued,
     Dequeued,
     Died,
@@ -123,7 +121,6 @@ LIVE: list[SessionState] = [Unreported(), IDLE, BUSY, AT_DIALOG]
 SESSION_EVENTS: list[SessionEvent] = [
     Prompted(ONE.id, at=5.0, mode=None, prompt=TURN, text=""),
     Stopped(ONE.id, None, mode=None, prompt=TURN, again=False, heard=STOP_HEARD, request=STOP_REQUEST),
-    Closed(ONE.id, TURN, "Done."),
     PermissionRequested(ONE.id, at=5.0, request=RequestId("r1"), on=BASH, mode=None),
     ToolFinished(ONE.id, at=5.0, call=BASH, mode=None),
     Ended(ONE.id, "prompt_input_exit"),
@@ -134,7 +131,6 @@ HEARD: list[SessionEvent] = [
     Prompted(ONE.id, at=5.0, mode=None, prompt=NEXT, text=""),
     Stopped(ONE.id, "Done.", mode=None, prompt=TURN, again=False, heard=STOP_HEARD, request=STOP_REQUEST),
     Stopped(ONE.id, "Again.", mode=None, prompt=TURN, again=True, heard=STOP_HEARD, request=STOP_REQUEST),
-    Closed(ONE.id, TURN, "Done."),
     Taken(ONE.id, NEXT, Stamp(5000), at=5.0),
     Interrupted(ONE.id, TURN, at=5.0),
     Continued(ONE.id, was=TURN, now=NEXT),
@@ -1666,26 +1662,6 @@ def test_words_left_waiting_at_a_stop_run_one_turn_at_a_time_and_each_turn_s_sto
     ]
 
 
-def test_words_submitted_after_the_turn_is_told_behind_words_waiting_are_baselined_by_the_stop_before_them() -> None:
-    """Told on the wire with words waiting, more submitted under its id run after those: their baseline is taken at the Stop
-    of the turn the first words run as, never at their own hook, which the baseline for the first words would overwrite."""
-    later = Prompted(ONE.id, at=6.0, mode=None, prompt=TURN, text="And 4+4?")
-    state, summary_effects = told([QUEUED, Closed(ONE.id, TURN, "done"), later], in_turn(RUNNING))
-    assert (live(state).turn.waiting, Snapshot(ONE.id, ONE.cwd) in summary_effects) == ((WORDS, "And 4+4?"), False)
-    held, _ = reduce(state, STOP)
-    state, effects = reduce(held, READ_STOP)
-    assert effects == [Audit(QueuedBehind(ONE.id, TURN, 2)), Snapshot(ONE.id, ONE.cwd), LET_STOP]
-    state, summary_effects = told([DEQUEUED, taken(NEXT, Stamp(1600))], state)
-    assert (live(state).turn, summary_effects) == (Opened(NEXT, waiting=("And 4+4?",)), [])
-    second = Stopped(ONE.id, "8", mode=None, prompt=NEXT, again=False, heard=Stamp(3000), request=STOP_REQUEST)
-    _, summary_effects = told([second, Read(ONE.id, Stamp(3000))], state)
-    assert summary_effects == [
-        Compare(ONE.id, again=False),
-        Summarise(ONE.id, NEXT, ToldByStop("8"), ("And 4+4?",), ids=frozenset({NEXT})),
-        Snapshot(ONE.id, ONE.cwd),
-    ]
-
-
 def test_a_stop_with_words_waiting_in_a_session_whose_transcript_is_not_read_yet_baselines_at_once() -> None:
     """No transcript is read before its session's status is, so no read would ever let the Stop go."""
     state, effects = reduce(told([QUEUED], holding(Unreported(), Opened(TURN)))[0], STOP)
@@ -2046,7 +2022,7 @@ def test_a_turn_gone_on_under_a_queued_prompt_still_goes_by_the_id_it_went_on_fr
     assert live(state).turn == Opened(NEXT, frozenset({NEXT, TURN}), waiting=("",))
 
 
-# ── A turn told from the wire ───────────────────────────────────────────────────────────────────────────────────────
+# ── A turn told by its Stop ─────────────────────────────────────────────────────────────────────────────────────────
 
 
 def stop(closing: str, again: bool = False) -> Stopped:
@@ -2062,37 +2038,9 @@ def through(*events: Event) -> tuple[Registry, list[Effect]]:
     return state, heard
 
 
-def test_the_reply_that_closes_a_turn_on_the_wire_tells_it_and_its_stop_then_only_lets_its_hook_go() -> None:
-    state, heard = through(Closed(ONE.id, TURN, "Done."), stop("Done."))
-    assert heard == [
-        Compare(ONE.id, again=False),
-        Summarise(ONE.id, TURN, ToldByStop("Done."), ids=frozenset({TURN})),
-        Audit(Unmatched(ONE.id, TURN)),
-        LET_STOP,
-    ]
-    assert live(state).turn == Told(TURN)
-
-
-def test_a_turn_whose_stop_came_first_is_not_told_again_by_its_reply_on_the_wire() -> None:
-    state, heard = through(stop("Done."), Closed(ONE.id, TURN, "Done."))
-    assert heard == [
-        Compare(ONE.id, again=False),
-        Summarise(ONE.id, TURN, ToldByStop("Done."), ids=frozenset({TURN})),
-        LET_STOP,
-        Audit(Unclosed(ONE.id, TURN)),
-    ]
-    assert live(state).turn == Told(TURN)
-
-
-@pytest.mark.parametrize("wire_first", [True, False])
-def test_a_turn_that_goes_on_after_a_blocked_stop_has_each_of_its_endings_told_once(wire_first: bool) -> None:
+def test_a_turn_that_goes_on_after_a_blocked_stop_has_each_of_its_endings_told_once() -> None:
     """Seen live (/tmp/stopprobe): a blocked Stop's turn goes on under the same prompt id, and its Stop fires again."""
-
-    def ending(closing: str, again: bool) -> list[Event]:
-        heard: list[Event] = [Closed(ONE.id, TURN, closing), stop(closing, again)]
-        return heard if wire_first else heard[::-1]
-
-    _, heard = through(*ending("done", again=False), *ending("BANANA", again=True))
+    _, heard = through(stop("done", again=False), stop("BANANA", again=True))
     assert [effect for effect in heard if isinstance(effect, Summarise)] == [
         Summarise(ONE.id, TURN, ToldByStop("done"), ids=frozenset({TURN})),
         Summarise(ONE.id, TURN, ToldByStop("BANANA"), ids=frozenset({TURN})),
@@ -2113,58 +2061,55 @@ def test_an_open_turn_stopping_again_is_read_against_its_own_prompt_s_baseline()
     ]
 
 
-def test_a_reply_on_the_wire_of_a_turn_told_already_ends_nothing() -> None:
-    """Heard late, after its turn was told with what the transcript held; or a second end_turn under the same id, which
-    only a Stop's again says is the turn gone on."""
-    state = holding(IDLE, Untold(TURN, frozenset(), by=Stamp(2000)))
-    told, _ = reduce(state, Read(ONE.id, Stamp(3000)))
-    assert reduce(told, Closed(ONE.id, TURN, "Done.")) == (told, [Audit(Unclosed(ONE.id, TURN))])
+# A turn Claude Code said idle at, told by its transcript read past its window, before its Stop is heard.
+TOLD_BY_ITS_RECORD = [said(status.Idle(), at=10.0), Read(ONE.id, Stamp(WINDOW + 5000))]
 
 
-def test_a_reply_on_the_wire_tells_a_turn_claude_code_already_said_is_over() -> None:
-    state = holding(IDLE, Untold(TURN, frozenset(), by=Stamp(2000)))
-    after, effects = reduce(state, Closed(ONE.id, TURN, "Done."))
-    assert effects == [
-        Compare(ONE.id, again=False),
-        Summarise(ONE.id, TURN, ToldByStop("Done."), ids=frozenset({TURN})),
-    ]
-    assert live(after).turn == Told(TURN)
-
-
-def test_a_reply_on_the_wire_tells_the_turn_and_its_stop_baselines_the_words_waiting_behind_it() -> None:
-    """The baseline has one owner, the Stop, whose hook holds Claude Code until the transcript is read through its firing."""
-    state = holding(BUSY, Opened(TURN, waiting=(WORDS,)))
-    told_, effects = reduce(state, Closed(ONE.id, TURN, "Done."))
-    assert effects == [
-        Compare(ONE.id, again=False),
-        Summarise(ONE.id, TURN, ToldByStop("Done."), (WORDS,), ids=frozenset({TURN})),
-    ]
-    held, effects = reduce(told_, STOP)
-    assert (effects, live(held).turn) == ([Audit(HoldingBehind(ONE.id, TURN, 1))], Told(TURN, waiting=(WORDS,)))
-    assert reduce(held, READ_STOP)[1] == [Audit(QueuedBehind(ONE.id, TURN, 1)), Snapshot(ONE.id, ONE.cwd), LET_STOP]
-
-
-def test_a_reply_on_the_wire_that_asks_something_leaves_the_turn_asking() -> None:
-    after, _ = reduce(in_turn(), Closed(ONE.id, TURN, "Should I push it?"))
-    assert live(after).turn == Told(TURN)
-
-
-def test_a_reply_on_the_wire_for_a_turn_the_session_is_not_in_is_a_line() -> None:
-    assert reduce(in_turn(), Closed(ONE.id, NEXT, "Done.")) == (in_turn(), [Audit(Unclosed(ONE.id, NEXT))])
-
-
-def test_a_message_queued_between_the_wire_telling_a_turn_and_its_stop_is_baselined_and_the_turn_told_once() -> None:
+def test_a_message_queued_between_a_record_telling_a_turn_and_its_stop_is_baselined_and_the_turn_told_once() -> None:
     """Claude Code files it under the told turn's id, as it does one queued behind a running turn, and runs it once
-    that turn's Stop hook returns: baselined while its own prompt hook holds Claude Code."""
-    state, heard = through(
-        Closed(ONE.id, TURN, "Done."), Prompted(ONE.id, at=6.0, mode=None, prompt=TURN, text=""), stop("Done.")
+    that turn's Stop hook returns: baselined as its own prompt hook is heard."""
+    state, summary_effects = told(
+        [*TOLD_BY_ITS_RECORD, Prompted(ONE.id, at=11.0, mode=None, prompt=TURN, text=""), STOP]
     )
-    assert [effect for effect in heard if isinstance(effect, Compare | Summarise | Snapshot)] == [
+    assert summary_effects == [*TOLD, Snapshot(ONE.id, ONE.cwd)]
+    assert live(state).turn == Told(TURN)
+
+
+def test_the_stop_of_a_turn_a_record_told_with_words_waiting_tells_nothing_and_holds_behind_them() -> None:
+    told_with_words, summary_effects = told(
+        [Prompted(ONE.id, at=5.0, mode=None, prompt=TURN, text=WORDS), *TOLD_BY_ITS_RECORD]
+    )
+    assert summary_effects == [
         Compare(ONE.id, again=False),
-        Summarise(ONE.id, TURN, ToldByStop("Done."), ids=frozenset({TURN})),
+        Summarise(ONE.id, TURN, ToldByRecord(), (WORDS,), ids=frozenset({TURN})),
+    ]
+    held, effects = reduce(told_with_words, STOP)
+    assert effects == [Audit(HoldingBehind(ONE.id, TURN, 1))]
+    assert live(held).turn == Told(TURN, waiting=(WORDS,))
+
+
+def test_words_submitted_after_a_record_tells_the_turn_behind_words_waiting_are_baselined_by_the_stop_before_them() -> (
+    None
+):
+    """Told by its record with words waiting, more submitted under its id run after those: their baseline is taken at the
+    Stop of the turn the first words run as, never at their own hook, which the baseline for the first words would
+    overwrite."""
+    later = Prompted(ONE.id, at=6.0, mode=None, prompt=TURN, text="And 4+4?")
+    state, summary_effects = told([QUEUED, *TOLD_BY_ITS_RECORD, later], in_turn(RUNNING))
+    assert (live(state).turn.waiting, Snapshot(ONE.id, ONE.cwd) in summary_effects) == ((WORDS, "And 4+4?"), False)
+    held, _ = reduce(state, STOP)
+    state, effects = reduce(held, READ_STOP)
+    assert effects == [Audit(QueuedBehind(ONE.id, TURN, 2)), Snapshot(ONE.id, ONE.cwd), LET_STOP]
+    # Taken after the idle its record told the turn by.
+    state, summary_effects = told([DEQUEUED, taken(NEXT, Stamp(WINDOW + 6000))], state)
+    assert (live(state).turn, summary_effects) == (Opened(NEXT, waiting=("And 4+4?",)), [])
+    second = Stopped(ONE.id, "8", mode=None, prompt=NEXT, again=False, heard=Stamp(WINDOW + 6500), request=STOP_REQUEST)
+    _, summary_effects = told([second, Read(ONE.id, Stamp(WINDOW + 6500))], state)
+    assert summary_effects == [
+        Compare(ONE.id, again=False),
+        Summarise(ONE.id, NEXT, ToldByStop("8"), ("And 4+4?",), ids=frozenset({NEXT})),
         Snapshot(ONE.id, ONE.cwd),
     ]
-    assert live(state).turn == Told(TURN)
 
 
 AGENT = AgentId("a587b79fd8308e5bc")

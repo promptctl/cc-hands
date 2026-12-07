@@ -5,15 +5,12 @@
 // a unix socket, and anything asked for there is typed into the program's input as
 // though someone at the keyboard had typed it.
 //
-//	fritter [--socket-dir DIR] [--ended FILE] [--tap UPSTREAM --tap-ca VARIABLE --tap-to SOCKET] -- COMMAND [ARGS...]
+//	fritter [--socket-dir DIR] [--ended FILE] -- COMMAND [ARGS...]
 //
 // The socket's path is published to the child in FRITTER_SOCKET, so anything the child
 // spawns - a hook, a subprocess - inherits the address and can hand it on. That is the
 // whole of fritter's coupling to whatever drives it: one environment variable, carried
 // by the operating system along the path that needs it.
-//
-// With a tap (tap.go), fritter is the child's HTTP proxy, and sends a copy of each of its
-// exchanges with one server to SOCKET.
 //
 // With --ended, fritter writes how the child ended to FILE before it exits: "exited" and
 // its code, or "signalled" and the signal's number. Its own exit says a signal as 128
@@ -30,14 +27,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 
-	"github.com/bmf/cc-hands/fritter/intercept"
 	"golang.org/x/term"
 )
 
-const usage = "usage: fritter [--socket-dir DIR] [--ended FILE] [--tap UPSTREAM --tap-ca VARIABLE --tap-to SOCKET] -- COMMAND [ARGS...]"
+const usage = "usage: fritter [--socket-dir DIR] [--ended FILE] -- COMMAND [ARGS...]"
 
 // Exit codes fritter itself produces. Anything else is the child's own, passed through
 // unchanged, because a wrapper that rewrote its child's exit code would make every
@@ -81,18 +76,7 @@ func run(args []string, stdin *os.File, stdout io.Writer) int {
 	}
 	defer socket.close()
 
-	env := []string{"FRITTER_SOCKET=" + socket.address}
-	if options.tap != nil {
-		tap, err := startTap(*options.tap, socket.dir)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "fritter: %v\n", err)
-			return failed
-		}
-		defer tap.close()
-		env = append(env, tap.env()...)
-	}
-
-	wrapped, err := start(options.argv, env)
+	wrapped, err := start(options.argv, []string{"FRITTER_SOCKET=" + socket.address})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fritter: %v\n", err)
 		return failed
@@ -117,8 +101,7 @@ func run(args []string, stdin *os.File, stdout io.Writer) int {
 
 type options struct {
 	dir   string
-	ended string   // "" when how the child ended is not to be written
-	tap   *tapping // nil when the child's traffic is not tapped
+	ended string // "" when how the child ended is not to be written
 	argv  []string
 }
 
@@ -141,10 +124,8 @@ func parse(args []string) (options, error) {
 				parsed.dir = dir
 			}
 			parsed.ended = given["--ended"]
-			tap, err := tapOf(given)
-			parsed.tap = tap
-			return parsed, err
-		case "--socket-dir", "--ended", "--tap", "--tap-ca", "--tap-to":
+			return parsed, nil
+		case "--socket-dir", "--ended":
 			flag := args[i]
 			if i+1 >= len(args) || args[i+1] == "" {
 				return options{}, fmt.Errorf("%s needs a value", flag)
@@ -159,35 +140,6 @@ func parse(args []string) (options, error) {
 		}
 	}
 	return options{}, fmt.Errorf("no -- separating fritter's arguments from the command")
-}
-
-// tapOf is the tap the flags given ask for, nil where they ask for none.
-//
-// [LAW:types-are-the-program] a tap is all of its parts or none: a copy with nowhere to
-// go, a socket with nothing tapped, or an upstream answered with a certificate the child
-// was never given, is refused here and never run.
-func tapOf(given map[string]string) (*tapping, error) {
-	tap, tapped := given["--tap"]
-	trust, trusting := given["--tap-ca"]
-	to, copying := given["--tap-to"]
-	if tapped != copying || tapped != trusting {
-		return nil, fmt.Errorf("--tap, --tap-ca and --tap-to go together")
-	}
-	if !tapped {
-		return nil, nil
-	}
-	upstream, err := intercept.ParseOrigin(tap)
-	if err != nil {
-		return nil, fmt.Errorf("--tap: %w", err)
-	}
-	variable, err := intercept.ParseTrustVariable(trust)
-	if err == nil && strings.HasPrefix(trust, "FRITTER_") {
-		err = fmt.Errorf("%q is a variable fritter sets itself", trust)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("--tap-ca: %w", err)
-	}
-	return &tapping{upstream: upstream, trust: variable, to: to}, nil
 }
 
 // warn reports something fritter could not do, without stopping what it was doing.

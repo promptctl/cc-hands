@@ -457,7 +457,7 @@ async def test_a_reply_from_elsewhere_than_the_model_s_endpoint_reaches_the_clie
     assert (await post(wire.proxy, path="/api/hello"))[::2] == (200, hello)
     reply = only_exchange(wire).reply
     assert isinstance(reply, Reached)
-    assert (reply.reply_bytes, reply.body) == (len(hello), Unkept(None))
+    assert (reply.reply_bytes, reply.body) == (len(hello), Unkept())
 
 
 @pytest.mark.outside

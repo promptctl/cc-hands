@@ -12,7 +12,9 @@ import pytest
 from conftest import SYSTEM_PATH, executable
 from fakeparties import main_on_fakes
 
+from hands.brain import process
 from hands.clock import SYSTEM
+from hands.core.wire import ThroughProxy
 from hands.sessions import wrapper
 from hands.sessions.audit import segment
 from hands.sessions.child import SpawnedChildren
@@ -22,10 +24,6 @@ from hands.sessions.wrapper import shim_script
 
 # Each stand-in says what it was run with, and whether it carries a fritter address.
 RECORDER = '#!/bin/sh\nprintf "%s %s socket=%s\\n" "$(basename "$0")" "$*" "${FRITTER_SOCKET-unset}"\n'
-# Where the shims under test send their sessions' wire; nothing listens there.
-WIRE = Path("/tmp/hands-test-wire.sock")
-# What fritter is asked for before the claude it runs, when the session was given no API of its own.
-TAPPED = f"--tap https://api.anthropic.com --tap-ca NODE_EXTRA_CA_CERTS --tap-to {WIRE}"
 
 
 @pytest.fixture
@@ -41,7 +39,7 @@ def installed_shim(root: Path) -> Path:
     bin = root / "bin"
     executable(bin / "fritter", RECORDER)
     executable(root / "real" / "claude", RECORDER)
-    return executable(bin / "claude", shim_script(bin / "fritter", WIRE))
+    return executable(bin / "claude", shim_script(bin / "fritter"))
 
 
 def on_a_pipe(argv: Sequence[str], path: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -80,7 +78,7 @@ def on_a_terminal(argv: Sequence[str], path: str, env: dict[str, str] | None = N
 def test_a_session_on_a_terminal_runs_under_fritter_around_the_real_claude(root: Path) -> None:
     shim = installed_shim(root)
     printed = on_a_terminal([str(shim), "--resume", "abc"], f"{root / 'bin'}:{root / 'real'}:{SYSTEM_PATH}")
-    assert printed == f"fritter {TAPPED} -- {root / 'real' / 'claude'} --resume abc socket=unset\n"
+    assert printed == f"fritter -- {root / 'real' / 'claude'} --resume abc socket=unset\n"
 
 
 @pytest.mark.outside
@@ -98,7 +96,7 @@ def test_print_on_a_terminal_runs_the_real_claude(root: Path, args: list[str]) -
 def test_a_prompt_after_the_options_that_says_p_is_still_a_session(root: Path) -> None:
     shim = installed_shim(root)
     printed = on_a_terminal([str(shim), "--", "-p"], f"{root / 'bin'}:{root / 'real'}:{SYSTEM_PATH}")
-    assert printed.startswith(f"fritter {TAPPED} -- ")
+    assert printed.startswith("fritter -- ")
 
 
 @pytest.mark.outside
@@ -112,22 +110,26 @@ def test_off_a_terminal_the_real_claude_runs_without_the_address_of_the_session_
     assert (ran.returncode, ran.stdout, ran.stderr) == (0, "claude mcp serve socket=unset\n", "")
 
 
-# Says whether Claude Code's auto-updater is off for the claude it stands in for.
+# Says what the claude it stands in for was given for Claude Code's auto-updater.
 UPDATER_RECORDER = '#!/bin/sh\nprintf "%s updater=%s\\n" "$(basename "$0")" "${DISABLE_AUTOUPDATER-unset}"\n'
 
 
 @pytest.mark.outside
-@pytest.mark.parametrize("given", [{}, {"DISABLE_AUTOUPDATER": "0"}], ids=["unset", "on"])
-def test_every_claude_the_shim_runs_has_claude_codes_auto_updater_off(root: Path, given: dict[str, str]) -> None:
+@pytest.mark.parametrize(
+    ("given", "updater"), [({}, "unset"), ({"DISABLE_AUTOUPDATER": "0"}, "0"), ({"DISABLE_AUTOUPDATER": "1"}, "1")]
+)
+def test_every_claude_the_shim_runs_updates_as_the_users_terminal_says(
+    root: Path, given: dict[str, str], updater: str
+) -> None:
     # A session's claude inherits fritter's environment, so what fritter is started with is what the session runs with.
     bin = root / "bin"
     executable(bin / "fritter", UPDATER_RECORDER)
     executable(root / "real" / "claude", UPDATER_RECORDER)
-    shim = executable(bin / "claude", shim_script(bin / "fritter", WIRE))
+    shim = executable(bin / "claude", shim_script(bin / "fritter"))
     path = f"{bin}:{root / 'real'}:{SYSTEM_PATH}"
-    assert on_a_terminal([str(shim), "--resume", "abc"], path, given) == "fritter updater=1\n"
-    assert on_a_pipe([str(shim), "-p", "hello"], path, given).stdout == "claude updater=1\n"
-    assert on_a_terminal([str(shim), "update"], path, given) == "claude updater=1\n"
+    assert on_a_terminal([str(shim), "--resume", "abc"], path, given) == f"fritter updater={updater}\n"
+    assert on_a_pipe([str(shim), "-p", "hello"], path, given).stdout == f"claude updater={updater}\n"
+    assert on_a_terminal([str(shim), "update"], path, given) == f"claude updater={updater}\n"
 
 
 @pytest.mark.outside
@@ -136,14 +138,14 @@ def test_an_option_whose_value_is_p_is_a_session(root: Path, args: list[str]) ->
     # -d and -r take a value, so -dp is a debug filter and -rp a session to resume.
     shim = installed_shim(root)
     printed = on_a_terminal([str(shim), *args], f"{root / 'bin'}:{root / 'real'}:{SYSTEM_PATH}")
-    assert printed.startswith(f"fritter {TAPPED} -- ")
+    assert printed.startswith("fritter -- ")
 
 
 @pytest.mark.outside
 def test_every_hands_shim_is_skipped_however_path_names_it(root: Path) -> None:
     # Two homes' shims on one PATH would each take the other for the real claude, and nest fritters without end.
     shim = installed_shim(root)
-    other = executable(root / "other" / "claude", shim_script(root / "other" / "fritter", WIRE))
+    other = executable(root / "other" / "claude", shim_script(root / "other" / "fritter"))
     (root / "alias").mkdir()
     (root / "alias" / "claude").symlink_to(shim)
     ran = on_a_pipe(
@@ -157,7 +159,7 @@ def test_the_real_claude_is_found_as_the_shim_finds_it_past_every_shim(
 ) -> None:
     # `hands check` asks after the person's own claude, the one the shim runs: a shim it found would be taken for it.
     shim = installed_shim(root)
-    other = executable(root / "other" / "claude", shim_script(root / "other" / "fritter", WIRE))
+    other = executable(root / "other" / "claude", shim_script(root / "other" / "fritter"))
     (root / "alias").mkdir()
     (root / "alias" / "claude").symlink_to(shim)
     assert (
@@ -185,13 +187,11 @@ def test_an_empty_path_entry_is_the_current_directory(root: Path, entries: str) 
     assert ran.stdout == "claude  socket=unset\n"
 
 
-def test_any_home_s_shim_names_the_fritter_and_wire_it_runs_and_nothing_else_is_one(root: Path) -> None:
+def test_any_home_s_shim_names_the_fritter_it_runs_and_nothing_else_is_one(root: Path) -> None:
     shim = installed_shim(root)
-    other = executable(
-        root / "it's other" / "claude", shim_script(root / "it's other" / "fritter", root / "it's other" / "wire.sock")
-    )
-    assert wrapper.shim_of(shim) == wrapper.Shim(root / "bin" / "fritter", WIRE)
-    assert wrapper.shim_of(other) == wrapper.Shim(root / "it's other" / "fritter", root / "it's other" / "wire.sock")
+    other = executable(root / "it's other" / "claude", shim_script(root / "it's other" / "fritter"))
+    assert wrapper.shim_of(shim) == wrapper.Shim(root / "bin" / "fritter")
+    assert wrapper.shim_of(other) == wrapper.Shim(root / "it's other" / "fritter")
     unreadable = executable(root / "locked" / "claude", "#!/bin/sh\n")
     unreadable.chmod(0o111)
     for path in (root / "real" / "claude", root / "nowhere" / "claude"):
@@ -203,13 +203,13 @@ def test_any_home_s_shim_names_the_fritter_and_wire_it_runs_and_nothing_else_is_
 
 @pytest.mark.parametrize(
     "lines",
-    # The first is a shim as hands wrote it before the wire: a fritter and no wire.
+    # The second is a shim as hands wrote it while fritter tapped each session: a fritter and the wire it copied to.
     [
         "fritter=f\n\nexec f",
-        "fritter=\nwire=w",
-        "fritter='x\nwire=w",
-        "fritter=a b\nwire=w",
-        "fritter=f\nwire='w",
+        "fritter=f\nwire=w",
+        "fritter=",
+        "fritter='x",
+        "fritter=a b",
         "wire=w\nfritter=f",
     ],
 )
@@ -230,9 +230,9 @@ def test_a_path_with_spaces_and_quotes_is_the_path_the_shim_names(root: Path) ->
     bin = root / "it's a bin"
     executable(bin / "fritter", RECORDER)
     executable(root / "real" / "claude", RECORDER)
-    shim = executable(bin / "claude", shim_script(bin / "fritter", WIRE))
+    shim = executable(bin / "claude", shim_script(bin / "fritter"))
     printed = on_a_terminal([str(shim)], f"{bin}:{root / 'real'}:{SYSTEM_PATH}")
-    assert printed == f"fritter {TAPPED} -- {root / 'real' / 'claude'} socket=unset\n"
+    assert printed == f"fritter -- {root / 'real' / 'claude'} socket=unset\n"
 
 
 @pytest.mark.outside
@@ -362,75 +362,61 @@ def test_a_relative_home_is_this_directory_s(root: Path, monkeypatch: pytest.Mon
 
 
 # Says what the claude it stands in for would reach the API through.
-REACH_RECORDER = '#!/bin/sh\nprintf "%s api=%s proxy=%s trust=%s tap=%s\\n" "$(basename "$0")" "${ANTHROPIC_BASE_URL-unset}" "${HTTPS_PROXY-unset}" "${NODE_EXTRA_CA_CERTS-unset}" "${FRITTER_TAP-unset}"\n'
-TAP = "http://127.0.0.1:40000"
-# A session's environment as its fritter left it: its own API, and the tap as its proxy in place of the one it had.
-INSIDE = {
+REACH_RECORDER = '#!/bin/sh\nprintf "%s api=%s proxy=%s trust=%s mark=%s\\n" "$(basename "$0")" "${ANTHROPIC_BASE_URL-unset}" "${HTTPS_PROXY-unset}" "${NODE_EXTRA_CA_CERTS-unset}" "${PROXIED_THROUGH-unset}"\n'
+# The user's own way to the API, as their terminal gives it.
+OWN = {
     "ANTHROPIC_BASE_URL": "https://gateway.example",
-    "FRITTER_TAP": TAP,
-    "HTTPS_PROXY": TAP,
-    "NODE_EXTRA_CA_CERTS": "/tmp/fritter-1/trusted.pem",
-    "FRITTER_OUTER_HTTPS_PROXY": "http://corp:3128",
+    "HTTPS_PROXY": "http://corp:3128",
+    "NODE_EXTRA_CA_CERTS": "/home/a/corp.pem",
 }
+OWN_REACH = "api=https://gateway.example proxy=http://corp:3128 trust=/home/a/corp.pem mark=unset"
+# The brain's shell, in the environment hands gives the brain when started from that terminal: hands' proxy in place of
+# the user's own, marked, what it replaced kept, and never a gateway's base URL.
+FROM_THE_BRAIN = process.environment(
+    Path("/tmp/hands/brain"), ThroughProxy("127.0.0.1:50000", "secret", Path("/tmp/hands/trusted.pem")), OWN
+)
+# A claude run there: the user's own proxy and trust given back, and still no base URL, which the brain never had.
+BRAIN_REACH = "api=unset proxy=http://corp:3128 trust=/home/a/corp.pem mark=unset"
+STARTED = pytest.mark.parametrize(
+    ("given", "reach"),
+    [(OWN, OWN_REACH), (FROM_THE_BRAIN, BRAIN_REACH)],
+    ids=["from a terminal", "from the brain's shell"],
+)
 
 
 @pytest.mark.outside
-def test_a_claude_run_from_inside_a_session_reaches_the_api_as_the_session_would_have_without_its_tap(
-    root: Path,
+@STARTED
+def test_a_session_runs_under_fritter_on_the_users_own_way_to_the_api(
+    root: Path, given: dict[str, str], reach: str
 ) -> None:
-    # The tap ends when the session does; a run started inside it may not.
-    shim = installed_shim(root)
-    executable(root / "real" / "claude", REACH_RECORDER)
-    ran = on_a_pipe([str(shim), "-p", "hello"], f"{root / 'bin'}:{root / 'real'}:{SYSTEM_PATH}", INSIDE)
-    assert ran.stdout == "claude api=https://gateway.example proxy=http://corp:3128 trust=unset tap=unset\n"
-
-
-@pytest.mark.outside
-def test_a_session_started_inside_a_session_is_tapped_by_its_own_fritter_alone(root: Path) -> None:
+    # fritter only types into the session: the session, and every command it runs, reaches the API as the user's terminal
+    # would have it. A claude run from the brain's shell is given back what routed the brain through hands' proxy.
     bin = root / "bin"
     executable(bin / "fritter", REACH_RECORDER)
     executable(root / "real" / "claude", RECORDER)
-    shim = executable(bin / "claude", shim_script(bin / "fritter", WIRE))
-    printed = on_a_terminal([str(shim)], f"{bin}:{root / 'real'}:{SYSTEM_PATH}", INSIDE)
-    assert printed == "fritter api=https://gateway.example proxy=http://corp:3128 trust=unset tap=unset\n"
+    shim = executable(bin / "claude", shim_script(bin / "fritter"))
+    assert on_a_terminal([str(shim)], f"{bin}:{root / 'real'}:{SYSTEM_PATH}", given) == f"fritter {reach}\n"
 
 
 @pytest.mark.outside
-def test_a_proxy_set_again_inside_a_session_is_the_one_a_claude_run_there_reaches_through(root: Path) -> None:
+@STARTED
+def test_a_print_run_reaches_the_api_on_the_users_own_way_to_it(root: Path, given: dict[str, str], reach: str) -> None:
+    shim = installed_shim(root)
+    executable(root / "real" / "claude", REACH_RECORDER)
+    ran = on_a_pipe([str(shim), "-p", "hello"], f"{root / 'bin'}:{root / 'real'}:{SYSTEM_PATH}", given)
+    assert ran.stdout == f"claude {reach}\n"
+
+
+@pytest.mark.outside
+def test_a_proxy_set_again_in_the_brain_s_shell_is_the_one_a_claude_run_there_reaches_through(root: Path) -> None:
     shim = installed_shim(root)
     executable(root / "real" / "claude", REACH_RECORDER)
     ran = on_a_pipe(
         [str(shim), "-p", "hello"],
         f"{root / 'bin'}:{root / 'real'}:{SYSTEM_PATH}",
-        {**INSIDE, "HTTPS_PROXY": "http://other:8080"},
+        {**FROM_THE_BRAIN, "HTTPS_PROXY": "http://other:8080"},
     )
-    assert (
-        ran.stdout
-        == "claude api=https://gateway.example proxy=http://other:8080 trust=/tmp/fritter-1/trusted.pem tap=unset\n"
-    )
-
-
-@pytest.mark.outside
-@pytest.mark.parametrize(
-    ("given", "tapped"),
-    [
-        ({}, "https://api.anthropic.com"),
-        ({"ANTHROPIC_BASE_URL": "https://gateway.example/v1"}, "https://gateway.example/v1"),
-    ],
-)
-def test_a_session_is_tapped_toward_the_api_it_was_given_and_still_names_it(
-    root: Path, given: dict[str, str], tapped: str
-) -> None:
-    # Claude Code keeps what it keeps for Anthropic's own API only while the API it names is Anthropic's.
-    bin = root / "bin"
-    executable(bin / "fritter", '#!/bin/sh\nprintf "%s api=%s\\n" "$*" "${ANTHROPIC_BASE_URL-unset}"\n')
-    executable(root / "real" / "claude", RECORDER)
-    shim = executable(bin / "claude", shim_script(bin / "fritter", WIRE))
-    printed = on_a_terminal([str(shim)], f"{bin}:{root / 'real'}:{SYSTEM_PATH}", given)
-    assert (
-        printed
-        == f"--tap {tapped} --tap-ca NODE_EXTRA_CA_CERTS --tap-to {WIRE} -- {root / 'real' / 'claude'} api={given.get('ANTHROPIC_BASE_URL', 'unset')}\n"
-    )
+    assert ran.stdout == "claude api=unset proxy=http://other:8080 trust=/tmp/hands/trusted.pem mark=unset\n"
 
 
 @pytest.mark.outside

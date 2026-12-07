@@ -38,7 +38,6 @@ from hands.core.wire import (
     Garbled,
     Reached,
     Synthetic,
-    Uncopied,
     Unfinished,
     Unkept,
     Unreached,
@@ -67,8 +66,8 @@ _STATUS: Mapping[Outcome, int] = {"cancelled": 0, "ok": 1, "failed": 2}
 _INTERNAL = 1
 # OTLP's SeverityNumber of each audit level: INFO, WARN, and ERROR.
 _SEVERITY: Mapping[Level, int] = {"info": 9, "warning": 13, "error": 17}
-# Straight to the address the settings name, past every proxy: the environment's, which in a session fritter taps is the
-# tap (hands.sessions.untap), and the system's.
+# Straight to the address the settings name, past every proxy: the environment's, which in a hands started from the
+# brain's shell is hands' own (hands.sessions.proxyenv), and the system's.
 _DIRECT = build_opener(ProxyHandler({}))
 
 
@@ -168,8 +167,8 @@ class Exports:
 
 
 def traced(entry: Entry) -> WideEvent | None:
-    """The span a line of the audit log is in a trace: a wide event as it is, and the record of an exchange the proxy or
-    tap handled, as the part of the unit of work it was made for, such as a voice turn's round trip to the model, or as
+    """The span a line of the audit log is in a trace: a wide event as it is, and the record of an exchange hands' proxy
+    handled, as the part of the unit of work it was made for, such as a voice turn's round trip to the model, or as
     the root of a trace of its own; None for a line in no trace."""
     match entry:
         case WideEvent():
@@ -207,11 +206,7 @@ def traced(entry: Entry) -> WideEvent | None:
 def _reply_end(sent_at: float, reply: Ending) -> tuple[float, str | None, Mapping[str, Fact]]:
     """When a request's reply ended, what it failed of where it did, and what it says of the reply."""
     match reply:
-        case (
-            Unreached(error=error, failed_at=at)
-            | Uncopied(reason=error, lost_at=at)
-            | Unfinished(reason=error, stopped_at=at)
-        ):
+        case Unreached(error=error, failed_at=at) | Unfinished(reason=error, stopped_at=at):
             return at, error, {}
         case Synthetic(written=written, answered_at=at):
             return at, None, _said(written)
@@ -231,10 +226,7 @@ def _said(body: Body) -> Mapping[str, Fact]:
         case Written(streamed=streamed):
             # A message says which way it came: streamed, or sent whole when Claude Code asked again without a stream.
             return {"streamed": streamed}
-        case Unkept(cut=cut):
-            # How a reply from elsewhere ended, None when it came whole: an early end is no failure, so no error says it.
-            return {"cut": cut}
-        case Garbled() | Answered():
+        case Garbled() | Answered() | Unkept():
             return {}
 
 

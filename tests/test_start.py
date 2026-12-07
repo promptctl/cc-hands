@@ -19,7 +19,7 @@ def events(recorded: list[Entry]) -> list[WideEvent]:
 def test_a_start_that_comes_up_is_one_event_with_which_run_it_is_and_what_it_learned() -> None:
     run_start = Start(restarted=True, clock=SYSTEM)
     run_start.heard(after_crash=False)
-    run_start.heard(proxy="http://127.0.0.1:5000", tap=Path("/home/wire.sock"))
+    run_start.heard(proxy="http://127.0.0.1:5000", trust=Path("/home/trusted.pem"))
     run_start.heard(voice="charles")
     recorded: list[Entry] = []
     run_start.ended(recorded.append, None)
@@ -33,7 +33,7 @@ def test_a_start_that_comes_up_is_one_event_with_which_run_it_is_and_what_it_lea
         "restarted": True,
         "after_crash": False,
         "proxy": "http://127.0.0.1:5000",
-        "tap": Path("/home/wire.sock"),
+        "trust": Path("/home/trusted.pem"),
         "voice": "charles",
     }
     assert event.duration_ms >= 0

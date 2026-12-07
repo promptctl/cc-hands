@@ -142,7 +142,7 @@ CONTINUATION_CLOSING = "Do not repeat any of the quoted text, do not apologize o
 # The line Claude Code opens its system prompt with, in its attribution header builder: `key=value;` pairs after it.
 BILLING_OPENING = "x-anthropic-billing-header:"
 # The header Claude Code names a request's class in, whenever CLAUDE_CODE_GATEWAY_HINT_HEADERS is on, as hands turns it on
-# for every Claude Code it starts: derived from the request's querySource in its services/api/client.ts.
+# for its brain: derived from the request's querySource in its services/api/client.ts.
 CLASS_HEADER = "x-claude-code-request-class"
 # The headers Claude Code carries its login in: the OAuth token of a Claude plan, which it renews before each request it
 # builds, or the key of an Anthropic Console account. It sends one of them, never both.
@@ -902,13 +902,7 @@ class Answered:
 class Unkept:
     """A reply from an endpoint other than the model's, read none of and kept none of: what those hold - the account, a
     key made for it, Remote Control's tokens - is the user's credentials, never the session speaking. Its size is on its
-    exchange.
-
-    `cut` is how it ended before its end, as fritter told it - the server reset the stream, the client hung up - or None
-    when it came whole. Nothing of it was read, so nothing of the reading failed: an early end is the reply's.
-    """
-
-    cut: str | None
+    exchange."""
 
 
 Body = Written | Garbled | Answered | Unkept
@@ -1437,17 +1431,6 @@ class Synthetic:
 
 
 @dataclass(frozen=True)
-class Uncopied:
-    """A tapped exchange whose copy broke off before its reply's head reached hands: how it ended is not known here.
-
-    The session had its reply or its error from the upstream whatever became of the copy.
-    """
-
-    reason: str
-    lost_at: Seconds
-
-
-@dataclass(frozen=True)
 class Unfinished:
     """The proxy stopped before the API's answer had a head: the client hung up, hands stopped, or the proxy failed, and
     `reason` says which. Whether the API ever saw the request is not known here, and the client had no answer from it."""
@@ -1457,7 +1440,7 @@ class Unfinished:
 
 
 # How an exchange ended.
-Ending = Reached | Unreached | Synthetic | Uncopied | Unfinished
+Ending = Reached | Unreached | Synthetic | Unfinished
 
 
 @dataclass(frozen=True)

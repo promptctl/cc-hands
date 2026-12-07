@@ -71,8 +71,8 @@ from hands.sessions.audit import Record
 from hands.sessions.authority import Uninterceptable, also_trusted, mint, onward_trust, trusted
 from hands.sessions.connect import Admitted, Connects, Unadmitted, admission, host_port, outward
 from hands.sessions.onloopback import on_loopback
+from hands.sessions.proxyenv import restored
 from hands.sessions.replies import reply_reader, sent_of, shielded, spent
-from hands.sessions.untap import untapped
 from hands.sessions.wide import annotate, begun, fail, root, unit
 
 # Headers that describe one hop's connection rather than the request or reply, so each hop sets its own.
@@ -191,8 +191,8 @@ async def serve_proxy(
     reached as `environ` says; raises Uninterceptable when either cannot be, or `upstream` is no URL of a host and a port.
     Every request is answered only on the credential the returned proxy's `through` carries."""
     # [LAW:one-source-of-truth] the world beyond the proxy as hands' own environment has it, wherever hands was started:
-    # a hands started inside a tapped session reaches it as that session's own environment did.
-    world = untapped(environ)
+    # a hands started from the brain's shell reaches it as the environment the brain was started in did.
+    world = restored(environ)
     reach = outward(world)
     also = also_trusted(world, trust)
     try:
@@ -334,7 +334,7 @@ async def serve_proxy(
                 if reached.status < 400 and is_stream(reached.headers.get("Content-Type", "")):
                     response = await _streamed(request, reached, heard())
                     ended = clock.wall().timestamp()
-                    reply = reader.finish(None)
+                    reply = reader.finish()
                 else:
                     # A reply sent whole is read whole before it is answered: a message is heard only once it is all
                     # here, and a refusal is held final or not on what it says. Held final, it reaches the client as the
@@ -343,7 +343,7 @@ async def serve_proxy(
                     # autoContinueAtUsageLimit); whoever speaks the turn's failure reads it off the wire.
                     parts = [chunk async for chunk in heard()]
                     ended = clock.wall().timestamp()
-                    reply = reader.finish(None)
+                    reply = reader.finish()
                     final = refusal == "final" and (
                         limit is not None or _asked_again(reached.status, reached.headers, reply)
                     )

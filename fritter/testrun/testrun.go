@@ -102,7 +102,7 @@ func Hold() ([]byte, error) {
 // hands (none where the machine has none, so os.TempDir falls back to /tmp as it does
 // there, never to an empty name), the system's tools, all a child here needs (sh, curl, head and the test binary), and a
 // HOME of their own. Nothing else of the machine's reaches them: no credential, no proxy,
-// no certificates the tap would hand on, no Claude Code session's names, no ~/.curlrc.
+// no certificates, no Claude Code session's names, no ~/.curlrc.
 func Hermetic(machine func(string) (string, bool), home string) map[string]string {
 	names := map[string]string{"PATH": "/usr/bin:/bin", "HOME": home}
 	if tmpdir, ok := machine("TMPDIR"); ok {

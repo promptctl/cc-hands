@@ -639,6 +639,17 @@ int main(int argc, char **argv) {
 """
 
 
+def while_fritter_tapped(text: str) -> str:
+    """The shim `text` as an older hands wrote it, while fritter tapped each session."""
+    # As hands wrote it then: the wire fritter copied each session's API traffic to, named under the fritter, and the tap.
+    fritter = text.splitlines()[2]
+    return text.replace(f"{fritter}\n", f"{fritter}\nwire=/home/.hands/wire.sock\n").replace(
+        'exec "$fritter" -- ',
+        'exec "$fritter" --tap "${ANTHROPIC_BASE_URL:-https://api.anthropic.com}" --tap-ca NODE_EXTRA_CA_CERTS'
+        ' --tap-to "$wire" -- ',
+    )
+
+
 def executable(path: Path, text: str) -> Path:
     """A script at `path` that runs `text`."""
     path.parent.mkdir(parents=True, exist_ok=True)

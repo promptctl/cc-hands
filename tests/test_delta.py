@@ -23,7 +23,7 @@ from hands.clock import SYSTEM
 from hands.core import status
 from hands.core.delta import Branched, Delta, PullRequested, Pushed
 from hands.core.effects import SessionGone, Summarise, ToldByRecord, ToldByStop
-from hands.core.events import Closed, Dequeued, Ended, Joined, Prompted, Read, StatusReported, Stopped, Taken, Unqueued
+from hands.core.events import Dequeued, Ended, Joined, Prompted, Read, StatusReported, Stopped, Taken, Unqueued
 from hands.core.session import Membership, Opened, PromptId, RequestId, SessionId
 from hands.core.status import Report, Stamp
 from hands.sessions.audit import Entry, Record
@@ -1500,18 +1500,14 @@ class Baselining:
         return Delta()
 
 
-async def test_a_stop_whose_turn_the_wire_told_holds_claude_code_until_the_words_waiting_behind_it_are_baselined(
-    tmp_path: Path,
-) -> None:
-    """The reply on the wire tells the turn. Its Stop baselines the turn the words waiting behind it run as, once the
-    transcript is read through its firing, and its hook is let go only once that baseline is taken: Claude Code runs the
-    queued turn after it."""
+async def test_a_stop_holds_claude_code_until_the_words_waiting_behind_its_turn_are_baselined(tmp_path: Path) -> None:
+    """The Stop tells the turn, and baselines the turn the words waiting behind it run as, once the transcript is read
+    through its firing; its hook is let go only once that baseline is taken: Claude Code runs the queued turn after it."""
     repository = Baselining()
     sessions = new_sessions(clock=SYSTEM, changes=repository)
     await sessions.apply(Joined(Membership(SID, pid=4242, cwd=tmp_path, transcript=tmp_path / "t.jsonl"), "startup"))
     await sessions.apply(Prompted(SID, at=1.0, mode=None, prompt=PromptId("p1"), text="Do it."))
     await sessions.apply(Prompted(SID, at=2.0, mode=None, prompt=PromptId("p1"), text="Also this."))
-    sessions.hear(Closed(SID, PromptId("p1"), "Done."))
 
     stopping = asyncio.create_task(
         sessions.stop(
@@ -1552,10 +1548,17 @@ async def test_a_session_is_told_gone_only_after_the_turn_it_finished_is_told(tm
     sessions = new_sessions(clock=SYSTEM, changes=repository)
     await sessions.apply(Joined(Membership(SID, pid=4242, cwd=tmp_path, transcript=tmp_path / "t.jsonl"), "startup"))
     await sessions.apply(Prompted(SID, at=1.0, mode=None, prompt=PromptId("p1"), text=""))
-    sessions.hear(Closed(SID, PromptId("p1"), "Done."))
+    stopping = asyncio.create_task(
+        sessions.stop(
+            Stopped(SID, "Done.", mode=None, prompt=PromptId("p1"), again=False, heard=STOP_HEARD, request=STOP_REQUEST)
+        )
+    )
+    # The Stop is decided once the transcript is read through its firing.
+    sessions.hear(Read(SID, STOP_HEARD))
     await asyncio.wait_for(repository.started.wait(), 2.0)
     sessions.hear(Ended(SID, "other"))
     repository.release.set()
+    await asyncio.wait_for(stopping, 2.0)
     assert await asyncio.wait_for(sessions.story(), 2.0) == Summarise(
         SID, PromptId("p1"), ToldByStop("Done."), ids=frozenset({PromptId("p1")})
     )

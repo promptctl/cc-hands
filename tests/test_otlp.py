@@ -341,20 +341,10 @@ def test_a_request_the_api_refused_or_never_heard_is_a_failed_span_and_one_answe
     assert whole is not None
     assert (streamed.facts["streamed"], whole.facts["streamed"]) == (True, False)
     assert "streamed" not in answered.facts
-    # A reply from elsewhere says how it ended, and an early end is no failure.
-    cut, whole = (
-        traced(_exchanged(Reached(200, 1001.0, 1001.0, 10, Unkept(way))))
-        for way in ("the reply ended early: context canceled", None)
-    )
-    assert cut is not None
-    assert (cut.outcome, cut.error, cut.facts["cut"]) == (
-        "ok",
-        None,
-        "the reply ended early: context canceled",
-    )
-    assert whole is not None
-    assert whole.facts["cut"] is None
-    assert "cut" not in answered.facts
+    # A reply from elsewhere is read none of, so it says nothing of how it came.
+    elsewhere = traced(_exchanged(Reached(200, 1001.0, 1001.0, 10, Unkept())))
+    assert elsewhere is not None
+    assert (elsewhere.outcome, elsewhere.error, elsewhere.facts.keys() & {"streamed", "cut"}) == ("ok", None, set())
     # One hands answered itself is answered whole, as the API never saw it, and says which way its answer went.
     synthetic = traced(
         _exchanged(Synthetic(Written(Message("msg_hands_1", "claude-opus-5-5", (), "end_turn", {}), True), 1000.75))
@@ -647,7 +637,7 @@ def test_an_error_answer_cut_short_is_said_and_the_batches_after_it_are_still_se
 def test_a_batch_goes_straight_to_the_collector_past_a_proxy_in_the_environment(
     collector: Collector, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A daemon started inside a session fritter taps holds the tap as its proxy, and the tap is not the way to the collector.
+    # A hands started from the brain's shell holds hands' own proxy as its proxy, which is not the way to the collector.
     monkeypatch.setenv("HTTP_PROXY", _stopped())
     monkeypatch.setenv("http_proxy", _stopped())
     recorded: list[Entry] = []

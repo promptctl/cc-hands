@@ -22,8 +22,8 @@ from hands.sessions.claudestate import FirstScreen, first_screen, held_at, read,
 from hands.sessions.files import Unread
 from hands.sessions.home import HOME_VARIABLE, Home
 from hands.sessions.processes import Process, Processes, StartedAs, TableRefused, Undescribed, ancestors, table_of
+from hands.sessions.proxyenv import restore_script, restored
 from hands.sessions.terminals import Dead, Opened, Terminals, UnknownSignal, Unopened
-from hands.sessions.untap import untap_script, untapped
 from hands.sessions.waitstatus import Exited, Signalled
 
 # What a session gives each process it runs, naming itself as their parent: Claude Code's, and fritter's
@@ -77,15 +77,16 @@ class Started:
 
 
 def as_from_a_terminal(environment: Mapping[str, str]) -> dict[str, str]:
-    """`environment` as a terminal outside any session has it: no tap, and nothing else of a session it may be inside."""
-    return {name: value for name, value in untapped(environment).items() if name not in TERMINAL_WITHHELD}
+    """`environment` as a terminal outside any session has it: not routed through hands' proxy, and nothing else of a
+    session it may be inside."""
+    return {name: value for name, value in restored(environment).items() if name not in TERMINAL_WITHHELD}
 
 
 def as_from_a_terminal_script(claude: Path) -> str:
     """as_from_a_terminal, as sh run in the environment to clean, from the same names, ending by running `claude` with the
     script's arguments."""
     # [LAW:one-source-of-truth] the same names as as_from_a_terminal.
-    return f'{untap_script()}unset {shlex.join(TERMINAL_WITHHELD)}\nexec {shlex.quote(str(claude))} "$@"\n'
+    return f'{restore_script()}unset {shlex.join(TERMINAL_WITHHELD)}\nexec {shlex.quote(str(claude))} "$@"\n'
 
 
 def joined(members: Iterable[Membership], root: int, table: Mapping[int, Process]) -> Membership | None:

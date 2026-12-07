@@ -33,7 +33,6 @@ from hands.core.effects import (
     ToldByStop,
     TurnEnding,
     Unbaselined,
-    Unclosed,
     Unfiled,
     Unmatched,
     Unregistered,
@@ -44,7 +43,6 @@ from hands.core.events import (
     Abandoned,
     Attached,
     CarriedOut,
-    Closed,
     Continued,
     Dequeued,
     Died,
@@ -592,7 +590,7 @@ def _turned(event: Moving, was: Session) -> tuple[Turn, list[Effect]]:
             # for these (see Taken). A turn's own prompt hook, heard late, is read the same way.
             return replace(turn, waiting=(*turn.waiting, text)), []
         case (Prompted(prompt=prompt), Told() as told) if _names(told, prompt):
-            # Submitted after the wire told the turn, or after its Stop, with nothing waiting before it: filed under the
+            # Submitted after a record told the turn, or after its Stop, with nothing waiting before it: filed under the
             # turn's id and run as its own turn once that Stop's hook returns. Baselined here, as its own prompt hook is
             # heard, whether or not the Stop is still to come, so it waits on no Stop for its baseline; its turn opens when
             # it is taken (see Taken).
@@ -649,13 +647,6 @@ def _turned(event: Moving, was: Session) -> tuple[Turn, list[Effect]]:
                     # Delivered into the running turn, run after a told one (the turn its Stop baselined for), or taken out
                     # of the queue for another reason: either way it no longer waits.
                     return replace(turn, waiting=left), []
-        case (Closed(prompt=prompt, closing=closing), _):
-            # The reply the turn closed with, from the wire, where it exists first: told as its Stop would tell it, and
-            # before that Stop fires, which then ends nothing, as any Stop of a turn told does. Only a first ending: that
-            # the turn went on after another Stop hook blocked its Stop is the Stop's to say (its again), not the wire's.
-            ended = _ending(was, prompt, closing, None, again=False)
-            # [LAW:nothing-unseen] a reply that ends nothing, as a Stop that ends nothing is, is a line.
-            return (turn, [Audit(Unclosed(id, prompt))]) if ended is None else ended
         case (Interrupted(prompt=prompt), Untold() as untold) if _names(untold, prompt):
             # The record of how the turn Claude Code said is over ended: what its telling waits for.
             return _told(id, turn)
@@ -682,32 +673,6 @@ def _turned(event: Moving, was: Session) -> tuple[Turn, list[Effect]]:
             # told: read after that turn ended, or of one this registry never heard open. Ending it would end another turn
             # and spend its baseline: nothing moves.
             return turn, []
-
-
-def _ending(
-    was: Session, prompt: PromptId, closing: str | None, failure: StopFailed | None, again: bool
-) -> tuple[Turn, list[Effect]] | None:
-    """The turn the id names, ended with its reply, whether its Stop or the wire heard that; None when it names no turn
-    it can end."""
-    id = was.membership.id
-    match was.turn:
-        case Opened() as opened if _names(opened, prompt):
-            # Compared before the turn is handed over to be summarised, never after: see Compare. A turn queued behind it
-            # is baselined by its Stop (see _behind), however the turn was told. Read against its prompt's baseline even when the
-            # Stop is one again: a first Stop hands never heard told nothing, so no reading left off anywhere for this turn.
-            return _summarised(
-                id, Told(opened.turn, opened.others, opened.waiting), prompt, ToldByStop(closing, failure), again=False
-            )
-        case Untold(turn=turn, others=others, waiting=waiting) as untold if _names(untold, prompt):
-            # Its Stop fired after Claude Code set idle, as an Escape's can: told with the reply it carries, under the id
-            # it names.
-            return _summarised(id, Told(turn, others, waiting), prompt, ToldByStop(closing, failure), again=False)
-        case Told() as told if again and _names(told, prompt):
-            # The last turn stopping again after another Stop hook blocked its Stop: its telling holds only what was not
-            # told before. Any other ending of a turn told ends nothing.
-            return _alone(was, prompt, closing, failure, again)
-        case _:
-            return None
 
 
 def _alone(
@@ -750,14 +715,36 @@ def _stopping(was: Session, stop: Unnamed) -> tuple[Turn, list[Effect]] | None:
 
 
 def _ends(was: Session, stop: Unnamed) -> tuple[Turn, list[Effect]] | None:
-    """What the Stop ends of the session's turn: the turn it names, as any ending does; or, of a turn the wire told
-    already with words waiting behind it, nothing, leaving it what waits behind (see _behind). None when it names no
-    turn it can end."""
-    match (_ending(was, stop.prompt, stop.closing, stop.failure, stop.again), was.turn):
-        case (None, Told(waiting=waiting) as told) if waiting and _names(told, stop.prompt):
+    """What the Stop ends of the session's turn: the turn it names, told with the reply it carries; or, of a turn a
+    record told already with words waiting behind it, nothing, leaving it what waits behind (see _behind). None when it
+    names no turn it can end."""
+    id, prompt = was.membership.id, stop.prompt
+    match was.turn:
+        case Opened() as opened if _names(opened, prompt):
+            # Compared before the turn is handed over to be summarised, never after: see Compare. A turn queued behind it
+            # is baselined by its Stop (see _behind). Read against its prompt's baseline even when the Stop is one again:
+            # a first Stop hands never heard told nothing, so no reading left off anywhere for this turn.
+            return _summarised(
+                id,
+                Told(opened.turn, opened.others, opened.waiting),
+                prompt,
+                ToldByStop(stop.closing, stop.failure),
+                again=False,
+            )
+        case Untold(turn=turn, others=others, waiting=waiting) as untold if _names(untold, prompt):
+            # Its Stop fired after Claude Code set idle, as an Escape's can: told with the reply it carries, under the id
+            # it names.
+            return _summarised(
+                id, Told(turn, others, waiting), prompt, ToldByStop(stop.closing, stop.failure), again=False
+            )
+        case Told() as told if stop.again and _names(told, prompt):
+            # The last turn stopping again after another Stop hook blocked its Stop: its telling holds only what was not
+            # told before.
+            return _alone(was, prompt, stop.closing, stop.failure, again=True)
+        case Told(waiting=waiting) as told if waiting and _names(told, prompt):
             return told, []
-        case (ended, _):
-            return ended
+        case _:
+            return None
 
 
 def _unqueued(waiting: tuple[str, ...], taken: Unqueuing) -> tuple[str, ...] | None:
@@ -787,8 +774,7 @@ def _reported(event: Moving) -> Mode | None:
         case Prompted(mode=mode) | Stopped(mode=mode) | PermissionRequested(mode=mode) | ToolFinished(mode=mode):
             return mode
         case (
-            Closed()
-            | Taken()
+            Taken()
             | Interrupted()
             | CarriedOut()
             | Continued()

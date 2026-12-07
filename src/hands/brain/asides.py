@@ -187,7 +187,7 @@ class Asides:
                 reader = reply_reader(Fork(), response.headers, lambda _event: None)
                 async for chunk in response.content.iter_any():
                     reader.feed(chunk)
-                read = reader.finish(None)
+                read = reader.finish()
         except aiohttp.ClientError as error:
             raise AsideFailed(Unanswered.BROKEN, f"its request broke off: {error!r}") from error
         finally:

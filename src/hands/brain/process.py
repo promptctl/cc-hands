@@ -87,6 +87,7 @@ from hands.core.tmux import Unanswered
 from hands.core.trace import Span
 from hands.core.wire import ApiRoute, Direct, MainTurn, Observed, Sent, ThroughProxy, tool_names
 from hands.sessions.audit import LoginReported, Record
+from hands.sessions.autoupdater import UPDATER_OFF
 from hands.sessions.child import (
     ERR_CHARS,
     KILL_GRACE_SECONDS,
@@ -116,6 +117,7 @@ from hands.sessions.processes import (
     seen_again,
     table_of,
 )
+from hands.sessions.proxyenv import BASE_URL, through
 from hands.sessions.pseudoterminal import COLS, ROWS, STOP_SECONDS, Pseudoterminals, PseudoterminalsOn
 from hands.sessions.reader import READ_SECONDS, Reader
 from hands.sessions.registry import Sessions, StopHeld, unread, untyped
@@ -136,10 +138,9 @@ from hands.sessions.terminals import (
 # [LAW:effects-at-boundaries] exception: the brain types into its own Claude Code past Fritters, with a chord of its own
 # to send; promptctl-testing-c3u.fhu hands it Fritters and deletes this import.
 from hands.sessions.typing import Typist
-from hands.sessions.untap import BASE_URL, tap
 from hands.sessions.waitstatus import Exited, Signalled
 from hands.sessions.wide import Begun, Fact, annotate, begun, continuing, ended, fail, here, unit, within
-from hands.sessions.wrapper import EVERY_RUN, Unpackaged, packaged
+from hands.sessions.wrapper import Unpackaged, packaged
 from hands.tasks import cancel_and_wait
 from hands.voice.backends import Account
 from hands.voice.offeredmodels import OfferedModel
@@ -158,6 +159,11 @@ SLIM = {
     # are turned off in the brain's settings.json, the only place Claude Code reads that switch from.
     "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
 }
+
+# Every request the brain sends named by its class in x-claude-code-request-class, which hands' proxy reads it by
+# (hands.core.wire): Claude Code sends that header only to a gateway it is told to send it to, or to its own API when
+# this flag is on.
+REQUEST_CLASS = {"CLAUDE_CODE_GATEWAY_HINT_HEADERS": "1"}
 
 # The tool Claude Code offers in place of the MCP tools it defers.
 TOOL_SEARCH = "ToolSearch"
@@ -441,21 +447,28 @@ def environment(config_dir: Path, route: ApiRoute, inherited: Mapping[str, str])
     """A slim Claude Code's environment: hands' own, less anything that would stand in for the login in `config_dir`,
     reaching the API by `route`, as Claude Code reaches Anthropic's own API: never at a base URL, which Claude Code takes
     for a gateway's."""
-    # [LAW:one-source-of-truth] the brain is the same brain wherever hands was started: a daemon started inside a tapped
-    # session, or inside any Claude Code's, hands the brain nothing of that session (`as_from_a_terminal`).
+    # [LAW:one-source-of-truth] the brain is the same brain wherever hands was started: a daemon started from a brain's
+    # shell, or inside any Claude Code's, hands the brain nothing of that session (`as_from_a_terminal`).
     world = as_from_a_terminal(inherited)
     kept = {name: value for name, value in world.items() if name not in FOREIGN_LOGINS and name != BASE_URL}
-    return {**kept, **_routed(route, world), **SLIM, **EVERY_RUN, "CLAUDE_CONFIG_DIR": str(config_dir)}
+    return {
+        **kept,
+        **_routed(route, world),
+        **SLIM,
+        **UPDATER_OFF,
+        **REQUEST_CLASS,
+        "CLAUDE_CONFIG_DIR": str(config_dir),
+    }
 
 
 def _routed(route: ApiRoute, world: Mapping[str, str]) -> dict[str, str]:
-    """What `route` puts over `world` to reach the API by: hands' proxy as every proxy, in the tap's mark, so what the
-    brain runs, a shell command or a claude of its own, is given `world`'s values back (`untapped`); or, directly,
+    """What `route` puts over `world` to reach the API by: hands' proxy as every proxy, marked, so what the brain
+    starts, a claude of its own or a hands, is given `world`'s values back (`restored`); or, directly,
     nothing, so the client reaches the API as any Claude Code started in `world` does."""
     match route:
         case ThroughProxy(url=url, trust=trust):
             # hands' own servers, its MCP server and its hooks' listener, are on loopback, reached directly.
-            return tap(world, url, str(trust), loopback.HOST)
+            return through(world, url, str(trust), loopback.HOST)
         case Direct():
             return {}
 
