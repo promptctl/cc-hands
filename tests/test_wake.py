@@ -205,11 +205,15 @@ def wakes(word: WakeWord, audio: bytes) -> bool:
 
 
 @pytest.mark.outside
-async def test_the_model_hands_ships_wakes_on_hey_hands_and_not_on_hands_said_in_passing(models: Path) -> None:
+async def test_the_model_hands_ships_wakes_on_hey_hands_and_not_on_hands_said_in_passing_or_another_wake_phrase(
+    models: Path,
+) -> None:
     events: list[WideEvent] = []
     async with loaded(SYSTEM, SAMPLE_RATE, await files_of(models, HEY_HANDS), HEY_HANDS, events.append) as word:
         assert wakes(word, said("Hey Hands. What is the status of the build?"))
         assert not wakes(word, said(IN_PASSING))
+        # The near miss its training was given most: its last word after another lead-in.
+        assert not wakes(word, said("Okay Hands, what is the status of the build?"))
     assert [
         (event.event, event.outcome, model_facts(event)["phrase"], model_facts(event)["model"]) for event in events
     ] == [("desk.wake_word_loaded", "ok", "Hey Hands", str(HEY_HANDS.model))]
@@ -249,6 +253,8 @@ async def test_a_microphone_at_another_rate_is_refused_out_loud() -> None:
         "Hey Hands. [[slnc 1500]] What is the status of the build?",
         # A one-word ask. The model is sure of the word only inside it, and the driver hears from there
         # (promptctl-voice-oalb.7ru).
+        # [LAW:no-silent-failure] exception: a known defect kept in the run as an expected failure, strict, so its fix
+        # is what turns the run red until the mark goes.
         pytest.param(
             "Hey Hands stop",
             marks=pytest.mark.xfail(

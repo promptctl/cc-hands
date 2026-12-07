@@ -12,7 +12,7 @@ import pytest
 from fakefetch import OPENWAKEWORD, Downloads, answer
 
 from hands.virtualclock import VirtualClock
-from hands.voice.pinnedfile import Contents, Pin, Unserved
+from hands.voice.pinnedfile import Contents, Pin, Unserved, contents_of
 from hands.voice.wakemodels import (
     EMBEDDING,
     MELSPECTROGRAM,
@@ -37,6 +37,12 @@ def test_each_feature_model_is_pinned_to_the_release_at_its_version_and_a_digest
         (f"{RELEASE}/{pin.name}", f"openWakeWord {VERSION}", 64) for pin in pins
     ]
     assert len({pin.name for pin in pins}) == len(pins)
+
+
+def test_the_word_hands_ships_is_the_model_trained_for_it() -> None:
+    # [LAW:verifiable-goals] the package's model is the one docs/wake-word-training.md measured: a file swapped, cut
+    # short, or left a pointer fails here, not at a wake that never comes.
+    assert contents_of(HEY_HANDS.model).digest == "fc29b2c3fbe9cc05c89dcefe1173beeb13e867f47de6fc477aaec09510a49775"
 
 
 def test_a_files_fields_are_the_roles_the_page_asks_the_models_by() -> None:
@@ -136,13 +142,21 @@ async def test_each_feature_model_is_served_as_its_own_pins_file_and_no_other_is
     assert served.facts() == {"file": pin.name, "fetched": pin.name, "replaced": ""}
 
 
-@pytest.mark.parametrize("own", [False, True])
-async def test_the_word_is_served_as_its_own_file_reads_whether_shipped_or_the_users_and_nothing_is_fetched(
-    tmp_path: Path, own: bool
-) -> None:
-    mine = tmp_path / "hey_computer.onnx"
+def the_shipped(_directory: Path) -> Word:
+    return HEY_HANDS
+
+
+def the_users(directory: Path) -> Word:
+    mine = directory / "hey_computer.onnx"
     mine.write_bytes(b"my model")
-    word = Word("Hey Computer", mine) if own else HEY_HANDS
+    return Word("Hey Computer", mine)
+
+
+@pytest.mark.parametrize("made", [the_shipped, the_users])
+async def test_the_word_is_served_as_its_own_file_reads_whether_shipped_or_the_users_and_nothing_is_fetched(
+    tmp_path: Path, made: Callable[[Path], Word]
+) -> None:
+    word = made(tmp_path)
     downloads = Downloads()
     served = await models(tmp_path / "models", downloads).model(word, "word")
     assert (served, downloads.asked) == (Model(word.model, Contents(word.model.read_bytes()), {}), [])

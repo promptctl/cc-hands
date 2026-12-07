@@ -115,9 +115,10 @@ class WakeModels:
     async def ensured(self, word: Word) -> Ensured:
         """`word`'s three models, openWakeWord's fetched if they are not there; raises Unserved naming why one cannot be
         had."""
+        # The word's own file first: a word that is not there is said as itself, never as a fetch that failed before it.
+        own = await off_loop(partial(_there, word.model), f"finding {word.model.name}")
         melspectrogram = await self._cache.path(self._release.melspectrogram)
         embedding = await self._cache.path(self._release.embedding)
-        own = await off_loop(partial(_there, word.model), f"finding {word.model.name}")
         return Ensured(
             Files(melspectrogram.path, embedding.path, own),
             {each.path.name: each.how for each in (melspectrogram, embedding)},

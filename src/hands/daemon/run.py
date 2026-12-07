@@ -569,8 +569,8 @@ async def configured(
     # from (None where the home has none and every setting is its default), the collector they name, the
     # model the run reaches and the brain's account, the voice it
     # starts speaking in, the one the user kept or the default, the personality it comes across in, None for hands' own,
-    # the wake word the desk listens for in wake word mode, with the model of the user's own it is heard with, None for
-    # openWakeWord's own, and the audio devices config.toml chooses for the desk.
+    # the wake word the desk listens for in wake word mode, with the model it is heard with, the package's for the word
+    # hands ships, and the audio devices config.toml chooses for the desk.
     read_from = read.settings.path(home)
     run_start.heard(
         settings=read_from,

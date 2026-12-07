@@ -101,6 +101,9 @@ of 0.5:
 | Hey Hands, trained 2026-10-23 | 94.7% | 1.45% | 0 |
 | Okay Hands, trained 2026-10-23 | 94.6% | 1.25% | 0 |
 
+The model is trained on openWakeWord's ACAV100M negative features, which are CC BY-NC-SA 4.0, so it carries that
+licence: non-commercial, with attribution to openWakeWord, and shared alike.
+
 The two models of 2026-10-23 were kept only outside the repo, and their files are gone; the model hands ships was
 trained afresh with the same pipeline and recipe, and is kept in the repo so it cannot be lost that way again.
 Through hands' own `WakeWord` class, streaming 300 held-out clips, the October Hey Hands woke on 296 of 300 "hey hands"

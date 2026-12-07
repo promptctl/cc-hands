@@ -54,8 +54,8 @@ def loaded_by_mlx_audio(repo: str, revision: str) -> Weights:
     return Weights(f"{repo} at {revision}", partial(get_model_path, repo, revision=revision))
 
 
-# [LAW:one-source-of-truth] every speech weight a test loads, the one list the run fetches and CI keys its cache of the
-# hub on (hub_key): each weight's `what` names the pins its fetch reads.
+# [LAW:one-source-of-truth] every speech weight a test loads from the Hugging Face hub, the one list the run fetches from
+# it and CI keys its cache of the hub on (hub_key): each weight's `what` names the pins its fetch reads.
 WEIGHTS = (
     loaded_by_mlx_audio(streaming.MODEL, streaming.REVISION),
     loaded_by_mlx_audio(streaming.DIARIZATION, streaming.DIARIZATION_REVISION),
@@ -166,10 +166,10 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
             (httpx.HTTPError, OSError, RevisionResolutionError),
             weights.fetch,
         )
-    # The feature models every wake word is heard with: the word's own is in the package.
+    # The models the word hands ships is heard with: openWakeWord's two feature models, fetched, and its own, in the package.
     fetching(
         write,
-        "openWakeWord's feature models",
+        f"the {HEY_HANDS.phrase} wake word's models",
         (Unserved,),
         partial(asyncio.run, WakeModels(fetches.wake_word, SYSTEM).ensured(HEY_HANDS)),
     )
