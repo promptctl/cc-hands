@@ -11,6 +11,7 @@ from fixtures import pins
 from npm_registry import REGISTRY
 
 from hands.brain import pinned
+from hands.sessions.bound import bound
 
 pytestmark = pytest.mark.outside
 
@@ -45,7 +46,7 @@ async def registry() -> AsyncIterator[Callable[[str], pinned.Source]]:
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
-    [(_, port)] = runner.addresses
+    [(_, port)] = bound(runner)
     yield lambda name: pinned.Source(
         url=lambda _version, _built: f"http://127.0.0.1:{port}/{name}.tgz",
         fetch=REGISTRY.fetch,

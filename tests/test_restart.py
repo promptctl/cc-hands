@@ -67,7 +67,7 @@ def running(home: Home, after: datetime, deadline: float = 10.0) -> heartbeat.St
     until = time.monotonic() + deadline
     while time.monotonic() < until:
         status = heartbeat.read(home.status)
-        if status is not None and status.pipeline == "running" and status.started_at > after:
+        if isinstance(status, heartbeat.Status) and status.lifecycle == "running" and status.started_at > after:
             return status
         time.sleep(0.02)
     raise AssertionError(
@@ -104,10 +104,10 @@ def test_a_restart_asked_through_the_plugin_brings_the_daemon_back_with_its_sess
 
         assert done.returncode == 0, done.stderr
         after = heartbeat.read(home.status)
-        assert after is not None
+        assert isinstance(after, heartbeat.Status)
         # The same process, started again: what the skill said is what the heartbeat says.
         assert daemon.poll() is None
-        assert (after.pid, after.pipeline, after.live_sessions) == (daemon.pid, "running", 1)
+        assert (after.pid, after.lifecycle, after.live_sessions) == (daemon.pid, "running", 1)
         assert after.started_at > before.started_at
         assert done.stdout.startswith(f"hands restarted: pid {daemon.pid} is running again after ")
         assert done.stdout.endswith(", with 1 live session.\n")
@@ -138,8 +138,8 @@ def test_a_restart_asked_through_the_plugin_brings_the_daemon_back_with_its_sess
         daemon.terminate()
         daemon.wait(timeout=10)
     stopped = heartbeat.read(home.status)
-    assert stopped is not None
-    assert stopped.pipeline == "stopped"
+    assert isinstance(stopped, heartbeat.Status)
+    assert stopped.lifecycle == "stopped"
 
 
 @pytest.mark.outside
@@ -296,7 +296,7 @@ async def test_settings_that_cannot_be_watched_stop_the_run_saying_so(tmp_path: 
     assert ran(recorded) == [("failed", ("settings unreadable",), "failed")]
     # As a run whose background task failed: its last heartbeat does not read as stopped.
     status = heartbeat.read(heart.path)
-    assert status is None or status.pipeline != "stopped"
+    assert not isinstance(status, heartbeat.Status) or status.lifecycle != "stopped"
 
 
 @pytest.mark.outside
@@ -365,7 +365,7 @@ async def test_the_restart_signal_ends_a_run_as_a_restart_whose_last_heartbeat_s
     last = heartbeat.read(heart.path)
     # Not stopped: the indicator reads the moment before the next run as starting, and posts nothing.
     assert last is not None
-    assert (last.pipeline, last.last_audio_out, last.live_sessions) == ("starting", NOW, 3)
+    assert (last.lifecycle, last.writer, last.live_sessions) == ("starting", heartbeat.Run(NOW, False, ()), 3)
 
 
 async def test_a_restart_asked_while_a_quit_winds_the_run_down_does_not_start_it_again(tmp_path: Path) -> None:
@@ -405,8 +405,8 @@ async def test_a_restart_asked_while_a_quit_winds_the_run_down_does_not_start_it
     # The restart asked is kept beside the quit, which decided.
     assert ran(recorded) == [("ok", ("q key", "SIGUSR1"), "quit")]
     last = heartbeat.read(heart.path)
-    assert last is not None
-    assert last.pipeline == "stopped"
+    assert isinstance(last, heartbeat.Status)
+    assert last.lifecycle == "stopped"
 
 
 def spawned(*argv: str) -> Pid:

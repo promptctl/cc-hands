@@ -5,7 +5,8 @@ import zlib
 from pathlib import Path
 from typing import NoReturn, override
 
-from conftest import new_sessions
+import pytest
+from conftest import new_sessions, taken
 from fakeprocesses import USER, Running, processes
 from faketerminals import FakePane, FakeServer, FakeTerminals
 
@@ -18,9 +19,10 @@ from hands.sessions.home import Home
 from hands.sessions.names import Names
 from hands.sessions.overlays import Overlays
 from hands.sessions.panes import socket_directory
+from hands.sessions.payload import Rejected
 from hands.sessions.processes import ControllingTerminal
 from hands.sessions.registry import Sessions
-from hands.sessions.transcript import Titles, session_name
+from hands.sessions.transcript import NameRead, Titles, session_name
 from hands.virtualclock import VirtualClock
 from hands.voice.tools import list_sessions_tool, read_screen_tool
 
@@ -241,16 +243,57 @@ def test_a_name_record_still_being_written_is_not_read(tmp_path: Path) -> None:
 def test_a_transcript_read_on_gives_each_name_appended_to_it_and_a_record_once_it_is_whole(tmp_path: Path) -> None:
     transcript = tmp_path / "t.jsonl"
     titles = Titles()
-    assert titles.name(transcript) is None
+    assert titles.name(transcript) == NameRead(None)
     named(transcript, "first name")
-    assert titles.name(transcript) == "first name"
+    assert titles.name(transcript) == NameRead("first name")
     with transcript.open("ab") as appending:
         appending.write(b'{"type":"user","message":{"content":"hi"}}\n{"type":"custom-title","custom')
-    assert titles.name(transcript) == "first name"
+    assert titles.name(transcript) == NameRead("first name")
     with transcript.open("ab") as appending:
         appending.write(b'Title":"second name"}\n')
-    assert titles.name(transcript) == "second name" == session_name(transcript)
-    assert titles.name(transcript) == "second name"
+    assert (titles.name(transcript), session_name(transcript)) == (NameRead("second name"), "second name")
+    assert titles.name(transcript) == NameRead("second name")
+
+
+def test_a_name_record_that_cannot_be_read_is_said_once_and_read_past(tmp_path: Path) -> None:
+    transcript = tmp_path / "t.jsonl"
+    titles = Titles()
+    named(transcript, "first name")
+    with transcript.open("ab") as appending:
+        _ = appending.write(b'{"type":"custom-title","sessionId":"t"}\n')
+    read = titles.name(transcript)
+    assert read.name == "first name"
+    assert len(read.unread) == 1
+    assert "customTitle" in read.unread[0]
+    # Said once: the read after it is past it, and the name before it stands until one after it is read.
+    assert titles.name(transcript) == NameRead("first name")
+    with transcript.open("ab") as appending:
+        _ = appending.write(b'{"type":"custom-title","customTitle":"second name"}\n')
+    assert titles.name(transcript) == NameRead("second name")
+    # A whole read of it refuses to name the session as though every record were read.
+    with pytest.raises(Rejected, match="customTitle"):
+        _ = session_name(transcript)
+
+
+def test_a_transcript_that_cannot_be_read_keeps_the_name_read_before_and_says_why_at_each_read(tmp_path: Path) -> None:
+    transcript = tmp_path / "t.jsonl"
+    titles = Titles()
+    named(transcript, "first name")
+    assert titles.name(transcript) == NameRead("first name")
+    # Moved, as Claude Code moves it into a worktree, before the session's record names where it is now.
+    moved = transcript.rename(tmp_path / "moved.jsonl")
+    assert titles.name(transcript) == NameRead("first name")
+    _ = moved.rename(transcript)
+    # What stands where the transcript was cannot be read as a file.
+    transcript.unlink()
+    transcript.mkdir()
+    for _ in range(2):
+        read = titles.name(transcript)
+        assert read.name == "first name"
+        assert len(read.unread) == 1
+        assert "IsADirectoryError" in read.unread[0]
+    with pytest.raises(Rejected, match="IsADirectoryError"):
+        _ = session_name(transcript)
 
 
 def test_a_transcript_written_anew_shorter_than_what_was_read_of_it_is_read_again_from_its_start(
@@ -259,9 +302,44 @@ def test_a_transcript_written_anew_shorter_than_what_was_read_of_it_is_read_agai
     transcript = tmp_path / "t.jsonl"
     titles = Titles()
     named(transcript, "a long first name that was read")
-    assert titles.name(transcript) == "a long first name that was read"
+    assert titles.name(transcript) == NameRead("a long first name that was read")
     transcript.write_bytes(b'{"type":"custom-title","customTitle":"anew"}\n')
-    assert titles.name(transcript) == "anew"
+    assert titles.name(transcript) == NameRead("anew")
+
+
+async def test_a_name_record_that_cannot_be_read_is_said_once_and_the_session_keeps_the_name_before_it(
+    tmp_path: Path, errors: list[str]
+) -> None:
+    held = membership(tmp_path, "held")
+    named(held.transcript, "first name")
+    sessions = new_sessions(clock=VirtualClock())
+    await sessions.apply(Joined(held, "startup"))
+    assert [listing.name for listing in sessions.live()] == ["first name"]
+    with held.transcript.open("ab") as appending:
+        _ = appending.write(b'{"type":"custom-title","sessionId":"held"}\n')
+    # [LAW:no-silent-failure] the read that goes past it says it, and names the session as it was named, as every read
+    # after it does: what reads the live sessions never sees the name go and come back.
+    assert [[listing.name for listing in sessions.live()] for _ in range(2)] == [["first name"], ["first name"]]
+    said = taken(errors)
+    assert len(said) == 1
+    assert "customTitle" in said[0]
+
+
+async def test_a_transcript_that_cannot_be_read_is_said_once_however_often_the_sessions_are_listed(
+    tmp_path: Path, errors: list[str]
+) -> None:
+    held = membership(tmp_path, "held")
+    named(held.transcript, "first name")
+    sessions = new_sessions(clock=VirtualClock())
+    await sessions.apply(Joined(held, "startup"))
+    assert [listing.name for listing in sessions.live()] == ["first name"]
+    held.transcript.unlink()
+    held.transcript.mkdir()
+    # Said as it begins, not at every listing: a host's agent lists its sessions every few seconds.
+    assert [[listing.name for listing in sessions.live()] for _ in range(3)] == [["first name"]] * 3
+    said = taken(errors)
+    assert len(said) == 1
+    assert "IsADirectoryError" in said[0]
 
 
 async def test_a_transcript_whose_name_cannot_be_read_lists_the_session_by_its_project(tmp_path: Path) -> None:

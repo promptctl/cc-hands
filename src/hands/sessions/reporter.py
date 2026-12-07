@@ -1,0 +1,193 @@
+"""What a host's registry tells its hub: a snapshot as each connection opens, then each session that changed since what
+that connection was last sent; and, for a host agent, the connections themselves, made again whenever one ends.
+
+[LAW:dataflow-not-control-flow] what is sent is what differs between how the sessions stand now and what this connection
+was last sent, so a change is never queued: a slow connection is sent the latest of a session once, and a new connection
+starts from a snapshot of now, never from what an old one left unsent.
+"""
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+from hands.clock import Clock
+from hands.core.session import SessionId
+from hands.sessions.audit import Record
+from hands.sessions.channel import Ended, HostEnd
+from hands.sessions.delivery import (
+    Admitted,
+    Attempt,
+    Connecting,
+    Delivery,
+    HubRestarting,
+    HubStopped,
+    NoAnswer,
+    NotAdmitted,
+    Unreached,
+    delivered,
+)
+from hands.sessions.hostreport import (
+    CloseCode,
+    Closed,
+    Closing,
+    HostSession,
+    HostSnapshot,
+    SessionEnded,
+    SessionUpdate,
+    encoded,
+    host_session,
+)
+from hands.sessions.registry import Sessions
+from hands.sessions.wide import annotate, begun, fail, unit
+from hands.tasks import cancel_and_wait
+
+# How soon an attempt follows one that failed, doubling to RETRY_MOST_SECONDS while they keep failing.
+RETRY_SECONDS = 1.0
+RETRY_MOST_SECONDS = 30.0
+
+
+@dataclass(frozen=True)
+class Reported:
+    """How a connection a host reported on ended, and on how many of its sessions it left the hub behind: each that
+    stands otherwise than the hub was last told, or that the hub was never told of, or told is live and has ended."""
+
+    closed: Closed
+    behind: int
+
+
+class Reporter:
+    """Tells a hub how each of one registry's sessions stands, on one connection at a time."""
+
+    def __init__(self, sessions: Sessions, changed: asyncio.Event, clock: Clock, period: float) -> None:
+        self._sessions = sessions
+        # Set by the registry as it changes (Sessions' `changed`): each is read again then.
+        self._changed = changed
+        self._clock = clock
+        # How often they are read again with no change told: a session's name is its transcript's, which no change
+        # to the registry says the setting of.
+        self._period = period
+
+    def standing(self) -> dict[SessionId, HostSession]:
+        """Every live session as its host reports it now."""
+        return {
+            listing.session.membership.id: host_session(listing.session, listing.name)
+            for listing in self._sessions.live()
+        }
+
+    async def report(self, channel: HostEnd) -> Reported:
+        """Report on `channel` until it ends."""
+        sent: dict[SessionId, HostSession] = {}
+        sending = asyncio.ensure_future(self._send(channel, sent))
+        ending = asyncio.ensure_future(channel.ended())
+        try:
+            await asyncio.wait({sending, ending}, return_when=asyncio.FIRST_COMPLETED)
+            if sending.done() and not isinstance(sending.exception(), Ended):
+                # [LAW:no-silent-failure] the sending never ends but on the connection's end: anything else is raised.
+                sending.result()
+            closed = await ending
+        finally:
+            await cancel_and_wait(sending, ending)
+        now = self.standing()
+        return Reported(closed, sum(1 for session in now.keys() | sent.keys() if now.get(session) != sent.get(session)))
+
+    async def _send(self, channel: HostEnd, sent: dict[SessionId, HostSession]) -> None:
+        snapshot = self.standing()
+        await channel.send(encoded(HostSnapshot(tuple(snapshot.values()))))
+        sent.update(snapshot)
+        while True:
+            await self._woken()
+            now = self.standing()
+            for session, stands in now.items():
+                if sent.get(session) != stands:
+                    await channel.send(encoded(SessionUpdate(stands)))
+                    sent[session] = stands
+            for session in [session for session in sent if session not in now]:
+                await channel.send(encoded(SessionEnded(session)))
+                del sent[session]
+
+    async def _woken(self) -> None:
+        try:
+            async with self._clock.timeout(self._period):
+                await self._changed.wait()
+        except TimeoutError:
+            pass
+        # Cleared before the sessions are read, so a change made while they are is read on the next waking.
+        self._changed.clear()
+
+
+class Delivering:
+    """[LAW:one-source-of-truth] the one owner of where this host's delivery stands: each attempt to reach the hub,
+    and each connection's end, moves it (`delivered`)."""
+
+    def __init__(self, clock: Clock, start: Delivery) -> None:
+        self._clock = clock
+        self._now = start
+
+    @property
+    def now(self) -> Delivery:
+        return self._now
+
+    def saw(self, attempt: Attempt) -> None:
+        self._now = delivered(self._now, attempt, self._clock.wall())
+
+
+# A connection to the hub, made under the id this host mints for it, or why there is none.
+type Connect = Callable[[str], Awaitable[HostEnd | NotAdmitted | NoAnswer]]
+
+
+async def keep_reporting(
+    connect: Connect, reporter: Reporter, delivering: Delivering, clock: Clock, record: Record
+) -> None:
+    """Reach the hub and report to it, again whenever a connection ends, until cancelled."""
+    wait = RETRY_SECONDS
+    while True:
+        # [LAW:nothing-unseen] one event for each attempt, open for as long as its connection: the id the hub's own
+        # event of it carries too, how it ended, and how far behind it left the hub.
+        with unit("host.connection", record, begun(clock)):
+            connection = clock.uuid()
+            annotate(connection=connection)
+            before = delivering.now
+            seen = await _attempted(connect, connection, reporter, delivering)
+            delivering.saw(seen)
+            annotate(delivery=delivering.now)
+            match before, delivering.now:
+                # Said as the hub stops being reached, and again as why changes, rather than at every attempt after.
+                case Unreached(why=was), Unreached(why=why) if was == why:
+                    pass
+                case _, Unreached(why=why):
+                    fail(why)
+                case _:
+                    pass
+        match seen, delivering.now:
+            case Closed(), Connecting() | HubStopped() | HubRestarting():
+                # A connection that stood until the network dropped it, or that the hub ended as it stops or starts
+                # again: the next is made soon, and backs off only as attempts fail.
+                wait = RETRY_SECONDS
+            case _:
+                # Any other end is a failure, backed off as one: a hub that admits each connection and drops it, or
+                # refuses what comes on it, is reached for less and less often, as one that refuses it at once is.
+                pass
+        # [LAW:dataflow-not-control-flow] every attempt is followed by a wait, so a hub that ends each connection as it
+        # admits it is not reached for in a spin.
+        await clock.sleep(wait)
+        wait = min(wait * 2, RETRY_MOST_SECONDS)
+
+
+async def _attempted(connect: Connect, connection: str, reporter: Reporter, delivering: Delivering) -> Attempt:
+    channel = await connect(connection)
+    if isinstance(channel, NotAdmitted | NoAnswer):
+        return channel
+    delivering.saw(Admitted())
+    try:
+        reported = await reporter.report(channel)
+    except asyncio.CancelledError:
+        # [LAW:no-silent-failure] the hub hears this host's agent stop, rather than finding its connection dead.
+        await channel.close(Closing(CloseCode.GOING_AWAY, "the host's agent stopped"))
+        raise
+    except Exception as error:
+        await channel.close(
+            Closing(CloseCode.INTERNAL_ERROR, f"the host's agent failed: {type(error).__name__}: {error}")
+        )
+        raise
+    annotate(closed=reported.closed, behind=reported.behind)
+    return reported.closed

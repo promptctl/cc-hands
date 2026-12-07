@@ -42,7 +42,7 @@ def ran(recorded: list[audit.Entry]) -> list[tuple[str, object, object]]:
 
 def stopped(heart: heartbeat.Heart) -> bool:
     status = heartbeat.read(heart.path)
-    return status is not None and status.pipeline == "stopped"
+    return isinstance(status, heartbeat.Status) and status.lifecycle == "stopped"
 
 
 class Launched:
@@ -220,7 +220,7 @@ async def test_a_pipeline_that_ends_on_its_own_is_told_before_the_teardown_and_a
     async def ends() -> None:
         pass
 
-    pipeline = asyncio.create_task(until_told(ends(), stop), name="the pipeline")
+    pipeline = asyncio.create_task(until_told(ends(), stop, "the pipeline"), name="the pipeline")
     pipeline.add_done_callback(stopping(stop))
     told = asyncio.create_task(stop.wait())
     await asyncio.wait({pipeline, told}, return_when=asyncio.FIRST_COMPLETED)
@@ -243,7 +243,7 @@ async def test_a_pipeline_told_to_stop_ends_without_failing() -> None:
     async def ends() -> None:
         pass
 
-    pipeline = asyncio.create_task(until_told(ends(), stop), name="the pipeline")
+    pipeline = asyncio.create_task(until_told(ends(), stop, "the pipeline"), name="the pipeline")
     pipeline.add_done_callback(stopping(stop))
     await asyncio.wait({pipeline})
     assert (stop.named, stop.end) == (("q key",), "quit")

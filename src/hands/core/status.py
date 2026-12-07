@@ -7,7 +7,7 @@ for every way a turn can stop.
 """
 
 from dataclasses import dataclass
-from typing import Literal, NewType
+from typing import Literal, NewType, get_args
 
 # Claude Code's statusUpdatedAt: wall-clock milliseconds since the epoch, rewritten each time it sets the status, even to
 # the one it already had.
@@ -34,6 +34,15 @@ class UnknownReason:
     """A waitingFor this version of hands does not know, kept by its name so it is said rather than guessed at."""
 
     name: str
+
+
+_REASONS: tuple[Reason, ...] = get_args(Reason)
+
+
+def reason_named(name: str) -> Reason | UnknownReason:
+    """[LAW:one-source-of-truth] a waitingFor as hands reads it, wherever it is written: Claude Code's status file, or a
+    host's report of a session that waits."""
+    return next((reason for reason in _REASONS if reason == name), UnknownReason(name))
 
 
 @dataclass(frozen=True)

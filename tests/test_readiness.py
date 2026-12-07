@@ -38,6 +38,7 @@ from hands.daemon.cli import VERBOSE_HINT
 from hands.daemon.readiness import Missing, Ready, Unknown
 from hands.sessions import audit, child, heartbeat, liveness, wrapper
 from hands.sessions.child import SpawnedChildren
+from hands.sessions.delivery import Reached
 from hands.sessions.home import Home
 from hands.sessions.hookconfig import PLUGIN_ID
 from hands.sessions.membership import write_membership
@@ -1134,6 +1135,32 @@ def test_hands_up_is_ready(root: Path) -> None:
     assert found.said.startswith("hands is up")
 
 
+def test_a_host_agent_up_is_ready_as_the_host_agent_it_is() -> None:
+    at = datetime(2026, 11, 29, 9, 0, tzinfo=UTC)
+    status = heartbeat.Status(
+        HANDS, at, at, heartbeat.HEARTBEAT, "running", 0, None, heartbeat.HostAgent("hub.local:47617", Reached(at, at))
+    )
+    found = readiness.daemon(heartbeat.Up(status), at)
+    assert isinstance(found, Ready)
+    assert (
+        found.step,
+        found.said.startswith("hands host is up, reporting to its hub"),
+    ) == ("hands host running", True)
+
+
+def test_a_host_agent_that_is_down_is_started_again_as_a_host_agent() -> None:
+    at = datetime(2026, 11, 29, 9, 0, tzinfo=UTC)
+    status = heartbeat.Status(
+        HANDS, at, at, heartbeat.HEARTBEAT, "running", 0, None, heartbeat.HostAgent("hub.local:47617", Reached(at, at))
+    )
+    found = readiness.daemon(heartbeat.Down(status), at)
+    assert isinstance(found, Missing)
+    assert (found.step, found.fix) == (
+        "hands host is down",
+        "`hands host`, in a terminal",
+    )
+
+
 def test_hands_that_never_ran_is_missing_and_says_to_run_it(root: Path) -> None:
     found = readiness.daemon(
         heartbeat.look(hands_running(), Home(root / "home").status, datetime.now(UTC)), datetime.now(UTC)
@@ -1175,7 +1202,7 @@ def expired_beat(
         home.status, os.getpid(), clock.wall(), heartbeat.HEARTBEAT, kick_watchdog=lambda: None, clock=clock
     ).beat("running", None, 0, listening=False, degraded=degraded)
     status = heartbeat.read(home.status)
-    assert status is not None
+    assert isinstance(status, heartbeat.Status)
     return status
 
 

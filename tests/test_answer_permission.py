@@ -25,7 +25,7 @@ from hands.sessions.hooks import PermissionHook
 from hands.sessions.names import Names
 from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
-from hands.sessions.server import serve_hooks
+from hands.sessions.server import hook_answers, serve_hooks
 from hands.sessions.tail import Tails
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
@@ -69,7 +69,11 @@ def clock() -> VirtualClock:
 async def sessions(home: Home, clock: VirtualClock) -> AsyncIterator[Sessions]:
     registry = new_sessions(clock=clock)
     runner = await serve_hooks(
-        home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply)
+        home,
+        registry,
+        hook_answers(
+            home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply), lambda: None
+        ),
     )
     yield registry
     await runner.cleanup()
@@ -191,7 +195,11 @@ async def test_a_permission_hook_is_one_event_saying_what_it_was_answered_or_tha
 
     sessions = new_sessions(clock=clock)
     runner = await serve_hooks(
-        home, sessions, Names(), recorded.append, Reader(sessions, Tails(sessions), sessions.apply)
+        home,
+        sessions,
+        hook_answers(
+            home, sessions, Names(), recorded.append, Reader(sessions, Tails(sessions), sessions.apply), lambda: None
+        ),
     )
     try:
         shim, moment = await asked(home, sessions)
@@ -443,7 +451,11 @@ async def test_a_daemon_shutting_down_lets_a_waiting_hook_go_instead_of_waiting_
 ) -> None:
     registry = new_sessions(clock=clock)
     runner = await serve_hooks(
-        home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply)
+        home,
+        registry,
+        hook_answers(
+            home, registry, Names(), lambda _: None, Reader(registry, Tails(registry), registry.apply), lambda: None
+        ),
     )
     shim, _ = await asked(home, registry)
     await asyncio.wait_for(runner.cleanup(), WAIT_SECONDS)

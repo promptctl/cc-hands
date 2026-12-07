@@ -290,22 +290,26 @@ def unstartable(reason: str) -> Missing:
 def daemon(verdict: heartbeat.Verdict, now: datetime) -> Finding:
     """Whether hands is running, from what its heartbeat says of it `now`."""
     said = heartbeat.describe(verdict, now)
-    start = "`hands run`, in a terminal that has the Input Monitoring grant"
+    # [LAW:one-source-of-truth] each hands is named, and started again, as the heartbeat's writer says it is.
     match verdict:
-        case heartbeat.Up():
-            return Ready("hands running", said)
+        case heartbeat.Up(status=status):
+            return Ready(f"{heartbeat.who(status.writer)} running", said)
         case heartbeat.Unreadable():
             return Unknown("hands running", said)
         case heartbeat.NeverRan():
-            return Missing("hands not running", said, start)
-        case heartbeat.Down():
-            return Missing("hands is down", said, start)
-        case heartbeat.Unresponsive():
-            return Missing("hands not responding", said, start)
-        case heartbeat.Stopped():
-            return Missing("hands stopped", said, start)
-        case heartbeat.Refused():
-            return Missing("hands refused to start", said, start)
+            return Missing(
+                "hands not running",
+                said,
+                f"{heartbeat.RUN_STARTED}; on a host that joined a hub, {heartbeat.HOST_STARTED}",
+            )
+        case heartbeat.Down(status=status):
+            return Missing(f"{heartbeat.who(status.writer)} is down", said, heartbeat.started_by(status.writer))
+        case heartbeat.Unresponsive(status=status):
+            return Missing(f"{heartbeat.who(status.writer)} not responding", said, heartbeat.started_by(status.writer))
+        case heartbeat.Stopped(status=status):
+            return Missing(f"{heartbeat.who(status.writer)} stopped", said, heartbeat.started_by(status.writer))
+        case heartbeat.Refused(writer=writer):
+            return Missing(f"{heartbeat.who(writer)} refused to start", said, heartbeat.started_by(writer))
 
 
 PLUGIN_LIST = ("claude", "plugin", "list", "--json")

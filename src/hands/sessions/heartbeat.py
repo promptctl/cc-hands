@@ -1,8 +1,9 @@
-"""The heartbeat file: what the daemon last said about itself, and what a reader can conclude from it.
+"""The heartbeat file: what the hands holding the home last said about itself, and what a reader can conclude from it.
 
-The daemon is the file's only writer; `hands status`, the menu-bar indicator, and the hook shim only read it,
-so there is one clock that says whether hands is up. It lives beside the shim, below the daemon, because the shim
-reads it and imports only the standard library and hands' data modules.
+The hands holding the home is the file's only writer, `hands run` or a host's agent, `hands host`, and the file says
+which. `hands status`, the menu-bar indicator, and the hook shim only read it, so there is one clock that says whether
+hands is up. It lives beside the shim, below the daemon, because the shim reads it and imports only the standard library
+and hands' data modules.
 """
 
 import json
@@ -15,17 +16,28 @@ from typing import Literal, get_args
 
 from hands.clock import Clock
 from hands.core.stopfailure import LOGIN_EXPIRED_SAID
+from hands.sessions.delivery import (
+    Connecting,
+    Delivery,
+    HubRestarting,
+    HubStopped,
+    Reached,
+    Unreached,
+    delivery_fields,
+    parse_delivery,
+)
 from hands.sessions.files import replace_whole
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import Processes, parse_pid, still_running
 
-# Starting until Pipecat reports the pipeline started; stopped only in the last heartbeat of a run told to stop.
-PipelineState = Literal["starting", "running", "stopped"]
+# Where a hands is in its life: starting until it runs, a run until Pipecat reports its pipeline started; stopped only
+# in the last heartbeat of one told to stop.
+Lifecycle = Literal["starting", "running", "stopped"]
 
 
 @dataclass(frozen=True)
 class Refusal:
-    """The last heartbeat of a start hands refused: its pipeline never ran, for `reason`."""
+    """The last heartbeat of a start hands refused: it never ran, for `reason`."""
 
     reason: str
 
@@ -57,60 +69,122 @@ class Degradation:
 
 NO_MICROPHONE = Degradation("no-microphone", "can't hear", "cannot hear, as there is no microphone")
 LOGIN_EXPIRED = Degradation("login-expired", "brain's login expired", LOGIN_EXPIRED_SAID)
+# What a host's agent that reaches no hub is degraded by: never written, but read from where its delivery stands.
+UNREACHED = Degradation(None, "hub unreached", "reports its sessions to no hub, so their hooks say they cannot pass on")
+
+
+@dataclass(frozen=True)
+class Run:
+    """What `hands run` says of itself that only a hands that hears and speaks can."""
+
+    last_audio_out: datetime | None
+    listening: bool  # a turn is open: the gate's, by whatever trigger opened it
+    degraded: tuple[Degradation, ...]  # each way it is running degraded, in the order the daemon found them
+
+
+@dataclass(frozen=True)
+class HostAgent:
+    """What a host's agent, `hands host`, says of itself: it runs this host's session parts and reports them to its
+    hub, and hears and says nothing."""
+
+    # The hub it reports to, at the address it reaches it by; None for an agent that could read none this home joined.
+    hub: str | None
+    # Whether what this host's sessions do reaches that hub: an agent that starts again on it starts where this left it.
+    delivery: Delivery
+
+
+# [LAW:types-are-the-program] a heartbeat says which hands wrote it, and what only that hands says is in its part.
+Writer = Run | HostAgent
 
 
 @dataclass(frozen=True)
 class Status:
+    """What the hands holding the home last said of itself."""
+
     pid: int
     started_at: datetime
     written_at: datetime
     heartbeat: timedelta
-    pipeline: PipelineState | Refusal
-    last_audio_out: datetime | None
+    lifecycle: Lifecycle | Refusal
     live_sessions: int
-    listening: bool  # a turn is open: the gate's, by whatever trigger opened it
-    degraded: tuple[Degradation, ...]  # each way it is running degraded, in the order the daemon found them
-    # The Python environment the run runs from, its sys.prefix, and starts again on when restarted; None from a hands
-    # from before it said.
+    # The Python environment the hands runs from, its sys.prefix, and a run starts again on when restarted; None from a
+    # hands from before it said.
     runs_from: Path | None
+    writer: Writer
 
 
 def encode(status: Status) -> str:
+    match status.writer:
+        case Run(last_audio_out=last_audio_out, listening=listening, degraded=degraded):
+            # A run's file keeps the keys a hands from before agents reads it by.
+            own: dict[str, object] = {
+                "writer": "run",
+                **_lifecycle_fields("pipeline", status.lifecycle),
+                "last_audio_out": None if last_audio_out is None else last_audio_out.isoformat(),
+                "listening": listening,
+                "degraded": [{"kind": each.kind, "brief": each.brief, "said": each.said} for each in degraded],
+            }
+        case HostAgent(hub=hub, delivery=delivery):
+            own = {
+                "writer": "host",
+                **_lifecycle_fields("lifecycle", status.lifecycle),
+                "hub": hub,
+                "delivery": delivery_fields(delivery),
+            }
     return json.dumps(
         {
             "pid": status.pid,
             "started_at": status.started_at.isoformat(),
             "written_at": status.written_at.isoformat(),
             "heartbeat_ms": round(status.heartbeat.total_seconds() * 1000),
-            **_pipeline_fields(status.pipeline),
-            "last_audio_out": None if status.last_audio_out is None else status.last_audio_out.isoformat(),
             "live_sessions": status.live_sessions,
-            "listening": status.listening,
-            "degraded": [{"kind": each.kind, "brief": each.brief, "said": each.said} for each in status.degraded],
             "runs_from": None if status.runs_from is None else str(status.runs_from),
+            **own,
         },
         indent=2,
     )
 
 
 def parse(raw: bytes) -> Status:
-    """The file's contents, parsed once into a Status or refused with what was wrong."""
+    """The file's contents, parsed once into a Status, or refused with what was wrong."""
     # [LAW:parse-dont-validate] every reader of the heartbeat goes through here.
     fields = Payload.parse(raw)
-    last_audio_out = fields.optional_text("last_audio_out")
     runs_from = fields.optional_text("runs_from")
+    # What every writer says is read first, in the order the file says it: a file refused is refused for its first fault.
+    pid = parse_pid(fields.integer("pid"))
+    started_at = _instant(fields.text("started_at"))
+    written_at = _instant(fields.text("written_at"))
+    period = _period(fields.integer("heartbeat_ms"))
+    lived, writer = _written(fields)
     return Status(
-        pid=parse_pid(fields.integer("pid")),
-        started_at=_instant(fields.text("started_at")),
-        written_at=_instant(fields.text("written_at")),
-        heartbeat=_period(fields.integer("heartbeat_ms")),
-        pipeline=_pipeline(fields.text("pipeline"), fields.optional_text("refusal")),
-        last_audio_out=None if last_audio_out is None else _instant(last_audio_out),
-        live_sessions=fields.integer("live_sessions"),
-        listening=fields.optional_flag("listening"),
-        degraded=_degradations(fields),
-        runs_from=None if runs_from is None else Path(runs_from),
+        pid,
+        started_at,
+        written_at,
+        period,
+        lived,
+        fields.integer("live_sessions"),
+        None if runs_from is None else Path(runs_from),
+        writer,
     )
+
+
+def _written(fields: Payload) -> tuple[Lifecycle | Refusal, Writer]:
+    """How the hands that wrote the heartbeat lives, and what only it says."""
+    # A heartbeat from before an agent could write one says nothing of its writer, and is a run's.
+    match fields.optional_text("writer"):
+        case None | "run":
+            last_audio_out = fields.optional_text("last_audio_out")
+            lived = _lifecycle("pipeline", fields.text("pipeline"), fields.optional_text("refusal"))
+            return lived, Run(
+                None if last_audio_out is None else _instant(last_audio_out),
+                fields.optional_flag("listening"),
+                _degradations(fields),
+            )
+        case "host":
+            lived = _lifecycle("lifecycle", fields.text("lifecycle"), fields.optional_text("refusal"))
+            return lived, HostAgent(fields.optional_text("hub"), parse_delivery(fields.mapping("delivery"), _instant))
+        case other:
+            raise Rejected(f"a heartbeat is written by a run or a host, not {other!r}")
 
 
 def write(path: Path, status: Status) -> None:
@@ -135,13 +209,23 @@ class Heart:
 
     def beat(
         self,
-        pipeline: PipelineState | Refusal,
+        pipeline: Lifecycle | Refusal,
         last_audio_out: datetime | None,
         live_sessions: int,
         *,
         listening: bool,
         degraded: tuple[Degradation, ...],
     ) -> None:
+        """A beat of the run."""
+        self._beat(pipeline, live_sessions, Run(last_audio_out, listening, degraded))
+
+    def host_beat(
+        self, lifecycle: Lifecycle | Refusal, live_sessions: int, hub: str | None, delivery: Delivery
+    ) -> None:
+        """A beat of a host's agent, reporting to `hub`."""
+        self._beat(lifecycle, live_sessions, HostAgent(hub, delivery))
+
+    def _beat(self, lifecycle: Lifecycle | Refusal, live_sessions: int, writer: Writer) -> None:
         write(
             self.path,
             Status(
@@ -149,12 +233,10 @@ class Heart:
                 self.started_at,
                 self.clock.wall(),
                 self.period,
-                pipeline,
-                last_audio_out,
+                lifecycle,
                 live_sessions,
-                listening,
-                degraded,
                 Path(sys.prefix),
+                writer,
             ),
         )
         # [LAW:single-enforcer] every beat, from every path that writes one, kicks the watchdog.
@@ -162,7 +244,7 @@ class Heart:
 
 
 def read(path: Path) -> Status | None:
-    """The last heartbeat, or None when the daemon has never written one."""
+    """The last heartbeat, or None when no hands has written one here."""
     try:
         return parse(path.read_bytes())
     except FileNotFoundError:
@@ -193,18 +275,19 @@ class Down:
 
 @dataclass(frozen=True)
 class Stopped:
-    """The daemon's last heartbeat said its pipeline had finished: it stopped, rather than died or hung."""
+    """The last heartbeat said it was the last, of a hands told to stop: it stopped, rather than died or hung."""
 
     status: Status
 
 
 @dataclass(frozen=True)
 class Refused:
-    """The daemon's last heartbeat, written at `written_at`, said it refused to start, and why: it ended before it ran,
-    rather than died or hung."""
+    """The last heartbeat, written at `written_at` by `writer`, said it refused to start, and why: it ended before it
+    ran, rather than died or hung."""
 
     refusal: Refusal
     written_at: datetime
+    writer: Writer
 
 
 @dataclass(frozen=True)
@@ -219,21 +302,27 @@ Verdict = NeverRan | Up | Unresponsive | Down | Stopped | Refused | Unreadable
 
 
 def degradations(verdict: Verdict) -> tuple[Degradation, ...]:
-    """What is wrong with a daemon that is up, as the menu bar shows it; one that is not up says nothing of itself that
+    """What is wrong with a hands that is up, as the menu bar shows it; one that is not up says nothing of itself that
     holds now."""
     match verdict:
-        case Up(status=status):
-            return status.degraded
+        case Up(status=Status(writer=Run(degraded=degraded))):
+            return degraded
+        case Up(status=Status(writer=HostAgent(delivery=Unreached()))):
+            # [LAW:no-silent-failure] a host's agent that is up and reaches no hub reports its sessions to no one.
+            return (UNREACHED,)
         case _:
             return ()
 
 
 def last_said(verdict: Verdict) -> tuple[Degradation, ...]:
-    """What a daemon that still runs last said degraded it, up or not responding: what is true of it until it restarts,
+    """What a run that still runs last said degraded it, up or not responding: what is true of it until it restarts,
     as an expired login is (`degradations` is what holds now)."""
     match verdict:
-        case Up(status=status) | Unresponsive(status=status):
-            return status.degraded
+        case (
+            Up(status=Status(writer=Run(degraded=degraded)))
+            | Unresponsive(status=Status(writer=Run(degraded=degraded)))
+        ):
+            return degraded
         case _:
             return ()
 
@@ -258,20 +347,20 @@ def running(processes: Processes, status: Status) -> bool:
 
 
 def judge(path: Path, status: Status | None, now: datetime, alive: bool) -> Verdict:
-    """What the last heartbeat means now, given whether its pid is still a running process."""
-    match status:
-        case None:
-            return NeverRan(path)
-        # Checked before the pid: once stopped, a running pid is a daemon still cleaning up, or a stranger reusing the number.
-        case Status(pipeline="stopped"):
+    """What the last heartbeat means now, given whether its pid is still a running process: of either hands, the same."""
+    if status is None:
+        return NeverRan(path)
+    match status.lifecycle:
+        # Checked before the pid: once stopped, a running pid is a hands still cleaning up, or a stranger reusing the number.
+        case "stopped":
             return Stopped(status)
-        case Status(pipeline=Refusal() as refusal, written_at=written_at):
-            return Refused(refusal, written_at)
-        case Status() if not alive:
+        case Refusal() as refusal:
+            return Refused(refusal, status.written_at, status.writer)
+        case _ if not alive:
             return Down(status)
-        case Status() if now - status.written_at > status.heartbeat * MISSED_BEATS:
+        case _ if now - status.written_at > status.heartbeat * MISSED_BEATS:
             return Unresponsive(status)
-        case Status():
+        case _:
             return Up(status)
 
 
@@ -282,23 +371,82 @@ def describe(verdict: Verdict, now: datetime) -> str:
         case NeverRan(path=path):
             return f"hands has not run: there is no heartbeat at {path}"
         case Down(status=status):
-            return f"hands is down: its process, pid {status.pid}, is gone; its last heartbeat was {_span(now - status.written_at)} ago"
+            return f"{who(status.writer)} is down: its process, pid {status.pid}, is gone; its last heartbeat was {_span(now - status.written_at)} ago"
         case Unresponsive(status=status):
-            return (
-                f"hands is not responding: pid {status.pid} is running, pipeline {status.pipeline}, "
-                f"but its last heartbeat was {_span(now - status.written_at)} ago"
-            )
+            return f"{who(status.writer)} is not responding: pid {status.pid} is running{_where(status)}, but its last heartbeat was {_span(now - status.written_at)} ago"
         case Stopped(status=status):
-            return f"hands is stopped: pid {status.pid} finished its pipeline {_span(now - status.written_at)} ago"
-        case Refused(refusal=Refusal(reason=reason), written_at=written_at):
-            return f"hands refused to start {_span(now - written_at)} ago: {reason}"
+            return f"{who(status.writer)} is stopped: pid {status.pid} {_finished(status)} {_span(now - status.written_at)} ago"
+        case Refused(refusal=Refusal(reason=reason), written_at=written_at, writer=writer):
+            return f"{who(writer)} refused to start {_span(now - written_at)} ago: {reason}"
         case Up(status=status):
-            heard = "never" if status.last_audio_out is None else f"{_span(now - status.last_audio_out)} ago"
-            state = f"up but {_listed([each.said for each in status.degraded])}" if status.degraded else "up"
+            return _up(status, now)
+
+
+def _up(status: Status, now: datetime) -> str:
+    match status.writer:
+        case Run(last_audio_out=last_audio_out, degraded=degraded):
+            heard = "never" if last_audio_out is None else f"{_span(now - last_audio_out)} ago"
+            state = f"up but {_listed([each.said for each in degraded])}" if degraded else "up"
             return (
-                f"hands is {state}: pid {status.pid}, up {_span(now - status.started_at)}, pipeline {status.pipeline}, "
+                f"hands is {state}: pid {status.pid}, up {_span(now - status.started_at)}, pipeline {status.lifecycle}, "
                 f"last audio out {heard}, {live_sessions(status)}"
             )
+        case HostAgent(delivery=delivery):
+            return f"hands host is {_delivering(delivery, now)}: pid {status.pid}, up {_span(now - status.started_at)}, {live_sessions(status)}"
+
+
+def _where(status: Status) -> str:
+    match status.writer:
+        case Run():
+            return f", pipeline {status.lifecycle}"
+        case HostAgent():
+            return ""
+
+
+def _finished(status: Status) -> str:
+    match status.writer:
+        case Run():
+            return "finished its pipeline"
+        case HostAgent():
+            return "stopped"
+
+
+def who(writer: Writer) -> str:
+    """[LAW:domain-language] the hands a heartbeat's writer is, as it is said: `hands run`'s is hands, and a host's
+    agent is hands host."""
+    match writer:
+        case Run():
+            return "hands"
+        case HostAgent():
+            return "hands host"
+
+
+# How the user starts each hands that writes a heartbeat.
+RUN_STARTED = "`hands run`, in a terminal that has the Input Monitoring grant"
+HOST_STARTED = "`hands host`, in a terminal"
+
+
+def started_by(writer: Writer) -> str:
+    """How the user starts the hands `writer` is again."""
+    match writer:
+        case Run():
+            return RUN_STARTED
+        case HostAgent():
+            return HOST_STARTED
+
+
+def _delivering(delivery: Delivery, now: datetime) -> str:
+    match delivery:
+        case Connecting():
+            return "up, reaching for its hub"
+        case Reached():
+            return "up, reporting to its hub"
+        case HubStopped(since=since):
+            return f"up, and its hub stopped {_span(now - since)} ago"
+        case HubRestarting(since=since):
+            return f"up, and its hub began starting again {_span(now - since)} ago"
+        case Unreached(why=why, since=since):
+            return f"up but has not reached its hub for {_span(now - since)}: {why}"
 
 
 def live_sessions(status: Status) -> str:
@@ -354,15 +502,15 @@ def _degradation(item: object) -> Degradation:
     return degradation
 
 
-def _pipeline_fields(pipeline: PipelineState | Refusal) -> dict[str, str]:
-    match pipeline:
+def _lifecycle_fields(key: str, lived: Lifecycle | Refusal) -> dict[str, str]:
+    match lived:
         case Refusal(reason=reason):
-            return {"pipeline": "refused", "refusal": reason}
+            return {key: "refused", "refusal": reason}
         case state:
-            return {"pipeline": state}
+            return {key: state}
 
 
-def _pipeline(text: str, refusal: str | None) -> PipelineState | Refusal:
+def _lifecycle(key: str, text: str, refusal: str | None) -> Lifecycle | Refusal:
     # [LAW:parse-dont-validate] a refusal is read with its reason or not at all: a refused pipeline that names none, or a
     # reason beside a pipeline that ran, is refused here.
     match text, refusal:
@@ -371,8 +519,8 @@ def _pipeline(text: str, refusal: str | None) -> PipelineState | Refusal:
         case "refused", str():
             return Refusal(refusal)
         case "refused", None:
-            raise Rejected("a refused pipeline says why, in refusal")
+            raise Rejected(f"a refused {key} says why, in refusal")
         case _, str():
-            raise Rejected(f"refusal is said only of a refused pipeline, not of {text!r}")
+            raise Rejected(f"refusal is said only of a refused {key}, not of {text!r}")
         case other, None:
-            raise Rejected(f"pipeline should be starting, running, stopped, or refused, got {other!r}")
+            raise Rejected(f"{key} should be starting, running, stopped, or refused, got {other!r}")

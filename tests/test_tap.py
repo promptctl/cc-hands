@@ -40,6 +40,7 @@ from hands.core.wire import (
     Written,
 )
 from hands.sessions.audit import CopiesLost, Entry, level
+from hands.sessions.bound import bound
 from hands.sessions.replies import sent_of
 from hands.sessions.tap import _copy, moves, serve_tap, tap_observer
 from hands.sessions.wide import root
@@ -471,7 +472,7 @@ async def test_a_session_under_a_real_fritter_is_answered_by_the_api_and_heard_o
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
-    host, port = runner.addresses[0][:2]
+    host, port = bound(runner)[0]
     body = socket_path.parent / "request.json"
     body.write_bytes(REQUEST)
     session = (

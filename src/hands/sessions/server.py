@@ -1,6 +1,7 @@
 """The unix socket the shims post to, and the loopback route Claude Code posts the text it displays to."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from aiohttp import web
@@ -11,7 +12,7 @@ from hands.core.session import Membership, RequestId
 from hands.sessions.audit import Record
 from hands.sessions.home import Home
 from hands.sessions.hooks import PermissionHook, hook_output, name_output, parse_display, parse_hook
-from hands.sessions.names import Due, Finished, NameGiven, Names, NameUnread, NameWithheld
+from hands.sessions.names import Due, Finished, NameGiven, NameUnread, NameWithheld, Naming
 from hands.sessions.onloopback import on_loopback
 from hands.sessions.payload import Rejected
 from hands.sessions.reader import Reader
@@ -19,19 +20,38 @@ from hands.sessions.registry import Sessions
 from hands.sessions.transcript import session_name
 from hands.sessions.wide import annotate, begun, fail, unit
 
+# The body Claude Code posted with a hook, read once the hook's event is open, so a hook cancelled as it posts is one.
+type Posted = Callable[[], Awaitable[bytes]]
+# A hook's whole answer, from the body Claude Code posted to the response it reads.
+type HookAnswers = Callable[[Posted], Awaitable[web.Response]]
 
-async def serve_hooks(home: Home, sessions: Sessions, names: Names, record: Record, reader: Reader) -> web.AppRunner:
-    """Listen on the home's socket until the returned runner is cleaned up.
+
+def hook_answers(
+    home: Home, sessions: Sessions, names: Naming, record: Record, reader: Reader, undelivered: Callable[[], str | None]
+) -> HookAnswers:
+    """How each hook posted to the home's socket is answered, with no socket bound: what `serve_hooks` serves.
 
     A finished turn has its session's name judged again, and a prompt is answered with the name decided since the last.
-    Each is applied to the model by `reader` (Reader.hooked), and answered here.
+    Each is applied to the model by `reader` (Reader.hooked), and answered here. While `undelivered` says why what is
+    posted here goes no further, a hook answered with nothing for Claude Code to read is answered 503 with why, which
+    the shim prints in the session.
     """
 
-    async def hook(request: web.Request) -> web.Response:
+    async def hook(posted: Posted) -> web.Response:
         # [LAW:nothing-unseen] one event for each hook posted, held open as long as the hook holds its session: the
         # event's duration is how long Claude Code waited on hands, and its facts say which branch it was answered by.
         with unit("hook", record, begun(sessions.clock)):
-            return await answer(await request.read())
+            return await answer(await posted())
+
+    def unanswered() -> web.Response:
+        match undelivered():
+            case None:
+                return web.Response(status=204)
+            case why:
+                # [LAW:dataflow-not-control-flow] applied all the same: the host's registry holds it, and the hub reads
+                # it in the next snapshot once it is reached again.
+                annotate(undelivered=why)
+                return web.Response(status=503, text=why)
 
     async def answer(body: bytes) -> web.Response:
         try:
@@ -49,7 +69,7 @@ async def serve_hooks(home: Home, sessions: Sessions, names: Names, record: Reco
             reply = await sessions.waited(said.asked, reader.asked(said))
             annotate(reply=reply)
             output = hook_output(reply)
-            return web.Response(status=204) if output is None else web.json_response(output)
+            return unanswered() if output is None else web.json_response(output)
         held = await reader.hooked(said)
         match said.happened:
             case Stopped() as stopped:
@@ -61,36 +81,46 @@ async def serve_hooks(home: Home, sessions: Sessions, names: Names, record: Reco
                         # A turn that closed on no reply has nothing to name it by, and a session that never joined
                         # has no transcript to read its name from; either keeps the name it has.
                         pass
-                return web.Response(status=204)
+                return unanswered()
             case Prompted() as prompted:
                 # [LAW:no-ambient-temporal-coupling] a hook is the only way to hand Claude Code a title, and a prompt
                 # the soonest one after a name is decided: the name waits here for it.
                 match (names.due(prompted.session), sessions.membership(prompted.session)):
                     case (None, _):
                         annotate(name=None)
-                        return web.Response(status=204)
+                        return unanswered()
                     case (Due() as due, Membership(transcript=transcript)):
                         try:
                             held = await asyncio.to_thread(session_name, transcript)
-                        except (Rejected, OSError) as error:
+                        except Rejected as error:
                             # [LAW:no-silent-failure] a title hands cannot read may be one the user set: the name is
                             # not given over it, and the event says why.
                             annotate(name=NameUnread(due.name, due.against))
                             fail(
                                 f"cannot read the name of session {prompted.session} from {transcript}, so {due.name!r} is not given: {error}"
                             )
-                            return web.Response(status=204)
+                            return unanswered()
                         if held != due.against:
                             # The latest name set wins: one set since this was decided is newer than the decision.
                             annotate(name=NameWithheld(due.name, due.against, held))
-                            return web.Response(status=204)
+                            return unanswered()
                         annotate(name=NameGiven(due.name))
                         return web.json_response(name_output(due.name))
                     case (Due(), None):
                         # Unreachable while a name is only decided for a session whose Stop found it joined.
                         raise AssertionError(f"a name is due for session {prompted.session}, which never joined")
             case _:
-                return web.Response(status=204)
+                return unanswered()
+
+    return hook
+
+
+async def serve_hooks(home: Home, sessions: Sessions, answers: HookAnswers) -> web.AppRunner:
+    """Listen on the home's socket, answering each hook posted as `answers` does, until the returned runner is cleaned
+    up."""
+
+    async def hook(request: web.Request) -> web.Response:
+        return await answers(request.read)
 
     app = web.Application()
     app.router.add_post("/hook", hook)

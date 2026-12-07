@@ -83,10 +83,12 @@ from hands.sessions.audit import Record, Typing, TypingConfirmed, TypingFailed, 
 from hands.sessions.delta import Changes, NoChanges
 from hands.sessions.hookconfig import STOP_HOLD_SECONDS
 from hands.sessions.names import Names
-from hands.sessions.payload import Rejected
 from hands.sessions.terminals import Unconfirmed, Untyped
 from hands.sessions.transcript import Titles
 from hands.sessions.wide import Begun, annotate, begun, continuing, count, here, since, unit
+
+# How late a settled burst of a session's progress can be heard: the period `Sessions.keep_time` is run at.
+TICK_SECONDS = 1.0
 
 # How a Stop's hook ended: decided inside the hold, let go at it with Claude Code going on undecided, or released
 # undecided by shutdown, with nothing left to go on to.
@@ -140,6 +142,7 @@ class Sessions:
         story_sink: Callable[[Story], None] | None = None,
         heard_sink: Callable[[Heard], None] | None = None,
         submitted_sink: Callable[[Submitted], None] = lambda _submitted: None,
+        changed: Callable[[], None] = lambda: None,
     ) -> None:
         # [LAW:no-shared-mutable-globals] the registry is replaced only here, one event or request at a time.
         self._registry = Registry(sessions={}, drafts={})
@@ -163,6 +166,8 @@ class Sessions:
         # The name each session's transcript holds, read on from where it was last read, so a listing reads no transcript
         # whole but the first time.
         self._titles = Titles()
+        # What each session's last read of its name could not read, as it was said: said again only as it changes.
+        self._unread: dict[SessionId, tuple[str, ...]] = {}
         # A blocking hook's connection waits on its future; only a Reply effect resolves one, until shutdown lets them all go.
         self._waiting: dict[RequestId, asyncio.Future[HookReply]] = {}
         # Set once, at shutdown: from then on a permission hook is let go as soon as it asks.
@@ -180,6 +185,9 @@ class Sessions:
         # Where each prompt hook's words went, for whoever typed them and waits on their answer: the brain. The daemon
         # waits on none.
         self._submitted_sink = submitted_sink
+        # Told after every change to the registry, as it is made: whoever reports how the sessions stand reads them
+        # again then, as `live` holds them.
+        self._changed = changed
         # Each session's latest performing still under way: what the next of that session's waits on.
         self._performing: dict[SessionId, asyncio.Task[None]] = {}
         # What was heard where nothing waits on it, still being performed.
@@ -214,6 +222,15 @@ class Sessions:
         while (performing := self._performing.get(session)) is not None and not performing.done():
             await asyncio.wait({performing})
 
+    def _became(self, after: Registry) -> bool:
+        """[LAW:single-enforcer] the registry replaced by `after`, by every path that changes it, and whether that changed
+        it: each change is told as it is made, and a tick that settled nothing tells no one."""
+        changed = after is not self._registry and after != self._registry
+        self._registry = after
+        if changed:
+            self._changed()
+        return changed
+
     def _performed(self, hearing: asyncio.Future[None]) -> None:
         self._hearing.discard(hearing)
         if not hearing.cancelled() and (error := hearing.exception()) is not None:
@@ -223,8 +240,8 @@ class Sessions:
 
     def _decided(self, event: Event) -> asyncio.Future[None]:
         """The event reduced now, and its effects scheduled, under the event of its applying."""
-        before = self._registry
-        self._registry, effects = reduce(before, event)
+        after, effects = reduce(self._registry, event)
+        changed = self._became(after)
         performed = _unperformed(effects)
         # Begun now, as it is decided, in the context of whatever unit of work applied it: inside a hook post's, it is that
         # post's child.
@@ -234,7 +251,7 @@ class Sessions:
         # the applying is timed from before any of them ran.
         with continuing(applying.span):
             scheduled = self._scheduled(performed)
-        if _is_no_op(before, self._registry, effects):
+        if _is_no_op(changed, effects):
             return scheduled
         return asyncio.ensure_future(self._applied(event, performed, scheduled, applying))
 
@@ -372,8 +389,8 @@ class Sessions:
     def answer(self, request: RequestId, decision: Decision) -> Outcome:
         """Answer a held request: decided, and its reply handed to the hook waiting on it, in this call."""
         answered = Answer(request, decision)
-        before = self._registry
-        self._registry, outcome, reply = answer(before, answered)
+        after, outcome, reply = answer(self._registry, answered)
+        _ = self._became(after)
         match reply:
             case None:
                 # NotWaiting or Unfit: nothing changed and nothing is sent, so no event (`_is_no_op`); the tool call that
@@ -400,7 +417,8 @@ class Sessions:
                 decidable: drafts.Decidable = drafts.Sending(session, await self._pane(session))
             case drafts.StageDraft() | drafts.AmendDraft() | drafts.DiscardDraft():
                 decidable = request
-        self._registry, decided = drafts.decide(self._registry, decidable)
+        after, decided = drafts.decide(self._registry, decidable)
+        _ = self._became(after)
         match decided:
             case Type() as effect:
                 return await self._type(effect)
@@ -513,16 +531,19 @@ class Sessions:
         return None if known is None else self._listing(known)
 
     def _listing[S: Known](self, session: S) -> Listing[S]:
-        try:
-            held = self._titles.name(session.membership.transcript)
-        except (Rejected, OSError) as error:
-            # [LAW:no-silent-failure] a transcript hands cannot read names no session; the session is still
-            # listed, spoken, and answered under its project, and the log says why it has no name.
-            logger.error(
-                f"cannot read the name of session {session.membership.id} from {session.membership.transcript}: {error}"
-            )
-            return Listing(session, None)
-        return Listing(session, self._names.current(session.membership.id, held))
+        id = session.membership.id
+        read = self._titles.name(session.membership.transcript)
+        if read.unread != self._unread.get(id, ()):
+            for fault in read.unread:
+                # [LAW:no-silent-failure] the name read before stands, so the session is listed, spoken and answered by
+                # it, or under its project before it has one, and the log says what kept it from a newer one: as it
+                # begins or changes, not at every listing, which a host's agent makes every few seconds.
+                logger.error(f"cannot read the name of session {id} from {session.membership.transcript}: {fault}")
+        if read.unread:
+            self._unread[id] = read.unread
+        else:
+            _ = self._unread.pop(id, None)
+        return Listing(session, self._names.current(id, read.name))
 
     async def _perform_all(self, performed: list[Performed], indices: list[int]) -> None:
         """Perform the effects at `indices` in order, each written back into `performed` as it ends; the first to fail
@@ -599,11 +620,11 @@ def _unperformed(effects: list[Effect]) -> list[Performed]:
     return [Performed(effect, "not performed", None, None) for effect in effects]
 
 
-def _is_no_op(before: Registry, after: Registry, effects: list[Effect]) -> bool:
+def _is_no_op(changed: bool, effects: list[Effect]) -> bool:
     """Whether what the registry applied changed nothing and called for nothing, as a quiet tick or an answer to a request
     no session waits on: no unit of work, so no event, where the ticker alone would leave one every second. An answer that
     did nothing is said on the event of the tool call that gave it."""
-    return not effects and after == before
+    return not effects and not changed
 
 
 async def _all(performing: list[asyncio.Task[None]]) -> None:

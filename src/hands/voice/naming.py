@@ -93,7 +93,7 @@ async def judge(
             held = await asyncio.to_thread(
                 lambda: [session_name(each.transcript) for each in (turn.membership, *others)]
             )
-        except (Rejected, OSError) as error:
+        except Rejected as error:
             # [LAW:no-silent-failure] names hands cannot read cannot be judged against; the session keeps its own.
             annotate(judged=Judged.UNREAD)
             fail(f"cannot read the names of the session and those beside it in {turn.membership.cwd}: {error}")

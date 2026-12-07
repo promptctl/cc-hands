@@ -55,6 +55,7 @@ from hands.core.wire import (
 from hands.daemon.run import wire_to
 from hands.sessions import proxy
 from hands.sessions.audit import Entry
+from hands.sessions.bound import bound
 from hands.sessions.proxy import Proxy, serve_proxy
 from hands.sessions.replies import sent_of, spent
 from hands.sessions.wide import root
@@ -150,7 +151,7 @@ async def serving(tmp_path: Path, clock: Clock) -> AsyncGenerator[Serve]:
         runner.app.router.add_route("*", "/{path:.*}", recorded)
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", 0).start()
-        upstream.url = f"http://127.0.0.1:{runner.addresses[0][1]}"
+        upstream.url = f"http://127.0.0.1:{bound(runner)[0][1]}"
         seen: list[Observed] = []
         exchanged = asyncio.Event()
 
@@ -466,7 +467,7 @@ async def test_an_api_that_cannot_be_reached_is_a_502_and_an_unreached_exchange(
     probe = web.AppRunner(web.Application())
     await probe.setup()
     await web.TCPSite(probe, "127.0.0.1", 0).start()
-    dead = f"http://127.0.0.1:{probe.addresses[0][1]}"
+    dead = f"http://127.0.0.1:{bound(probe)[0][1]}"
     await probe.cleanup()
     proxy = await serve_proxy(
         dead,
@@ -608,7 +609,7 @@ async def test_an_api_that_cannot_be_reached_is_final_when_routed_so(
     probe = web.AppRunner(web.Application())
     await probe.setup()
     await web.TCPSite(probe, "127.0.0.1", 0).start()
-    dead = f"http://127.0.0.1:{probe.addresses[0][1]}"
+    dead = f"http://127.0.0.1:{bound(probe)[0][1]}"
     await probe.cleanup()
     proxy = await serve_proxy(
         dead,

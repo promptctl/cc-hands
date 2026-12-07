@@ -7,17 +7,13 @@ asks again whether the file said something this version knows.
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import get_args
 
 from loguru import logger
 
 from hands.core.events import StatusReported
 from hands.core.session import Instant, Membership, Session, SessionId, status_stamp
-from hands.core.status import Busy, Idle, Reason, Report, Shell, Stamp, Status, Unknown, UnknownReason, Waiting
+from hands.core.status import Busy, Idle, Report, Shell, Stamp, Status, Unknown, UnknownReason, Waiting, reason_named
 from hands.sessions.payload import Payload, Rejected
-
-# The waitingFor reasons this version knows, by the name the file gives them.
-_REASONS: dict[str, Reason] = {reason: reason for reason in get_args(Reason)}
 
 
 def status_file(membership: Membership) -> Path:
@@ -56,8 +52,7 @@ def _status(record: Payload, name: str) -> Status:
         case "shell":
             return Shell()
         case "waiting":
-            reason = record.text("waitingFor")
-            return Waiting(_REASONS.get(reason) or UnknownReason(reason))
+            return Waiting(reason_named(record.text("waitingFor")))
         case other:
             return Unknown(other)
 

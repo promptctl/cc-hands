@@ -162,6 +162,7 @@ PERMANENT = {
     "pagefixtures.py": REAL_CHROME,
     "pinnedbrain.py": REAL_CLAUDE_CODE,
     "test_deskdriver_models.py": "Smart Turn's own code reads the machine's time as it takes audio",
+    "test_hostlink.py": "aiohttp pings each end of a host's websocket, and finds a silent one dead, on the loop's time, the machine's",
     "test_launchservices_lsappinfo.py": "it reads the app in front from the real lsappinfo, a child that runs in real time, so only the machine's time ends its limit on one that hangs",
     "test_pages.py": REAL_CHROME,
     "test_phonewakepage.py": REAL_CHROME,

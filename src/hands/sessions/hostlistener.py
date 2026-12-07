@@ -1,0 +1,326 @@
+"""The hub's side of its hosts' connections: which host each one is, the order what it reported was heard in, and the
+one consumer every report goes to.
+
+[LAW:single-enforcer] the one admission of a host (`admits`), at a connection's opening, and the one judge, every
+period after, of whether it is still enrolled. [LAW:one-type-per-behavior] the hub's own host reports through here too,
+read the same way, so every session the hub knows of reached it by one path.
+"""
+
+import re
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import NewType, Protocol
+
+from hands.clock import Clock
+from hands.core.bearer import bears
+from hands.sessions.audit import Record
+from hands.sessions.channel import HubEnd
+from hands.sessions.enrollment import CONNECTION_HEADER, Enrollment, NotEnrolled, Token, UnreadEnrollment
+from hands.sessions.hostreport import (
+    CloseCode,
+    Closed,
+    Closing,
+    HostMessage,
+    HostName,
+    HostSnapshot,
+    SessionEnded,
+    SessionUpdate,
+    closed_by,
+    decoded,
+    dropped,
+    failed,
+    faulted,
+    host_name,
+    standing_kind,
+)
+from hands.sessions.payload import Rejected
+from hands.sessions.wide import annotate, begun, count, fail, unit
+
+# A connection's id, as a host mints it (Clock.uuid) and names it by in CONNECTION_HEADER.
+ConnectionId = NewType("ConnectionId", str)
+_CONNECTION = re.compile(r"[0-9a-f]{32}")
+
+
+@dataclass(frozen=True, order=True)
+class HostOrder:
+    """[LAW:one-source-of-truth] when a report was heard, as the hub orders them: by its connection, then its place in
+    that connection. Of two reports of one session, the later in this order is the current one, whichever was read
+    first."""
+
+    epoch: int  # the connection's place among those this hub has accepted since it started, its own host's among them
+    n: int  # the report's place in its connection, its snapshot first
+
+
+@dataclass(frozen=True)
+class HostReport:
+    """A message a host sent, as the hub heard it: from which host, in what order, and when on the hub's own clock."""
+
+    host: HostName
+    order: HostOrder
+    heard: datetime
+    message: HostMessage
+
+
+class HostReports(Protocol):
+    """Where the hub's Listener hands what its hosts report."""
+
+    def reported(self, report: HostReport) -> None: ...
+
+    def lost(self, host: HostName, epoch: int, closed: Closed) -> None:
+        """The host's connection of `epoch` ended, and how: nothing it holds is reported again but on a later epoch."""
+        ...
+
+
+@dataclass(frozen=True)
+class Enrolled:
+    """A connection the hub admits from a host enrolled at it: from `host`, on `token`, which it is open for as long as
+    the host stays enrolled on, under the id the host named it by."""
+
+    host: HostName
+    token: Token
+    connection: ConnectionId
+
+
+@dataclass(frozen=True)
+class Own:
+    """The connection of the hub's own host, in this process: admitted by being the hub."""
+
+    host: HostName
+
+
+Admission = Enrolled | Own
+
+
+@dataclass(frozen=True)
+class Malformed:
+    """A request no host's connection is opened by, and what is wrong with it."""
+
+    why: str
+
+
+@dataclass(frozen=True)
+class Unenrolled:
+    """No host is enrolled at this hub as the request names, on the token it carries; and which of the two it is."""
+
+    why: str
+
+
+@dataclass(frozen=True)
+class Unread:
+    """The hub cannot read its enrollment of the host the request names, and why."""
+
+    why: str
+
+
+Refusal = Malformed | Unenrolled | Unread
+
+
+@dataclass(frozen=True)
+class _Open:
+    epoch: int
+    admission: Admission
+    channel: HubEnd
+
+
+class Listener:
+    def __init__(
+        self,
+        own: HostName,
+        enrolled: Callable[[HostName], Enrollment],
+        reports: HostReports,
+        clock: Clock,
+        record: Record,
+    ) -> None:
+        # The hub's own host's name: never one a host is admitted under.
+        self._own = own
+        # Each host's enrollment now, as the hub's store holds it.
+        self._enrolled = enrolled
+        self._reports = reports
+        self._clock = clock
+        self._record = record
+        # [LAW:one-source-of-truth] the one counter of the connections accepted, so no two share an epoch.
+        self._accepted = 0
+        self._open: dict[HostName, _Open] = {}
+        # How the hub ended, once it has: every connection open then is closed with it, and any served after.
+        self._ending: Closing | None = None
+
+    def admits(self, host: str, authorization: str, connection: str) -> Enrolled | Refusal:
+        """Whether a connection asked for as `host`, carrying `authorization`, under the id `connection`, is admitted.
+
+        [LAW:nothing-unseen] a refusal is an event of its own, which says why: what the refused host is told says less."""
+        admission = self._admission(host, authorization, connection)
+        match admission:
+            case Enrolled():
+                pass
+            case Malformed(why=why) | Unenrolled(why=why):
+                with unit("host.connection", self._record, begun(self._clock)):
+                    annotate(host=host, connection=connection, refused=why)
+            case Unread(why=why):
+                # The hub's own fault, which refuses its host as it would a stranger: failed, so it is seen as one.
+                with unit("host.connection", self._record, begun(self._clock)):
+                    annotate(host=host, connection=connection)
+                    fail(why)
+        return admission
+
+    def _admission(self, host: str, authorization: str, connection: str) -> Enrolled | Refusal:
+        try:
+            name = host_name(host)
+        except Rejected as error:
+            return Malformed(str(error))
+        if not _CONNECTION.fullmatch(connection):
+            return Malformed(f"a host names each connection in {CONNECTION_HEADER}, by 32 lowercase hex digits")
+        if name == self._own:
+            return Unenrolled(f"{name} is this hub's own name, which no host is admitted under")
+        match self._enrolled(name):
+            case NotEnrolled():
+                return Unenrolled(f"no host is enrolled at this hub as {name}")
+            case UnreadEnrollment(why=why):
+                return Unread(f"this hub cannot read its enrollment of {name}: {why}")
+            case token:
+                if not authorization:
+                    return Unenrolled("the request carries no Authorization")
+                if not bears(authorization, token):
+                    return Unenrolled(f"{name} is enrolled at this hub on another token")
+                return Enrolled(name, token, ConnectionId(connection))
+
+    async def serve(self, enrolled: Enrolled, channel: HubEnd) -> None:
+        """Read what an admitted host reports on `channel` until the connection ends."""
+        await self._serve(enrolled, enrolled.connection, channel)
+
+    async def serve_own(self, channel: HubEnd) -> None:
+        """Read what the hub's own host reports on `channel`, the one in this process, until the connection ends."""
+        await self._serve(Own(self._own), "own", channel)
+
+    async def keep_admitting(self, period: float) -> None:
+        """Close each connection whose host is no longer enrolled on the token it was admitted on, a period at most after
+        its enrollment was removed or made again, whether or not it is sending; until cancelled."""
+        while True:
+            await self._clock.sleep(period)
+            for held in list(self._open.values()):
+                match held.admission:
+                    case Enrolled(host=host, token=token):
+                        match self._enrolled(host):
+                            case UnreadEnrollment(why=why):
+                                await held.channel.close(
+                                    Closing(
+                                        CloseCode.INTERNAL_ERROR, f"the hub cannot read this host's enrollment: {why}"
+                                    )
+                                )
+                            case now if now != token:
+                                await held.channel.close(
+                                    Closing(CloseCode.UNENROLLED, "this host's enrollment was removed or made again")
+                                )
+                            case _:
+                                pass
+                    case Own():
+                        pass
+
+    async def close_all(self, closing: Closing) -> None:
+        """End every connection with `closing`, as the hub ends, and any served from now on."""
+        self._ending = closing
+        for held in list(self._open.values()):
+            await held.channel.close(closing)
+
+    async def _serve(self, admission: Admission, connection: str, channel: HubEnd) -> None:
+        host = admission.host
+        self._accepted += 1
+        held = _Open(self._accepted, admission, channel)
+        replaced = self._open.get(host)
+        self._open[host] = held
+        # [LAW:nothing-unseen] one event for each connection, open for as long as it is: the host, the id the host's own
+        # event of it carries, its epoch, how it ended, and how many reports it carried.
+        with unit("host.connection", self._record, begun(self._clock), ("reports",)):
+            annotate(host=host, connection=connection, epoch=held.epoch)
+            # What a connection whose reading is cancelled is lost as: it ended with no close read.
+            closed = dropped("the hub stopped reading this connection")
+            try:
+                if replaced is not None:
+                    # A host makes one connection at a time: an earlier one still open is one it already gave up on.
+                    annotate(replaced=replaced.epoch)
+                    await replaced.channel.close(
+                        Closing(CloseCode.REPLACED, "a later connection from this host replaced this one")
+                    )
+                if self._ending is not None:
+                    # [LAW:no-ambient-temporal-coupling] a connection served as the hub ends is closed as every other is.
+                    await channel.close(self._ending)
+                closed = await self._read(host, held.epoch, channel)
+                if faulted(closed):
+                    # [LAW:nothing-unseen] one reading of how it ended decides the event's outcome, whoever closed it:
+                    # its own reading, the enrollment sweep, or its host.
+                    fail(closed.reason)
+            except Exception as error:
+                # [LAW:no-silent-failure] the hub's own failure, told to its host and raised on: a host that heard its
+                # connection drop would take it for the network's, and make it again for the hub to fail on again.
+                closing = failed(error)
+                await channel.close(closing)
+                closed = closed_by(closing)
+                raise
+            finally:
+                if self._open.get(host) is held:
+                    del self._open[host]
+                annotate(closed=closed)
+                # [LAW:single-enforcer] told here, however the reading ended, so no connection's end goes untold.
+                self._reports.lost(host, held.epoch, closed)
+
+    async def _read(self, host: HostName, epoch: int, channel: HubEnd) -> Closed:
+        n = 0
+        while not isinstance(frame := await channel.receive(), Closed):
+            try:
+                message = _message(frame, first=n == 0)
+            except Rejected as fault:
+                # [LAW:parse-dont-validate] a frame not in the wire's shape is never read in part: the host's last
+                # snapshot, and what came validly after it, stand.
+                closing = Closing(CloseCode.INVALID_FRAME_PAYLOAD_DATA, str(fault))
+                await channel.close(closing)
+                return closed_by(closing)
+            self._reports.reported(HostReport(host, HostOrder(epoch, n), self._clock.wall(), message))
+            count(reports=1)
+            n += 1
+        return frame
+
+
+def _message(frame: str | bytes, first: bool) -> HostMessage:
+    match frame:
+        case bytes():
+            raise Rejected("a host's frames are text")
+        case str():
+            message = decoded(frame)
+            if first and not isinstance(message, HostSnapshot):
+                raise Rejected("a connection's first message is a snapshot")
+            return message
+
+
+class RecordedReports:
+    """HostReports that holds nothing: each report is an event of its own, until the hub's registry takes them
+    (promptctl-devices-so9.roh). Each connection's end is on the Listener's own event of it."""
+
+    def __init__(self, record: Record, clock: Clock) -> None:
+        self._record = record
+        self._clock = clock
+
+    def reported(self, report: HostReport) -> None:
+        with unit("host.report", self._record, begun(self._clock)):
+            annotate(host=report.host, epoch=report.order.epoch, n=report.order.n, **_said(report.message))
+
+    def lost(self, host: HostName, epoch: int, closed: Closed) -> None:
+        pass
+
+
+def _said(message: HostMessage) -> dict[str, str | int | None]:
+    # [LAW:nothing-unseen] what each report said, by session and standing: never a token, nor where a session works.
+    match message:
+        case HostSnapshot(sessions=sessions):
+            return {
+                "kind": "snapshot",
+                "sessions": len(sessions),
+                **{
+                    f"standing.{kind}": number
+                    for kind, number in Counter(standing_kind(each.standing) for each in sessions).items()
+                },
+            }
+        case SessionUpdate(session=session):
+            return {"kind": "update", "session": session.id, "standing": standing_kind(session.standing)}
+        case SessionEnded(session=session):
+            return {"kind": "ended", "session": session}

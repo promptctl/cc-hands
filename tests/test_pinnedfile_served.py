@@ -14,6 +14,7 @@ import pytest
 from aiohttp import web
 
 from hands.clock import SYSTEM
+from hands.sessions.bound import bound
 from hands.voice import pinnedfile
 from hands.voice.pinnedfile import Pin, PinnedCache, Unserved, fetched
 
@@ -55,7 +56,7 @@ async def serving(handler: Callable[[web.Request], Awaitable[web.StreamResponse]
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", 0).start()
     try:
-        yield Pin("model.bin", f"http://127.0.0.1:{runner.addresses[0][1]}/model.bin", DIGEST, "revision 1")
+        yield Pin("model.bin", f"http://127.0.0.1:{bound(runner)[0][1]}/model.bin", DIGEST, "revision 1")
     finally:
         await runner.cleanup()
 
