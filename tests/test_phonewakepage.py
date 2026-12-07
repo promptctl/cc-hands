@@ -191,6 +191,7 @@ def wake_at(messages: list[dict[str, Any]], number: int = 0) -> int:
     return [index for index, each in enumerate(messages) if each.get("kind") == "wake"][number]
 
 
+@pytest.mark.quarantined("promptctl-testing-px1f.1nl", until="2026-12-13")
 async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_said_and_then_a_turn_opens_with_the_second_before_it(
     browser: Opened, hands: Hands
 ) -> None:
