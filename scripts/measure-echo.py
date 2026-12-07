@@ -14,7 +14,7 @@ from pathlib import Path
 
 # Last on the path, so nothing in tests/ stands in for a module of the same name installed.
 sys.path.append(str(Path(__file__).resolve().parent.parent / "tests"))
-from echoscore import CHAINS, TAKES, heard_words, recorded, scored, summary
+from echoscore import CHAINS, TAKES, fed, recorded, scored, summary
 
 from hands.voice import mlxthread, streaming
 
@@ -30,7 +30,7 @@ def main(names: list[str]) -> None:
         scores = []
         for take in takes:
             cleaned = CHAINS[name](take)
-            scores.append(scored(take, cleaned, heard_words(pair, cleaned)))
+            scores.append(scored(take, cleaned, fed(pair, cleaned).words))
             print("  " + summary(scores[-1]), flush=True)
         print(
             f"  {'total':36} leaked {sum(len(each.leaked) for each in scores):2}  lost {sum(len(each.lost) for each in scores):2} of {sum(each.said for each in scores):2}  stray {sum(len(each.stray) for each in scores):2}"

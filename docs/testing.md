@@ -138,31 +138,39 @@ setups the file does not name. Each also records a digest of the test ids it col
 of the jobs did and the shards' digests are one: a test is in exactly one shard when they collected the same.
 
 `.github/workflows/outside.yml`, daily and on request, runs what `test` leaves out: the tests marked `outside`, as shards of
-`make check-outside`, and fritter's Go tests and wake-training's suite, a job each. A shard holds tests that load the same groups
-of weights (src/hands/voice/hub.py), and its job restores those and no others, which a `weights` job per group has cached
-first. Every job ends inside 10 minutes, and a shard's tests inside a step that has all the job's limit leaves it, in the whole
-minutes GitHub reads a step's limit as, so a test
-that outgrew its price is named by the cost report its job still prints, where a cancellation would name nothing.
-tests/test_outside_jobs.py holds outside.yml's matrix, on every PR, to the shards the outside tests collected and
-tests/shard-costs-outside.json ask for (tests/outside_jobs.py), a test or a module's setup no run has measured priced at the mean of those that were,
-and prints that matrix when the two differ; a test too long for a job's step alone fails it by name. The check `outside`
-passes when every job did and the shards' digests are one; it is on no path a merge waits on.
+`make check-outside`, and fritter's Go tests and wake-training's suite, a job each. Every job ends inside 5 minutes: a job that
+does not fit is a slow job to make faster, not a limit to raise. A shard holds tests that load the same groups of weights
+(src/hands/voice/hub.py), from the modules its entry names and no others, and its job restores those weights and no others,
+which a `weights` job per group has cached first. Its tests run inside a pytest session bounded in seconds
+(`--session-timeout`, which tests/timeouts.py holds every test's setup and call to), all the job's limit leaves it: a test
+that outgrew its price is stopped there and named, and the job still prints what each finished test cost, where a
+cancellation would name nothing. tests/test_outside_jobs.py holds outside.yml's matrix, on every PR, to the shards the outside
+tests collected and tests/shard-costs-outside.json ask for (tests/outside_jobs.py), and prints that matrix when the two
+differ; a test too long for a job alone fails it by name. The check `outside` passes when every job did and the shards'
+digests are one; it is on no path a merge waits on.
 
-A job pays as much as 250 s besides its tests: up to 98 s on the runner, the tools and the caches, up to 59 s restoring the
-streaming pair's weights, 73 s inside its step on uv and the suite's collection, and 21 s after it. Each is the most a
-dispatched run's test jobs took (tests/outside_jobs.py holds them), read off the run's step times (`gh run view <run> --json
-jobs`): the steps before the restores, each group's restore, the steps after `make check-outside`, and that step's length less
-the seconds its tests took, which its cost report totals. The limit decides how many jobs pay that, so it was set by these dispatched runs, on 5 macOS runners no other run held, timed from the run's start:
+A job pays for more than its tests, and what it pays is measured on dispatched runs, each fixed cost the median over the
+test jobs of runs 47809739124 and 47821144194 (`gh api repos/{owner}/{repo}/actions/runs/<run>/jobs` for the step times, each
+job's log for the lines inside its step):
+
+| cost (tests/outside_jobs.py) | measured | from |
+|---|---|---|
+| `BEFORE` | 55 s | the job's start to its first weights step: the checkout, `prepare`, `testbed` and the small caches (47821144194, after its caches were keyed on what they hold) |
+| `RESTORING` | streaming 51 s, whisper 33 s, smart_turn and voiceprint 2 s | each group's weights step |
+| `STARTING` | 25 s | `make check-outside`'s start to pytest's header, where the session's bound starts: uv and the suite's imports |
+| `COLLECTING` | 5.5 s | the header to the shard's line: the session's fetches and the collection of the job's own modules |
+| `AFTER` | 38 s | the session's bound to the job's end, in the jobs whose bound fired: the stopped test's teardown, the process's exit, the cost report and the post steps |
+
+The slowest job of 47809739124 paid 1.26 times those medians before its session, about 40 s past them, so `MARGIN`, 1.25,
+applies to every fixed cost. A test, and a module's setup, are priced at the most a run of these jobs measured, which is the
+slowest runner's already, so the margin is not applied to them again. On a runner the streaming pair is about ten times
+slower than on a Mac, and a streaming job's session holds about 80 s, the pair's load among them, so the real-pair tests are
+kept to the audio their verdicts read: a check that reads one feed rides on the test that makes it.
 
 | outside.yml | test jobs | macOS runner minutes | first test job ends | the run ends |
 |---|---|---|---|---|
 | before: `pair` and `rest`, 40 and 30 minutes (master, 45565455590 and the 4 daily runs after it) | 2 | 36–47 | 13–22 min | 20–36 min: 3 of 5 cancelled at `rest`'s limit, 1 red, 1 green |
-| 5 minutes (45585411605) | 52 | 187 | 11.5 min | 99 min: 12 red on step limits, 11 of them steps GitHub cut to the whole minute below their budget |
-| 10 minutes (46266691719) | 14 | 75 | 6.7 min | 23 min: 1 red the same way, before a step had all its job leaves it |
-| 10 minutes, the weights cold (46270611842) | 15 | 82 | 5.6 min | 26 min: green |
-
-At 5 minutes the streaming tests cannot fit: a streaming job pays about 250 s around its tests, so its longest tests need 7
-minutes alone, and the rest would be 85 jobs.
+| 5 minutes, packed at 1.25 times every cost (47809739124, 2 or 3 runners free) | 42 | 145 | 4.6 min | 63 min: 2 cancelled at the limit and 2 stopped at the session's bound, all streaming jobs, and 1 red on master's own test_shim |
 
 ## Placing a new test
 

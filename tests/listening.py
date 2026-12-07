@@ -10,13 +10,15 @@ import numpy as np
 
 from hands.voice import deskdriver, mlxthread, streaming
 from hands.voice.mlxthread import OnMLX
-from hands.voice.streaming import RATE, Ended, Samples, Session, Spoken, through
+from hands.voice.streaming import RATE, Ended, Samples, Session, Spoken, steps, through
 
 # A turn's clip opens LEAD before its first word and ends `after` past its last, in one of the two shapes a clip takes:
 # push-to-talk, let go RELEASE after it, or conversation mode, closed on the STOP_SECS of silence after it.
 LEAD = 0.1
 RELEASE = 0.2
 SHAPES = {"push-to-talk": RELEASE, "conversation-mode": deskdriver.STOP_SECS}
+# 20 ms, as the microphone hands the clip owner each frame.
+FRAME_SAMPLES = 320
 
 
 def turn(audio: Samples, start: float, end: float, after: float) -> Samples:
@@ -45,14 +47,50 @@ class Live:
 
     def _spoken(self, on: OnMLX, samples: Samples) -> tuple[Spoken, Ended]:
         self.stream.opened(on, np.zeros(0, np.float32), self.fed)
-        for start in range(0, len(samples), 320):
-            self.stream.heard(on, samples[start : start + 320])
+        for start in range(0, len(samples), FRAME_SAMPLES):
+            self.stream.heard(on, samples[start : start + FRAME_SAMPLES])
         self.fed += len(samples)
         live = self.stream.said().added
         silence = through(self.fed) - self.fed
         self.stream.silence(on, silence)
         self.fed += silence
         return live, self.stream.ended()
+
+
+@dataclass
+class Overheard:
+    """The real pair's stream, fed a clip 20 ms at a time as the listener feeds it and asked at every step of the diarizer's
+    as a hearing asks: the same calls of the session as Live's, since asking moves only what the next asking counts from.
+
+    Each cut is placed in the audio where it was asked for: how far into the clip the stream had heard, and when the
+    speaker who cut was first heard. The stream is asked as it is fed, on the MLX thread the pair was loaded on, as the
+    real pair's MLX streams must be, so the place is the same on every machine."""
+
+    stream: streaming.Stream
+    samples: int = 0
+    barge_ins: list[tuple[float, float]] = field(default_factory=list[tuple[float, float]])
+
+    def held(self, clip: Samples) -> Ended:
+        """A clip of `clip`, heard to its end."""
+        return mlxthread.call(lambda on: self._held(on, clip))
+
+    def _held(self, on: OnMLX, clip: Samples) -> Ended:
+        stream = self.stream
+        self.barge_ins.clear()
+        stream.opened(on, np.zeros(0, np.float32), self.samples)
+        for start in range(0, len(clip), FRAME_SAMPLES):
+            piece = clip[start : start + FRAME_SAMPLES]
+            stream.heard(on, piece)
+            self.samples += len(piece)
+            if steps(self.samples) > steps(self.samples - len(piece)):
+                since = stream.said()
+                self.barge_ins += (
+                    [] if since.barge_in_at is None else [((start + len(piece)) / RATE, since.barge_in_at)]
+                )
+        silence = through(self.samples) - self.samples
+        stream.silence(on, silence)
+        self.samples += silence
+        return stream.ended()
 
 
 @dataclass

@@ -20,7 +20,7 @@ import recordings
 import soundfile
 from conftest import CALLED, PAIRS, model_facts
 from echoes import replayed
-from listening import LEAD, SHAPES, Live, Timed, turn
+from listening import LEAD, SHAPES, Live, Overheard, Timed, turn
 from loguru import logger
 
 from hands.clock import SYSTEM
@@ -821,45 +821,6 @@ def test_the_diarizer_commits_on_exactly_the_feeds_steps_names(paired: Any) -> N
     assert sum(stepped for _, stepped in moved) > 5
 
 
-@dataclass
-class Overheard:
-    """The real pair's stream, fed a clip 20 ms at a time as the listener feeds it and asked at every step of the diarizer's
-    as a hearing asks.
-
-    Each cut is placed in the audio where it was asked for: how far into the clip the stream had heard, and when the
-    speaker who cut was first heard. The stream is asked as it is fed, on the MLX thread the pair was loaded on, as the
-    real pair's MLX streams must be, so the place is the same on every machine."""
-
-    stream: streaming.Stream
-    samples: int = 0
-    barge_ins: list[tuple[float, float]] = field(default_factory=list[tuple[float, float]])
-
-    def held(self, clip: Samples) -> Ended:
-        """A clip of `clip`, heard to its end."""
-        return mlxthread.call(lambda on: self._held(on, clip))
-
-    def _held(self, on: OnMLX, clip: Samples) -> Ended:
-        stream = self.stream
-        self.barge_ins.clear()
-        stream.opened(on, np.zeros(0, np.float32), self.samples)
-        for start in range(0, len(clip), FRAME_SAMPLES):
-            piece = clip[start : start + FRAME_SAMPLES]
-            stream.heard(on, piece)
-            self.samples += len(piece)
-            if steps(self.samples) > steps(self.samples - len(piece)):
-                since = stream.said()
-                self.barge_ins += (
-                    [] if since.barge_in_at is None else [((start + len(piece)) / streaming.RATE, since.barge_in_at)]
-                )
-        silence = through(self.samples) - self.samples
-        stream.silence(on, silence)
-        self.samples += silence
-        return stream.ended()
-
-
-# 20 ms, as the microphone hands the clip owner each frame.
-FRAME_SAMPLES = 320
-
 # The longest from a person's first word over hands to the barge-in, while the clip is open: the recognizer's first words of
 # them, a chunk and a step of the diarizer's after they are said. Measured on the recorded takes through the desk's
 # canceller: 1.68 s over a reply's opening, 1.44 s over its middle, 0.7 to 1.2 s elsewhere.
@@ -876,22 +837,6 @@ def desk_heard(fixture: Path) -> tuple[echoscore.Take, Samples]:
     recorded = echoscore.recorded(fixture)
     sound = replayed(pretrained().stages(), recorded.capture, recorded.reference, recorded.playheads)
     return recorded, decoded(sound.cancelled)
-
-
-@pytest.mark.outside
-@pytest.mark.weights("streaming")
-@pytest.mark.parametrize("fixture", echoscore.TAKES, ids=lambda fixture: fixture.name)
-def test_hands_alone_cuts_nothing_on_any_recorded_take_heard_whole_as_one_clip(
-    overheard: Overheard, fixture: Path
-) -> None:
-    recorded, heard = desk_heard(fixture)
-    overheard.held(heard)
-    # A barge-in asked for before the person's first word is hands' own voice or the room cutting hands off.
-    assert [barge_in for barge_in in overheard.barge_ins if barge_in[0] < recorded.double_talk_onset] == [], (
-        fixture.name,
-        overheard.barge_ins,
-        recorded.double_talk_onset,
-    )
 
 
 @pytest.mark.outside
@@ -922,7 +867,7 @@ def test_a_person_over_hands_cuts_it_off_within_two_seconds_of_each_line_they_sa
 
 # The harness that scores a chain (tests/echoscore.py), held to the real pair it hears through. How it dates a word is the
 # same on every take, so it is held on one take of each of its branches: the take with no person, and one with a person, the
-# shortest of those to hear. The chain's own quality on every take is the tests above, and test_echoscore's.
+# shortest of those to hear. The chain's own quality on every take is test_echoscore's, and the test above.
 DATED = [echoes.LONG_AND_SLOW, echoes.NO_ECHO_SAME_WORDS]
 
 
@@ -931,9 +876,8 @@ DATED = [echoes.LONG_AND_SLOW, echoes.NO_ECHO_SAME_WORDS]
 @pytest.mark.parametrize("fixture", DATED, ids=lambda fixture: fixture.name)
 def test_the_real_pair_hears_a_take_with_each_word_dated_by_its_own_token_inside_it(pair: Any, fixture: Path) -> None:
     take = echoscore.recorded(fixture)
-    heard = echoscore.heard_words(
-        pair, echoscore.raw(take)
-    )  # raises where a word is dated past the clip: a pair not restarted
+    # Raises where a word is dated past the clip: a pair not restarted.
+    heard = echoscore.fed(pair, echoscore.raw(take)).words
     assert heard, f"{take.name}: the pair decoded nothing"
     # Dated by its own token and not all at the close, and heard on into where the person speaks, or past the middle of a take with no one.
     assert len({word.start for word in heard}) > len(heard) // 2
@@ -944,4 +888,4 @@ def test_the_real_pair_hears_a_take_with_each_word_dated_by_its_own_token_inside
 @pytest.mark.weights("streaming")
 def test_the_microphone_as_captured_is_the_control_that_leaks_hands_at_the_desk(pair: Any) -> None:
     take = echoscore.recorded(echoes.CANCELLED)
-    assert echoscore.judged(take, echoscore.heard_words(pair, echoscore.raw(take)))[1]
+    assert echoscore.judged(take, echoscore.fed(pair, echoscore.raw(take)).words)[1]

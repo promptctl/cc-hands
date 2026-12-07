@@ -83,48 +83,37 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { weights: "none", paths: "tests/test_answer_permission.py tests/test_focus.py tests/test_pinnedfile_served.py tests/test_terminals_contract_tmux.py", shard: 1/1, session: 176 }
-          - { weights: "none", paths: "tests/test_asides.py tests/test_brainpage.py tests/test_child.py tests/test_children_contract_spawned.py tests/test_ci_skips.py tests/test_daemon_config.py tests/test_filing.py tests/test_footprint.py tests/test_hermetic.py tests/test_hookconfig.py tests/test_launchservices_lsappinfo.py tests/test_merge_pr.py tests/test_npm_registry.py tests/test_offline.py tests/test_phonepage.py tests/test_pinned.py tests/test_readiness.py tests/test_shards.py tests/test_status.py tests/test_tail.py tests/test_tap.py tests/test_trigger.py tests/test_typing.py tests/test_untap.py tests/test_vocabulary.py tests/test_wake.py tests/test_wide.py", shard: 1/1, session: 176 }
-          - { weights: "none", paths: "tests/test_attention.py tests/test_brain_eval.py tests/test_clockwatch.py tests/test_command_imports.py tests/test_conversationpage.py tests/test_doorbell.py tests/test_dtln.py tests/test_echo.py tests/test_exited_unreaped.py tests/test_gallerypage.py tests/test_listen_contract_loopback.py tests/test_not_rewound.py tests/test_otlp.py tests/test_phonewake.py tests/test_proxy_connect.py tests/test_pseudoterminals_contract_spawned.py tests/test_restart.py tests/test_summary_store.py tests/test_timeouts_session.py tests/test_update.py tests/test_wrapper.py", shard: 1/1, session: 176 }
-          - { weights: "none", paths: "tests/test_backlogpage.py", shard: 1/2, session: 176 }
-          - { weights: "none", paths: "tests/test_backlogpage.py", shard: 2/2, session: 176 }
-          - { weights: "none", paths: "tests/test_brain.py", shard: 1/4, session: 176 }
-          - { weights: "none", paths: "tests/test_brain.py", shard: 2/4, session: 176 }
-          - { weights: "none", paths: "tests/test_brain.py", shard: 3/4, session: 176 }
-          - { weights: "none", paths: "tests/test_brain.py", shard: 4/4, session: 176 }
-          - { weights: "none", paths: "tests/test_costs.py tests/test_delta.py tests/test_display.py tests/test_hostlink.py tests/test_phone_listening.py tests/test_spotify.py tests/test_terminal_contract_pinned.py", shard: 1/1, session: 176 }
-          - { weights: "none", paths: "tests/test_pages.py", shard: 1/2, session: 176 }
-          - { weights: "none", paths: "tests/test_pages.py", shard: 2/2, session: 176 }
-          - { weights: "none", paths: "tests/test_phone.py tests/test_pinned_brain.py tests/test_processes_contract_kernel.py tests/test_proxy.py tests/test_pushtotalk.py tests/test_session_contract_pinned.py tests/test_shim.py tests/test_tmuxevents.py tests/test_watchdog.py", shard: 1/1, session: 176 }
-          - { weights: "none", paths: "tests/test_phonewakepage.py", shard: 1/2, session: 176 }
-          - { weights: "none", paths: "tests/test_phonewakepage.py", shard: 2/2, session: 176 }
-          - { weights: "smart_turn", paths: "tests/test_atdesk.py tests/test_deskdriver_models.py tests/test_wake.py", shard: 1/1, session: 173 }
-          - { weights: "smart_turn,streaming", paths: "tests/test_talking_over.py", shard: 1/1, session: 105 }
-          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 1/6, session: 107 }
-          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 2/6, session: 107 }
-          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 3/6, session: 107 }
-          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 4/6, session: 107 }
-          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 5/6, session: 107 }
-          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 6/6, session: 107 }
-          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 1/13, session: 107 }
-          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 2/13, session: 107 }
-          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 3/13, session: 107 }
-          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 4/13, session: 107 }
-          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 5/13, session: 107 }
-          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 6/13, session: 107 }
-          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 7/13, session: 107 }
-          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 8/13, session: 107 }
-          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 9/13, session: 107 }
-          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 10/13, session: 107 }
-          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 11/13, session: 107 }
-          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 12/13, session: 107 }
-          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 13/13, session: 107 }
-          - { weights: "voiceprint", paths: "tests/test_voiceprints.py", shard: 1/1, session: 175 }
-          - { weights: "whisper", paths: "tests/test_whisper_recorded.py", shard: 1/2, session: 156 }
-          - { weights: "whisper", paths: "tests/test_whisper_recorded.py", shard: 2/2, session: 156 }
-          - { weights: "whisper", paths: "tests/test_whisper_takes.py", shard: 1/3, session: 156 }
-          - { weights: "whisper", paths: "tests/test_whisper_takes.py", shard: 2/3, session: 156 }
-          - { weights: "whisper", paths: "tests/test_whisper_takes.py", shard: 3/3, session: 156 }
+          - { weights: "none", paths: "tests/test_answer_permission.py tests/test_brain.py tests/test_clockwatch.py tests/test_listen_contract_loopback.py tests/test_offline.py tests/test_otlp.py tests/test_restart.py tests/test_session_contract_pinned.py tests/test_shards.py tests/test_shim.py tests/test_terminals_contract_tmux.py tests/test_watchdog.py", shard: 1/1, session: 152 }
+          - { weights: "none", paths: "tests/test_asides.py tests/test_attention.py tests/test_brain_eval.py tests/test_brainpage.py tests/test_child.py tests/test_children_contract_spawned.py tests/test_ci_skips.py tests/test_command_imports.py tests/test_daemon_config.py tests/test_display.py tests/test_doorbell.py tests/test_dtln.py tests/test_echo.py tests/test_filing.py tests/test_focus.py tests/test_footprint.py tests/test_gallerypage.py tests/test_hermetic.py tests/test_hookconfig.py tests/test_hostlink.py tests/test_launchservices_lsappinfo.py tests/test_merge_pr.py tests/test_not_rewound.py tests/test_phone.py tests/test_phone_listening.py tests/test_phonepage.py tests/test_phonewake.py tests/test_pinned_brain.py tests/test_pinnedfile_served.py tests/test_processes_contract_kernel.py tests/test_proxy.py tests/test_proxy_connect.py tests/test_pseudoterminals_contract_spawned.py tests/test_pushtotalk.py tests/test_readiness.py tests/test_spotify.py tests/test_status.py tests/test_summary_store.py tests/test_tail.py tests/test_tap.py tests/test_terminal_contract_pinned.py tests/test_timeouts_session.py tests/test_tmuxevents.py tests/test_typing.py tests/test_untap.py tests/test_vocabulary.py tests/test_wake.py tests/test_wide.py tests/test_wrapper.py", shard: 1/1, session: 152 }
+          - { weights: "none", paths: "tests/test_backlogpage.py tests/test_costs.py tests/test_delta.py tests/test_pinned.py tests/test_update.py", shard: 1/1, session: 152 }
+          - { weights: "none", paths: "tests/test_conversationpage.py tests/test_npm_registry.py tests/test_phonewakepage.py tests/test_trigger.py", shard: 1/1, session: 152 }
+          - { weights: "none", paths: "tests/test_exited_unreaped.py tests/test_pages.py", shard: 1/1, session: 152 }
+          - { weights: "smart_turn", paths: "tests/test_atdesk.py tests/test_deskdriver_models.py tests/test_wake.py", shard: 1/1, session: 150 }
+          - { weights: "smart_turn,streaming", paths: "tests/test_talking_over.py", shard: 1/1, session: 86 }
+          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 1/8, session: 88 }
+          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 2/8, session: 88 }
+          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 3/8, session: 88 }
+          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 4/8, session: 88 }
+          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 5/8, session: 88 }
+          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 6/8, session: 88 }
+          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 7/8, session: 88 }
+          - { weights: "streaming", paths: "tests/test_echoscore.py", shard: 8/8, session: 88 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 1/11, session: 88 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 2/11, session: 88 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 3/11, session: 88 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 4/11, session: 88 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 5/11, session: 88 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 6/11, session: 88 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 7/11, session: 88 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 8/11, session: 88 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 9/11, session: 88 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 10/11, session: 88 }
+          - { weights: "streaming", paths: "tests/test_streaming.py", shard: 11/11, session: 88 }
+          - { weights: "voiceprint", paths: "tests/test_voiceprints.py", shard: 1/1, session: 150 }
+          - { weights: "whisper", paths: "tests/test_whisper_recorded.py", shard: 1/1, session: 111 }
+          - { weights: "whisper", paths: "tests/test_whisper_takes.py", shard: 1/3, session: 111 }
+          - { weights: "whisper", paths: "tests/test_whisper_takes.py", shard: 2/3, session: 111 }
+          - { weights: "whisper", paths: "tests/test_whisper_takes.py", shard: 3/3, session: 111 }
     steps:
       - uses: actions/checkout@v4
         with:

@@ -15,7 +15,7 @@ from echoscore import (
     Take,
     Word,
     erle,
-    heard_words,
+    fed,
     judged,
     normal,
     recorded,
@@ -223,14 +223,21 @@ def pair() -> streaming.Session:
 @pytest.mark.outside
 @pytest.mark.weights("streaming")
 @pytest.mark.parametrize("fixture", TAKES, ids=lambda fixture: fixture.name)
-def test_the_desks_canceller_lets_none_of_hands_words_through_and_keeps_a_persons_words_on_every_take(
+def test_the_desks_canceller_lets_none_of_hands_words_through_cuts_hands_off_at_none_of_them_and_keeps_a_persons_words_on_every_take(
     fixture: Path, pair: streaming.Session
 ) -> None:
     """The epic's numbers, held: over the twelve takes, 0 of hands' words leaked and 1 of 101 of a person's lost. That
     one, "wait" in hands_no_echo_in_two_voices.flac, is lost with no canceller as well (the `raw` chain), the recognizer's own."""
     take = recorded(fixture)
     cleaned = CHAINS["desk"](take)
-    score = scored(take, cleaned, heard_words(pair, cleaned))
+    heard = fed(pair, cleaned)
+    score = scored(take, cleaned, heard.words)
     assert score.leaked == (), summary(score)
     assert score.stray == (), summary(score)
     assert score.lost == (("wait",) if fixture == echoes.NO_ECHO_TWO_VOICES else ()), summary(score)
+    # A barge-in asked for before the person's first word is hands' own voice or the room cutting hands off. Each is asked
+    # as the take is fed, so one before the person comes of the take before them.
+    assert [cut for cut in heard.barge_ins if cut[0] < take.double_talk_onset] == [], (
+        heard.barge_ins,
+        take.double_talk_onset,
+    )

@@ -10,8 +10,10 @@ A job collects only the modules it runs: each set of tests that load the same gr
 modules packed into as few jobs as hold them, and a module too big for one job cut by test across as few jobs as hold it, every
 one of them collecting that module alone.
 
-Every fixed cost is the value measured on the runs docs/testing.md names, where it also says which step times each one is. One
-margin, MARGIN, applies once, to the whole job. tests/test_outside_jobs.py holds outside.yml's matrix to `sized` of the outside
+Every fixed cost is the median the runs docs/testing.md names measured, where it also says which step times each one is, and
+MARGIN covers a runner slower than the median at all of them at once. A test and a module's setup are priced at the most any run
+measured them (tests/shard-costs-outside.json), which is already the slowest runner's: so the margin is applied to the fixed
+costs alone, and a slow runner is counted once. tests/test_outside_jobs.py holds outside.yml's matrix to `sized` of the outside
 tests a run collects, and prints the one it asks for.
 """
 
@@ -27,22 +29,22 @@ from hands.voice.hub import Group
 
 # The limit every job is held to, in minutes: a job that does not fit is a slow job to make faster, not a limit to raise.
 LIMIT = 5
-# Seconds on a runner for each second measured, applied once to everything a job spends: the room for a runner slower than
-# the measured ones.
+# Seconds on a runner for each second of a fixed cost's median: the slowest job of run 47809739124 paid 1.26 times the medians
+# before its session (1.43 times on a job with no weights, whose fixed costs are smaller: about 40 s past them in either).
 MARGIN = 1.25
 # Setting up the job, the checkout, the environment (prepare), the testbed and the small caches: what a job pays before it
 # restores weights.
-BEFORE = 66.0
+BEFORE = 55.0
 # What each group's restore adds to that: the cache of a group is as large as its weights.
-RESTORING: Mapping[Group, float] = {"streaming": 55.0, "smart_turn": 2.0, "whisper": 16.0, "voiceprint": 1.0}
+RESTORING: Mapping[Group, float] = {"streaming": 51.0, "smart_turn": 2.0, "whisper": 33.0, "voiceprint": 2.0}
 # The step's start to pytest's configuration, where `--session-timeout` starts counting: make, uv, and the imports of the
 # suite's conftest.
-STARTING = 23.0
+STARTING = 25.0
 # Inside the session, before the first test: the session's fetches and the collection of the job's own modules.
-COLLECTING = 8.0
-# After the session's bound: the teardown of the test it stopped and the session's end, the cost report, the upload and the post
-# steps.
-AFTER = 10.0
+COLLECTING = 5.5
+# After the session's bound, when a test runs into it: the bound firing in the middle of the test's work, the stopped test's
+# teardown, the process's exit, the cost report, the upload and the post steps.
+AFTER = 38.0
 
 
 def restoring(held: frozenset[Group]) -> float:
@@ -56,8 +58,8 @@ def session(held: frozenset[Group]) -> int:
 
 
 def room(held: frozenset[Group]) -> float:
-    """The measured seconds of setups and tests a job's session holds at MARGIN, once it has fetched and collected."""
-    return session(held) / MARGIN - COLLECTING
+    """The measured seconds of setups and tests a job's session holds once it has fetched and collected, at MARGIN."""
+    return session(held) - COLLECTING * MARGIN
 
 
 @dataclass(frozen=True)
