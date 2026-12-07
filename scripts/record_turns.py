@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import cast, override
 
 from hands.brain import pinned
+from hands.sessions.autoupdater import UPDATER_OFF
 from hands.sessions.home import default_home
 from hands.sessions.hookconfig import BRAIN_HOOKS, brain_hook, hook_url, plugin_hooks
 
@@ -186,7 +187,8 @@ class Rig:
             if "CLAUDE_CONFIG_DIR" in os.environ
             else "-u CLAUDE_CONFIG_DIR"
         )
-        environment = f"exec env -u CLAUDE_CODE_DISABLE_BACKGROUND_TASKS {config} DISABLE_AUTOUPDATER=1 "
+        off = " ".join(f"{name}={shlex.quote(value)}" for name, value in UPDATER_OFF.items())
+        environment = f"exec env -u CLAUDE_CODE_DISABLE_BACKGROUND_TASKS {config} {off} "
         run(["tmux", "kill-session", "-t", TMUX], check=False)
         run(
             [

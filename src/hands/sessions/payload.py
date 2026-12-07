@@ -1,4 +1,4 @@
-"""The one reader of JSON that crosses into hands: hook payloads, membership files, transcript records, fritter's copies."""
+"""The one reader of JSON that crosses into hands: hook payloads, membership files, transcript records."""
 
 import json
 import re
