@@ -14,7 +14,7 @@ import json
 import os
 import shutil
 import subprocess
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -46,7 +46,7 @@ from hands.sessions.audit import Entry
 from hands.sessions.home import Home
 from hands.sessions.proxy import Wire, serve_proxy
 from hands.sessions.summaries import Summaries
-from hands.sessions.tmux import THEN, Then, TmuxExit, ran_at
+from hands.sessions.tmux import TmuxExit, ran_at
 from hands.sessions.wide import WideEvent
 from hands.voice import voicechoice
 from hands.voice.backends import Account, ClaudeCodeBackend
@@ -246,36 +246,25 @@ class Hands:
         # Before the brain's first hook there is no session, and nothing is held: a wait on this is for that to change.
         return () if session is None else session.dialogs
 
-    async def at_the_pane(self, *command: str | Then) -> None:
-        """A tmux command run against the brain's pane, as a terminal attached to it types: tmux writes the keys to the
+    async def at_the_pane(self, *commands: Sequence[str]) -> None:
+        """tmux commands run against the brain's pane, as a terminal attached to it types: tmux writes the keys to the
         pane, and the pane's fritter forwards them to Claude Code byte for byte."""
         claude = self._claude()
         tmux = shutil.which("tmux")
         assert tmux is not None, "the brain's pane is reached through tmux, and no tmux is on the PATH"
-        ran = await ran_at(spawned_on(SYSTEM), Path(tmux), claude._made.socket, command)
+        ran = await ran_at(spawned_on(SYSTEM), Path(tmux), claude._made.socket, commands)
         assert isinstance(ran, TmuxExit), ran
         assert ran.code == 0, ran
 
     async def keyed(self, *keys: str) -> None:
         """`keys`, as tmux's send-keys names them, typed into the brain's pane."""
-        await self.at_the_pane("send-keys", "-t", self._claude()._session, *keys)
+        await self.at_the_pane(("send-keys", "-t", self._claude()._session, *keys))
 
     async def pasted(self, text: str) -> None:
         """`text` pasted into the brain's pane in one bracketed paste by tmux, its newlines kept."""
         await self.at_the_pane(
-            "set-buffer",
-            "-b",
-            "pasted",
-            text,
-            THEN,
-            "paste-buffer",
-            "-p",
-            "-r",
-            "-d",
-            "-b",
-            "pasted",
-            "-t",
-            self._claude()._session,
+            ("set-buffer", "-b", "pasted", text),
+            ("paste-buffer", "-p", "-r", "-d", "-b", "pasted", "-t", self._claude()._session),
         )
 
     def _claude(self) -> Any:

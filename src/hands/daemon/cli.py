@@ -269,7 +269,7 @@ def parties_on(machine: configdir.Machine) -> Parties:
         machine=machine,
         children_on=SpawnedChildren,
         pseudoterminals_on=spawned_pseudoterminals,
-        terminals_on=tmux.on_path,
+        terminals_on=tmux.found_in,
         listen=listen_on_loopback,
     )
 
@@ -1121,10 +1121,10 @@ def loaded(
     # its terminals, its screen and its configure are built on here, and the run itself runs on. The brain's start makes
     # its own on the same clock and record, as `mind` hands it them.
     children = parties.children_on(clock, record)
-    # [LAW:effects-at-boundaries] the run's adapter of the user's tmux servers, on its children, found on the run's PATH
-    # once; the brain's start makes its own with `terminals_on`, on the children it makes. Its fritters' and the Mac's
-    # screen's are built with the run.
-    terminals = parties.terminals_on(children, path)
+    # [LAW:effects-at-boundaries] the run's adapter of the user's tmux servers, on its children, through the tmux the run's
+    # environment runs, found once; the brain's start makes its own with `terminals_on`, on the children it makes. Its
+    # fritters' and the Mac's screen's are built with the run.
+    terminals = parties.terminals_on(children, environment)
     start_brain = brain_start(parties)
     # This run is hands running, and the backend it reaches is the one it was configured on.
     running = readiness.Ready("hands running", f"hands is running here: pid {os.getpid()}")
@@ -1227,7 +1227,7 @@ def check(
         granted,
         reached,
         readiness.daemon(running, now),
-        partial(keyboards, terminals_on(children, path), processes),
+        partial(keyboards, terminals_on(children, os.environ), processes),
     )
     wide.annotate(findings=tuple(findings))
     print(checklist(findings, verbose))

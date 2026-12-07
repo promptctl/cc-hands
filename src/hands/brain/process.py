@@ -980,19 +980,25 @@ async def in_tmux(
     clock: Clock,
     pseudoterminals: Pseudoterminals,
     processes: Processes,
-    terminals: Terminals,
-    terminal: Mapping[str, str],
+    terminals_in: Callable[[Mapping[str, str]], Terminals],
     station: Station,
     account: Account,
     argv: Sequence[str],
     workspace: Path,
 ) -> InTmux:
-    """Run a slim Claude Code's command on `account` in the brain's tmux session, on the server tmux picks run in
-    `terminal`, as `Terminals.open` picks it, so a person can watch it and type into it. A start that fails, or is
+    """Run a slim Claude Code's command on `account` in the brain's tmux session, on the server tmux picks as from a
+    terminal, as `Terminals.open` picks it, so a person can watch it and type into it: the user's tmux servers as
+    `terminals_in` reaches them from a terminal's environment. A start that fails, or is
     cancelled, leaves nothing of it running: what tmux has not yet made, and makes after, never starts fritter. A start
     that fails once the running brain exists is stopped, its event saying how it ended (`_pane_stopped`).
 
     `workspace` is a private directory, new to each start, for what the pane's process and hands share (pane.py)."""
+    # [LAW:one-source-of-truth] the environment its station inherited, as a terminal outside any of hands' sessions has
+    # it, as every session hands opens is opened from: the tmux on its PATH is the one asked, and it picks the server
+    # that one picks, the one $TMUX names or else the default. The session is made, ended and its lifeline run in it
+    # alone. A server the brain's start starts gives the user's own windows this, never the brain's.
+    terminal = as_from_a_terminal(station.inherited)
+    terminals = terminals_in(terminal)
     session = brain_session(station.config_dir)
     lifeline_err = station.config_dir / lifeline.ERR
     # The session is made only with a lifeline that ends it at hands' end, which runs this.
@@ -2834,16 +2840,11 @@ async def start(
 
     [LAW:one-source-of-truth] the brain's one clock and record are `clock` and `record`: every bound it keeps, a typed
     turn's take among them, passes on the one, and its events go to the other, as do those of the parties it makes on
-    both. [LAW:effects-at-boundaries] it runs tmux through `terminals_on`, on `children_on`'s children and the tmux on the
-    PATH of a terminal (`terminal`), and the lifeline of its session on `pseudoterminals_on`'s pseudo-terminals, watches
-    its pane's process through `processes`, and hears its hooks through `listen`."""
+    both. [LAW:effects-at-boundaries] it runs tmux through `terminals_on`, on `children_on`'s children, and the lifeline
+    of its session on `pseudoterminals_on`'s pseudo-terminals, watches its pane's process through `processes`, and hears
+    its hooks through `listen`."""
     children, pseudoterminals = children_on(clock, record), pseudoterminals_on(clock, record)
     station = launch.station
-    # [LAW:one-source-of-truth] the environment its station inherited, as a terminal outside any of hands' sessions has
-    # it, as every session hands opens is opened from: the tmux on its PATH is the one asked, and it picks the server
-    # that one picks, the one $TMUX names or else the default. A server the brain's start starts gives the user's own
-    # windows this, never the brain's.
-    terminal = as_from_a_terminal(station.inherited)
     # [LAW:nothing-unseen] the launch is one event, from the spawn until the brain's own start is applied, or what failed it.
     with unit("brain.launch", record, begun(clock)):
         annotate(
@@ -2897,8 +2898,7 @@ async def start(
                     clock,
                     pseudoterminals,
                     processes,
-                    terminals_on(children, terminal.get("PATH", "")),
-                    terminal,
+                    partial(terminals_on, children),
                     station,
                     launch.account,
                     [

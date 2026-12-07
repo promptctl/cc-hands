@@ -131,10 +131,10 @@ from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.proxy import Wire
 from hands.sessions.pseudoterminal import STOP_SECONDS, Pseudoterminals
-from hands.sessions.startsession import SESSION_GIVEN, as_from_a_terminal
+from hands.sessions.startsession import SESSION_GIVEN
 from hands.sessions.summaries import Summaries
 from hands.sessions.terminals import Terminals
-from hands.sessions.tmux import on_path
+from hands.sessions.tmux import found_in
 from hands.sessions.untap import ROUTING, untapped
 from hands.sessions.waitstatus import Exited, Signalled
 from hands.sessions.wide import Fact, WideEvent, begun, here, root, unit, within
@@ -152,9 +152,9 @@ from hands.voice.summary import SummaryFailed, aside
 from hands.voice.tool import After, Answer, Called, Result, Tool, result_of, tool
 
 
-def real_tmux() -> Terminals:
-    """The user's tmux servers, through the tmux on this run's PATH, as the root binds them."""
-    return on_path(spawned_on(SYSTEM), os.environ["PATH"])
+def real_tmux(terminal: Mapping[str, str]) -> Terminals:
+    """The user's tmux servers, through the tmux a `tmux` run in `terminal` runs, as the root binds them."""
+    return found_in(spawned_on(SYSTEM), terminal)
 
 
 # [LAW:no-silent-failure] an error hands logs that a test does not take fails it (`errors`).
@@ -912,8 +912,7 @@ async def test_every_claude_code_of_hands_own_runs_with_its_auto_updater_off(
             SYSTEM,
             spawned_terminals(SYSTEM),
             KERNEL,
-            real_tmux(),
-            as_from_a_terminal(inherited),
+            real_tmux,
             replace(stationed(tmp_path), inherited=inherited),
             PLAN,
             [str(recorder)],
@@ -2070,8 +2069,7 @@ async def test_a_person_attached_to_the_brain_watches_and_types_into_it_and_neit
             SYSTEM,
             spawned_terminals(SYSTEM),
             KERNEL,
-            real_tmux(),
-            as_from_a_terminal(station.inherited),
+            real_tmux,
             station,
             PLAN,
             [
@@ -2164,8 +2162,7 @@ async def test_the_brains_exit_is_its_fritters_status_whether_it_ends_itself_or_
         SYSTEM,
         spawned_terminals(SYSTEM),
         KERNEL,
-        real_tmux(),
-        as_from_a_terminal(station.inherited),
+        real_tmux,
         station,
         PLAN,
         ["/bin/sh", "-c", drawing],
@@ -2190,8 +2187,7 @@ async def test_the_brains_exit_is_its_fritters_status_whether_it_ends_itself_or_
                 SYSTEM,
                 spawned_terminals(SYSTEM),
                 KERNEL,
-                real_tmux(),
-                as_from_a_terminal(station.inherited),
+                real_tmux,
                 station,
                 PLAN,
                 ["/bin/sh", "-c", "sleep 60"],
@@ -2221,8 +2217,7 @@ async def test_the_brains_end_is_seen_with_a_window_open_beside_it_and_its_stop_
         SYSTEM,
         spawned_terminals(SYSTEM),
         KERNEL,
-        real_tmux(),
-        as_from_a_terminal(station.inherited),
+        real_tmux,
         station,
         PLAN,
         ["/bin/sh", "-c", f"while [ ! -e {go} ]; do sleep 0.05; done; exit 5"],
@@ -2254,8 +2249,7 @@ async def test_a_brain_stopped_with_a_person_attached_waits_for_its_fritters_sta
                 SYSTEM,
                 spawned_terminals(SYSTEM),
                 KERNEL,
-                real_tmux(),
-                as_from_a_terminal(station.inherited),
+                real_tmux,
                 station,
                 PLAN,
                 ["/bin/sh", "-c", f"trap 'exit 7' HUP; touch {ready}; while :; do sleep 0.05; done"],
@@ -2286,8 +2280,7 @@ async def test_a_brain_that_ignores_its_hangup_is_killed_once_its_grace_runs_out
             clock,
             spawned_terminals(SYSTEM),
             KERNEL,
-            real_tmux(),
-            as_from_a_terminal(station.inherited),
+            real_tmux,
             station,
             PLAN,
             ["/bin/sh", "-c", f"trap '' HUP; touch {ready}; while kill -0 $PPID 2>/dev/null; do sleep 0.05; done"],
@@ -2326,8 +2319,7 @@ async def test_a_pane_whose_process_fails_as_it_starts_is_heard_to_end_at_once_a
             SYSTEM,
             spawned_terminals(SYSTEM),
             KERNEL,
-            real_tmux(),
-            as_from_a_terminal(station.inherited),
+            real_tmux,
             station,
             PLAN,
             ["/bin/sh", "-c", f"touch {started}"],
@@ -2356,8 +2348,7 @@ async def test_a_lifeline_killed_under_the_brain_is_said_and_the_brain_runs_on_u
             SYSTEM,
             spawned_terminals(SYSTEM),
             KERNEL,
-            real_tmux(),
-            as_from_a_terminal(station.inherited),
+            real_tmux,
             station,
             PLAN,
             ["/bin/sh", "-c", f"trap 'exit 7' HUP; touch {ready}; while :; do sleep 0.05; done"],
@@ -2436,8 +2427,7 @@ async def test_the_brains_pane_has_none_of_the_tmux_servers_own_environment_and_
             SYSTEM,
             spawned_terminals(SYSTEM),
             KERNEL,
-            real_tmux(),
-            as_from_a_terminal(station.inherited),
+            real_tmux,
             station,
             PLAN,
             [
@@ -2474,8 +2464,7 @@ async def test_each_file_hands_and_the_brains_pane_write_in_its_workspace_is_its
             SYSTEM,
             spawned_terminals(SYSTEM),
             KERNEL,
-            real_tmux(),
-            as_from_a_terminal(os.environ),
+            real_tmux,
             stationed(tmp_path),
             PLAN,
             ["/usr/bin/true"],
@@ -2675,16 +2664,13 @@ async def test_a_conversation_the_brain_cannot_come_up_in_is_let_go_so_the_next_
         clock: Clock,
         pseudoterminals: Pseudoterminals,
         processes: Processes,
-        terminals: Terminals,
-        terminal: Mapping[str, str],
+        terminals_in: Callable[[Mapping[str, str]], Terminals],
         station: Station,
         account: Account,
         argv: Sequence[str],
         workspace: Path,
     ) -> InTmux:
-        panes.append(
-            await in_tmux(clock, pseudoterminals, processes, terminals, terminal, station, account, argv, workspace)
-        )
+        panes.append(await in_tmux(clock, pseudoterminals, processes, terminals_in, station, account, argv, workspace))
         return panes[-1]
 
     monkeypatch.setattr("hands.brain.process.in_tmux", recording)

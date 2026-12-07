@@ -29,7 +29,7 @@ from hands.core.tmux import Pane, Unanswered
 from hands.sessions.child import SpawnedChildren
 from hands.sessions.panes import socket_directory
 from hands.sessions.terminals import Opened, Unkept, Unopened, Untyped
-from hands.sessions.tmux import THEN, TYPING, TmuxExit, TmuxTerminals, ran_at
+from hands.sessions.tmux import TYPING, TmuxExit, TmuxTerminals, ran_at
 from hands.sessions.typing import FritterSockets, Typist
 
 pytestmark = pytest.mark.outside
@@ -444,20 +444,9 @@ async def test_tmux_stops_a_list_at_its_first_failure_having_printed_what_ran_be
         Path(tmux),
         world.socket,
         [
-            "display-message",
-            "-p",
-            TYPING,
-            THEN,
-            "paste-buffer",
-            "-b",
-            "hands-none",
-            "-t",
-            window.pane,
-            THEN,
-            "send-keys",
-            "-t",
-            window.pane,
-            "Enter",
+            ("display-message", "-p", TYPING),
+            ("paste-buffer", "-b", "hands-none", "-t", window.pane),
+            ("send-keys", "-t", window.pane, "Enter"),
         ],
         PATIENT,
     )
@@ -465,7 +454,7 @@ async def test_tmux_stops_a_list_at_its_first_failure_having_printed_what_ran_be
         children,
         Path(tmux),
         world.socket,
-        ["send-keys", "-t", "%999999", "-l", "", THEN, "display-message", "-p", TYPING],
+        [("send-keys", "-t", "%999999", "-l", ""), ("display-message", "-p", TYPING)],
         PATIENT,
     )
     match partway, before:

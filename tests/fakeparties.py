@@ -1,7 +1,7 @@
 """`hands` as a test runs it: cli.main on a fake of every party the root binds, each test naming only those its behavior
 rests on, on the clock it hands, and the pin and release it names."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TypedDict, Unpack
 
 from fakechildren import Programs, exited
@@ -39,7 +39,7 @@ class Parties(TypedDict, total=False):
     listen: Listen
 
 
-def no_terminals(_children: Children, _path: str) -> Terminals:
+def no_terminals(_children: Children, _environment: Mapping[str, str]) -> Terminals:
     """The user's tmux servers, holding none."""
     return FakeTerminals()
 

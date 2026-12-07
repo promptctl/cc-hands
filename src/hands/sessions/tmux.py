@@ -12,6 +12,7 @@ import shutil
 import signal
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 
 from hands.core.effects import Command, Input, Key, Text
@@ -73,28 +74,23 @@ class TmuxUnstarted:
     reason: str
 
 
-@dataclass(frozen=True)
-class Then:
-    """tmux's `;` between two commands of one list: the one argument of a command list tmux reads as its syntax."""
-
-
-THEN = Then()
-# A tmux command list: each command's arguments, every one passed on whole, and THEN between two commands.
-type Commands = Sequence[str | Then]
+# A tmux command list: each command's arguments, every one passed on whole.
+type Commands = Sequence[Sequence[str]]
 
 
 def _argv(commands: Commands) -> tuple[str, ...]:
-    """[LAW:single-enforcer] `commands` as tmux's arguments: THEN as its `;`, and every other passed on whole. tmux ends
-    a command at any argument that ends in `;` unless a backslash is before that `;`, which it takes off (tmux 3.8a), so
-    a session, folder or variable named by a caller is never cut there."""
-    return tuple(";" if isinstance(argument, Then) else _literal(argument) for argument in commands)
+    """[LAW:single-enforcer] `commands` as tmux's arguments: tmux's `;` between each two, and every argument passed on
+    whole. tmux ends a command at any argument that ends in `;` unless a backslash is before that `;`, which it takes
+    off (tmux 3.8a), so a session, folder or variable named by a caller is never cut there."""
+    # Each command led by its `;`, then the first one's taken off.
+    return tuple(chain.from_iterable((";", *map(_literal, command)) for command in commands))[1:]
 
 
 def _literal(argument: str) -> str:
     return f"{argument[:-1]}\\;" if argument.endswith(";") else argument
 
 
-def _making(command: str, *arguments: str | Then) -> tuple[str | Then, ...]:
+def _making(command: str, *arguments: str) -> tuple[str, ...]:
     """[LAW:one-source-of-truth] `command` given `arguments`, which makes a pane, made detached, the pane it makes printed
     in PRINTED's format, which `_opened` reads."""
     return (command, "-d", "-P", "-F", PRINTED, *arguments)
@@ -106,9 +102,11 @@ def _ending(session: str) -> tuple[str, ...]:
     return ("kill-session", "-t", f"={session}")
 
 
-def on_path(children: Children, path: str) -> Terminals:
-    """The user's tmux servers, asked through the tmux on `path` as it is found now: [LAW:parse-dont-validate] once per
-    adapter, which holds the answer as what it is, and is built by what the composition root binds this to."""
+def found_in(children: Children, environment: Mapping[str, str]) -> Terminals:
+    """The user's tmux servers, asked through the tmux a `tmux` run in `environment` runs, the first on its PATH, as it is
+    found now: [LAW:parse-dont-validate] once per adapter, which holds the answer as what it is, and is built by what the
+    composition root binds this to."""
+    path = environment.get("PATH", "")
     match shutil.which("tmux", path=path):
         case str(tmux):
             return TmuxTerminals(children, Path(tmux))
@@ -179,7 +177,7 @@ class TmuxTerminals:
             self._children,
             self._tmux,
             socket,
-            ("list-panes", "-t", pane, "-f", f"#{{==:#{{pane_id}},{pane}}}", "-F", _STATE),
+            [("list-panes", "-t", pane, "-f", f"#{{==:#{{pane_id}},{pane}}}", "-F", _STATE)],
             self._answer,
         ):
             case TmuxExit(code=0, out=out) if (state := _stated(out)) is not None:
@@ -209,11 +207,13 @@ class TmuxTerminals:
         # directory, refusing one another user could reach. [LAW:no-ambient-temporal-coupling] made or not is what tmux
         # answers the making with, never a look beforehand that a second open could make stale.
         opening = _window(folder, command, window)
-        match made := await self._opened_by(environment, "new-session", "-s", session, *opening):
+        match made := await self._opened_by(environment, _making("new-session", "-s", session, *opening)):
             case TmuxExit(code=0, out=out):
                 return _opened(True, out)
             case TmuxExit(err=err) if err.startswith(DUPLICATE):
-                match opened := await self._opened_by(environment, "new-window", "-t", f"={session}:", *opening):
+                match opened := await self._opened_by(
+                    environment, _making("new-window", "-t", f"={session}:", *opening)
+                ):
                     case TmuxExit(code=0, out=out):
                         return _opened(False, out)
                     case _:
@@ -235,32 +235,11 @@ class TmuxTerminals:
         # in the options: tmux finds no session by =name in the command list that makes it.
         match made := await self._opened_by(
             environment,
-            "new-session",
-            "-s",
-            session,
-            "-x",
-            str(columns),
-            "-y",
-            str(rows),
-            *_window(folder, command, {}),
-            THEN,
-            "set-option",
-            "-t",
-            session,
-            "destroy-unattached",
-            "off",
-            THEN,
-            "set-option",
-            "-w",
-            "-t",
-            f"{session}:",
-            "remain-on-exit",
-            "off",
+            _making("new-session", "-s", session, "-x", str(columns), "-y", str(rows), *_window(folder, command, {})),
+            ("set-option", "-t", session, "destroy-unattached", "off"),
+            ("set-option", "-w", "-t", f"{session}:", "remain-on-exit", "off"),
             # Read, not said, as it is the server's, for all of the user's sessions.
-            THEN,
-            "show-options",
-            "-sv",
-            "exit-unattached",
+            ("show-options", "-sv", "exit-unattached"),
         ):
             # tmux stops a command list at its first failure, having run what came before it: anything printed is the
             # window it made.
@@ -275,7 +254,7 @@ class TmuxTerminals:
             self._children,
             self._tmux,
             (),
-            _ending(session),
+            [_ending(session)],
             "tmux did not answer kill-session",
             self._answer,
             environment,
@@ -291,7 +270,7 @@ class TmuxTerminals:
                 return Unended(reason)
 
     def ending(self, session: str) -> tuple[str, ...] | Unended:
-        return (str(self._tmux), *_argv(_ending(session)))
+        return (str(self._tmux), *_argv([_ending(session)]))
 
     async def type(self, pane: Pane, input: Input) -> None:
         """Type `input` into `pane` as someone at its keyboard would.
@@ -330,7 +309,7 @@ class TmuxTerminals:
 
     async def _lines(self, socket: Path, arguments: Sequence[str]) -> list[str] | Unanswered:
         """The lines the server at `socket` answered `arguments` with; none from a socket no server listens on."""
-        match await ran_at(self._children, self._tmux, socket, arguments, self._answer):
+        match await ran_at(self._children, self._tmux, socket, [arguments], self._answer):
             case TmuxExit(code=0, out=out):
                 # By newline alone: a session's name, which is a folder's, may hold any other line separator.
                 return [line for line in out.decode(errors="replace").split("\n") if line]
@@ -344,15 +323,15 @@ class TmuxTerminals:
                 return unanswered
 
     async def _opened_by(
-        self, environment: Mapping[str, str], command: str, *arguments: str | Then
+        self, environment: Mapping[str, str], *commands: Sequence[str]
     ) -> TmuxExit | TmuxUnstarted | Unanswered:
         # A server this starts takes `environment` as every window's, so it holds what the caller gave it and nothing else.
         return await _ran(
             self._children,
             self._tmux,
             (),
-            _making(command, *arguments),
-            f"tmux did not answer {command}",
+            commands,
+            f"tmux did not answer {commands[0][0]}",
             self._opening_limit,
             environment,
         )
@@ -535,7 +514,7 @@ async def _capture(
     children: Children, tmux: Path, socket: Path, pane: str, how: tuple[str, ...], limit: float
 ) -> str | Unanswered:
     # [LAW:no-silent-failure] a server gone since the pane was named is said, never read as a blank screen.
-    match await ran_at(children, tmux, socket, ("capture-pane", *how, "-t", pane), limit):
+    match await ran_at(children, tmux, socket, [("capture-pane", *how, "-t", pane)], limit):
         case TmuxExit(code=0, out=out):
             return out.decode(errors="replace").rstrip()
         case TmuxExit() as refused:
@@ -572,7 +551,7 @@ def _settle_seconds(input: Input) -> float:
 TYPING, EXITED = "hands-typing", "hands-exited"
 
 
-def _typing(pane: str, input: Input, buffer: str) -> list[str | Then]:
+def _typing(pane: str, input: Input, buffer: str) -> Commands:
     """The tmux command list that types `input` into `pane`, tmux's stdin holding what of it is pasted.
 
     The pane is looked for first, by typing nothing into it, so a pane gone since it was read stops the list before the
@@ -584,35 +563,24 @@ def _typing(pane: str, input: Input, buffer: str) -> list[str | Then]:
     the space behind it are pressed as keys and its arguments pasted after them, as fritter types one, so a long paste
     Claude Code folds into a placeholder cannot fold the command in with it.
     """
-    # if-shell does not look for its pane: send-keys, which does, comes first.
-    found: list[str | Then] = [
-        "send-keys",
-        "-t",
-        pane,
-        "-l",
-        "",
-        THEN,
-        "if-shell",
-        "-F",
-        "-t",
-        pane,
-        "#{pane_dead}",
-        f"display-message -p {EXITED}",
-    ]
-    loaded = [*found, f"load-buffer -b {buffer} -", THEN]
-    unloaded = [*found, THEN]
-    typing = ["display-message", "-p", TYPING, THEN]
-    paste = ["paste-buffer", "-p", "-r", "-d", "-b", buffer, "-t", pane, THEN]
-    enter = ["send-keys", "-t", pane, "Enter"]
+    # if-shell does not look for its pane: send-keys, which does, comes first. Then if-shell prints EXITED where the pane's
+    # program has exited, and otherwise runs what it is given.
+    found = ("send-keys", "-t", pane, "-l", "")
+    exited = ("if-shell", "-F", "-t", pane, "#{pane_dead}", f"display-message -p {EXITED}")
+    loaded = [found, (*exited, f"load-buffer -b {buffer} -")]
+    unloaded = [found, exited]
+    typing = ("display-message", "-p", TYPING)
+    paste = ("paste-buffer", "-p", "-r", "-d", "-b", buffer, "-t", pane)
+    enter = ("send-keys", "-t", pane, "Enter")
     match input:
         case Text():
-            return [*loaded, *typing, *paste, *enter]
+            return [*loaded, typing, paste, enter]
         case Command(args=None) as command:
-            return [*unloaded, *typing, "send-keys", "-t", pane, "-l", command.word, THEN, *enter]
+            return [*unloaded, typing, ("send-keys", "-t", pane, "-l", command.word), enter]
         case Command() as command:
-            return [*loaded, *typing, "send-keys", "-t", pane, "-l", f"{command.word} ", THEN, *paste, *enter]
+            return [*loaded, typing, ("send-keys", "-t", pane, "-l", f"{command.word} "), paste, enter]
         case Key(key=key):
-            return [*unloaded, *typing, "send-keys", "-t", pane, tmux_key(key)]
+            return [*unloaded, typing, ("send-keys", "-t", pane, tmux_key(key))]
 
 
 # How long an Escape keeps the session's input to itself: fritter's loneEscape (fritter/control.go).
@@ -663,7 +631,7 @@ async def ran_at(
         tmux,
         ("-S", str(socket)),
         commands,
-        f"tmux at {socket} did not answer {commands[0]}",
+        f"tmux at {socket} did not answer {commands[0][0]}",
         limit,
         None,
         given,

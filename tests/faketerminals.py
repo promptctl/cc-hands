@@ -34,6 +34,8 @@ from hands.sessions.terminals import (
 PASTE_START, PASTE_END = "\x1b[200~", "\x1b[201~"
 # How tmux 3.8 begins the notice it writes on a dead pane's screen: "Pane is dead (signal term, <when>)".
 DEAD = "Pane is dead"
+# The program a fake terminals' `ending` names: one no real terminal runs.
+ENDS = "fake-terminals-end"
 # The columns and rows of a pane's screen, as tmux sizes a detached session's window it is given no size for.
 COLUMNS, ROWS = 80, 24
 
@@ -301,13 +303,15 @@ class FakeTerminals:
                 return "none"
 
     def ending(self, session: str) -> tuple[str, ...] | Unended:
-        return ("tmux", "kill-session", "-t", f"={session}")
+        # The fake's own command, which `ran` runs: what tmux is given to end a session is the real adapter's alone, held
+        # to tmux by test_tmux.py and the contract's run against it.
+        return (ENDS, session)
 
     async def ran(self, command: Sequence[str], environment: Mapping[str, str]) -> None:
         """`command`, as `ending` gives it, run in `environment`."""
         match tuple(command):
-            case ("tmux", "kill-session", "-t", named) if named.startswith("="):
-                _ = await self.end(named.removeprefix("="), environment)
+            case (program, session) if program == ENDS:
+                _ = await self.end(session, environment)
             case other:
                 raise AssertionError(f"the fake terminals run no {other}")
 

@@ -127,8 +127,8 @@ class _Parties:
         self.ran_pane = ran
         self.armed = armed
         self.unended = unended
-        # Each PATH the start found its tmux on.
-        self.found_on: list[str] = []
+        # Each environment the start found its tmux in.
+        self.found_in: list[Mapping[str, str]] = []
         self.reached = asyncio.Event()
         self.released = asyncio.Event()
         self.made_on: list[tuple[Clock, Callable[[WideEvent], None]]] = []
@@ -210,8 +210,7 @@ class _Parties:
                 clock,
                 self._pseudoterminals_on(clock, lambda _event: None),
                 self.processes,
-                self.tmux,
-                as_from_a_terminal(self.station.inherited),
+                lambda _terminal: self.tmux,
                 self.station,
                 Account("claude.ai", "brain@example.com"),
                 ["fritter"],
@@ -236,8 +235,8 @@ class _Parties:
         await self.at("listening")
         return await self.listener.listen(posting)
 
-    def _terminals_on(self, _children: Children, path: str) -> "_Tmux":
-        self.found_on.append(path)
+    def _terminals_on(self, _children: Children, environment: Mapping[str, str]) -> "_Tmux":
+        self.found_in.append(environment)
         return self.tmux
 
 
@@ -383,7 +382,7 @@ async def test_a_start_whose_pane_is_gone_as_tmux_says_it_made_it_is_refused_wit
         "ended the session",
         "stopped the lifeline",
     ]
-    assert (parties.found_on, parties.left(), held(parties.config_dir).exists()) == ([PATH], [], False)
+    assert (parties.found_in, parties.left(), held(parties.config_dir).exists()) == ([parties.terminal], [], False)
     launched = _launched(recorded)
     assert (launched.outcome, launched.facts["tmux_session"], launched.facts["ending"], launched.facts["let_go"]) == (
         "failed",
@@ -815,8 +814,7 @@ async def test_a_start_with_no_tmux_to_end_its_session_at_hands_end_makes_none_a
             clock,
             _Terminals(parties),
             parties.processes,
-            NoTmux("no tmux is on the PATH /nowhere"),
-            as_from_a_terminal(parties.station.inherited),
+            lambda _terminal: NoTmux("no tmux is on the PATH /nowhere"),
             parties.station,
             Account("claude.ai", "brain@example.com"),
             ["fritter"],

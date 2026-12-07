@@ -22,7 +22,7 @@ from hands.sessions.terminals import (
     Unopened,
     Untyped,
 )
-from hands.sessions.tmux import TYPING, NoTmux, TmuxTerminals, on_path
+from hands.sessions.tmux import OPEN_SECONDS, TYPING, NoTmux, TmuxTerminals, found_in
 from hands.sessions.waitstatus import Exited, Signalled
 from hands.virtualclock import VirtualClock
 
@@ -34,12 +34,12 @@ def test_the_tmux_asked_is_the_first_runnable_one_on_the_path(tmp_path: Path) ->
     for folder, mode in ((unrunnable, 0o644), (runnable, 0o755)):
         folder.mkdir()
         (folder / "tmux").touch(mode)
-    assert isinstance(on_path(FakeChildren(VirtualClock()), f"{unrunnable}:{runnable}"), TmuxTerminals)
-    assert isinstance(on_path(FakeChildren(VirtualClock()), str(unrunnable)), NoTmux)
+    assert isinstance(found_in(FakeChildren(VirtualClock()), {"PATH": f"{unrunnable}:{runnable}"}), TmuxTerminals)
+    assert isinstance(found_in(FakeChildren(VirtualClock()), {"PATH": str(unrunnable)}), NoTmux)
 
 
 async def test_with_no_tmux_on_the_path_every_ask_says_so_and_nothing_is_opened_or_typed(tmp_path: Path) -> None:
-    terminals = on_path(FakeChildren(VirtualClock()), str(tmp_path))
+    terminals = found_in(FakeChildren(VirtualClock()), {"PATH": str(tmp_path)})
     reason = f"no tmux is on the PATH {tmp_path}"
     assert [
         await terminals.panes(SOCKET),
@@ -199,6 +199,15 @@ async def test_a_session_made_is_opened_where_its_server_keeps_it_unkept_where_n
 async def test_a_session_whose_window_tmux_names_unreadably_is_unanswered_so_it_may_have_been_made(answer: Ran) -> None:
     terminals, _ = _tmux(answer)
     assert isinstance(await terminals.make("hands-brain-1", Path("/code"), ["claude"], {}, 100, 30), Unanswered)
+
+
+async def test_a_window_is_opened_or_a_session_made_within_the_open_limit_as_its_server_may_start_first() -> None:
+    # A server tmux starts to open the window in loads the user's tmux.conf before it answers.
+    printed = b"/private/tmp/tmux-501/default %12 4242\noff\n"
+    terminals, children = _tmux(exited(0, out=printed))
+    _ = await terminals.open("work", Path("/code"), ["claude"], {}, {})
+    _ = await terminals.make("hands-brain-1", Path("/code"), ["claude"], {}, 100, 30)
+    assert [asked.limit for asked in children.asked] == [OPEN_SECONDS, OPEN_SECONDS]
 
 
 async def test_a_session_named_for_a_folder_ending_in_a_semicolon_is_passed_to_tmux_whole() -> None:

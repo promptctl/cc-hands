@@ -161,8 +161,9 @@ class Terminals(Protocol):
         ...
 
 
-# The user's tmux servers, asked through `Children` with the tmux found on a PATH: what a composition root binds.
-type TerminalsOn = Callable[[Children, str], Terminals]
+# The user's tmux servers, asked through `Children` with the tmux a `tmux` run in an environment runs: what a composition
+# root binds.
+type TerminalsOn = Callable[[Children, Mapping[str, str]], Terminals]
 
 
 class Fritters(Protocol):
