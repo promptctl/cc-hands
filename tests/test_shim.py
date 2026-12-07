@@ -254,7 +254,7 @@ async def test_a_start_records_membership_and_joins_the_registry(home: Home, ses
     assert await shim(home, PROMPT) == (0, "", "")
     membership = Membership(SID, pid=os.getpid(), cwd=Path("/code/a"), transcript=Path("/nowhere/t.jsonl"))
     assert [listing.session for listing in sessions.live()] == [
-        Session(membership, Unreported(), mode=None, turn=Opened(PromptId("p1")))
+        Session(membership, Unreported(prompted=sessions.now()), mode=None, turn=Opened(PromptId("p1")))
     ]
     assert home.membership(SID).exists()
 
@@ -266,7 +266,7 @@ async def test_a_session_running_before_the_plugin_joins_on_its_first_hook_and_i
     assert await shim(home, PROMPT) == (0, "", "")
     membership = Membership(SID, pid=os.getpid(), cwd=Path("/code/a"), transcript=Path("/nowhere/t.jsonl"))
     assert [listing.session for listing in sessions.live()] == [
-        Session(membership, Unreported(), mode=None, turn=Opened(PromptId("p1")))
+        Session(membership, Unreported(prompted=sessions.now()), mode=None, turn=Opened(PromptId("p1")))
     ]
     assert read_membership(home, SID) == membership
     assert await shim(home, STOP) == (0, "", "")
