@@ -3,15 +3,20 @@
 #
 # Every hook of hands' plugin runs this, on nothing but the OS: hands need not be on PATH, running, or answering. It
 # appends the hook's event to its session's file in hands' spool, which hands reads whenever it runs, and returns. Only
-# a PermissionRequest waits, on a FIFO hands answers through; Claude Code shows its dialog meanwhile, so a hands that
-# never answers costs the session nothing. It says nothing in the session whatever happens: a record it could not
-# write whole is one bad line, which the spool's reader reports.
+# a PermissionRequest waits, on a FIFO hands answers through, and only while a hands hears the spool; Claude Code shows
+# its dialog meanwhile, so a hands that never answers costs the session nothing.
+#
+# [LAW:no-silent-failure] exception: it says nothing in the session whatever happens, since a hook's stderr is a notice
+# the user sees and hands' state is no business of the session's. What it can see go wrong while it can still write is
+# in its record (no FIFO, a name held back unread); a record it could not write whole is one bad line, which the spool's
+# reader reports; a spool it cannot write to at all is one nothing written there could report.
 exec 2>/dev/null
 umask 077
 home=${HANDS_HOME:-$HOME/.hands}
+# A leading ~ alone, or before a slash, is the user's home, as hands reads it (hands.sessions.home.default_home); hands
+# refuses any other ~ and a relative home, which a hook, run in its session's directory, would take for another home in
+# every project: so the script spools nothing there.
 case $home in "~") home=$HOME ;; "~/"*) home=$HOME/${home#"~/"} ;; esac
-# A hook runs in its session's directory, so a relative home would be another in every project: hands refuses one
-# (hands.sessions.home.default_home), and so the script spools nothing there.
 case $home in /*) ;; *) exit 0 ;; esac
 spool=$home/spool
 # The whole payload is read before anything is written, so a stdin cut off midway never leaves half an event.
@@ -27,17 +32,21 @@ rest=${payload#*\"hook_event_name\":\"}
 event=${rest%%\"*}
 [ -d "$spool" ] || mkdir -p "$spool"
 events=$spool/$session.jsonl
+offer=$spool/$session.title
 
 # One record, appended whole: staged with a newline either side, then copied under an exclusive lock on the file, so
 # two hooks' writes never interleave (sh and cat write 4 KB at a time). The newline before it ends any line a killed
 # hook left torn. Staged in the spool itself: removing it after the append is the change that wakes hands, and a hook
-# killed after its append removes it all the same.
+# killed after its append removes it all the same. Its status is the append's.
 staged=$spool/.$$.line
-trap 'rm -f "$staged"; exit 0' TERM INT HUP
+# A name taken for this prompt and not yet recorded is left again for the next, unless hands has left a newer one.
+taking=$spool/.$$.taking
+trap 'rm -f "$staged"; mv -n "$taking" "$offer"; rm -f "$taking"; exit 0' TERM INT HUP
 append() {
-	printf '\n%s\n' "$1" >"$staged"
-	/usr/bin/lockf -k "$events" cat "$staged" >>"$events"
+	printf '\n%s\n' "$1" >"$staged" && /usr/bin/lockf -k "$events" cat "$staged" >>"$events"
+	appended=$?
 	rm -f "$staged"
+	return $appended
 }
 
 # The address of the fritter wrapping this session, which only its environment names, as a JSON string. One that would
@@ -52,39 +61,51 @@ reply=null
 taken=null
 case $event in
 UserPromptSubmit)
-	# A name hands left for the session's next prompt, taken by moving it, so it is given once: held back where the
-	# transcript names a title set past where it was read as the name was decided, by the user's /rename, which
-	# outranks the older decision, or where the transcript cannot be read to say.
-	if mv "$spool/$session.title" "$spool/.$$.title"; then
-		{ IFS= read -r since; IFS= read -r offered; } <"$spool/.$$.title"
-		rm -f "$spool/.$$.title"
+	# A name hands left for the session's next prompt, taken by moving it, so it is given once. Held back where the
+	# transcript holds a title record past where it was read as the name was decided: the user's /rename, which
+	# outranks the older decision. Held back too where the transcript cannot be read to say. What came of it, and why,
+	# is in the record.
+	if mv "$offer" "$taking"; then
+		{ IFS= read -r since; IFS= read -r offered; } <"$taking"
 		rest=${payload#*\"transcript_path\":\"}
 		transcript=${rest%%\"*}
-		taken="{\"withheld\":$offered}"
+		taken="{\"unreadable\":$offered,\"through\":null}"
 		# A count that is no number, which only a hands that is wrong leaves, would stop sh at its arithmetic.
 		case $since in
 		''|*[!0-9]*) ;;
 		*)
-			if [ -f "$transcript" ] && [ -r "$transcript" ] && [ $(($(wc -c <"$transcript"))) -ge "$since" ] &&
-				! tail -c +$((since + 1)) "$transcript" | grep -qF '"type":"custom-title"'; then
-				taken="{\"given\":$offered}"
+			taken="{\"unreadable\":$offered,\"through\":$since}"
+			if [ -f "$transcript" ] && [ -r "$transcript" ] && [ $(($(wc -c <"$transcript"))) -ge "$since" ]; then
+				# Claude Code writes each title record as a line of its own that begins so.
+				if tail -c +$((since + 1)) "$transcript" | grep -q '^{"type":"custom-title"'; then
+					taken="{\"renamed\":$offered,\"through\":$since}"
+				else
+					taken="{\"given\":$offered,\"through\":$since}"
+				fi
 			fi
 			;;
 		esac
 	fi
 	;;
 PermissionRequest)
-	# Opened read and write before the request is written: hands never finds it without its reader, and the open
-	# waits for no writer. A hook killed while it waits, at an Esc, or as the session exits, says so.
-	answers=$spool/$session.$$.reply
-	if mkfifo "$answers" && exec 3<>"$answers"; then
-		reply=\"${answers##*/}\"
-		trap 'append "{\"unheard\":$reply}"; rm -f "$answers"; exit 0' TERM INT HUP
+	# Waited on only while a hands hears the spool, which holds the lock on its hearing file for as long as it does: a
+	# lock that cannot be taken at once is held. With none hearing, nothing would answer, and its dialog alone does.
+	/usr/bin/lockf -k -t 0 "$spool/.hearing" true
+	if [ $? -eq 75 ]; then
+		# Opened read and write before the request is written: hands never finds it without its reader, and the open
+		# waits for no writer. A hook killed while it waits, at an Esc, or as the session exits, says so.
+		answers=$spool/$session.$$.reply
+		if mkfifo "$answers" && exec 3<>"$answers"; then
+			reply=\"${answers##*/}\"
+			trap 'append "{\"unheard\":$reply}"; rm -f "$answers"; exit 0' TERM INT HUP
+		fi
 	fi
 	;;
 esac
 # The claude process is this script's parent: Claude Code spawns sh itself.
 append "{\"pid\":$PPID,\"fritter\":$fritter,\"reply\":$reply,\"title\":$taken,\"hook\":$payload}"
+recorded=$?
+rm -f "$taking"
 
 case $event in
 SessionStart)
@@ -105,18 +126,21 @@ unset FRITTER_TAP FRITTER_OUTER_HTTPS_PROXY FRITTER_OUTER_https_proxy FRITTER_OU
 UNTAP
 	fi
 	# Every file 7 days unwritten goes, read by hands or not, so a machine where hands never runs keeps a week of
-	# events (hands.sessions.spool.KEPT_DAYS).
-	find "$spool" -mindepth 1 -mtime +7 -delete
+	# events (hands.sessions.spool.KEPT_DAYS); but the hearing file, which a hands may hold longer.
+	find "$spool" -mindepth 1 ! -name .hearing -mtime +7 -delete
 	;;
 UserPromptSubmit)
 	case $taken in "{\"given\":"*) printf '%s' "$offered" ;; esac
 	;;
 PermissionRequest)
-	# hands' answer, or an empty line, which leaves the question to the dialog.
+	# hands' answer, or an empty line, which leaves the question to the dialog; nothing, where its request is not in the
+	# spool for hands to answer.
 	if [ "$reply" != null ]; then
-		IFS= read -r answer <&3
+		if [ $recorded -eq 0 ]; then
+			IFS= read -r answer <&3
+			printf '%s' "$answer"
+		fi
 		rm -f "$answers"
-		printf '%s' "$answer"
 	fi
 	;;
 esac

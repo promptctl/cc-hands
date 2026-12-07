@@ -24,12 +24,22 @@ def member(path: Path, id: str = "s1", cwd: Path = PROJECT) -> Membership:
     return Membership(SessionId(id), pid=4242, cwd=cwd, transcript=path)
 
 
-def transcript(tmp_path: Path, *names: str, file: str = "s1.jsonl") -> Path:
-    path = tmp_path / file
+def written(*names: str) -> str:
+    """A transcript Claude Code wrote, its session given each of `names` in turn."""
     records = [{"type": "ai-title", "aiTitle": "A long title Claude Code wrote that nobody sees"}]
     records += [{"type": "custom-title", "customTitle": name, "sessionId": "s1"} for name in names]
-    path.write_text("".join(json.dumps(record, separators=(",", ":")) + "\n" for record in records))
+    return "".join(json.dumps(record, separators=(",", ":")) + "\n" for record in records)
+
+
+def transcript(tmp_path: Path, *names: str, file: str = "s1.jsonl") -> Path:
+    path = tmp_path / file
+    path.write_text(written(*names))
     return path
+
+
+def through(*names: str) -> int:
+    """How far a name decided against the transcript `written(*names)` read it: all of it."""
+    return len(written(*names).encode())
 
 
 def answering(reply: str, heard: list[str] | None = None):
@@ -64,7 +74,7 @@ async def test_a_session_whose_work_moved_on_is_given_a_new_name_at_its_next_pro
         "auth refactor",
         "Naming fix",
     )
-    assert names.pending(SID) == Due("Naming fix", "auth refactor")
+    assert names.pending(SID) == Due("Naming fix", "auth refactor", through("auth refactor"))
     # The model is shown the name the session has now, and the last thing it said.
     assert heard == [asked("auth refactor", [], "I fixed how sessions are named.")]
     assert "Its name now: auth refactor" in heard[0]
@@ -75,7 +85,7 @@ async def test_a_session_with_no_name_yet_is_given_its_first(tmp_path: Path) -> 
     names = Names(tmp_path / "spool")
     line = await judged(transcript(tmp_path), "naming fix", names)
     assert (line.facts["judged"], line.facts["before"], line.facts["name"]) == (Judged.RENAMED, None, "naming fix")
-    assert names.pending(SID) == Due("naming fix", None)
+    assert names.pending(SID) == Due("naming fix", None, through())
 
 
 async def test_a_name_that_still_fits_is_kept_and_nothing_is_given(tmp_path: Path) -> None:
@@ -133,7 +143,7 @@ async def test_a_later_name_replaces_one_not_yet_given(tmp_path: Path) -> None:
     names = Names(tmp_path / "spool")
     await judged(transcript(tmp_path), "first idea", names)
     await judged(transcript(tmp_path), "second idea", names)
-    assert names.pending(SID) == Due("second idea", None)
+    assert names.pending(SID) == Due("second idea", None, through())
     # The one left for the session's next prompt is the later.
     _through, offered = title(tmp_path / "spool", SID).read_text().splitlines()
     assert json.loads(offered)["hookSpecificOutput"]["sessionTitle"] == "second idea"
@@ -149,7 +159,7 @@ async def test_a_name_decided_and_not_yet_given_is_the_one_judged_and_kept(tmp_p
     assert (line.facts["judged"], line.facts["before"]) == (Judged.KEPT, "naming fix")
     assert "Its name now: naming fix" in heard[0]
     # Still decided against the name Claude Code holds, which is what it is taken back by if Claude Code's changes.
-    assert names.pending(SID) == Due("naming fix", "auth refactor")
+    assert names.pending(SID) == Due("naming fix", "auth refactor", through("auth refactor"))
 
 
 async def test_a_rename_since_a_decision_is_the_name_judged(tmp_path: Path) -> None:
@@ -160,7 +170,7 @@ async def test_a_rename_since_a_decision_is_the_name_judged(tmp_path: Path) -> N
     assert (line.facts["judged"], line.facts["before"], line.facts["pending"]) == (
         Judged.KEPT,
         "my own name",
-        Due("naming fix", "auth refactor"),
+        Due("naming fix", "auth refactor", through("auth refactor")),
     )
     assert "Its name now: my own name" in heard[0]
 

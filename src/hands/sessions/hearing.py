@@ -7,6 +7,8 @@ alone, as it has since, so its hook is let go.
 """
 
 import asyncio
+import fcntl
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,7 +26,7 @@ from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
-from hands.sessions.spool import Heard, Unheard, answer, withdraw_titles
+from hands.sessions.spool import HEARING, Heard, Unheard, answer, withdraw_titles
 from hands.sessions.spoolreader import DirectoryChanges, Read, Torn, catch_up, follow
 from hands.sessions.wide import Begun, annotate, begun, count, fail, unit
 
@@ -73,7 +75,7 @@ class Hearing:
 
     def past(self, read: Read, written_at: float) -> None:
         """A line spooled before hands started: the session's file kept as it says, and a dialog it put up let stand.
-        Counted on the event of catching up, which is open as this is called."""
+        Counted on the event of catching up, which is open as this is called, off the event loop."""
         count(records=1)
         match read:
             case Torn(path=path, error=error):
@@ -91,9 +93,8 @@ class Hearing:
                 except Rejected as error:
                     # [LAW:no-silent-failure] a hook that names no session hands can keep is said, and passed.
                     fail(f"a spooled hook from before hands started names no session hands can keep: {error}")
-                if heard.reply is not None and answer(heard.reply, None):
-                    # Its dialog has stood alone since; a hook still waiting on it prints nothing, and goes.
-                    count(let_go=1)
+                # Its dialog has stood alone since; a hook still waiting on it prints nothing, and goes.
+                count(let_go=int(_let_go(heard)))
 
     async def live(self, read: Read, written_at: float) -> None:
         """A line spooled as its hook ran, heard to the end before the session's next."""
@@ -122,6 +123,10 @@ class Hearing:
                         await self._heard(heard, written_at)
                     except Rejected as error:
                         fail(f"rejected hook: {error}")
+                        # A request hands will not hold is let go, its dialog standing, as one heard before hands
+                        # started is (`past`): [LAW:single-enforcer] `_let_go` lets go of every hook hands holds no
+                        # question for.
+                        annotate(let_go=await asyncio.to_thread(_let_go, heard))
             match self._undelivered():
                 case None:
                     pass
@@ -134,7 +139,8 @@ class Hearing:
         event = heard.hook.text("hook_event_name")
         annotate(hook=event, session=heard.hook.session_id())
         named = _named(heard)
-        record_hook(self._processes, self._home, event, named, written_at)
+        # [LAW:effects-at-boundaries] the membership files are read and written off the event loop.
+        await asyncio.to_thread(record_hook, self._processes, self._home, event, named, written_at)
         match event:
             case "MessageDisplay":
                 await self._sessions.apply(parse_display(heard.hook, at=self._sessions.now()))
@@ -196,6 +202,12 @@ class Hearing:
                 fail(f"the hook of request {said.asked.request} was gone before its reply {decided} reached it")
                 await self._sessions.apply(Abandoned(said.session, said.asked.request, self._sessions.clock.now()))
 
+    def ended(self, path: Path) -> None:
+        """A session's file gone while hands read it: pruned by the script, a week unwritten."""
+        # [LAW:nothing-unseen] one event for each file gone, whatever of it was read.
+        with unit("spool.pruned", self._record, begun(self._sessions.clock)):
+            annotate(file=str(path))
+
     def _answered(self, reply: Path, held: _Held) -> None:
         # A FIFO's name is its hook's pid's, which a later hook of the session may have again once this one is gone.
         if self._held.get(reply) is held:
@@ -217,6 +229,12 @@ class Hearing:
         What answering one raised is on its `permission` event."""
         self._sessions.release_waiting()
         _ = await asyncio.gather(*(held.answering for held in self._held.values()), return_exceptions=True)
+
+
+def _let_go(heard: Heard) -> bool:
+    """Let a PermissionRequest hook hands holds no question for go, printing nothing, so its dialog stands: whether one
+    was still waiting."""
+    return heard.reply is not None and answer(heard.reply, None)
 
 
 def _named(heard: Heard) -> Membership:
@@ -263,8 +281,26 @@ def hear(home: Home, hearing: Hearing) -> Following:
     return Following(asyncio.create_task(_hear(home, hearing, caught_up), name="the spool's hearing"), caught_up)
 
 
+class SpoolHeard(Exception):
+    """Another hands hears this spool already: two would each read it on from the other's positions."""
+
+
 async def _hear(home: Home, hearing: Hearing, caught_up: asyncio.Event) -> None:
     home.spool.mkdir(parents=True, exist_ok=True)
+    # [LAW:single-enforcer] held for as long as this hears the spool, and let go by the kernel however it ends: what a
+    # PermissionRequest hook asks to know whether anything will answer it (hands.sessions.hookconfig.script).
+    hearing_lock = os.open(home.spool / HEARING, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(hearing_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise SpoolHeard(f"another hands hears {home.spool} already") from error
+        await _heard_while_locked(home, hearing, caught_up)
+    finally:
+        os.close(hearing_lock)
+
+
+async def _heard_while_locked(home: Home, hearing: Hearing, caught_up: asyncio.Event) -> None:
     withdraw_titles(home.spool)
     # [LAW:no-ambient-temporal-coupling] watching before the spool is first read, so nothing appended between goes unseen.
     changes = DirectoryChanges(home.spool)
@@ -274,7 +310,7 @@ async def _hear(home: Home, hearing: Hearing, caught_up: asyncio.Event) -> None:
             positions = await catch_up(home.spool, hearing.past)
             annotate(files=len(positions))
         caught_up.set()
-        await follow(home.spool, changes, positions, hearing.live)
+        await follow(home.spool, changes, positions, hearing.live, hearing.ended)
     finally:
         changes.close()
         await hearing.release()

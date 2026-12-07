@@ -160,7 +160,10 @@ def default_home(environment: Mapping[str, str]) -> Home:
     # [LAW:one-source-of-truth] the one place the default is named in Python; the CLI's --home and the skill both start here.
     # HANDS_HOME is no setting but where the settings are: the one thing a process started by Claude Code, with no
     # arguments of hands', can be told.
-    root = Path(environment.get(HOME_VARIABLE) or Path.home() / DEFAULT_HOME).expanduser()
+    named = environment.get(HOME_VARIABLE) or str(Path.home() / DEFAULT_HOME)
+    # [LAW:one-source-of-truth] a leading ~ alone or before a slash is the user's home, as the hook script reads it; no
+    # other ~ is expanded, so the two never disagree on which home is meant.
+    root = Path.home() if named == "~" else Path.home() / named[2:] if named.startswith("~/") else Path(named)
     # [LAW:parse-dont-validate] a hook runs in its session's directory, so a relative home would be a different
     # home in every project; it is refused here, where every reader of the home gets it.
     if not root.is_absolute():

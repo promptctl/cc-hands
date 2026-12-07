@@ -17,7 +17,7 @@ from typing import Protocol, override
 
 from hands.core.session import Membership, SessionId
 from hands.sessions.payload import Payload, Rejected
-from hands.sessions.spool import TitleGiven, TitleTaken, TitleWithheld, offer_title
+from hands.sessions.spool import TitleGiven, TitleRenamed, TitleTaken, TitleUnreadable, offer_title
 from hands.sessions.transcript import Held, session_name
 from hands.sessions.wide import annotate, fail
 
@@ -39,8 +39,8 @@ class NameGiven:
 
 @dataclass(frozen=True)
 class NameWithheld:
-    """A name hands decided that the session's prompt hook held back: its title is no longer the one the name was decided
-    against, but `held`, set since by the user's /rename."""
+    """A name hands decided that the session's prompt hook held back, its transcript holding a title set since: the
+    user's /rename, which set `held`, the name the session has now (None where it could not be read to say)."""
 
     name: str
     against: str | None
@@ -49,8 +49,8 @@ class NameWithheld:
 
 @dataclass(frozen=True)
 class NameUnread:
-    """A name hands decided that the session's prompt hook held back, whose title could not be read: it may be one the
-    user set, and the name is never given over that."""
+    """A name hands decided that the session's prompt hook held back, its transcript not to be read to say whether a
+    title was set since: it may be one the user set, and the name is never given over that."""
 
     name: str
     against: str | None
@@ -58,10 +58,12 @@ class NameUnread:
 
 @dataclass(frozen=True)
 class Due:
-    """A name hands decided for a session, waiting for its next prompt, and the name Claude Code held as it was decided."""
+    """A name hands decided for a session, waiting for its next prompt, the name Claude Code held as it was decided, and
+    how far the transcript was read to say so: with the name, which decision a prompt hook took."""
 
     name: str
     against: str | None
+    through: int
 
 
 class Decided(Protocol):
@@ -102,7 +104,7 @@ class Names(Naming, Decided):
     def rename(self, session: SessionId, name: str, against: Held) -> None:
         """Give the session this name at its next prompt, unless its transcript names a title set past where `against`,
         the name Claude Code held, was read; a later decision replaces one not yet given."""
-        self._due[session] = Due(name, against.name)
+        self._due[session] = Due(name, against.name, against.through)
         offer_title(self._spool, session, name_output(name), against.through)
 
     @override
@@ -119,8 +121,9 @@ class Names(Naming, Decided):
 
     @override
     async def taken(self, session: SessionId, transcript: Path, title: TitleTaken) -> None:
-        """The session's prompt hook took the name left for it, and gave it or held it back: that name waits no more, and
-        the prompt's event says which. A name decided after the hook took its file is left, and waits on."""
+        """The session's prompt hook took the decision left for it, and gave it or held it back, as its record says: that
+        decision waits no more, and the prompt's event says what came of it. A decision made after the hook took its
+        file is another, and waits on."""
         try:
             name = Payload(Payload(title.output).mapping("hookSpecificOutput")).text("sessionTitle")
         except Rejected as error:
@@ -129,21 +132,28 @@ class Names(Naming, Decided):
             return
         due = self._due.get(session)
         against = None if due is None else due.against
-        if due is not None and due.name == name:
+        # The decision it took is the one due by its name and count; one whose count the hook could not read, which only a
+        # hands that is wrong leaves, by its name alone.
+        if due is not None and due.name == name and title.through in (due.through, None):
             del self._due[session]
         match title:
             case TitleGiven():
                 annotate(name=NameGiven(name))
-            case TitleWithheld():
+            case TitleRenamed():
+                # What the user named it, for the event alone: the hook decided, from the same transcript.
                 try:
                     held = await asyncio.to_thread(session_name, transcript)
                 except Rejected as error:
-                    annotate(name=NameUnread(name, against))
+                    held = None
                     fail(
-                        f"the prompt hook of session {session} held {name!r} back over a title that cannot be read: {error}"
+                        f"the prompt hook of session {session} held {name!r} back over a /rename that cannot be read: {error}"
                     )
-                    return
                 annotate(name=NameWithheld(name, against, held))
+            case TitleUnreadable():
+                annotate(name=NameUnread(name, against))
+                fail(
+                    f"the prompt hook of session {session} held {name!r} back, its transcript not to be read to say whether it was renamed"
+                )
 
 
 def name_output(name: str) -> Mapping[str, object]:

@@ -16,6 +16,7 @@ from hands.core.events import Located, StatusReported
 from hands.core.session import Membership, Opened, PromptId, Session, SessionId, Told, Unreported
 from hands.core.status import Busy, Report, Stamp
 from hands.sessions.audit import Entry
+from hands.sessions.hearing import SpoolHeard
 from hands.sessions.home import Home
 from hands.sessions.liveness import sweep
 from hands.sessions.membership import read_membership, write_membership
@@ -375,6 +376,48 @@ async def test_a_permission_request_from_before_hands_started_is_left_to_its_dia
         assert [listing.session.dialogs for listing in sessions.live()] == []
 
 
+async def test_a_permission_request_hands_cannot_take_is_let_go_as_it_is_heard(
+    tmp_path: Path, sessions: Sessions
+) -> None:
+    home = Home(tmp_path)
+    recorded: list[Entry] = []
+    async with listening(home, sessions, record=recorded.append) as heard:
+        # A payload whose session id hands would refuse, which the script spools apart, its FIFO beside it.
+        waiting = await heard.hook({**ASK, "session_id": "has_underscore"})
+        assert waiting is not None
+        # Its hook prints nothing, so its dialog stands, as for a request from before hands started.
+        assert await waiting.printed() == ""
+    [event] = [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "hook"]
+    assert (event.outcome, event.facts["let_go"]) == ("failed", True)
+    assert sessions.live() == []
+
+
+async def test_a_second_hands_hearing_the_same_spool_is_refused(tmp_path: Path, sessions: Sessions) -> None:
+    home = Home(tmp_path)
+    async with listening(home, sessions):
+        with pytest.raises(SpoolHeard):
+            async with listening(home, new_sessions(clock=VirtualClock())):
+                pass
+
+
+async def test_a_session_s_file_pruned_while_hands_hears_it_is_said(tmp_path: Path, sessions: Sessions) -> None:
+    home = Home(tmp_path)
+    recorded: list[Entry] = []
+    pruned = asyncio.Event()
+
+    def record(entry: Entry) -> None:
+        recorded.append(entry)
+        if isinstance(entry, WideEvent) and entry.event == "spool.pruned":
+            pruned.set()
+
+    async with listening(home, sessions, record=record) as heard:
+        await heard.hook(START)
+        (home.spool / f"{SID}.jsonl").unlink()
+        await pruned.wait()
+    [event] = [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "spool.pruned"]
+    assert event.facts["file"] == str(home.spool / f"{SID}.jsonl")
+
+
 async def test_a_permission_request_whose_hook_has_gone_while_hands_was_down_is_passed(
     tmp_path: Path, sessions: Sessions
 ) -> None:
@@ -411,7 +454,7 @@ async def test_a_finished_turn_has_its_session_named_and_the_name_is_left_for_th
         assert (through, json.loads(offered)) == ("0", NAMED)
         # The prompt's hook takes it, as the script moves it away and prints it, and its record says so.
         title(home.spool, SID).unlink()
-        await heard.hook({**PROMPT, "prompt_id": "p2"}, title={"given": NAMED})
+        await heard.hook({**PROMPT, "prompt_id": "p2"}, title={"given": NAMED, "through": 0})
         assert names.pending(SID) is None
         await heard.hook({**PROMPT, "prompt_id": "p3"})
     prompts = [facts for _, _, facts in hooks(recorded) if facts["hook"] == "UserPromptSubmit"]
@@ -446,17 +489,21 @@ async def test_a_name_the_prompt_held_back_over_a_rename_since_waits_no_more_and
     transcript = tmp_path / "t.jsonl"
     # The user gave the session a name with /rename after hands decided its own against the session having none.
     _ = transcript.write_text('{"type":"custom-title","customTitle":"my thing","sessionId":"s"}\n')
-    names, prompt = await prompt_taking({"withheld": NAMED}, transcript, tmp_path)
+    names, prompt = await prompt_taking({"renamed": NAMED, "through": 0}, transcript, tmp_path)
     assert (prompt.outcome, prompt.facts["name"]) == ("ok", NameWithheld("naming fix", None, "my thing"))
     assert names.pending(SID) is None
 
 
-async def test_a_name_the_prompt_held_back_over_a_title_that_cannot_be_read_says_so(tmp_path: Path) -> None:
-    # A directory where the transcript should be: reading the session's title fails.
-    names, prompt = await prompt_taking({"withheld": NAMED}, tmp_path, tmp_path)
+@pytest.mark.parametrize("through", [0, None], ids=["counted", "uncounted"])
+async def test_a_name_the_prompt_held_back_over_a_transcript_it_could_not_read_says_so(
+    tmp_path: Path, through: int | None
+) -> None:
+    transcript = tmp_path / "t.jsonl"
+    _ = transcript.write_text("")
+    names, prompt = await prompt_taking({"unreadable": NAMED, "through": through}, transcript, tmp_path)
     assert (prompt.outcome, prompt.facts["name"]) == ("failed", NameUnread("naming fix", None))
     assert prompt.error is not None
-    assert prompt.error.startswith(f"the prompt hook of session {SID} held 'naming fix' back over a title")
+    assert prompt.error.startswith(f"the prompt hook of session {SID} held 'naming fix' back, its transcript not")
     assert names.pending(SID) is None
 
 
@@ -467,10 +514,10 @@ async def test_a_name_decided_after_the_prompt_took_the_last_one_waits_on(tmp_pa
     async with listening(home, registry, names=names) as heard:
         await heard.hook(START)
         names.rename(SID, "naming fix", Held(None, 0))
-        # The prompt's hook took "naming fix"; before its record is heard, hands decides again.
-        names.rename(SID, "billing work", Held(None, 0))
-        await heard.hook(PROMPT, title={"given": NAMED})
-        assert names.pending(SID) == Due("billing work", None)
+        # The prompt's hook took "naming fix"; before its record is heard, hands decides it again, the transcript longer.
+        names.rename(SID, "naming fix", Held(None, 40))
+        await heard.hook(PROMPT, title={"given": NAMED, "through": 0})
+        assert names.pending(SID) == Due("naming fix", None, 40)
         assert title(home.spool, SID).exists()
 
 

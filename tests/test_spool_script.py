@@ -6,7 +6,8 @@ import fcntl
 import json
 import os
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -17,17 +18,18 @@ from hands.sessions.home import Home
 from hands.sessions.hookconfig import OVERVIEW
 from hands.sessions.payload import Rejected
 from hands.sessions.spool import (
+    HEARING,
     KEPT_DAYS,
     UNNAMED,
     Heard,
     TitleGiven,
-    TitleWithheld,
+    TitleRenamed,
+    TitleUnreadable,
     Unheard,
     answer,
     offer_title,
     parse_record,
     title,
-    whole_lines,
 )
 from hands.sessions.spoolreader import DirectoryChanges
 
@@ -70,9 +72,25 @@ async def run(home: Home, payload: Mapping[str, object], given: Mapping[str, str
     return process.returncode, stdout.decode(), stderr.decode()
 
 
+def lines(path: Path) -> list[bytes]:
+    """The lines of a spool file, but the empty ones the script writes between records."""
+    return [line for line in path.read_bytes().split(b"\n") if line]
+
+
 def records(home: Home, session: str = SID) -> list[Heard | Unheard]:
-    lines, _ = whole_lines((home.spool / f"{session}.jsonl").read_bytes())
-    return [parse_record(home.spool, line) for line, _ in lines]
+    return [parse_record(home.spool, line) for line in lines(home.spool / f"{session}.jsonl")]
+
+
+@contextmanager
+def hands_hearing(home: Home) -> Generator[None]:
+    """A hands hearing the spool, as far as a hook can tell: the lock on its hearing file held, as hands holds it."""
+    home.spool.mkdir(parents=True, exist_ok=True)
+    held = os.open(home.spool / HEARING, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(held)
 
 
 @pytest.fixture
@@ -137,11 +155,16 @@ async def test_a_fritter_address_holding_a_line_break_is_no_address(home: Home) 
 NAMED = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "sessionTitle": "naming fix"}}
 
 
+# The transcript a name is decided against, and how far it was read to decide it: all of it.
+TRANSCRIPT = '{"type":"user","message":{"content":"hi"}}\n'
+DECIDED = len(TRANSCRIPT)
+
+
 def decided(home: Home, tmp_path: Path) -> dict[str, object]:
     """A prompt whose transcript is `tmp_path`/t.jsonl, a name hands decided against all of it waiting for it."""
     transcript = tmp_path / "t.jsonl"
-    _ = transcript.write_text('{"type":"user","message":{"content":"hi"}}\n')
-    offer_title(home.spool, SessionId(SID), NAMED, transcript.stat().st_size)
+    _ = transcript.write_text(TRANSCRIPT)
+    offer_title(home.spool, SessionId(SID), NAMED, DECIDED)
     return {**PROMPT, "transcript_path": str(transcript)}
 
 
@@ -153,13 +176,26 @@ async def test_a_name_left_for_the_session_is_given_at_its_next_prompt_once_and_
     assert (code, json.loads(stdout), stderr) == (0, NAMED, "")
     assert not title(home.spool, SessionId(SID)).exists()
     assert await run(home, {**prompt, "prompt_id": "p2"}) == (0, "", "")
-    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleGiven(NAMED), None]
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleGiven(NAMED, DECIDED), None]
+
+
+def written(transcript: Path, record: str) -> None:
+    """A record Claude Code wrote to the transcript after hands decided its name against it as it was."""
+    with transcript.open("a") as appended:
+        _ = appended.write(f"{record}\n")
 
 
 def renamed(transcript: Path) -> None:
     """The user's /rename, after hands decided its name against the transcript as it was."""
-    with transcript.open("a") as appended:
-        _ = appended.write('{"type":"custom-title","customTitle":"my thing","sessionId":"s"}\n')
+    written(transcript, '{"type":"custom-title","customTitle":"my thing","sessionId":"s"}')
+
+
+async def test_a_title_object_inside_another_record_is_no_rename(home: Home, tmp_path: Path) -> None:
+    prompt = decided(home, tmp_path)
+    # A tool's input that holds an object of the title record's type, nested in the record Claude Code wrote.
+    written(Path(str(prompt["transcript_path"])), '{"type":"assistant","input":{"record":{"type":"custom-title"}}}')
+    code, stdout, _ = await run(home, prompt)
+    assert (code, json.loads(stdout)) == (0, NAMED)
 
 
 async def test_a_name_left_for_the_session_is_held_back_over_a_rename_made_since(home: Home, tmp_path: Path) -> None:
@@ -167,13 +203,24 @@ async def test_a_name_left_for_the_session_is_held_back_over_a_rename_made_since
     renamed(Path(str(prompt["transcript_path"])))
     assert await run(home, prompt) == (0, "", "")
     assert not title(home.spool, SessionId(SID)).exists()
-    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleWithheld(NAMED)]
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleRenamed(NAMED, DECIDED)]
 
 
 async def test_a_name_left_for_the_session_is_held_back_where_its_transcript_cannot_be_read(home: Home) -> None:
     offer_title(home.spool, SessionId(SID), NAMED, 0)
     assert await run(home, PROMPT) == (0, "", "")
-    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleWithheld(NAMED)]
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleUnreadable(NAMED, 0)]
+
+
+async def test_a_name_left_for_the_session_is_held_back_where_its_transcript_is_shorter_than_was_read(
+    home: Home, tmp_path: Path
+) -> None:
+    prompt = decided(home, tmp_path)
+    offer_title(home.spool, SessionId(SID), NAMED, DECIDED + 1)
+    assert await run(home, prompt) == (0, "", "")
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [
+        TitleUnreadable(NAMED, DECIDED + 1)
+    ]
 
 
 async def test_a_relative_home_spools_nothing_and_makes_nothing_where_the_session_works(tmp_path: Path) -> None:
@@ -197,13 +244,22 @@ async def test_a_home_named_from_the_user_s_home_is_found_there(tmp_path: Path) 
     assert [path.name for path in home.spool.iterdir()] == [f"{SID}.jsonl"]
 
 
+async def test_a_permission_request_with_no_hands_hearing_waits_on_nothing(home: Home) -> None:
+    assert await run(home, ASK) == (0, "", "")
+    [record] = records(home)
+    assert isinstance(record, Heard)
+    assert record.reply is None
+    assert list(home.spool.glob("*.reply")) == []
+
+
 async def test_a_permission_request_waits_for_hands_answer_and_prints_it(home: Home) -> None:
-    process = await started(home, ASK)
-    reply = await spooled_reply(home)
-    assert answer(
-        reply, {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
-    )
-    stdout, stderr = await process.communicate()
+    with hands_hearing(home):
+        process = await started(home, ASK)
+        reply = await spooled_reply(home)
+        assert answer(
+            reply, {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
+        )
+        stdout, stderr = await process.communicate()
     assert (process.returncode, json.loads(stdout), stderr) == (
         0,
         {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}},
@@ -213,17 +269,19 @@ async def test_a_permission_request_waits_for_hands_answer_and_prints_it(home: H
 
 
 async def test_a_permission_request_hands_lets_go_prints_nothing_and_the_dialog_stands(home: Home) -> None:
-    process = await started(home, ASK)
-    assert answer(await spooled_reply(home), None)
-    assert await process.communicate() == (b"", b"")
+    with hands_hearing(home):
+        process = await started(home, ASK)
+        assert answer(await spooled_reply(home), None)
+        assert await process.communicate() == (b"", b"")
     assert process.returncode == 0
 
 
 async def test_a_permission_request_killed_while_it_waits_says_so_and_leaves_nothing_behind(home: Home) -> None:
-    process = await started(home, ASK)
-    reply = await spooled_reply(home)
-    process.terminate()
-    assert await process.communicate() == (b"", b"")
+    with hands_hearing(home):
+        process = await started(home, ASK)
+        reply = await spooled_reply(home)
+        process.terminate()
+        assert await process.communicate() == (b"", b"")
     assert records(home)[-1] == Unheard(reply)
     assert not reply.exists()
     assert not answer(reply, None)
@@ -250,7 +308,7 @@ async def test_two_hooks_appending_at_once_never_interleave(home: Home) -> None:
     await asyncio.to_thread(home.spool.mkdir, parents=True)
     events = home.spool / f"{SID}.jsonl"
     mine = json.dumps(
-        {"pid": 1, "fritter": None, "reply": None, "given": None, "hook": {**PROMPT, "prompt": "y" * 9000}}
+        {"pid": 1, "fritter": None, "reply": None, "title": None, "hook": {**PROMPT, "prompt": "y" * 9000}}
     )
     held = os.open(events, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
     changes = DirectoryChanges(home.spool)
@@ -278,21 +336,23 @@ async def test_a_line_a_killed_hook_left_torn_stays_one_bad_line_and_the_next_re
     events = home.spool / f"{SID}.jsonl"
     await asyncio.to_thread(events.write_text, '\n{"pid": 1, "hook": {"session_id"')
     assert await run(home, PROMPT) == (0, "", "")
-    lines, _ = whole_lines(events.read_bytes())
+    torn, whole = lines(events)
     with pytest.raises(Rejected):
-        _ = parse_record(home.spool, lines[0][0])
-    assert isinstance(parse_record(home.spool, lines[1][0]), Heard)
+        _ = parse_record(home.spool, torn)
+    assert isinstance(parse_record(home.spool, whole), Heard)
 
 
 async def test_a_start_prunes_what_has_gone_a_week_unwritten(home: Home) -> None:
     await asyncio.to_thread(home.spool.mkdir, parents=True)
-    old, recent = home.spool / "old.jsonl", home.spool / "recent.jsonl"
-    for path in (old, recent):
+    old, recent, hearing = home.spool / "old.jsonl", home.spool / "recent.jsonl", home.spool / HEARING
+    for path in (old, recent, hearing):
         await asyncio.to_thread(path.write_text, "")
     week = (KEPT_DAYS + 1) * 86400
-    os.utime(old, (os.stat(old).st_mtime - week, os.stat(old).st_mtime - week))
+    for path in (old, hearing):
+        os.utime(path, (os.stat(path).st_mtime - week, os.stat(path).st_mtime - week))
     assert await run(home, START) == (0, STARTED, "")
-    assert sorted(path.name for path in home.spool.iterdir()) == sorted(["recent.jsonl", f"{SID}.jsonl"])
+    # The hearing file a hands may hold for longer than a week is kept, however long unwritten.
+    assert sorted(path.name for path in home.spool.iterdir()) == sorted([HEARING, "recent.jsonl", f"{SID}.jsonl"])
 
 
 TAP = "http://127.0.0.1:40000"

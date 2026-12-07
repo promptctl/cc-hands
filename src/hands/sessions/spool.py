@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from hands.core.session import SessionId
+from hands.sessions.appended import Position
 from hands.sessions.files import replace_whole
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import Pid, parse_pid
@@ -29,8 +30,12 @@ EVENTS = ".jsonl"
 REPLIES = ".reply"
 TITLE = ".title"
 READ = ".read"
-# A record staged before it is appended: the script's own, hidden, and never read here.
+# A record staged before it is appended, and a name taken for a prompt: the script's own, hidden, never read here.
 STAGED = ".line"
+TAKING = ".taking"
+# The file every hands hearing the spool holds an exclusive lock on for as long as it hears it: what a PermissionRequest
+# hook asks whether anything will answer it (hands.sessions.hearing). Never pruned.
+HEARING = ".hearing"
 # The file of a hook whose payload names no session id: no session's file can have its name, as no id holds an
 # underscore (hands.sessions.payload.SESSION_ID_CHARACTERS), and each of its records is reported as naming no session.
 UNNAMED = "_unnamed"
@@ -47,29 +52,46 @@ FRITTER = "fritter"
 REPLY = "reply"
 TITLE_TAKEN = "title"
 HOOK = "hook"
-# What a prompt hook did with the name it took: printed it, or held it back, the transcript naming a title set since.
+# What a prompt hook did with the name it took, beside the name's output, and where its transcript was read to as it
+# was decided (THROUGH): printed it; held it back, the transcript holding a title set past there; or held it back, the
+# transcript not to be read to say.
 GIVEN = "given"
-WITHHELD = "withheld"
+RENAMED = "renamed"
+UNREADABLE = "unreadable"
+THROUGH = "through"
 # The one field of the record a PermissionRequest hook writes as it is killed waiting.
 UNHEARD = "unheard"
 
 
 @dataclass(frozen=True)
 class TitleGiven:
-    """A name hands left for a prompt, printed by its hook: Claude Code sets it as the session's title."""
+    """A name hands left for a prompt, decided against the transcript read through `through`, printed by its hook: Claude
+    Code sets it as the session's title."""
 
     output: Mapping[str, object]
+    through: int
 
 
 @dataclass(frozen=True)
-class TitleWithheld:
-    """A name hands left for a prompt, held back by its hook: the transcript names a title set after hands decided it,
-    by the user's /rename, or could not be read."""
+class TitleRenamed:
+    """A name hands left for a prompt, held back by its hook: the transcript holds a title set past `through`, where it
+    was read as the name was decided, by the user's /rename."""
 
     output: Mapping[str, object]
+    through: int
 
 
-type TitleTaken = TitleGiven | TitleWithheld
+@dataclass(frozen=True)
+class TitleUnreadable:
+    """A name hands left for a prompt, held back by its hook: the transcript could not be read to say whether a title was
+    set since, or the name came with no count of how far it was read (`through` None), and the name is never given over
+    one the user may have set."""
+
+    output: Mapping[str, object]
+    through: int | None
+
+
+type TitleTaken = TitleGiven | TitleRenamed | TitleUnreadable
 
 
 @dataclass(frozen=True)
@@ -98,10 +120,6 @@ class Unheard:
 type Spooled = Heard | Unheard
 
 
-def events(spool: Path, session: str) -> Path:
-    return spool / f"{session}{EVENTS}"
-
-
 def title(spool: Path, session: SessionId) -> Path:
     return spool / f"{session}{TITLE}"
 
@@ -128,13 +146,16 @@ def parse_record(spool: Path, line: bytes) -> Spooled:
 
 
 def _title_taken(taken: Payload) -> TitleTaken:
+    whose = f"a record's {TITLE_TAKEN}"
     match taken.fields:
         case {"given": object() as output}:
-            return TitleGiven(Payload.of(output, f"a record's {TITLE_TAKEN}").fields)
-        case {"withheld": object() as output}:
-            return TitleWithheld(Payload.of(output, f"a record's {TITLE_TAKEN}").fields)
+            return TitleGiven(Payload.of(output, whose).fields, taken.integer(THROUGH))
+        case {"renamed": object() as output}:
+            return TitleRenamed(Payload.of(output, whose).fields, taken.integer(THROUGH))
+        case {"unreadable": object() as output}:
+            return TitleUnreadable(Payload.of(output, whose).fields, taken.optional_integer(THROUGH))
         case fields:
-            raise Rejected(f"a record's {TITLE_TAKEN} is neither {GIVEN} nor {WITHHELD}: {dict(fields)!r}")
+            raise Rejected(f"{whose} is none of {GIVEN}, {RENAMED} or {UNREADABLE}: {dict(fields)!r}")
 
 
 def _reply(spool: Path, name: str) -> Path:
@@ -142,18 +163,6 @@ def _reply(spool: Path, name: str) -> Path:
     if "/" in name or not name.endswith(REPLIES):
         raise Rejected(f"a record names {name!r} as its reply, which is no FIFO in the spool")
     return spool / name
-
-
-def whole_lines(data: bytes) -> tuple[list[tuple[bytes, int]], int]:
-    """The lines of `data` that are whole, each with where in `data` it ends, and how many bytes they take: a last line
-    with no newline yet is still being appended. The blank lines the script writes between records are none."""
-    lines: list[tuple[bytes, int]] = []
-    start = 0
-    while (newline := data.find(b"\n", start)) >= 0:
-        if newline > start:
-            lines.append((data[start:newline], newline + 1))
-        start = newline + 1
-    return lines, start
 
 
 def answer(reply: Path, output: Mapping[str, object] | None) -> bool:
@@ -182,29 +191,29 @@ def answer(reply: Path, output: Mapping[str, object] | None) -> bool:
     return True
 
 
-@dataclass(frozen=True)
-class Position:
-    """How far hands has read a session's file: which file, by its inode, since a pruned file begun again by its
-    session's next hook is another, and how many bytes of it."""
-
-    inode: int
-    offset: int
-
-
-def read_position(spool: Path, session: str) -> Position | None:
-    """Where hands left off in the session's file, None for a file it never read. Raises Rejected for a record of it that
-    does not parse."""
+def read_position(spool: Path, session: str) -> Position:
+    """Where hands left off in the session's file: its start, for a file it never read. Raises Rejected for a record of it
+    that does not parse."""
     try:
         raw = (spool / f"{session}{READ}").read_bytes()
     except FileNotFoundError:
-        return None
+        return Position()
     record = Payload.parse(raw)
-    return Position(record.integer("inode"), record.integer("offset"))
+    return Position(record.integer("offset"), (record.integer("device"), record.integer("inode")))
 
 
 def write_position(spool: Path, session: str, position: Position) -> None:
-    # [LAW:no-ambient-temporal-coupling] replaced whole, so it is never read half written.
-    replace_whole(spool / f"{session}{READ}", json.dumps({"inode": position.inode, "offset": position.offset}), _OWN)
+    """Where hands has read the session's file to. A position bound to no file yet is the start of any, and is not kept."""
+    match position.file:
+        case None:
+            pass
+        case (device, inode):
+            # [LAW:no-ambient-temporal-coupling] replaced whole, so it is never read half written.
+            replace_whole(
+                spool / f"{session}{READ}",
+                json.dumps({"offset": position.offset, "device": device, "inode": inode}),
+                _OWN,
+            )
 
 
 def offer_title(spool: Path, session: SessionId, output: Mapping[str, object], through: int) -> None:

@@ -12,19 +12,19 @@ from typing import override
 import pytest
 
 from hands.core.session import SessionId
+from hands.sessions.appended import Position
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import Pid
 from hands.sessions.spool import (
     Heard,
-    Position,
     TitleGiven,
-    TitleWithheld,
+    TitleRenamed,
+    TitleUnreadable,
     Unheard,
     answer,
     offer_title,
     parse_record,
     title,
-    whole_lines,
     withdraw_titles,
     write_position,
 )
@@ -64,7 +64,9 @@ class Following:
         self.changes = Woken()
         self.past: list[object] = []
         self.live: list[object] = []
+        self.ended: list[str] = []
         self._heard = asyncio.Event()
+        self._ended = asyncio.Event()
 
     def fold(self, read: Read, _at: float) -> None:
         self.past.append(_number(read))
@@ -72,6 +74,13 @@ class Following:
     async def hear(self, read: Read, _at: float) -> None:
         self.live.append(_number(read))
         self._heard.set()
+
+    def end(self, path: Path) -> None:
+        self.ended.append(path.name)
+        self._ended.set()
+
+    async def gone(self) -> None:
+        await self._ended.wait()
 
     def append(self, data: bytes, session: str = SID) -> None:
         with (self.spool / f"{session}.jsonl").open("ab") as events:
@@ -98,7 +107,9 @@ def _number(read: Read) -> object:
 async def following(spool: Path) -> AsyncGenerator[Following]:
     await asyncio.to_thread(spool.mkdir, exist_ok=True)
     reading = Following(spool)
-    task = asyncio.create_task(follow(spool, reading.changes, await catch_up(spool, reading.fold), reading.hear))
+    task = asyncio.create_task(
+        follow(spool, reading.changes, await catch_up(spool, reading.fold), reading.hear, reading.end)
+    )
     try:
         yield reading
     finally:
@@ -153,16 +164,18 @@ async def test_each_session_is_heard_in_its_own_order_beside_the_others(tmp_path
     assert [n for n in reading.live if isinstance(n, int) and n >= 10] == [10, 11]
 
 
-async def test_a_pruned_file_begun_again_by_its_session_is_read_from_its_start(tmp_path: Path) -> None:
+async def test_a_pruned_file_is_said_gone_and_begun_again_by_its_session_is_read_from_its_start(tmp_path: Path) -> None:
     async with following(tmp_path) as reading:
         reading.append(record(1) + record(2))
         await reading.heard(2)
-        # The script pruned it, a week unwritten, and the session's next hook began it again.
+        # The script pruned it, a week unwritten.
         (tmp_path / f"{SID}.jsonl").unlink()
         reading.changes.wake()
+        await reading.gone()
+        # The session's next hook began it again.
         reading.append(record(3))
         await reading.heard(3)
-    assert reading.live == [1, 2, 3]
+    assert (reading.live, reading.ended) == ([1, 2, 3], [f"{SID}.jsonl"])
 
 
 async def test_a_line_that_is_no_record_is_handed_on_as_torn_and_the_next_is_read(tmp_path: Path) -> None:
@@ -185,8 +198,9 @@ async def test_a_position_that_cannot_be_read_is_folded_as_torn_and_the_file_rea
 async def test_a_file_shorter_than_what_was_read_of_it_ends_the_reading_with_why(tmp_path: Path) -> None:
     events = tmp_path / f"{SID}.jsonl"
     _ = events.write_bytes(record(1))
-    write_position(tmp_path, SID, Position(events.stat().st_ino, 500))
-    with pytest.raises(ValueError, match="shorter than the 500 hands read of it"):
+    found = events.stat()
+    write_position(tmp_path, SID, Position(500, (found.st_dev, found.st_ino)))
+    with pytest.raises(ValueError, match="shorter than the 500 bytes hands read of it"):
         _ = await catch_up(tmp_path, lambda _read, _at: None)
 
 
@@ -195,7 +209,7 @@ async def test_a_reader_that_fails_ends_the_follower_with_its_error(tmp_path: Pa
         raise RuntimeError("the hearing broke")
 
     changes = Woken()
-    task = asyncio.create_task(follow(tmp_path, changes, {}, fails))
+    task = asyncio.create_task(follow(tmp_path, changes, {}, fails, lambda _path: None))
     await asyncio.to_thread((tmp_path / f"{SID}.jsonl").write_bytes, record(1))
     changes.wake()
     with pytest.raises(RuntimeError, match="the hearing broke"):
@@ -207,7 +221,7 @@ async def test_a_spool_directory_removed_while_it_is_read_ends_the_reading(tmp_p
     spool.mkdir()
     changes = DirectoryChanges(spool)
     try:
-        task = asyncio.create_task(follow(spool, changes, {}, Following(spool).hear))
+        task = asyncio.create_task(follow(spool, changes, {}, Following(spool).hear, lambda _path: None))
         spool.rmdir()
         with pytest.raises(SpoolGone):
             await task
@@ -226,23 +240,30 @@ async def test_the_directory_is_heard_to_change_as_a_record_s_staged_file_is_rem
         changes.close()
 
 
-def test_whole_lines_are_those_with_their_newline_and_blank_ones_are_none() -> None:
-    assert whole_lines(b"\na\n\nb\nc") == ([(b"a", 3), (b"b", 6)], 6)
-    assert whole_lines(b"") == ([], 0)
-
-
 def test_a_record_names_its_hook_s_process_fritter_reply_and_what_it_did_with_a_name(tmp_path: Path) -> None:
     named = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "sessionTitle": "x"}}
     line = json.dumps(
-        {"pid": 4242, "fritter": "/tmp/f.sock", "reply": f"{SID}.7.reply", "title": {"given": named}, "hook": {"a": 1}}
+        {
+            "pid": 4242,
+            "fritter": "/tmp/f.sock",
+            "reply": f"{SID}.7.reply",
+            "title": {"given": named, "through": 9},
+            "hook": {"a": 1},
+        }
     )
     assert parse_record(tmp_path, line.encode()) == Heard(
-        Pid(4242), Path("/tmp/f.sock"), tmp_path / f"{SID}.7.reply", TitleGiven(named), Payload({"a": 1})
+        Pid(4242), Path("/tmp/f.sock"), tmp_path / f"{SID}.7.reply", TitleGiven(named, 9), Payload({"a": 1})
     )
-    withheld = json.dumps({"pid": 4242, "fritter": None, "reply": None, "title": {"withheld": named}, "hook": {}})
-    parsed = parse_record(tmp_path, withheld.encode())
-    assert isinstance(parsed, Heard)
-    assert parsed.title == TitleWithheld(named)
+    for taken, outcome in (
+        ({"renamed": named, "through": 9}, TitleRenamed(named, 9)),
+        ({"unreadable": named, "through": 9}, TitleUnreadable(named, 9)),
+        ({"unreadable": named, "through": None}, TitleUnreadable(named, None)),
+    ):
+        parsed = parse_record(
+            tmp_path, json.dumps({"pid": 1, "fritter": None, "reply": None, "title": taken, "hook": {}}).encode()
+        )
+        assert isinstance(parsed, Heard)
+        assert parsed.title == outcome
     assert parse_record(tmp_path, b'{"unheard": "s.7.reply"}') == Unheard(tmp_path / "s.7.reply")
 
 
