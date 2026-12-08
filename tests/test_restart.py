@@ -93,7 +93,8 @@ def test_a_restart_asked_through_the_plugin_brings_the_daemon_back_with_its_sess
     tmp_path: Path, session: Membership
 ) -> None:
     home = Home(tmp_path / "home")
-    write_membership(home, session)
+    # Written now, by the real clock its real process started on: after it started, so it is the one the file names.
+    write_membership(home, session, time.time())
     before_start = datetime.now(UTC)
     daemon = standin(home)
     try:
@@ -147,7 +148,8 @@ def test_an_edit_to_the_settings_brings_the_daemon_back_on_them_with_its_session
     tmp_path: Path, session: Membership
 ) -> None:
     home = Home(tmp_path / "home")
-    write_membership(home, session)
+    # Written now, by the real clock its real process started on: after it started, so it is the one the file names.
+    write_membership(home, session, time.time())
     before_start = datetime.now(UTC)
     daemon = standin(home)
     try:

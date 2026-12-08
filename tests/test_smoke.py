@@ -290,11 +290,11 @@ def test_the_smoke_session_is_the_one_that_joined_under_its_process(tmp_path: Pa
         ),
         (
             {"hasCompletedOnboarding": True, "projects": {"{folder}": {"hasTrustDialogAccepted": True}}},
-            "no hook of its wrote a membership to {memberships}",
+            "hands kept no membership for it in {memberships} from what its hooks spooled in {spool}",
         ),
         (
             {"hasCompletedOnboarding": True, "projects": []},
-            "no hook of its wrote a membership to {memberships}; whether Claude Code is at one of its first screens could not be told: {state} unreadable: its projects should be a JSON object, got list",
+            "hands kept no membership for it in {memberships} from what its hooks spooled in {spool}; whether Claude Code is at one of its first screens could not be told: {state} unreadable: its projects should be a JSON object, got list",
         ),
     ],
 )
@@ -328,7 +328,7 @@ async def test_a_smoke_session_that_never_joins_is_said_with_the_first_screen_cl
     waited = f"`claude` started in {folder} never joined hands in {JOIN_SECONDS:.0f}s"
     assert (missed.value.stage, missed.value.why) == (
         "joined",
-        f"{waited}: {why.format(folder=folder, state=held, memberships=home.memberships)}",
+        f"{waited}: {why.format(folder=folder, state=held, memberships=home.memberships, spool=home.spool)}",
     )
 
 

@@ -3,7 +3,7 @@ the proxy trusts itself as it reaches the world.
 
 A client that reaches the API with the proxy as its HTTPS proxy opens TLS to the API's host through it, and the proxy
 ends that TLS itself, with a certificate for the host signed by an authority it made as it started. The authority's key
-is never written anywhere: it lives and dies with the proxy, as fritter's tap's does (fritter/intercept). What hands'
+is never written anywhere: it lives and dies with the proxy. What hands'
 own environment trusts beside the system's authorities, its NODE_EXTRA_CA_CERTS, the client trusts too, and so does the
 proxy, on every connection it makes onward.
 """
@@ -23,7 +23,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from hands.clock import Clock
 from hands.sessions.files import replace_whole
-from hands.sessions.untap import TRUST
+from hands.sessions.proxyenv import TRUST
 
 # The one HTTP the proxy serves, so the only one a client may speak inside the TLS it ends.
 ALPN = "http/1.1"
@@ -55,7 +55,7 @@ class Authority:
 
 
 def mint(host: str, clock: Clock) -> Authority:
-    """An authority valid from an hour before now for a year, as fritter's tap's is, and a certificate for `host`
+    """An authority valid from an hour before now for a year (`_EARLY`, `_LASTING`), and a certificate for `host`
     under it; raises Uninterceptable when the leaf cannot be loaded for the TLS it answers.
 
     [LAW:effects-at-boundaries] exception: the keys are the operating system's randomness, drawn by cryptography and
@@ -117,7 +117,8 @@ def mint(host: str, clock: Clock) -> Authority:
     return Authority(host, root, answer)
 
 
-# How long the authority, and the leaf it signs, are valid, from an hour before they are made: as fritter's tap's are.
+# How long the authority, and the leaf it signs, are valid: from an hour before they are made, so a client whose clock runs
+# behind hands' still finds them valid, for a year, longer than any one hands runs, which mints its own at each start.
 _EARLY = datetime.timedelta(hours=1)
 _LASTING = datetime.timedelta(days=365)
 

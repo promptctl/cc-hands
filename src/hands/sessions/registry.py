@@ -42,7 +42,6 @@ from hands.core.effects import (
     Type,
     Typed,
     Unbaselined,
-    Unclosed,
     Unfiled,
     Unmatched,
     Unregistered,
@@ -81,8 +80,7 @@ from hands.core.tmux import Keyboard, NotInTmux, PaneUnread
 from hands.sessions import wide
 from hands.sessions.audit import Record, Typing, TypingConfirmed, TypingFailed, TypingUnconfirmed
 from hands.sessions.delta import Changes, NoChanges
-from hands.sessions.hookconfig import STOP_HOLD_SECONDS
-from hands.sessions.names import Names
+from hands.sessions.names import Decided, Unnamed
 from hands.sessions.terminals import Unconfirmed, Untyped
 from hands.sessions.transcript import Titles
 from hands.sessions.wide import Begun, annotate, begun, continuing, count, here, since, unit
@@ -126,6 +124,14 @@ class Listing[S: Known]:
     name: str | None  # the session's name as it stands (Names.current), absent until it has one
 
 
+# [LAW:single-enforcer] how long a Stop is waited on for the transcript to say whose Stop it is: past the second the
+# reducer waits for that record (UNTOLD), and a tail read after it. Past this the Stop tells its turn once decided.
+STOP_HOLD_SECONDS = 1.5
+
+# The names of a registry whose sessions hands decides none for: each is listed by the name Claude Code holds.
+NONE_DECIDED: Decided = Unnamed()
+
+
 class Sessions:
     """Applies events, draft and keyboard requests, and answers to waiting sessions through the core, performs their effects, and answers who is running."""
 
@@ -138,7 +144,7 @@ class Sessions:
         keyboards: Callable[[Sequence[int]], Awaitable[list[Keyboard]]],
         changes: Changes | None = None,
         stop_hold: float = STOP_HOLD_SECONDS,
-        names: Names | None = None,
+        names: Decided = NONE_DECIDED,
         story_sink: Callable[[Story], None] | None = None,
         heard_sink: Callable[[Heard], None] | None = None,
         submitted_sink: Callable[[Submitted], None] = lambda _submitted: None,
@@ -162,7 +168,7 @@ class Sessions:
         self._keyboards = keyboards
         # The names hands decided and has not yet given, which every listing names its session by. A daemon given none
         # has decided none.
-        self._names = names or Names()
+        self._names = names
         # The name each session's transcript holds, read on from where it was last read, so a listing reads no transcript
         # whole but the first time.
         self._titles = Titles()
@@ -306,9 +312,10 @@ class Sessions:
         """Apply a Stop, and return once the reducer has decided whose it is, or once the hold has passed without that,
         saying which.
 
-        Claude Code waits on the hook meanwhile, so what deciding it calls for, a comparison and the baseline of a turn
-        queued behind it, is done before Claude Code goes on [LAW:no-ambient-temporal-coupling]. The hold is the one
-        bound on that wait, whatever the transcript's reading costs: past it, the hook is let go.
+        The brain's Claude Code waits on its hook meanwhile, so what deciding it calls for, a comparison and the baseline
+        of a turn queued behind it, is done before it goes on [LAW:no-ambient-temporal-coupling]; a working session's
+        spooled Stop holds only the hearing of that session's next record (hands.sessions.spoolreader). The hold is the
+        one bound on that wait, whatever the transcript's reading costs: past it, the hook is let go.
         """
         waiting = asyncio.get_running_loop().create_future()
         self._waiting[event.request] = waiting
@@ -332,7 +339,8 @@ class Sessions:
 
     def hold(self, event: PermissionRequested) -> "asyncio.Future[HookReply]":
         """Hold a permission request in the model now, as it is called, and return the future its hook is answered
-        through: resolved only by the reply the model decides for it, an answer or a withdrawal, never with an error.
+        through: resolved only by the reply the model decides for it, an answer or a withdrawal, never with an error;
+        cancelled by whoever hears that its hook is gone (hands.sessions.hearing), and by nothing else.
 
         [LAW:no-ambient-temporal-coupling] the future is registered before the event is decided, so no reply can be
         decided before there is somewhere for it to go; and the event is decided in this call, so the request is held
@@ -340,7 +348,7 @@ class Sessions:
         registry's to say, as for any event heard where nothing waits on it (`hear`)."""
         waiting: asyncio.Future[HookReply] = asyncio.get_running_loop().create_future()
         if self._released:
-            # A hook that reached the socket as shutdown began would otherwise wait with nothing left to answer it.
+            # A hook heard as shutdown began would otherwise wait with nothing left to answer it.
             waiting.set_result(Withdraw())
             return waiting
         self._waiting[event.request] = waiting
@@ -359,13 +367,14 @@ class Sessions:
         self._let_go.discard(request)
 
     async def waited(self, event: PermissionRequested, replying: "asyncio.Future[HookReply]") -> HookReply:
-        """The reply a held request's hook is answered with, waited on by the handler its hook posted to."""
+        """The reply a held request's hook is answered with, waited on by what answers its hook."""
         try:
             return await replying
         except asyncio.CancelledError:
-            # The hook's connection closed: the user answered No or Esc at the dialog, which kills the hook, or
-            # Claude Code gave up on it, or exited. No reply can reach it now, so the session stops waiting on that
-            # dialog, and a voice answer after this is told the request is gone.
+            # The hook is gone: the user answered No or Esc at the dialog, which kills the hook, or Claude Code gave
+            # up on it, or exited, as the brain's hook's connection closing or a working session's `unheard` record
+            # says. No reply can reach it now, so the session stops waiting on that dialog, and a voice answer after
+            # this is told the request is gone.
             # [LAW:no-silent-failure] a reply decided in the instant before the close was logged as sent; this says it was not.
             match replying.result() if replying.done() and not replying.cancelled() else None:
                 case None | Withdraw():
@@ -671,11 +680,6 @@ def _audited(record: AuditRecord) -> tuple[str, str]:
             return (
                 "INFO",
                 f"Stop of turn {prompt} in session {session} ended nothing: its turn was told, or no record read through it names its id",
-            )
-        case Unclosed(session=session, prompt=prompt):
-            return (
-                "INFO",
-                f"reply closing turn {prompt} in session {session} on the wire ended nothing: its turn was told, or its session is in no turn by that id",
             )
         case Holding(session=session, prompt=prompt):
             return "DEBUG", f"Stop of turn {prompt} in session {session} is held until a record names its id"

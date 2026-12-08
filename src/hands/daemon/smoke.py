@@ -39,6 +39,7 @@ from hands.core.bearer import bearer
 from hands.core.session import Membership, SessionId
 from hands.daemon.exits import Exit, Failed
 from hands.sessions import audit, child, heartbeat, waitstatus
+from hands.sessions.autoupdater import UPDATER_OFF
 from hands.sessions.child import Children, NeverStarted
 from hands.sessions.claudestate import FirstScreen, first_screen, held_at, read, state_file, unreadable, untold
 from hands.sessions.files import Unread
@@ -49,7 +50,6 @@ from hands.sessions.processes import Processes
 from hands.sessions.pseudoterminal import ClaudeCode, Pseudoterminals
 from hands.sessions.startsession import as_from_a_terminal, joined
 from hands.sessions.wide import annotate
-from hands.sessions.wrapper import EVERY_RUN
 from hands.threads import off_loop
 from hands.voice import clips, hub, mlxthread, transcription
 from hands.voice.phone import silence_message
@@ -415,7 +415,7 @@ async def _stages(smoked: Run, folder: Path, environment: Mapping[str, str]) -> 
     await asyncio.to_thread(folder.mkdir, parents=True)
     (folder / f"{smoked.word}.txt").write_text("")
     # The claude on PATH, the shim or not, is started as hands starts every claude: its auto-updater off.
-    started_with = {**as_from_a_terminal(environment), **EVERY_RUN, HOME_VARIABLE: str(home.root)}
+    started_with = {**as_from_a_terminal(environment), **UPDATER_OFF, HOME_VARIABLE: str(home.root)}
     match await smoked.pseudoterminals.start([claude], folder, started_with):
         case NeverStarted(error=error):
             raise NotReached("joined", f"{claude} could not be started: {error}")
@@ -477,7 +477,7 @@ async def _joined(
 
     def unjoined() -> str:
         waited = f"`{claude}` started in {folder} never joined hands in {JOIN_SECONDS:.0f}s"
-        unwritten = f"{waited}: no hook of its wrote a membership to {home.memberships}"
+        unwritten = f"{waited}: hands kept no membership for it in {home.memberships} from what its hooks spooled in {home.spool}"
         # Read as the deadline passes: what Claude Code's state says then, the state the session was started on, never
         # what its terminal shows.
         match state_file(started_with, folder):

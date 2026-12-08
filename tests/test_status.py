@@ -22,7 +22,7 @@ from hands.daemon import indicator
 from hands.daemon.cli import Run, launch
 from hands.daemon.starting import Ended, QuitKey, Start, Stop, keep_beating
 from hands.sessions import audit, heartbeat
-from hands.sessions.home import Home
+from hands.sessions.home import Home, default_home
 from hands.sessions.payload import Rejected
 from hands.threads import off_loop
 from hands.virtualclock import VirtualClock
@@ -445,6 +445,21 @@ def test_a_relative_hands_home_is_refused_but_never_stands_in_the_way_of_an_expl
     assert "has not run" in capsys.readouterr().out
     assert main_on_fakes(["status"], clock=SYSTEM, processes=up()) == 2
     assert "HANDS_HOME must be an absolute path, got 'relhome'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("named", "found"),
+    [("~", ""), ("~/hh", "hh"), ("~alice/hh", None)],
+    ids=["the user's home", "under it", "another user's, which the hook script cannot name"],
+)
+def test_a_hands_home_named_from_the_user_s_home_is_found_there_as_the_hook_script_finds_it(
+    named: str, found: str | None
+) -> None:
+    if found is None:
+        with pytest.raises(Rejected, match="HANDS_HOME must be an absolute path"):
+            _ = default_home({"HANDS_HOME": named})
+    else:
+        assert default_home({"HANDS_HOME": named}) == Home(Path.home() / found)
 
 
 def test_the_daemon_is_running_only_if_its_pid_is_held_by_the_process_that_started_then() -> None:

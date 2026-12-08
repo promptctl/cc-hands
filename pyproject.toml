@@ -32,9 +32,8 @@ dependencies = [
 
 [project.scripts]
 hands = "hands.daemon.cli:entry"
-# What the plugin's hooks and its attention skill run (plugin/): a console script's shebang is the interpreter hands was installed
-# with, so the plugin needs no launcher rendered for it.
-hands-shim = "hands.sessions.shim:entry"
+# What the plugin's attention skill runs (plugin/): a console script's shebang is the interpreter hands was installed with,
+# so the plugin needs no launcher rendered for it.
 hands-attention = "hands.sessions.attention:entry"
 
 [dependency-groups]

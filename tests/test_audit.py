@@ -53,7 +53,7 @@ from hands.core.front import SessionInFront
 from hands.core.permissions import Answer, NotWaiting, Permission
 from hands.core.session import Membership, PromptId, RequestId, SessionId, Told
 from hands.core.status import Busy, Report, Stamp
-from hands.core.wire import Answered, Exchanged, Garbled, MainTurn, Reached, Uncopied, Unfinished, Unkept, Unreached
+from hands.core.wire import Answered, Exchanged, Garbled, MainTurn, Reached, Unfinished, Unkept, Unreached
 from hands.daemon import cli
 from hands.sessions import audit
 from hands.sessions.audit import (
@@ -216,9 +216,8 @@ def test_a_line_is_an_error_when_it_is_a_failure_or_says_what_failed_and_nothing
         Reached(200, 0.0, 0.0, 2, Answered({"input_tokens": 3})),
         Reached(429, 0.0, 0.0, 2, Answered({"type": "error", "error": {"type": "rate_limit_error"}})),
         Reached(200, 0.0, 0.0, 2, Garbled("the stream ended early")),
-        Reached(200, 0.0, 0.0, 2, Unkept("the reply ended early: context canceled")),
+        Reached(200, 0.0, 0.0, 2, Unkept()),
         Unreached("ClientConnectorError: no route", 0.0),
-        Uncopied("the copy broke off", 0.0),
         Unfinished("RuntimeError: the client broke", 0.0),
     ):
         log.record(
@@ -248,10 +247,8 @@ def test_a_line_is_an_error_when_it_is_a_failure_or_says_what_failed_and_nothing
         ("Exchanged", "info"),
         ("Exchanged", "error"),
         ("Exchanged", "error"),
-        ("Exchanged", "error"),
     ]
-    # How a reply from elsewhere ended is on its own line, for the reply it cut.
-    assert lines(path)[6]["reply"]["body"] == {"type": "Unkept", "cut": "the reply ended early: context canceled"}
+    assert lines(path)[6]["reply"]["body"] == {"type": "Unkept"}
 
 
 def test_text_cut_mid_emoji_is_a_line_that_reads_back_as_it_was_and_whole_characters_are_written_as_themselves(

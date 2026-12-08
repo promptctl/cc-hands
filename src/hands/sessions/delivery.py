@@ -2,8 +2,8 @@
 hub and how each connection ended, and written in its heartbeat.
 
 [LAW:one-source-of-truth] a hub that said it stopped is hands off, and silent, as is one that said it is starting again,
-for as long as a start takes; anything else that keeps a host's sessions from the hub is a failure, which each of their
-hooks says. It lives below the agent, beside the heartbeat, because the heartbeat writes it and the shim reads that.
+for as long as a start takes; anything else that keeps a host's sessions from the hub is a failure, which the event of
+each hook heard meanwhile says. It lives below the agent, beside the heartbeat, because the heartbeat writes it.
 """
 
 from collections.abc import Callable

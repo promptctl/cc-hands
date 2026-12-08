@@ -1,18 +1,26 @@
 """What hands is about to name its sessions: the turns waiting to be judged for a name, and each name waiting for its
-session's next prompt, which is the one moment a hook can hand Claude Code a title. Until then hands lists the session
-by the name it decided, so a session that went idle on the turn that moved its work on is not listed by its old name.
+session's next prompt, which is the one moment a hook can hand Claude Code a title. The name waits in the spool, where
+that prompt's hook takes it (hands.sessions.spool.offer_title). Until then hands lists the session by the name it
+decided, so a session that went idle on the turn that moved its work on is not listed by its old name.
 
 Claude Code holds a session's name, and the latest one set wins, whoever set it: hands keeps no copy of it
 [LAW:one-source-of-truth], only a name it has decided and Claude Code has not yet been given, and the name Claude Code
-held when it was decided, so a name set since, by the user's /rename, is not overwritten by an older decision.
+held when it was decided, so a name set since, by the user's /rename, is not overwritten by an older decision: the
+prompt's hook holds the name back where the newest title the transcript names after the decision is another than the
+one held as it was made: Claude Code writes a session's title again as it goes on, so a title record alone is no rename.
 """
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol, override
 
 from hands.core.session import Membership, SessionId
-from hands.sessions.wide import annotate
+from hands.sessions.payload import Payload, Rejected
+from hands.sessions.spool import TitleGiven, TitleRenamed, TitleTaken, TitleUnreadable, offer_title
+from hands.sessions.transcript import Held, session_name
+from hands.sessions.wide import annotate, fail
 
 
 @dataclass(frozen=True)
@@ -25,15 +33,15 @@ class Finished:
 
 @dataclass(frozen=True)
 class NameGiven:
-    """A name handed to Claude Code in the reply to a session's prompt, which sets the session's title."""
+    """A name the session's prompt hook gave Claude Code, which sets the session's title."""
 
     name: str
 
 
 @dataclass(frozen=True)
 class NameWithheld:
-    """A name hands decided and did not give at the session's prompt: its title is no longer the one the name was decided
-    against, but `held`, set since by the user's /rename, or none at all."""
+    """A name hands decided that the session's prompt hook held back, its transcript holding a title set since: the
+    user's /rename, which set `held`, the name the session has now (None where it could not be read to say)."""
 
     name: str
     against: str | None
@@ -42,8 +50,8 @@ class NameWithheld:
 
 @dataclass(frozen=True)
 class NameUnread:
-    """A name hands decided and did not give at the session's prompt, since its title could not be read: it may be one
-    the user set, and the name is never given over that."""
+    """A name hands decided that the session's prompt hook held back, its transcript not to be read to say whether a
+    title was set since: it may be one the user set, and the name is never given over that."""
 
     name: str
     against: str | None
@@ -51,19 +59,42 @@ class NameUnread:
 
 @dataclass(frozen=True)
 class Due:
-    """A name hands decided for a session, waiting for its next prompt, and the name Claude Code held as it was decided."""
+    """A name hands decided for a session, waiting for its next prompt, the name Claude Code held as it was decided, and
+    how far the transcript was read to say so: with the name, which decision a prompt hook took."""
 
     name: str
     against: str | None
+    through: int
 
 
-class Names:
-    """The one owner of what hands means to name its sessions, between the hook server and the naming task."""
+class Decided(Protocol):
+    """The names hands decided and has not yet given, which every listing names its session by."""
 
-    def __init__(self) -> None:
+    def current(self, session: SessionId, held: str | None) -> str | None: ...
+
+
+class Naming(Protocol):
+    """What the spool's hearing asks of whoever names its sessions: a finished turn to judge a name by, and what a prompt
+    hook did with a name left for it."""
+
+    def finished(self, turn: Finished) -> None: ...
+
+    async def taken(self, session: SessionId, transcript: Path, title: TitleTaken) -> None: ...
+
+
+class Names(Naming, Decided):
+    """The one owner of what hands means to name its sessions, between the spool's hearing and the naming task.
+
+    [LAW:single-enforcer] the one writer of the names left in `spool` for a prompt: each is left as it is decided, and
+    the prompt's hook that takes it decides, from the transcript, whether it is still the session's to give.
+    """
+
+    def __init__(self, spool: Path) -> None:
+        self._spool = spool
         self._finished: asyncio.Queue[Finished] = asyncio.Queue()
         self._due: dict[SessionId, Due] = {}
 
+    @override
     def finished(self, turn: Finished) -> None:
         """Have the session's name judged again, now that it has finished this turn."""
         self._finished.put_nowait(turn)
@@ -71,11 +102,14 @@ class Names:
     async def next_finished(self) -> Finished:
         return await self._finished.get()
 
-    def rename(self, session: SessionId, name: str, against: str | None) -> None:
-        """Give the session this name at its next prompt, if Claude Code still holds `against` then; a later decision
-        replaces one not yet given."""
-        self._due[session] = Due(name, against)
+    def rename(self, session: SessionId, name: str, against: Held) -> None:
+        """Give the session this name at its next prompt, unless the newest title its transcript names past where
+        `against`, the name Claude Code held, was read is another; a later decision replaces one not yet given."""
+        # Left in the spool first, so what is due here is never a name no prompt hook can take.
+        offer_title(self._spool, session, name_output(name), against.name, against.through)
+        self._due[session] = Due(name, against.name, against.through)
 
+    @override
     def current(self, session: SessionId, held: str | None) -> str | None:
         """The session's name as it stands, given `held`, the one Claude Code holds: one hands has decided while Claude
         Code still holds the name it was decided against, for a session idle since its last turn gives it at no prompt;
@@ -87,23 +121,52 @@ class Names:
         """The name decided for the session and not yet given, left waiting for its prompt."""
         return self._due.get(session)
 
-    def due(self, session: SessionId) -> Due | None:
-        """The name to give the session at this prompt, handed over once; None when hands has none waiting for it."""
-        return self._due.pop(session, None)
+    @override
+    async def taken(self, session: SessionId, transcript: Path, title: TitleTaken) -> None:
+        """The session's prompt hook took the decision left for it, and gave it or held it back, as its record says: that
+        decision waits no more, and the prompt's event says what came of it. A decision made after the hook took its
+        file is another, and waits on."""
+        try:
+            name = Payload(Payload(title.output).mapping("hookSpecificOutput")).text("sessionTitle")
+        except Rejected as error:
+            # [LAW:no-silent-failure] it took what it was left, which hands wrote: never so, unless hands is wrong.
+            fail(f"the prompt hook of session {session} took a name hands cannot read: {error}")
+            return
+        due = self._due.get(session)
+        against = None if due is None else due.against
+        # The decision it took is the one due by its name and count; one whose count the hook could not read, which only a
+        # hands that is wrong leaves, by its name alone.
+        if due is not None and due.name == name and title.through in (due.through, None):
+            del self._due[session]
+        match title:
+            case TitleGiven():
+                annotate(name=NameGiven(name))
+            case TitleRenamed():
+                # What the user named it, for the event alone: the hook decided, from the same transcript.
+                try:
+                    held = await asyncio.to_thread(session_name, transcript)
+                except Rejected as error:
+                    held = None
+                    fail(
+                        f"the prompt hook of session {session} held {name!r} back over a /rename that cannot be read: {error}"
+                    )
+                annotate(name=NameWithheld(name, against, held))
+            case TitleUnreadable():
+                annotate(name=NameUnread(name, against))
+                fail(
+                    f"the prompt hook of session {session} held {name!r} back, its transcript not to be read to say whether it was renamed"
+                )
 
 
-class Naming(Protocol):
-    """What the hook server asks of whoever names its sessions: a finished turn to judge a name by, and the name due at
-    a prompt."""
-
-    def finished(self, turn: Finished) -> None: ...
-
-    def due(self, session: SessionId) -> Due | None: ...
+def name_output(name: str) -> Mapping[str, object]:
+    """What a UserPromptSubmit hook prints to set its session's name, the title Claude Code shows on its terminal."""
+    return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "sessionTitle": name}}
 
 
-class Unnamed(Naming):
+class Unnamed(Naming, Decided):
     """The naming of a host with no namer, which runs only beside the brain, on the hub: no turn is judged, as each
-    Stop's event says, and no name is ever due. promptctl-devices-so9.a72 carries a host's turns to the hub's namer."""
+    Stop's event says, and no name is ever left for a prompt. promptctl-devices-so9.a72 carries a host's turns to the
+    hub's namer."""
 
     @override
     def finished(self, turn: Finished) -> None:
@@ -111,5 +174,10 @@ class Unnamed(Naming):
         annotate(unnamed=turn.membership.id)
 
     @override
-    def due(self, session: SessionId) -> None:
-        return None
+    async def taken(self, session: SessionId, transcript: Path, title: TitleTaken) -> None:
+        # [LAW:no-silent-failure] a name in the spool no namer here left: another hands' that shared this home.
+        fail(f"the prompt hook of session {session} took a name no namer here left: {title}")
+
+    @override
+    def current(self, session: SessionId, held: str | None) -> str | None:
+        return held

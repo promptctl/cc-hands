@@ -46,15 +46,15 @@ def broke(session: str, path: str, chars: int) -> Logged:
     """One cause, said with what differs between its sightings: a session id, a path, a count, and a quoted excerpt."""
     return Logged(
         level="error",
-        source="hands.sessions.tap:read",
-        message=f'hands could not read session {session}\'s copy at {path}: not JSON at char {chars} in b\'{{"kind":"req',
-        where="/x/tap.py:159",
+        source="hands.sessions.reader:read",
+        message=f'hands could not read session {session}\'s transcript at {path}: not JSON at char {chars} in b\'{{"kind":"req',
+        where="/x/reader.py:159",
         stacktrace=(),
     )
 
 
 def write_audit(directory: Path, clock: Clock) -> AuditLog:
-    """Two groups and a repeat: the copy error three times over, a warning once, and an info line beside them."""
+    """Two groups and a repeat: the transcript error three times over, a warning once, and an info line beside them."""
     log = AuditLog(directory, clock=clock)
     log.record(broke("ee909f6e-b7ac-4256-9af5-a55e54d100d3", "/Users/someone/.claude/projects/a.jsonl", 404))
     log.record(Transcribed("send it"))
@@ -79,17 +79,17 @@ def test_sightings_of_one_cause_are_one_group_whatever_ids_paths_numbers_and_quo
     read = grouping.read(audit.forwards(tmp_path / "audit"))
     assert [(group.origin, group.cause, len(group.sightings)) for group in read.groups] == [
         (
-            "hands.sessions.tap:read",
-            "hands could not read session <id>'s copy at <path>: not JSON at char <n> in <text>",
+            "hands.sessions.reader:read",
+            "hands could not read session <id>'s transcript at <path>: not JSON at char <n> in <text>",
             3,
         ),
         ("hands.sessions.delta:_git", "git add in <path> did not answer in <n>s", 1),
     ]
-    copy, git = read.groups
-    assert (copy.first.at, copy.last.at) == (START + timedelta(minutes=1), START + timedelta(minutes=5))
-    assert copy.label == f"audit-{copy.fingerprint}"
-    assert len(copy.fingerprint) == 12
-    assert copy.fingerprint != git.fingerprint
+    transcript, git = read.groups
+    assert (transcript.first.at, transcript.last.at) == (START + timedelta(minutes=1), START + timedelta(minutes=5))
+    assert transcript.label == f"audit-{transcript.fingerprint}"
+    assert len(transcript.fingerprint) == 12
+    assert transcript.fingerprint != git.fingerprint
     # The info line is read, counted, and part of no group.
     assert (read.lines, read.unreadable, read.unparsed) == (5, 0, 0)
     assert (read.oldest, read.newest) == (START + timedelta(minutes=1), START + timedelta(minutes=5))
@@ -118,7 +118,6 @@ def test_a_line_that_is_no_json_object_is_counted_unreadable_and_one_of_a_kind_h
 ALWAYS_INFO = {
     "Typing",
     "TypingConfirmed",
-    "CopiesLost",
     "Transcribed",
     "ClipHeard",
     "Replied",
@@ -202,10 +201,10 @@ def test_a_ticket_carries_none_of_the_line_and_the_command_it_gives_reads_the_li
 ) -> None:
     clock = Clock()
     write_audit(tmp_path / "audit", clock)
-    [copy, _] = groups_of(tmp_path)
-    description = filing.description(copy, filing.where(tmp_path / "audit", Path("/Users/someone")))
+    [transcript, _] = groups_of(tmp_path)
+    description = filing.description(transcript, filing.where(tmp_path / "audit", Path("/Users/someone")))
     # lit's tickets are pushed with the repository: no id, path, or excerpt a line said leaves the machine.
-    assert not any(said in description for said in ("ee909f6e", "/Users/someone", "0d8d2611", '"kind"', "/x/tap.py"))
+    assert not any(said in description for said in ("ee909f6e", "/Users/someone", "0d8d2611", '"kind"', "/x/reader.py"))
     [command] = [line for line in description.splitlines() if line.startswith("grep ")]
     found = subprocess.run(command, shell=True, check=True, capture_output=True, text=True).stdout
     assert [json.loads(line)["message"].split(" ")[5] for line in found.splitlines()] == [
@@ -219,8 +218,8 @@ def test_a_group_seen_again_is_a_comment_on_its_open_ticket_and_a_new_ticket_onc
 ) -> None:
     clock = Clock()
     log = write_audit(tmp_path / "audit", clock)
-    [copy, git] = groups_of(tmp_path)
-    told = {"t1": filing.description(copy, LOGS), "t2": filing.description(git, LOGS)}
+    [transcript, git] = groups_of(tmp_path)
+    told = {"t1": filing.description(transcript, LOGS), "t2": filing.description(git, LOGS)}
     log.record(broke("4ce425fb-670d-4936-b5c2-f9b045875d8d", "/tmp/d.jsonl", 9))
     log.record(
         Logged(
@@ -235,7 +234,7 @@ def test_a_group_seen_again_is_a_comment_on_its_open_ticket_and_a_new_ticket_onc
     held = parse_export(
         export(
             [issue("e", None), issue("t1", "in_progress", told["t1"]), issue("t2", "closed", told["t2"])],
-            labels={"t1": copy.label, "t2": git.label},
+            labels={"t1": transcript.label, "t2": git.label},
         )
     )
     [comment, new] = filing.filings(again, held)
@@ -256,7 +255,7 @@ def test_a_group_seen_again_is_a_comment_on_its_open_ticket_and_a_new_ticket_onc
                 issue("t1", "open", told["t1"]),
                 issue("t3", "open", filing.description(new.group, LOGS)),
             ],
-            labels={"t1": copy.label, "t3": git.label},
+            labels={"t1": transcript.label, "t3": git.label},
             comments=[("t1", filing.comment(comment.group, LOGS))],
         )
     )
@@ -267,20 +266,22 @@ def test_a_group_seen_again_is_a_comment_on_its_open_ticket_and_a_new_ticket_onc
 def test_a_group_whose_ticket_was_closed_into_another_is_a_comment_on_that_one(tmp_path: Path, resolution: str) -> None:
     clock = Clock()
     log = write_audit(tmp_path / "audit", clock)
-    [copy, _] = groups_of(tmp_path)
+    [transcript, _] = groups_of(tmp_path)
     log.record(broke("4ce425fb-670d-4936-b5c2-f9b045875d8d", "/tmp/d.jsonl", 9))
     again = groups_of(tmp_path)
     held = parse_export(
         export(
             [
                 issue("e", None),
-                issue("t1", "closed", filing.description(copy, LOGS), resolution=resolution, redirect_target="t9"),
+                issue(
+                    "t1", "closed", filing.description(transcript, LOGS), resolution=resolution, redirect_target="t9"
+                ),
                 issue("t9", "open"),
             ],
-            labels={"t1": copy.label},
+            labels={"t1": transcript.label},
         )
     )
-    [comment] = [each for each in filing.filings(again, held) if each.group.label == copy.label]
+    [comment] = [each for each in filing.filings(again, held) if each.group.label == transcript.label]
     assert isinstance(comment, filing.Again)
     assert comment.ticket == "t9"
     assert len(comment.group.sightings) == 1
@@ -309,19 +310,22 @@ def test_an_archived_ticket_still_says_how_far_its_group_was_told(tmp_path: Path
 def test_two_groups_closed_into_one_ticket_keep_their_own_cursors(tmp_path: Path) -> None:
     clock = Clock()
     log = write_audit(tmp_path / "audit", clock)
-    [copy, git] = groups_of(tmp_path)
+    [transcript, git] = groups_of(tmp_path)
     log.record(broke("4ce425fb-670d-4936-b5c2-f9b045875d8d", "/tmp/d.jsonl", 9))
-    later = next(group for group in groups_of(tmp_path) if group.label == copy.label)
-    # The git group was last told after the copy group's new sighting; its line on the shared ticket is not the copy group's.
+    later = next(group for group in groups_of(tmp_path) if group.label == transcript.label)
+    # The git group was last told after the transcript group's new sighting; its line on the shared ticket is not the
+    # transcript group's.
     held = parse_export(
         export(
             [
                 issue("e", None),
-                issue("t1", "closed", filing.description(copy, LOGS), resolution="duplicate", redirect_target="t9"),
+                issue(
+                    "t1", "closed", filing.description(transcript, LOGS), resolution="duplicate", redirect_target="t9"
+                ),
                 issue("t2", "closed", "", resolution="duplicate", redirect_target="t9"),
                 issue("t9", "open"),
             ],
-            labels={"t1": copy.label, "t2": git.label},
+            labels={"t1": transcript.label, "t2": git.label},
             comments=[("t9", f"Last seen: 2026-10-24T13:00:00.000+00:00 ({git.label})")],
         )
     )
@@ -365,7 +369,7 @@ def test_file_tickets_files_each_group_once_however_often_it_runs_and_comments_o
     filed = bugs(repository)
     assert sorted(str(issue["title"]) for issue in filed) == [
         "src/hands/sessions/delta.py: git add in <path> did not answer in <n>s",
-        "src/hands/sessions/tap.py: hands could not read session <id>'s copy at <path>: not JSON at char <n> in <text>",
+        "src/hands/sessions/reader.py: hands could not read session <id>'s transcript at <path>: not JSON at char <n> in <text>",
     ]
     assert all(issue["status"] == "open" for issue in filed)
     assert main_on_fakes(["--home", str(home), "file-tickets", epic], clock=SYSTEM, children_on=SpawnedChildren) == 0
@@ -593,12 +597,12 @@ def test_a_ticket_names_a_logged_line_by_the_file_it_was_logged_in_and_its_group
 
 def test_a_last_seen_line_the_pass_did_not_write_is_not_read_as_one(tmp_path: Path) -> None:
     write_audit(tmp_path / "audit", Clock())
-    [copy, _] = groups_of(tmp_path)
-    for said in (f"Last seen: yesterday ({copy.label})", f"Last seen: 2026-10-24T13:00:00 ({copy.label})"):
-        held = parse_export(export([issue("e", None), issue("t1", "open", said)], labels={"t1": copy.label}))
-        [again] = filing.filings([copy], held)
+    [transcript, _] = groups_of(tmp_path)
+    for said in (f"Last seen: yesterday ({transcript.label})", f"Last seen: 2026-10-24T13:00:00 ({transcript.label})"):
+        held = parse_export(export([issue("e", None), issue("t1", "open", said)], labels={"t1": transcript.label}))
+        [again] = filing.filings([transcript], held)
         assert isinstance(again, filing.Again)
-        assert again.group.sightings == copy.sightings
+        assert again.group.sightings == transcript.sightings
 
 
 def test_a_ticket_names_the_audit_logs_segments_under_the_users_home_by_tilde_and_elsewhere_whole_quoted() -> None:
@@ -615,15 +619,21 @@ def test_a_ticket_names_the_audit_logs_segments_under_the_users_home_by_tilde_an
 
 def test_a_ticket_closed_answers_for_every_sighting_before_it_was_closed(tmp_path: Path) -> None:
     log = write_audit(tmp_path / "audit", Clock())
-    [copy, _] = groups_of(tmp_path)
+    [transcript, _] = groups_of(tmp_path)
     log.record(broke("4ce425fb-670d-4936-b5c2-f9b045875d8d", "/tmp/d.jsonl", 9))
     [later, _] = groups_of(tmp_path)
     # Told up to 12:05, seen again at 12:06, and closed fixed at 12:30: nothing is new.
-    fixed = issue("t1", "closed", filing.description(copy, LOGS), resolution="fixed", closed_at="2026-10-24T12:30:00Z")
-    assert filing.filings([later], parse_export(export([issue("e", None), fixed], labels={"t1": copy.label}))) == ()
+    fixed = issue(
+        "t1", "closed", filing.description(transcript, LOGS), resolution="fixed", closed_at="2026-10-24T12:30:00Z"
+    )
+    assert (
+        filing.filings([later], parse_export(export([issue("e", None), fixed], labels={"t1": transcript.label}))) == ()
+    )
     # Seen again after it was closed, it is a new ticket of what came after.
-    early = issue("t1", "closed", filing.description(copy, LOGS), resolution="fixed", closed_at="2026-10-24T12:05:30Z")
-    [new] = filing.filings([later], parse_export(export([issue("e", None), early], labels={"t1": copy.label})))
+    early = issue(
+        "t1", "closed", filing.description(transcript, LOGS), resolution="fixed", closed_at="2026-10-24T12:05:30Z"
+    )
+    [new] = filing.filings([later], parse_export(export([issue("e", None), early], labels={"t1": transcript.label})))
     assert isinstance(new, filing.New)
     assert [sighting.stamp for sighting in new.group.sightings] == ["2026-10-24T12:06:00.000+00:00"]
 

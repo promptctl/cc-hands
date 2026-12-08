@@ -1,8 +1,8 @@
 #!/bin/sh
 # verify-wheel.sh WHEEL CONSTRAINTS VERSION: install the wheel as a stranger would, within the locked versions
 # CONSTRAINTS names, with no Go and a fresh uv tool directory, and check that the hands it gives prints VERSION, the fritter inside its package runs a program, and install-fritter puts
-# that fritter and its claude in the stranger's hands home, and the console scripts the plugin's hooks and skills run, hands-shim and
-# hands-attention, are on the stranger's PATH and run hands. The stranger has Homebrew's portaudio, which PyAudio builds against.
+# that fritter and its claude in the stranger's hands home, and the console script the plugin's attention skill runs,
+# hands-attention, is on the stranger's PATH and runs hands. The stranger has Homebrew's portaudio, which PyAudio builds against.
 set -eu
 [ $# -eq 3 ] || { echo "verify-wheel: usage: verify-wheel.sh WHEEL CONSTRAINTS VERSION (given: $*)" >&2; exit 2; }
 wheel=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -39,10 +39,8 @@ set -e
 # A later PATH= in env's arguments wins over stranger's own.
 stranger PATH="$fresh/home/.hands/bin:$fresh/bin:/usr/bin:/bin" hands install-fritter >/dev/null
 cmp -s "$fritter" "$fresh/home/.hands/bin/fritter" || { echo "verify-wheel: install-fritter did not copy the packaged fritter to the home's bin" >&2; exit 1; }
-# What the plugin in this repository runs, as Claude Code finds it on the stranger's PATH: the shim's own usage line shows
-# hands-shim starts on hands' interpreter and imports, and the attention skill's command prints what is set.
-shimmed=$(stranger hands-shim --usage 2>&1 || true)
-case $shimmed in "usage: hands-shim"*) ;; *) echo "verify-wheel: hands-shim said '$shimmed', not its usage line" >&2; exit 1;; esac
+# What the plugin in this repository runs from PATH, as Claude Code finds it on the stranger's: the attention skill's
+# command prints what is set. Its hooks run the OS's sh on a script in the plugin, and need nothing installed.
 attended=$(stranger HANDS_HOME="$fresh/home/.hands" hands-attention)
 case $attended in "Finished turns"*) ;; *) echo "verify-wheel: hands-attention said '$attended', not what is set" >&2; exit 1;; esac
-echo "verify-wheel: $(basename "$wheel") installs without go, prints hands $expected, its fritter runs, install-fritter installs it, and the plugin's hands-shim and hands-attention run"
+echo "verify-wheel: $(basename "$wheel") installs without go, prints hands $expected, its fritter runs, install-fritter installs it, and the plugin's hands-attention runs"

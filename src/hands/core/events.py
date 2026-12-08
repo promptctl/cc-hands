@@ -49,7 +49,7 @@ class Attached:
 
 @dataclass(frozen=True)
 class Located:
-    """A hook's session as the file its shim wrote just before posting names it: where the session works now.
+    """A hook's session as the membership file written from that hook names it: where the session works now.
 
     [LAW:types-are-the-program] a sweep's Attached may have read the file before a hook landed, so it never moves a
     session the registry holds; this is never older than the hook it came with, so it does: Claude Code moves a
@@ -107,18 +107,6 @@ class Stopped:
     # What failed the turn, when the API did: Claude Code fires StopFailure in place of Stop, and the turn is over as at
     # a Stop. None for a Stop.
     failure: StopFailed | None = None
-
-
-@dataclass(frozen=True)
-class Closed:
-    """The model ended a turn with a reply of text (stop_reason end_turn), as it came back on the wire: the turn's closing
-    reply, heard before Claude Code fires the Stop hook that carries it too.
-
-    Never made of a reply with no text, to which Claude Code answers by asking again: that turn goes on."""
-
-    session: SessionId
-    prompt: PromptId
-    closing: str
 
 
 @dataclass(frozen=True)
@@ -330,7 +318,6 @@ class Tick:
 Moving = (
     Prompted
     | Stopped
-    | Closed
     | Interrupted
     | CarriedOut
     | Taken

@@ -8,12 +8,13 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from conftest import laid_out, new_sessions, shell_without_hands_settings
+from conftest import laid_out, new_sessions, shell_without_hands_settings, while_fritter_tapped
 from fakechildren import FakeChildren
 from fakeprocesses import processes
 from fixtures import pins
 from fixtures.fakemachine import UNMANAGED, managed
 from fixtures.pins import LAID_OUT
+from test_daemon_config import caught_up
 
 from hands.brain import configdir, process
 from hands.daemon import cli, config, readiness, run
@@ -50,9 +51,8 @@ def _reads(
 
 
 def _stale_shim(home: Home) -> None:
-    # As an older hands wrote it: without what this one writes into it.
     home.bin.mkdir(parents=True, exist_ok=True)
-    home.shim.write_text(wrapper.shim_script(home.fritter, home.wire).replace("export DISABLE_AUTOUPDATER=1\n", ""))
+    home.shim.write_text(while_fritter_tapped(wrapper.shim_script(home.fritter)))
 
 
 def _unpinned(home: Home, _monkeypatch: pytest.MonkeyPatch) -> None:
@@ -92,7 +92,7 @@ def _dangling_fritter(home: Home) -> None:
 
 def _unreadable_shim(home: Home) -> None:
     home.bin.mkdir(parents=True, exist_ok=True)
-    home.shim.write_text(wrapper.shim_script(home.fritter, home.wire))
+    home.shim.write_text(wrapper.shim_script(home.fritter))
     _unreadable(home.shim)
 
 
@@ -278,6 +278,7 @@ async def test_the_start_records_what_its_preflight_found_before_its_configurati
             {},
             new_sessions(clock=VirtualClock()),
             run_start,
+            caught_up(),
         )
     events: list[WideEvent] = []
     run_start.ended(events.append, None)

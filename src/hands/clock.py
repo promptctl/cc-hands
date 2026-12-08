@@ -5,15 +5,15 @@ Code stamps its statuses and records with, the calls scheduled on that time, and
 (tests/test_clock_boundary.py holds every other module to it), and `hands.virtualclock.VirtualClock` is the same
 interface on a time a test moves. A budget's deadline and the wait that enforces it are one clock's: read off one and
 enforced on another, a test that stops time still loses to a loaded machine's real seconds.
-
-asyncio, secrets, and uuid are imported where a sleep, a call, a wait, or an id needs them, never with the module: the hook
-shim reads only the wall clock, and it runs in Claude Code's critical path, where their imports are milliseconds every hook
-pays.
 """
 
 from __future__ import annotations
 
+import asyncio
+import queue
+import secrets
 import time
+import uuid
 from collections.abc import Awaitable, Callable, Collection
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
@@ -22,8 +22,6 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from hands.core.status import Stamp
 
 if TYPE_CHECKING:
-    import asyncio
-    import queue
     from types import TracebackType
 
 
@@ -94,8 +92,6 @@ def stamp(clock: Clock) -> Stamp:
 
 def dashed(clock: Clock) -> str:
     """A fresh id in the 8-4-4-4-12 form Claude Code requires of a session's."""
-    import uuid
-
     return str(uuid.UUID(hex=clock.uuid()))
 
 
@@ -109,8 +105,6 @@ class SystemClock:
         return datetime.now(UTC)
 
     def sleep(self, seconds: float) -> asyncio.Future[None]:
-        import asyncio
-
         # Armed as it is asked for, as `asyncio.wait(timeout=)` arms its own: an `asyncio.sleep` is armed only at its first
         # step, a step after the deadline it was measured from.
         loop = asyncio.get_running_loop()
@@ -120,24 +114,16 @@ class SystemClock:
         return woken
 
     def call_at(self, when: float, callback: Callable[[], object]) -> Scheduled:
-        import asyncio
-
         # The loop's time is `time.monotonic`, the timeline `now` reads.
         return asyncio.get_running_loop().call_at(when, callback)
 
     def timeout(self, seconds: float | None) -> Timeout:
-        import asyncio
-
         return _SystemTimeout(asyncio.timeout(seconds))
 
     def token(self, nbytes: int) -> str:
-        import secrets
-
         return secrets.token_hex(nbytes)
 
     def uuid(self) -> str:
-        import uuid
-
         return uuid.uuid4().hex
 
     def sleep_blocking(self, seconds: float) -> None:
@@ -155,8 +141,6 @@ class _SystemTimeout:
         self._refused = False
 
     async def __aenter__(self) -> _SystemTimeout:
-        import asyncio
-
         when = self._timeout.when()
         if when is not None and when <= asyncio.get_running_loop().time():
             self._refused = True
@@ -197,8 +181,6 @@ async def _waited(
     until: Literal["ALL_COMPLETED", "FIRST_COMPLETED"],
 ) -> None:
     # [LAW:one-source-of-truth] the two waits differ only in when `asyncio.wait` returns; how either ends is said here.
-    import asyncio
-
     from hands.tasks import cancel_and_wait
 
     # The sleep is asked first: a clock that raises as it is asked leaves nothing of the wait begun.

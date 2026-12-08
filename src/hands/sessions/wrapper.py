@@ -20,11 +20,10 @@ from itertools import takewhile
 from pathlib import Path
 from typing import Final, Literal
 
-from hands.core.wire import UPSTREAM
 from hands.packaged import FRITTER
 from hands.sessions.files import Unread, replace_whole
 from hands.sessions.home import Home
-from hands.sessions.untap import TRUST, untap_script
+from hands.sessions.proxyenv import restore_script
 
 # The fritter hands' own package carries, put there by hatch_build.py's one build of it: a wheel's install and a
 # checkout's editable install alike. It changes only when the package is rebuilt.
@@ -47,15 +46,6 @@ PRINT = ("--print", "-p*", "-cp*")
 # out, since a [a-z] range in the shell can follow the locale's collation and take capitals.
 STARTS_A_COMMAND = f"[{string.ascii_lowercase}]*"
 CANNOT_BE_A_COMMAND = f"*[!{string.ascii_lowercase}{string.digits}-]*"
-
-# [LAW:one-source-of-truth] what every Claude Code hands starts runs with, the shim's, the brain's, smoke's and check's alike: Claude
-# Code's background auto-updater off, so no release is installed under ~/.local/share/claude/versions and
-# ~/.local/bin/claude is never repointed by a claude hands started. Its auto-update of marketplace plugins is the same
-# updater and stops with it; FORCE_AUTOUPDATE_PLUGINS alone would keep that on. `claude update` still updates; only
-# DISABLE_UPDATES stops that. And every request named by its class in x-claude-code-request-class, which the wire
-# reads it by: Claude Code sends that header only to a gateway it is told to send it to, or to its own API when a flag
-# of its own is on.
-EVERY_RUN = {"DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_GATEWAY_HINT_HEADERS": "1"}
 
 # Why the shim runs a claude as the real claude and not as a session: not a terminal on both ends, a subcommand first,
 # or a print among the options before `--`, tested in that order.
@@ -143,16 +133,14 @@ class Installing:
 
 @dataclass(frozen=True)
 class Shim:
-    """A hands shim, this home's or another's, that is the one this hands writes: the fritter it runs and the wire it
-    copies API traffic to."""
+    """A hands shim, this home's or another's, that is the one this hands writes: the fritter it runs."""
 
     fritter: Path
-    wire: Path
 
 
 @dataclass(frozen=True)
 class Stale:
-    """A hands shim, by its mark, that is not the one this hands writes for any fritter and wire: an older hands wrote it."""
+    """A hands shim, by its mark, that is not the one this hands writes for any fritter: an older hands wrote it."""
 
 
 def shim_of(path: Path) -> Shim | Stale | Unread | None:
@@ -160,18 +148,17 @@ def shim_of(path: Path) -> Shim | Stale | Unread | None:
     text = _shim(path)
     if not isinstance(text, str):
         return text
+    line = next(iter(text.splitlines()[2:3]), "")
+    words: list[str]
     try:
-        words = [
-            shlex.split(line.removeprefix(f"{name}=")) if line.startswith(f"{name}=") else []
-            for name, line in zip(("fritter", "wire"), text.splitlines()[2:4], strict=False)
-        ]
+        words = shlex.split(line.removeprefix("fritter=")) if line.startswith("fritter=") else []
     except ValueError:  # an unclosed quote: not a line shim_script writes
         words = []
-    # [LAW:one-source-of-truth] the shim is shim_script written out for the fritter and wire it names, and `hands check`
-    # asks run what that script does, so one an older hands wrote is Stale, never taken to do what this one would.
+    # [LAW:one-source-of-truth] the shim is shim_script written out for the fritter it names, and `hands check` asks run
+    # what that script does, so one an older hands wrote is Stale, never taken to do what this one would.
     match words:
-        case [[fritter], [wire]] if text == shim_script(Path(fritter), Path(wire)):
-            return Shim(Path(fritter), Path(wire))
+        case [fritter] if text == shim_script(Path(fritter)):
+            return Shim(Path(fritter))
         case _:
             return Stale()
 
@@ -205,9 +192,9 @@ def _shim(path: Path) -> str | Unread | None:
         return Unread(str(error))
 
 
-def shim_script(fritter: Path, wire: Path) -> str:
-    """The shim's text: a claude that runs a session under fritter, its API traffic copied to hands at `wire`, and
-    anything else as it would run without it."""
+def shim_script(fritter: Path) -> str:
+    """The shim's text: a claude that runs a session under fritter, so hands can type into it, and anything else as it
+    would run without it."""
     # [LAW:one-source-of-truth] the real claude is looked up on PATH as each run starts, never recorded here, so the
     # installer that moves it and the updater that repoints ~/.local/bin/claude are followed without a reinstall.
     # Every hands shim is skipped by its mark, not only this one: two homes' shims on one PATH would otherwise each
@@ -219,18 +206,14 @@ def shim_script(fritter: Path, wire: Path) -> str:
     # without the address of any session they were started from, so none of them claims a fritter that does not type
     # into it. run is this same test, asked of a claude already running. A first argument that cannot be a command is
     # tested first: a glob cannot say "only these characters" alone.
-    # A session reaches its API as it would without the shim, ANTHROPIC_BASE_URL unchanged, so Claude Code keeps all it
-    # keeps for Anthropic's own API: fritter is its proxy instead, and opens only the connections to that API's host. What
-    # the tap replaced is given back first, so a claude run from inside a session is tapped once, by its own fritter, and
-    # one that outlives the session is not left with a proxy nothing answers. Every run, a session or not, has EVERY_RUN.
-    off = "".join(f"export {name}={shlex.quote(value)}\n" for name, value in EVERY_RUN.items())
+    # A session reaches its API exactly as it would without the shim: fritter only types into it. A claude run from the
+    # brain's shell is given back what routed the brain through hands' proxy first, so it reaches the API as the
+    # environment hands started in would.
     return f"""#!/bin/sh
 {MARK}
 fritter={shlex.quote(str(fritter))}
-wire={shlex.quote(str(wire))}
 
-{untap_script()}{off}
-set -f
+{restore_script()}set -f
 real=
 IFS=:
 path=$PATH:
@@ -262,7 +245,7 @@ for arg; do
   esac
 done
 case $session in
-  yes) exec "$fritter" --tap "${{ANTHROPIC_BASE_URL:-{UPSTREAM}}}" --tap-ca {TRUST} --tap-to "$wire" -- "$real" "$@" ;;
+  yes) exec "$fritter" -- "$real" "$@" ;;
   no) unset FRITTER_SOCKET; exec "$real" "$@" ;;
 esac
 """
@@ -280,7 +263,7 @@ def install(home: Home) -> Installed:
         with tempfile.TemporaryDirectory(dir=home.bin, prefix=".fritter.") as staging:
             shutil.copy2(source, Path(staging) / "fritter")
             os.replace(Path(staging) / "fritter", fritter)
-        replace_whole(shim, shim_script(fritter, home.wire), 0o755)
+        replace_whole(shim, shim_script(fritter), 0o755)
     except OSError as error:
         raise Uninstallable(f"cannot install {source} into {home.bin}: {error}") from error
     return Installed(shim, fritter)

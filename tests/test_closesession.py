@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, cast
 
-from conftest import new_sessions
+from conftest import FILED_AT, new_sessions
 from fakeprocesses import KILL, PROC_PID, FakeProcesses, Running, processes
 from test_startsession import home_in
 
@@ -85,7 +85,7 @@ async def joined(
     folder = tmp_path / name
     folder.mkdir()
     member = Membership(SessionId(name), pid, folder, folder / "t.jsonl")
-    write_membership(home, member)
+    write_membership(home, member, FILED_AT)
 
     async def applied() -> None:
         for event in (Joined(member, "startup"), *(event(member.id) for event in events)):

@@ -136,8 +136,8 @@ def _exchanged(line: Payload) -> tuple[str, str]:
     match reply.text("type"):
         case "Unreached":
             return origin, f"unreached: {reply.text('error')}"
-        case "Uncopied" | "Unfinished" as kind:
-            return origin, f"{kind.lower()}: {reply.text('reason')}"
+        case "Unfinished":
+            return origin, f"unfinished: {reply.text('reason')}"
         case "Reached":
             body = Payload.of(reply.mapping("body"), "a reply's body")
             garbled = f": {body.text('reason')}" if body.text("type") == "Garbled" else ""

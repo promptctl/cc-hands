@@ -10,7 +10,7 @@ import os
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Protocol
 
 from loguru import logger
 
@@ -44,6 +44,7 @@ from hands.core.turn import (
     SubagentDispatched,
     Turn,
 )
+from hands.sessions.appended import Position, appended
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.subagents import meta_of, started_from, subagents_of, transcript_of
 from hands.sessions.transcript import Printed, launched_of, notified_of, prompt_of, turn_record, unqueuing, written_of
@@ -111,20 +112,6 @@ class Reading:
         return made
 
 
-# Why a transcript is read again from its start, in the words its warning says it in.
-Restarted = Literal["is not the file read so far", "is shorter than what was read of it"]
-
-
-@dataclass(frozen=True)
-class Position:
-    """How far a transcript has been read: an offset into one file, known by its device and inode, which Claude Code's
-    rename of the transcript into a worktree's project keeps and a new file under the session's id does not. No file
-    before the first read: a file read from where it ends then is bound to that offset as it is first read."""
-
-    offset: int = 0
-    file: tuple[int, int] | None = None
-
-
 @dataclass
 class SubagentTranscript:
     """A subagent's own transcript, followed from where it was last read, for the calls it makes while it works."""
@@ -163,7 +150,7 @@ class Following:
     subagents and all, when the session enters a worktree, and what was read of it is still read.
     """
 
-    at: Position = Position()
+    at: Position = field(default_factory=Position)
     reading: Reading = field(default_factory=lambda: Reading(0))
     # [LAW:no-ambient-temporal-coupling] turns that ended, kept past the next prompt's record: the narrator can be
     # seconds behind, and a turn is told as itself however much has been read since it ended. Oldest first; let go of
@@ -447,7 +434,7 @@ class Tails:
         where it went.
         """
         try:
-            read = _appended(transcript, following.at)
+            read = appended(transcript, following.at)
         except FileNotFoundError:
             # [LAW:types-are-the-program] whether a file was read here says which absence this is, not when hooks land.
             match following.at.file:
@@ -668,40 +655,6 @@ def _size(path: Path) -> int:
         return 0
 
 
-@dataclass(frozen=True)
-class Appended:
-    """The whole records a transcript gained since it was last read, and where it is read from next."""
-
-    lines: list[bytes]
-    at: Position
-    # Why it was read again from its start, if it was.
-    restarted: Restarted | None
-    # Whether a record past the last whole one is half written.
-    unfinished: bool
-
-
-def _appended(path: Path, at: Position) -> Appended:
-    """What the transcript gained past `at`. Raises OSError for one that cannot be read, one not written yet among them."""
-    with path.open("rb") as file:
-        found = os.fstat(file.fileno())
-        identity = (found.st_dev, found.st_ino)
-        size = file.seek(0, os.SEEK_END)
-        restarted: Restarted | None = (
-            "is not the file read so far"
-            if at.file not in (None, identity)
-            else "is shorter than what was read of it"
-            if size < at.offset
-            else None
-        )
-        start = at.offset if restarted is None else 0
-        file.seek(start)
-        raw = file.read()
-    # [LAW:no-ambient-temporal-coupling] a record is whole only once its newline is written, so the bytes after the last
-    # newline stay unread until the write that ends them.
-    *complete, unfinished = raw.split(b"\n")
-    return Appended(complete, Position(start + len(raw) - len(unfinished), identity), restarted, bool(unfinished))
-
-
 def _records(lines: Iterable[bytes], whose: str) -> Iterator[Payload]:
     """The records a turn is made of among these lines."""
     return (record for record in _read_lines(lines, whose, turn_record) if record is not None)
@@ -728,7 +681,7 @@ def _read_lines[T](lines: Iterable[bytes], whose: str, read: Callable[[bytes], T
 
 def _read_subagent(session: SessionId, subagent: SubagentTranscript, transcript: Path) -> list[Doing]:
     """What each call the subagent's transcript gained sets out to do. Raises OSError for a transcript that cannot be read."""
-    read = _appended(transcript_of(transcript, subagent.id), subagent.at)
+    read = appended(transcript_of(transcript, subagent.id), subagent.at)
     if read.restarted is not None:
         logger.warning(
             f"the transcript of subagent {subagent.id} of session {session} {read.restarted}, so it is read again from its start"

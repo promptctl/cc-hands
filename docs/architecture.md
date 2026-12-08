@@ -32,7 +32,7 @@ once it is built - types into sessions, through the fritter that wrapped them.
  │                            │  steps · policy  │                               │
  │                            └──────────────────┘                               │
  └────────▲──────────────────────────────────────────────┬───────────────────────┘
-          │ hook shims, unix socket                       │ hook replies · fritter sockets
+          │ hook spool                                    │ hook replies · fritter sockets
           │                                               ▼
        target Claude Code sessions (any terminal, started any way)
 ```
@@ -52,13 +52,13 @@ test is what makes `[LAW:effects-at-boundaries]` a property of the package rathe
 a habit of its authors. Everything in `core` can be exercised with plain values and no
 mocks.
 
-**`sessions`** is every edge on the Claude Code side: the unix socket the hook shims
-POST to, the session files the shims write, Claude Code's own status files, the JSONL tail, the git delta reader, the
+**`sessions`** is every edge on the Claude Code side: the spool the plugin's hooks
+write, the session files kept from it, Claude Code's own status files, the JSONL tail, the git delta reader, the
 process-liveness check, the audit log, and the wire proxy the brain reaches
 the API through, which passes every byte unchanged and reads a
 copy into `core.wire`'s typed events, one `Exchanged` audit line per request. The brain is
-given the proxy as its HTTPS proxy (`HTTPS_PROXY`, set in fritter's tap's mark so what the
-brain runs gets hands' own values back) and the proxy's trust file as `NODE_EXTRA_CA_CERTS`,
+given the proxy as its HTTPS proxy (`HTTPS_PROXY`, marked by `sessions/proxyenv.py` so what the
+brain starts gets hands' own values back) and the proxy's trust file as `NODE_EXTRA_CA_CERTS`,
 and no `ANTHROPIC_BASE_URL`: it reaches `https://api.anthropic.com` as Claude Code reaches
 Anthropic's own API, so it behaves first-party (its main turns carry `cc_prompt_id`). The proxy ends that TLS itself, inside hands' process, with a certificate
 for the API's host signed by an authority it mints as it starts (`sessions/authority.py`),
@@ -69,11 +69,9 @@ its outer proxy, unless its `no_proxy` names the host. Every request the proxy i
 Proxy-Authorization, which the brain sends from its proxy url's userinfo; hands' side questions post to the proxy's
 origin presenting it. The brain's MCP server and hooks' listener are on loopback, which its
 `NO_PROXY` names, so they are reached directly. `hands login` and the `claude auth status`
-the start asks run while no proxy may, in hands' environment as it stands. The
-working sessions' exchanges reach the same observer by another path, the tap
-(`sessions/tap.py`): each session's fritter is its proxy, forwards its requests to the API it
-still names, and copies each exchange to `<hands home>/wire.sock`, read into the same values, so a session
-never waits on the daemon and has no route through it. The one
+the start asks run while no proxy may, in hands' environment as it stands. Only the brain
+reaches the API through the proxy: a working session reaches it on its own, with nothing of hands' in its path or its
+environment, and fritter only types into it. The one
 listener joined to it (the brain's stage, with the keeper of the brain's context) routes
 each request: sent with the changes hands makes to it (none, hands' tail appended to its
 newest message, old tool results as one line each, a compaction's prompt replaced), or
@@ -92,7 +90,7 @@ three speech channels below. It never imports from `daemon`.
 one supervisor, publishes the heartbeat, and provides the `hands` CLI. Only `daemon`
 reads the config file `[LAW:one-source-of-truth]`, and the environment is read only
 where a process starts: the daemon; the two modules of `sessions` that Claude Code
-runs as processes of their own, the hook shim and the attention tool; and `brain.pane`,
+runs as a process of its own, the attention tool; and `brain.pane`,
 the process the brain's tmux pane runs. Every other module is handed what it needs from
 it (`tests/test_environment.py`).
 
@@ -113,12 +111,12 @@ SummaryTreeId = NewType("SummaryTreeId", str)
 SegmentId   = NewType("SegmentId", str)
 Instant   = float                           # monotonic seconds
 
-# What the shim records at SessionStart. The name is not here: it is the newest
+# What a session's hooks name at SessionStart. The name is not here: it is the newest
 # custom-title record in the transcript, read when a listing needs it.
 @dataclass(frozen=True)
 class Membership:
     id: SessionId
-    pid: int                  # the shim's parent, which is the claude process
+    pid: int                  # the hook script's parent, which is the claude process
     cwd: Path
     transcript: Path          # the JSONL, from the hook payload
     fritter: Path | None      # the socket to type into it; None if nobody wrapped it
@@ -162,7 +160,7 @@ class Told:      turn: PromptId | None; others: frozenset[PromptId]
 @dataclass(frozen=True)
 class Held:
     on: Blocker
-    request: RequestId                    # the shim call waiting for a reply
+    request: RequestId                    # the hook waiting for a reply
 
 # Everything Claude Code stops for arrives through the same PermissionRequest hook.
 Blocker = Permission | Question | Plan
@@ -265,7 +263,7 @@ and the narrator reads the turn and hands it to the brain to say, without return
 to the reducer.
 
 The adapters live in `sessions` and `voice` and each performs one effect kind: `Reply`
-writes to the blocked shim's socket connection, `Speak` becomes a Pipecat `TTSSpeakFrame`,
+writes to the waiting hook's FIFO, `Speak` becomes a Pipecat `TTSSpeakFrame`,
 `Narrate` becomes a `Narrated` frame the brain's stage takes as a turn of its own, `Play` sends a segment to TTS
 through the player, `Summarise` hands the turn to the brain, `Snapshot` records or diffs the
 target's git state, `Audit` appends one JSONL line. An
@@ -307,10 +305,10 @@ is heard, and no correctness property depends on a `sleep`.
 
 A request a session asks is held with no deadline of hands' own: it waits on the user as
 its dialog on the screen does. `hands.sessions.hookconfig` declares the
-`PermissionRequest` hook's timeout in the plugin's `hooks/hooks.json`, a day, and the shim
-waits on the daemon that long for that hook alone `[LAW:single-enforcer]`. Should Claude
-Code kill the hook at the end of that day, its closed connection ends the wait, and the
-request is left to its dialog. The brain's own dialog is one nobody sees, so the brain
+`PermissionRequest` hook's timeout in the plugin's `hooks/hooks.json`, a day
+`[LAW:single-enforcer]`. Should Claude Code kill the hook, at the end of that day or at an
+Esc, the hook says so in the spool as it goes, which ends the wait, and the request is left
+to its dialog. The brain's own dialog is one nobody sees, so the brain
 alone denies a request of its own 5 seconds before its hook's day ends, which reaches
 Claude Code before the kill.
 
@@ -540,7 +538,9 @@ with the running turn's `prompt_id` and leaves the status as it was, so it is in
 the turn it names. Claude Code gives a prompt an id of its own only at its prompt, so a
 prompt under another id means the open turn is over, even when the `idle` between them
 was set and set again inside one status read (93 ms apart): that turn is told,
-compared while the new prompt's hook holds Claude Code, and the new turn is baselined. Any
+compared as the new prompt's hook is heard, and the new turn is baselined. Only the
+brain's prompt hook holds Claude Code meanwhile; a working session's returns as it
+spools, so its new turn can have begun first (promptctl-sessions-iwpa.jzl). Any
 other id a record carries while a turn is open is a flush's, taken seconds before Claude
 answers under it, and joins the ids the turn goes by. A `Stop` carries
 the `prompt_id` of the turn it ends, which is how that turn is found in the tail, and it
@@ -592,19 +592,19 @@ The daemon subscribes to the events in the table. `PermissionDenied`, `SubagentS
 `TaskCompleted`, `ConfigChange`, and `PreCompact` it only passes on (`hands.core.occurrences`), as does a
 `SessionStart` from `/clear`: each is told to the user as `/hands:attention` sets its kind, off until set, and is
 otherwise a noted utterance. They run in the background. The subagent hooks match `.+`, because Claude Code's own
-internal agents (prompt suggestions, `/btw`) fire them under an empty `agent_type`. Each hook posted, to the socket or the display route, is one `hook`
-wide event, open as long as the hook holds its session: which hook and session, and the branch it was answered by — a
-Stop `decided`, `let go` at the hold, or `released` by shutdown, the reply a permission was given (`cancelled` when its session closed it), the
-name a prompt gave or withheld. One the daemon refuses is a failed event saying why.
+internal agents (prompt suggestions, `/btw`) fire them under an empty `agent_type`. Each record heard live is one `hook`
+wide event: which hook and session, and the branch it was taken by — a Stop `decided`, `let go` at the hold, or
+`released` by shutdown, the name a prompt gave. Each permission request held is one `permission` event, open as long as
+hands held it, with the reply it was given (`cancelled` when its hook was killed first). A name taken back before its
+prompt is one `name.withdrawn` event. One the daemon refuses is a failed event saying why.
 
 `MessageDisplay` is the only
 live source of Claude's text: the transcript writes a text block once, after it
 finishes (checked on 2026-09-14), while `MessageDisplay` fires with each batch of
 finished lines as the text streams. It is dispatched synchronously for every batch,
-even to a hook that declares itself async, so it is installed as an HTTP hook, which
-Claude Code supports: the event is POSTed to the daemon with no process
-spawned, under a short timeout. Measured on 2026-09-24, with a 40-line
-reply:
+even to a hook that declares itself async (`forceSyncExecution` in 2.1.330), so its hook
+must be fast: the script appends and returns, about 15 ms. Measured on 2026-09-24, with a
+40-line reply, when it was an HTTP hook:
 
 - An interactive session fired 35 to 40 batches, one per finished line or two,
   0.1 to 0.5 s apart. `claude -p` fired one final batch holding the whole text.
@@ -620,7 +620,7 @@ The tail, not a hook, is how
 the daemon reads tool calls and their results. `PostToolUse` and `PostToolUseFailure`
 are subscribed for one fact the tail would give too late to use: that a tool the
 daemon is still waiting on a permission for has run, because its dialog was answered
-at the keyboard. They are declared `async`, so the shim they spawn on every tool call
+at the keyboard. They are declared `async`, so the script they run on every tool call
 never holds the agent up.
 
 **Installing the hooks.** The repository is a Claude Code marketplace
@@ -628,54 +628,59 @@ never holds the agent up.
 `plugin/` of this repository: Claude Code copies it into its plugin cache at install and
 at `claude plugin update`, by the commit it was copied at, and runs nothing of hands' to
 do either, so no one is asked to accept a command. Its files are `.claude-plugin/plugin.json`,
-`hooks/hooks.json`, and the skills. What runs is the installed hands': the hooks run
-`hands-shim`, and the attention skill `hands-attention`, console scripts hands installs
-beside `hands`, whose shebang is the interpreter hands was installed with, so no launcher
-is rendered for them. A script's own directory, not the session's, is first on its path,
-so a project's own `json.py` or `hands/`, which `python -m` would have found in the
-session's directory, cannot stand in for hands' modules. Installing the plugin installs
-the hooks; disabling or uninstalling it removes them, and no settings file is edited by
-hands. `hooks.json` is generated from `hookconfig` (`python -m hands.sessions.hookconfig >
-plugin/hooks/hooks.json`), and a test fails when the checked-in file differs from what
-`hookconfig` declares. The plugin and the installed hands meet at three names,
-`hands-shim`, `hands-attention`, and `hands restart`, and at the events `hooks.json`
-subscribes: a hands older than the plugin lacks a script, which `hands check` says, and a
-plugin older than the hands misses the hooks added since, until it is updated.
-`MessageDisplay` is an HTTP
-hook to `hookconfig.DISPLAY_URL`, a fixed loopback port, since Claude Code puts no variable in a hook's URL;
-the daemon serves that route alone there, and does not start when the port is taken. Every other hook is exec
-form: `hands-shim`, spawned by Claude Code with no shell between, found on the `PATH`
-Claude Code runs with, so the shim runs as the process Claude Code spawned and its parent
-is the claude process. A wrapper that ran Python as its child, as `uv run` does, would
-record its own pid instead; a checkout's `hands-shim` is therefore its venv's own script
-linked onto `PATH`. The shim's home is
-`HANDS_HOME`, or `~/.hands`, found the way the `hands` CLI finds it; a relative
-`HANDS_HOME` is refused, since a hook runs in its session's directory.
+`hooks/hooks.json`, the hook script `hooks/spool.sh`, and the skills. Every hook, `MessageDisplay`
+among them, runs `/bin/sh ${CLAUDE_PLUGIN_ROOT}/hooks/spool.sh` in exec form: the OS's
+own `sh`, named by absolute path, so nothing is looked up on `PATH` and nothing hands
+installs or runs is needed, and the script's parent is the claude process. The attention
+skill runs `hands-attention`, a console script hands installs beside `hands`, whose
+shebang is the interpreter hands was installed with. Installing the plugin installs the
+hooks; disabling or uninstalling it removes them, and no settings file is edited by hands.
+`hooks.json` and the script are generated from `hookconfig` (`python -m
+hands.sessions.hookconfig plugin`), and a test fails when either checked-in file differs
+from what `hookconfig` renders. The plugin and the installed hands meet at the spool's
+format, which the script is rendered from (`hands.sessions.spool`), at `hands-attention`
+and `hands restart`, and at the events `hooks.json` subscribes: a plugin older than the
+hands misses the hooks added since, until it is updated.
 
-**The shims.** Each is one process per hook: POST stdin to the daemon socket, exit.
-At `SessionStart` the shim also writes
-`~/.hands/sessions/<session_id>.json` with its parent pid, `cwd`, and
-`transcript_path`; that file is the one record of the session's membership, written
-by one writer. The file is written whether or not the daemon is up, so a daemon started
-later finds the sessions already running. The hooks are installed whether or not
-hands is running, so a shim that cannot reach the socket asks the heartbeat why
-(`hands.sessions.heartbeat.look`, the judge `hands status` uses). A hands that was
-stopped or never ran is off, not broken: the shim exits 0 and prints nothing, and a
-permission request falls through to Claude Code's own dialog. So is one still
-starting: `hands run` writes its first heartbeat before it imports Pipecat and serves
-the socket, and it reads the session files once it does. A hands whose heartbeat
-says it died, refused to start, hung, or is up but not answering, or whose heartbeat cannot be read,
-makes the shim exit 1 with the socket error and the verdict on stderr, so Claude Code
-shows the failure in the session where it happened rather than letting a dead daemon
-look like a quiet one `[LAW:no-silent-failure]`. Claude Code reads a hook's JSON or
-the stderr of its failed exit, never both, so one writer prints what a hook answers,
-the daemon's reply merged into the shim's own words (`shim.answered`). A hook with words
-of the shim's own (a start's overview) says the failure among them, as a `systemMessage`,
-and exits 0: the session is told how to end its turns whatever hands answers.
+**The spool.** Each hook's script appends one record to `<home>/spool/<session_id>.jsonl`
+and returns: the payload verbatim, the claude pid (the script's `$PPID`), and the fritter
+address from `FRITTER_SOCKET`, which only the hook's environment has. The home is
+`HANDS_HOME`, or `~/.hands`. The script reads the whole payload before it writes, stages the
+record beside the file with a newline either side, and copies it in under an exclusive
+`lockf` on the file: a session's hooks overlap, as parallel tool calls fire their async
+hooks at once, and `sh` and `cat` write 4 KB at a time, so two big
+records would interleave without the lock. The kernel lock dies with a killed hook. The
+newline before each record ends any line a killed hook left torn, so a torn line is one
+bad line, which the reader reports and passes. The script exits 0 with no output on
+stderr whatever happens, so no session ever shows a hook notice because of hands' state:
+measured on Claude Code 2.1.330, an HTTP hook to a hands that is down shows `ECONNREFUSED`
+on every prompt and tool call, one to a hands that hangs stalls the session for its
+whole timeout, and `SessionStart` cannot be an HTTP hook at all. A record the script cannot
+write at all is the hook's own failure, not a state of hands', and the session is told it
+as a `systemMessage` where its user reads what a hook says: as it starts, at each prompt,
+and at a permission dialog; never from an async hook, whose output goes to the model. At
+`SessionStart` the script prints the turn-end instruction (`hookconfig.OVERVIEW`) and prunes files in the
+spool unwritten for a week (`spool.KEPT_DAYS`), so a machine whose hands never runs keeps
+no session's events past a week of its going quiet.
+
+The daemon reads the spool (`hands.sessions.spoolreader`), woken by a kqueue on the
+directory: removing a record's staged file after the append is the change that wakes it.
+Each session's file is read on from where hands left it (`<session_id>.read`, by inode and
+offset), complete lines only, and its records are heard one after another in the order its
+hooks ran, while sessions go on beside each other. What the files held as hands started
+is past: it is folded into the membership files (`Hearing.past`) before the first sweep,
+and never told as news. Everything after is live (`Hearing.live`).
+
+**Membership.** The daemon keeps `~/.hands/sessions/<session_id>.json` from the spooled
+records (`hands.sessions.membership.record_hook`), with the hook's pid, `cwd`, and
+`transcript_path`; that file is the one record of the session's membership, written by
+one writer. Its modification time is the spool file's at the read, so a session read back
+after hands was down is judged by when its process last spoke, and a pid since reused is
+never taken for it.
 
 A session running before the plugin was installed, or reloaded with `/reload-plugins`,
 never fires `SessionStart`. So every other hook writes the file when no membership file
-names the shim's parent process, and the daemon takes the session its file names
+names the hook's claude process, and the daemon takes the session its file names
 (`Located`) before it applies the hook: such a session joins on whatever it fires first.
 The file's `transcript_path` follows the transcript: Claude Code renames it,
 subagents and all, into the worktree's project as the session enters one
@@ -693,30 +698,40 @@ read position names the file it is in by device and inode. A renamed transcript 
 on from where it was; another file under the session's id, or one shorter than what was
 read, is read again from its start.
 
-**The constraint that will bite.** Hooks run in the agent's critical path with a
-timeout, and `MessageDisplay` and `SessionStart` dispatch synchronously. A shim that
-waits for anything stutters the agent's own output. Every shim POSTs and returns; the
-sole exception is `PermissionRequest`, where blocking is the feature. Its timeout is
-declared in the hook config, and the shim's wait is that same number, so there is one
-place the budget is set `[LAW:single-enforcer]`.
+**What waits.** Hooks run in the agent's critical path, and `MessageDisplay` and
+`SessionStart` dispatch synchronously, so every hook appends and returns. The sole
+exception is `PermissionRequest`, where waiting is the feature: its script makes a FIFO,
+`<session_id>.<pid>.reply`, opens it read and write before it spools the request, so hands
+never finds it without its reader, and waits for one line, hands' answer or an empty line
+that leaves the question to the dialog. Claude Code shows the dialog about 2 s after the
+hook starts, while it waits, so a hands that never answers costs the user nothing. Its
+timeout is declared in the hook config, a day. A name hands decided for a session waits
+for its next prompt as `<session_id>.title`, which that prompt's hook takes and prints
+(`hands.sessions.names`); a `/rename` set before then takes it back.
 
 **The dialog and the hook race.** Claude Code shows its
 permission dialog at once and runs the `PermissionRequest` hook beside it, and
 whichever answers first decides. An answer typed at the dialog does not end the hook;
-it runs on to its own end and its output is ignored. So the daemon never learns of a
+it runs on to its own end and its output is ignored (measured on 2.1.330: it was still
+waiting through the turn's end, and got SIGTERM only at `/exit`). So the daemon never learns of a
 keyboard answer directly. It learns that the session moved on: the asked-about tool
 finishing (`PostToolUse` or `PostToolUseFailure` with the same tool and input, or for a
 question the same questions, since it comes back with the answers added), the session
 at its prompt, or the next `UserPromptSubmit` or `SessionEnd`, withdraws the waiting
-reply, which prints nothing. A `UserPromptSubmit` withdraws only the dialogs asked before it reached
+reply: an empty line on the hook's FIFO, which prints nothing. A `UserPromptSubmit` withdraws only the dialogs asked before it reached
 the daemon: a dialog is held as its hook arrives, and a prompt's hook is applied after a transcript read, so a
 prompt typed before a dialog came up can be applied after it. A `PermissionRequest` asked while a dialog is up does not:
 Claude Code queues its dialog beneath the one on screen, so a session holds every dialog
-it has stacked, in the order asked (`Session.dialogs`), and each waits for its own answer. A hook whose connection closes first ends the wait with
-no reply at all, so a later voice answer hears that the request is gone rather than
-that it went through. That is how a keyboard refusal arrives: answering No or Esc at
-the dialog fires no post-tool hook and no `Stop`, but Claude Code kills the waiting
-hook, and the closed connection releases the session. A permission
+it has stacked, in the order asked (`Session.dialogs`), and each waits for its own answer. A hook killed first spools an
+`unheard` record from its TERM trap as it goes, which ends the wait with no reply at all, so a later voice answer hears
+that the request is gone rather than that it went through; an answer that finds the FIFO without a reader is lost the
+same way. That is how a keyboard refusal arrives: answering No or Esc at the dialog fires no post-tool hook and no
+`Stop`, but Claude Code aborts the turn, which kills the waiting hook. A request spooled while hands was down is past:
+its dialog has stood alone since. Hooks ask whether a hands hears one at a time, each under the lock on `.asking`, and
+hands takes its lock on `.hearing` under that lock too, so a `.hearing` it finds held is another hands', which it
+refuses to hear beside. It holds `.asking` on until it has caught up, so no hook asks it before past ends: every hook
+still waiting then waits on an earlier hands, one that was down or died holding it, and is let go, and every request
+after is heard live. A permission
 request from a session the daemon has not heard of joins the session first, so it is
 asked aloud like any other.
 
@@ -956,7 +971,7 @@ untracked file, and the file a code generator just wrote is exactly what a turn 
 able to name; it also touches the repository's index to do its work. The index is
 copied rather than started from nothing because it carries what git already knows about
 every file: 0.105 s against 1.409 s on a repository of 20,000 files, and this is taken
-while a prompt's hook waits on it `[LAW:carrying-cost]`. The one baseline left behind is one
+as a prompt is heard, while its turn may already be at work `[LAW:carrying-cost]`. The one baseline left behind is one
 unreferenced object per content git has not stored already, which its own housekeeping
 collects. Content is what git names an object by, so a file that does not change costs
 its size once however many turns read it: measured at 1.6 MB the first time two hundred
@@ -966,13 +981,12 @@ untracked files were seen, and nothing at all on the two readings after.
 than read when the summary is made: summaries are made one at a time and take seconds,
 and by then the session may have begun another turn, whose changes would be told as
 part of the one before it `[LAW:no-ambient-temporal-coupling]`. It starts the reading
-and waits for none of it. Both hooks are blocking ones and the shim gives up after
-`POST_TIMEOUT_SECONDS`, after which it prints that it cannot reach the daemon; the
-effect queued after `Compare` is the one that has the turn spoken at all, so a reading
+and waits for none of it. The effect queued after `Compare` is the one that has the turn
+spoken at all, so a reading
 that is slow, that fails, or whose handler is cancelled must cost the turn its delta
 and never its telling `[LAW:no-silent-failure]`. Measured: the stop hook waits 0 ms,
 and the prompt hook 40 ms here and 145 ms on 20,000 files, against a baseline's whole
-budget of `POST_TIMEOUT_SECONDS - 0.5`. A baseline and a reading are both best effort and
+budget of `delta.BASELINING`. A baseline and a reading are both best effort and
 neither may cost the turn what it was read for, so both are performed under one guard
 rather than one guard each `[LAW:single-enforcer]`: a baseline may not fail the prompt hook
 waiting on it, and a reading may not cost the turn the `Summarise` queued behind it.
@@ -1086,7 +1100,7 @@ the turn said — the session's own account, whose author knows what PR 68 is �
 compaction; then what hands read of the turn that those words may not say, from the
 summary tree; then the question it is waiting on, which the brain is told to end
 on. If the brain cannot take the turn, hands says as written that it could not tell it,
-and nothing more. Each working session is told at `SessionStart`, by the plugin's shim, to end every
+and nothing more. Each working session is told at `SessionStart`, by the plugin's hook script, to end every
 turn with a concise, speakable overview. A turn the user stopped before it did anything is handed
 on like any other, its record adding that the user interrupted it. Each summary, and how it was
 delivered, are facts on the turn's utterance.
@@ -1104,7 +1118,7 @@ it, timed as the stage heard it on the wire. Each model round trip is the proxy'
 span inside the turn's (`span`), and reaches the collector as a `proxy.exchange` span under it: no second record of a
 round trip is kept. The brain's other requests in a turn, a subagent's or a fork's, and one hands held, are the turn's
 too, a side question hands forks from the brain's newest main turn among them. The router decides each exchange's span as it routes it,
-and an exchange made for no unit of work, a wrapped session's through the tap or the brain's outside a turn, is a
+and an exchange made for no unit of work, the brain's outside a turn, is a
 `proxy.exchange` span at the root of a trace of its own, saying its session, kind and path. A turn hands stopped mid-way
 still emits its event, cancelled, with what it had done.
 The event also says what was typed into the brain (`asked`), whether the user barged in on the turn (`interrupted`), how
@@ -1557,7 +1571,7 @@ is then a lookup rather than a fuzzy search back through what was said.
 Three facts about a session have three different sources, and the registry derives
 from all three rather than storing any of them twice `[LAW:one-source-of-truth]`.
 
-- **Membership** is the set of files in `~/.hands/sessions/`. The shim writes one at
+- **Membership** is the set of files in `~/.hands/sessions/`. The daemon writes one from the spool at
   `SessionStart`, or at the first hook of a session that fired none, rewrites its
   transcript when a hook names where Claude Code moved it, and removes it at `SessionEnd`. The daemon sweeps the directory once
   before its models load and every 2 seconds after (`hands.sessions.liveness`). A file
@@ -1614,9 +1628,8 @@ waited on once, and one resumed in another process afresh. The
   *holder* is the newest file that names it and passes the start-time check. A file
   whose process is not running is `Died`; the holder is `Attached`; any other file on
   a running process is `MovedOn`: a `/clear`, a resume, or a `/branch` inside the process whose end
-  hook never arrived, which ends without a word and has its file removed. The shim
-  removes a session's file before it posts `SessionEnd`, so a listed session with no
-  file ended even if that post was lost. It is judged only when its file was also gone
+  hook never arrived, which ends without a word and has its file removed. A session's
+  file is removed as its `SessionEnd` is heard, before it is applied. It is judged only when its file was also gone
   at the sweep before, which leaves the end hook two seconds to say how the session
   ended: then it is `MovedOn` if another session holds its pid and `Died` if none does. The sweep takes the listed sessions before
   it reads the directory, and a session joins only after its file is written, so a
@@ -1695,10 +1708,9 @@ the run does, exec'd in its own place, so `hands restart` and `hands update` rea
   delivered: one admitted as the hub was unreached ends nothing, so the hub is unreached since it first was. Every attempt waits before the next, longer as attempts keep failing; only a connection that ended as the
   hub stops or starts again, or that stood until the network dropped it, is followed by the shortest wait, so two
   machines joined as one host, or a path that drops each connection, reach the hub less and less often. While delivery
-  is `Unreached`, every hook answered with nothing for Claude Code to read is answered 503 with why, and the shim says
-  it in the session. The hook is still applied to the host's registry, and the next snapshot carries it. A decided
-  permission reply is sent as decided. A host that joined a hub and whose `hands host` never ran is loud in every hook
-  too.
+  is `Unreached`, each hook's event says why it went no further. The hook is still applied to the host's registry, and
+  the next snapshot carries it. A decided permission reply is sent as decided. A host that joined a hub and whose
+  `hands host` never ran keeps every hook in its spool, read once it runs.
 - **The heartbeat** says which hands wrote it (`"writer": "run"` or `"host"`; a file with no writer is the run's). A
   host's agent's `Status` holds a `HostAgent`, its delivery state and no audio, so `hands status` and the tmux segment
   say whether it reaches its hub. `judge` reads both kinds by one lifecycle.
@@ -1858,7 +1870,7 @@ and its newlines stay inside the prompt because fritter pastes it.
 the environment hands was started in, which is the user's: the brain's shell holds an environment hands made the
 brain's, without the user's credentials, so a session started from it would not be the user's. It runs hands' own
 `claude`, the shim in its bin, in a new window of the tmux session named for the folder, made when there is none, through
-`/bin/sh` that leaves out what fritter's tap and a Claude Code session give the processes they run, since a tmux server
+`/bin/sh` that leaves out the brain's route through hands' proxy and what a Claude Code session gives the processes it runs, since a tmux server
 already running gives a window its own environment, which holds a session's when the server was started inside one; the
 home the session reports to is given its window by name. It is launched trusting the folder's project MCP servers
 (`--settings` with `enableAllProjectMcpServers`), as the dialog's "use this and all future MCP servers" would, since that
@@ -2625,7 +2637,7 @@ thing that failed `[LAW:no-silent-failure]`:
    restart keeps the process, and the run after it ends the indicator the run before showed
    (SIGTERM to its process group, which it ends on as it would by itself, then SIGKILL to the
    group if it has not within a second) and starts its own, on the code it runs. Once a second it judges the heartbeat through `heartbeat.look`, the one
-   read-and-judge that `hands status`, the crash check at start, and the hook shim also use. Its title
+   read-and-judge that `hands status` and the crash check at start also use. Its title
    shows one of six lights: up, not
    responding, down, refused (a start that ended before it ran, with its reason), off (stopped or never ran), and unreadable. An unreadable heartbeat
    is warned of as loudly as a dead daemon. Up with any degradation is still the up light, its title
@@ -2684,10 +2696,9 @@ thing that failed `[LAW:no-silent-failure]`:
 
 The daemon runs in the foreground of a terminal, so a crash is seen there, as down by
 `hands status`, and as a notice from the indicator. Nothing restarts it: running it
-again is `hands run`, which re-reads the session files and speaks that it is back. A
-hook shim that cannot reach the socket fails visibly in the target session, unless the
-heartbeat says hands was stopped or never ran, so a daemon that died or hung is loud in
-every session while one that was stopped costs them nothing. Two clocks are never allowed to
+again is `hands run`, which reads on through the spool and speaks that it is back. A
+session never hears of hands' state: its hooks spool and return, so a daemon that died,
+hung, or was stopped costs it nothing, and what it missed is read when it runs again. Two clocks are never allowed to
 disagree about whether the daemon is up: the heartbeat file is written by the daemon
 alone, and everything else reads it.
 
@@ -2717,7 +2728,7 @@ long hands took to be ready. It says which run it is (`pid`, `restarted`, `after
 of the `previous_indicator`: ended, killed, exited on its own, or reaped already),
 which settings won (the file, the collector, the backend, server,
 model, and account, the voice), and what the run listens on (the hook socket, the proxy
-and its upstream, the tap, the display route), each added as the step that learns it is
+and its upstream, the display route), each added as the step that learns it is
 taken, so a start that ended first says how far it got; the display's is the address it
 was bound on. It says how big hands was as it ended (`footprint_mb`); the models that load after
 it say theirs on their own loads' events. No one body runs a start, so its event is emitted as it ends (`wide.ended`)

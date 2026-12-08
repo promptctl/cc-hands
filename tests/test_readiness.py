@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from conftest import (
+    FILED_AT,
     LOGGED_IN,
     SYSTEM_PATH,
     executable,
@@ -23,6 +24,7 @@ from conftest import (
     pin,
     shell_without_hands_settings,
     spawned_on,
+    while_fritter_tapped,
 )
 from fakechildren import NOT_THERE, Answer, FakeChildren, Programs, Refused, exited
 from fakeparties import main_on_fakes
@@ -174,7 +176,7 @@ def test_no_claude_to_ask_is_unknown_saying_it_could_not_be_started(root: Path) 
 def test_the_plugin_is_asked_of_the_shim_as_a_session_would_ask_it(root: Path) -> None:
     # Off a terminal the shim runs the real claude, so the answer is the real one, not fritter's.
     executable(root / "bin" / "fritter", "#!/bin/sh\necho fritter ran >&2\nexit 9\n")
-    executable(root / "bin" / "claude", shim_script(root / "bin" / "fritter", root / "wire.sock"))
+    executable(root / "bin" / "claude", shim_script(root / "bin" / "fritter"))
     path = claude_listing(root, [listed(PLUGIN_ID, True)])
     assert isinstance(readiness.plugin(spawned_on(SYSTEM), Home(root / "home"), f"{root / 'bin'}:{path}"), Ready)
 
@@ -186,14 +188,14 @@ def test_the_shim_first_on_path_is_ready(root: Path, fritter: Path) -> None:
     home = Home(root / "home")
     home.bin.mkdir(parents=True)
     shutil.copy2(fritter, home.bin / "fritter")
-    executable(home.shim, shim_script(home.bin / "fritter", home.wire))
+    executable(home.shim, shim_script(home.bin / "fritter"))
     executable(root / "real" / "claude", "#!/bin/sh\n")
     assert isinstance(readiness.shim(home, f"{home.bin}:{root / 'real'}"), Ready)
 
 
 def test_an_installed_shim_behind_the_real_claude_wants_only_the_path(root: Path) -> None:
     home = Home(root / "home")
-    executable(home.shim, shim_script(home.bin / "fritter", home.wire))
+    executable(home.shim, shim_script(home.bin / "fritter"))
     executable(root / "real" / "claude", "#!/bin/sh\n")
     found = readiness.shim(home, f"{root / 'real'}:{home.bin}")
     assert isinstance(found, Missing)
@@ -204,7 +206,7 @@ def test_an_installed_shim_behind_the_real_claude_wants_only_the_path(root: Path
 
 def test_a_shim_whose_fritter_is_gone_is_missing(root: Path) -> None:
     home = Home(root / "home")
-    executable(home.shim, shim_script(home.bin / "fritter", home.wire))
+    executable(home.shim, shim_script(home.bin / "fritter"))
     found = readiness.shim(home, f"{home.bin}")
     assert isinstance(found, Missing)
     assert f"its fritter {home.bin / 'fritter'} is not there to run" in found.said
@@ -214,7 +216,7 @@ def test_a_shim_whose_fritter_is_not_the_one_hands_carries_says_to_install_it_ag
     # As after hands is upgraded: the home's copy is the old hands' fritter.
     home = Home(root / "home")
     executable(home.bin / "fritter", "#!/bin/sh\n")
-    executable(home.shim, shim_script(home.bin / "fritter", home.wire))
+    executable(home.shim, shim_script(home.bin / "fritter"))
     found = readiness.shim(home, f"{home.bin}")
     assert isinstance(found, Missing)
     assert f"its fritter {home.bin / 'fritter'} is not the one this hands carries, {wrapper.PACKAGED}" in found.detail
@@ -228,7 +230,7 @@ def test_a_hands_built_without_its_fritter_names_the_rebuild_not_install_fritter
     home = Home(root / "home")
     if installed:
         executable(home.bin / "fritter", "#!/bin/sh\n")
-        executable(home.shim, shim_script(home.bin / "fritter", home.wire))
+        executable(home.shim, shim_script(home.bin / "fritter"))
     monkeypatch.setattr(wrapper, "PACKAGED", root / "package" / "bin" / "fritter")
     found = readiness.shim(home, f"{home.bin}")
     assert isinstance(found, Missing)
@@ -241,20 +243,16 @@ def runs_subcommands_as_sessions(text: str) -> str:
     return text.replace("session=no ;;", ";;")
 
 
-def before_the_wire(text: str) -> str:
-    return "\n".join(text.splitlines()[:3])
-
-
-@pytest.mark.parametrize("older", [runs_subcommands_as_sessions, before_the_wire])
+@pytest.mark.parametrize("older", [runs_subcommands_as_sessions, while_fritter_tapped])
 def test_a_shim_an_older_hands_wrote_says_to_install_it_again(
     root: Path, fritter: Path, older: Callable[[str], str]
 ) -> None:
     # As after hands is upgraded: the shim is not the script this hands writes, so it may not run what `run` says it does;
-    # the second is one written before the wire, with no wire line.
+    # the second is one written while fritter tapped each session, which this hands' fritter would refuse.
     home = Home(root / "home")
     home.bin.mkdir(parents=True)
     shutil.copy2(fritter, home.bin / "fritter")
-    executable(home.shim, older(shim_script(home.bin / "fritter", home.wire)))
+    executable(home.shim, older(shim_script(home.bin / "fritter")))
     found = readiness.shim(home, f"{home.bin}")
     assert found == Missing(
         "claude shim out of date",
@@ -263,12 +261,12 @@ def test_a_shim_an_older_hands_wrote_says_to_install_it_again(
     )
 
 
-def test_another_homes_current_shim_is_ready_by_the_wire_it_names(root: Path, fritter: Path) -> None:
+def test_another_homes_current_shim_is_ready_by_the_fritter_it_names(root: Path, fritter: Path) -> None:
     # As a probe's temporary home checked while ~/.hands/bin is first on PATH.
     home, other = Home(root / "home"), Home(root / "other")
     other.bin.mkdir(parents=True)
     shutil.copy2(fritter, other.bin / "fritter")
-    executable(other.shim, shim_script(other.bin / "fritter", other.wire))
+    executable(other.shim, shim_script(other.bin / "fritter"))
     assert isinstance(readiness.shim(home, f"{other.bin}"), Ready)
 
 
@@ -304,7 +302,7 @@ def joined(home: Home, name: str, pid: int, fritter: Path | None) -> Membership:
     membership = Membership(
         SessionId(f"0f1e2d3c-aaaa-bbbb-cccc-{name:0>12}"), pid, Path(f"/code/{name}"), Path("/nowhere/t.jsonl"), fritter
     )
-    write_membership(home, membership)
+    write_membership(home, membership, FILED_AT)
     return membership
 
 
@@ -955,9 +953,8 @@ def test_a_path_with_tmux_is_ready_and_one_without_is_missing_and_says_how_to_in
 
 
 def hands_printing(root: Path, said: str, code: int = 0) -> str:
-    """A PATH whose `hands --version` prints said and exits code, with the `hands-shim` the plugin's hooks run beside it."""
+    """A PATH whose `hands --version` prints said and exits code."""
     executable(root / "tools" / "hands", f"#!/bin/sh\necho '{said}'\nexit {code}\n")
-    executable(root / "tools" / "hands-shim", "#!/bin/sh\n")
     return f"{root / 'tools'}:{SYSTEM_PATH}"
 
 
@@ -973,31 +970,8 @@ def test_no_hands_on_path_is_missing_and_says_how_uv_puts_it_there(root: Path) -
     found = readiness.installed(children, f"{root / 'empty'}:{SYSTEM_PATH}")
     assert children.asked == []
     assert isinstance(found, Missing)
-    assert "`hands-shim`" in found.said
+    assert "`hands-attention`" in found.said
     assert "`uv tool update-shell`" in found.said
-
-
-@pytest.mark.outside
-def test_a_hands_with_no_shim_beside_it_is_missing_since_the_plugin_s_hooks_cannot_start(root: Path) -> None:
-    # As with a hands from before the plugin ran `hands-shim`: its `hands` answers, and every hook of the plugin fails.
-    path = hands_printing(root, f"hands {version('hands')}")
-    (root / "tools" / "hands-shim").unlink()
-    found = readiness.installed(spawned_on(SYSTEM), path)
-    assert isinstance(found, Missing)
-    assert found.step == "`hands-shim` not beside `hands` on PATH"
-    assert "`hands update`" in found.fix
-
-
-@pytest.mark.outside
-def test_a_shim_in_another_directory_is_not_the_one_beside_hands(root: Path) -> None:
-    # As with a stale `hands-shim` left on PATH by an older install: it would run in place of this hands' own.
-    hands_printing(root, f"hands {version('hands')}")
-    (root / "tools" / "hands-shim").unlink()
-    executable(root / "other" / "hands-shim", "#!/bin/sh\n")
-    found = readiness.installed(spawned_on(SYSTEM), f"{root / 'tools'}:{root / 'other'}:{SYSTEM_PATH}")
-    assert isinstance(found, Missing)
-    assert found.step == "`hands-shim` not beside `hands` on PATH"
-    assert str(root / "other" / "hands-shim") in found.said
 
 
 @pytest.mark.outside
@@ -1263,7 +1237,7 @@ def set_up(root: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, plugins: 
     home = Home(root / "home")
     home.bin.mkdir(parents=True)
     shutil.copy2(fritter, home.bin / "fritter")
-    executable(home.shim, shim_script(home.bin / "fritter", home.wire))
+    executable(home.shim, shim_script(home.bin / "fritter"))
     beating(home)
     laid_out(home)
     monkeypatch.setattr(readiness, "resolve", logged_in)
@@ -1475,7 +1449,7 @@ def test_a_missing_step_names_its_fix_on_its_line_and_v_says_each_step_in_full_b
     beneath = full[full.index(line) + 1]
     assert (
         beneath
-        == "    this PATH has no `hands`, so Claude Code cannot run `hands-shim` and no session gets hands' hooks"
+        == "    this PATH has no `hands`, so Claude Code cannot run `hands-attention` and no session can set how its news reaches you"
     )
     events = [each for each in map(json.loads, audit.tail(home.audit, 100)[0]) if each.get("event") == "hands.command"]
     assert [event["facts"]["arguments.verbose"] for event in events] == [False, True]

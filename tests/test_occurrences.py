@@ -2,11 +2,10 @@
 and heard as the user set its kind to be, off until they do. Payloads as Claude Code's hooks reference gives them."""
 
 import asyncio
-import json
 from pathlib import Path
 
 import pytest
-from conftest import patiently
+from conftest import FILED_AT, patiently
 from pipecat.frames.frames import Frame, TTSSpeakFrame
 from test_narrator import rendered
 
@@ -36,7 +35,7 @@ from hands.sessions.audit import Entry
 from hands.sessions.home import Home
 from hands.sessions.hooks import Hook, parse_hook
 from hands.sessions.membership import write_membership
-from hands.sessions.payload import Rejected
+from hands.sessions.payload import Payload, Rejected
 from hands.sessions.wide import WideEvent
 from hands.voice.speech import Unprompted, relay
 from hands.voice.utterance import Utterances
@@ -62,9 +61,7 @@ EVERY: tuple[tuple[str, Occurrence], ...] = (
 
 
 def hooked(home: Home, **fields: object) -> Occurrence:
-    hook = parse_hook(
-        json.dumps({**COMMON, **fields}).encode(), home=home, at=1.0, heard=Stamp(1), request=RequestId("r1")
-    )
+    hook = parse_hook(Payload({**COMMON, **fields}), home=home, at=1.0, heard=Stamp(1), request=RequestId("r1"))
     assert isinstance(hook, Hook)
     assert isinstance(hook.happened, Occurred)
     assert hook.happened.session == SID
@@ -74,7 +71,7 @@ def hooked(home: Home, **fields: object) -> Occurrence:
 @pytest.fixture
 def home(tmp_path: Path) -> Home:
     home = Home(tmp_path)
-    write_membership(home, MEMBER)
+    write_membership(home, MEMBER, FILED_AT)
     return home
 
 

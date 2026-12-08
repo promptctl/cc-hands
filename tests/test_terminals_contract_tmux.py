@@ -256,7 +256,7 @@ class Tmux:
         wrapper = ["/bin/sh", "-c", '"$@"; exit $?', "sh", str(self._fritter), "--socket-dir", str(at), "--"]
         opened = await self.window_under("fritters", wrapper, {})
         record = self._records[opened.pane]
-        # At the address fritter gives what it wraps, which hands reads as its programs do (hands.sessions.shim).
+        # At the address fritter gives what it wraps, which hands reads as its programs do (hands.sessions.hookconfig's script).
         assert record.socket is not None, f"fritter gave pane {opened.pane}'s program no socket"
         fritter = Fritter(Path(record.socket), record.pid)
         await self.until(lambda: _pasting(Typist(fritter.socket, fritter.pid)))

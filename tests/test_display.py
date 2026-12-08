@@ -1,25 +1,24 @@
-"""The text Claude Code displays, posted by its MessageDisplay hook to a loopback route that takes nothing else."""
+"""The text Claude Code displays, spooled by its MessageDisplay hook as every other hook is, and applied as it is heard."""
 
-import json
-import socket
+from pathlib import Path
 
-import aiohttp
 import pytest
+from conftest import new_sessions
+from spooled import listening
 
-from hands.core.events import Displayed, Event
+from hands.core.events import Displayed
 from hands.core.session import PromptId, SessionId
 from hands.sessions.audit import Entry
-from hands.sessions.hookconfig import DISPLAY_TIMEOUT_SECONDS, DISPLAY_URL, plugin_hooks
+from hands.sessions.home import Home
 from hands.sessions.hooks import parse_display
-from hands.sessions.payload import Rejected
-from hands.sessions.server import serve_display
+from hands.sessions.payload import Payload, Rejected
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 
 SID = SessionId("9a07bdf1-5512-402c-a1ea-4b3d10f6a73d")
 
 LINE = "3. The OS first checks local sources such as the hosts file and its own DNS cache.\n"
-# As Claude Code posted it, with the paths shortened.
+# As Claude Code gave it, with the paths shortened.
 DISPLAYED: dict[str, object] = {
     "session_id": SID,
     "transcript_path": "/x/9a07bdf1.jsonl",
@@ -35,79 +34,37 @@ DISPLAYED: dict[str, object] = {
 
 
 def test_a_displayed_batch_is_its_lines_in_the_turn_its_prompt_names() -> None:
-    assert parse_display(json.dumps(DISPLAYED).encode(), at=7.0) == Displayed(
+    assert parse_display(Payload(DISPLAYED), at=7.0) == Displayed(
         SID, (PromptId("ec58f7d1-9dad-4171-877d-8026f2961d81"),), LINE, 7.0
     )
 
 
-def test_the_display_route_takes_no_other_hook() -> None:
-    with pytest.raises(Rejected, match="only MessageDisplay"):
-        parse_display(json.dumps({**DISPLAYED, "hook_event_name": "PermissionRequest"}).encode(), at=7.0)
+def test_a_display_is_parsed_from_no_other_hook() -> None:
+    with pytest.raises(Rejected, match="is not MessageDisplay"):
+        _ = parse_display(Payload({**DISPLAYED, "hook_event_name": "PermissionRequest"}), at=7.0)
 
 
-def test_the_plugin_posts_message_display_to_the_route_and_runs_no_process_for_it() -> None:
-    hooks = plugin_hooks()["hooks"]
-    assert isinstance(hooks, dict)
-    assert hooks["MessageDisplay"] == [
-        {"hooks": [{"type": "http", "url": DISPLAY_URL, "timeout": DISPLAY_TIMEOUT_SECONDS}]}
-    ]
-
-
-class Applying:
-    def __init__(self) -> None:
-        self.applied: list[Event] = []
-        self.clock = VirtualClock()
-
-    def now(self) -> float:
-        return 7.0
-
-    async def apply(self, event: Event) -> None:
-        self.applied.append(event)
-
-
-@pytest.mark.outside
-async def test_the_route_applies_what_was_displayed_and_refuses_anything_else() -> None:
-    sessions = Applying()
-    port = _free_port()
+async def test_a_spooled_display_is_applied_and_joins_no_session(tmp_path: Path) -> None:
     recorded: list[Entry] = []
-    runner = await serve_display(
-        sessions, port, "/hands/display", recorded.append
-    )  # (only now() and apply() are asked)
-    try:
-        async with aiohttp.ClientSession() as client:
-            async with client.post(f"http://127.0.0.1:{port}/hands/display", json=DISPLAYED) as taken:
-                assert taken.status == 204
-            async with client.post(
-                f"http://127.0.0.1:{port}/hands/display", json={**DISPLAYED, "hook_event_name": "Stop"}
-            ) as refused:
-                assert refused.status == 400
-            async with client.post(f"http://127.0.0.1:{port}/hook", json=DISPLAYED) as elsewhere:
-                assert elsewhere.status == 404
-    finally:
-        await runner.cleanup()
-    assert sessions.applied == [parse_display(json.dumps(DISPLAYED).encode(), at=7.0)]
-    # [LAW:nothing-unseen] each post, taken or refused.
-    posts = [
-        (entry.event, entry.outcome, entry.error, dict(entry.facts))
+    sessions = new_sessions(clock=VirtualClock(), record=recorded.append)
+    async with listening(Home(tmp_path), sessions, record=recorded.append) as heard:
+        _ = await heard.hook(DISPLAYED)
+        assert sessions.live() == []
+        _ = await heard.hook({**DISPLAYED, "hook_event_name": "SessionStart", "source": "startup"})
+        # Text is gathered for the turn it was displayed in.
+        _ = await heard.hook({**DISPLAYED, "hook_event_name": "UserPromptSubmit", "prompt": "how does DNS work?"})
+        _ = await heard.hook(DISPLAYED)
+    applied = [
+        entry.facts["applied"]
         for entry in recorded
-        if isinstance(entry, WideEvent)
+        if isinstance(entry, WideEvent) and isinstance(entry.facts.get("applied"), Displayed)
     ]
-    refused = "rejected display: hook event 'Stop' is not taken here: only MessageDisplay is posted to this route"
-    assert posts == [("hook", "ok", None, {"hook": "MessageDisplay", "session": SID}), ("hook", "failed", refused, {})]
-    assert len(recorded) == 2
-
-
-@pytest.mark.outside
-async def test_a_daemon_that_cannot_take_the_port_does_not_start() -> None:
-    with socket.socket() as held:
-        held.bind(("127.0.0.1", 0))
-        held.listen()
-        port = held.getsockname()[1]
-        with pytest.raises(RuntimeError, match=f"127.0.0.1:{port}"):
-            await serve_display(Applying(), port, "/hands/display", lambda _: None)
-
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    assert applied == [Displayed(SID, (PromptId("ec58f7d1-9dad-4171-877d-8026f2961d81"),), LINE, 0.0)]
+    # [LAW:nothing-unseen] one event for each hook heard.
+    hooks = [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "hook"]
+    assert [(hook.outcome, hook.facts["hook"]) for hook in hooks] == [
+        ("ok", "MessageDisplay"),
+        ("ok", "SessionStart"),
+        ("ok", "UserPromptSubmit"),
+        ("ok", "MessageDisplay"),
+    ]

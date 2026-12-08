@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import FILED_AT
 
 from hands.core.events import (
     Ended,
@@ -34,7 +35,7 @@ from hands.core.status import Stamp
 from hands.sessions.home import Home
 from hands.sessions.hooks import Hook, PermissionHook, parse_hook
 from hands.sessions.membership import write_membership
-from hands.sessions.payload import Rejected
+from hands.sessions.payload import Payload, Rejected
 
 # When hands heard a Stop, on the clock Claude Code stamps a status with.
 STOP_HEARD = Stamp(1500)
@@ -54,7 +55,7 @@ MEMBER = Membership(SID, pid=51810, cwd=Path("/code/a"), transcript=Path(TRANSCR
 
 def parse(home: Home, raw: bytes) -> Event:
     """What the hook says happened, past the session it may join: a permission hook's request, or any other's event."""
-    match parse_hook(raw, home=home, at=12.5, heard=STOP_HEARD, request=REQUEST):
+    match parse_hook(Payload.parse(raw), home=home, at=12.5, heard=STOP_HEARD, request=REQUEST):
         case PermissionHook(asked=asked):
             return asked
         case Hook(happened=happened):
@@ -63,15 +64,19 @@ def parse(home: Home, raw: bytes) -> Event:
 
 @pytest.fixture
 def home(tmp_path: Path) -> Home:
-    """A home holding the session's membership file, as the shim leaves it before it posts any hook but an end."""
+    """A home holding the session's membership file, as it is kept before any hook but an end is parsed."""
     home = Home(tmp_path)
-    write_membership(home, MEMBER)
+    write_membership(home, MEMBER, FILED_AT)
     return home
 
 
 def test_a_start_reads_the_membership_the_shim_wrote(home: Home) -> None:
     assert parse_hook(
-        body(hook_event_name="SessionStart", source="startup"), home=home, at=12.5, heard=STOP_HEARD, request=REQUEST
+        Payload.parse(body(hook_event_name="SessionStart", source="startup")),
+        home=home,
+        at=12.5,
+        heard=STOP_HEARD,
+        request=REQUEST,
     ) == Hook("SessionStart", SID, None, Joined(MEMBER, "startup"))
     assert parse(home, body(hook_event_name="SessionStart", source="compact")) == Joined(MEMBER, "compact")
     assert parse(home, body(hook_event_name="SessionStart", source="fork")) == Joined(MEMBER, "fork")
@@ -87,7 +92,7 @@ def test_a_hook_whose_session_has_no_file_joins_nothing_and_still_says_what_happ
     """It ended, or its process moved on to another session: the registry says which, as it did before hooks joined."""
     home.membership(SID).unlink()
     raw = body(hook_event_name="UserPromptSubmit", prompt="hi", prompt_id="p", permission_mode="default")
-    assert parse_hook(raw, home=home, at=12.5, heard=STOP_HEARD, request=REQUEST) == Hook(
+    assert parse_hook(Payload.parse(raw), home=home, at=12.5, heard=STOP_HEARD, request=REQUEST) == Hook(
         "UserPromptSubmit", SID, None, Prompted(SID, at=12.5, mode="default", prompt=PromptId("p"), text="hi")
     )
 
@@ -106,13 +111,19 @@ def test_every_hook_of_a_running_session_brings_the_session_so_one_that_never_st
     home: Home, hook: dict[str, object]
 ) -> None:
     """/reload-plugins in a session already running fires no start hook, so whatever it fires first is where it joins."""
-    assert parse_hook(body(**hook), home=home, at=12.5, heard=STOP_HEARD, request=REQUEST).joining == Located(MEMBER)
+    assert parse_hook(
+        Payload.parse(body(**hook)), home=home, at=12.5, heard=STOP_HEARD, request=REQUEST
+    ).joining == Located(MEMBER)
 
 
 def test_an_end_needs_no_membership_file_the_shim_has_already_removed(home: Home) -> None:
     home.membership(SID).unlink()
     assert parse_hook(
-        body(hook_event_name="SessionEnd", reason="other"), home=home, at=12.5, heard=STOP_HEARD, request=REQUEST
+        Payload.parse(body(hook_event_name="SessionEnd", reason="other")),
+        home=home,
+        at=12.5,
+        heard=STOP_HEARD,
+        request=REQUEST,
     ) == Hook("SessionEnd", SID, None, Ended(SID, "other"))
 
 
@@ -195,12 +206,12 @@ def test_a_permission_request_is_a_permission_hook_with_its_prompt_and_tool_and_
         tool_input={"command": "ls"},
         permission_suggestions=[],
     )
-    parsed = parse_hook(raw, home=home, at=12.5, heard=STOP_HEARD, request=REQUEST)
+    parsed = parse_hook(Payload.parse(raw), home=home, at=12.5, heard=STOP_HEARD, request=REQUEST)
     assert isinstance(parsed, PermissionHook)
     assert (parsed.prompt, parsed.tool) == ("p1", "Bash")
     assert isinstance(
         parse_hook(
-            body(hook_event_name="UserPromptSubmit", prompt_id="p1", prompt="hi"),
+            Payload.parse(body(hook_event_name="UserPromptSubmit", prompt_id="p1", prompt="hi")),
             home=home,
             at=12.5,
             heard=STOP_HEARD,

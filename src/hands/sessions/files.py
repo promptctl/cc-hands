@@ -37,6 +37,13 @@ def replace_whole(path: Path, text: str, mode: int) -> None:
         os.replace(staged, path)
 
 
+def replace_stamped(path: Path, text: str, mode: int, modified: float) -> None:
+    """Replace path whole, as `replace_whole` does, its modification time `modified` from the moment it is in place."""
+    with _staged(path, text, mode) as staged:
+        os.utime(staged, (modified, modified))
+        os.replace(staged, path)
+
+
 def place_new(path: Path, text: str, mode: int) -> bool:
     """Write text whole to a file beside path, give it mode, and link it in as path unless path is there already:
     whether it was placed. [LAW:one-source-of-truth] a link, unlike a rename, never replaces, so of two made at once

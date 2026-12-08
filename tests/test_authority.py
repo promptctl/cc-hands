@@ -15,7 +15,7 @@ from hands.core.wire import API_HOST, proxy_authorization
 from hands.sessions.authority import Uninterceptable, also_trusted, mint, onward_trust, trusted
 from hands.sessions.connect import Admitted, Unadmitted, admission, outward
 from hands.sessions.proxy import serve_proxy
-from hands.sessions.untap import TRUST
+from hands.sessions.proxyenv import TRUST
 from hands.virtualclock import VirtualClock
 
 NOW = datetime(2026, 11, 24, 12, tzinfo=UTC)

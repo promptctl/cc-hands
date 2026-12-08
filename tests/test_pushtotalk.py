@@ -262,28 +262,23 @@ def holding(home: Path, then: str) -> subprocess.Popen[str]:
 @pytest.mark.parametrize(
     ("run", "level", "outcome"), [(["run"], "info", "ok"), (["run", "--restarted", str(FIRST)], "error", "failed")]
 )
-def test_a_second_run_on_a_home_a_daemon_holds_is_refused_and_leaves_its_heartbeat_and_sockets(
+def test_a_second_run_on_a_home_a_daemon_holds_is_refused_and_leaves_its_heartbeat(
     run: list[str], level: str, outcome: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     import shutil
-    import socket
     import tempfile
     from datetime import UTC, datetime, timedelta
 
     from hands.sessions import heartbeat
 
-    # A unix socket path is capped near 104 bytes on macOS, so not under pytest's long tmp_path.
     root = Path(tempfile.mkdtemp(prefix="hands-"))
     home = Home(root)
     holder = holding(root, "import sys; sys.stdin.read()")
-    listening = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         heartbeat.Heart(
             home.status, holder.pid, datetime.now(UTC), timedelta(seconds=2), kick_watchdog=lambda: None, clock=SYSTEM
         ).beat("running", None, 1, listening=True, degraded=())
         live = home.status.read_bytes()
-        listening.bind(str(home.socket))
-        listening.listen()
         # The ticket's repro: the second run is in a terminal without the grant, and is told the daemon runs, not
         # asked for a grant it does not need.
         asked: list[None] = []
@@ -293,8 +288,6 @@ def test_a_second_run_on_a_home_a_daemon_holds_is_refused_and_leaves_its_heartbe
         assert f"hands is already running on {root}, as pid {holder.pid}" in capsys.readouterr().err
         assert asked == []
         assert home.status.read_bytes() == live
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as shim:
-            shim.connect(str(home.socket))
         # The lock's answer, and no start.
         [answered] = [json.loads(line) for line in audit.tail(home.audit, 10)[0]]
         assert (answered["event"], answered["level"], answered["outcome"]) == ("hands.hold", level, outcome)
@@ -305,7 +298,6 @@ def test_a_second_run_on_a_home_a_daemon_holds_is_refused_and_leaves_its_heartbe
         }
         assert answered["counts"] == {"retries": 0}
     finally:
-        listening.close()
         holder.kill()
         holder.wait()
         shutil.rmtree(root)

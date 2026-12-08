@@ -200,7 +200,7 @@ Two semantics the current stage has and the new one must keep:
 ## Optional: the working sessions through the same tap
 
 Fritter's `claude` shim already sets environment variables on every session it wraps
-(`FRITTER_SOCKET`, read at `src/hands/sessions/shim.py:90`). Setting
+(`FRITTER_SOCKET`, which the plugin's hook script spools: `hands.sessions.hookconfig.script`). Setting
 `ANTHROPIC_BASE_URL` there too routes every working session through the tap. Narration
 would then have the model's live stream for each session, not only Stop hooks and
 transcript tails.

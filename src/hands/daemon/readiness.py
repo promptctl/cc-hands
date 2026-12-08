@@ -4,7 +4,7 @@
     hands check -v  # each step said in full beneath its line
 
 The steps, in the README's order: Claude Code from its installer; PortAudio, which the microphone opens through; the
-installed `hands` on PATH, whose `hands-shim` Claude Code runs for the plugin; the claude shim that runs sessions under fritter;
+installed `hands` on PATH, whose `hands-attention` Claude Code runs for the plugin's attention skill; the claude shim that runs sessions under fritter;
 the plugin that joins sessions to hands; the brain's own Claude Code, the release hands pins; the brain with its login; the Input
 Monitoring grant that lets hands hear push-to-talk; hands running; and the running sessions themselves. `hands run` logs each step in full as it
 starts, and a daemon that is up says nothing about any of them, so this is where a missing one is heard.
@@ -32,6 +32,7 @@ from hands.daemon.backend import backend as resolve
 from hands.daemon.config import Claude, load
 from hands.daemon.preflight import Refused, Startable, beside, preflight
 from hands.sessions import child, heartbeat, liveness, waitstatus, wrapper
+from hands.sessions.autoupdater import UPDATER_OFF
 from hands.sessions.child import Children
 from hands.sessions.files import Unread
 from hands.sessions.home import Home
@@ -163,13 +164,13 @@ def tmux(path: str) -> Finding:
 
 
 def installed(children: Children, path: str) -> Finding:
-    """Whether `hands` on this PATH, whose `hands-shim` and `hands-attention` Claude Code runs for the plugin's hooks and skills, is this hands."""
+    """Whether `hands` on this PATH, whose `hands-attention` Claude Code runs for the plugin's attention skill, is this hands."""
     this = f"hands {version('hands')}"
     found = shutil.which("hands", path=path)
     if found is None:
         return Missing(
             "`hands` not on PATH",
-            "this PATH has no `hands`, so Claude Code cannot run `hands-shim` and no session gets hands' hooks",
+            "this PATH has no `hands`, so Claude Code cannot run `hands-attention` and no session can set how its news reaches you",
             "`uv tool update-shell` puts the directory `uv tool install` writes it to on PATH",
         )
     match _text(children.run_blocking(found, "--version", limit=VERSION_TIMEOUT_SECONDS)):
@@ -177,28 +178,17 @@ def installed(children: Children, path: str) -> Finding:
             pass
         case Unasked(why=why):
             return Unknown("`hands` on PATH", f"cannot ask {found} which hands it is: `{found} --version` {why}")
-    # [LAW:one-source-of-truth] the plugin's hooks are whichever hands Claude Code finds, so one that is not this hands
-    # is said here, where this hands' own lines would otherwise vouch for it.
+    # [LAW:one-source-of-truth] the plugin's attention skill runs whichever hands Claude Code finds, so one that is not
+    # this hands is said here, where this hands' own lines would otherwise vouch for it.
     if said.strip() != this:
         return Missing(
             "another `hands` first on PATH",
-            f"`hands` on this PATH, {found}, is {said.strip()}, not this {this}, so sessions run its hooks",
+            f"`hands` on this PATH, {found}, is {said.strip()}, not this {this}, so sessions run its attention skill",
             "put this one first on PATH, or install it again",
-        )
-    # [LAW:one-source-of-truth] the plugin's hooks name `hands-shim` alone: hands installs it beside `hands`, and a hands
-    # from before the plugin ran it has no such script. One found in another directory is another install's, which
-    # Claude Code would run in its place.
-    shim = shutil.which("hands-shim", path=path)
-    if shim is None or Path(shim).parent != Path(found).parent:
-        return Missing(
-            "`hands-shim` not beside `hands` on PATH",
-            f"`hands` on this PATH, {found}, has no `hands-shim` beside it, so Claude Code cannot run the plugin's hooks and no session gets them"
-            + ("" if shim is None else f" (the one on PATH is {shim}, another install's)"),
-            "install this hands again: `hands update`",
         )
     return Ready(
         f"{this} on PATH",
-        f"`hands` on this PATH is {found}, {this}: Claude Code runs its `hands-shim` for the plugin in every session",
+        f"`hands` on this PATH is {found}, {this}: Claude Code runs its `hands-attention` for the plugin's attention skill",
     )
 
 
@@ -324,7 +314,7 @@ def plugin_environment(home: Home, caller: Mapping[str, str]) -> dict[str, str]:
     brain = "CLAUDE_CONFIG_DIR" in caller and config_dir(caller, Path.cwd()) == Path(os.path.realpath(home.brain))
     return {
         **{name: value for name, value in caller.items() if not (brain and name == "CLAUDE_CONFIG_DIR")},
-        **wrapper.EVERY_RUN,
+        **UPDATER_OFF,
     }
 
 

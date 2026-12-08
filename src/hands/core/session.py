@@ -68,7 +68,7 @@ def identifier(cwd: Path, name: str | None) -> str:
 
 @dataclass(frozen=True)
 class Membership:
-    """Which process a session is, and where it works, as the shim recorded it at SessionStart or at the first hook of a session that fired none."""
+    """Which process a session is, and where it works, as its hooks named it at SessionStart or at the first hook of a session that fired none."""
 
     id: SessionId
     pid: int
