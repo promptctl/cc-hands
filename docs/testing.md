@@ -182,6 +182,8 @@ and its recordings" above), and the streaming jobs hold the four cases of its ad
 |---|---|---|---|---|
 | before: `pair` and `rest`, 40 and 30 minutes (master, 45565455590 and the 4 daily runs after it) | 2 | 36–47 | 13–22 min | 20–36 min: 3 of 5 cancelled at `rest`'s limit, 1 red, 1 green |
 | 5 minutes, packed at 1.25 times every cost (47809739124, 2 or 3 runners free) | 42 | 145 | 4.6 min | 63 min: 2 cancelled at the limit and 2 stopped at the session's bound, all streaming jobs, and 1 red on master's own test_shim |
+| 5 minutes, the real pair's variants on recordings, warm (48009869165) | 18 | 54 | 5.4 min | 15.8 min, green; the longest job 256 s |
+| the same at 14 jobs priced by that run, cold: every weights cache evicted (48012571705) | 14 | 45 | 7.0 min | 16.8 min: the one streaming job stopped at its session's bound on its last test, inside 5 minutes; its prices, folded in, ask for 15 jobs |
 
 ## Placing a new test
 
