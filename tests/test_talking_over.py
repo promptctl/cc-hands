@@ -3,8 +3,8 @@ owner kept from before it, cuts hands off on the first words the streaming recog
 the audio on every machine; a cough and the keyboard cut nothing off.
 
 Every part is production's, on recorded audio: the desk's driver with Silero and Smart Turn, the push-to-talk gate it
-moves, the clip owner the gate's frames are cut into clips by, and the real pair hearing them, which holds this module's
-pair (conftest's `Pairs`). "Sooner than Whisper" is measured on the ticket, in wall-clock time, not here: master no
+moves, the clip owner the gate's frames are cut into clips by, and the streaming recognizer hearing them, through what the
+real pair decoded of them (conftest's `pair_session`). "Sooner than Whisper" is measured on the ticket, in wall-clock time, not here: master no
 longer has Whisper's overhearing."""
 
 import asyncio
@@ -19,7 +19,7 @@ import pipecat.audio.turn.smart_turn.base_smart_turn as base_smart_turn
 import pipecat.audio.vad.silero as silero
 import pytest
 import pytest_asyncio
-from conftest import PAIRS, consuming, events, hearing_with, running
+from conftest import consuming, events, hearing_with, running
 from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.frames.frames import Frame, InputAudioRawFrame
 from pipecat.metrics.metrics import TurnMetricsData
@@ -40,7 +40,7 @@ from hands.voice.pushtotalk import KeyEvent
 from hands.voice.turnlife import TurnDetector
 from hands.voice.turnstop import SpeechHeard
 
-pytestmark = [pytest.mark.outside, pytest.mark.weights("streaming", "smart_turn")]
+pytestmark = [pytest.mark.outside, pytest.mark.weights("smart_turn")]
 
 FRAME = 320
 
@@ -206,14 +206,16 @@ def sound_at(sample: int) -> int:
     return max(n for n, first in enumerate(FIRST) if first <= sample)
 
 
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def recognizing() -> tuple[streaming.StreamingRecognizer, Recorded]:
-    """The recognizer, with the real pair loaded on its own thread as a run loads it, and what it recorded on the way: the
-    module's work, set up under a bound of its own (tests/timeouts.py). The load is done before the pipeline starts,
-    whose start a load holding the loop would hold past its bound on CI's VMs; the first frame then waits for nothing it
-    does."""
+@pytest_asyncio.fixture(loop_scope="module")
+async def recognizing(
+    pair_session: Callable[[str], streaming.Session],
+) -> tuple[streaming.StreamingRecognizer, Recorded]:
+    """The recognizer, its session made on its own thread as a run makes it, and what it recorded on the way, set up under a
+    bound of its own (tests/timeouts.py). The session is made before the pipeline starts, whose start a load holding the
+    loop would hold past its bound on CI's VMs; the first frame then waits for nothing it does."""
     record = Recorded(asyncio.get_running_loop())
-    recognizer = streaming.StreamingRecognizer(SYSTEM, PAIRS.fetched, record)
+    run = pair_session("talking-over")
+    recognizer = streaming.StreamingRecognizer(SYSTEM, lambda _hangover: lambda _on: run, record)
     await record.until(lambda: bool(events(record.entries, "streaming.loaded")))
     return recognizer, record
 

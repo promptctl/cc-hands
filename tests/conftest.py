@@ -31,6 +31,7 @@ import mlx_whisper
 import nltk
 import offline
 import pytest
+import recordings
 import shards
 import timeouts
 from claudelogin import auth_status
@@ -38,6 +39,7 @@ from doorbell import Watch
 from fetches import EVERY, NAMED, Fetches, fetched_apart, groups
 from fixtures import pins
 from fixtures.fakemachine import UNMANAGED
+from listening import tapped
 from loguru import logger
 from packaging.specifiers import SpecifierSet
 from pipecat.audio.vad.vad_analyzer import VADState
@@ -65,7 +67,7 @@ from hands.sessions.registry import unread as reads_no_panes
 from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
 from hands.virtualclock import VirtualClock
-from hands.voice import dtln, hub, streaming, transcription
+from hands.voice import dtln, hub, mlxthread, streaming, transcription
 from hands.voice.deskdriver import WakeWordDetector
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.hub import Group
@@ -203,7 +205,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--record-decodes",
         action="store_true",
-        help="a test that passes on the real pair writes the recording of the run it made (tests/recordings.py)",
+        help="make the recordings (tests/recordings.py): run only the tests heard through `pair_session`, each on the real pair, and write the recording of each run of one that passes",
     )
 
 
@@ -313,6 +315,16 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         layered(config, items, layer)
     if (weights := weights_told(config)) is not None:
         weighed(config, items, weights)
+    if recording(config):
+        making_recordings(config, items)
+
+
+def making_recordings(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """[LAW:single-enforcer] the one owner of which tests a run that makes the recordings takes: each heard through
+    `pair_session`, which that run gives the real pair."""
+    making = [item for item in items if isinstance(item, pytest.Function) and "pair_session" in item.fixturenames]
+    config.hook.pytest_deselected(items=[item for item in items if item not in making])
+    items[:] = making
 
 
 def weighed(config: pytest.Config, items: list[pytest.Item], weights: frozenset[Group]) -> None:
@@ -657,14 +669,14 @@ class Pairs:
     outgrows CI's VMs, whose GPU then times out loading the next. Each module loads its pair through `fetched`, as a run
     does."""
 
-    _loaded: list[weakref.ref[streaming.Session]] = field(default_factory=list[weakref.ref[streaming.Session]])
+    _loaded: list[weakref.ref[streaming.Paired]] = field(default_factory=list[weakref.ref[streaming.Paired]])
 
-    def fetched(self, hangover_chunks: int) -> Callable[[OnMLX], streaming.Session]:
+    def fetched(self, hangover_chunks: int) -> Callable[[OnMLX], streaming.Paired]:
         """The real pair with `hangover_chunks`, fetched now: what loads it on the MLX thread, once no pair loaded before is held."""
         load = _FETCHED(hangover_chunks)
         return lambda on: self._loaded_from(lambda: load(on))
 
-    def _loaded_from(self, load: Callable[[], streaming.Session]) -> streaming.Session:
+    def _loaded_from(self, load: Callable[[], streaming.Paired]) -> streaming.Paired:
         """The pair `load` gives, once no pair loaded before is held any more."""
         # pytest keeps a failed test's exception, and with it the frames that held its pair, until the next test's call,
         # which a pair loaded in that test's setup comes before: its own frames, and those of every exception it chains
@@ -685,6 +697,63 @@ class Pairs:
 _FETCHED = streaming.fetched
 # [LAW:no-shared-mutable-globals] the suite's one owner of the pairs it loads.
 PAIRS = Pairs()
+
+
+@pytest.fixture(scope="module")
+def pair() -> streaming.Paired:
+    """The real pair, loaded once a module, as a run loads it, on the MLX thread, with the settings recordings are keyed on
+    (tests/recordings.py)."""
+    return mlxthread.call(PAIRS.fetched(streaming.HANGOVER_CHUNKS))
+
+
+@pytest.fixture
+def real(pair: streaming.Paired) -> Iterator[Callable[[], recordings.Dated]]:
+    """What begins a run of the real pair, as a run begins one, saying the tokens it dates."""
+    with tapped(pair) as begun:
+        yield begun
+
+
+# What a `pair_session` test's runs are heard through in a run that makes the recordings: the pair.
+REAL = pytest.param("real", marks=[pytest.mark.outside, pytest.mark.weights("streaming")])
+
+
+def recording(config: pytest.Config) -> bool:
+    """Whether the run makes the recordings (--record-decodes)."""
+    # (pytest types an option's value as Any: --record-decodes is a flag)
+    return cast(bool, config.getoption("record_decodes", False))
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    """[LAW:single-enforcer] a `pair_session` test runs on what the real pair decoded for it (tests/recordings.py), in whatever
+    layer the rest of it needs, and on the real pair only in the run that makes the recordings (--record-decodes). Those
+    answers are a function of the audio and the recording's key, so a run on the pair that the key already holds the same
+    adds a minute of a runner's GPU and nothing it proves; the adapter's own contract is held by the tests that ask for
+    `real` themselves."""
+    if "pair_session" in metafunc.fixturenames:
+        metafunc.parametrize("pair_session", [REAL] if recording(metafunc.config) else ["recorded"], indirect=True)
+
+
+@pytest.fixture
+def pair_session(request: pytest.FixtureRequest) -> Iterator[Callable[[str], recordings.Dated]]:
+    """The session each run, by name, is heard through: what the real pair decoded for it, or, making the recordings, the
+    pair, each run's recording written once the test passes, the only way one is made."""
+    if not recording(request.config):
+        yield recordings.read
+        return
+    begun = cast(Callable[[], recordings.Dated], request.getfixturevalue("real"))
+    recorders = dict[str, recordings.Recorder]()
+
+    def of(name: str) -> recordings.Dated:
+        assert name not in recorders, f"the run {name!r} begun twice in one test: its first recording would be lost"
+        recorders[name] = recordings.Recorder(begun())
+        return recorders[name]
+
+    yield of
+    # pytest types `node` as unknown on a fixture request, whatever the fixture's scope.
+    called = cast(pytest.Item, request.node).stash.get(CALLED, None)
+    if called is not None and called.passed:
+        for name, recorder in recorders.items():
+            recordings.write(name, recorder.recording())
 
 
 @pytest.fixture(autouse=True)

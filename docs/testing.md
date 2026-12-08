@@ -36,14 +36,24 @@ from a tmux server's own notifications. A wait that never ends is ended by the s
 
 ## The real pair, and its recordings
 
-`Stream` reads the streaming pair only through `streaming.Session`, so its logic runs in the unit layer on a recording of
-what the pair decoded (tests/recordings.py, tests/fixtures/decodes). Each such test takes the `session` fixture and runs
-twice with the same assertions: `recorded`, in `make check`, and `real`, the pair, `outside`. The two-people case adds
-to `real` the check of when each word starts, which a recording does not keep. The `real` case is what holds a recording
-to the pair: one the pair no longer decodes as fails there, and one fed other audio (checked at each close) or in other
-feeds than it was made from fails `recorded`, naming it. A recording is made one way: `pytest tests/test_streaming.py -k
-real --record-decodes` writes the recording of each run a passing `real` case made. Run it after a pin bump or an edit to the
-pair's code, and commit what it changes; the diff is what the pair now decodes differently.
+`Stream` reads the streaming pair only through `streaming.Session`, so hands' logic over what the pair decodes runs on a
+recording of it (tests/recordings.py, tests/fixtures/decodes). A test takes the `pair_session` fixture, and each run it names
+is served what the pair decoded for that run, with the tokens mlx-audio dated in it, which the echo harness dates words by
+(tests/echoscore.py). Such a test runs in the layer the rest of it needs and loads no pair: the reading and AMI cases in
+`make check`; the desk's takes `outside`, for the echo canceller's model that cleans them; talking over hands `outside`, for
+Silero and Smart Turn.
+
+A recording is served only to the run it was made from: a run fed other audio (checked at each close, so a canceller that
+cleans a take otherwise is caught) or in other feeds fails, naming it. And only under the key it was made under: the pair's
+pins, the versions uv.lock pins of mlx, mlx-metal and mlx-audio, and the preset, look-ahead and hangover hands makes the
+session with. A recording made under another key fails, naming what moved. `pytest --record-decodes` makes them: it runs
+only the tests that take `pair_session`, each on the real pair, and writes the recording of every run of one that passes.
+Run it on a Mac after anything the key or the audio holds moves, and commit what it changes; the diff is what the pair now
+decodes differently.
+
+The outside layer holds hands' session of the pair, which reaches into mlx-audio's internals, to the real pair on a runner,
+in the tests that take `real`: each word's speaker and each clip's closed speakers, a clip's last word kept by its close, the
+diarizer's steps against `steps`, and the harness's dating of words by token.
 
 ## The brain's terminal, and its one smoke test
 

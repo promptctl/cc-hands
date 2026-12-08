@@ -34,21 +34,24 @@ def directory(pin: hub.Pin) -> str:
     return "models--" + pin.repo.replace("/", "--")
 
 
-def fetchers(lock: str) -> str:
-    """Each of FETCHERS at the version `lock`, uv.lock's text, pins: one, or the read fails naming the package and what the
-    lock pins of it."""
+def locked(lock: str, names: tuple[str, ...]) -> tuple[str, ...]:
+    """Each package of `names` at the version `lock`, uv.lock's text, pins, as `<name> <version>`: one, or the read fails
+    naming the package and what the lock pins of it."""
     # (tomllib types what it read as Any: uv.lock's packages are tables)
     packages = cast(list[dict[str, object]], tomllib.loads(lock)["package"])
     lines: list[str] = []
-    for name in FETCHERS:
+    for name in names:
         match [package["version"] for package in packages if package["name"] == name]:
             case [str(version)]:
                 lines.append(f"{name} {version}")
             case versions:
-                raise ValueError(
-                    f"uv.lock pins {name} at {versions}: a cache key is made from exactly one version of it"
-                )
-    return "\n".join(lines)
+                raise ValueError(f"uv.lock pins {name} at {versions}: a key is made from exactly one version of it")
+    return tuple(lines)
+
+
+def fetchers(lock: str) -> str:
+    """Each of FETCHERS at the version `lock` pins."""
+    return "\n".join(locked(lock, FETCHERS))
 
 
 def fingerprint(held: tuple[hub.Pin, ...], fetched_by: str) -> str:

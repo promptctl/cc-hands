@@ -1,12 +1,13 @@
 """Clips fed to the pair as hands' listener feeds them, for the real-pair tests and the measurements behind them
 (scripts/measuring.py): [LAW:one-source-of-truth] what a test asserts and what a script measured are cut and heard alike."""
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+from recordings import Token
 
 from hands.voice import deskdriver, mlxthread, streaming
 from hands.voice.mlxthread import OnMLX
@@ -95,11 +96,11 @@ class Overheard:
 
 @dataclass
 class Timed:
-    """The pair's mlx-audio session, keeping each token it decodes as it is fed, with its speaker and when it starts, in
-    seconds of the run: mlx-audio's own alignment, which `Said` leaves out."""
+    """The pair's mlx-audio session, keeping each token it decodes as it is fed since the run began, dated as
+    tests/recordings.py's `Token` is."""
 
     session: Any
-    tokens: list[tuple[int, float, str]] = field(default_factory=list[tuple[int, float, str]])
+    tokens: list[Token] = field(default_factory=list[Token])
 
     def feed(self, samples: Samples) -> Any:
         decoded = self.session.feed(samples)
@@ -113,13 +114,38 @@ class Timed:
         return getattr(self.session, name)
 
 
+@dataclass(frozen=True)
+class Tapped:
+    """The real pair, its session tapped, as tests/recordings.py's `Dated`: what it decodes, and the tokens dated in it."""
+
+    pair: streaming.Paired
+    tap: Timed
+
+    def decoded(self, on: OnMLX, samples: Samples) -> streaming.Decoded:
+        return self.pair.decoded(on, samples)
+
+    def closed(self, on: OnMLX) -> streaming.Closed:
+        return self.pair.closed(on)
+
+    @property
+    def tokens(self) -> Sequence[Token]:
+        return self.tap.tokens
+
+
 @contextmanager
-def tapped(pair: Any) -> Generator[Timed]:
-    """The pair's own session tapped in place for the length of the block, and put back after: a copy of the pair
-    (`dataclasses.replace`) wraps the session's step again, and only its first decode would carry the diarizer's frames."""
+def tapped(pair: streaming.Paired) -> Generator[Callable[[], Tapped]]:
+    """What begins a run of the pair, restarted and its session tapped, for the length of the block; the session is put back
+    after. Tapped in place: a copy of the pair (`dataclasses.replace`) wraps the session's step again, and only its first
+    decode would carry the diarizer's frames."""
     tap = Timed(pair.session)
     pair.session = tap
+
+    def begun() -> Tapped:
+        mlxthread.call(pair.reset)
+        tap.tokens.clear()
+        return Tapped(pair, tap)
+
     try:
-        yield tap
+        yield begun
     finally:
         pair.session = tap.session
