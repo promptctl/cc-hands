@@ -174,8 +174,9 @@ job's log for the lines inside its step):
 The slowest job of 47809739124 paid 1.26 times those medians before its session, about 40 s past them, so `MARGIN`, 1.25,
 applies to every fixed cost. A test, and a module's setup, are priced at the most a run of these jobs measured, which is the
 slowest runner's already, so the margin is not applied to them again. On a runner the streaming pair is about ten times
-slower than on a Mac, and a streaming job's session holds about 80 s, the pair's load among them, so the real-pair tests are
-kept to the audio their verdicts read: a check that reads one feed rides on the test that makes it.
+slower than on a Mac, and a streaming job's session holds about 80 s, the pair's load among them: one desk take on the real
+pair alone needed more (47826708031). So what hands does with the pair's answers runs on their recordings ("The real pair,
+and its recordings" above), and the streaming jobs hold the four cases of its adapter's contract.
 
 | outside.yml | test jobs | macOS runner minutes | first test job ends | the run ends |
 |---|---|---|---|---|
