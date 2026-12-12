@@ -176,13 +176,9 @@ class Hearing:
                 match said.happened:
                     case Stopped() as stopped:
                         annotate(stop=held)
-                        match (stopped.closing, self._sessions.membership(stopped.session)):
-                            case (str() as closing, Membership() as membership):
-                                self._names.finished(Finished(membership, closing))
-                            case _:
-                                # A turn that closed on no reply has nothing to name it by, and a session that never
-                                # joined has no transcript to read its name from; either keeps the name it has.
-                                pass
+                        live = self._sessions.live_session(stopped.session)
+                        if stopped.closing is not None and live is not None and live.membership == named:
+                            self._names.finished(Finished(named, stopped.closing, heard.incarnation, live.generation))
                     case Prompted() as prompted if heard.title is not None:
                         await self._names.taken(prompted.session, named.transcript, heard.title)
                     case _:

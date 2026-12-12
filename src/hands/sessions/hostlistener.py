@@ -9,7 +9,7 @@ read the same way, so every session the hub knows of reached it by one path.
 import asyncio
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import NewType, Protocol
@@ -19,8 +19,10 @@ from hands.core.bearer import bears
 from hands.core.session import SessionId
 from hands.sessions import hostaction, hoststart
 from hands.sessions.audit import Record
-from hands.sessions.channel import Directed, Ended, HubEnd, Launches, SendsRequests
+from hands.sessions.channel import Directed, NamesSessions, Ended, HubEnd, Launches, SendsRequests
 from hands.sessions.enrollment import CONNECTION_HEADER, Enrollment, NotEnrolled, Token, UnreadEnrollment
+from hands.sessions.hostnaming import naming_request, reply_to_name
+from hands.voice.summary import Summariser
 from hands.sessions.hostdetail import MAX_READS, Detail, HostBusy, ReadRequest, answer_from
 from hands.sessions.hostreport import (
     CloseCode,
@@ -132,6 +134,7 @@ class _Open:
     channel: HubEnd
     pending: dict[ReadRequest, asyncio.Future[Detail | HostBusy | None]] = field(default_factory=dict)
 
+    naming: asyncio.Task[None] | None = None
     issued: int = 0
     actions: dict[tuple[str, int, SessionId], asyncio.Future[hostaction.Outcome | None]] = field(default_factory=dict)
 
@@ -140,6 +143,8 @@ class _Open:
     )
 
     def end_requests(self) -> None:
+        if self.naming is not None:
+            _ = self.naming.cancel()
         for receipt in (*self.actions.values(), *self.projects.values()):
             if not receipt.done():
                 receipt.set_result(None)
@@ -176,6 +181,7 @@ class Listener:
         self._watching: dict[HostName, tuple[int, Token]] = {}
         # How the hub ended, once it has: every connection open then is closed with it, and any served after.
         self._ending: Closing | None = None
+        self.name: Summariser | None = None
 
     def admits(self, host: str, authorization: str, connection: str) -> Enrolled | Refusal:
         """Whether a connection asked for as `host`, carrying `authorization`, under the id `connection`, is admitted.
@@ -456,6 +462,24 @@ class Listener:
                     project_answer = held.projects.get(project_key)
                     if project_answer is not None and not project_answer.done():
                         project_answer.set_result(launch_result)
+                    continue
+                if (fields.text("kind") == "judge_name" and n > 0 and isinstance(channel, NamesSessions)
+                    and channel.naming_scope and isinstance(channel, SendsRequests)):
+                    request, context = naming_request(fields, channel.naming_scope)
+                    def admitted() -> bool:
+                        return self._open.get(host) is held and self.admitted_at(host, epoch)
+
+                    if held.naming is not None and not held.naming.done():
+                        # The previous decision may outlive the host's deadline. Keep its reporting link live.
+                        refused: Coroutine[object, object, None] = reply_to_name(
+                            None, channel.naming_scope, request, context, admitted, channel.request
+                        )
+                        await refused
+                        continue
+                    naming: Coroutine[object, object, None] = reply_to_name(
+                        self.name, channel.naming_scope, request, context, admitted, channel.request
+                    )
+                    held.naming = asyncio.create_task(naming)
                     continue
                 message = report_from(fields)
                 if n == 0 and not isinstance(message, HostSnapshot):

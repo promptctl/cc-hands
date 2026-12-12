@@ -76,6 +76,12 @@ class Launches(Protocol):
     def launch_scope(self) -> str | None: ...
 
 
+@runtime_checkable
+class NamesSessions(Protocol):
+    @property
+    def naming_scope(self) -> str | None: ...
+
+
 class Ending:
     """[LAW:one-source-of-truth] how one connection ended: set once, by whichever end ended it first, and read by both."""
 
@@ -102,14 +108,14 @@ class InProcess:
     end's close is heard by the other."""
 
     def __init__(
-        self, *, detail_supported: bool = True, action_scope: str | None = None, launch_supported: bool = False
+        self, *, detail_supported: bool = True, action_scope: str | None = None, launch_supported: bool = False, naming_supported: bool = False
     ) -> None:
         requests: asyncio.Queue[str | Closed] = asyncio.Queue()
         frames: asyncio.Queue[str | Closed] = asyncio.Queue()
         self._ending = Ending()
-        self.host = _HostEnd(frames, requests, self._ending, action_scope, launch_supported)
+        self.host = _HostEnd(frames, requests, self._ending, action_scope, launch_supported, naming_supported)
         self.hub = _HubEnd(
-            frames, requests, self._ending, detail_supported or action_scope is not None, action_scope, launch_supported
+            frames, requests, self._ending, detail_supported or action_scope is not None, action_scope, launch_supported, naming_supported
         )
 
     def drop(self, why: str) -> None:
@@ -126,9 +132,11 @@ class _HostEnd:
         ending: Ending,
         action_scope: str | None,
         launch_supported: bool,
+        naming_supported: bool,
     ) -> None:
         self.action_scope = action_scope
         self.launch_scope = action_scope if launch_supported else None
+        self.naming_scope = action_scope if naming_supported else None
         self._incoming: Incoming[str | Closed] = requests
         self._requests = requests
         self._frames = frames
@@ -170,10 +178,12 @@ class _HubEnd:
         detail_supported: bool,
         action_scope: str | None,
         launch_supported: bool,
+        naming_supported: bool,
     ) -> None:
         self.detail_supported = detail_supported
         self.action_scope = action_scope
         self.launch_scope = action_scope if launch_supported else None
+        self.naming_scope = action_scope if naming_supported else None
         self._requests = requests
         self._frames = frames
         self._ending = ending

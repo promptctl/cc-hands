@@ -25,7 +25,7 @@ from hands.sessions.hearing import Hearing, hear
 from hands.sessions.home import Home
 from hands.sessions.hostlink import connect
 from hands.sessions.liveness import SWEEP_SECONDS, sweep
-from hands.sessions.names import Unnamed
+from hands.sessions.hostnaming import HostNames
 from hands.sessions.panes import keyboards
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
@@ -142,12 +142,15 @@ async def serve_host(
     stop = host_stop()
     # Set by the registry as it changes: the Reporter reads the sessions again then.
     changed = asyncio.Event()
+    names = HostNames(home.spool, clock, lambda session: sessions.live_session(session),
+                      lambda: sessions.live_members(), changed.set, record)
     sessions = Sessions(
         clock=clock,
         record=record,
         typist=partial(type_into, terminals, fritters),
         keyboards=partial(keyboards, terminals, processes, environment=environment),
         changed=changed.set,
+        names=names,
         # A host speaks nothing: what a turn told and what was heard are not narrated here, and the hub narrates none
         # of a host's yet (promptctl-devices-so9.rhi). The `applied` event of each still says what the registry decided.
         story_sink=lambda _story: None,
@@ -157,9 +160,9 @@ async def serve_host(
     tails = Tails(sessions)
     reader = Reader(sessions, tails, sessions.apply)
     starter = hoststart.on_host(home, clock, terminals, processes, record, environment, sessions.live_members)
-    reporter = Reporter(sessions, changed, clock, SWEEP_SECONDS, starter)
+    reporter = Reporter(sessions, changed, clock, SWEEP_SECONDS, starter, names)
     async with AsyncExitStack() as held:
-        hearing = Hearing(processes, home, sessions, Unnamed(), record, reader, lambda: undelivered(delivering.now))
+        hearing = Hearing(processes, home, sessions, names, record, reader, lambda: undelivered(delivering.now))
         following = hear(home, hearing)
         _ = held.push_async_callback(cancel_and_wait, following.task)
         # [LAW:no-ambient-temporal-coupling] every session with a file and a running process is attached before the

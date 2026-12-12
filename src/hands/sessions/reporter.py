@@ -9,12 +9,13 @@ starts from a snapshot of now, never from what an old one left unsent.
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
+from typing import Protocol
 
 from hands.clock import Clock
 from hands.core.session import SessionId
 from hands.sessions import hostaction, hoststart
 from hands.sessions.audit import Record
-from hands.sessions.channel import Directed, Ended, HostEnd, Launches
+from hands.sessions.channel import Directed, NamesSessions, Ended, HostEnd, Launches
 from hands.sessions.delivery import (
     Admitted,
     Attempt,
@@ -27,6 +28,7 @@ from hands.sessions.delivery import (
     Unreached,
     delivered,
 )
+from hands.sessions.hostnaming import HostNames
 from hands.sessions.hostdetail import MAX_READS, Detail, HostBusy, ReadRequest, read_detail
 from hands.sessions.hostreport import (
     CloseCode,
@@ -58,6 +60,10 @@ class Reported:
     behind: int
 
 
+class Updates(Protocol):
+    def updates(self, channel: HostEnd, sent: dict[SessionId, HostSession]) -> Awaitable[None]: ...
+
+
 class Reporter:
     """Tells a hub how each of one registry's sessions stands, on one connection at a time."""
 
@@ -68,6 +74,7 @@ class Reporter:
         clock: Clock,
         period: float,
         starter: hoststart.Starter | None = None,
+        names: HostNames | None = None,
     ) -> None:
         self._sessions = sessions
         # Set by the registry as it changes (Sessions' `changed`): each is read again then.
@@ -77,6 +84,7 @@ class Reporter:
         # to the registry says the setting of.
         self._period = period
         self._starter = starter
+        self._names = names
 
     def standing(self) -> dict[SessionId, HostSession]:
         """Every live session as its host reports it now."""
@@ -89,7 +97,7 @@ class Reporter:
         """Report on `channel` until it ends."""
         sent: dict[SessionId, HostSession] = {}
         sending = asyncio.ensure_future(self._send(channel, sent))
-        ending = asyncio.ensure_future(listening(channel, self._read, self._act, self._starter))
+        ending = asyncio.ensure_future(listening(channel, self._read, self._act, self._starter, self._names))
         try:
             await asyncio.wait({sending, ending}, return_when=asyncio.FIRST_COMPLETED)
             if sending.done() and not isinstance(sending.exception(), Ended):
@@ -111,6 +119,14 @@ class Reporter:
         snapshot = self.standing()
         await channel.send(encoded(HostSnapshot(tuple(snapshot.values()))))
         sent.update(snapshot)
+        ongoing: Updates = self
+        if self._names is not None and isinstance(channel, NamesSessions) and channel.naming_scope:
+            async with self._names.connected(channel.naming_scope, channel):
+                await ongoing.updates(channel, sent)
+        else:
+            await ongoing.updates(channel, sent)
+
+    async def updates(self, channel: HostEnd, sent: dict[SessionId, HostSession]) -> None:
         while True:
             await self._woken()
             now = self.standing()
@@ -137,6 +153,7 @@ async def listening(
     read: Callable[[SessionId], Awaitable[Detail]],
     perform: Callable[[hostaction.Action], Coroutine[object, object, hostaction.Outcome]] | None = None,
     starter: hoststart.Starter | None = None,
+    names: HostNames | None = None,
 ) -> Closed:
     actions = (
         hostaction.ReceivedActions(channel.action_scope, perform)
@@ -192,6 +209,9 @@ async def listening(
         def heard(frame: str) -> str | None:
             fields = Payload.parse(frame.encode())
             kind = fields.text("kind")
+            if kind == "name_decision" and names is not None and isinstance(channel, NamesSessions) and channel.naming_scope:
+                names.answer(fields)
+                return None
             if kind == "act" and actions is not None:
                 action = hostaction.Action.parse(fields)
                 return send_once(action.answer, actions.receive(action, group), delivering)

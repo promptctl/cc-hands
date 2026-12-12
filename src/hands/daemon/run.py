@@ -624,6 +624,7 @@ async def run(
                 if voice is not None:
                     voice.phone.on_physical_press(directed.capture_press)
                     summarise = minded.summariser(AsideKind.SUMMARY, SUMMARY_INSTRUCTION, SUMMARIES_TIMEOUT_SECONDS)
+                    listener.name = minded.summariser(AsideKind.NAME, NAME_INSTRUCTION, NAME_TIMEOUT_SECONDS)
                     await converse(
                         clock,
                         registry,
@@ -645,6 +646,7 @@ async def run(
                         store,
                         summarise,
                         names,
+                        listener.name,
                         held_summaries,
                         idle_cues,
                         driving,
@@ -765,6 +767,7 @@ async def converse(
     store: SummaryStore,
     summarise: Summariser,
     names: Names,
+    name: Summariser,
     held_summaries: HeldSummaries,
     idle_cues: IdleCues,
     modes: Driving,
@@ -859,7 +862,7 @@ async def converse(
                 clock,
                 names,
                 sessions.live_members,
-                minded.summariser(AsideKind.NAME, NAME_INSTRUCTION, NAME_TIMEOUT_SECONDS),
+                name,
                 record,
             ),
             name="the namer",

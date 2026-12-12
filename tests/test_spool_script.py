@@ -227,6 +227,42 @@ def renamed(transcript: Path) -> None:
     written(transcript, '{"type":"custom-title","customTitle":"my thing","sessionId":"s"}')
 
 
+async def test_host_title_survives_same_process_compaction_but_cannot_reach_a_replacement(home: Home, tmp_path: Path) -> None:
+    session = SessionId(SID)
+    transcript = tmp_path / "session.jsonl"
+    _ = transcript.write_text("")
+    start = {**START, "source": "startup", "transcript_path": str(transcript)}
+    prompt = {**PROMPT, "transcript_path": str(transcript)}
+    assert (await run(home, start))[0] == 0
+    initial = records(home)[-1]
+    assert isinstance(initial, Heard) and initial.incarnation
+
+    def stage(record: Heard, decision: str) -> Path:
+        stat = transcript.stat()
+        guarded = home.spool / f"{SID}.{record.pid}.{record.incarnation}.title"
+        offer_title(home.spool, session, NAMED, None, 0, guarded=guarded, decision=decision,
+                    file_id=f"{stat.st_dev}:{stat.st_ino}")
+        return guarded
+
+    first = stage(initial, "first")
+    assert (await run(home, {**start, "source": "compact"}))[0] == 0
+    assert (await run(home, prompt))[1] == json.dumps(NAMED)
+    assert not first.exists()
+    read = records(home)[-1]
+    assert isinstance(read, Heard) and read.title == TitleGiven(NAMED, 0, "first")
+    assert (await run(home, prompt))[1] == ""
+    stale = stage(initial, "second")
+    assert (await run(home, {**start, "source": "resume"}))[0] == 0
+    replacement = records(home)[-1]
+    assert isinstance(replacement, Heard) and replacement.incarnation != initial.incarnation
+    assert (await run(home, prompt))[1] == "" and stale.is_file()
+    _ = stage(replacement, "third")
+    renamed(transcript)
+    assert (await run(home, prompt))[1] == ""
+    read = records(home)[-1]
+    assert isinstance(read, Heard) and read.title == TitleRenamed(NAMED, 0, "third")
+
+
 async def test_a_title_object_inside_another_record_is_no_rename(home: Home, tmp_path: Path) -> None:
     prompt = decided(home, tmp_path)
     # A tool's input that holds an object of the title record's type, nested in the record Claude Code wrote.
@@ -459,7 +495,7 @@ async def test_a_start_prunes_what_has_gone_a_week_unwritten(home: Home) -> None
     assert await run(home, START) == (0, told(("hookSpecificOutput", STARTED)), "")
     # The lock files, which a hands may hold for longer than a week, are kept however long unwritten.
     assert sorted(path.name for path in home.spool.iterdir()) == sorted(
-        [ASKING, HEARING, "recent.jsonl", f"{SID}.jsonl"]
+        [ASKING, HEARING, "recent.jsonl", f"{SID}.jsonl", f".{SID}.{os.getpid()}.naming"]
     )
 
 

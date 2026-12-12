@@ -29,6 +29,8 @@ class Finished:
 
     membership: Membership
     closing: str
+    incarnation: str | None = None
+    generation: int = 0
 
 
 @dataclass(frozen=True)
@@ -65,6 +67,8 @@ class Due:
     name: str
     against: str | None
     through: int
+    owner: Finished | None = None
+    decision: str | None = None
 
 
 class Decided(Protocol):
@@ -102,6 +106,10 @@ class Names(Naming, Decided):
     async def next_finished(self) -> Finished:
         return await self._finished.get()
 
+    def stage(self, turn: Finished, name: str, against: Held) -> bool:
+        self.rename(turn.membership.id, name, against)
+        return True
+
     def rename(self, session: SessionId, name: str, against: Held) -> None:
         """Give the session this name at its next prompt, unless the newest title its transcript names past where
         `against`, the name Claude Code held, was read is another; a later decision replaces one not yet given."""
@@ -136,7 +144,7 @@ class Names(Naming, Decided):
         against = None if due is None else due.against
         # The decision it took is the one due by its name and count; one whose count the hook could not read, which only a
         # hands that is wrong leaves, by its name alone.
-        if due is not None and due.name == name and title.through in (due.through, None):
+        if due is not None and due.name == name and due.decision == title.decision and title.through in (due.through, None):
             del self._due[session]
         match title:
             case TitleGiven():

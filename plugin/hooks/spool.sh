@@ -35,6 +35,30 @@ event=${rest%%\"*}
 events=$spool/$session.jsonl
 offer=$spool/$session.title
 
+# A resumed or replaced process gets a new naming incarnation even when its session id and PID are reused.
+# Compaction in the same process preserves its staged title. A first live Stop can enroll an already-running session.
+marker=$spool/.$session.$PPID.naming
+rotate=
+case $event in
+SessionStart)
+    case $payload in *'"source":"compact"'*) ;; *) rotate=yes ;; esac ;;
+esac
+case $event in
+SessionStart|Stop)
+    if [ -n "$rotate" ] || [ ! -f "$marker" ]; then
+        if tmp=$(mktemp "$spool/.naming.XXXXXXXX"); then
+            printf '%s\n' "${tmp##*.}" >"$tmp"
+            if [ -n "$rotate" ]; then mv "$tmp" "$marker"; else ln "$tmp" "$marker"; fi
+            rm -f "$tmp"
+        fi
+    fi ;;
+esac
+incarnation=
+if [ -f "$marker" ]; then IFS= read -r incarnation <"$marker"; fi
+case $incarnation in ''|*[!A-Za-z0-9]*) incarnation= ;; esac
+guarded=$spool/$session.$PPID.$incarnation.title
+if [ -n "$incarnation" ] && [ -f "$guarded" ]; then offer=$guarded; fi
+
 # One record, appended whole: staged with a newline either side, then copied under an exclusive lock on the file, so
 # two hooks' writes never interleave (sh and cat write 4 KB at a time). The newline before it ends any line a killed
 # hook left torn. Staged in the spool itself: removing it after the append is the change that wakes hands, and a hook
@@ -81,26 +105,34 @@ UserPromptSubmit)
 	# on, so a title record alone is no rename. Held back too where the transcript cannot be read to say. What came of
 	# it, and why, is in the record.
 	if mv "$offer" "$taking"; then
-		{ IFS= read -r since; IFS= read -r against; IFS= read -r offered; } <"$taking"
+		{ IFS= read -r since; IFS= read -r against; IFS= read -r offered; IFS= read -r decision; IFS= read -r file_id; } <"$taking"
 		rest=${payload#*\"transcript_path\":\"}
 		transcript=${rest%%\"*}
-		taken="{\"unreadable\":$offered,\"through\":null}"
+		proof=
+        case $decision in ''|*[!A-Za-z0-9]*) ;; *) proof=",\"decision\":\"$decision\"" ;; esac
+        same=yes
+        if [ "$offer" = "$guarded" ]; then
+            same=
+            actual=$(stat -f '%d:%i' "$transcript" 2>/dev/null) || actual=$(stat -c '%d:%i' "$transcript")
+            if [ -n "$proof" ] && [ -n "$file_id" ] && [ "$file_id" = "$actual" ]; then same=yes; fi
+        fi
+        taken="{\"unreadable\":$offered,\"through\":null$proof}"
 		# A count that is no number, which only a hands that is wrong leaves, would stop sh at its arithmetic.
 		case $since in
 		''|*[!0-9]*) ;;
 		*)
-			taken="{\"unreadable\":$offered,\"through\":$since}"
-			if [ -f "$transcript" ] && [ -r "$transcript" ] && [ $(($(wc -c <"$transcript"))) -ge "$since" ]; then
+			taken="{\"unreadable\":$offered,\"through\":$since$proof}"
+			if [ -n "$same" ] && [ -f "$transcript" ] && [ -r "$transcript" ] && [ $(($(wc -c <"$transcript"))) -ge "$since" ]; then
 				# Claude Code writes each title record as a line of its own that begins so; its title, as the JSON string
 				# it wrote, is compared as it stands with the one hands held.
 				latest=$(tail -c +$((since + 1)) "$transcript" | grep '^{"type":"custom-title"' | tail -n 1)
 				held=$(printf '%s' "$latest" | sed -nE 's/^.*"customTitle":("([^"\\]|\\.)*").*$/\1/p')
 				# A title record whose title cannot be read, torn or no string, says nothing either way: unreadable.
 				if [ -z "$latest" ] || [ "$held" = "$against" ]; then
-					taken="{\"given\":$offered,\"through\":$since}"
+					taken="{\"given\":$offered,\"through\":$since$proof}"
 					given=$offered
 				elif [ -n "$held" ]; then
-					taken="{\"renamed\":$offered,\"through\":$since}"
+					taken="{\"renamed\":$offered,\"through\":$since$proof}"
 				fi
 			fi
 			;;
@@ -125,7 +157,9 @@ PermissionRequest)
 	;;
 esac
 # The claude process is this script's parent: Claude Code spawns sh itself.
-append "{\"pid\":$PPID,\"fritter\":$fritter,\"reply\":$reply,\"title\":$taken,\"hook\":$payload}"
+scope=
+[ -z "$incarnation" ] || scope="\"incarnation\":\"$incarnation\","
+append "{${scope}\"pid\":$PPID,\"fritter\":$fritter,\"reply\":$reply,\"title\":$taken,\"hook\":$payload}"
 recorded=$?
 told=
 if [ $recorded -eq 0 ]; then

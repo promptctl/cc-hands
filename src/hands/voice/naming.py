@@ -6,7 +6,8 @@ nothing of the project.
 """
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 
 from hands.clock import Clock
@@ -77,11 +78,30 @@ async def keep_naming(
         await judge(clock, await names.next_finished(), names, live(), name, record)
 
 
+@dataclass(frozen=True)
+class NameContext:
+    before: str | None
+    beside: tuple[str, ...]
+    closing: str
+
+    def prompt(self) -> str:
+        return asked(self.before, self.beside, self.closing)
+
+
+type AskName = Callable[[NameContext], Awaitable[str]]
+
+
 async def judge(
     clock: Clock, turn: Finished, names: Names, live: Sequence[Membership], name: Summariser, record: Record
 ) -> None:
-    """Ask whether the session's name still fits the turn it finished, and hold a new one for its next prompt, as one
-    unit of work."""
+    await judge_name(clock, turn, names, live, lambda context: name(context.prompt()), record)
+
+
+async def judge_name(
+    clock: Clock, turn: Finished, names: Names, live: Sequence[Membership], ask_name: AskName, record: Record,
+    *, require_file: bool = False,
+) -> None:
+    """The owning host holds the title baseline. Only the naming context is given to the judge."""
     session = turn.membership.id
     others = [other for other in live if other.cwd == turn.membership.cwd and other.id != session]
     # [LAW:nothing-unseen] `judged` says what came of it: `renamed` decided a new name, given at the session's next
@@ -91,7 +111,7 @@ async def judge(
         annotate(session=session)
         try:
             own, held = await asyncio.to_thread(
-                lambda: (held_name(turn.membership.transcript), [session_name(each.transcript) for each in others])
+                lambda: (held_name(turn.membership.transcript, require_file=require_file), [session_name(each.transcript) for each in others])
             )
         except Rejected as error:
             # [LAW:no-silent-failure] names hands cannot read cannot be judged against; the session keeps its own.
@@ -107,7 +127,7 @@ async def judge(
         # `pending` beside `before` says which won: a decision `before` is not the name of was overruled by a /rename.
         annotate(before=before, pending=names.pending(session))
         try:
-            reply = await name(asked(before, [each for each in beside if each is not None], turn.closing))
+            reply = await ask_name(NameContext(before, tuple(each for each in beside if each is not None), turn.closing))
         except SummaryFailed as error:
             annotate(judged=Judged.FAILED)
             fail(f"the model gave no name: {type(error).__name__}: {error}")
@@ -123,8 +143,10 @@ async def judge(
         if decided == before:
             annotate(judged=Judged.KEPT)
             return
-        names.rename(session, decided, own)
-        annotate(judged=Judged.RENAMED)
+        if names.stage(turn, decided, own):
+            annotate(judged=Judged.RENAMED)
+        else:
+            annotate(judged=Judged.KEPT, reason="the session or its title changed during naming")
 
 
 def asked(before: str | None, beside: Sequence[str], closing: str) -> str:

@@ -75,6 +75,7 @@ class TitleGiven:
 
     output: Mapping[str, object]
     through: int
+    decision: str | None = None
 
 
 @dataclass(frozen=True)
@@ -84,6 +85,7 @@ class TitleRenamed:
 
     output: Mapping[str, object]
     through: int
+    decision: str | None = None
 
 
 @dataclass(frozen=True)
@@ -94,6 +96,7 @@ class TitleUnreadable:
 
     output: Mapping[str, object]
     through: int | None
+    decision: str | None = None
 
 
 type TitleTaken = TitleGiven | TitleRenamed | TitleUnreadable
@@ -113,6 +116,7 @@ class Heard:
     # What a prompt hook did with a name hands left for it (hands.sessions.names.name_output); None where none waited.
     title: TitleTaken | None
     hook: Payload
+    incarnation: str | None = None
 
 
 @dataclass(frozen=True)
@@ -147,6 +151,7 @@ def parse_record(spool: Path, line: bytes) -> Spooled:
                 reply=None if reply is None else _reply(spool, reply),
                 title=None if taken is None else _title_taken(Payload.of(taken, f"a record's {TITLE_TAKEN}")),
                 hook=Payload(record.mapping(HOOK)),
+                incarnation=record.optional_text("incarnation"),
             )
 
 
@@ -154,11 +159,11 @@ def _title_taken(taken: Payload) -> TitleTaken:
     whose = f"a record's {TITLE_TAKEN}"
     match taken.fields:
         case {"given": object() as output}:
-            return TitleGiven(Payload.of(output, whose).fields, taken.integer(THROUGH))
+            return TitleGiven(Payload.of(output, whose).fields, taken.integer(THROUGH), taken.optional_text("decision"))
         case {"renamed": object() as output}:
-            return TitleRenamed(Payload.of(output, whose).fields, taken.integer(THROUGH))
+            return TitleRenamed(Payload.of(output, whose).fields, taken.integer(THROUGH), taken.optional_text("decision"))
         case {"unreadable": object() as output}:
-            return TitleUnreadable(Payload.of(output, whose).fields, taken.optional_integer(THROUGH))
+            return TitleUnreadable(Payload.of(output, whose).fields, taken.optional_integer(THROUGH), taken.optional_text("decision"))
         case fields:
             raise Rejected(f"{whose} is none of {GIVEN}, {RENAMED} or {UNREADABLE}: {dict(fields)!r}")
 
@@ -222,7 +227,8 @@ def write_position(spool: Path, session: str, position: Position) -> None:
 
 
 def offer_title(
-    spool: Path, session: SessionId, output: Mapping[str, object], against: str | None, through: int
+    spool: Path, session: SessionId, output: Mapping[str, object], against: str | None, through: int,
+    *, guarded: Path | None = None, decision: str | None = None, file_id: str | None = None,
 ) -> None:
     """Leave what the session's next prompt hook prints to give it a name, decided against `against`, the title Claude
     Code held as its transcript was read through byte `through`: that hook takes it, and gives it once, unless the newest
@@ -235,7 +241,10 @@ def offer_title(
     # would write apart is taken for another, and the name is held back over it, never given over the user's.
     held = json.dumps(against, ensure_ascii=False).encode("utf-8", "backslashreplace").decode("utf-8")
     # Replaced whole, so a prompt hook never takes half of it.
-    replace_whole(title(spool, session), f"{through}\n{held}\n{json.dumps(output)}\n", _OWN)
+    content = f"{through}\n{held}\n{json.dumps(output)}\n"
+    if decision and file_id:
+        content += f"{decision}\n{file_id}\n"
+    replace_whole(guarded or title(spool, session), content, _OWN)
 
 
 # The spool's files are the user's alone, as the script's umask makes its own.
