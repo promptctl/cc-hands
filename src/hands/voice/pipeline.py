@@ -131,7 +131,7 @@ def build_voice(
     with loads.loading(clock, "tts.loaded", record):
         annotate(voice=str(config.voice))
         # [LAW:single-enforcer] the service's own filter is the one every utterance meets (`voices.hands_tts`).
-        tts = voices.hands_tts(clock, config.voice)
+        tts = voices.hands_tts(clock, config.voice, phone)
     # The reply is broken into the pieces that filter sees here, ahead of the service, so a fenced block reaches it
     # whole; Pipecat flushes this aggregator at the end of each reply and resets it on a barge-in.
     pieces = LLMTextProcessor(text_aggregator=FenceAggregator())

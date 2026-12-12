@@ -28,6 +28,7 @@ from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.processors.frame_processor import FrameProcessor
 
 from hands.clock import Clock
+from hands.core.place import ReplyTo
 from hands.voice import turnstop
 from hands.voice.milestone import ClipDiscarded, ClipOpened, ClipReleased, Milestone, Told, TurnUnopened
 from hands.voice.turnstop import ClipSent, GateTurnOpened, Words
@@ -52,6 +53,7 @@ class Window:
     """
 
     released: float
+    reply_to: ReplyTo
     milestones: dict[Milestone, float] = field(default_factory=lambda: dict[Milestone, float]())
 
 
@@ -80,7 +82,7 @@ class LatencyObserver(BaseObserver):
     """Log each milestone's distance from the end of the user's clip, per turn, and tell `told` each clip `clips` opens, sends or
     discards, each turn it never heard, and each milestone of a turn, as it lands."""
 
-    def __init__(self, clock: Clock, clips: FrameProcessor, told: Callable[[Told], None]) -> None:
+    def __init__(self, clock: Clock, clips: FrameProcessor, told: Callable[[Told, ReplyTo | None], None]) -> None:
         # Pipecat's observer base takes untyped **kwargs; nothing is passed.
         super().__init__()
         self._clock = clock
@@ -105,20 +107,20 @@ class LatencyObserver(BaseObserver):
         # never heard open has no clip to time anything from.
         match frame:
             case GateTurnOpened(clip=clip, turn=turn) if data.source is self._clips:
-                self._told(ClipOpened(clip, turn))
+                self._told(ClipOpened(clip, turn), clip.reply_to)
                 return
             case turnstop.ClipDiscarded(clip=clip) if data.source is self._clips:
-                self._told(ClipDiscarded(clip))
+                self._told(ClipDiscarded(clip), clip.reply_to)
                 return
             case turnstop.TurnUnheard(turn=turn) if data.source is self._clips:
-                self._told(TurnUnopened(turn))
+                self._told(TurnUnopened(turn), None)
                 return
             case ClipSent(clip=clip) if data.source is self._clips:
                 # The release is what the window's numbers are measured from, so it is also what opens the window.
                 if self._turn.released is None:
                     self._turn.found = self._window
-                self._window = self._turn.released = Window(released=now)
-                self._told(ClipReleased(clip))
+                self._window = self._turn.released = Window(released=now, reply_to=clip.reply_to)
+                self._told(ClipReleased(clip), clip.reply_to)
                 return
             case _:
                 pass
@@ -193,7 +195,7 @@ class LatencyObserver(BaseObserver):
             return
         window.milestones[milestone] = at
         logger.info(f"latency: {milestone} {(at - window.released) * 1000:.0f} ms after the clip's end")
-        self._told(milestone)
+        self._told(milestone, window.reply_to)
 
     def _first_audio(self, at: float) -> None:
         """Say when the speaker went from silent to sounding: its distance from a release, or that none asked for it.

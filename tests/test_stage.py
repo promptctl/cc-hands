@@ -68,7 +68,7 @@ from hands.core.brainwork import AlreadyEnded, Idle, NotWorking, Running, Stoppi
 from hands.core.effects import Allow, Deny
 from hands.core.events import Ending, Joined, PermissionRequested
 from hands.core.front import FrontUnread, InFront, NoSessionInFront, SessionInFront, told
-from hands.core.place import Modality
+from hands.core.place import ClientCall, Modality
 from hands.core.playback import Bookmark, Labelled, Own, hands_says
 from hands.core.session import DenyAndInterrupt, Membership, Permission, PromptId, RequestId, SessionId
 from hands.core.stopfailure import LoginExpired, StopFailed
@@ -113,7 +113,7 @@ from hands.sessions.wide import WideEvent, root
 from hands.virtualclock import VirtualClock
 from hands.voice.braindoor import ServedTool, stay_silent_tool
 from hands.voice.clips import Clip
-from hands.voice.conversation import UserWords
+from hands.voice.conversation import ReplyStarted, UserWords
 from hands.voice.player import line_frame
 from hands.voice.speech import Aloud, Narrated
 from hands.voice.tool import Result, read_back, tool
@@ -738,6 +738,30 @@ async def test_a_turn_goes_to_the_brain_and_its_words_come_off_the_wire(rig: Rig
     assert rig.out.said() == ["Two sessions ", "are running."]
     # The audit log ties what was spoken to the exchange on the wire it came from.
     assert ((exchange,), "Two sessions are running.", (), False, ASKED, 0.0, None) in spoke(rig.recorded)
+
+
+async def test_two_calls_waiting_for_one_brain_get_their_own_prompts_and_replies(rig: Rig) -> None:
+    first = ClientCall("desk browser", "call A")
+    second = ClientCall("phone", "call B")
+    await rig.say("hold the brain")
+    await rig.worker.queue_frame(UserWords("read the pending question", first))
+    await rig.worker.queue_frame(UserWords("what is its latest update?", second))
+    await rig.drain()
+    rig.brain.end()
+    for number, (words, destination) in enumerate(
+        [("read the pending question", first), ("what is its latest update?", second)], start=2
+    ):
+        await rig.until(lambda number=number: len(rig.brain.asked) == number)
+        assert words in rig.brain.asked[-1]
+        assert "read the pending question\n\nwhat is its latest update?" not in rig.brain.asked[-1]
+        exchange, _ = rig.request()
+        answer = f"reply for {destination.device}"
+        rig.stream(exchange, answer)
+        await rig.until(lambda answer=answer: answer in rig.out.said())
+        starts = [frame for frame in rig.out.frames if isinstance(frame, ReplyStarted)]
+        assert starts[-1].reply_to == destination
+        rig.brain.end()
+    await rig.turned(3)
 
 
 async def test_a_users_turn_carries_what_was_in_front_as_it_was_submitted_and_its_event_says_what_was_read(
@@ -2722,6 +2746,25 @@ async def test_a_question_asked_after_the_interruption_is_not_answered_by_its_wo
     rig.brain.end()
     await rig.until(lambda: len(rig.brain.asked) == 2)
     assert rig.brain.asked[1] == heard("and the stale tags")
+    rig.brain.end()
+
+
+async def test_another_calls_yes_cannot_answer_a_held_permission(rig: Rig) -> None:
+    first, second = ClientCall("Mac", "call A"), ClientCall("phone", "call B")
+    await rig.worker.queue_frame(UserWords("build the project", first))
+    await rig.until(lambda: bool(rig.brain.asked))
+    exchange, _ = rig.request()
+    rig.calls(exchange, ("c1", "Bash"))
+    held = rig.brain.permit("Bash", {"command": "make a"})
+    await rig.until(lambda: "May I use Bash to run make a? Say yes to allow it." in rig.out.said())
+    await rig.interrupt()
+    await rig.stop()
+    await rig.worker.queue_frame(UserWords("yes", second))
+    await rig.drain()
+    assert held.open
+    await rig.worker.queue_frame(UserWords("yes", first))
+    await rig.until(lambda: not held.open)
+    assert await held.decided() == Allow()
     rig.brain.end()
 
 

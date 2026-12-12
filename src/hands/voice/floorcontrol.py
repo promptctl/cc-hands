@@ -28,7 +28,7 @@ from typing import Literal
 from pipecat.frames.frames import InputAudioRawFrame, SystemFrame
 
 from hands.clock import Clock
-from hands.core.place import Modality, Place, modality_at
+from hands.core.place import ClientCall, Modality, Place, modality_at
 from hands.sessions.audit import Record
 from hands.sessions.wide import begun, ended
 from hands.threads import ThreadsafeQueue
@@ -139,6 +139,8 @@ class Gate:
     # [LAW:no-ambient-temporal-coupling] each turn's outcome is recorded in order, not left in a gate state: one move
     # can end a turn and open the next, so the clip owner reads each turn's end and outcome off this record as it grows.
     ended: tuple[Fate, ...] = ()
+    # The connected call may still be present while the desk holds the floor.
+    phone_call: ClientCall | None = None
 
     @property
     def state(self) -> GateState:
@@ -232,13 +234,13 @@ class Gate:
         left, gate = self._vacated(None)
         return left, replace(gate, position=Resting(gate.opened), place=to)
 
-    def called(self, to: Place) -> tuple[tuple[Move, ...], "Gate"]:
+    def called(self, to: Place, call: ClientCall | None = None) -> tuple[tuple[Move, ...], "Gate"]:
         """The moves made, and the gate, once a call has come, `to` the phone, or gone, `to` the desk.
 
         A page can call again by itself, so a call that comes never cuts off a press or a clip at the desk, whoever's:
         hands stays for it, and the phone's first press takes it there. One that goes takes the phone's audio with it,
         so its clip is sent as it stands. The phone's listening is the call's: a call that comes or goes leaves it off."""
-        gate = replace(self, listening=self.listening - {"phone"})
+        gate = replace(self, listening=self.listening - {"phone"}, phone_call=call if to == "phone" else None)
         match to, self.position:
             case "phone", Arming() | Open():
                 return (), gate
@@ -398,10 +400,10 @@ class FloorControl:
         also ends a clip is the gate's own move: a hand's start over another's, a place going deaf, a call."""
         return self._become(lambda gate: gate.step(how, by) if gate.turn == turn else ((), gate), by)
 
-    def go(self, to: Place) -> None:
+    def go(self, to: Place, call: ClientCall | None = None) -> None:
         """Report that a call has come, `to` the phone, or gone, `to` the desk. A clip it sends is told to the watchers; no
         tone follows it, for the call it would sound to is gone or not the one hands was at."""
-        self._become(lambda gate: gate.called(to), "call")
+        self._become(lambda gate: gate.called(to, call), "call")
 
     def switch(self, to: Modality) -> None:
         """Report that the user asked to be taken as `to` from now on, until hands next moves between the desk and the phone."""

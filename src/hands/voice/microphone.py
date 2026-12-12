@@ -62,6 +62,7 @@ from pipecat.transports.local.audio import (
 )
 
 from hands.clock import Clock
+from hands.core.place import ClientCall, ReplyTo
 from hands.fanout import Fanout
 from hands.sessions.audit import Played, Record
 from hands.sessions.wide import annotate, begun, count, unit
@@ -643,9 +644,23 @@ class Speaker(LocalAudioOutputTransport):
 
     @override
     async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
-        # [LAW:one-source-of-truth] the gate says where hands is, read as each frame is written: a reply carries on at
-        # the place the user has moved to. The phone's earbuds keep its microphone clear, so the canceller is not told.
         synthesis = self._of(frame)
+        # [LAW:no-ambient-temporal-coupling] a queued reply still belongs to the desk or call that opened the turn.
+        # Unsolicited room audio and the shared conversation page follow the floor.
+        match synthesis:
+            case Synthesis(reply_to=ClientCall() as destination):
+                length = seconds(len(frame.audio), frame.sample_rate, frame.num_channels)
+                if await self._phone.play_for(destination, frame.audio):
+                    self.syntheses.phoned(synthesis, length)
+                    if any(frame.audio):
+                        self.sounded_at = self._clock.now()
+                    return True
+                self.syntheses.undelivered(synthesis, length)
+                return False
+            case Synthesis(reply_to="desk"):
+                return await self._write_here(frame, synthesis)
+            case _:
+                pass
         match self._floor_control.gate.place:
             case "phone":
                 if frame.audio.count(0) != len(frame.audio):
@@ -681,7 +696,7 @@ class Speaker(LocalAudioOutputTransport):
         await opened.writes.run(write)
         return True
 
-    def cue(self, cue: Cue) -> Played:
+    def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played:
         """Hand a turn's cue to the stream attached now, ahead of the pipeline's next chunk, and not wait for it to play.
 
         [LAW:no-ambient-temporal-coupling] a turn's edge calls this, and the gate's next move never waits on the
@@ -691,7 +706,14 @@ class Speaker(LocalAudioOutputTransport):
         It moves `sounded_at`, since it is sound given to the speaker, and the canceller is given it as the device plays
         it, like all the speaker's sound, so a word said over the tone that opens a turn reaches Whisper without the tone.
         """
-        match self._floor_control.gate.place, self._attached.is_set():
+        if isinstance(reply_to, ClientCall):
+            written = self._phone.play_for(reply_to, sound(cue, self.sample_rate, 1))
+            if written.done() and not written.result():
+                return "undelivered"
+            self.sounded_at = self._clock.now()
+            return "phone"
+        place = "desk" if reply_to == "desk" else self._floor_control.gate.place
+        match place, self._attached.is_set():
             case "phone", _:
                 self.sounded_at = self._clock.now()
                 # Not waited for, as a cue given to the desk's writer thread is not.

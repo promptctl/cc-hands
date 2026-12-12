@@ -22,6 +22,7 @@ from typing import Literal, Protocol
 import numpy as np
 import numpy.typing as npt
 
+from hands.core.place import ClientCall, ReplyTo
 from hands.sessions.audit import Levels
 from hands.sessions.wide import Begun
 
@@ -64,6 +65,13 @@ class Clip:
 
     number: int
     opener: Opener
+    call: ClientCall | None = None
+
+    @property
+    def reply_to(self) -> ReplyTo:
+        if self.call is not None:
+            return self.call
+        return "conversation" if self.opener == "typed" else "desk"
 
 
 # What the gate did with a clip of its own as it ended: sent it to be transcribed, or threw it away.
@@ -95,6 +103,8 @@ class Synthesis:
     voice: str
     text: str
     begun: Begun
+    reply_to: ReplyTo | None = None
+    turn_id: str | None = None
 
 
 @dataclass(frozen=True)

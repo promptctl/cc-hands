@@ -22,6 +22,7 @@ from pipecat.frames.frames import (
 from pipecat.turns.types import ProcessFrameResult
 from pipecat.turns.user_stop import BaseUserTurnStopStrategy
 
+from hands.core.place import ClientCall, ReplyTo
 from hands.voice.clips import Clip
 
 
@@ -34,6 +35,7 @@ class Typed(DataFrame, UninterruptibleFrame):
     """
 
     text: str
+    call: ClientCall | None = None
 
 
 @dataclass(kw_only=True)
@@ -74,9 +76,12 @@ class TurnUnheard(SystemFrame):
     turn: int
 
 
+@dataclass(kw_only=True)
 class Words(TranscriptionFrame, UninterruptibleFrame):
     """What the transcriber heard said in a clip. The user's own, so no interruption drops it: one can land while the turn's words
     are still on their way to it, since a turn the voice opened cuts hands off only once speech in it is heard."""
+
+    reply_to: ReplyTo = "desk"
 
 
 @dataclass(kw_only=True)

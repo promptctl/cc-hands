@@ -16,6 +16,7 @@ import numpy as np
 from loguru import logger
 
 from hands.clock import Clock
+from hands.core.place import ReplyTo
 from hands.sessions.audit import Cued, Played, Record
 from hands.voice.desk import ModeChanged
 from hands.voice.floorcontrol import Move
@@ -58,6 +59,7 @@ class IdleCue:
 
     cue: Cue
     spacing: float
+    reply_to: ReplyTo | None = None
 
 
 # Above a turn edge's pitches: a high pair stepping up says the words reached the model, which is heard once per turn; a
@@ -117,7 +119,7 @@ class IdleSpeaker(Protocol):
     @property
     def idle(self) -> asyncio.Event: ...
 
-    def cue(self, cue: Cue) -> Played: ...
+    def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played: ...
 
 
 class IdleCues:
@@ -150,9 +152,10 @@ class IdleCues:
             now = self._clock.now()
             for cue in [cue for cue in held if due(cue) <= now]:
                 ats = held.pop(cue)
-                last[cue] = now
+                if cue.spacing:
+                    last[cue] = now
                 logger.info(cue.cue.line)
-                played = speaker.cue(cue.cue)
+                played = speaker.cue(cue.cue, cue.reply_to)
                 # [LAW:nothing-unseen] which cue played and where, how many it stood for, and how long it was held.
                 record(Cued(cue.cue.line, len(ats), now - ats[0], played))
 

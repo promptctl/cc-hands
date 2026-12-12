@@ -26,6 +26,7 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.transcriptions.language import Language
 
 from hands.clock import Clock
+from hands.core.place import ClientCall
 from hands.sessions.audit import Record
 from hands.sessions.wide import Begun, Fact, annotate, begun, continuing, ended, since, unit
 from hands.voice.clips import (
@@ -197,9 +198,9 @@ class ClipOwner(FrameProcessor):
             case CancelFrame():
                 await self._stop()
                 await self.push_frame(frame, direction)
-            case Typed(text=text):
+            case Typed(text=text, call=call):
                 # Consumed here, not forwarded: the typed clip goes on in its place.
-                await self._typed(text)
+                await self._typed(text, call)
             case GateWritten(gate=gate):
                 # Consumed here, not forwarded: the clip frames it produces go on in its place.
                 await self._gate_written(gate)
@@ -277,11 +278,11 @@ class ClipOwner(FrameProcessor):
                     "hearing", self._record, began, asyncio.CancelledError(), listener=listener.name, clip=clip.number
                 )
 
-    async def _typed(self, text: str) -> None:
+    async def _typed(self, text: str, call: ClientCall | None) -> None:
         """A clip that opens and ends at once, and is resolved in line behind the clips ended ahead of it, as one the gate
         sent would be: it joins a turn a clip of the gate's has open, and leaves the gate's clip and its audio as they were."""
         self._clips += 1
-        clip = Clip(self._clips, "typed")
+        clip = Clip(self._clips, "typed", call)
         await self.push_frame(TurnOpened(clip=clip))
         await self.push_frame(ClipSent(clip=clip))
         await self._ended.put(_Written(clip, text, begun(self._clock)))
@@ -323,7 +324,8 @@ class ClipOwner(FrameProcessor):
         match self._gate.turn_open, self._open:
             case True, None:
                 self._clips += 1
-                clip = Clip(self._clips, self._gate.opened)
+                call = self._gate.phone_call if self._gate.place == "phone" else None
+                clip = Clip(self._clips, self._gate.opened, call)
                 self._open = _OpenClip(clip, self._gate.turn)
                 await self.push_frame(GateTurnOpened(clip=clip, turn=self._gate.turn))
                 # What the press heard while arming, or the second the desk heard while listening, is the clip's start.
@@ -409,7 +411,7 @@ class ClipOwner(FrameProcessor):
         try:
             match ending:
                 case _Written(text=text):
-                    self._out.put_nowait(Words(text, "", self._stamp(), _LANGUAGE))
+                    self._out.put_nowait(Words(text, "", self._stamp(), _LANGUAGE, reply_to=ending.clip.reply_to))
                     facts["transcript"] = "words"
                 case _Spoken(clip=clip, fate=fate, sound=sound):
                     match fate:
@@ -473,7 +475,7 @@ class ClipOwner(FrameProcessor):
                 return ()
             case words:
                 facts["transcript"] = "words"
-                return (Words(words, "", self._stamp(), _LANGUAGE),)
+                return (Words(words, "", self._stamp(), _LANGUAGE, reply_to=clip.reply_to),)
 
     async def _hear(self, listener: Listener, hearings: "asyncio.Queue[tuple[Clip, Hearing, Begun]]") -> None:
         """Run one listener's hearings in the order it returned them, each as one `hearing` event."""

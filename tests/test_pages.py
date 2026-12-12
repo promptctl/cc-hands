@@ -707,13 +707,36 @@ async def test_a_tap_on_a_view_and_the_back_gesture_move_between_the_views_with_
     await expect(page.locator("#transcript")).to_contain_text("said at the end")
 
 
+async def test_a_conversation_tab_opened_from_a_call_cannot_submit_on_its_replacement(
+    browser: Opened, hands: Hands
+) -> None:
+    caller = await on_the_call(browser, hands)
+    tab = await browser.followed(caller, "Conversation")
+    await patiently(lambda: "/conversation/moments" in hands.requests, lambda: len(hands.requests))
+    text = tab.get_by_label("Type to hands")
+    await text.fill("the first question")
+    await text.press("Enter")
+    await expect(text).to_have_value("")
+    assert hands.typed == ["the first question"]
+    await hands.phone.hang_up("hung up")
+    await text.fill("late")
+    await text.press("Enter")
+    await expect(tab.locator("#state")).to_contain_text("the originating call has ended")
+    assert hands.typed == ["the first question"]
+
+
 async def test_a_page_not_yet_moved_into_the_app_opens_in_a_tab_with_the_token_and_the_call_goes_on(
     browser: Opened, hands: Hands
 ) -> None:
     page = await on_the_call(browser, hands)
     for name, path in (("Conversation", "/conversation"), ("Voices and options", "/gallery")):
         tab = await browser.followed(page, name)
-        assert tab.url == hands.address(path)
+        if path == "/conversation":
+            call = hands.gate.gate.phone_call
+            assert call is not None
+            assert tab.url == hands.address("/conversation", call=call.call)
+        else:
+            assert tab.url == hands.address(path)
         assert page.url == hands.address("/")
     await expect(page.locator("#talk")).to_have_text("Hold to talk")
     assert hands.requests.count("/offer") == 1

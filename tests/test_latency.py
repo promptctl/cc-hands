@@ -31,7 +31,7 @@ async def observed(*frames: Frame) -> tuple[list[str], list[Told]]:
     lines: list[str] = []
     milestones: list[Told] = []
     sink = logger.add(lambda message: lines.append(message.record["message"]), level="INFO", filter="hands")
-    observer = LatencyObserver(VirtualClock(), CLIPS, milestones.append)
+    observer = LatencyObserver(VirtualClock(), CLIPS, lambda milestone, _destination: milestones.append(milestone))
     pushed: set[int] = set()
     try:
         for frame in frames:

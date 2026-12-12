@@ -112,4 +112,7 @@ class Spoken(FrameProcessor):
         ]
 
     def shape(self) -> list[str]:
-        return [type(frame).__name__ for frame in self.frames]
+        return [
+            LLMFullResponseStartFrame.__name__ if isinstance(frame, LLMFullResponseStartFrame) else type(frame).__name__
+            for frame in self.frames
+        ]

@@ -5,6 +5,27 @@ import {PAGE_OPEN, asked, carriesToken, wording} from "/hands.js";
 
 // This page's own name, made as it opened: a call it makes again after a drop is one hands knows for this page's.
 const PAGE = crypto.randomUUID();
+
+// The profile identifies the device across reloads. The page still owns its individual take/resume claim.
+async function deviceId() {
+  function stored() {
+    const key = "hands voice device";
+    const previous = localStorage.getItem(key);
+    if (previous) return previous;
+    const device = crypto.randomUUID();
+    localStorage.setItem(key, device);
+    return device;
+  }
+  try {
+    return navigator.locks ? await navigator.locks.request("hands voice device", stored) : stored();
+  } catch {
+    return PAGE; // Storage may be unavailable in this browser. This page can still place and resume calls.
+  }
+}
+export function activeCall() {
+  return call?.channel.readyState === "open" ? call.id : null;
+}
+
 // hands sends its voice every 20 ms, silence and all, for as long as the call is up: a call it has sent nothing over
 // for this long is gone, as hands takes a page gone that sends nothing for its IDLE_TIMEOUT_SECONDS.
 const IDLE_TIMEOUT_MS = 3000;
@@ -502,6 +523,7 @@ async function connect(claim) {
     close() { const turn = this.turn; edge(() => { if (made.turn === turn) waiting(); }); },
   };
   channel.onopen = () => {
+    if (call === made) dispatchEvent(new Event("hands-call-changed"));
     wanted = true; tries = 0;
     talk.disabled = false; talk.textContent = "Hold to talk"; sayIdle();
     watch(made);
@@ -520,12 +542,15 @@ async function connect(claim) {
       if (pc.iceGatheringState === "complete") return done();
       pc.addEventListener("icegatheringstatechange", () => pc.iceGatheringState === "complete" && done());
     });
-    const outcome = await asked(PAGE_OPEN, "POST", "/offer", {sdp: pc.localDescription.sdp, type: "offer", rate: audio.sampleRate, page: PAGE, claim}, OFFER_MS);
+    const outcome = await asked(PAGE_OPEN, "POST", "/offer", {sdp: pc.localDescription.sdp, type: "offer", rate: audio.sampleRate, page: PAGE, claim, device: await deviceId()}, OFFER_MS);
     if (made.ended) return;
     // hands declines a call made again while another page has the phone: that page is the one in the user's hand. What may
     // pass (`transient`), as hands is restarted, is dialled again; a refusal of the page's token or its offer never passes.
     switch (outcome.kind) {
-      case "answered": await pc.setRemoteDescription(outcome.body); break;
+      case "answered":
+        made.id = outcome.body.call;
+        await pc.setRemoteDescription(outcome.body);
+        break;
       case "refused":
         if (outcome.status === 409) end("Another page has hands' phone. Press Connect to take it here.");
         else if (outcome.transient) dropped(made, `hands could not answer: ${outcome.text}.`);
@@ -560,7 +585,7 @@ async function watch(made) {
 // What a call that ended leaves behind: the microphone, kept for the next, and nothing else.
 function hangUp() {
   clearTimeout(retry); retry = null;
-  if (call) { call.ended = true; call.retire(); call.channel.close(); call.pc.close(); call = null; }
+  if (call) { call.ended = true; call.retire(); call.channel.close(); call.pc.close(); call = null; dispatchEvent(new Event("hands-call-changed")); }
   held = false;
   letGo();
   drawNote();

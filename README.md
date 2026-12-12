@@ -529,6 +529,20 @@ in the segmented log `~/.hands/audit/` (two 32 MiB segments at most), and the da
 `level` is `error` for anything that went wrong, so `jq -cR 'fromjson? | select(.level == "error")'`
 finds them all; the brain is told the same and reads the log itself when asked what happened.
 
+## Which device gets the answer?
+
+At the desk, a spoken question gets its answer on the desk speaker. On a browser call, the answer belongs to that
+particular connection. Moving to another device, or reconnecting from the same browser, starts a new call. Audio still
+waiting on the previous call is recorded as undelivered. The Conversation link in a connected call opens a page whose
+typed requests belong to that call too. Opening the Conversation page directly keeps its shared history and room replies.
+
+A client that transcribes locally can POST `{"text": "what is waiting?", "call": "<call>"}` to
+`/conversation/typed` with its bearer token and the `call` from its offer answer. An expired call gets HTTP 409.
+A client that also speaks locally includes `"synthesis": "client"` in its offer. Over the ordered data channel it
+receives `{"kind":"speak","turn":"…","utterance":"…","text":"…"}`. After its speaker finishes, it sends
+`{"kind":"played","utterance":"…","seconds":1.2}` on the same call. The hub records that acknowledgment in
+`client.playback`. The browser uses the hub's speech synthesis by default.
+
 ## Sessions on another Mac
 
 The Mac that runs `hands run` is the hub. Another Mac whose sessions it should know of is a session host. The host needs

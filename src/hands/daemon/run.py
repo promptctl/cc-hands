@@ -20,7 +20,7 @@ import socket
 import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -137,7 +137,6 @@ from hands.voice.summary_instruction import SUMMARY_INSTRUCTION
 from hands.voice.system import SystemChannel, listen, told
 from hands.voice.tool import Answer, Tool
 from hands.voice.tools import acts, usage_tool
-from hands.voice.turnstop import Typed
 from hands.voice.utterance import Utterances
 from hands.voice.vocabulary import Vocabulary
 from hands.voice.wakemodels import WakeModels
@@ -709,7 +708,7 @@ async def converse(
     channel = SystemChannel(voice.tts, voice.lines, partial(post_notification, children=children), record, clock)
     listen(voice, channel, after_crash, minded.running_on)
     record_turns(voice.user_turns, voice.assistant_turns, record)
-    cue_receipt(voice.user_turns, lambda: idle_cues.owe(RECEIVED))
+    cue_receipt(voice.user_turns, lambda reply_to: idle_cues.owe(replace(RECEIVED, reply_to=reply_to)))
     # [LAW:single-enforcer] one owner of the wake word's models and one of the runtime the phone runs them on: the desk and
     # the phone's page ask the same ones, and what they ask for together is fetched once.
     wake_models = WakeModels(home.wake_word, clock)
@@ -864,7 +863,7 @@ async def converse(
                             children,
                             voice.phone,
                             minded.llm,
-                            lambda text: voice.worker.queue_frame(Typed(text=text)),
+                            voice.worker.queue_frame,
                             store,
                             home.audit,
                             token,

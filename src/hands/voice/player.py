@@ -28,6 +28,7 @@ from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from hands.core import playback
+from hands.core.place import ReplyTo
 from hands.core.playback import (
     Bookmark,
     Labelled,
@@ -50,15 +51,24 @@ class LineFrame(TTSSpeakFrame):
     """A line for the speaker, and whose it is: the one way anything of hands' reaches it, queued as it passes `lines`."""
 
     line: Line = field(kw_only=True)
+    reply_to: ReplyTo | None = field(default=None, kw_only=True)
+    turn_id: str | None = field(default=None, kw_only=True)
 
 
-def line_frame(line: Line, *, append_to_context: bool = True) -> LineFrame:
+def line_frame(line: Line, *, append_to_context: bool = True, reply_to: ReplyTo | None = None) -> LineFrame:
     """The frame that says `line`. [LAW:one-source-of-truth] its text is the line's."""
-    return LineFrame(line.text, append_to_context=append_to_context, line=line)
+    return LineFrame(line.text, append_to_context=append_to_context, line=line, reply_to=reply_to)
+
+
+@dataclass(kw_only=True)
+class RoutedText(AggregatedTextFrame):
+    """The sentence put on the speaker's queue, including the destination it belongs to."""
+
+    reply_to: ReplyTo | None = None
 
 
 @dataclass
-class LineText(AggregatedTextFrame):
+class LineText(RoutedText):
     """A line of hands' as the speaker hands it on to be said: the sentence Pipecat makes of a `LineFrame`, still whose it is."""
 
     line: Line = field(kw_only=True)

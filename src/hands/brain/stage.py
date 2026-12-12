@@ -31,7 +31,6 @@ from pipecat.frames.frames import (
     InterruptionFrame,
     LLMContextFrame,
     LLMFullResponseEndFrame,
-    LLMFullResponseStartFrame,
     LLMTextFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
@@ -59,7 +58,7 @@ from hands.core.brainwork import (
 from hands.core.effects import Deny
 from hands.core.front import InFront
 from hands.core.permissions import heard
-from hands.core.place import Modality
+from hands.core.place import Modality, ReplyTo
 from hands.core.playback import Bookmark, Labelled, Line, Own, as_told, hands_says
 from hands.core.session import DenyAndInterrupt, Permission, SessionId
 from hands.core.stopfailure import LoginExpired, StopFailed
@@ -100,7 +99,7 @@ from hands.sessions.model_facts import (
 )
 from hands.sessions.wide import Begun, annotate, begun, child, continuing, count, fail, here, root, unit, within
 from hands.voice.braindoor import ServedTool, silent, whole
-from hands.voice.conversation import UserWords
+from hands.voice.conversation import ReplyStarted, UserWords
 from hands.voice.narrator import set_to
 from hands.voice.player import LineFrame, Marker, line_frame
 from hands.voice.speech import Aloud, Narrated, brain_asks, brain_refused
@@ -133,6 +132,7 @@ class UserAsked:
     opened: Trigger
     front: InFront
     read_ms: float
+    reply_to: ReplyTo = "desk"
 
 
 @dataclass(frozen=True)
@@ -178,12 +178,22 @@ ANSWERS = (
 
 
 @dataclass(frozen=True)
+class _AskedAt:
+    question: Asked
+    destination: ReplyTo | None
+
+    def accepts(self, reply_to: ReplyTo) -> bool:
+        return self.question.open and (self.destination is None or self.destination == reply_to)
+
+
+@dataclass(frozen=True)
 class _Aside:
     """A line of hands' own said in a turn, and when the user's wait for it began: the turn taken, while its tools run,
     or words said behind it heard. Never the brain's, so never a point of it."""
 
     line: str
     since: Seconds
+    reply_to: ReplyTo | None
 
 
 @dataclass(frozen=True)
@@ -429,6 +439,10 @@ class _Turn:
         )
         return isinstance(self.asker, UserAsked) and not self.interrupted and acted and closes_on_nothing
 
+    @property
+    def reply_to(self) -> ReplyTo | None:
+        return self.asker.reply_to if isinstance(self.asker, UserAsked) else None
+
     def asking(self) -> Asked | None:
         """The permission the user's next words answer: the one they heard asked, while it is still open."""
         return self.heard if self.heard is not None and self.heard.open else None
@@ -490,7 +504,7 @@ class BrainStage(FrameProcessor):
         # Each thing waiting is kept with when it arrived, and the user's words with when they let go of the key on them,
         # if they did, and the read of the screen begun as they arrived. Hands' queue holds what it says as written beside
         # what it hands the brain, so a session's story is heard in the order it happened.
-        self._words: deque[tuple[str, Seconds, Seconds | None, asyncio.Task[UserAsked]]] = deque()
+        self._words: deque[tuple[str, Seconds, Seconds | None, ReplyTo, asyncio.Task[UserAsked]]] = deque()
         self._hands: deque[tuple[Narrated | Aloud, Seconds]] = deque()
         # When the user last let go of the key on words not yet handed to the brain: what their wait is timed from. One, not
         # one per clip: a clip let go of while an earlier one is still transcribed joins that clip's turn (ClipsResolvedTurnStop), and
@@ -500,7 +514,7 @@ class BrainStage(FrameProcessor):
         # [LAW:one-source-of-truth] the question the user's next words answer, read once at the interruption they open
         # with: one asked while they are still being transcribed is not what they were answering. Every turn that carries
         # words opens with one (`hands.voice.turnstart`).
-        self._answering: Asked | None = None
+        self._answering: _AskedAt | None = None
         # [LAW:no-ambient-temporal-coupling] set while hands has the floor: taken by every interruption, as it says the user started
         # speaking, and given back as the user's turn stops, which Pipecat says of every turn, words or none: the pair
         # Pipecat's turn brackets, so no interruption of any other kind holds it. Nothing of a turn is handed on while the user
@@ -526,29 +540,30 @@ class BrainStage(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         match frame:
-            case UserWords(words=words) if (asked := self._answering) is not None and asked.open:
+            case UserWords(words=words, reply_to=destination) if (held := self._answering) is not None and held.accepts(
+                destination
+            ):
                 # What the user says while the brain asks them is their answer, not a turn of their own: the brain is held
                 # mid-turn, and hears it as its tool's run or refusal.
                 self._released, self._answering = None, None
-                asked.settle(heard(words))
-            case UserWords(words=words):
+                held.question.settle(heard(words))
+            case UserWords(words=words, reply_to=reply_to):
                 # [LAW:no-ambient-temporal-coupling] the screen is read from as the words arrive, not as their turn is
                 # taken: the user may look elsewhere, or switch to audio-only, while it waits.
-                released, self._released, self._answering = self._released, None, None
+                released, self._released = self._released, None
                 arrived = self._clock.now()
                 match released:
                     case None:
                         let_go, opened = None, self._opened()
                     case (let_go, opened):
                         pass
-                self._words.append(
-                    (words, arrived, let_go, asyncio.ensure_future(self._read_front(self._modality(), opened)))
-                )
+                front = self._read_front(self._modality(), opened, reply_to)
+                self._words.append((words, arrived, let_go, reply_to, front))
                 self._waiting.set()
                 match self._facing():
                     case _Turn(asker=UserAsked() | Unawaited()) as turn if not turn.interrupted:
                         # Said behind the user's turn, and heard: they hear so in its own voice.
-                        turn.aside(_Aside(next(self._answers), _since(arrived, let_go)))
+                        turn.aside(_Aside(next(self._answers), _since(arrived, let_go), reply_to))
                     case _:
                         # No turn of the user's to answer in, or one spoken over, whose voice is stopped: the words are
                         # simply the next turn. A telling is not answered in, as it is not acknowledged: what it says is
@@ -574,16 +589,19 @@ class BrainStage(FrameProcessor):
                 # [LAW:no-ambient-temporal-coupling] the turn stops being spoken before the pipeline is told, so no word of
                 # it follows the barge-in down. The brain is told nothing: its turn runs to its own end.
                 turn = self._facing()
-                self._answering = None if turn is None else turn.asking()
+                question = turn.asking() if turn is not None else None
+                self._answering = (
+                    _AskedAt(question, turn.reply_to) if turn is not None and question is not None else None
+                )
                 # Asked of the speaker before the barge-in goes down to it: it says how far it played once it gets there.
                 bookmark = self._next_barge_in()
-                self._untold.append(_BargeIn(bookmark, self._barge_in(self._answering)))
+                self._untold.append(_BargeIn(bookmark, self._barge_in(question)))
                 await self.push_frame(frame, direction)
                 if turn is not None and not turn.interrupted:
                     if turn.replying:
                         # A barge-in ends the reply under way for everything behind this stage, and the turn goes on
                         # through it: what it says next is a reply started again, written whole at its end.
-                        await self.push_frame(LLMFullResponseStartFrame())
+                        await self.push_frame(ReplyStarted(reply_to=turn.reply_to, turn_id=turn.span.traceparent))
                     # It cut off none of what the turn is still to say of the sessions.
                     await self.push_frame(Resumed(turn.utterances))
             case LLMContextFrame():
@@ -628,10 +646,13 @@ class BrainStage(FrameProcessor):
                     for frame in uttering(utterances, (spoken,)):
                         await self.push_frame(frame)
 
-    async def _read_front(self, modality: Modality, opened: Trigger) -> UserAsked:
-        began = self._clock.now()
-        front = await self._front()
-        return UserAsked(modality, opened, front, (self._clock.now() - began) * 1000)
+    def _read_front(self, modality: Modality, opened: Trigger, reply_to: ReplyTo) -> asyncio.Task[UserAsked]:
+        async def read() -> UserAsked:
+            began = self._clock.now()
+            front = await self._front()
+            return UserAsked(modality, opened, front, (self._clock.now() - began) * 1000, reply_to)
+
+        return asyncio.create_task(read(), name="the screen as the user's words arrived")
 
     async def _upcoming(self) -> tuple[tuple[str, asyncio.Task[UserAsked]] | Narrated | Aloud, Seconds, Seconds | None]:
         """What is next: the user's words while any wait, since what they said goes ahead of what hands has to tell, all
@@ -643,13 +664,15 @@ class BrainStage(FrameProcessor):
         if not self._words:
             told, arrived = self._hands.popleft()
             return told, arrived, None
-        *earlier, (_, arrived, released, reading) = self._words
-        # Asked as one turn, read against the screen as the last of them arrived.
-        for _, _, _, superseded in earlier:
-            superseded.cancel()
-        news = "\n\n".join(text for text, _, _, _ in self._words)
-        self._words.clear()
-        return (news, reading), arrived, released
+        text, arrived, released, destination, reading = self._words.popleft()
+        words = [text]
+        # [LAW:one-source-of-truth] only consecutive words from the same destination belong in one prompt.
+        # The most recent screen reading from that client describes the turn.
+        while self._words and self._words[0][3] == destination:
+            reading.cancel()
+            text, arrived, released, _, reading = self._words.popleft()
+            words.append(text)
+        return ("\n\n".join(words), reading), arrived, released
 
     async def _ask(
         self,
@@ -769,11 +792,11 @@ class BrainStage(FrameProcessor):
             # [LAW:single-enforcer] a refusal the user heard asked is never left to silence, whatever the model did after it.
             refusals = tuple(brain_refused(permission) for permission in turn.unacknowledged)
             annotate(refusals=refusals)
-            await self._say_fallback(refusals)
+            await self._say_fallback(turn, refusals)
             # Said by hands, as each call handed it to say; to nobody once the user spoke over the turn, which the barge-in
             # that stopped it tells the brain.
             for readback in () if turn.interrupted else turn.readbacks:
-                await self._say(line_frame(readback))
+                await self._say(turn, line_frame(readback))
         finally:
             # [LAW:nothing-unseen] what the turn did is on its event however it ended, a turn cancelled mid-way included.
             self._account(turn, asker, arrived, released, taken, ended)
@@ -793,7 +816,7 @@ class BrainStage(FrameProcessor):
                 self._leave(asker, FAILED_AFTER if turn.interrupted else _broken_off("".join(spoken)))
             else:
                 self._untold.insert(0, note)
-            await self._say_fallback(fallback)
+            await self._say_fallback(turn, fallback)
             # [LAW:single-enforcer] a failure is spoken as the turn's words are (`_heard`): never for a turn nobody asked
             # under do not disturb. It is the turn's event's either way.
             if await self._heard(turn):
@@ -804,7 +827,7 @@ class BrainStage(FrameProcessor):
             # Pipecat takes an invalid request or a refused login as permanent and stops the stage, and the brain goes on.
             self._leave(asker, FAILED_AFTER if turn.interrupted else failure.note)
             fail(failure.error)
-            await self._say_fallback(fallback)
+            await self._say_fallback(turn, fallback)
             if await self._heard(turn):
                 await self.push_error(failure.error, exception=ModelFault(failure.fact))  # (untyped in Pipecat)
             return failure.error
@@ -886,15 +909,16 @@ class BrainStage(FrameProcessor):
                 tool=ran.tool,
             )
 
-    async def _say_fallback(self, fallback: Sequence[str]) -> None:
+    async def _say_fallback(self, turn: _Turn, fallback: Sequence[str]) -> None:
         """What hands had for the brain to tell, said as written since the brain did not: a system fact, kept out of the replies the audit log records."""
         for line in fallback:
-            await self._say(line_frame(hands_says(line), append_to_context=False))
+            await self._say(turn, line_frame(hands_says(line), append_to_context=False))
 
-    async def _say(self, line: LineFrame) -> None:
+    async def _say(self, turn: _Turn, line: LineFrame) -> None:
         """Says a line of hands' own after a turn, once hands has the floor: never over the user. An interruption after it
         is handed on flushes it with everything else on its way to the speaker."""
         await self._floor.wait()
+        line.reply_to, line.turn_id = turn.reply_to, turn.span.traceparent
         await self.push_frame(line)
 
     def _put(self, turn: _Turn, asked: Asked) -> None:
@@ -917,7 +941,11 @@ class BrainStage(FrameProcessor):
         # [LAW:no-ambient-temporal-coupling] noted ahead of the frame that says so, with nothing awaited between: a
         # barge-in the turn goes on through starts again only a reply that has not ended.
         turn.replying = under_way
-        await self.push_frame(LLMFullResponseStartFrame() if under_way else LLMFullResponseEndFrame())
+        await self.push_frame(
+            ReplyStarted(reply_to=turn.reply_to, turn_id=turn.span.traceparent)
+            if under_way
+            else LLMFullResponseEndFrame()
+        )
 
     async def _speak(self, turn: _Turn) -> None:
         words = await self._take(turn)
@@ -937,7 +965,9 @@ class BrainStage(FrameProcessor):
                     # Hands' answer to the user's own words, which do not disturb holds nothing of: said, alone.
                     turn.asides.append((line, _ms(self._clock.now() - since)))
                     await self._floor.wait()
-                    await self.push_frame(line_frame(hands_says(line), append_to_context=False))
+                    await self.push_frame(
+                        line_frame(hands_says(line), append_to_context=False, reply_to=words.reply_to)
+                    )
             turn.in_hand = None
             words = await self._take(turn)
         turn.withholding = False
@@ -957,7 +987,9 @@ class BrainStage(FrameProcessor):
                 case _Aside(line=line, since=since):
                     turn.asides.append((line, _ms(self._clock.now() - since)))
                     # Kept out of the replies the audit log records: the brain never said it.
-                    await self._aside(turn, line_frame(hands_says(line), append_to_context=False))
+                    await self._aside(
+                        turn, line_frame(hands_says(line), append_to_context=False, reply_to=words.reply_to)
+                    )
                     await self._reply(turn, True)
                 case _Close() | Asked() as point:
                     await self._point(turn, point)
@@ -1001,7 +1033,7 @@ class BrainStage(FrameProcessor):
         # the block closes, never held back for words that come after a call.
         match question:
             case Asked(permission=permission):
-                await self._aside(turn, line_frame(hands_says(brain_asks(permission))))
+                await self._aside(turn, line_frame(hands_says(brain_asks(permission)), reply_to=turn.reply_to))
             case None:
                 await self._reply(turn, False)
         # [LAW:single-enforcer] each point's one Marker. [LAW:no-ambient-temporal-coupling] a question is answerable once
@@ -1026,6 +1058,7 @@ class BrainStage(FrameProcessor):
         """Says a line of hands' own in the turn, as a sentence of its own once the brain's words before it are: the response
         so far ends first, so what TTS holds of it is said ahead of the line."""
         await self._reply(turn, False)
+        line.turn_id = turn.span.traceparent
         await self.push_frame(line)
 
     def _barge_in(self, answering: Asked | None) -> "_Turn | None":
@@ -1143,7 +1176,7 @@ class BrainStage(FrameProcessor):
         await turn.working.wait()
         await self._clock.sleep(ACKNOWLEDGE_SECONDS)
         if turn.unheard():
-            turn.aside(_Aside(next(self._acknowledgements), turn.since))
+            turn.aside(_Aside(next(self._acknowledgements), turn.since, turn.reply_to))
 
     def work(self) -> BrainWork:
         """What the brain is doing now: the turn in flight, if any, and each call its replies made that is still running,

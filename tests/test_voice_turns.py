@@ -391,7 +391,7 @@ async def rigged(
     monkeypatch.setattr(Whisper, "_heard", transcribe)
     # The floor sits where build_voice puts it, between the clip owner and the user aggregator.
     received: list[None] = []
-    cue_receipt(voice.user_turns, lambda: received.append(None))
+    cue_receipt(voice.user_turns, lambda _destination: received.append(None))
     told: list[Told] = []
     # The assistant aggregator ends the pipeline, as build_voice puts it: a barge-in goes on once it has written what it cut off.
     stages = [
@@ -402,7 +402,9 @@ async def rigged(
         *behind,
         voice.assistant_turns,
     ]
-    async with running(stages, [LatencyObserver(SYSTEM, voice.stt, told.append), *watching]) as run:
+    async with running(
+        stages, [LatencyObserver(SYSTEM, voice.stt, lambda item, _destination: told.append(item)), *watching]
+    ) as run:
         yield Rig(
             run.worker,
             voice.stt,
@@ -953,14 +955,14 @@ async def test_words_typed_cut_hands_off_at_once(monkeypatch: pytest.MonkeyPatch
         assert user_turns(rig)[0] == ("on the clip", True)
 
 
-async def test_words_typed_while_a_clip_is_open_join_its_turn_and_leave_its_audio_to_it(rig: Rig) -> None:
+async def test_words_typed_while_a_desk_clip_is_open_stay_in_the_shared_pages_own_turn(rig: Rig) -> None:
     await rig.clip(["down", "down"], sound=b"\x01\x00" * 320)
     await rig.until(lambda: rig.out.clips == [1])
     await rig.worker.queue_frame(Typed(text="and the tests"))
     await rig.until(lambda: rig.out.resolved == [2])
     await rig.clip(["up"], sound=b"\x01\x00" * 320)
     await rig.texts.put("run the parser")
-    assert await rig.everything_sent(clips=2) == ["and the tests run the parser"]
+    assert await rig.everything_sent(clips=2) == ["and the tests", "run the parser"]
     # The gate's clip is heard from its own audio: both frames captured while it was down.
     assert rig.heard[0].startswith(b"\x01\x00" * 320 * 2)
 
@@ -971,7 +973,7 @@ async def test_words_typed_while_a_clip_is_being_transcribed_come_after_its_word
     await rig.worker.queue_frame(Typed(text="and the tests"))
     await rig.until(lambda: rig.out.clips == [1, 2])
     await rig.texts.put("run the parser")
-    assert await rig.everything_sent(clips=2) == ["run the parser and the tests"]
+    assert await rig.everything_sent(clips=2) == ["run the parser", "and the tests"]
 
 
 async def test_a_dropped_clip_ends_its_turn_and_sends_nothing(rig: Rig) -> None:
