@@ -1,24 +1,29 @@
 # A hosted subscription of hands
 
-hands cannot be hosted, and a subscription for it cannot include any Claude usage.
+The subscription considered here supplies software that users run themselves. Each user operates their own hub.
 What is left to sell is hands itself: a monthly fee for the software and its updates.
 Each user pays Anthropic directly for the Claude usage hands drives, through their own
 Claude plan or API key. hands as built does not yet meet Anthropic's terms for a
 product that runs Claude Code, and three parts of it have to change or be cleared with
 Anthropic before it charges money. This settles hands-monetization-76j.twv.
 
-## Why nothing can be hosted
+## Where hands runs
 
-Everything hands does happens on the user's Mac ([architecture.md](../../docs/architecture.md#shape)).
-It hears a global talk key, opens the local microphone, and types into Claude Code
-sessions through fritter's unix sockets. It gets hook events over a unix socket too.
-None of that can move to a server, because a server cannot hold the user's keyboard,
-microphone, or terminal sessions.
+Today, one Mac can do all three jobs. The desk client takes the global talk key and uses the local microphone and
+speaker. The session host observes the Claude Code sessions running there. The hub runs the brain. The same
+`hands run` process can serve a browser voice client and receive reports from another enrolled Mac while the person
+at the desk uses Hands. The desk and browser share one voice conversation. A session report has no effect on who is
+speaking. On the other Mac, `hands host` reports local sessions to the hub. [Current setup](../../README.md#sessions-on-another-mac)
 
-The voice pipeline could in principle move to a server, but there is no reason to.
-Whisper and pocket-tts already run on the Apple silicon hands requires, at no cost to
-anyone. Hosting them would add a network round trip to every spoken turn and send the
-user's voice off their machine, and it would buy nothing in return.
+The devices epic (`promptctl-devices-so9`) also calls for a hub on a machine the user operates in their homelab.
+In that design the session host stays with its sessions, and the voice client stays with the person. A Mac can run
+both the reporting agent and a native client with a global talk key while the brain runs in the homelab. Capable
+clients transcribe and synthesize speech locally. A thin client can ask the hub for the speech capability it lacks.
+The headless hub and native Mac client are planned deployments.
+
+A vendor-operated service would add an infrastructure cost. Sending microphone audio to the vendor for speech
+processing would also add a network round trip and take audio outside the user's machines. The subscription
+proposal leaves those services with the user.
 
 ## Why the subscription cannot carry Claude usage
 
@@ -73,7 +78,7 @@ steps, several of them in the terminal, plus updates done by hand. A subscriptio
 for a signed macOS app that installs those pieces and keeps them current, plus
 support.
 
-Pricing follows from this. hands carries no per-user infrastructure and no model usage,
+Under this proposal the vendor pays for neither per-user hosting nor model usage,
 so the fee does not need a usage component. A flat monthly price is enough. Users still
 pay Anthropic separately, and that cost decides whether hands is worth buying. It has
 two parts. The brain and the sessions hands drives run on the user's Claude plan, which
