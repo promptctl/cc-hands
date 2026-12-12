@@ -275,7 +275,10 @@ class Listener:
                 closing = Closing(CloseCode.INVALID_FRAME_PAYLOAD_DATA, str(fault))
                 await channel.close(closing)
                 return closed_by(closing)
-            self._reports.reported(HostReport(host, HostOrder(epoch, n), self._clock.wall(), message))
+            report = HostReport(host, HostOrder(epoch, n), self._clock.wall(), message)
+            with unit("host.report", self._record, begun(self._clock)):
+                annotate(host=host, epoch=epoch, n=n, **_said(message))
+                self._reports.reported(report)
             count(reports=1)
             n += 1
         return frame
@@ -290,22 +293,6 @@ def _message(frame: str | bytes, first: bool) -> HostMessage:
             if first and not isinstance(message, HostSnapshot):
                 raise Rejected("a connection's first message is a snapshot")
             return message
-
-
-class RecordedReports:
-    """HostReports that holds nothing: each report is an event of its own, until the hub's registry takes them
-    (promptctl-devices-so9.roh). Each connection's end is on the Listener's own event of it."""
-
-    def __init__(self, record: Record, clock: Clock) -> None:
-        self._record = record
-        self._clock = clock
-
-    def reported(self, report: HostReport) -> None:
-        with unit("host.report", self._record, begun(self._clock)):
-            annotate(host=report.host, epoch=report.order.epoch, n=report.order.n, **_said(report.message))
-
-    def lost(self, host: HostName, epoch: int, closed: Closed) -> None:
-        pass
 
 
 def _said(message: HostMessage) -> dict[str, str | int | None]:
