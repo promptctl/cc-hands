@@ -25,6 +25,7 @@ import pytest
 from huggingface_hub.errors import RevisionResolutionError
 from huggingface_hub.utils.tqdm import disable_progress_bars
 from mlx_audio.utils import get_model_path
+from mockrelease import MOCK_MODULE, MOCK_RELEASE
 from npm_registry import REGISTRY
 from sentences import INSTALL_FAILURES, PUNKT_TAB, install
 
@@ -37,8 +38,6 @@ from hands.voice.wakeword import HEY_HANDS
 
 # The canonical mock of Anthropic's API the brain's end-to-end tests run against, at the release they were written
 # against. Moving it is one commit, and CI's cache of it is keyed on it.
-MOCK_MODULE = "github.com/promptctl/mock-anthropic"
-MOCK_RELEASE = "v0.1.0"
 
 
 @dataclass(frozen=True)

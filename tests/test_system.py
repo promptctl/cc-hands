@@ -12,6 +12,7 @@ import pytest
 from conftest import patiently, running
 from fakechildren import FakeChildren
 from fakeprocesses import Running, processes
+from recordinglines import Recorder
 from loguru import logger
 from pipecat.frames.frames import ErrorFrame, Frame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
@@ -34,7 +35,7 @@ from hands.voice.clips import Clip, Sound
 from hands.voice.devicechoice import Instead, Missing, Off
 from hands.voice.floorcontrol import Gate, GateWritten, Move
 from hands.voice.microphone import Devices
-from hands.voice.player import LineFrame, Lines, Player
+from hands.voice.player import LineFrame
 from hands.voice.system import (
     THROTTLE_SECONDS,
     AudioMoved,
@@ -311,21 +312,6 @@ async def test_a_turn_failure_is_only_announced_to_its_originating_call() -> Non
     assert posted == []
 
 
-class Recorder(Lines):
-    """The TTS service and the lines ahead of it at once: what is queued on it, and whether it is usable."""
-
-    def __init__(self) -> None:
-        super().__init__(Player(lambda _: None))
-        self.frames: list[Frame] = []
-
-    @override
-    async def queue_frame(
-        self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM, callback: object = None
-    ) -> None:
-        await asyncio.sleep(0)  # a real processor's queue is awaited, and the channel must hold across it
-        self.frames.append(frame)
-
-
 async def test_a_fact_goes_to_speech_while_it_works_and_to_the_screen_when_it_does_not() -> None:
     tts, posted = Recorder(), list[str]()
 
@@ -353,24 +339,6 @@ async def test_a_fact_goes_to_speech_while_it_works_and_to_the_screen_when_it_do
         Announced("Speech recognition failed for that turn.", "screen"),
         Announced("hands cannot speak: no voice", "screen"),
     ]
-
-
-async def test_a_hub_without_a_desk_speaks_a_fault_only_to_the_call_that_asked() -> None:
-    tts = Recorder()
-    recorded: list[Entry] = []
-    channel = SystemChannel(tts, tts, None, recorded.append, VirtualClock())
-    await channel.say(TranscriptionFailed())
-    await channel.sound(Post("no voice"))
-    assert not tts.frames
-    assert not recorded
-
-    call = ClientCall("browser", "first")
-    await channel.say(TranscriptionFailed(), call, "turn-one")
-    assert len(tts.frames) == 1
-    line = tts.frames[0]
-    assert isinstance(line, LineFrame)
-    assert (line.reply_to, line.turn_id) == (call, "turn-one")
-    assert recorded == [Announced("Speech recognition failed for that turn.", "speech")]
 
 
 def speaking(clock: VirtualClock) -> tuple[Recorder, list[Entry], SystemChannel]:

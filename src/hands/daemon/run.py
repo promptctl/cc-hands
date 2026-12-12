@@ -420,11 +420,13 @@ async def run(
         reader = Reader(sessions, tails, sessions.apply)
         # The hub's own: what is heard here is at the hub already. Heard from before the models load: what the spool
         # held as this began is past, and is never told.
-        hearing = hear(home, Hearing(processes, home, sessions, names, record, reader, lambda: None))
-        # [LAW:no-silent-failure] a daemon that hears no hooks would run deaf to every session.
-        hearing.task.add_done_callback(stopping(stop))
-        _ = held.push_async_callback(cancel_and_wait, hearing.task)
-        run_start.heard(spool=home.spool)
+        hearing = None
+        if screen is not None:
+            hearing = hear(home, Hearing(processes, home, sessions, names, record, reader, lambda: None))
+            # [LAW:no-silent-failure] a daemon that hears no hooks would run deaf to every session.
+            hearing.task.add_done_callback(stopping(stop))
+            _ = held.push_async_callback(cancel_and_wait, hearing.task)
+            run_start.heard(spool=home.spool)
         # [LAW:one-type-per-behavior] every host's sessions reach the hub through one Listener, the hub's own among them.
         this_host = own_host(socket.gethostname())
         registry = HostRegistry()
@@ -473,7 +475,7 @@ async def run(
         # [LAW:one-source-of-truth] the one environment the run was handed: the settings' secrets, git's, and the brain's alike.
         read = await start(
             lambda: configured(
-                configure, survey, processes, home, pin, machine, environment, sessions, run_start, hearing.caught_up
+                configure, survey, processes, home, pin, machine, environment, sessions, run_start, hearing.caught_up if hearing is not None else None
             ),
             heart,
             sessions.live_count,
@@ -482,20 +484,21 @@ async def run(
             clock,
         )
         if read is not None:
-            # [LAW:no-ambient-temporal-coupling] once the first sweep has attached every session already running
-            # (`configured`), so the hub's own host's first snapshot holds them all.
-            reporting = asyncio.create_task(
-                until_told(
-                    report_own(listener, Reporter(sessions, changed, clock, SWEEP_SECONDS), clock.uuid()),
-                    stop,
-                    "the hub's own host's reports",
-                ),
-                name="the hub's own host's reports",
-            )
-            # [LAW:no-silent-failure] a hub whose own sessions stopped reaching it, failed or ended, would run on as
-            # though they did.
-            reporting.add_done_callback(stopping(stop))
-            held.push_async_callback(cancel_and_wait, reporting)
+            if hearing is not None:
+                # [LAW:no-ambient-temporal-coupling] once the first sweep has attached every session already running
+                # (`configured`), so the hub's own host's first snapshot holds them all.
+                reporting = asyncio.create_task(
+                    until_told(
+                        report_own(listener, Reporter(sessions, changed, clock, SWEEP_SECONDS), clock.uuid()),
+                        stop,
+                        "the hub's own host's reports",
+                    ),
+                    name="the hub's own host's reports",
+                )
+                # [LAW:no-silent-failure] a hub whose own sessions stopped reaching it, failed or ended, would run on as
+                # though they did.
+                reporting.add_done_callback(stopping(stop))
+                held.push_async_callback(cancel_and_wait, reporting)
             config = read.voice
             # [LAW:single-enforcer] one chooser of the voice: the voice tools and the phone's page share its lock, so a
             # hearing or a choice on one never interleaves with the other's in the speaker.
@@ -527,7 +530,7 @@ async def run(
                 home,
                 held_summaries,
                 floor_control.switch,
-                listening,
+                listening if screen is not None else None,
                 lambda: floor_control.gate.at_phone,
                 config.wake,
                 own,
@@ -536,12 +539,13 @@ async def run(
                 environment,
                 record,
                 directed,
+                local_sessions=hearing is not None,
             )
             # The page's own reads and choices, each the one its tool makes: the same chooser, listening mode, key, model, and speaker.
             # [LAW:single-enforcer] one owner of a switch under way, whether the user asks by voice or on the page.
             switches = Switches(player)
             gallery = Gallery(
-                voices=voice_choices, modes=listening, desk=floor_control, own=own, switches=switches, wake=config.wake
+                voices=voice_choices, modes=listening if screen is not None else None, desk=floor_control, own=own, switches=switches, wake=config.wake
             )
             # [LAW:no-ambient-temporal-coupling] the model is up before the voice is built around its stage.
             async with mind(
@@ -556,6 +560,7 @@ async def run(
                     refocus,
                     lambda: idle_cues.owe(replace(WORKING, reply_to=call_spans.reply_address().destination)),
                     switches,
+                    local_sessions=hearing is not None,
                 ),
                 lambda: as_sent(sessions, home),
                 lambda: front_now(screen, terminals, processes, sessions, environment),
@@ -688,14 +693,15 @@ async def configured(
     environment: Mapping[str, str],
     sessions: Sessions,
     run_start: Start,
-    caught_up: Callable[[], Awaitable[None]],
+    caught_up: Callable[[], Awaitable[None]] | None,
 ) -> Configured:
     """The configuration, once the sessions already running are listed and what hands is missing has been said;
     CannotStart once it has been said, where hands cannot run on the settings."""
     # A restart is back where it was before anything slow: every session with a file and a running process is listed,
     # the files the spool held as hands began kept first. [LAW:no-silent-failure] a hearing that fails first is raised.
-    await caught_up()
-    await sweep(processes, home, sessions, frozenset())
+    if caught_up is not None:
+        await caught_up()
+        await sweep(processes, home, sessions, frozenset())
     # [LAW:single-enforcer] the start's one preflight, the same the weighs of an edit call, before the login, the one
     # refusal only a Claude Code can say. [LAW:no-ambient-temporal-coupling] its facts reach the start's event here, on
     # the loop that owns it, never from the thread it ran on.
@@ -804,7 +810,7 @@ async def converse(
     playing = Playing()
     utterances = Utterances(clock, record)
     background = [
-        *keeping(processes, home, sessions, reader),
+        *(keeping(processes, home, sessions, reader) if desk is not None else ()),
         asyncio.create_task(utterances.keep(), name="the utterances"),
         asyncio.create_task(
             relay(

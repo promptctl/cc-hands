@@ -145,8 +145,7 @@ hands run
 
 Keep that PATH in the shell that starts Hands. In a second terminal, `hands status` reports readiness and
 `hands phone` prints the talk-page address. The first voice startup fetches the English Whisper model and
-Pocket TTS weights. To include Claude Code sessions you use directly on the hub, install Claude Code and the
-Hands plugin as described above. Enroll other machines with `hands enroll` and `hands join`.
+Pocket TTS weights. Use `hands enroll` and `hands join` to connect the machines where your Claude Code sessions run.
 
 ## The brain
 

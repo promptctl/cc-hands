@@ -103,15 +103,17 @@ def check(
     `reached`, whether the brain has its login; `running`, whether hands is up; `keyboards`, what
     reads the tmux pane in front of each running session."""
     # [LAW:dataflow-not-control-flow] every step is looked at every time: one that is missing hides none after it.
+    if granted is None:
+        return [tmux(path), installed(children, path), reached, running]
     return [
         claude(path),
-        *([portaudio()] if granted is not None else []),
+        portaudio(),
         tmux(path),
         installed(children, path),
         shim(home, path),
         plugin(children, home, path),
         reached,
-        *([grant(granted)] if granted is not None else []),
+        grant(granted),
         running,
         sessions(processes, home, path, keyboards),
     ]
