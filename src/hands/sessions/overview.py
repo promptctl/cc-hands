@@ -167,6 +167,7 @@ def selected_reader(registry: HostRegistry, hosts: DetailHost, clock: Clock) -> 
         stale = isinstance(link, Disconnected)
         result: dict[str, object] = {
             "ref": ref,
+            "membership": observed.membership,
             "state": _state(observed.session.standing),
             "observed_at": observed.heard.isoformat(),
             "stale": stale,

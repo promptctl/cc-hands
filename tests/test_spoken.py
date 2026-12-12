@@ -23,7 +23,7 @@ from pipecat.processors.aggregators.llm_text_processor import LLMTextProcessor
 from pipecat.tests.utils import run_test
 from test_voice_turns import voiced
 
-from hands.core.spoken import Leak, spoken, spoken_count, spoken_ref
+from hands.core.spoken import Leak, for_confirmation, spoken, spoken_count, spoken_ref
 from hands.core.turn import Said
 from hands.sessions.backfill import read_transcript
 from hands.virtualclock import VirtualClock
@@ -31,6 +31,19 @@ from hands.voice import voicechoice, voices
 from hands.voice.spoken import FenceAggregator, SpokenForm
 
 FIXTURE = Path(__file__).parent / "fixtures" / "session.jsonl"
+
+@pytest.mark.parametrize(
+    "joined, separated",
+    [
+        ("Document --color=always", "Document --color = always"),
+        ("Keep fooBar", "Keep foo Bar"),
+        ("Type -dash", "Type dash-"),
+        ("Keep a space ", "Keep a space"),
+    ],
+)
+def test_confirmations_distinguish_written_syntax(joined: str, separated: str) -> None:
+    assert spoken(for_confirmation(joined)).text.casefold() != spoken(for_confirmation(separated)).text.casefold()
+
 
 WRITTEN_AND_SPOKEN = [
     # What the summariser was actually heard doing on this machine: a bare file name, extension and all.

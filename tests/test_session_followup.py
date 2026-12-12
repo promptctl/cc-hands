@@ -329,5 +329,12 @@ async def test_only_the_caller_who_heard_the_current_proposal_can_send_it_once()
         assert actions.answer(None, call, "cancel") is None
         hosts.hold.set_result(None)
         assert "error" in await reading
+        hosts.epochs[WEST] += 1
+        hosts.report(WEST, 0, replace(IDLE, name="replacement"))
+        assert "changed" in str((await propose.body(action="prompt", text="prior selection"))["error"])
+        assert not actions.offered(call)
+        await session_detail_tool(read, selections.current).body(host=WEST, session_id=IDLE.id)
+        refreshed = await propose.body(action="prompt", text="new selection")
+        assert "replacement" in str(refreshed["says"])
         live.set_result(None)
         assert "error" in await latest.body()

@@ -134,14 +134,20 @@ class DirectedActions:
         host_membership = detail.get("host_membership")
         if not isinstance(host_membership, str) or not host_membership:
             return {"error": "This host cannot identify this session for a directed action."}
+        if picked.observed != (observation.membership, host_membership):
+            return {"error": "The selected session changed. Select the current session before proposing an action."}
         row = next(
             row
             for row in overview(self._registry.snapshot(), include_quiet=True, qualify_hosts=True)["sessions"]
             if row["ref"] == picked.ref
         )
+        if picked.choice is not None and (
+            picked.choice.project != observation.session.cwd.name or picked.choice.work != (observation.session.name or "")
+        ):
+            return {"error": "The selected session was renamed. Select it again to confirm the current name."}
         label = (
-            f"{picked.spoken_label}, on host {for_confirmation(picked.ref['host'])}"
-            if picked.spoken_label is not None
+            f"{picked.choice.label}, on host {for_confirmation(picked.ref['host'])}"
+            if picked.choice is not None
             else for_confirmation(row["label"])
         )
         operation: Operation

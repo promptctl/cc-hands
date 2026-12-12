@@ -263,18 +263,27 @@ _CLOSES = {")": "(", "]": "["}
 def for_confirmation(text: str) -> str:
     """Say the contents of an action before a listener authorizes it, including syntax a speech engine skips."""
     words: list[str] = []
-    for part in re.finditer(r"[^\W_]+| +|.", text, re.DOTALL):
-        token = part.group()
-        if token == " ":
-            continue
+    for match in re.finditer(r" +|\s|\S+", text):
+        token = match.group()
         if token.startswith(" "):
-            words.append(f"{spoken_count(len(token))} spaces")
-        elif token.isalnum():
-            words.append(verbalized(token))
+            if token != " " or match.start() == 0 or match.end() == len(text):
+                words.append(counted(len(token), "space"))
         elif token == "\n":
             words.append("line break")
+        elif token.isascii() and token.isalpha() and (token.islower() or token.istitle()):
+            words.append(token)
         else:
-            words.append(_MARKS.get(token) or unicodedata.name(token, f"Unicode {ord(token):04X}").lower())
+            # Keep each written token together. Within it, distinguish a literal word like
+            # "dash" from the punctuation and preserve case in identifiers such as fooBar.
+            parts: list[str] = []
+            for part in re.findall(r"[a-z]+|.", token, re.DOTALL):
+                if part.isascii() and part.islower():
+                    parts.append(f"letters {part}")
+                elif part.isascii() and part.isupper():
+                    parts.append(f"capital {part}")
+                else:
+                    parts.append(_MARKS.get(part) or unicodedata.name(part, f"Unicode {ord(part):04X}").lower())
+            words.append(f"begin spelling, {' '.join(parts)}, end spelling")
     return " ".join(words)
 
 
