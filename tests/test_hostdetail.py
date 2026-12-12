@@ -3,13 +3,10 @@
 from dataclasses import replace
 from pathlib import Path
 
-import pytest
-
 from hands.core.session import AskedQuestion, Held, Membership, Question, RequestId, Session, SessionId, Unreported
 from hands.sessions.hostdetail import Detail, read_detail
 
 
-@pytest.mark.asyncio
 async def test_held_question_supersedes_transcript_even_when_the_file_is_missing(tmp_path: Path) -> None:
     member = Membership(SessionId("shared"), 12, tmp_path, tmp_path / "session.jsonl")
     local = Session(member, Unreported(), None)
@@ -24,7 +21,7 @@ async def test_held_question_supersedes_transcript_even_when_the_file_is_missing
     assert pending.kind == "dialog"
     assert "Which branch should I use?" in pending.text
 
-    member.transcript.write_text(
+    _ = member.transcript.write_text(
         '{"type":"assistant","uuid":"r1","message":{"content":[{"type":"text","text":"Built the release."}]}}\n'
     )
     assert await read_detail(sessions.get, member.id) == pending

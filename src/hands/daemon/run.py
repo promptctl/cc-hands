@@ -87,6 +87,7 @@ from hands.sessions.hostreport import CloseCode, Closing, failed
 from hands.sessions.liveness import SWEEP_SECONDS, sweep
 from hands.sessions.names import Names
 from hands.sessions.overlays import Overlays
+from hands.sessions.overview import ReadDetail, selected_reader
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.proxy import Wire, serve_proxy
@@ -408,6 +409,7 @@ async def run(
         this_host = own_host(socket.gethostname())
         registry = HostRegistry()
         listener = Listener(this_host, enrolled(home), registry, clock, record)
+        selected = selected_reader(registry, listener, clock)
         try:
             identity = hub_identity(clock, home)
         except Rejected as error:
@@ -481,6 +483,7 @@ async def run(
             tools = acts(
                 sessions,
                 registry.snapshot,
+                selected,
                 terminals,
                 processes,
                 children,
@@ -560,6 +563,7 @@ async def run(
                     await converse(
                         clock,
                         registry,
+                        selected,
                         voice,
                         processes,
                         children,
@@ -678,6 +682,7 @@ async def configured(
 async def converse(
     clock: Clock,
     hosts: HostRegistry,
+    read_detail: ReadDetail,
     voice: Voice,
     processes: Processes,
     children: Children,
@@ -873,6 +878,7 @@ async def converse(
                             gallery,
                             wake_models,
                             runtime,
+                            read_detail=read_detail,
                         ),
                         home,
                         partial(tailnet, children, home),

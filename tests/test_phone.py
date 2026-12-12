@@ -29,6 +29,7 @@ from fakedtln import pass_through
 from loguru import logger
 from pipecat.frames.frames import OutputAudioRawFrame
 from pipecat.transports.local.audio import LocalAudioTransportParams
+from served import no_session_detail
 from test_clipowner import Scripted
 
 from hands.clock import SYSTEM, Clock
@@ -926,6 +927,7 @@ async def page_server(tmp_path: Path) -> AsyncGenerator[Served, None]:
                 {},
                 unused_gallery(),
                 *unused_wake(home),
+                read_detail=no_session_detail,
             )
         )
     )
@@ -1283,6 +1285,7 @@ async def _served(
         {},
         unused_gallery(),
         *unused_wake(home),
+        read_detail=no_session_detail,
     )
     with unit("hands.start", recorded.append, begun(clock)):
         serving = asyncio.create_task(phonepage.serve_phone(clock, pages, home, asked, recorded.append))
@@ -1448,6 +1451,7 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
                 {},
                 unused_gallery(),
                 *unused_wake(home),
+                read_detail=no_session_detail,
             ),
             home,
             asked,
@@ -1551,6 +1555,7 @@ async def test_a_read_the_page_leaves_waiting_at_hands_ends_there_saying_the_pag
                 {},
                 unused_gallery(),
                 *unused_wake(home),
+                read_detail=no_session_detail,
             ),
             home,
             asked,
@@ -1636,6 +1641,7 @@ async def test_a_deed_whose_phone_goes_away_before_it_is_answered_runs_to_its_en
                 {},
                 unused_gallery(),
                 *unused_wake(home),
+                read_detail=no_session_detail,
             ),
             home,
             asked,

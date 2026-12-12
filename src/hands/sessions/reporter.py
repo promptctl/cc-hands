@@ -7,7 +7,7 @@ starts from a snapshot of now, never from what an old one left unsent.
 """
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 
 from hands.clock import Clock
@@ -26,6 +26,7 @@ from hands.sessions.delivery import (
     Unreached,
     delivered,
 )
+from hands.sessions.hostdetail import MAX_READS, ReadRequest, read_detail, request_from
 from hands.sessions.hostreport import (
     CloseCode,
     Closed,
@@ -37,6 +38,7 @@ from hands.sessions.hostreport import (
     encoded,
     host_session,
 )
+from hands.sessions.payload import Rejected
 from hands.sessions.registry import Sessions
 from hands.sessions.wide import annotate, begun, fail, unit
 from hands.tasks import cancel_and_wait
@@ -78,7 +80,7 @@ class Reporter:
         """Report on `channel` until it ends."""
         sent: dict[SessionId, HostSession] = {}
         sending = asyncio.ensure_future(self._send(channel, sent))
-        ending = asyncio.ensure_future(channel.ended())
+        ending = asyncio.ensure_future(listening(channel, self._sessions))
         try:
             await asyncio.wait({sending, ending}, return_when=asyncio.FIRST_COMPLETED)
             if sending.done() and not isinstance(sending.exception(), Ended):
@@ -113,6 +115,39 @@ class Reporter:
             pass
         # Cleared before the sessions are read, so a change made while they are is read on the next waking.
         self._changed.clear()
+
+
+async def listening(channel: HostEnd, sessions: Sessions) -> Closed:
+    tasks: set[asyncio.Task[None]] = set()
+
+    async def answer(request: ReadRequest) -> None:
+        detail = await read_detail(sessions.live_session, request.session)
+        try:
+            await channel.send(request.answer(detail))
+        except Ended:
+            # The hub has already settled this connection's pending reads.
+            return
+
+    async with asyncio.TaskGroup() as group:
+
+        def heard(frame: str) -> None:
+            request = request_from(frame)
+            if len(tasks) >= MAX_READS:
+                raise Rejected("too many simultaneous detail reads on this connection")
+            work: Coroutine[object, object, None] = answer(request)
+            task = group.create_task(work)
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+
+        try:
+            return await channel.ended(heard)
+        except Rejected as fault:
+            closing = Closing(CloseCode.INVALID_FRAME_PAYLOAD_DATA, str(fault))
+            await channel.close(closing)
+            return await channel.ended()
+        finally:
+            for task in tasks:
+                _ = task.cancel()
 
 
 class Delivering:

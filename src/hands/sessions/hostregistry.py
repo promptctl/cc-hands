@@ -72,6 +72,12 @@ class HostRegistry:
             if isinstance(host, _Host)
         )
 
+    def locate(self, host: HostName, session: SessionId) -> tuple[Connected | Disconnected, Observation] | None:
+        known = self._hosts.get(host)
+        if isinstance(known, _Host) and (seen := known.sessions.get(session)) is not None:
+            return known.connection, seen
+        return None
+
     def reported(self, report: HostReport) -> None:
         host = self._hosts.get(report.host)
         match host:

@@ -13,7 +13,7 @@ from hands.brain.usage import Usage
 from hands.core.session import SessionId
 from hands.daemon.config import Config, OwnModel, SampleLines, Settings
 from hands.sessions.home import Home
-from hands.sessions.overview import ReadHosts
+from hands.sessions.overview import ReadDetail, ReadHosts, SessionRef
 from hands.sessions.registry import Sessions
 from hands.sessions.summaries import Summaries
 from hands.spotify import Catalogue, Missing
@@ -31,11 +31,17 @@ from hands.voice.voices import Voices
 from hands.voice.wakeword import HEY_HANDS
 
 
-def every_act(sessions: Sessions, home: Home, hosts: ReadHosts = tuple) -> list[Tool[Answer]]:
+async def no_session_detail(ref: SessionRef) -> dict[str, object]:
+    return {"ref": ref, "kind": "absent", "text": "This session is unavailable on this host."}
+
+
+def every_act(
+    sessions: Sessions, home: Home, hosts: ReadHosts = tuple, read_detail: ReadDetail = no_session_detail
+) -> list[Tool[Answer]]:
     """Every act a voice turn is served, as the daemon builds them, on `home` and with no Spotify credentials."""
     settings = Settings(None, Config())
     given = acts(
-        sessions, hosts, FakeTerminals(), processes(), FakeChildren(sessions.clock), SummaryStore(Summaries(home.root / "summaries.db")), home, HeldSummaries(), FloorControl(sessions.clock, lambda _entry: None).switch, ListeningModes("off"), lambda: None, HEY_HANDS, OwnModel(home, pinned.PIN, UNMANAGED, {}, settings),
+        sessions, hosts, read_detail, FakeTerminals(), processes(), FakeChildren(sessions.clock), SummaryStore(Summaries(home.root / "summaries.db")), home, HeldSummaries(), FloorControl(sessions.clock, lambda _entry: None).switch, ListeningModes("off"), lambda: None, HEY_HANDS, OwnModel(home, pinned.PIN, UNMANAGED, {}, settings),
         Voices(home, Player(lambda _entry: None).lines, lambda _voice: None, Library(sessions.clock, lambda: []), DEFAULT, SampleLines(home, settings)), Catalogue(Missing("no credentials in tests"), sessions.clock), {"TMUX_TMPDIR": str(home.root)},
         lambda _entry: None,
     )  # fmt: skip

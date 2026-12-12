@@ -1,6 +1,8 @@
 """A selected session as its owning host can read it now."""
 
-import asyncio
+import json
+import re
+from asyncio import to_thread
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -10,14 +12,62 @@ from loguru import logger
 from hands.core.dialog import asks
 from hands.core.session import Held, Session, SessionId
 from hands.core.standing import AtDialog, spoken, standing_of
+from hands.core.summaries import bounded
 from hands.core.turn import Said
 from hands.sessions.backfill import read_transcript
+from hands.sessions.payload import Payload, Rejected, one_of
+
+type DetailKind = Literal["dialog", "update", "standing", "gone"]
+DETAIL_KINDS: tuple[DetailKind, ...] = ("dialog", "update", "standing", "gone")
 
 
 @dataclass(frozen=True)
 class Detail:
-    kind: Literal["dialog", "update", "standing", "gone"]
+    kind: DetailKind
     text: str
+
+
+# Each link serves a bounded number of reads alongside its standing reports.
+MAX_READS = 8
+
+
+@dataclass(frozen=True)
+class ReadRequest:
+    id: str
+    session: SessionId
+
+    @classmethod
+    def from_fields(cls, fields: Payload) -> "ReadRequest":
+        request_id = fields.text("request")
+        if not re.fullmatch(r"[0-9a-f]{32}", request_id):
+            raise Rejected("a detail request needs a connection-scoped request id")
+        return cls(request_id, fields.session_id())
+
+    def frame(self) -> str:
+        return json.dumps({"kind": "read_detail", "request": self.id, "session_id": self.session})
+
+    def answer(self, detail: Detail) -> str:
+        return json.dumps(
+            {
+                "kind": "detail",
+                "request": self.id,
+                "session_id": self.session,
+                "result": detail.kind,
+                "text": bounded(detail.text, 64000),
+            }
+        )
+
+
+def request_from(frame: str) -> ReadRequest:
+    fields = Payload.parse(frame.encode())
+    if fields.text("kind") != "read_detail":
+        raise Rejected("this connection accepts only session detail requests")
+    return ReadRequest.from_fields(fields)
+
+
+def answer_from(fields: Payload) -> tuple[ReadRequest, Detail]:
+    kind = one_of(fields.text("result"), DETAIL_KINDS, "detail kind")
+    return ReadRequest.from_fields(fields), Detail(kind, fields.text("text"))
 
 
 async def read_detail(find: Callable[[SessionId], Session | None], session_id: SessionId) -> Detail:
@@ -30,7 +80,7 @@ async def read_detail(find: Callable[[SessionId], Session | None], session_id: S
         return _dialog(standing)
 
     try:
-        reading = await asyncio.to_thread(read_transcript, session.membership.transcript)
+        reading = await to_thread(read_transcript, session.membership.transcript)
     except FileNotFoundError:
         latest = None
     except OSError:

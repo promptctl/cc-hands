@@ -34,9 +34,11 @@ from hands.sessions.enrollment import (
     hub_identity,
 )
 from hands.sessions.home import Home
+from hands.sessions.hostdetail import Detail, request_from
 from hands.sessions.hostlink import HubSocket, connect, pinned, serve_hosts
 from hands.sessions.hostlistener import Listener
 from hands.sessions.hostreport import CloseCode, Closed, Closing, HostSession, HostSnapshot, Unsent, encoded
+from hands.sessions.overview import selected_reader, session_ref
 
 pytestmark = pytest.mark.outside
 
@@ -83,11 +85,17 @@ async def reached(session: aiohttp.ClientSession, joined: Joined) -> HostEnd:
 async def test_a_joined_host_is_admitted_reports_and_hears_its_hub_stop(tmp_path: Path) -> None:
     async with served(tmp_path / "hub") as hub, aiohttp.ClientSession() as session:
         end = await reached(session, hub.joined(enroll(SYSTEM, hub.home, A, HUB)))
-        # Heard for as long as it is open, as the Reporter hears it.
-        hearing = asyncio.ensure_future(end.ended())
+        request: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        hearing = asyncio.ensure_future(end.ended(request.set_result))
         await end.send(encoded(SNAPSHOT))
         await hub.heard.until(lambda: hub.heard.reports != [])
         assert [(report.host, report.message) for report in hub.heard.reports] == [(A, SNAPSHOT)]
+        read = selected_reader(hub.heard.registry, hub.listener, SYSTEM)
+        detail = asyncio.ensure_future(read(session_ref(A, FIRST)))
+        sent = request_from(await request)
+        assert sent.session == FIRST
+        await end.send(sent.answer(Detail("update", "Built on the host.")))
+        assert (await detail)["text"] == "Built on the host."
         await hub.listener.close_all(Closing(CloseCode.STOPPED, "the hub stopped"))
         closed = await hearing
     assert closed == Closed(CloseCode.STOPPED, "the hub stopped")

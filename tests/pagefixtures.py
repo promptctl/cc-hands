@@ -14,6 +14,7 @@ from conftest import consuming, spawned_on
 from doorbell import Doorbell
 from playwright.async_api import Browser, BrowserContext, ConsoleMessage, Page, async_playwright, expect
 from playwright.async_api import Error as PlaywrightError
+from served import no_session_detail
 from test_brainpage import Brain
 from test_conversationpage import a_log
 from test_gallerypage import Desk, Listening, Own, Speaker, Voicing
@@ -159,6 +160,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
         gallery,
         wake_models,
         PinnedCache(onnx_runtime, SYSTEM),
+        read_detail=no_session_detail,
     )
     requests = list[str]()
 

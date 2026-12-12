@@ -551,7 +551,7 @@ sessions from the hub's view. Each report is also recorded in the log (`host.rep
 
 Ask “what needs my attention?” at the desk or on the browser call to hear the waiting sessions across enrolled
 hosts. Ask for all sessions to include the quiet ones. The phone's Sessions page shows the same order. If a host
-is offline, Hands tells you when it last heard from it. Reading the overview keeps your current session focus.
+is offline, Hands tells you when it last heard from it. Choose a session on the Sessions page to read its pending question or latest assistant update. Its own host reads the transcript. An offline host shows its last observed standing and time. Reading the overview or a session’s detail keeps your current session focus.
 
 ## Prior art
 
