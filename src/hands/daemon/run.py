@@ -87,7 +87,6 @@ from hands.sessions.hostreport import CloseCode, Closing, failed
 from hands.sessions.liveness import SWEEP_SECONDS, sweep
 from hands.sessions.names import Names
 from hands.sessions.overlays import Overlays
-from hands.sessions.overview import ReadHosts
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.proxy import Wire, serve_proxy
@@ -560,7 +559,7 @@ async def run(
                     summarise = minded.summariser(AsideKind.SUMMARY, SUMMARY_INSTRUCTION, SUMMARIES_TIMEOUT_SECONDS)
                     await converse(
                         clock,
-                        registry.snapshot,
+                        registry,
                         voice,
                         processes,
                         children,
@@ -678,7 +677,7 @@ async def configured(
 
 async def converse(
     clock: Clock,
-    hosts: ReadHosts,
+    hosts: HostRegistry,
     voice: Voice,
     processes: Processes,
     children: Children,

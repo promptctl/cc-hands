@@ -62,13 +62,23 @@ def overview(hosts: tuple[HostView, ...], *, include_quiet: bool) -> Overview:
 
     # Resolve collisions before filtering: a spoken label and its entry on the phone must name the same session.
     labels = Counter(row["label"].casefold() for row in rows)
-    on_host = Counter((row["ref"]["host"], row["label"].casefold()) for row in rows)
     for row in rows:
-        key, ref = row["label"].casefold(), row["ref"]
-        if labels[key] > 1:
-            row["label"] += f" on {ref['host']}"
-            if on_host[ref["host"], key] > 1:
-                row["label"] += f" ({ref['session_id']})"
+        if labels[row["label"].casefold()] > 1:
+            row["label"] += f" on {row['ref']['host']}"
+    # Reserve literal names before assigning spoken numbers: a project's name may itself end in "session 1".
+    qualified = Counter(row["label"].casefold() for row in rows)
+    occupied = set(qualified)
+    numbers: Counter[str] = Counter()
+    for row in sorted(rows, key=lambda row: (row["ref"]["host"], row["ref"]["session_id"])):
+        base = row["label"].casefold()
+        if qualified[base] > 1:
+            while True:
+                numbers[base] += 1
+                label = f"{row['label']}, session {numbers[base]}"
+                if label.casefold() not in occupied:
+                    row["label"] = label
+                    occupied.add(label.casefold())
+                    break
     rows.sort(
         key=lambda row: (
             not row["waiting"],

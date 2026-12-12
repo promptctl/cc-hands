@@ -21,6 +21,7 @@ from test_gallerypage import Desk, Listening, Own, Speaker, Voicing
 from hands.clock import SYSTEM
 from hands.sessions.audit import AuditLog, Entry
 from hands.sessions.home import Home
+from hands.sessions.hostregistry import HostRegistry
 from hands.sessions.summaries import Summaries
 from hands.virtualclock import VirtualClock
 from hands.voice.bearerroute import Handler
@@ -145,7 +146,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
     # The environment hands was started in, as it stood: one a test changes after does not reach the page's writes.
     pages = phone_pages(
         SYSTEM,
-        tuple,
+        HostRegistry(),
         spawned_on(SYSTEM),
         phone,
         brain,

@@ -29,7 +29,8 @@ from hands.sessions.backlog import Lit
 from hands.sessions.bound import bound
 from hands.sessions.child import Children
 from hands.sessions.home import Home
-from hands.sessions.overview import Overview, ReadHosts, overview
+from hands.sessions.hostregistry import HostRegistry
+from hands.sessions.overview import Overview, overview
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import annotate, begun, continuing, fail, unit
 from hands.voice.backlogpage import backlog_routes
@@ -156,10 +157,17 @@ def phone_routes(clock: Clock, phone: Phone, token: str, record: Record) -> list
     ]
 
 
-def sessions_route(clock: Clock, hosts: ReadHosts, token: str, record: Record) -> web.RouteDef:
+def sessions_route(clock: Clock, hosts: HostRegistry, token: str, record: Record) -> web.RouteDef:
+    previous: int | None = None
+    cached: tuple[str, Overview] | None = None
+
     async def look() -> tuple[str, Overview]:
-        shown = overview(hosts(), include_quiet=True)
-        return version_of(shown), shown
+        nonlocal previous, cached
+        if previous != hosts.revision or cached is None:
+            shown = overview(hosts.snapshot(), include_quiet=True)
+            cached = version_of(shown), shown
+            previous = hosts.revision
+        return cached
 
     read: Callable[[], Awaitable[tuple[str, Overview]]] = look
 
@@ -172,7 +180,7 @@ def sessions_route(clock: Clock, hosts: ReadHosts, token: str, record: Record) -
 
 def phone_pages(
     clock: Clock,
-    hosts: ReadHosts,
+    hosts: HostRegistry,
     children: Children,
     phone: Phone,
     brain: Watched,

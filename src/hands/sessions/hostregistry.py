@@ -57,7 +57,13 @@ class HostRegistry:
     """The listener supplies reports in order within a connection, beginning with a complete snapshot."""
 
     def __init__(self) -> None:
+        self._revision = 0
         self._hosts: dict[HostName, _Host | _Withdrawn] = {}
+
+    @property
+    def revision(self) -> int:
+        """Changes to this registry since this hub started. A reader can reuse its view while this is the same."""
+        return self._revision
 
     def snapshot(self) -> tuple[HostView, ...]:
         return tuple(
@@ -78,6 +84,7 @@ class HostRegistry:
 
         current = Connected(report.order, report.heard)
         if isinstance(report.message, HostSnapshot):
+            self._revision += 1
             self._hosts[report.host] = _Host(
                 current,
                 {each.id: Observation(each, report.heard) for each in report.message.sessions},
@@ -96,6 +103,7 @@ class HostRegistry:
             case SessionEnded(session=ended):
                 _ = host.sessions.pop(ended, None)
         host.connection = current
+        self._revision += 1
 
     def lost(self, host: HostName, epoch: int, closed: Closed) -> None:
         known = self._hosts.get(host)
@@ -109,7 +117,8 @@ class HostRegistry:
             ):
                 known.connection = Disconnected(epoch, closed, connection.last_heard)
             case _:
-                pass
+                return
+        self._revision += 1
 
     def withdrawn(self, host: HostName, epoch: int) -> None:
         known = self._hosts.get(host)
@@ -120,3 +129,4 @@ class HostRegistry:
                 return
             case _:
                 self._hosts[host] = _Withdrawn(epoch)
+                self._revision += 1

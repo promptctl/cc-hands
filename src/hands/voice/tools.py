@@ -170,10 +170,10 @@ def session_overview_tool(hosts: ReadHosts) -> Tool[Result]:
         """Find sessions waiting for the user on the hub and its enrolled hosts. Read this for an attention overview.
 
         Lead with the sessions waiting now. For an offline host say when it was last heard from, and qualify any
-        waiting session there as last seen waiting. Give a short count of other sessions.
+        waiting session there as last seen waiting. Give a short count of other sessions. Keep the host and session ID together; a remote ID alone cannot address a local tool.
 
         Args:
-            include_quiet: Include all sessions when the user asks for the full list.
+            include_quiet: Include all sessions for an inventory such as “what is running?”.
         """
         return overview(hosts(), include_quiet=include_quiet)
 

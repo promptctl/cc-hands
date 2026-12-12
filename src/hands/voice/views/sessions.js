@@ -18,7 +18,7 @@ export function mount(root, _route, signal) {
       const list = Object.assign(document.createElement("ul"), {className: "session-list", ariaLabel: "Sessions"});
       for (const row of view.sessions) {
         const item = document.createElement("li");
-        const state = row.stale ? `Last seen ${row.state} · ${new Date(row.observed_at).toLocaleString()}` : row.state;
+        const state = row.stale ? `Last seen ${row.state} on ${row.ref.host} · ${new Date(row.observed_at).toLocaleString()}` : row.state;
         item.append(Object.assign(document.createElement("strong"), {textContent: row.label}),
           Object.assign(document.createElement("small"), {textContent: state}));
         list.append(item);
