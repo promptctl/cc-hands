@@ -16,7 +16,7 @@ from hands.clock import SYSTEM
 from hands.core.bearer import bearer
 from hands.sessions.home import Home
 from hands.sessions.payload import Payload
-from hands.voice.phone import silence_message
+from hands.voice.callprotocol import silence_message
 from hands.voice.phoneaddress import PHONE_PORT, phone_token
 
 

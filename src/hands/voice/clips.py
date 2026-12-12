@@ -306,7 +306,7 @@ class Transcriber(Protocol):
     """The model whose words a turn sends: given each clip the gate sent, whole, as it was heard and what hands played
     over it."""
 
-    async def transcribed(self, clip: Clip, sound: Sound) -> str | None:
+    def transcribed(self, clip: Clip, sound: Sound) -> Awaitable[str | None]:
         """The words a person said in `clip`, None where nobody did: none of hands' own, which it knows by the text of
         what hands played over it. It raises where it cannot say."""
         ...

@@ -12,7 +12,7 @@ from html.parser import HTMLParser
 from importlib import resources
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast, get_args, override
+from typing import Protocol, cast, get_args, override
 from unittest.mock import AsyncMock, Mock
 
 import numpy as np
@@ -68,6 +68,7 @@ from hands.voice.milestone import (
     Told,
     TurnUnopened,
 )
+from hands.voice.callprotocol import silence_message
 from hands.voice.phone import (
     Asked,
     CallDeclined,
@@ -83,7 +84,6 @@ from hands.voice.phone import (
     answer,
     kind,
     parse_said,
-    silence_message,
 )
 from hands.voice.phoneaddress import (
     RENEW_DAYS,
@@ -598,11 +598,20 @@ class MemoryPhone(Phone):
         await self._arrive(call, channel)
 
 
+class ResponseBody(Protocol):
+    def read(self) -> Awaitable[bytes]: ...
+
+
+async def session_description(body: ResponseBody) -> RTCSessionDescription:
+    accepted = Payload.parse(await body.read())
+    return RTCSessionDescription(accepted.text("sdp"), accepted.text("type"))
+
+
 async def memory_call(
-    phone: MemoryPhone, clock: Clock, device: str, messages: Callable[[str], None], *, synthesizes: bool = False
+    phone: MemoryPhone, clock: Clock, device: str, messages: Callable[[str], None], *, synthesizes: bool = False, recognizes: bool = False, retires: bool = False
 ) -> phone_module.Call:
     began = begun(clock)
-    asked = Asked("tab", "take", device, synthesizes)
+    asked = Asked("tab", "take", device, synthesizes, recognizes, retires)
     peer, channel = Mock(spec=RTCPeerConnection), Mock(spec=RTCDataChannel)
     peer.close = AsyncMock()
     channel.readyState = "open"
@@ -770,7 +779,7 @@ async def test_a_live_native_call_that_never_acknowledges_playback_releases_the_
         speaking=lambda: False,
     )
     messages = asyncio.Queue[str]()
-    call = await memory_call(phone, clock, "phone", messages.put_nowait, synthesizes=True)
+    call = await memory_call(phone, clock, "phone", messages.put_nowait, synthesizes=True, retires=True)
     destination = call.asked.on_call(call.began)
     client: ClientVoice = phone
     try:
@@ -782,6 +791,9 @@ async def test_a_live_native_call_that_never_acknowledges_playback_releases_the_
             call.heard.set()  # Ordinary data-channel traffic keeps the call alive without acknowledging speech.
             await clock.scheduled(clock.now() + phone_module.IDLE_TIMEOUT_SECONDS)
         assert await speaking == "undelivered"
+        retired = Payload.parse((await messages.get()).encode())
+        assert retired.text("kind") == "retire"
+        assert retired.text("utterance") == Payload.parse(message.encode()).text("utterance")
         assert phone.call_for(destination.call) == destination
         assert any(
             isinstance(e, WideEvent) and e.event == "client.playback" and e.outcome == "failed" for e in recorded
@@ -815,11 +827,12 @@ async def test_a_page_resuming_its_own_dropped_call_is_answered_and_takes_its_pl
 async def test_a_page_resuming_while_another_page_has_the_call_is_declined_and_moves_nothing(call: Call) -> None:
     other = Asked("another page", "resume")
     _, offer = await a_page(other, Doorbell())
-    assert await call.phone.answer(offer, "192.168.7.31", begun(SYSTEM)) == CallDeclined()
+    began = begun(SYSTEM)
+    assert await call.phone.answer(offer, "192.168.7.31", began) == CallDeclined()
     [declined] = calls(call.recorded)
     assert (declined.outcome, dict(declined.facts)) == (
         "ok",
-        {"remote": "192.168.7.31", "asked": other, "ended": CallDeclined()},
+        {"remote": "192.168.7.31", "asked": other, "client": other.on_call(began), "ended": CallDeclined()},
     )
     # The page that had the call still has it, and still speaks for it.
     assert call.floor_control.gate.place == "phone"
@@ -1260,7 +1273,7 @@ async def test_an_offer_without_the_phone_token_is_refused_and_recorded(page_ser
     assert floor_control.gate == Gate()
     taken = await client.post("/offer", data=body, headers={"Authorization": f"Bearer {TOKEN}"})
     assert taken.status == 200
-    await page.peer.setRemoteDescription(RTCSessionDescription(**await taken.json()))
+    await page.peer.setRemoteDescription(await session_description(taken))
     await patiently(lambda: floor_control.gate.place == "phone", lambda: floor_control.gate.place)
     await phone.hang_up("hung up")
     [_, up] = calls(recorded)
@@ -1306,7 +1319,7 @@ async def test_a_resume_the_page_server_declines_is_a_conflict_the_page_can_tell
     client, _, floor_control, recorded = page_server
     taker, offer = await a_page(FIRST, Doorbell())
     taken = await client.post("/offer", data=offered(offer), headers={"Authorization": f"Bearer {TOKEN}"})
-    await taker.peer.setRemoteDescription(RTCSessionDescription(**await taken.json()))
+    await taker.peer.setRemoteDescription(await session_description(taken))
     await patiently(lambda: floor_control.gate.place == "phone", lambda: floor_control.gate.place)
     _, resumed = await a_page(Asked("another page", "resume"), Doorbell())
     declined = await client.post("/offer", data=offered(resumed), headers={"Authorization": f"Bearer {TOKEN}"})

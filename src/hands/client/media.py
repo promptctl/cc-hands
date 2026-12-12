@@ -1,0 +1,118 @@
+"""The connected Mac's microphone and speaker, with a device-drained playback receipt."""
+
+import asyncio
+import queue
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from typing import Protocol, cast
+
+import pyaudio  # pyrefly: ignore[untyped-import]  # PortAudio calls are typed by Hardware and Stream.
+
+from hands.client.controller import Audio
+from hands.clock import Clock
+from hands.threads import tell
+from hands.voice.clips import RATE
+
+
+class Stream(Protocol):
+    def close(self) -> None: ...
+    def is_active(self) -> bool: ...
+
+
+class Hardware(Protocol):
+    def open(self, **settings: object) -> Stream: ...
+    def terminate(self) -> None: ...
+
+
+class Devices:
+    def __init__(self, clock: Clock, hardware: Hardware | None = None) -> None:
+        self.clock = clock
+        self.audio = hardware if hardware is not None else cast(Hardware, pyaudio.PyAudio())
+
+    @contextmanager
+    def microphone(self, capture: Callable[[bytes], None]) -> Generator[Callable[[], None]]:
+        loop = asyncio.get_running_loop()
+        last = self.clock.now()
+        fault: str | None = None
+
+        def hear(data: bytes, frames: int, _timing: object, flags: int) -> tuple[None, int]:
+            nonlocal last, fault
+            if flags & pyaudio.paInputOverflow or len(data) != frames * 2:
+                fault = "The microphone lost part of the recording."
+                return None, pyaudio.paAbort
+            last = self.clock.now()
+            _ = tell(loop, capture, data)
+            return None, pyaudio.paContinue
+
+        stream = self.audio.open(
+            format=pyaudio.paInt16,
+            channels=1,
+            rate=RATE,
+            input=True,
+            frames_per_buffer=RATE // 50,
+            stream_callback=hear,
+        )
+
+        def healthy() -> None:
+            if fault or not stream.is_active() or self.clock.now() - last > 1.0:
+                raise RuntimeError(fault or "The microphone stopped delivering audio.")
+
+        try:
+            yield healthy
+        finally:
+            stream.close()
+
+    async def play(self, audio: Audio) -> float:
+        offset = 0
+        failed = False
+
+        def take(_data: bytes | None, frames: int, _timing: object, flags: int) -> tuple[bytes, int]:
+            nonlocal offset, failed
+            failed |= bool(flags & pyaudio.paOutputUnderflow)
+            chunk = audio.pcm[offset : offset + 2 * frames]
+            offset += len(chunk)
+            return chunk, pyaudio.paComplete if offset == len(audio.pcm) else pyaudio.paContinue
+
+        if not audio.pcm:
+            return 0.0
+        stream = self.audio.open(format=pyaudio.paInt16, channels=1, rate=audio.rate, output=True, stream_callback=take)
+        try:
+            # PortAudio becomes inactive after the final callback's buffer has finished playing.
+            while stream.is_active():
+                await self.clock.sleep(0.01)
+            return offset / (2 * audio.rate) if offset == len(audio.pcm) and not failed else 0.0
+        finally:
+            # Closing an active PortAudio stream discards pending output on interruption or call loss.
+            stream.close()
+
+    @contextmanager
+    def downlink(self, rate: int) -> Generator[Callable[[bytes], None]]:
+        packets: queue.Queue[bytes] = queue.Queue(maxsize=50)
+        remaining = bytearray()
+
+        def pull(_data: bytes | None, frames: int, _timing: object, _flags: int) -> tuple[bytes, int]:
+            wanted = 2 * frames
+            while len(remaining) < wanted:
+                try:
+                    remaining.extend(packets.get_nowait())
+                except queue.Empty:
+                    break
+            out = bytes(remaining[:wanted])
+            del remaining[:wanted]
+            return out.ljust(wanted, b"\0"), pyaudio.paContinue
+
+        stream = self.audio.open(
+            format=pyaudio.paInt16,
+            channels=1,
+            rate=rate,
+            output=True,
+            frames_per_buffer=rate // 50,
+            stream_callback=pull,
+        )
+        try:
+            yield packets.put_nowait
+        finally:
+            stream.close()
+
+    def close(self) -> None:
+        self.audio.terminate()

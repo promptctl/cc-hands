@@ -102,6 +102,7 @@ class _Conversation:
     receipt: Receipt | None = None
     generation: int = 0
     repeat: Receipt | None = None
+    physical_offer: tuple[int, Proposal] | None = None
 
     def heard(self, proposal: Proposal) -> None:
         if self.proposal is proposal:
@@ -263,6 +264,21 @@ class DirectedActions:
             and seen[1].membership == membership
         )
 
+    def capture_press(self, call: ClientCall) -> Callable[[int], None]:
+        client, offered = self._client(call), self.offered(call)
+
+        def opened(turn: int) -> None:
+            if client is not None:
+                client.physical_offer = (turn, offered) if offered is not None else None
+
+        return opened
+
+    def offered_on_press(self, call: ClientCall, turn: int) -> Proposal | None:
+        client = self._client(call)
+        if client is not None and client.physical_offer is not None and client.physical_offer[0] == turn:
+            return client.physical_offer[1]
+        return None
+
     def offered(self, destination: ReplyTo) -> Proposal | None:
         """What this listener had heard before their first words began."""
         client = self._client(destination)
@@ -359,6 +375,7 @@ class DirectedActions:
 
 
 class SpokenActions(Protocol):
+    def offered_on_press(self, call: ClientCall, turn: int) -> Proposal | None: ...
     def offered(self, destination: ReplyTo) -> Proposal | None: ...
     def answer(self, offered: Proposal | None, destination: ReplyTo, words: str) -> Receipt | None: ...
     def apply(self, receipt: Receipt) -> Awaitable[ActionResult]: ...

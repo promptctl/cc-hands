@@ -6,7 +6,6 @@ import ast
 from pathlib import Path
 
 from imports import imported, package, qualified
-from test_clock_boundary import ROOTS
 
 import hands
 
@@ -85,7 +84,7 @@ def comment_above(line: int, lines: list[str]) -> str:
 
 
 def test_only_a_composition_root_reaches_the_kernels_processes() -> None:
-    assert importers(Path(hands.__file__).parent) == sorted(ROOTS)
+    assert importers(Path(hands.__file__).parent) == ["daemon/cli.py"]
 
 
 def test_only_the_root_that_builds_the_run_reaches_the_indicators_process() -> None:

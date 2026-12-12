@@ -29,7 +29,8 @@ class FritterHook(BuildHookInterface[Any]):
         goos, goarch, tag = wheel_target(platform.system(), platform.machine())
         environ = {**os.environ, "GOOS": goos, "GOARCH": goarch, "CGO_ENABLED": "0"}
         # Where in the package fritter lands, as hands finds it.
-        fritter: PurePosixPath = runpy.run_path(str(root / "src" / "hands" / "packaged.py"))["FRITTER"]
+        paths = runpy.run_path(str(root / "src" / "hands" / "packaged.py"))
+        fritter: PurePosixPath = paths["FRITTER"]
         packaged = "hands" / fritter
         # [LAW:one-source-of-truth] one build, into the package's own source tree: a checkout's editable install runs
         # hands from src/, so it finds fritter where an installed wheel does, and a wheel takes the same file in.
@@ -44,6 +45,17 @@ class FritterHook(BuildHookInterface[Any]):
             env=environ,
             check=True,
         )
+        if goos == "darwin":
+            launcher = PurePosixPath("hands") / paths["CLIENT_LAUNCHER"]
+            executable = root / "src" / launcher
+            subprocess.run(
+                ["clang", "-arch", "arm64", "-mmacosx-version-min=12.0", "-fobjc-arc", "-Wl,-export_dynamic", "-framework", "Foundation",
+                 "-framework", "Security", "-framework", "AVFoundation", "-framework", "AppKit",
+                 "-o", str(executable), str(root / "mac-client" / "launcher.m"), str(root / "mac-client" / "menu.m")],
+                check=True,
+            )
+            if version != "editable":
+                build_data["force_include"][str(executable)] = str(launcher)
         if version == "editable":
             return
         # The binary is ignored by git, which the wheel's file selection follows, so it is taken in by name.

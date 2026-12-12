@@ -404,6 +404,7 @@ def main(
         dest="method",
         help="log the brain in with an Anthropic Console key, billed to the API, rather than a Claude plan; on a home's first run, pick it on Claude Code's own login screen",
     )
+    commands.add_parser("install-client", help="install Hands Client.app into your Applications folder on this Mac")
     commands.add_parser(
         "install-fritter",
         help="copy the fritter hands' package carries and write, beside it in <home>/bin, the claude that runs every interactive session under it; exits 0 only when that claude is the one on PATH, 3 when it is installed but PATH finds another claude first, 1 when it installed nothing that works",
@@ -790,6 +791,17 @@ def dispatch(
             return list_devices(open_portaudio)
         case "login":
             return login(children, home, pin, machine, arguments.method, record)
+        case "install-client":
+            if sys.platform != "darwin":
+                return refused("hands install-client", 1, "Hands Client.app runs on macOS")
+            from hands.client.bundle import install
+
+            try:
+                application = install(children, Path.home() / "Applications")
+            except (OSError, RuntimeError) as error:
+                return refused("hands install-client", 1, str(error))
+            print(f"Open {application} to connect to your Hands hub.")
+            return 0
         case "install-fritter":
             return install_fritter(clock, home, record)
         case "install-brain":
@@ -833,11 +845,13 @@ def door(
     that do not parse, since a run whose settings choose where it is recorded never reaches that step: what that
     preflight found reaches `run_start`'s event as the step's would."""
     if sys.platform == "darwin":
-        from hands.voice import eventtap
+        from hands.voice import eventtap, talkkey
 
         if not eventtap.granted():
-            eventtap.ask()
-            raise CannotStart(f"{readiness.grant(False).said}, then run hands again.")
+            with talkkey.ownership(talkkey.directory()) as desk_owns_key:
+                if desk_owns_key:
+                    eventtap.ask()
+                    raise CannotStart(f"{readiness.grant(False).said}, then run hands again.")
     # [LAW:single-enforcer] the one read of the settings a run starts on: the export edge, the run, and the watch for
     # an edit to them all take these.
     try:

@@ -306,8 +306,13 @@ async def test_only_the_caller_who_heard_the_current_proposal_can_send_it_once()
         playback = spans.readback_receipt("confirmed")
         assert playback is not None
         assert actions.offered(call) is None
+        physically_pressed = actions.capture_press(call)
         playback.confirm()
-        offered = actions.offered(call)
+        physically_pressed(17)
+        assert actions.offered_on_press(call, 17) is None
+        actions.capture_press(call)(18)
+        offered = actions.offered_on_press(call, 18)
+        assert offered is actions.offered(call) and offered is not None
         receipt = actions.answer(offered, call, "Send it.")
         assert receipt is not None
         assert actions.answer(offered, call, "send it") is receipt

@@ -9,9 +9,11 @@ from collections.abc import AsyncGenerator, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from functools import partial
 
+from loguru import logger
+
 from hands.clock import Clock
 from hands.threads import tell
-from hands.voice import eventtap
+from hands.voice import eventtap, talkkey
 from hands.voice.pushtotalk import KeyEvent, asked
 
 QUIT = "q"
@@ -44,6 +46,17 @@ async def tapped(
         yield
     finally:
         stop()
+
+
+@asynccontextmanager
+async def desk_tapped(clock: Clock, into: Callable[[KeyEvent], None]) -> AsyncGenerator[None]:
+    async with talkkey.when_available(
+        clock, eventtap.granted, lambda: talkkey.ownership(talkkey.directory()),
+        lambda: tapped(clock, into), lambda reason: logger.warning(
+            f"{reason}. The hub is serving calls and will resume its desk key when available."
+        ),
+    ):
+        yield
 
 
 @contextmanager

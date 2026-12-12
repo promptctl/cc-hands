@@ -7,7 +7,7 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import replace
 from types import SimpleNamespace
-from typing import Any, cast, override
+from typing import Any, Protocol, cast, override
 from unittest.mock import Mock
 
 import pyaudio
@@ -38,7 +38,7 @@ from test_atphone import Page
 from test_clipowner import Scripted, Seen
 
 from hands.clock import SYSTEM
-from hands.core.place import ClientCall, Place, PlaybackReceipt
+from hands.core.place import ClientCall, Place, PlaybackReceipt, ReadbackReceipt
 from hands.sessions.audit import Entry, Logged, Record
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
@@ -960,6 +960,11 @@ async def test_a_thin_client_confirms_a_question_only_after_every_chunk_is_deliv
     call = ClientCall("phone", "first")
     synthesis = replace(_synthesis("alba"), reply_to=call)
     receipt = PlaybackReceipt()
+    # Ordinary private speech streams on the same native client that requires drained consent readbacks.
+    def native(destination: ClientCall) -> bool:
+        return destination == call
+
+    devices.phone.drains_readback = native
     results = iter(chunks)
 
     def play_for(destination: ClientCall, audio: bytes) -> asyncio.Future[bool]:
@@ -976,6 +981,68 @@ async def test_a_thin_client_confirms_a_question_only_after_every_chunk_is_deliv
     assert not receipt.played
     await devices.speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 0.04, None)))
     assert receipt.played == all(chunks)
+
+
+async def test_native_hub_generated_readback_waits_for_the_callers_speaker(devices: Rig) -> None:
+    call = ClientCall("mac", "first")
+    synthesis = replace(_synthesis("alba"), reply_to=call)
+    receipt = ReadbackReceipt()
+    loop = asyncio.get_running_loop()
+    heard: asyncio.Future[bytes] = loop.create_future()
+    drained: asyncio.Future[bool] = loop.create_future()
+
+    async def playback(destination: ClientCall, pcm: bytes, rate: int) -> bool:
+        assert destination == call and rate == 16000
+        heard.set_result(pcm)
+        return await drained
+
+    def native(destination: ClientCall) -> bool:
+        return destination == call
+
+    devices.speaker._sample_rate = 16000
+    devices.phone.drains_readback = native
+    devices.phone.play_readback = playback
+    devices.speaker.syntheses.opened(synthesis)
+    await devices.speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+    await devices.tts(LOUD, at=1.00)
+    await devices.tts(LOUD, at=1.02)
+    class Writes(Protocol):
+        def write_transport_frame(self, frame: Frame) -> Awaitable[None]: ...
+
+    writer: Writes = devices.speaker
+    done = asyncio.ensure_future(writer.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 0.04, None))))
+    assert await heard == LOUD * 2
+    assert not receipt.played
+    drained.set_result(True)
+    await done
+    assert receipt.played
+
+
+async def test_long_native_choices_play_in_segments_before_the_list_becomes_selectable(devices: Rig) -> None:
+    call = ClientCall("mac", "choices")
+    synthesis = replace(_synthesis("alba"), reply_to=call)
+    receipt = ReadbackReceipt()
+    devices.speaker._sample_rate = 16000
+    counts: list[int] = []
+
+    def native(destination: ClientCall) -> bool:
+        return destination == call
+
+    async def play(destination: ClientCall, pcm: bytes, rate: int) -> bool:
+        assert destination == call and rate == 16000 and not receipt.played
+        counts.append(len(pcm))
+        return True
+
+    devices.phone.drains_readback = native
+    devices.phone.play_readback = play
+    devices.speaker.syntheses.opened(synthesis)
+    await devices.speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+    for second in range(61):
+        await devices.tts(bytes(32000), at=second)
+        assert len(counts) == second + 1
+    await devices.tts(bytes(400), at=61)
+    await devices.speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 61.0125, None)))
+    assert counts == [32000] * 61 + [400] and receipt.played
 
 
 async def test_each_chunk_of_tts_is_written_as_the_synthesis_the_sender_last_wrote_the_start_of_and_a_cue_as_nobody_s(

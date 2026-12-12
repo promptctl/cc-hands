@@ -130,14 +130,14 @@ def build_voice(
             choices=config.devices,
         )
 
-    def hear() -> ClipOwner:
+    def hear(phone: Phone) -> ClipOwner:
         # Whisper says what each clip sent held; the streaming recognizer hears each clip's words while it is open, each with
         # who said it, on a line of its own that its models' fetch and load hold up alone. The recorder keeps each clip in a
         # directory of the run's own, named by when the voice was built: a clip's number is the run's.
         recorder = Recorder(clock, clips, clock.wall().strftime("%Y-%m-%dT%H-%M-%SZ"), record)
         whisper = Whisper(clock=clock, prompt=prompt, record=record)
         listeners = (streaming.StreamingRecognizer(clock, streaming.fetched, record), recorder)
-        return ClipOwner(clock, whisper, listeners, record)
+        return ClipOwner(clock, phone.recognizer(whisper), listeners, record)
 
     return _assemble(clock, config, llm, floor_control, player, floor, record, desk, hear, session_opened)
 
@@ -147,9 +147,9 @@ def build_remote_voice(
     floor: Floor, transcriber: Transcriber, clips: Path, record: Record,
     session_opened: Callable[[ClientCall, SessionRef, str], None] | None = None,
 ) -> BuiltVoice[RemoteAudio]:
-    def hear() -> ClipOwner:
+    def hear(phone: Phone) -> ClipOwner:
         recorder = Recorder(clock, clips, clock.wall().strftime("%Y-%m-%dT%H-%M-%SZ"), record)
-        return ClipOwner(clock, transcriber, (recorder,), record)
+        return ClipOwner(clock, phone.recognizer(transcriber), (recorder,), record)
 
     return _assemble(
         clock, config, llm, floor_control, player, floor, record,
@@ -159,7 +159,7 @@ def build_remote_voice(
 
 def _assemble[T: Audio](
     clock: Clock, config: VoiceConfig, llm: FrameProcessor, floor_control: FloorControl,
-    player: Player, floor: Floor, record: Record, audio: Callable[[Phone], T], hear: Callable[[], ClipOwner],
+    player: Player, floor: Floor, record: Record, audio: Callable[[Phone], T], hear: Callable[[Phone], ClipOwner],
     session_opened: Callable[[ClientCall, SessionRef, str], None] | None,
 ) -> BuiltVoice[T]:
     # [LAW:one-source-of-truth] the gate is the only voice activity signal:
@@ -190,7 +190,7 @@ def _assemble[T: Audio](
     # The reply is broken into the pieces that filter sees here, ahead of the service, so a fenced block reaches it
     # whole; Pipecat flushes this aggregator at the end of each reply and resets it on a barge-in.
     pieces = LLMTextProcessor(text_aggregator=FenceAggregator())
-    stt = hear()
+    stt = hear(phone)
     start = TriggerTurnStart(clock, record)
     turns = UserTurnStrategies(
         start=[start],

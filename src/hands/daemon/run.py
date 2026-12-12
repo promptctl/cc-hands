@@ -622,6 +622,7 @@ async def run(
                     clock,
                 )
                 if voice is not None:
+                    voice.phone.on_physical_press(directed.capture_press)
                     summarise = minded.summariser(AsideKind.SUMMARY, SUMMARY_INSTRUCTION, SUMMARIES_TIMEOUT_SECONDS)
                     await converse(
                         clock,
@@ -901,13 +902,13 @@ async def converse(
         # its streams; the desk is driven from then on.
         await pipeline.started.wait()
         from hands.voice.atdesk import serve_desk
-        from hands.voice.keys import tapped
+        from hands.voice.keys import desk_tapped
 
         assert desk is not None
         await serve_desk(
             floor_control=voice.floor_control,
             modes=modes,
-            tapped=tapped,
+            tapped=desk_tapped,
             microphone=desk.input(),
             speaker=desk.output,
             over_hands=voice.stt.holds_hands,
