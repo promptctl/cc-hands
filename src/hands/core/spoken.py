@@ -12,6 +12,7 @@ returned rather than logged, because logging is an effect and this is not the ed
 """
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 # What a leaked block is said as, instead of read out. Kept short: it is an apology, not the content.
@@ -257,6 +258,24 @@ _NAMED_ID = re.compile(_id(12))
 _STOPS = "\"'.,;:!?)\\]"
 _TOKEN = re.compile(rf"(?P<open>[\"'(\[]*)(?P<core>\S*?[^\s{_STOPS}]|\S+)(?P<close>[{_STOPS}]*)(?=\s|$)")
 _CLOSES = {")": "(", "]": "["}
+
+
+def for_confirmation(text: str) -> str:
+    """Say the contents of an action before a listener authorizes it, including syntax a speech engine skips."""
+    words: list[str] = []
+    for part in re.finditer(r"[^\W_]+| +|.", text, re.DOTALL):
+        token = part.group()
+        if token == " ":
+            continue
+        if token.startswith(" "):
+            words.append(f"{spoken_count(len(token))} spaces")
+        elif token.isalnum():
+            words.append(verbalized(token))
+        elif token == "\n":
+            words.append("line break")
+        else:
+            words.append(_MARKS.get(token) or unicodedata.name(token, f"Unicode {ord(token):04X}").lower())
+    return " ".join(words)
 
 
 def verbalized(text: str) -> str:

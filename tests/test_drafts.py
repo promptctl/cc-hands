@@ -142,7 +142,7 @@ def test_a_directed_prompt_can_only_send_the_text_authorized_for_its_session() -
     pane = Pane(Path("/tmp/tmux-501/default"), "%3", "work", 1)
     requested = Sending(ONE.id, pane, FIX.text)
     for original in (registry(), staged()):
-        assert decide(original, requested) == (registry(), Type(ONE.id, pane, Text(FIX.text)))
+        assert decide(original, requested) == (original, Type(ONE.id, pane, Text(FIX.text)))
     amended = registry(drafts={ONE.id: BETTER})
     assert decide(amended, requested) == (amended, DifferentDraft(ONE.id))
     assert decide(registry(AT_DIALOG), requested) == (registry(AT_DIALOG), AtItsDialog(ONE.id))

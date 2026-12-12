@@ -9,6 +9,7 @@ from hands.clock import Clock
 from hands.core.effects import Allow, Deny
 from hands.core.place import ClientCall, ReplyTo
 from hands.core.session import RequestId
+from hands.core.spoken import for_confirmation
 from hands.sessions.hostaction import AnswerPermission, DirectsActions, Operation, Outcome, PressEscape, SendPrompt
 from hands.sessions.hostregistry import Connected, HostRegistry
 from hands.sessions.overview import ReadDetail, overview
@@ -55,6 +56,7 @@ class _Conversation:
     proposal: Proposal | None = None
     receipt: Receipt | None = None
     generation: int = 0
+    repeat: Receipt | None = None
 
     def heard(self, proposal: Proposal) -> None:
         if self.proposal is proposal:
@@ -109,6 +111,7 @@ class DirectedActions:
         client.generation += 1
         generation = client.generation
         client.proposal = None
+        client.repeat = None
         picked = selection.chosen
         if picked is None:
             return {"error": "Resolve which session the speaker means before proposing an action."}
@@ -136,7 +139,11 @@ class DirectedActions:
             for row in overview(self._registry.snapshot(), include_quiet=True, qualify_hosts=True)["sessions"]
             if row["ref"] == picked.ref
         )
-        label = row["label"]
+        label = (
+            f"{picked.spoken_label}, on host {for_confirmation(picked.ref['host'])}"
+            if picked.spoken_label is not None
+            else for_confirmation(row["label"])
+        )
         operation: Operation
         match action:
             case "allow" | "deny":
@@ -146,7 +153,7 @@ class DirectedActions:
                 decision = Allow() if action == "allow" else Deny("The user denied this request.")
                 operation = AnswerPermission(RequestId(request), decision)
                 confirmation = f"{action} it"
-                description = f"{label} asks: {detail['text']} To {action} that request"
+                description = f"{label} asks: {for_confirmation(str(detail['text']))} To {action} that request"
             case "escape":
                 operation = PressEscape()
                 confirmation = "press escape"
@@ -157,7 +164,7 @@ class DirectedActions:
                 except Rejected as fault:
                     return {"error": str(fault)}
                 confirmation = "send it"
-                description = f"To send these words to {label}: {text}"
+                description = f"To send these words to {label}: {for_confirmation(text)}"
         proposal = Proposal(
             address, picked, observation.membership, connection.epoch, host_membership, label, operation, confirmation
         )
@@ -176,26 +183,51 @@ class DirectedActions:
             and seen[1].membership == membership
         )
 
-    def offered(self) -> tuple[Proposal, ...]:
-        """Freeze what was heard before the user's turn began. Transcription can finish much later."""
-        return tuple(p for c in self._clients.values() if (p := c.proposal) is not None and p.delivered)
-
-    def answer(self, offered: tuple[Proposal, ...], destination: ReplyTo, words: str) -> Receipt | None:
+    def offered(self, destination: ReplyTo) -> Proposal | None:
+        """What this listener had heard before their first words began."""
         client = self._client(destination)
-        if client is None:
-            return None
-        client.generation += 1
-        proposal, client.proposal = client.proposal, None
-        if proposal is None or not proposal.delivered:
+        if client is not None and client.proposal is not None and client.proposal.delivered:
+            return client.proposal
+        return None
+
+    def answer(self, offered: Proposal | None, destination: ReplyTo, words: str) -> Receipt | None:
+        client = self._client(destination)
+        if offered is not None and offered.address.destination != destination:
+            offered = None
+        if client is not None:
+            client.generation += 1
+        current = client.proposal if client is not None else None
+        previous = client.repeat if client is not None else None
+        if client is not None:
+            client.proposal = None
+            client.repeat = None
+        phrase = " ".join(words.casefold().strip().rstrip(".!?").split())
+        confirmation = phrase.removeprefix("yes, ").removeprefix("yes ")
+        if previous is not None and previous.proposal.confirmation == confirmation and current is None:
+            # Repeating an authorization reads its receipt until the caller makes a different request.
+            if client is not None:
+                client.repeat = previous
+            return previous
+        proposal = offered or current
+        if proposal is None or confirmation not in ("send it", "press escape", "allow it", "deny it"):
             return None
         selection = self._selection(destination)
-        if proposal not in offered or selection is None or selection.chosen is not proposal.target:
-            return None
-        phrase = " ".join(words.casefold().strip().rstrip(".!?").split())
-        if phrase not in (proposal.confirmation, f"yes, {proposal.confirmation}", f"yes {proposal.confirmation}"):
-            return None
         receipt = Receipt(self._clock.uuid(), proposal)
-        client.receipt = receipt
+        if (
+            current is not offered
+            or current is None
+            or not current.delivered
+            or proposal.confirmation != confirmation
+            or selection is None
+            or selection.chosen is not proposal.target
+        ):
+            # This answer was meant for a directed action. Falling through to the ordinary brain could
+            # interpret the same words as permission to send a completely unrelated local draft.
+            receipt.outcome = Outcome(
+                "unwritten", "That confirmation no longer matches a current proposal. Nothing was sent."
+            )
+        if client is not None:
+            client.receipt = client.repeat = receipt
         return receipt
 
     async def apply(self, receipt: Receipt) -> Outcome:
@@ -232,8 +264,8 @@ class DirectedActions:
 
 
 class SpokenActions(Protocol):
-    def offered(self) -> tuple[Proposal, ...]: ...
-    def answer(self, offered: tuple[Proposal, ...], destination: ReplyTo, words: str) -> Receipt | None: ...
+    def offered(self, destination: ReplyTo) -> Proposal | None: ...
+    def answer(self, offered: Proposal | None, destination: ReplyTo, words: str) -> Receipt | None: ...
     def apply(self, receipt: Receipt) -> Awaitable[Outcome]: ...
 
 

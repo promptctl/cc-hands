@@ -125,13 +125,14 @@ def _decide(
             return registry.stage(id, draft), DraftStaged(id, draft, replaced=staged)
         case (AmendDraft(draft=after), Staged() as before, _):
             return registry.stage(id, after), DraftAmended(id, before, after)
-        case (Sending(pane=pane), Staged() as draft, Session(membership=member) as session):
+        case (Sending(pane=pane, authorized_text=authorized), Staged() as draft, Session(membership=member) as session):
             match (standing_of(session), writer(member, pane)):
                 case (_, Unwrapped() as unwrapped):
                     return registry, unwrapped
                 case (AtDialog(), _):
                     return registry, AtItsDialog(id)
                 case (_, Fritter() | Pane() as by):
-                    # Sent the moment it is decided: the draft leaves the registry here, so there is never a second send
-                    # of it. A working session queues what is typed into it until its turn ends.
-                    return registry.unstage(id), Type(id, by, Text(draft.text))
+                    # Only a request to send the local draft consumes it. A separately confirmed remote
+                    # prompt can have the same words while the local user still owns their draft.
+                    after = registry.unstage(id) if authorized is None else registry
+                    return after, Type(id, by, Text(draft.text))

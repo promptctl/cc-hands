@@ -60,7 +60,7 @@ from hands.core.events import (
     Unqueuing,
 )
 from hands.core.keyboard import KeyboardOutcome, KeyboardRequest
-from hands.core.permissions import Answer, Outcome, answer
+from hands.core.permissions import Answer, NotWaiting, Outcome, answer
 from hands.core.reach import SessionEnded
 from hands.core.reducer import reduce
 from hands.core.session import (
@@ -413,8 +413,12 @@ class Sessions:
                 # Performed at once, in no session's order: the session is waiting on this very reply, and its hook is
                 # answered by the time the call returns.
                 applying = begun(self._clock)
-                self._reply(session, held, sent)
-                performed = [Performed(reply, "ok", since(self._clock, applying.began), None)]
+                failure = self._reply(session, held, sent)
+                if failure is not None:
+                    outcome = NotWaiting(held)
+                performed = [
+                    Performed(reply, "ok" if failure is None else "failed", since(self._clock, applying.began), failure)
+                ]
                 finished: asyncio.Future[None] = asyncio.get_running_loop().create_future()
                 finished.set_result(None)
                 self._hearing.add(
@@ -602,7 +606,7 @@ class Sessions:
             case Audit(record=record):
                 logger.log(*_audited(record))
             case Reply(session=session, request=request, reply=reply):
-                self._reply(session, request, reply)
+                _ = self._reply(session, request, reply)
             case Narrate() | Progress() | Tell():
                 self._heard_sink(effect)
             case Summarise() | SessionGone():
@@ -629,7 +633,7 @@ class Sessions:
             case Compare(session=session, again=again):
                 await self._changes.compare(session, again)
 
-    def _reply(self, session: SessionId, request: RequestId, reply: HookReply) -> None:
+    def _reply(self, session: SessionId, request: RequestId, reply: HookReply) -> str | None:
         waiting = self._waiting.get(request)
         match waiting:
             case None:
@@ -643,9 +647,10 @@ class Sessions:
             case _:
                 logger.info(f"replying to session {session} request {request}: {reply}")
                 waiting.set_result(reply)
-                return
+                return None
         # [LAW:no-silent-failure] said with its cause, in the words the hook's own close uses for a reply it never got.
         logger.warning(f"reply {reply} for session {session} request {request} was never delivered: {why}")
+        return why
 
 
 def _unperformed(effects: list[Effect]) -> list[Performed]:

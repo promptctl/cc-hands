@@ -24,6 +24,7 @@ from datetime import datetime
 from functools import partial
 from itertools import cycle
 from typing import Protocol, cast, override
+from weakref import WeakKeyDictionary
 
 from loguru import logger
 from pipecat.frames.frames import (
@@ -107,7 +108,7 @@ from hands.voice.speech import Aloud, Narrated, brain_asks, brain_refused
 from hands.voice.system import system_text
 from hands.voice.tool import Answer, Result, Tool, said_back
 from hands.voice.trigger import Trigger
-from hands.voice.turnstop import ClipDiscarded, TurnFailed
+from hands.voice.turnstop import ClipDiscarded, TurnFailed, TurnOpened
 from hands.voice.utterance import Resumed, Utterance, Uttered, Uttering, uttering
 
 
@@ -506,7 +507,7 @@ class BrainStage(FrameProcessor):
         self._front = front
         self._client_front = client_front
         self._directed = directed
-        self._offered: tuple[Proposal, ...] = ()
+        self._offers: WeakKeyDictionary[Clip, Proposal] = WeakKeyDictionary()
         # Whether the user can see a screen, read as their words arrive.
         self._modality = modality
         # The trigger that opened the gate's last turn.
@@ -595,14 +596,15 @@ class BrainStage(FrameProcessor):
                 # mid-turn, and hears it as its tool's run or refusal.
                 self._released, self._answering = None, None
                 if self._directed is not None:
-                    _ = self._directed.answer((), destination, words)
+                    _ = self._directed.answer(None, destination, words)
                 held.question.settle(heard(words))
             case UserWords(words=words, reply_to=reply_to):
                 # [LAW:no-ambient-temporal-coupling] the screen is read from as the words arrive, not as their turn is
                 # taken: the user may look elsewhere, or switch to audio-only, while it waits.
                 released, self._released = self._released, None
                 arrived = self._clock.now()
-                offered, self._offered = self._offered, ()
+                first = frame.first_clip or frame.clip
+                offered = self._offers.pop(first, None) if first is not None else None
                 if (
                     self._directed is not None
                     and (receipt := self._directed.answer(offered, reply_to, words)) is not None
@@ -627,6 +629,16 @@ class BrainStage(FrameProcessor):
                         # simply the next turn. A telling is not answered in, as it is not acknowledged: what it says is
                         # the session's, and its words are all heard of it.
                         pass
+            case TurnOpened(clip=clip):
+                # A typed phone clip can open while a desk clip is still being transcribed.
+                # Each captures its own offer, even when Pipecat broadcasts just one interruption.
+                turn = self._facing()
+                question = turn.asking() if turn is not None and turn.reply_to in (None, clip.reply_to) else None
+                if self._directed is not None and question is None:
+                    offered = self._directed.offered(clip.reply_to)
+                    if offered is not None:
+                        self._offers[clip] = offered
+                await self.push_frame(frame, direction)
             case ClipDiscarded():
                 await self.push_frame(frame, direction)
             case UserStartedSpeakingFrame():
@@ -648,7 +660,6 @@ class BrainStage(FrameProcessor):
                 # it follows the barge-in down. The brain is told nothing: its turn runs to its own end.
                 turn = self._facing()
                 question = turn.asking() if turn is not None else None
-                self._offered = self._directed.offered() if self._directed is not None and question is None else ()
                 self._answering = (
                     _AskedAt(question, turn.reply_to) if turn is not None and question is not None else None
                 )

@@ -65,6 +65,8 @@ class UserWords(DataFrame, UninterruptibleFrame):
     words: str
     reply_to: ReplyTo = "desk"
     clip: Clip | None = None
+    # The first words can precede the final release by several clips.
+    first_clip: Clip | None = None
 
 
 class Unkept(LLMContext):
@@ -103,6 +105,7 @@ class UserTurns(LLMUserAggregator):
 
     _reply_to: ReplyTo = "desk"
     _clip: Clip | None = None
+    _first_clip: Clip | None = None
 
     @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
@@ -123,6 +126,8 @@ class UserTurns(LLMUserAggregator):
             # [LAW:no-ambient-temporal-coupling] two clips from different calls must never become one request.
             if self._aggregation and self._reply_to != reply_to:
                 await self._push_aggregation()
+            if not self._aggregation:
+                self._first_clip = frame.clip if isinstance(frame, Words) else None
             self._reply_to = reply_to
             self._clip = frame.clip if isinstance(frame, Words) else None
         await super()._handle_transcription(frame)
@@ -136,9 +141,10 @@ class UserTurns(LLMUserAggregator):
         if not self._aggregation:
             return ""
         words = self.aggregation_string()
-        reply_to, clip = self._reply_to, self._clip
+        reply_to, clip, first = self._reply_to, self._clip, self._first_clip
+        self._first_clip = None
         await self.reset()
-        await self.push_frame(UserWords(words, reply_to, clip))
+        await self.push_frame(UserWords(words, reply_to, clip, first))
         await self._call_event_handler(  # (untyped in Pipecat)
             "on_user_turn_message_added",
             Submitted(content=words, timestamp=self._user_turn_start_timestamp, reply_to=reply_to),

@@ -156,7 +156,7 @@ async def apply(sessions: ActionTarget, action: Action) -> Outcome:
                 return Outcome("unwritten", "That permission request is no longer waiting.")
             # No await between checking the owning session and handing the decision to this precise hook.
             if isinstance(sessions.answer(request, decision), Answered):
-                return Outcome("answered", "The answer was delivered to that permission request.")
+                return Outcome("answered", "The host handed the answer to the waiting permission hook.")
             return Outcome("unwritten", "The host could not apply that answer to the held permission request.")
     match result:
         case Typed():

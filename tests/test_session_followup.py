@@ -293,20 +293,24 @@ async def test_only_the_caller_who_heard_the_current_proposal_can_send_it_once()
     assert current is not None
     assert old is not None
     current.confirm()
-    offered = actions.offered()
+    offered = actions.offered(call)
     assert actions.answer(offered, "desk", "send it") is None
     old.confirm()
-    assert actions.answer(offered, call, "send it") is None
+    refused = actions.answer(offered, call, "send it")
+    assert refused is not None
+    assert refused.outcome is not None
+    assert refused.outcome.status == "unwritten"
+    assert not writes
     with spans.running("confirmed"):
         assert "says" in await propose.body(action="prompt", text="one send")
         playback = spans.readback_receipt("confirmed")
         assert playback is not None
-        assert actions.offered() == ()
+        assert actions.offered(call) is None
         playback.confirm()
-        offered = actions.offered()
+        offered = actions.offered(call)
         receipt = actions.answer(offered, call, "Send it.")
         assert receipt is not None
-        assert actions.answer(offered, call, "send it") is None
+        assert actions.answer(offered, call, "send it") is receipt
         speaker: SpokenActions = actions
         applied = asyncio.ensure_future(speaker.apply(receipt))
         await sent
@@ -322,7 +326,7 @@ async def test_only_the_caller_who_heard_the_current_proposal_can_send_it_once()
         hosts.hold = asyncio.get_running_loop().create_future()
         reading = asyncio.ensure_future(propose.body(action="prompt", text="stale"))
         await hosts.reading
-        assert actions.answer((), call, "cancel") is None
+        assert actions.answer(None, call, "cancel") is None
         hosts.hold.set_result(None)
         assert "error" in await reading
         live.set_result(None)

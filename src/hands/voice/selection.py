@@ -57,6 +57,7 @@ def _spoken_choices(choices: tuple[Choice, ...]) -> tuple[Choice, ...]:
 @dataclass(frozen=True)
 class Picked:
     ref: SessionRef
+    spoken_label: str | None = None
 
 
 class Selection:
@@ -111,10 +112,10 @@ class Selection:
         self._issued += 1
         return self._issued
 
-    def select(self, ref: SessionRef) -> Picked:
+    def select(self, ref: SessionRef, spoken_label: str | None = None) -> Picked:
         self._clarification_at = self._next()
         self._clarifying = ()
-        self._selected = Picked(ref)
+        self._selected = Picked(ref, spoken_label)
         return self._selected
 
     def choose(self, which: Which, name: str, host: str, position: int) -> Picked | Result:
@@ -140,7 +141,7 @@ class Selection:
         if len(choices) > 1:
             self._selected = None
             return self._question(choices)
-        return self.select(choices[0].row["ref"])
+        return self.select(choices[0].row["ref"], choices[0].label)
 
     def _question(self, choices: tuple[Choice, ...]) -> Result:
         if len(choices) <= 3:

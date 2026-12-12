@@ -77,6 +77,7 @@ from hands.core.front import ClientSessionOpened, FrontUnread, InFront, NoSessio
 from hands.core.place import ClientCall, Modality
 from hands.core.playback import Bookmark, Labelled, Own, hands_says
 from hands.core.session import DenyAndInterrupt, Membership, Permission, PromptId, RequestId, SessionId
+from hands.core.spoken import spoken as spoken_text
 from hands.core.stopfailure import LoginExpired, StopFailed
 from hands.core.tmux import Keyboard, Pane
 from hands.core.trace import Span
@@ -133,7 +134,7 @@ from hands.voice.selection import ConversationSelections, session_detail_tool
 from hands.voice.speech import Aloud, Narrated
 from hands.voice.tool import Result, read_back, tool
 from hands.voice.trigger import Trigger
-from hands.voice.turnstop import ClipDiscarded
+from hands.voice.turnstop import ClipDiscarded, TurnOpened
 
 BRAIN = SessionId("brain-session")
 ANSWERED = BrainAnswered("p1", None)
@@ -3433,7 +3434,8 @@ async def test_confirming_the_readback_sends_one_prompt_and_one_receipt_to_its_c
     ):
         await hub.heard.until(lambda: all(FIRST in hub.heard.standing(host) for host in (A, HUB)))
         rig.out.delivers_private_lines = True
-        await rig.worker.queue_frame(UserWords("Send check the build to the selected studio session.", call))
+        prompt = "check the build at [site](https://example.com/a)\nthen read src/a.py"
+        await rig.worker.queue_frame(UserWords("Send my build instructions to the selected studio session.", call))
         await rig.until(lambda: len(rig.brain.asked) == 1)
         exchange, _ = rig.request()
         name = "mcp__hands__propose_session_action"
@@ -3442,22 +3444,32 @@ async def test_confirming_the_readback_sends_one_prompt_and_one_receipt_to_its_c
         with rig.call_spans.running("t1"):
             detail = await session_detail_tool(read, selections[0].current).body(host=A, session_id=FIRST)
             assert detail["kind"] == "standing"
-            proposal = await propose.body(action="prompt", text="check the build")
+            proposal = await propose.body(action="prompt", text=prompt)
             assert "check the build" in str(proposal["says"])
-            assert "studio" in str(proposal["says"])
+            heard = spoken_text(str(proposal["says"])).text
+            assert "https colon slash slash example dot com slash a" in heard
+            assert "line break then read src slash a dot py" in heard
+            assert "studio" in heard
             assert "error" in await receipt.body()
         _ = rig.request(answering(name, proposal))
         rig.brain.end()
         await rig.until(lambda: str(proposal["says"]) in rig.out.said())
         assert (pane.read, fritters.read) == ("", {})
+        confirming = Clip(2, "typed", call)
+        desk_turn = Clip(1, "push-to-talk")
+        await rig.worker.queue_frame(TurnOpened(clip=desk_turn))
         await rig.interrupt()
+        await rig.worker.queue_frame(TurnOpened(clip=confirming))
         await rig.stop()
-        await rig.worker.queue_frame(UserWords("Send it.", call))
+        await rig.worker.queue_frame(UserWords("What time is it?", "desk", desk_turn))
+        await rig.worker.queue_frame(UserWords("Send it.", call, confirming))
+        await rig.until(lambda: len(rig.brain.asked) == 2)
+        rig.brain.end()
         await rig.until(lambda: any("The host wrote the prompt." in line for line in rig.out.said()))
-        typed = PASTE_START + " check the build" + PASTE_END + "\r"
+        typed = PASTE_START + " " + prompt + PASTE_END + "\r"
         assert (pane.read, fritters.read) == (("", {fritter: typed}) if wrapped else (typed, {}))
         [line] = [frame for frame in rig.out.frames if isinstance(frame, LineFrame) and "The host wrote" in frame.text]
         assert line.reply_to == call
         assert line.turn_id is not None
-        assert len(rig.brain.asked) == 1
-        assert not controls[0].offered()
+        assert len(rig.brain.asked) == 2
+        assert controls[0].offered(call) is None

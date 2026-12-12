@@ -31,6 +31,7 @@ class Detail:
 
 # Each link serves a bounded number of reads alongside its standing reports.
 MAX_READS = 8
+_MAX_DETAIL_CHARS = 64000
 # A detail read returns one transcript event. Keep enough of its input and outcome to explain it.
 _DETAIL = Budget(opening=1200, said=1200, input=500, result=1200, steps=1, files=0, commits=0, changes=0)
 
@@ -66,11 +67,11 @@ class ReadRequest:
                     if isinstance(detail, HostBusy)
                     else {
                         "result": detail.kind,
-                        "text": bounded(detail.text, 64000),
+                        "text": bounded(detail.text, _MAX_DETAIL_CHARS),
                         **({"membership": detail.membership} if detail.membership is not None else {}),
                         **(
                             {"permission_request": detail.permission_request}
-                            if detail.permission_request is not None
+                            if detail.permission_request is not None and len(detail.text) <= _MAX_DETAIL_CHARS
                             else {}
                         ),
                     }
@@ -146,7 +147,7 @@ def _dialog(standing: AtDialog) -> Detail:
     if isinstance(standing.by, Held):
         return Detail(
             "dialog",
-            f"The session {asks(standing.by.on)}",
+            f"The session {asks(standing.by.on, whole_permission=True)}",
             standing.by.request if isinstance(standing.by.on, Permission) else None,
         )
     return Detail("standing", f"The session is {spoken(standing)}. Its dialog text is unavailable.")
