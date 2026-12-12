@@ -8,7 +8,9 @@ import asyncio
 import concurrent.futures
 import queue
 import threading
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from types import TracebackType
+from typing import Self
 
 from loguru import logger
 
@@ -69,6 +71,14 @@ class SerialThread:
             # [LAW:no-silent-failure] queued behind the end of the thread, it would never run, and a waiter never wake.
             raise RuntimeError(f"{self._name} is closed")
         self._queue.put(work)
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    def __aexit__(
+        self, _exc_type: type[BaseException] | None, _exc: BaseException | None, _tb: TracebackType | None
+    ) -> Awaitable[None]:
+        return self.close()
 
     async def close(self) -> None:
         """Once everything given before this has run and the thread has ended, whichever close asked first."""

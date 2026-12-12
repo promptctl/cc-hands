@@ -9,6 +9,7 @@ exception that discards the fields parsed beside it, so every refusal is read of
 import getpass
 import os
 import plistlib
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from xml.parsers.expat import ExpatError
@@ -43,16 +44,17 @@ class Machine:
     told."""
 
     folder: Path
-    preferences: Path
-    account: str | Unread
+    preferences: Path | None
+    account: str | Unread | None
 
 
 _PLIST = "com.anthropic.claudecode.plist"
 
 
 def this_machine() -> Machine:
-    """[LAW:effects-at-boundaries] the Mac hands runs on, read once by a composition root and handed to every read of a
-    config directory: macOS's policy locations, and the account this process runs as, as the brain does."""
+    """The operating system's managed Claude Code settings, read at the composition root."""
+    if sys.platform == "linux":
+        return Machine(Path("/etc/claude-code"), None, None)
     try:
         account: str | Unread = getpass.getuser()
     except (OSError, KeyError) as error:
@@ -181,22 +183,26 @@ def _policies(machine: Machine) -> tuple[Policy, ...]:
     files = (
         machine.folder / "managed-settings.json",
         *sorted((machine.folder / "managed-settings.d").glob("*.json")),
-        machine.preferences / _PLIST,
     )
-    return (*(policy for file in files for policy in _policy(file)), *_account_policy(machine))
+    common = tuple(policy for file in files for policy in _policy(file))
+    if machine.preferences is None:
+        return common
+    return (*common, *_policy(machine.preferences / _PLIST), *_account_policy(machine.preferences, machine.account))
 
 
-def _account_policy(machine: Machine) -> tuple[Policy, ...]:
-    match machine.account:
+def _account_policy(preferences: Path, user: str | Unread | None) -> tuple[Policy, ...]:
+    match user:
+        case None:
+            return ()
         case Unread(reason=reason):
             # [LAW:no-silent-failure] an account that cannot be told is a plist that cannot be read.
             return (
                 Policy(
-                    machine.preferences, Unread(f"the plist of the account the brain runs as is under it, and {reason}")
+                    preferences, Unread(f"the plist of the account the brain runs as is under it, and {reason}")
                 ),
             )
         case str() as account:
-            return _policy(machine.preferences / account / _PLIST)
+            return _policy(preferences / account / _PLIST)
 
 
 def _policy(path: Path) -> tuple[Policy, ...]:

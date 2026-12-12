@@ -1161,6 +1161,7 @@ def test_each_file_of_the_machines_policy_whose_env_routes_the_brain_around_hand
     machine = managed(tmp_path / "machine", "brain-runner")
     assert configdir.runnable(configdir.read(brain, brain_pin, machine)) == Runnable(brain_pin.verified(brain), None)
     # Its managed settings, their drop-ins, and the plists of the machine and of the account the brain runs as.
+    assert machine.preferences is not None
     drop_ins, account = machine.folder / "managed-settings.d", machine.preferences / "brain-runner"
     drop_ins.mkdir(parents=True)
     account.mkdir(parents=True)

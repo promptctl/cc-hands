@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import os
 import select
+import sys
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,43 +54,67 @@ class Changes(Protocol):
     async def changed(self) -> None: ...
 
 
-class DirectoryChanges(Changes):
-    """The spool's changes, as the kernel's kqueue says them: the script stages each record in the spool's directory and
-    removes it once the record is appended (hands.sessions.hookconfig.script), so every append changes the directory
-    after it is whole, and the directory alone is watched. macOS's, as hands is."""
-
+class _KqueueDirectory:
     def __init__(self, directory: Path) -> None:
-        self._directory = directory
-        self._changes = asyncio.Event()
-        self._gone = False
-        self._loop = asyncio.get_running_loop()
-        # [LAW:no-ambient-temporal-coupling] what is opened is closed again if a later step of watching raises.
         with contextlib.ExitStack() as opened:
             self._descriptor = os.open(directory, os.O_EVTONLY)
             _ = opened.callback(os.close, self._descriptor)
             self._queue = select.kqueue()
             _ = opened.callback(self._queue.close)
             directory_watched(self._queue, self._descriptor)
-            self._loop.add_reader(self._queue.fileno(), self._heard)
+            self.fd = self._queue.fileno()
             _ = opened.pop_all()
 
+    def removed(self) -> bool:
+        return any(event.fflags & (select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME) for event in self._queue.control(None, 64, 0))
+
+    def close(self) -> None:
+        self._queue.close()
+        os.close(self._descriptor)
+
+
+class DirectoryChanges(Changes):
+    """Watch the spool before its initial scan so every new record is subsequently heard."""
+
+    def __init__(self, directory: Path) -> None:
+        self._directory = directory
+        self._changes = asyncio.Event()
+        self._gone = False
+        self._error: OSError | None = None
+        self._loop = asyncio.get_running_loop()
+        if sys.platform == "linux":
+            from hands.inotify import Watch
+
+            self._watch = Watch(directory)
+        else:
+            self._watch = _KqueueDirectory(directory)
+        try:
+            self._loop.add_reader(self._watch.fd, self._heard)
+        except BaseException:
+            self._watch.close()
+            raise
+
     def _heard(self) -> None:
-        for event in self._queue.control(None, 64, 0):
-            self._gone = self._gone or bool(event.fflags & (select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME))
+        try:
+            self._gone |= self._watch.removed()
+        except OSError as error:
+            self._error = error
+            _ = self._loop.remove_reader(self._watch.fd)
         self._changes.set()
 
     @override
     async def changed(self) -> None:
         await self._changes.wait()
         self._changes.clear()
+        if self._error is not None:
+            raise self._error
         if self._gone:
             # [LAW:no-silent-failure] said, and the hearing ends with it: a restart reads the spool made since.
             raise SpoolGone(f"{self._directory} was removed or moved while hands read it")
 
     def close(self) -> None:
-        _ = self._loop.remove_reader(self._queue.fileno())
-        self._queue.close()
-        os.close(self._descriptor)
+        _ = self._loop.remove_reader(self._watch.fd)
+        self._watch.close()
 
 
 async def catch_up(spool: Path, past: Past) -> dict[Path, Position]:
@@ -209,7 +234,14 @@ async def _read(spool: Path, path: Path, at: Position, grown: asyncio.Event, liv
             await live(_parsed(spool, path, line), read.written_at)
         if read.at != at:
             at = read.at
-            await asyncio.to_thread(write_position, spool, _session(path), at)
+            # Once the hooks have been delivered, a restart must see their position.
+            # Cancelling a to_thread wait alone leaves its write racing the next reader.
+            saved = asyncio.get_running_loop().run_in_executor(None, write_position, spool, _session(path), at)
+            try:
+                await asyncio.shield(saved)
+            except asyncio.CancelledError:
+                await saved
+                raise
 
 
 def _session(path: Path) -> str:

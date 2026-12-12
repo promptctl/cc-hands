@@ -17,7 +17,7 @@ REACHES = frozenset({"os.kill", "os.killpg", "os.getuid", "os.geteuid"})
 BINDINGS = ("hands.darwin.libc", "hands.darwin.libproc")
 # Where those calls belong: the bindings themselves, the kernel's adapter, for any process, hands.sessions.child, for
 # the children hands starts and waits on, and hands.daemon.indicatorprocess, for the indicator each run shows.
-ADAPTERS = frozenset({"darwin.py", "sessions/kernel.py", "sessions/child.py", "daemon/indicatorprocess.py"})
+ADAPTERS = frozenset({"darwin.py", "sessions/kernel.py", "sessions/procfs.py", "sessions/child.py", "daemon/indicatorprocess.py"})
 EXCEPTION = "[LAW:effects-at-boundaries] exception"
 
 

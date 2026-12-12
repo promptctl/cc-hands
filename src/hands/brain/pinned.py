@@ -81,7 +81,7 @@ class Installed:
 
 @dataclass(frozen=True)
 class Build:
-    """One macOS build of a pin: its name in Anthropic's releases, and the SHA-256 its bytes hash to."""
+    """One platform build of a pin: its name in Anthropic's releases, and the SHA-256 its bytes hash to."""
 
     name: str
     checksum: str
@@ -89,25 +89,33 @@ class Build:
 
 @dataclass(frozen=True)
 class Pin:
-    """A Claude Code release the brain runs: its version, and the SHA-256 each macOS build of it hashes to.
+    """A Claude Code release the brain runs: its version, and the SHA-256 each supported build of it hashes to.
 
     [LAW:no-shared-mutable-globals] a value each start is handed, so any number of pins can be weighed in one process and
     nothing rebinds the one hands runs, PIN. [LAW:types-are-the-program] a checksum for each build hands runs on, so no
-    pin lacks the build of the Mac it is weighed on."""
+    pin lacks the build of the platform it is weighed on."""
 
     version: str
     arm64: str
     x64: str
 
-    def build(self, machine: str) -> Build:
-        """The build of the pin a Mac with this `platform.machine()` runs; raises Uninstallable for any other."""
-        match machine:
-            case "arm64":
+    linux_arm64: str
+    linux_x64: str
+
+    def build(self, machine: str, system: str | None = None) -> Build:
+        """The vendor binary and checksum for the operating system and CPU running the brain."""
+        target = platform.system() if system is None else system
+        match target, machine:
+            case "Darwin", "arm64":
                 return Build("darwin-arm64", self.arm64)
-            case "x86_64":
+            case "Darwin", "x86_64":
                 return Build("darwin-x64", self.x64)
-            case other:
-                raise Uninstallable(f"Claude Code {self.version} has no macOS build for a {other!r} machine")
+            case "Linux", "aarch64" | "arm64":
+                return Build("linux-arm64", self.linux_arm64)
+            case "Linux", "x86_64":
+                return Build("linux-x64", self.linux_x64)
+            case _:
+                raise Uninstallable(f"Claude Code {self.version} has no supported build for {target} on {machine!r}")
 
     def claude(self, config_dir: Path) -> Path:
         """Where the pinned claude of the brain on `config_dir` is, whether or not it has been installed there."""
@@ -145,7 +153,7 @@ class Pin:
         return PinnedClaude(found, self.version)
 
 
-# [LAW:one-source-of-truth] the pin hands runs: the version, and the SHA-256 Anthropic's manifest for it gives each macOS
+# [LAW:one-source-of-truth] the pin hands runs: the version, and the SHA-256 Anthropic's manifest for it gives each supported
 # build (the manifest of the release the version names). Moving the pin is one commit that changes both, after measuring
 # again what docs/claude-code-behavior.md and the comments that name the old version say. CI reads its version as its
 # cache key for the pinned Claude Code the end-to-end tests run (.github/workflows/outside.yml).
@@ -153,6 +161,8 @@ PIN = Pin(
     version="2.1.308",
     arm64="ca923c86ac84b30574a82331a05b6e066c27477a926ceaffe46a845a33e4dd37",
     x64="9a0bc140f5fb06e6366624d770371ef290e6731d1e84c4def5daf4df946d1b59",
+    linux_arm64="fdd22e6cbb734d580f5664c48df4294eeec850218ff07f186f9af30426396ee1",
+    linux_x64="356733f185fa988e6bf3aa9a555269fdd167982a2e2a80d3c8a78037bb92ad58",
 )
 
 

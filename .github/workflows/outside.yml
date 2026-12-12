@@ -98,9 +98,41 @@ jobs:
         continue-on-error: true
         run: uv run --no-sync python tests/costs.py .pytest_cache/${{ matrix.target }}-log.jsonl
 
+  linux:
+    name: Installed Linux hub and session hosts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+      - name: Exercise process identity, child exit, spool delivery and restart
+        # These contracts have their own fixtures. The desktop testbed provisions Mac speech models.
+        run: >-
+          uv run --locked pytest --noconftest tests/test_headless_hub.py tests/test_processes_contract_kernel.py
+          tests/test_spoolreader.py tests/test_brain_eval.py::test_the_prompt_names_no_tool_the_daemon_does_not_give
+
+      - name: Build and install the native Linux wheel
+        run: |
+          uv build --wheel
+          uv pip install --no-deps --reinstall dist/*.whl
+      - name: Install the model service fixture and the hub's OS dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y tmux curl jq
+          fixture=$(PYTHONPATH=tests .venv/bin/python -c 'from mockrelease import MOCK_MODULE, MOCK_RELEASE; print(f"{MOCK_MODULE}@{MOCK_RELEASE}")')
+          go install "$fixture"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/hands-linux-test
+          key: linux-hub-${{ runner.arch }}-${{ hashFiles('src/hands/brain/pinned.py', 'src/hands/voice/cpuwhisper.py', 'uv.lock') }}
+      - name: Start the packaged hub and call it as a remote client
+        run: PATH="$PWD/.venv/bin:$(go env GOPATH)/bin:$PATH" scripts/verify-linux-hub.sh "$HOME/.cache/hands-linux-test"
+
   # The verdict of the tiers, on ubuntu for the same reason as test.yml's.
   outside:
-    needs: tiers
+    needs: [tiers, linux]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -108,4 +140,5 @@ jobs:
       - name: Every tier passed
         env:
           TIERS: ${{ needs.tiers.result }}
-        run: test "$TIERS" = success || { echo "the tiers' result is $TIERS, not success" >&2; exit 1; }
+          LINUX: ${{ needs.linux.result }}
+        run: test "$TIERS" = success && test "$LINUX" = success

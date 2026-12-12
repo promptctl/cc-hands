@@ -39,12 +39,12 @@ class Handover:
     """What a run that restarts hands the next across the exec: the menu-bar indicator it showed, which the next ends for
     one of its own, and the listening mode its desk was in, which the next one's starts in."""
 
-    indicator: Pid
+    indicator: Pid | None
     mode: ListeningMode
 
     def arguments(self) -> tuple[str, ...]:
         """The handover as `hands run` reads it back, each one argument (`hands.daemon.cli`)."""
-        return ("--restarted", str(self.indicator), f"--listening-mode={self.mode}")
+        return ("--restarted", str(self.indicator) if self.indicator is not None else "headless", f"--listening-mode={self.mode}")
 
 
 def starts_at(handover: Handover | None) -> ListeningMode:

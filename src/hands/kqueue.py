@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import os
 import select
+import sys
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
@@ -84,6 +85,10 @@ def directory_watched(watch: select.kqueue, directory: int) -> None:
 def written_to(path: Path) -> asyncio.Future[None]:
     """Done once anything is in `path`, a file that is there: written before this call, or after, as the kernel says
     (NOTE_WRITE, NOTE_EXTEND). Raises OSError for a file that cannot be opened or watched."""
+    if sys.platform == "linux":
+        from hands import inotify
+
+        return inotify.written_to(path)
     with ExitStack() as made:
         opened = os.open(path, os.O_RDONLY)
         _ = made.callback(os.close, opened)

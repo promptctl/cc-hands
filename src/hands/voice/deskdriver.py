@@ -159,19 +159,16 @@ def detector(sample_rate: int) -> SileroVADAnalyzer:
 class Models:
     """Silero's voice activity detector and Smart Turn on MLX."""
 
-    def __init__(self, vad: SileroVADAnalyzer, turn: SmartTurn) -> None:
+    def __init__(self, vad: SileroVADAnalyzer, turn: BaseSmartTurn) -> None:
         self._vad = vad
         self._turn = turn
+        self.warmup_secs = turn.warmup_secs if isinstance(turn, SmartTurn) else 0.0
         # As Pipecat syncs it at each start: the speech Silero takes to be sure of is kept before the segment judged.
         self._turn.update_vad_start_secs(self._vad.params.start_secs)
 
     @property
     def vad_stop_secs(self) -> float:
         return self._vad.params.stop_secs
-
-    @property
-    def smart_turn_warmup_secs(self) -> float:
-        return self._turn.warmup_secs
 
     async def detect(self, audio: bytes) -> VADState:
         return await self._vad.analyze_audio(audio)
@@ -200,6 +197,25 @@ class Models:
 
 
 @asynccontextmanager
+async def cpu_models(clock: Clock, sample_rate: int, emit: Callable[[WideEvent], None]) -> AsyncGenerator[Models]:
+    """Use Pipecat's bundled ONNX Smart Turn and Silero on a CPU hub."""
+    from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
+
+    def build() -> Models:
+        turn = LocalSmartTurnAnalyzerV3(sample_rate=sample_rate)
+        turn.set_sample_rate(sample_rate)
+        return Models(detector(sample_rate), turn)
+
+    async with AsyncExitStack() as held:
+        with loads.loading(clock, "phone.loaded", emit):
+            annotate(smart_turn="smart-turn-v3.2-cpu.onnx", provider="cpu")
+            loading = asyncio.create_task(off_loop(build, "loading the CPU phone turn detector"))
+            held.push_async_callback(_let_go, loading)
+            models = await asyncio.shield(loading)
+        yield models
+
+
+@asynccontextmanager
 async def loaded(
     clock: Clock, sample_rate: int, emit: Callable[[WideEvent], None], name: Literal["desk.loaded", "phone.loaded"]
 ) -> AsyncGenerator[Models]:
@@ -215,10 +231,14 @@ async def loaded(
             # growth are all on it, the wait behind other models' MLX work included.
             port = await off_loop(fetched, f"fetching Smart Turn for {name}")
             vad = await off_loop(lambda: detector(sample_rate), f"loading Silero for {name}")
-            loading = mlxthread.settles(lambda on: Models(vad, SmartTurn(on, port, clock, sample_rate)))
+            def build(on: OnMLX) -> Models:
+                turn = SmartTurn(on, port, clock, sample_rate)
+                return Models(vad, turn)
+
+            loading = mlxthread.settles(build)
             held.push_async_callback(_let_go, loading)
             models = await asyncio.shield(loading)
-            annotate(vad_stop_secs=models.vad_stop_secs, smart_turn_warmup_secs=models.smart_turn_warmup_secs)
+            annotate(vad_stop_secs=models.vad_stop_secs, smart_turn_warmup_secs=models.warmup_secs)
         yield models
 
 

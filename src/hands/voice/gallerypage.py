@@ -69,7 +69,7 @@ class Gallery:
     """What the page reads and sets. `switches` says a model switch, one under way at a time."""
 
     voices: Voicing
-    modes: Listening
+    modes: Listening | None
     desk: Desk
     own: OwnModel
     switches: Switches
@@ -82,7 +82,7 @@ class Shown(TypedDict):
     voices: tuple[Voice, ...]
     speaking_in: str
     listening_modes: tuple[ListeningMode, ...]
-    listening_mode: ListeningMode
+    listening_mode: ListeningMode | None
     modalities: tuple[Modality, ...]
     modality: Modality
     models: tuple[OfferedModel, ...]
@@ -139,8 +139,8 @@ def gallery_routes(clock: Clock, gallery: Gallery, token: str, record: Record) -
         state: Shown = {
             "voices": VOICES,
             "speaking_in": str(gallery.voices.speaking_in()),
-            "listening_modes": LISTENING_MODES,
-            "listening_mode": gallery.modes.mode,
+            "listening_modes": LISTENING_MODES if gallery.modes is not None else (),
+            "listening_mode": gallery.modes.mode if gallery.modes is not None else None,
             "modalities": MODALITIES,
             "modality": gallery.desk.modality,
             "models": OFFERED_MODELS,
@@ -240,6 +240,10 @@ def gallery_routes(clock: Clock, gallery: Gallery, token: str, record: Record) -
             mode = parse_listening_mode(parse_field(await request.read(), "listening_mode"))
         except Rejected as error:
             return _refusal(error)
+        if gallery.modes is None:
+            reason = "This hub has no desk microphone. Choose how this browser listens on the call page."
+            fail(reason)
+            return web.Response(status=409, text=reason)
         was = await gallery.modes.choose(mode, "page")
         annotate(listening_mode=mode, was=was)
         return web.json_response({"listening_mode": mode, "was": was, "readback": described(mode, gallery.wake)})

@@ -23,7 +23,9 @@ stranger() {
 mkdir -p "$fresh/home"
 stranger sh -c '! command -v go' >/dev/null || { echo "verify-wheel: go is still on the stranger's PATH" >&2; exit 1; }
 # A Mac has its own Python, 3.9, which uv would otherwise take; hands needs 3.12, which uv fetches.
-stranger "$uv" tool install --quiet --python 3.12 --constraints "$constraints" "$wheel"
+set -- --quiet --python 3.12 --constraints "$constraints" "$wheel"
+case "$(uname -s)" in Linux) set -- --torch-backend cpu "$@" ;; esac
+stranger "$uv" tool install "$@"
 said=$(stranger hands --version)
 [ "$said" = "hands $expected" ] || { echo "verify-wheel: hands --version said '$said', not 'hands $expected'" >&2; exit 1; }
 # Where install-fritter copies from, as hands itself names it, so the check is of the path hands uses.
@@ -31,7 +33,8 @@ fritter=$(stranger "$fresh/tools/hands/bin/python" -c 'from hands.sessions.wrapp
 # fritter puts its own terminal into raw mode, so it runs under script's pseudo-terminal. The program checks that
 # fritter published its socket, and exits 7 so that fritter is seen handing the program's own exit code back.
 set +e
-stranger script -q /dev/null "$fritter" -- /bin/sh -c 'test -S "$FRITTER_SOCKET" || exit 1; exit 7' </dev/null >/dev/null
+stranger "$fresh/tools/hands/bin/python" -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
+  "$fritter" -- /bin/sh -c 'test -S "$FRITTER_SOCKET" || exit 1; exit 7' </dev/null >/dev/null
 code=$?
 set -e
 [ "$code" = 7 ] || { echo "verify-wheel: the packaged fritter at $fritter exited $code, not the program's 7" >&2; exit 1; }

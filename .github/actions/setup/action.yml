@@ -18,5 +18,6 @@ runs:
         python-version: "3.12"
     # PyAudio ships wheels only for Windows, so on a Mac it builds against Homebrew's PortAudio.
     - name: PortAudio
+      if: runner.os == 'macOS'
       shell: bash
       run: brew install portaudio tmux

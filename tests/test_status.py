@@ -24,6 +24,7 @@ from hands.daemon.starting import Ended, QuitKey, Start, Stop, keep_beating
 from hands.sessions import audit, heartbeat
 from hands.sessions.home import Home, default_home
 from hands.sessions.payload import Rejected
+from hands.sessions.processes import PID_MAX
 from hands.threads import off_loop
 from hands.virtualclock import VirtualClock
 from hands.voice.listening import ListeningModes
@@ -278,7 +279,7 @@ def test_no_file_is_a_daemon_that_never_ran(tmp_path: Path) -> None:
         (heartbeat.encode(beat()).replace("+00:00", "").encode(), "carries its zone"),
         (heartbeat.encode(beat(pid=2**63)).encode(), "not a process id"),
         (heartbeat.encode(beat(pid=2**31)).encode(), "not a process id"),
-        (heartbeat.encode(beat(pid=100_000)).encode(), "not a process id"),  # past macOS's PID_MAX, which ps refuses
+        (heartbeat.encode(beat(pid=PID_MAX + 1)).encode(), "not a process id"),
         (heartbeat.encode(beat(pid=0)).encode(), "not a process id"),  # kill(0, 0) asks after our own process group
         (heartbeat.encode(beat(pid=-1)).encode(), "not a process id"),
         (

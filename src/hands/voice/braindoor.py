@@ -110,7 +110,7 @@ class BrainDoor:
 
 
 def brain_door(
-    sessions: Sessions, home: Home, player: Player, refocus: Refocus, acting: Callable[[], None], switches: Switches
+    sessions: Sessions, home: Home, player: Player, refocus: Refocus, acting: Callable[[], None], switches: Switches, *, local_sessions: bool = True
 ) -> BrainDoor:
     """The voice of the run: what its speaker says around a call, the focus it moves, and the cue it plays. A part's
     sentences are true only of a voice turn, or only of the brain, which is hands."""
@@ -156,8 +156,11 @@ def brain_door(
             )
         ),
     }
+    if not local_sessions:
+        for name in ("stage_draft", "amend_draft", "tell_turn", "expand"):
+            del parts[name]
     own = [
-        ServedTool(focus_session_tool(sessions, home), "reply"),
+        *([ServedTool(focus_session_tool(sessions, home), "reply")] if local_sessions else ()),
         *(ServedTool(each, "silence") for each in playback_tools(player)),
         stay_silent_tool(),
     ]

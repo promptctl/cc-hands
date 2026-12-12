@@ -1,5 +1,3 @@
-# A tag vX.Y.Z is a release: one macOS arm64 wheel of hands, carrying fritter, and the versions it was tested on, attached
-# to the GitHub release vX.Y.Z.
 name: release
 
 on:
@@ -11,14 +9,16 @@ permissions:
 
 jobs:
   wheel:
-    runs-on: macos-15
+    strategy:
+      matrix:
+        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
           # hatch-vcs reads the version from the tag, so the history and its tags come too.
           fetch-depth: 0
-      # Homebrew's PortAudio comes with it: the stranger's one prerequisite, which PyAudio builds against on a Mac.
       - uses: ./.github/actions/setup
       # test.yml gates only what merges into master, so a release is a commit on master; a tag on any other commit
       # would publish code no check ever ran on.
@@ -39,7 +39,28 @@ jobs:
       # [LAW:one-source-of-truth] the wheel's name, platform tag included, is hatch_build.py's; dist holds the one wheel.
       - name: Install it as a stranger would, and run it
         run: scripts/verify-wheel.sh dist/*.whl dist/constraints.txt "${GITHUB_REF_NAME#v}"
-      - name: Publish the release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.os }}
+          path: dist/*.whl
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: constraints
+          path: dist/constraints.txt
+          if-no-files-found: error
+
+  publish:
+    needs: wheel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the verified wheels
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.whl dist/constraints.txt --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+        run: gh release create "$GITHUB_REF_NAME" dist/*.whl dist/constraints.txt --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag

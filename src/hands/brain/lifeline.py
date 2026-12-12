@@ -11,6 +11,7 @@ stop, hands says it (`Lifeline.lost`).
 
 import asyncio
 import shlex
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -82,6 +83,7 @@ async def started(
     [LAW:no-ambient-temporal-coupling] the session is made only once its lifeline is armed: a hangup of hands' end that
     came before would end the lifeline unsaid, and leave the session it never ends. Unstartable where it could not be
     started, or ended or said nothing within ARM_SECONDS first; a lifeline that fails its start is stopped."""
+    no_follow = "-sT" if sys.platform == "linux" else "-sh"
     armed = workspace / ARMED
     armed.touch(mode=pane.PRIVATE)
     script = workspace / SCRIPT
@@ -97,7 +99,7 @@ async def started(
         # which the lifeline would start a program of its own to run at hands' end. Held to it by test_brain.py's tests of
         # a hands that dies: a claim free is taken, and one the pane holds left its. Never one followed (-h), so a claim is
         # only ever taken whole or refused, as pane.claim takes it.
-        f"{shlex.join(('ln', '-sh', pane.Taker.LIFELINE, str(workspace / pane.Told.CLAIMED)))}\n"
+        f"{shlex.join(('ln', no_follow, pane.Taker.LIFELINE, str(workspace / pane.Told.CLAIMED)))}\n"
         f"{shlex.join(ends)} </dev/null >/dev/null\n",
         pane.PRIVATE,
     )

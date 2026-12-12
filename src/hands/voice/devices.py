@@ -16,7 +16,7 @@ from hands.sessions.wide import annotate, begun, unit
 from hands.threads import off_loop, tell
 from hands.voice.coreaudio import device_changes
 from hands.voice.devicechoice import Placement
-from hands.voice.microphone import Devices
+from hands.voice.devicechoice import Devices
 from hands.voice.system import AudioMoved, SystemFact
 
 

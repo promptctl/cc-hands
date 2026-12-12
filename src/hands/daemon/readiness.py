@@ -94,7 +94,7 @@ def check(
     processes: Processes,
     home: Home,
     path: str,
-    granted: bool,
+    granted: bool | None,
     reached: Finding,
     running: Finding,
     keyboards: Keyboards,
@@ -103,6 +103,8 @@ def check(
     `reached`, whether the brain has its login; `running`, whether hands is up; `keyboards`, what
     reads the tmux pane in front of each running session."""
     # [LAW:dataflow-not-control-flow] every step is looked at every time: one that is missing hides none after it.
+    if granted is None:
+        return [tmux(path), installed(children, path), reached, running]
     return [
         claude(path),
         portaudio(),

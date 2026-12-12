@@ -18,6 +18,7 @@ from typing import Literal, TypedDict
 from loguru import logger
 
 from hands import spotify
+from hands.spotify import osascript
 from hands.brain.usage import Usage
 from hands.clock import Clock
 from hands.core.attention import Attention, Kind, Overlay, Spoken, Withheld
@@ -122,7 +123,7 @@ def acts(
     home: Home,
     held_summaries: HeldSummaries,
     switch: Callable[[Modality], None],
-    modes: Listening,
+    modes: Listening | None,
     at_phone: Callable[[], PhoneListeningMode | None],
     wake: Word,
     own: OwnModel,
@@ -131,6 +132,8 @@ def acts(
     environment: Mapping[str, str],
     record: Record,
     directed: ActionTools | None = None,
+    *,
+    local_sessions: bool = True,
 ) -> list[Tool[Answer]]:
     """hands' own tools, in the order its schema lists them, each the act alone: [LAW:types-are-the-program] built with
     no player, no refocus and no cue, so none can speak a voice turn's line, wait on a heard line, or move the focus. A
@@ -142,33 +145,46 @@ def acts(
     (tests/test_brain_eval.py) judges the prompt against them served the same way, so a tool added here is one the
     eval's model is offered too.
     """
-    overlays = Overlays(home)
+    local: list[Tool[Answer]] = []
+    launch: list[Tool[Answer]] = []
+    if local_sessions:
+        overlays = Overlays(home)
+        local.extend([
+            list_sessions_tool(sessions, terminals, processes, overlays, home, environment),
+            *session_tools(sessions, store),
+            tell_turn_tool(sessions, held_summaries),
+            expand_tool(sessions, held_summaries),
+            *backlog_tools(sessions, store, Lit(children, environment)),
+            *draft_tools(sessions),
+            *keyboard_tools(sessions),
+            read_screen_tool(sessions, terminals, processes, environment),
+            set_overlay_tool(sessions, overlays),
+            *permission_tools(sessions),
+            catch_up_tool(sessions, home),
+        ])
+        launch.extend([
+            # A session is started by the daemon, in the environment hands was started in, which is the user's, and is started
+            # once the registry holds it, so the brain can stage for it at once; it is closed once the registry no longer does.
+            start_session_tool(sessions.clock, terminals, processes, home, record, environment, sessions.live_members),
+            close_session_tool(processes, home, record, sessions),
+        ])
+    music = (
+        spotify_tools(spotify.Player(functools.partial(osascript, children)), catalogue)
+        if modes is not None else []
+    )
     return [
         session_overview_tool(hosts, current_selection),
         follow_session_tool(read_detail, current_selection),
         session_detail_tool(read_detail, current_selection),
         *directed_tools(directed),
-        list_sessions_tool(sessions, terminals, processes, overlays, home, environment),
-        *session_tools(sessions, store),
-        tell_turn_tool(sessions, held_summaries),
-        expand_tool(sessions, held_summaries),
-        *backlog_tools(sessions, store, Lit(children, environment)),
-        *draft_tools(sessions),
-        *keyboard_tools(sessions),
-        read_screen_tool(sessions, terminals, processes, environment),
-        set_overlay_tool(sessions, overlays),
-        *permission_tools(sessions),
-        catch_up_tool(sessions, home),
+        *local,
         attention_tool(home),
         modality_tool(switch),
         *listening_tools(modes, at_phone, wake),
         *voice_tools(voices),
         *model_tools(own),
-        *spotify_tools(spotify.Player(functools.partial(spotify.osascript, children)), catalogue),
-        # A session is started by the daemon, in the environment hands was started in, which is the user's, and is started
-        # once the registry holds it, so the brain can stage for it at once; it is closed once the registry no longer does.
-        start_session_tool(sessions.clock, terminals, processes, home, record, environment, sessions.live_members),
-        close_session_tool(processes, home, record, sessions),
+        *music,
+        *launch,
     ]
 
 
@@ -855,7 +871,7 @@ def _modality_readback(modality: Modality) -> str:
 
 
 def listening_tools(
-    modes: Listening, at_phone: Callable[[], PhoneListeningMode | None], wake: Word
+    modes: Listening | None, at_phone: Callable[[], PhoneListeningMode | None], wake: Word
 ) -> list[Tool[Result]]:
     """How the place hands is at listens between the user's turns. At the Mac: saying the listening mode the desk is in,
     and choosing another while hands runs, as a triple tap does; `wake` is the wake word. At the phone, `at_phone` says
@@ -869,6 +885,8 @@ def listening_tools(
         """
         match at_phone():
             case None:
+                if modes is None:
+                    return {"readback": "There is no desk microphone on this hub."}
                 return {"mode": modes.mode, "readback": described(modes.mode, wake)}
             case phone:
                 return {"mode": phone, "readback": described_at_phone(phone)}
@@ -891,6 +909,8 @@ def listening_tools(
             case phone:
                 # [LAW:one-source-of-truth] the phone's listening mode is its page's: a choice made here would be a second setting for it.
                 return {"mode": phone, "readback": described_at_phone(phone)}
+        if modes is None:
+            return {"readback": "There is no desk microphone on this hub."}
         was = await modes.choose(mode, "tool")
         # [LAW:nothing-unseen] the mode asked from lands on the call's event, so a change and a no-op read apart.
         return {

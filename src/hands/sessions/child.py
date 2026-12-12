@@ -4,7 +4,7 @@ to its caller as one closed outcome and to the audit log as one `child.run` even
 [LAW:single-enforcer] the one place hands starts, signals and reaps a child it waits on (tests/test_child.py holds
 every other start to it, and each start outside it names its owner). Each child is the leader of a session of its own,
 so its process group is everything it starts: a git's filters, a lit's helpers, a Claude Code's MCP servers. A daemon
-thread of its own supervises it: a kqueue `NOTE_EXIT` says the leader has exited without reaping it, so while that
+thread of its own supervises it: the kernel reports the leader's exit without reaping it, so while that
 thread kills what is left of the group and reaps, the unreaped leader keeps its pid, and so the group's pgid, from
 being given to another process.
 
@@ -25,10 +25,11 @@ import signal
 
 # [LAW:single-enforcer] exception: SpawnedChildren's own start, the one every other child of hands goes through.
 import subprocess
+import sys
 import tempfile
 import threading
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -352,6 +353,27 @@ class _Process(Protocol):
     def wait(self) -> int: ...
 
 
+def _group_has_live_members(_pid: int) -> bool:
+    if sys.platform == "linux":
+        from hands.sessions.procfs import live_group
+
+        return live_group(_pid)
+    # macOS reports a group of zombies through EPERM when signalled.
+    return True
+
+
+def _kill_group(pid: int) -> bool:
+    live = _group_has_live_members(pid)
+    try:
+        # Always signal while the unreaped leader reserves the group, even if a process was born during the read.
+        os.killpg(pid, signal.SIGKILL)
+    except PermissionError:
+        if sys.platform == "linux" and live:
+            raise
+        return False
+    return live
+
+
 class _Supervised:
     """A started child, what hands sent it, and its reap: [LAW:no-ambient-temporal-coupling] a signal is sent only under
     the lock, and only until the reap has killed what is left of the group, while the leader is still unreaped, so no
@@ -374,12 +396,7 @@ class _Supervised:
                 return
             match sent:
                 case Kill():
-                    try:
-                        os.killpg(self.pid, signal.SIGKILL)
-                    except PermissionError:
-                        # [LAW:no-silent-failure] exception: macOS refuses to signal a group whose every process has
-                        # exited and is not yet reaped, and so would refuse a group holding a live process of another
-                        # user's, which no child hands starts can make. Nothing was sent, so nothing is recorded.
+                    if not _kill_group(self.pid):
                         return
                 case Stop():
                     os.kill(self.pid, signal.SIGTERM)
@@ -398,13 +415,7 @@ class _Supervised:
         """Once the leader has exited, or been killed: kill what is left of its group, send it nothing from then on, and
         reap it; then say its returncode, what hands sent it, and whether anything was left in the group to kill."""
         with self._lock:
-            try:
-                os.killpg(self.pid, signal.SIGKILL)
-                left = True
-            except PermissionError:
-                # [LAW:no-silent-failure] exception: macOS's answer for a group whose every process, the leader with
-                # them, had exited: nothing was left to kill.
-                left = False
+            left = _kill_group(self.pid)
             self._phase = "reaping"
             sent = tuple(self._sent)
         # [LAW:single-enforcer] reaped through Popen, so its returncode is set: Popen's own clean-up of children it
@@ -711,7 +722,7 @@ class SpawnedChildren:
         the start of a child and the hold its thread takes of it: the watch on its exit, and the thread, are made first."""
         handed: queue.SimpleQueue[_Supervised | None] = queue.SimpleQueue()
         try:
-            watch = select.kqueue()
+            watch = _exit_watch()
         except OSError as error:
             return self._never(began, parsed, limit, error)
         try:
@@ -790,26 +801,46 @@ class SpawnedChildren:
         )
 
 
+@dataclass(frozen=True)
+class _ExitWatch:
+    exited_unreaped: Callable[[int], None]
+    close: Callable[[], None]
+
+
+def _exit_watch() -> _ExitWatch:
+    if sys.platform == "linux":
+
+        def wait(pid: int) -> None:
+            # The child remains waitable by Popen until its supervisor has cleaned up the group.
+            _ = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+
+        return _ExitWatch(wait, lambda: None)
+    watch = select.kqueue()
+    return _ExitWatch(partial(exited_unreaped, watch), watch.close)
+
+
 def _supervise[T](
-    watch: "select.kqueue",
+    watch: _ExitWatch,
     handed: queue.SimpleQueue[_Supervised | None],
     finish: _Finish[T],
     event: _Event,
     settle: Callable[[T | Lost], None],
 ) -> None:
     """Follow the child handed to this thread to its end: reaped, its event written, and its caller settled."""
-    with closing(watch):
+    try:
         match handed.get():
             case None:
                 # It never started: its caller wrote its event.
                 return
             case _Supervised() as child:
                 try:
-                    exited_unreaped(watch, child.pid)
+                    watch.exited_unreaped(child.pid)
                 except OSError as error:
                     # hands can no longer see it exit: killed with its group, as a wait that failed kills it, and
                     # reaped once it dies.
                     child.signal(Kill(WaitFailed(repr(error))))
+    finally:
+        watch.close()
     returncode, sent, left = child.reap()
     ended = ending(returncode, sent)
     told: T | Lost

@@ -6,7 +6,6 @@ import errno
 import math
 import os
 import re
-import select
 import signal
 import tempfile
 import textwrap
@@ -273,6 +272,10 @@ def kernel(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int, signal.Signa
     def sender(how: str) -> Callable[[int, int], None]:
         return lambda pid, signum: sent.append((how, pid, signal.Signals(signum)))
 
+    def alive(_pid: int) -> bool:
+        return True
+
+    monkeypatch.setattr(child, "_group_has_live_members", alive)
     monkeypatch.setattr(child.os, "kill", sender("kill"))
     monkeypatch.setattr(child.os, "killpg", sender("killpg"))
     return sent
@@ -450,6 +453,10 @@ def test_a_kill_of_a_group_every_process_of_which_has_exited_sends_nothing_and_l
     def exited(_pgid: int, _signum: int) -> None:
         raise PermissionError(errno.EPERM, "Operation not permitted")
 
+    def alive(_pid: int) -> bool:
+        return False
+
+    monkeypatch.setattr(child, "_group_has_live_members", alive)
     monkeypatch.setattr(child.os, "killpg", exited)
     held, leader = supervised()
     held.signal(Kill(Limit(5)))
@@ -463,11 +470,9 @@ type Written = tuple[BaseException | None, str | None, dict[str, wide.Fact]]
 
 def followed(
     finish: "child._Finish[str]",
-    monkeypatch: pytest.MonkeyPatch,
-    exited: Callable[[object, int], None] = lambda _watch, _pid: None,
+    exited: Callable[[int], None] = lambda _pid: None,
 ) -> tuple[list[str | Lost], list[Written]]:
     """What a child's thread tells its caller, and the event it writes, for a leader whose exit `exited` watches."""
-    monkeypatch.setattr(child, "exited_unreaped", exited)
     settled: list[str | Lost] = []
     written: list[Written] = []
     handed: child.queue.SimpleQueue[child._Supervised | None] = child.queue.SimpleQueue()
@@ -478,17 +483,17 @@ def followed(
     def event(raised: BaseException | None, failure: str | None, /, **said_of: wide.Fact) -> None:
         written.append((raised, failure, said_of))
 
-    child._supervise(select.kqueue(), handed, finish, event, settled.append)
+    child._supervise(child._ExitWatch(exited, lambda: None), handed, finish, event, settled.append)
     return settled, written
 
 
 def test_a_child_whose_answer_cannot_be_read_is_lost_and_its_event_says_so(
-    kernel: list[tuple[str, int, signal.Signals]], monkeypatch: pytest.MonkeyPatch
+    kernel: list[tuple[str, int, signal.Signals]],
 ) -> None:
     def unreadable(_ended: child.Ending) -> tuple[str, dict[str, wide.Fact]]:
         raise OSError(errno.EIO, "Input/output error")
 
-    settled, written = followed(unreadable, monkeypatch)
+    settled, written = followed(unreadable)
     assert settled == [Lost("OSError(5, 'Input/output error')")]
     # What the reap learned is kept beside what was lost.
     assert written == [
@@ -508,17 +513,16 @@ def test_a_child_whose_answer_cannot_be_read_is_lost_and_its_event_says_so(
 
 
 def test_a_cancelled_caller_s_child_whose_answer_is_lost_is_still_said_cancelled(
-    kernel: list[tuple[str, int, signal.Signals]], monkeypatch: pytest.MonkeyPatch
+    kernel: list[tuple[str, int, signal.Signals]],
 ) -> None:
     class Killed(Leader):
         @override
         def wait(self) -> int:
             return -signal.SIGKILL
 
-    def exited(_watch: object, _pid: int) -> None:
+    def exited(_pid: int) -> None:
         pass
 
-    monkeypatch.setattr(child, "exited_unreaped", exited)
     held = child._Supervised(Killed())
     held.signal(Kill(Cancelled()))
     handed: child.queue.SimpleQueue[child._Supervised | None] = child.queue.SimpleQueue()
@@ -528,7 +532,9 @@ def test_a_cancelled_caller_s_child_whose_answer_is_lost_is_still_said_cancelled
     def event(raised: BaseException | None, failure: str | None, /, **said_of: wide.Fact) -> None:
         written.append((raised, failure, said_of))
 
-    child._supervise(select.kqueue(), handed, lambda ended: (Lost("cut"), {}), event, lambda _told: None)
+    child._supervise(
+        child._ExitWatch(exited, lambda: None), handed, lambda ended: (Lost("cut"), {}), event, lambda _told: None
+    )
     [(raised, failure, said_of)] = written
     assert isinstance(raised, asyncio.CancelledError)
     assert failure is None
@@ -537,21 +543,21 @@ def test_a_cancelled_caller_s_child_whose_answer_is_lost_is_still_said_cancelled
 
 
 def test_a_child_hands_cannot_watch_is_killed_with_its_group_and_reaped(
-    kernel: list[tuple[str, int, signal.Signals]], monkeypatch: pytest.MonkeyPatch
+    kernel: list[tuple[str, int, signal.Signals]],
 ) -> None:
-    def unwatchable(_watch: object, _pid: int) -> None:
+    def unwatchable(_pid: int) -> None:
         raise OSError(errno.EMFILE, "Too many open files")
 
-    settled, [(_raised, _failure, said_of)] = followed(lambda ended: ("answered", {}), monkeypatch, unwatchable)
+    settled, [(_raised, _failure, said_of)] = followed(lambda ended: ("answered", {}), unwatchable)
     assert settled == ["answered"]
     assert kernel == [("killpg", 4242, KILL), ("killpg", 4242, KILL)]
     assert said_of["kills"] == ("SIGKILL:wait_failed",)
 
 
 def test_a_child_s_event_is_written_and_its_caller_told_where_it_exited(
-    kernel: list[tuple[str, int, signal.Signals]], monkeypatch: pytest.MonkeyPatch
+    kernel: list[tuple[str, int, signal.Signals]],
 ) -> None:
-    settled, written = followed(lambda ended: ("answered", {"drained": True}), monkeypatch)
+    settled, written = followed(lambda ended: ("answered", {"drained": True}))
     assert settled == ["answered"]
     assert written == [
         (
@@ -602,7 +608,7 @@ async def test_a_watch_that_cannot_be_made_is_a_child_never_started_and_said_fai
     def refused() -> None:
         raise OSError(errno.EMFILE, "Too many open files")
 
-    monkeypatch.setattr(child.select, "kqueue", refused)
+    monkeypatch.setattr(child, "_exit_watch", refused)
     recorded: list[WideEvent] = []
     outcome = await SpawnedChildren(VirtualClock(), recorded.append).run("true", limit=5)
     assert isinstance(outcome, NeverStarted)

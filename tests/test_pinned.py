@@ -48,12 +48,25 @@ def test_the_brain_runs_exactly_the_pinned_version_in_its_own_directory(tmp_path
     assert PIN.verified(config_dir) == PinnedClaude(config_dir / "pinned-claude" / VERSION / "claude", VERSION)
 
 
-def test_each_mac_runs_its_own_machines_build_of_the_pin_and_any_other_machine_has_none() -> None:
-    pin = pinned.Pin(version="1.2.3", arm64="a" * 64, x64="b" * 64)
-    assert pin.build("arm64") == pinned.Build("darwin-arm64", "a" * 64)
-    assert pin.build("x86_64") == pinned.Build("darwin-x64", "b" * 64)
-    with pytest.raises(pinned.Uninstallable, match=r"^Claude Code 1.2.3 has no macOS build for a 'riscv64' machine$"):
-        pin.build("riscv64")
+@pytest.mark.parametrize(
+    ("system", "machine", "name", "checksum"),
+    [
+        ("Darwin", "arm64", "darwin-arm64", "a"),
+        ("Darwin", "x86_64", "darwin-x64", "b"),
+        ("Linux", "aarch64", "linux-arm64", "c"),
+        ("Linux", "x86_64", "linux-x64", "d"),
+    ],
+)
+def test_the_brain_build_matches_its_operating_system_and_cpu(
+    system: str, machine: str, name: str, checksum: str
+) -> None:
+    pin = pinned.Pin("1.2.3", "a" * 64, "b" * 64, "c" * 64, "d" * 64)
+    assert pin.build(machine, system) == pinned.Build(name, checksum * 64)
+
+
+def test_an_unsupported_system_cannot_install_a_foreign_brain() -> None:
+    with pytest.raises(pinned.Uninstallable, match="FreeBSD on 'x86_64'"):
+        PIN.build("x86_64", "FreeBSD")
 
 
 def test_two_pins_in_one_process_each_weigh_a_brain_against_their_own_checksums(tmp_path: Path) -> None:
