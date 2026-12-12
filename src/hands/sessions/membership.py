@@ -30,7 +30,9 @@ def record_hook(processes: Processes, home: Home, event: str, heard: Membership,
         case "SessionEnd":
             # [LAW:single-enforcer] removed as the sweep removes it, only while it names the process that ended: one
             # resumed in another terminal has rewritten it, and lives on.
-            remove_ended_membership(home, heard)
+            successor = remove_ended_membership(home, heard)
+            if successor is not None:
+                raise Rejected(f"session {heard.id} resumed under pid {successor.pid} before pid {heard.pid} ended")
         case "MessageDisplay":
             # Displayed text joins no session (hands.sessions.hooks.parse_display): one hands has not heard of is joined
             # by its next hook of another kind, and what it displayed before then is behind.
@@ -89,16 +91,17 @@ def write_membership(home: Home, membership: Membership, written_at: float) -> N
 _READABLE = 0o644
 
 
-def remove_ended_membership(home: Home, ended: Membership) -> None:
-    """Remove the file of a session found over, by its end hook or the sweep, unless a new process has since started the
-    session again."""
+def remove_ended_membership(home: Home, ended: Membership) -> Membership | None:
+    """Remove the ended session's file. Return the successor if a different process owns the session now."""
     try:
         current = read_membership(home, ended.id)
     except Rejected:
         # Already removed by the session's end, or unreadable, which the next sweep reports.
-        return
-    if current.pid == ended.pid:
-        home.membership(ended.id).unlink(missing_ok=True)
+        return None
+    if current.pid != ended.pid:
+        return current
+    home.membership(ended.id).unlink(missing_ok=True)
+    return None
 
 
 @dataclass(frozen=True)
