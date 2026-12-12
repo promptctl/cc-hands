@@ -3,7 +3,7 @@
 import asyncio
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from hands.core.place import ClientCall, ReplyTo
@@ -38,6 +38,22 @@ def _as_heard(words: str) -> str:
     return " ".join(spoken(words).text.casefold().split())
 
 
+def _spoken_choices(choices: tuple[Choice, ...]) -> tuple[Choice, ...]:
+    """Assign the labels this presentation will both speak and accept on the next turn."""
+    labels = [spoken(choice.row["label"]).text for choice in choices]
+    counts = Counter(_as_heard(label) for label in labels)
+    occupied = set(counts)
+    presented: list[Choice] = []
+    for position, (choice, label) in enumerate(zip(choices, labels, strict=True), start=1):
+        if not label or counts[_as_heard(label)] > 1:
+            label = f"choice {position}, {label or choice.row['ref']['host']}"
+            while _as_heard(label) in occupied:
+                label = f"choice {position}, {label}"
+            occupied.add(_as_heard(label))
+        presented.append(replace(choice, label=label))
+    return tuple(presented)
+
+
 @dataclass(frozen=True)
 class Picked:
     ref: SessionRef
@@ -55,19 +71,17 @@ class Selection:
         sessions = {(host.host, item.session.id): item.session for host in hosts for item in host.sessions}
         choices: list[Choice] = []
         words: list[str] = []
-        labels = [spoken(row["label"]).text for row in shown["sessions"]]
-        counts = Counter(label.casefold() for label in labels)
-        for position, (row, label) in enumerate(zip(shown["sessions"], labels, strict=True), start=1):
+        for position, row in enumerate(shown["sessions"], start=1):
             ref = row["ref"]
             session = sessions[ref["host"], ref["session_id"]]
-            if counts[label.casefold()] > 1 or not label:
-                label = f"choice {position}, {label or ref['host']}"
-            choices.append(Choice(row, label, session.cwd.name, session.name or "", position))
+            choices.append(Choice(row, row["label"], session.cwd.name, session.name or "", position))
+        offered = _spoken_choices(tuple(choices))
+        for choice in offered:
+            row = choice.row
             state = row["state"]
             if row["stale"]:
                 state = f"last seen {state} at {row['observed_at']}"
-            words.append(f"{label}, {state}.")
-        offered = tuple(choices)
+            words.append(f"{choice.label}, {state}.")
 
         version = self._next()
 
@@ -125,6 +139,8 @@ class Selection:
         return self.select(choices[0].row["ref"])
 
     def _question(self, choices: tuple[Choice, ...]) -> Result:
+        if len(choices) <= 3:
+            choices = _spoken_choices(choices)
         version = self._next()
 
         def remember() -> None:
@@ -138,15 +154,7 @@ class Selection:
                 f"{len(choices)} sessions match. Which host, work name, or number from the overview did you mean?"
             )
         else:
-            labels = [spoken(c.row["label"]).text for c in choices]
-            counts = Counter(label.casefold() for label in labels)
-            alternatives = [
-                f"choice {i}, {label or choice.row['ref']['host']}"
-                if not label or counts[label.casefold()] > 1
-                else label
-                for i, (choice, label) in enumerate(zip(choices, labels, strict=True), start=1)
-            ]
-            question = "Which session, " + ", or ".join(alternatives) + "?"
+            question = "Which session, " + ", or ".join(choice.label for choice in choices) + "?"
         return read_back(question, "which session the user meant")
 
 

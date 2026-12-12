@@ -197,9 +197,12 @@ async def test_homophones_remain_ambiguous_and_a_named_choice_can_leave_clarific
 async def test_qualification_uses_the_freshness_in_the_question_and_numbers_in_the_answer() -> None:
     hosts = Hosts()
     hosts.report(
-        EAST, 0, replace(WAIT, cwd=Path("/alpha"), name=None), replace(WAIT, id=SessionId("b"), cwd=Path("/red team"))
+        EAST,
+        0,
+        replace(WAIT, cwd=Path("/alpha"), name=None),
+        replace(WAIT, id=SessionId("b"), cwd=Path("/red team"), name=None),
     )
-    hosts.report(WEST, 0, replace(WAIT, cwd=Path("/red_team")))
+    hosts.report(WEST, 0, replace(WAIT, cwd=Path("/red_team"), name=None))
     selections = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
     show = session_overview_tool(hosts.registry.snapshot, selections.current)
     follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), selections.current)
@@ -208,6 +211,8 @@ async def test_qualification_uses_the_freshness_in_the_question_and_numbers_in_t
     assert str(question["says"]).count("choice 2") == 1
     assert "choice 1" in str(question["says"])
     assert (await follow.body(which="listed", position=2))["text"] == "west asks about same"
+    assert await follow.body(which="listed", name="red team") == question
+    assert (await follow.body(which="listed", name="choice 2, red team"))["text"] == "west asks about same"
     hosts.report(EAST, 1, WAIT, replace(WAIT, id=SessionId("b")))
     hosts.report(WEST, 1, WAIT)
     hosts.registry.lost(WEST, 2, dropped("offline"))
