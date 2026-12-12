@@ -20,7 +20,7 @@ from hands.core.session import SessionId
 from hands.sessions.audit import Record
 from hands.sessions.channel import Ended, HubEnd, SendsRequests
 from hands.sessions.enrollment import CONNECTION_HEADER, Enrollment, NotEnrolled, Token, UnreadEnrollment
-from hands.sessions.hostdetail import MAX_READS, Detail, ReadRequest, answer_from
+from hands.sessions.hostdetail import MAX_READS, Detail, HostBusy, ReadRequest, answer_from
 from hands.sessions.hostreport import (
     CloseCode,
     Closed,
@@ -128,7 +128,7 @@ Refusal = Malformed | Unenrolled | Unread
 class _Open:
     epoch: int
     channel: HubEnd
-    pending: dict[ReadRequest, asyncio.Future[Detail | None]] = field(default_factory=dict)
+    pending: dict[ReadRequest, asyncio.Future[Detail | HostBusy | None]] = field(default_factory=dict)
 
     def end_reads(self) -> None:
         for answer in self.pending.values():
@@ -237,7 +237,7 @@ class Listener:
         if len(held.pending) >= MAX_READS:
             return Unavailable("This host is already answering its maximum number of reads.")
         request = ReadRequest(self._clock.uuid(), session)
-        answer: asyncio.Future[Detail | None] = asyncio.get_running_loop().create_future()
+        answer: asyncio.Future[Detail | HostBusy | None] = asyncio.get_running_loop().create_future()
         held.pending[request] = answer
         try:
             async with self._clock.timeout(10.0):
@@ -251,6 +251,8 @@ class Listener:
             del held.pending[request]
         if self._ending is not None or self._open.get(host) is not held or not self.admitted_at(host, epoch):
             return Unavailable("The reporting connection changed during the read.")
+        if isinstance(detail, HostBusy):
+            return Unavailable("This host is still serving earlier detail reads. Try again shortly.")
         return detail if detail is not None else Unavailable("The connection ended during the read.")
 
     async def keep_admitting(self, period: float) -> None:

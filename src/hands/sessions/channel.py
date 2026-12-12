@@ -26,11 +26,11 @@ class HostEnd(Protocol):
         """Send one text frame; raises Ended once the connection has ended."""
         ...
 
-    def ended(self, heard: Callable[[str], None] | None = None, /) -> Awaitable[Closed]:
+    def ended(self, heard: Callable[[str], str | None] | None = None, /) -> Awaitable[Closed]:
         """How the connection ended, once it has: by whichever end's close, or drop, came first.
 
         An end that hears its hub only as it reads it hears it while this is awaited, so a host awaits it for as long as
-        it is connected: the hub's close, and its pings, are answered then."""
+        it is connected. A negotiated request reaches heard, whose optional immediate reply is sent on the same link."""
         ...
 
     async def close(self, closing: Closing) -> None:
@@ -114,7 +114,7 @@ class _HostEnd:
             raise Ended(closed)
         self._frames.put_nowait(frame)
 
-    async def ended(self, heard: Callable[[str], None] | None = None, /) -> Closed:
+    async def ended(self, heard: Callable[[str], str | None] | None = None, /) -> Closed:
         if heard is None:
             return await self._ending.wait()
         while self._ending.closed is None:
@@ -122,7 +122,8 @@ class _HostEnd:
             if isinstance(frame, Closed):
                 return frame
             if self._ending.closed is None:
-                heard(frame)
+                if (reply := heard(frame)) is not None:
+                    self._frames.put_nowait(reply)
         return await self._ending.wait()
 
     async def close(self, closing: Closing) -> None:

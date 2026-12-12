@@ -29,3 +29,10 @@ async def test_held_question_supersedes_transcript_even_when_the_file_is_missing
     assert await read_detail(sessions.get, member.id) == Detail("update", "Built the release.")
     del sessions[member.id]
     assert (await read_detail(sessions.get, member.id)).kind == "gone"
+
+
+async def test_the_newest_transcript_event_can_follow_the_last_assistant_sentence() -> None:
+    path = Path(__file__).parent / "fixtures/turns/waiting-on-a-choice/transcript.jsonl"
+    member = Membership(SessionId("waiting"), 12, path.parent, path)
+    sessions = {member.id: Session(member, Unreported(), None)}
+    assert await read_detail(sessions.get, member.id) == Detail("update", "The user interrupted Claude here.")

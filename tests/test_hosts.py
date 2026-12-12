@@ -75,7 +75,7 @@ from hands.sessions.enrollment import (
 from hands.sessions.files import place_new
 from hands.sessions.hearing import Hearing
 from hands.sessions.home import Home
-from hands.sessions.hostdetail import Detail, request_from
+from hands.sessions.hostdetail import MAX_READS, Detail, request_from
 from hands.sessions.hostlink import unadmitted
 from hands.sessions.hostlistener import (
     ConnectionId,
@@ -115,7 +115,7 @@ from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import parse_pid
 from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
-from hands.sessions.reporter import RETRY_SECONDS, Connect, Delivering, Reporter, keep_reporting
+from hands.sessions.reporter import RETRY_SECONDS, Connect, Delivering, Reporter, keep_reporting, listening
 from hands.sessions.tail import Tails
 from hands.sessions.wide import Fact, WideEvent, begun, unit
 from hands.tasks import cancel_and_wait
@@ -615,12 +615,60 @@ async def test_phone_and_voice_read_the_selected_hosts_session_with_the_same_id_
             assert isinstance(response, web.Response) and response.status == status
             if status == 200:
                 assert json.loads(response.text or "") == selected
+        malformed = make_mocked_request(
+            "GET", "/sessions/detail?host=%2F", headers={"Authorization": "Bearer key"}, app=page
+        )
+        assert (await route.handler(malformed)).status == 400
+        events = [event for event in hub.entries if isinstance(event, WideEvent) and event.event == "sessions.detail"]
+        assert events[-1].error and events[-2].facts["outcome"] == "dialog"
+        assert (events[-2].facts["host"], events[-2].facts["session"]) == (A, FIRST)
         hub.channels[A][0].drop("network down")
         await hub.heard.until(lambda: bool(hub.heard.losses))
         stale = await read(session_ref(A, FIRST))
         assert stale["kind"] == "stale" and stale["observed_at"] == clock.wall().isoformat()
         assert unenroll(hub.home, A)
         assert (await read(session_ref(A, FIRST)))["kind"] == "absent"
+
+
+async def test_a_retry_while_timed_out_reads_still_run_leaves_the_host_reporting(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    host = await hub.connect(A, hub.enroll(A))(CONNECTION)
+    assert not isinstance(host, (NoAnswer, NotAdmitted))
+    entered, finished, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    started = completed = 0
+
+    async def slow(session: SessionId) -> Detail:
+        nonlocal started, completed
+        assert session == FIRST
+        started += 1
+        if started == MAX_READS:
+            entered.set()
+        await release.wait()
+        completed += 1
+        if completed == MAX_READS:
+            finished.set()
+        return Detail("update", "ready")
+
+    read = selected_reader(hub.heard.registry, hub.listener, clock)
+    ref = session_ref(A, FIRST)
+    reported = HostSession(FIRST, Path("/code/shared"), None, AtRest())
+    resolve: Callable[[SessionId], Awaitable[Detail]] = slow
+    async with running(hub, listening(host, resolve)):
+        await host.send(encoded(HostSnapshot((reported,))))
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        pending = [asyncio.ensure_future(read(ref)) for _ in range(MAX_READS)]
+        await entered.wait()
+        clock.advance(11)
+        assert all("in time" in str(result["text"]) for result in await asyncio.gather(*pending))
+        busy = await read(ref)
+        assert busy["kind"] == "unavailable" and "earlier detail reads" in str(busy["text"])
+        await host.send(encoded(SessionUpdate(replace(reported, name="still reporting"))))
+        await hub.heard.until(lambda: hub.heard.standing(A)[FIRST].name == "still reporting")
+        release.set()
+        await finished.wait()
+        assert (await read(ref))["text"] == "ready"
+        assert len(hub.channels[A]) == 1
 
 
 async def test_replaced_and_revoked_connections_cannot_supply_an_inflight_detail(tmp_path: Path) -> None:
@@ -777,7 +825,7 @@ class Stalling:
         self.sent.append(frame)
         self.opened.set()
 
-    async def ended(self, _heard: Callable[[str], None] | None = None, /) -> Closed:
+    async def ended(self, _heard: Callable[[str], str | None] | None = None, /) -> Closed:
         return await asyncio.shield(self._ended)
 
     async def close(self, closing: Closing) -> None:
@@ -906,7 +954,7 @@ class Breaking(HostEnd):
         raise RuntimeError("boom")
 
     @override
-    async def ended(self, _heard: Callable[[str], None] | None = None, /) -> Closed:
+    async def ended(self, _heard: Callable[[str], str | None] | None = None, /) -> Closed:
         return await asyncio.shield(self._ended)
 
     @override

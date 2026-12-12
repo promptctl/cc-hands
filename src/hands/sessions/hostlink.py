@@ -192,7 +192,9 @@ def pinned(certificate: str) -> ssl.SSLContext:
     return context
 
 
-class _SocketReader(Protocol):
+class _SocketFrames(Protocol):
+    def send_str(self, data: str, /) -> Awaitable[None]: ...
+
     def receive(self) -> Awaitable[aiohttp.WSMessage]: ...
 
 
@@ -201,7 +203,7 @@ class _HostSocket:
 
     def __init__(self, socket: aiohttp.ClientWebSocketResponse) -> None:
         self._socket = socket
-        self._reader: _SocketReader = socket
+        self._frames: _SocketFrames = socket
         self._ending = Ending()
         # One reader at a time: one that waited out another finds the connection ended.
         self._reading = asyncio.Lock()
@@ -212,23 +214,28 @@ class _HostSocket:
         if (closed := self._ending.closed) is not None:
             raise Ended(closed)
         try:
-            await self._socket.send_str(frame)
+            await self._frames.send_str(frame)
         except ConnectionError as error:
             # [LAW:one-source-of-truth] the reading says how it ended: a hub's close already come, read after this send
             # failed, is its end, not the drop the failed send found; a drop is said with what the send met.
             self._unsent = error
             raise Ended(await self.ended()) from error
 
-    async def ended(self, heard: Callable[[str], None] | None = None, /) -> Closed:
+    async def ended(self, heard: Callable[[str], str | None] | None = None, /) -> Closed:
         # [LAW:dataflow-not-control-flow] the socket is read by whoever awaits its end, for as long as they do: the hub's
         # pings are answered, and its close heard, only as it is read, and what reading raises is raised to them.
         async with self._reading:
             while self._ending.closed is None:
-                match await self._reader.receive():
+                match await self._frames.receive():
                     case aiohttp.WSMessage(type=WSMsgType.TEXT, data=str() as text) if (
                         heard is not None and self._socket.protocol == DETAIL_PROTOCOL
                     ):
-                        heard(text)
+                        if (reply := heard(text)) is not None:
+                            try:
+                                await self._frames.send_str(reply)
+                            except ConnectionError as error:
+                                # Continue this sole reader to get the close already on the wire, or the drop.
+                                self._unsent = error
                     case message:
                         await self._heard(message)
         return await self._ending.wait()

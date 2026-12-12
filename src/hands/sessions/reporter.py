@@ -26,7 +26,7 @@ from hands.sessions.delivery import (
     Unreached,
     delivered,
 )
-from hands.sessions.hostdetail import MAX_READS, ReadRequest, read_detail, request_from
+from hands.sessions.hostdetail import MAX_READS, Detail, HostBusy, ReadRequest, read_detail, request_from
 from hands.sessions.hostreport import (
     CloseCode,
     Closed,
@@ -80,7 +80,7 @@ class Reporter:
         """Report on `channel` until it ends."""
         sent: dict[SessionId, HostSession] = {}
         sending = asyncio.ensure_future(self._send(channel, sent))
-        ending = asyncio.ensure_future(listening(channel, self._sessions))
+        ending = asyncio.ensure_future(listening(channel, self._read))
         try:
             await asyncio.wait({sending, ending}, return_when=asyncio.FIRST_COMPLETED)
             if sending.done() and not isinstance(sending.exception(), Ended):
@@ -91,6 +91,9 @@ class Reporter:
             await cancel_and_wait(sending, ending)
         now = self.standing()
         return Reported(closed, sum(1 for session in now.keys() | sent.keys() if now.get(session) != sent.get(session)))
+
+    def _read(self, session: SessionId) -> Awaitable[Detail]:
+        return read_detail(self._sessions.live_session, session)
 
     async def _send(self, channel: HostEnd, sent: dict[SessionId, HostSession]) -> None:
         snapshot = self.standing()
@@ -117,11 +120,11 @@ class Reporter:
         self._changed.clear()
 
 
-async def listening(channel: HostEnd, sessions: Sessions) -> Closed:
+async def listening(channel: HostEnd, read: Callable[[SessionId], Awaitable[Detail]]) -> Closed:
     tasks: set[asyncio.Task[None]] = set()
 
     async def answer(request: ReadRequest) -> None:
-        detail = await read_detail(sessions.live_session, request.session)
+        detail = await read(request.session)
         try:
             await channel.send(request.answer(detail))
         except Ended:
@@ -130,14 +133,15 @@ async def listening(channel: HostEnd, sessions: Sessions) -> Closed:
 
     async with asyncio.TaskGroup() as group:
 
-        def heard(frame: str) -> None:
+        def heard(frame: str) -> str | None:
             request = request_from(frame)
             if len(tasks) >= MAX_READS:
-                raise Rejected("too many simultaneous detail reads on this connection")
+                return request.answer(HostBusy())
             work: Coroutine[object, object, None] = answer(request)
             task = group.create_task(work)
             tasks.add(task)
             task.add_done_callback(tasks.discard)
+            return None
 
         try:
             return await channel.ended(heard)

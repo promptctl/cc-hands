@@ -183,8 +183,11 @@ def detail_route(clock: Clock, read: ReadDetail, token: str, record: Record) -> 
         try:
             ref = session_ref(request.query.get("host", ""), request.query.get("session_id", ""))
         except Rejected as error:
+            fail(str(error))
             return web.Response(status=400, text=str(error))
-        return web.json_response(await read(ref), headers={"Cache-Control": "no-store"})
+        detail = await read(ref)
+        annotate(host=ref["host"], session=ref["session_id"], outcome=str(detail["kind"]))
+        return web.json_response(detail, headers={"Cache-Control": "no-store"})
 
     handler: Handler = selected
     return web.get("/sessions/detail", bearer_only(clock, "sessions.detail", record, token)(handler))
