@@ -791,7 +791,7 @@ class SpawnedChildren:
 
 
 def _supervise[T](
-    watch: select.kqueue,
+    watch: "select.kqueue",
     handed: queue.SimpleQueue[_Supervised | None],
     finish: _Finish[T],
     event: _Event,

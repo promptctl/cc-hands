@@ -122,11 +122,7 @@ async def serve_host(
     record: Record,
 ) -> Served:
     """This host's session parts, and its reporting to the hub `joined` names, until a stop signal."""
-    loop = asyncio.get_running_loop()
-    stop: asyncio.Future[Ending] = loop.create_future()
-    # Each ends `hands host` as it ends `hands run`, the restart signal to start it again: the first sent is how it ends.
-    for signal_number, ending in STOP_SIGNALS.items():
-        loop.add_signal_handler(signal_number, partial(_told, stop, ending))
+    stop = host_stop()
     # Set by the registry as it changes: the Reporter reads the sessions again then.
     changed = asyncio.Event()
     sessions = Sessions(
@@ -180,6 +176,16 @@ async def serve_host(
         finally:
             await cancel_and_wait(*background)
         return Served(stop.result(), sessions.live_count())
+
+
+def host_stop() -> asyncio.Future[Ending]:
+    """The first process signal that asks this invocation to quit or restart."""
+    loop = asyncio.get_running_loop()
+    stop: asyncio.Future[Ending] = loop.create_future()
+    # Each ends `hands host` as it ends `hands run`, the restart signal to start it again: the first sent is how it ends.
+    for signal_number, ending in STOP_SIGNALS.items():
+        loop.add_signal_handler(signal_number, partial(_told, stop, ending))
+    return stop
 
 
 def _told(stop: asyncio.Future[Ending], ending: Ending) -> None:
