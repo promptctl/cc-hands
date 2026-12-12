@@ -20,7 +20,7 @@ from pipecat.transports.base_output import BaseOutputTransport
 from pipecat.transports.base_transport import TransportParams
 
 from hands.clock import Clock
-from hands.core.place import ClientCall, PlaybackReceipt, ReplyTo
+from hands.core.place import ClientCall, PlaybackReceipt, ReadbackReceipt, ReplyTo
 from hands.fanout import Fanout
 from hands.sessions.audit import Played, Record
 from hands.voice.callprotocol import MAX_READBACK_BYTES
@@ -117,7 +117,7 @@ class RoutedSpeaker(BaseOutputTransport):
                 self._writing, self._receipt = synthesis, receipt
                 destination = synthesis.reply_to
                 self._readback = (
-                    bytearray() if receipt is not None and isinstance(destination, ClientCall)
+                    bytearray() if isinstance(receipt, ReadbackReceipt) and isinstance(destination, ClientCall)
                     and self._phone.drains_readback(destination) else None
                 )
                 self._readback_overflow = False

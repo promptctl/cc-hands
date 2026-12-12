@@ -38,7 +38,7 @@ from test_atphone import Page
 from test_clipowner import Scripted, Seen
 
 from hands.clock import SYSTEM
-from hands.core.place import ClientCall, Place, PlaybackReceipt
+from hands.core.place import ClientCall, Place, PlaybackReceipt, ReadbackReceipt
 from hands.sessions.audit import Entry, Logged, Record
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
@@ -960,6 +960,11 @@ async def test_a_thin_client_confirms_a_question_only_after_every_chunk_is_deliv
     call = ClientCall("phone", "first")
     synthesis = replace(_synthesis("alba"), reply_to=call)
     receipt = PlaybackReceipt()
+    # Ordinary private speech streams on the same native client that requires drained consent readbacks.
+    def native(destination: ClientCall) -> bool:
+        return destination == call
+
+    devices.phone.drains_readback = native
     results = iter(chunks)
 
     def play_for(destination: ClientCall, audio: bytes) -> asyncio.Future[bool]:
@@ -981,7 +986,7 @@ async def test_a_thin_client_confirms_a_question_only_after_every_chunk_is_deliv
 async def test_native_hub_generated_readback_waits_for_the_callers_speaker(devices: Rig) -> None:
     call = ClientCall("mac", "first")
     synthesis = replace(_synthesis("alba"), reply_to=call)
-    receipt = PlaybackReceipt()
+    receipt = ReadbackReceipt()
     loop = asyncio.get_running_loop()
     heard: asyncio.Future[bytes] = loop.create_future()
     drained: asyncio.Future[bool] = loop.create_future()

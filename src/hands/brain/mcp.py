@@ -22,7 +22,7 @@ from loguru import logger
 
 from hands.clock import Clock
 from hands.core.bearer import bearer, bears
-from hands.core.place import PlaybackReceipt
+from hands.core.place import PlaybackReceipt, ReadbackReceipt
 from hands.core.trace import Span
 from hands.sessions.audit import Record, said
 from hands.sessions.onloopback import on_loopback
@@ -101,7 +101,7 @@ class CallSpans:
     def on_readback(self, heard: Callable[[], None]) -> None:
         """Attach a consequence to this tool call's actual output, including remote playback acknowledgment."""
         if (running := self._running.get()) is not None:
-            running.receipt = PlaybackReceipt(when_played=heard)
+            running.receipt = ReadbackReceipt(when_played=heard)
 
     def readback_receipt(self, call: str) -> PlaybackReceipt | None:
         running = self._spans.get(call)

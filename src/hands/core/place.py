@@ -37,6 +37,10 @@ class PlaybackReceipt:
                 self.when_played()
 
 
+class ReadbackReceipt(PlaybackReceipt):
+    """The readback whose audible completion makes a proposed action eligible for confirmation."""
+
+
 # Whether the user can see a screen: a hint the brain chooses by, never a limit on what hands does.
 Modality = Literal["screen", "audio-only"]
 
