@@ -568,7 +568,7 @@ class Sessions:
 
     def _listing[S: Known](self, session: S) -> Listing[S]:
         id = session.membership.id
-        read = self._titles.name(session.membership.transcript)
+        read = self._titles.name(session.membership.transcript, identify=True)
         if read.unread != self._unread.get(id, ()):
             for fault in read.unread:
                 # [LAW:no-silent-failure] the name read before stands, so the session is listed, spoken and answered by
@@ -579,7 +579,7 @@ class Sessions:
             self._unread[id] = read.unread
         else:
             _ = self._unread.pop(id, None)
-        return Listing(session, self._names.current(id, read.name))
+        return Listing(session, self._names.listed(id, read))
 
     async def _perform_all(self, performed: list[Performed], indices: list[int]) -> None:
         """Perform the effects at `indices` in order, each written back into `performed` as it ends; the first to fail

@@ -114,9 +114,9 @@ def test_an_unreadable_file_is_removed_and_a_staging_file_is_not_read(tmp_path: 
 def test_a_dead_sessions_file_is_kept_when_a_new_process_has_rewritten_it(tmp_path: Path) -> None:
     home = Home(tmp_path)
     write_membership(home, member("a", RUNNING), time.time())
-    remove_ended_membership(home, member("a", GONE))
+    assert remove_ended_membership(home, member("a", GONE)) == member("a", RUNNING)
     assert home.membership(SessionId("a")).exists()
-    remove_ended_membership(home, member("a", RUNNING))
+    assert remove_ended_membership(home, member("a", RUNNING)) is None
     assert not home.membership(SessionId("a")).exists()
 
 

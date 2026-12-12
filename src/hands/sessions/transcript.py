@@ -45,20 +45,28 @@ def session_name(transcript: Path) -> str | None:
 
 
 @dataclass(frozen=True)
+class TranscriptEnd:
+    """Which transcript and how many bytes the Stop hook observed before its record was queued."""
+    file_id: str
+    size: int
+
+
+@dataclass(frozen=True)
 class Held:
     """The newest name a session was given, None before it has one, and how far into its transcript that was read: to
     the end of its last whole record, so a name set after is in a record past `through`."""
 
     name: str | None
     through: int
+    file_id: str | None = None
 
 
-def held_name(transcript: Path) -> Held:
+def held_name(transcript: Path, *, require_file: bool = False, end: TranscriptEnd | None = None) -> Held:
     """As `session_name`, with how far the transcript was read to say it."""
     titles = Titles()
-    match titles.name(transcript):
-        case NameRead(name=name, unread=()):
-            return Held(name, titles.through(transcript))
+    match titles.name(transcript, require_file=require_file, end=end, identify=True):
+        case NameRead(name=name, unread=(), file_id=file_id):
+            return Held(name, titles.through(transcript), file_id)
         case NameRead(unread=unread):
             raise Rejected("; ".join(unread))
 
@@ -68,6 +76,7 @@ class _Titled:
     # How far the transcript has been read, to the end of its last whole record, and the newest name in what was read.
     read: int
     name: str | None
+    file_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +86,7 @@ class NameRead:
 
     name: str | None
     unread: tuple[str, ...] = ()
+    file_id: str | None = None
 
 
 class Titles:
@@ -94,16 +104,23 @@ class Titles:
         """How far the transcript has been read: to the end of its last whole record."""
         return self._titled.get(transcript, _Titled(0, None)).read
 
-    def name(self, transcript: Path) -> NameRead:
+    def name(self, transcript: Path, *, require_file: bool = False, end: TranscriptEnd | None = None, identify: bool = False) -> NameRead:
         """As `session_name`, with each name record that cannot be read said once, in the read that goes past it."""
         titled = self._titled.get(transcript, _Titled(0, None))
+        file_id: str | None = None
         try:
             with transcript.open("rb") as file:
-                # A transcript shorter than what was read of it was rewritten, and is read again from its start.
-                titled = titled if file.seek(0, os.SEEK_END) >= titled.read else _Titled(0, None)
+                info = os.fstat(file.fileno())
+                file_id = f"{info.st_dev}:{info.st_ino}"
+                if end is not None and (end.file_id != file_id or not 0 <= end.size <= info.st_size):
+                    return NameRead(None, ("the stopped session transcript was replaced or truncated",))
+                if titled.file_id != file_id or info.st_size < titled.read:
+                    titled = _Titled(0, None)
                 file.seek(titled.read)
-                raw = file.read()
+                raw = file.read() if end is None else file.read(end.size - titled.read)
         except FileNotFoundError:
+            if require_file:
+                return NameRead(None, ("the session transcript is missing",))
             # Claude Code creates the transcript with its first record, and moves it as the session enters a worktree:
             # the name read before stands, until the session's record names where it is now.
             return NameRead(titled.name)
@@ -125,8 +142,8 @@ class Titles:
                 except Rejected as fault:
                     unread.append(str(fault))
         # [LAW:no-silent-failure] read past, so what is wrong with a record is said once, not at every read after it.
-        self._titled[transcript] = _Titled(titled.read + len(raw) - len(unfinished), name)
-        return NameRead(name, tuple(unread))
+        self._titled[transcript] = _Titled(titled.read + len(raw) - len(unfinished), name, file_id)
+        return NameRead(name, tuple(unread), file_id if require_file or end is not None or identify else None)
 
 
 # Only these record types carry a turn; the rest (modes, titles, snapshots, every other attachment) are skipped unparsed.

@@ -32,7 +32,7 @@ async def sweep(processes: Processes, home: Home, sessions: Sessions, unfiled_be
         await sessions.apply(seen)
         match seen:
             case Died(membership=membership) | MovedOn(membership=membership):
-                remove_ended_membership(home, membership)
+                _ = remove_ended_membership(home, membership)
             case Attached():
                 pass
     return unfiled

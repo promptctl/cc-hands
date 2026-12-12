@@ -172,6 +172,14 @@ home=${@home_variable@:-$HOME/@default_home@}
 case $home in "~") home=$HOME ;; "~/"*) home=$HOME/${home#"~/"} ;; esac
 case $home in /*) ;; *) exit 0 ;; esac
 spool=$home/@spool@
+# Capture this process's existing session incarnations before reading the hook payload. An old End can
+# finish receiving its input after a new Start, but it still belongs to the session that invoked it.
+owners=$(
+    for owner in "$spool"/.*."$PPID".naming; do
+        [ -f "$owner" ] || continue
+        if IFS= read -r token <"$owner"; then printf '%s:%s\n' "${owner##*/}" "$token"; fi
+    done
+)
 # The whole payload is read before anything is written, so a stdin cut off midway never leaves half an event.
 payload=$(cat)
 # Claude Code writes the hook's own fields before its input, and a name inside a string has its quotes escaped, so the
@@ -185,7 +193,63 @@ rest=${payload#*\"hook_event_name\":\"}
 event=${rest%%\"*}
 [ -d "$spool" ] || mkdir -p "$spool"
 events=$spool/$session@events@
-offer=$spool/$session@title@
+offer=
+
+# A resumed or replaced process gets a new naming incarnation even when its session id and PID are reused.
+# Compaction in the same process preserves its staged title. A first live Stop can enroll an already-running session.
+marker=$spool/.$session.$PPID.naming
+# All names here have only the validated session id, PID and alphanumeric incarnation.
+before=
+key=${marker##*/}:
+while IFS= read -r entry; do
+    case $entry in "$key"*) before=${entry#"$key"}; break ;; esac
+done <<OWNERS
+$owners
+OWNERS
+current=
+if [ -f "$marker" ]; then IFS= read -r current <"$marker"; fi
+incarnation=$before
+rotate=
+if [ "$current" = "$before" ]; then
+    case $event in
+    SessionStart)
+        case $payload in *'"source":"compact"'*) ;; *) rotate=yes ;; esac ;;
+    esac
+    case $event in
+    SessionStart|Stop)
+        if [ -n "$rotate" ] || [ ! -f "$marker" ]; then
+            if tmp=$(mktemp "$spool/.naming.XXXXXXXX"); then
+                printf '%s\n' "${tmp##*.}" >"$tmp"
+                if [ -n "$rotate" ]; then mv "$tmp" "$marker"; else ln "$tmp" "$marker"; fi
+                rm -f "$tmp"
+                IFS= read -r incarnation <"$marker"
+            fi
+        fi ;;
+    esac
+elif [ "$event" != SessionEnd ]; then
+    incarnation=
+fi
+case $incarnation in ''|*[!A-Za-z0-9]*) incarnation= ;; esac
+guarded=$spool/$session.$PPID.$incarnation@title@
+ended=$spool/.$session.$PPID.$incarnation.ended
+if [ -n "$incarnation" ]; then
+    if [ "$event" = SessionEnd ]; then : >"$ended"; fi
+    if [ ! -f "$ended" ]; then offer=$guarded; fi
+fi
+# Capture the original file and offset without scanning the transcript in the calling session.
+# Record them together so a queued Stop can never adopt a /rename written after it.
+at_stop=
+if [ "$event" = Stop ] && [ -n "$incarnation" ] && [ ! -f "$ended" ]; then
+    rest=${payload#*\"transcript_path\":\"}
+    transcript=${rest%%\"*}
+    if [ -f "$transcript" ]; then
+        observed=$(stat -f '%d:%i:%z' "$transcript" 2>/dev/null) || observed=$(stat -c '%d:%i:%s' "$transcript")
+        case $observed in
+            ''|*[!0-9:]*) ;;
+            *:*:*) at_stop="\"at_stop\":{\"file_id\":\"${observed%:*}\",\"size\":${observed##*:}}," ;;
+        esac
+    fi
+fi
 
 # One record, appended whole: staged with a newline either side, then copied under an exclusive lock on the file, so
 # two hooks' writes never interleave (sh and cat write 4 KB at a time). The newline before it ends any line a killed
@@ -232,27 +296,35 @@ UserPromptSubmit)
 	# then: the user's /rename, which outranks the older decision. Claude Code writes a session's title again as it goes
 	# on, so a title record alone is no rename. Held back too where the transcript cannot be read to say. What came of
 	# it, and why, is in the record.
-	if mv "$offer" "$taking"; then
-		{ IFS= read -r since; IFS= read -r against; IFS= read -r offered; } <"$taking"
+	if [ -n "$offer" ] && mv "$offer" "$taking"; then
+		{ IFS= read -r since; IFS= read -r against; IFS= read -r offered; IFS= read -r decision; IFS= read -r file_id; } <"$taking"
 		rest=${payload#*\"transcript_path\":\"}
 		transcript=${rest%%\"*}
-		taken="{\"@unreadable@\":$offered,\"@through@\":null}"
+		proof=
+        case $decision in ''|*[!A-Za-z0-9]*) ;; *) proof=",\"decision\":\"$decision\"" ;; esac
+        same=yes
+        if [ "$offer" = "$guarded" ]; then
+            same=
+            actual=$(stat -f '%d:%i' "$transcript" 2>/dev/null) || actual=$(stat -c '%d:%i' "$transcript")
+            if [ -n "$proof" ] && [ -n "$file_id" ] && [ "$file_id" = "$actual" ]; then same=yes; fi
+        fi
+        taken="{\"@unreadable@\":$offered,\"@through@\":null$proof}"
 		# A count that is no number, which only a hands that is wrong leaves, would stop sh at its arithmetic.
 		case $since in
 		''|*[!0-9]*) ;;
 		*)
-			taken="{\"@unreadable@\":$offered,\"@through@\":$since}"
-			if [ -f "$transcript" ] && [ -r "$transcript" ] && [ $(($(wc -c <"$transcript"))) -ge "$since" ]; then
+			taken="{\"@unreadable@\":$offered,\"@through@\":$since$proof}"
+			if [ -n "$same" ] && [ -f "$transcript" ] && [ -r "$transcript" ] && [ $(($(wc -c <"$transcript"))) -ge "$since" ]; then
 				# Claude Code writes each title record as a line of its own that begins so; its title, as the JSON string
 				# it wrote, is compared as it stands with the one hands held.
 				latest=$(tail -c +$((since + 1)) "$transcript" | grep '^{@custom_title@' | tail -n 1)
 				held=$(printf '%s' "$latest" | sed -nE 's/^.*"@custom_title_field@":("([^"\\]|\\.)*").*$/\1/p')
 				# A title record whose title cannot be read, torn or no string, says nothing either way: unreadable.
 				if [ -z "$latest" ] || [ "$held" = "$against" ]; then
-					taken="{\"@given@\":$offered,\"@through@\":$since}"
+					taken="{\"@given@\":$offered,\"@through@\":$since$proof}"
 					given=$offered
 				elif [ -n "$held" ]; then
-					taken="{\"@renamed@\":$offered,\"@through@\":$since}"
+					taken="{\"@renamed@\":$offered,\"@through@\":$since$proof}"
 				fi
 			fi
 			;;
@@ -277,7 +349,13 @@ PermissionRequest)
 	;;
 esac
 # The claude process is this script's parent: Claude Code spawns sh itself.
-append "{\"@pid@\":$PPID,\"@fritter@\":$fritter,\"@reply@\":$reply,\"@title_taken@\":$taken,\"@hook@\":$payload}"
+scope=
+# A hook delayed across rotation is recorded against its original owner, even when it could take no title.
+if [ "$current" != "$before" ]; then
+    case $before in *[!A-Za-z0-9]*) incarnation= ;; *) incarnation=$before ;; esac
+fi
+[ -z "$incarnation" ] && [ "$event" != Stop ] && [ "$current" = "$before" ] || scope="\"incarnation\":\"$incarnation\","
+append "{${scope}${at_stop}\"@pid@\":$PPID,\"@fritter@\":$fritter,\"@reply@\":$reply,\"@title_taken@\":$taken,\"@hook@\":$payload}"
 recorded=$?
 told=
 if [ $recorded -eq 0 ]; then
@@ -296,7 +374,14 @@ SessionStart)
 	# Every file @days@ days unwritten goes, read by hands or not, so a machine where hands never runs keeps no session's
 	# events past a week of its going quiet (hands.sessions.spool.KEPT_DAYS); but the files a hands locks as it hears,
 	# which it may hold longer.
-	find "$spool" -mindepth 1 ! -name @hearing@ ! -name @asking@ -mtime +@days@ -delete
+	# A live process can remain idle for weeks. Its title, incarnation and end marker outlive the sweep.
+    find "$spool" -mindepth 1 -mtime +@days@ \( -name '.*.naming' -o -name '.*.ended' -o -name '*.*.*@title@' \) -exec sh -c '
+        for file do
+            base=${file##*/}; base=${base#.}; tail=${base#*.}; pid=${tail%%.*}
+            case $pid in ""|*[!0-9]*) ;; *) if kill -0 "$pid" 2>/dev/null; then continue; fi ;; esac
+            rm -f "$file"
+        done' sh {} +
+    find "$spool" -mindepth 1 ! -name @hearing@ ! -name @asking@ ! -name '.*.naming' ! -name '.*.ended' ! -name '*.*.*@title@' -mtime +@days@ -delete
 	;;
 UserPromptSubmit)
 	if [ -n "$told" ]; then

@@ -68,7 +68,7 @@ class Heard:
 class Hub:
     """The hub's Listener over a store in `root`, and the connections its hosts make to it, each in this process."""
 
-    def __init__(self, root: Path, clock: VirtualClock) -> None:
+    def __init__(self, root: Path, clock: VirtualClock, *, naming: bool = False) -> None:
         root.mkdir(parents=True)
         self.home = Home(root)
         self.clock = clock
@@ -79,6 +79,7 @@ class Hub:
         self.serving: list[asyncio.Future[None]] = []
         # Whether anything answers at the hub's address: a hub that stopped answers nothing.
         self.up = True
+        self.naming = naming
 
     def checking_enrollments(self) -> Coroutine[object, object, None]:
         return self.listener.keep_admitting(PERIOD)
@@ -95,7 +96,7 @@ class Hub:
                 return NoAnswer("nothing answered at the hub")
             match self.listener.admits(host, bearer(token), connection):
                 case Enrolled() as admitted:
-                    channel = InProcess(action_scope=connection)
+                    channel = InProcess(action_scope=connection, naming_supported=self.naming)
                     self.channels[host].append(channel)
                     self.serving.append(asyncio.ensure_future(self.listener.serve(admitted, channel.hub)))
                     return channel.host

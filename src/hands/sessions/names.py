@@ -11,15 +11,18 @@ one held as it was made: Claude Code writes a session's title again as it goes o
 """
 
 import asyncio
-from collections.abc import Mapping
-from dataclasses import dataclass
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol, override
 
-from hands.core.session import Membership, SessionId
+from hands.clock import Clock
+from hands.core.session import Membership, Session, SessionId
 from hands.sessions.payload import Payload, Rejected
-from hands.sessions.spool import TitleGiven, TitleRenamed, TitleTaken, TitleUnreadable, offer_title
-from hands.sessions.transcript import Held, session_name
+from hands.sessions.spool import TITLE, TitleGiven, TitleRenamed, TitleTaken, TitleUnreadable, offer_title
+from hands.sessions.transcript import Held, NameRead, TranscriptEnd, held_name, session_name
+from hands.threads import settles_off_loop
 from hands.sessions.wide import annotate, fail
 
 
@@ -29,6 +32,9 @@ class Finished:
 
     membership: Membership
     closing: str
+    incarnation: str | None = None
+    generation: int = 0
+    at_stop: TranscriptEnd | None = None
 
 
 @dataclass(frozen=True)
@@ -65,12 +71,19 @@ class Due:
     name: str
     against: str | None
     through: int
+    owner: Finished | None = None
+    decision: str | None = None
+    file_id: str | None = None
 
 
 class Decided(Protocol):
     """The names hands decided and has not yet given, which every listing names its session by."""
 
     def current(self, session: SessionId, held: str | None) -> str | None: ...
+
+
+    def listed(self, session: SessionId, read: NameRead) -> str | None:
+        return self.current(session, read.name)
 
 
 class Naming(Protocol):
@@ -101,6 +114,10 @@ class Names(Naming, Decided):
 
     async def next_finished(self) -> Finished:
         return await self._finished.get()
+
+    async def stage(self, turn: Finished, name: str, against: Held) -> bool:
+        self.rename(turn.membership.id, name, against)
+        return True
 
     def rename(self, session: SessionId, name: str, against: Held) -> None:
         """Give the session this name at its next prompt, unless the newest title its transcript names past where
@@ -136,7 +153,7 @@ class Names(Naming, Decided):
         against = None if due is None else due.against
         # The decision it took is the one due by its name and count; one whose count the hook could not read, which only a
         # hands that is wrong leaves, by its name alone.
-        if due is not None and due.name == name and title.through in (due.through, None):
+        if due is not None and due.name == name and due.decision == title.decision and title.through in (due.through, None):
             del self._due[session]
         match title:
             case TitleGiven():
@@ -156,6 +173,90 @@ class Names(Naming, Decided):
                 fail(
                     f"the prompt hook of session {session} held {name!r} back, its transcript not to be read to say whether it was renamed"
                 )
+
+
+class SessionNames(Names):
+    """Publish titles for an exact hook incarnation at either the desk or a reporting host."""
+
+    def __init__(self, spool: Path, clock: Clock, live: Callable[[SessionId], Session | None], changed: Callable[[], None]) -> None:
+        super().__init__(spool)
+        self.clock = clock
+        self.live = live
+        self.changed = changed
+
+    def owns(self, turn: Finished) -> bool:
+        member = turn.membership
+        current = self.live(member.id)
+        if (current is None or current.membership != member or current.generation != turn.generation
+            or not turn.incarnation or not re.fullmatch(r"[a-zA-Z0-9]{8}", turn.incarnation)):
+            return False
+        return True
+
+    @override
+    def pending(self, session: SessionId) -> Due | None:
+        due = super().pending(session)
+        if due is not None and due.owner is not None and not self.owns(due.owner):
+            del self._due[session]
+            return None
+        return due
+
+    @override
+    def listed(self, session: SessionId, read: NameRead) -> str | None:
+        due = self.pending(session)
+        if due is not None and due.file_id is not None and read.file_id != due.file_id:
+            return read.name
+        return self.current(session, read.name)
+
+    def eligible(self, turn: Finished) -> bool:
+        return self.owns(turn)
+
+    @override
+    async def stage(self, turn: Finished, name: str, against: Held) -> bool:
+        if turn.incarnation is None:
+            # Already installed older hooks on a local hub still consume their original offer format.
+            self.rename(turn.membership.id, name, against)
+            return True
+        if not self.eligible(turn) or against.file_id is None:
+            return False
+        member = turn.membership
+        decision = self.clock.token(16)
+        guarded = self._spool / f"{member.id}.{member.pid}.{turn.incarnation}{TITLE}"
+        prepared = self._spool / f".{decision}.prepared"
+
+        def prepare() -> bool:
+            try:
+                marker = self._spool / f".{member.id}.{member.pid}.naming"
+                ended = self._spool / f".{member.id}.{member.pid}.{turn.incarnation}.ended"
+                if marker.read_text().strip() != turn.incarnation or ended.exists():
+                    return False
+                latest = held_name(member.transcript, require_file=True)
+            except Rejected:
+                return False
+            if latest.file_id != against.file_id or latest.name != against.name or latest.through < against.through:
+                return False
+            offer_title(self._spool, member.id, name_output(name), against.name, against.through,
+                        guarded=prepared, decision=decision, file_id=against.file_id)
+            return True
+
+        written = settles_off_loop(prepare, "preparing a session title")
+        try:
+            if not await asyncio.shield(written) or not self.eligible(turn):
+                return False
+            # Until this rename the prompt cannot take the file. Publish and register its receipt in one loop turn.
+            _ = prepared.replace(guarded)
+            self._due[member.id] = Due(name, against.name, against.through, replace(turn, closing=""), decision, against.file_id)
+            self.changed()
+            return True
+        finally:
+            def discard(done: asyncio.Future[bool]) -> None:
+                if not done.cancelled():
+                    _ = done.exception()
+                prepared.unlink(missing_ok=True)
+
+            if written.done():
+                discard(written)
+            else:
+                written.add_done_callback(discard)
 
 
 def name_output(name: str) -> Mapping[str, object]:

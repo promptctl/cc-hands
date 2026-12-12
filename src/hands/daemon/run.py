@@ -85,7 +85,7 @@ from hands.sessions.hostlistener import Listener
 from hands.sessions.hostregistry import HostRegistry
 from hands.sessions.hostreport import CloseCode, Closing, failed
 from hands.sessions.liveness import SWEEP_SECONDS, sweep
-from hands.sessions.names import Names
+from hands.sessions.names import Names, SessionNames
 from hands.sessions.overlays import Overlays
 from hands.sessions.overview import ReadDetail, selected_reader
 from hands.sessions.payload import Rejected
@@ -403,9 +403,9 @@ async def run(
         # What each turn changed in the repository it ran in, which no transcript record need name.
         deltas = Deltas(record, environment, children)
         # Before the hooks are served: a turn that finishes while the models load is named once they have.
-        names = Names(home.spool)
         # Set by the registry as it changes: the hub's own host reports how its sessions stand then.
         changed = asyncio.Event()
+        names = SessionNames(home.spool, clock, lambda sid: sessions.live_session(sid), changed.set)
         sessions = Sessions(
             clock=clock,
             record=record,
@@ -624,6 +624,7 @@ async def run(
                 if voice is not None:
                     voice.phone.on_physical_press(directed.capture_press)
                     summarise = minded.summariser(AsideKind.SUMMARY, SUMMARY_INSTRUCTION, SUMMARIES_TIMEOUT_SECONDS)
+                    listener.name = minded.summariser(AsideKind.NAME, NAME_INSTRUCTION, NAME_TIMEOUT_SECONDS)
                     await converse(
                         clock,
                         registry,
@@ -645,6 +646,7 @@ async def run(
                         store,
                         summarise,
                         names,
+                        listener.name,
                         held_summaries,
                         idle_cues,
                         driving,
@@ -765,6 +767,7 @@ async def converse(
     store: SummaryStore,
     summarise: Summariser,
     names: Names,
+    name: Summariser,
     held_summaries: HeldSummaries,
     idle_cues: IdleCues,
     modes: Driving,
@@ -859,7 +862,7 @@ async def converse(
                 clock,
                 names,
                 sessions.live_members,
-                minded.summariser(AsideKind.NAME, NAME_INSTRUCTION, NAME_TIMEOUT_SECONDS),
+                name,
                 record,
             ),
             name="the namer",

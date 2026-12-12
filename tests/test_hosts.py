@@ -111,6 +111,8 @@ from hands.sessions.hostreport import (
 )
 from hands.sessions.membership import write_membership
 from hands.sessions.names import Unnamed
+from hands.sessions.transcript import TranscriptEnd
+from hands.sessions.hostnaming import HostNames
 from hands.sessions.overview import selected_reader, session_ref
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import parse_pid
@@ -366,6 +368,7 @@ class Peer:
     delivering: Delivering
     # Set by the registry as it changes, as the Reporter is woken by it.
     changed: asyncio.Event
+    names: HostNames | None = None
 
     async def stands(self, session: SessionId, holds: Callable[[WireStanding], bool]) -> WireStanding:
         """How `session` stands once `holds` of it, as the registry changes: one that never does is ended by the suite's
@@ -405,7 +408,13 @@ class Peer:
             "hook_event_name": event,
             **fields,
         }
-        await self.hearing.live(spool.Heard(parse_pid(membership.pid), None, reply, None, Payload(body)), FILED_AT)
+        marker = self.home.spool / f".{membership.id}.{membership.pid}.naming"
+        incarnation = marker.read_text().strip() if marker.is_file() else None
+        end = None
+        if event == "Stop" and membership.transcript.is_file():
+            stat = membership.transcript.stat()
+            end = TranscriptEnd(f"{stat.st_dev}:{stat.st_ino}", stat.st_size)
+        await self.hearing.live(spool.Heard(parse_pid(membership.pid), None, reply, None, Payload(body), incarnation, end), FILED_AT)
 
     async def started(self, session: SessionId, n: int) -> Membership:
         membership = self.joined(session, n)
@@ -417,26 +426,28 @@ class Peer:
 CONNECTING = Connecting()
 
 
-def peer(root: Path, clock: VirtualClock, delivery: Delivery = CONNECTING) -> Peer:
+def peer(root: Path, clock: VirtualClock, delivery: Delivery = CONNECTING, *, naming: bool = False) -> Peer:
     root.mkdir(parents=True)
     home = Home(root)
     changed = asyncio.Event()
-    sessions = new_sessions(
-        clock=clock, changed=changed.set, story_sink=lambda _story: None, heard_sink=lambda _heard: None
+    recorded: list[Entry] = []
+    names = HostNames(home.spool, clock, lambda sid: sessions.live_session(sid),
+                      lambda: sessions.live_members(), changed.set, recorded.append) if naming else None
+    sessions: Sessions = new_sessions(
+        clock=clock, changed=changed.set, names=names or Unnamed(), story_sink=lambda _story: None, heard_sink=lambda _heard: None
     )
     delivering = Delivering(clock, delivery)
     reader = Reader(sessions, Tails(sessions), sessions.apply)
-    recorded: list[Entry] = []
     hearing = Hearing(
         processes(*(Running(4000 + n) for n in range(1, 10))),
         home,
         sessions,
-        Unnamed(),
+        names or Unnamed(),
         recorded.append,
         reader,
         lambda: undelivered(delivering.now),
     )
-    return Peer(home, sessions, hearing, recorded, Reporter(sessions, changed, clock, PERIOD), delivering, changed)
+    return Peer(home, sessions, hearing, recorded, Reporter(sessions, changed, clock, PERIOD, names=names), delivering, changed, names)
 
 
 @asynccontextmanager
@@ -454,6 +465,199 @@ def reporting(hub: Hub, host: Peer, name: HostName, token: str) -> Coroutine[obj
 
 
 # ---- what reaches the hub
+
+
+async def test_a_naming_decision_returns_only_to_the_host_that_reported_the_finished_turn(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock, naming=True)
+    a, b = peer(tmp_path / "a", clock, naming=True), peer(tmp_path / "b", clock, naming=True)
+    first = await a.started(FIRST, 1)
+    second = await b.started(FIRST, 1)
+    for host, member in ((a, first), (b, second)):
+        host.home.spool.mkdir(exist_ok=True)
+        _ = (host.home.spool / f".{member.id}.{member.pid}.naming").write_text("aBcDeFgH")
+        _ = member.transcript.write_text("")
+    contexts: list[str] = []
+
+    async def name(context: str) -> str:
+        contexts.append(context)
+        return "Invoice reconciliation"
+
+    hub.listener.name = name
+    async with running(hub, reporting(hub, a, A, hub.enroll(A)), reporting(hub, b, B, hub.enroll(B))):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A) and FIRST in hub.heard.standing(B))
+        _ = await a.hooked(first, "Stop", last_assistant_message="Reconciled the invoice", stop_hook_active=False, prompt_id="invoice-turn", permission_mode="default")
+        await hub.heard.until(lambda: hub.heard.standing(A)[FIRST].name == "Invoice reconciliation")
+        assert len(contexts) == 1 and "Reconciled the invoice" in contexts[0]
+        assert hub.heard.standing(B)[FIRST].name is None
+        assert len(list(a.home.spool.glob("*.title"))) == 1 and not list(b.home.spool.glob("*.title"))
+        # An already staged offer cannot name a replacement that reused the id, PID and original empty title.
+        _ = await a.hooked(first, "SessionStart", source="resume")
+        assert a.reporter.standing()[FIRST].name is None
+
+
+async def test_old_end_leaves_resumed_membership_and_reporting_intact(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    host = peer(tmp_path / "host", clock, naming=True)
+    member = await host.started(FIRST, 1)
+    host.home.spool.mkdir(exist_ok=True)
+    marker = host.home.spool / f".{member.id}.{member.pid}.naming"
+    _ = marker.write_text("newToken")
+    _ = await host.hooked(member, "SessionStart", source="resume")
+    old_end = spool.Heard(parse_pid(member.pid), None, None, None, Payload({
+        "session_id": FIRST, "transcript_path": str(member.transcript), "cwd": str(member.cwd),
+        "hook_event_name": "SessionEnd", "reason": "exit",
+    }), "oldToken")
+    with unit("spool.caught_up", host.recorded.append, begun(clock), ("records",)):
+        host.hearing.past(old_end, FILED_AT)
+    assert host.home.membership(FIRST).is_file()
+    await host.hearing.live(old_end, FILED_AT)
+    assert host.home.membership(FIRST).is_file() and FIRST in host.reporter.standing()
+    _ = await host.hooked(member, "SessionEnd", reason="exit")
+    assert not host.home.membership(FIRST).exists() and FIRST not in host.reporter.standing()
+
+
+async def test_naming_and_reporting_agree_after_transcript_replacement(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock, naming=True)
+    host = peer(tmp_path / "host", clock, naming=True)
+    member = await host.started(FIRST, 1)
+    host.home.spool.mkdir(exist_ok=True)
+    _ = (host.home.spool / f".{FIRST}.{member.pid}.naming").write_text("aBcDeFgH")
+    _ = member.transcript.write_text("")
+    contexts: list[str] = []
+
+    async def name(context: str) -> str:
+        contexts.append(context)
+        return "First name" if len(contexts) == 1 else "Replacement name"
+
+    hub.listener.name = name
+    async with running(hub, reporting(hub, host, A, hub.enroll(A))):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        _ = await host.hooked(member, "Stop", last_assistant_message="First", stop_hook_active=False,
+                              prompt_id="first", permission_mode="default")
+        await hub.heard.until(lambda: hub.heard.standing(A)[FIRST].name == "First name")
+        replacement = tmp_path / "replacement.jsonl"
+        _ = replacement.write_text("")
+        _ = replacement.replace(member.transcript)
+        assert host.reporter.standing()[FIRST].name is None
+        _ = await host.hooked(member, "Stop", last_assistant_message="Replacement", stop_hook_active=False,
+                              prompt_id="replacement", permission_mode="default")
+        await hub.heard.until(lambda: hub.heard.standing(A)[FIRST].name == "Replacement name")
+        assert "It has no name yet." in contexts[1]
+
+
+async def test_late_naming_decisions_respect_rename_replacement_and_disconnect(tmp_path: Path) -> None:
+    for change in ("rename", "replace", "disconnect", "unwritable"):
+        clock = VirtualClock()
+        hub = Hub(tmp_path / change / "hub", clock, naming=True)
+        host = peer(tmp_path / change / "host", clock, naming=True)
+        member = await host.started(FIRST, 1)
+        host.home.spool.mkdir(exist_ok=True)
+        marker = host.home.spool / f".{member.id}.{member.pid}.naming"
+        _ = marker.write_text("aBcDeFgH")
+        _ = member.transcript.write_text("")
+        loop = asyncio.get_running_loop()
+        asked: asyncio.Future[None] = loop.create_future()
+        reply: asyncio.Future[str] = loop.create_future()
+        judged: asyncio.Future[None] = loop.create_future()
+
+        async def name(_context: str) -> str:
+            asked.set_result(None)
+            return await reply
+
+        def recorded(entry: Entry) -> None:
+            host.recorded.append(entry)
+            if isinstance(entry, WideEvent) and entry.event == "name.judged" and not judged.done():
+                judged.set_result(None)
+
+        hub.listener.name = name
+        assert host.names is not None
+        host.names.record = recorded
+        async with running(hub, reporting(hub, host, A, hub.enroll(A))):
+            await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+            _ = await host.hooked(member, "Stop", last_assistant_message="Closing", stop_hook_active=False,
+                                  prompt_id="turn", permission_mode="default")
+            await asked
+            if change == "disconnect":
+                hub.channels[A][-1].drop("gone")
+                await hub.heard.until(lambda: bool(hub.heard.losses))
+            else:
+                if change == "rename":
+                    _ = member.transcript.write_text('{"type":"custom-title","customTitle":"mine"}\n')
+                elif change == "unwritable":
+                    (host.home.spool / f"{member.id}.{member.pid}.aBcDeFgH.title").mkdir()
+                else:
+                    _ = marker.write_text("newToken")
+                    _ = await host.hooked(member, "SessionStart", source="resume")
+                reply.set_result("Old suggestion")
+                await judged
+                assert FIRST in hub.heard.standing(A) and not hub.heard.losses
+        assert not any(path.is_file() for path in host.home.spool.glob("*.title"))
+        assert host.reporter.standing()[FIRST].name != "Old suggestion"
+
+
+async def test_an_older_hub_keeps_receiving_reported_sessions_without_any_naming_requests(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    host = peer(tmp_path / "host", clock, naming=True)
+    member = await host.started(FIRST, 1)
+    host.home.spool.mkdir(exist_ok=True)
+    _ = (host.home.spool / f".{FIRST}.{member.pid}.naming").write_text("aBcDeFgH")
+    _ = member.transcript.write_text("")
+    async with running(hub, reporting(hub, host, A, hub.enroll(A))):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        _ = await host.hooked(member, "Stop", last_assistant_message="Finished", stop_hook_active=False,
+                              prompt_id="turn", permission_mode="default")
+        assert host.names is not None and host.names.scope is None and not host.names.turns
+        _ = await host.started(SECOND, 2)
+        await hub.heard.until(lambda: SECOND in hub.heard.standing(A))
+        assert not list(host.home.spool.glob("*.title"))
+
+
+async def test_a_queued_stop_cannot_adopt_a_user_rename_as_its_original_baseline(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock, naming=True)
+    host = peer(tmp_path / "host", clock, naming=True)
+    first = await host.started(FIRST, 1)
+    second = await host.started(SECOND, 2)
+    host.home.spool.mkdir(exist_ok=True)
+    for member in (first, second):
+        _ = (host.home.spool / f".{member.id}.{member.pid}.naming").write_text("aBcDeFgH")
+        _ = member.transcript.write_text("")
+    asked: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    resume: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    finished: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    contexts: list[str] = []
+
+    async def name(context: str) -> str:
+        contexts.append(context)
+        if len(contexts) == 1:
+            asked.set_result(None)
+            return await resume
+        return "Stale suggestion"
+
+    def record(entry: Entry) -> None:
+        host.recorded.append(entry)
+        if isinstance(entry, WideEvent) and entry.event == "name.judged" and entry.facts.get("session") == SECOND:
+            finished.set_result(None)
+
+    assert host.names is not None
+    host.names.record = record
+    hub.listener.name = name
+    async with running(hub, reporting(hub, host, A, hub.enroll(A))):
+        await hub.heard.until(lambda: SECOND in hub.heard.standing(A))
+        for member, prompt in ((first, "first"), (second, "second")):
+            _ = await host.hooked(member, "Stop", last_assistant_message=prompt, stop_hook_active=False,
+                                  prompt_id=prompt, permission_mode="default")
+            if member == first:
+                await asked
+        _ = second.transcript.write_text('{"type":"custom-title","customTitle":"User chose this"}\n')
+        resume.set_result("First work")
+        await finished
+        assert "User chose this" not in contexts[-1]
+        assert host.reporter.standing()[SECOND].name == "User chose this"
+        assert not list(host.home.spool.glob(f"{SECOND}.*.title"))
 
 
 async def test_each_hosts_sessions_reach_the_hub_as_that_hosts_the_hubs_own_among_them(tmp_path: Path) -> None:

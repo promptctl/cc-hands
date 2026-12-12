@@ -5,9 +5,10 @@ import asyncio
 import fcntl
 import json
 import os
-from collections.abc import Generator, Mapping
+from collections.abc import Awaitable, Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Protocol
 
 import pytest
 from conftest import PLUGIN, SYSTEM_PATH, hook_argv
@@ -29,7 +30,6 @@ from hands.sessions.spool import (
     answer,
     offer_title,
     parse_record,
-    title,
 )
 from hands.sessions.spoolreader import DirectoryChanges
 
@@ -185,12 +185,25 @@ TRANSCRIPT = f'{TITLED}\n{{"type":"user","message":{{"content":"hi"}}}}\n'
 DECIDED = len(TRANSCRIPT)
 
 
+def guarded_title(home: Home) -> Path:
+    return home.spool / f"{SID}.{os.getpid()}.abcd1234.title"
+
+
+def offer_for_hook(home: Home, against: str | None, through: int, transcript: Path | None = None) -> None:
+    home.spool.mkdir(parents=True, exist_ok=True)
+    _ = (home.spool / f".{SID}.{os.getpid()}.naming").write_text("abcd1234\n")
+    stamp = transcript.stat() if transcript is not None else None
+    file_id = f"{stamp.st_dev}:{stamp.st_ino}" if stamp is not None else "0:0"
+    offer_title(home.spool, SessionId(SID), NAMED, against, through, guarded=guarded_title(home),
+                decision="decision", file_id=file_id)
+
+
 def decided(home: Home, tmp_path: Path, against: str | None = HELD) -> dict[str, object]:
     """A prompt whose transcript is `tmp_path`/t.jsonl, a name hands decided against all of it, Claude Code holding
     `against`, waiting for it."""
     transcript = tmp_path / "t.jsonl"
     _ = transcript.write_text(TRANSCRIPT)
-    offer_title(home.spool, SessionId(SID), NAMED, against, DECIDED)
+    offer_for_hook(home, against, DECIDED, transcript)
     return {**PROMPT, "transcript_path": str(transcript)}
 
 
@@ -200,20 +213,20 @@ async def test_a_name_left_for_the_session_is_given_at_its_next_prompt_once_and_
     prompt = decided(home, tmp_path)
     code, stdout, stderr = await run(home, prompt)
     assert (code, json.loads(stdout), stderr) == (0, NAMED, "")
-    assert not title(home.spool, SessionId(SID)).exists()
+    assert not guarded_title(home).exists()
     assert await run(home, {**prompt, "prompt_id": "p2"}) == (0, "", "")
-    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleGiven(NAMED, DECIDED), None]
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleGiven(NAMED, DECIDED, "decision"), None]
 
 
 async def test_a_name_whose_prompt_could_not_be_recorded_is_not_given_but_left_for_the_next(
     home: Home, tmp_path: Path
 ) -> None:
     prompt = decided(home, tmp_path)
-    left = title(home.spool, SessionId(SID)).read_bytes()
+    left = guarded_title(home).read_bytes()
     # Where the session's records would go is a directory, so its record cannot be appended.
     (home.spool / f"{SID}.jsonl").mkdir()
     assert await run(home, prompt) == (0, told(unwritable(home)), "")
-    assert title(home.spool, SessionId(SID)).read_bytes() == left
+    assert guarded_title(home).read_bytes() == left
 
 
 def written(transcript: Path, record: str) -> None:
@@ -225,6 +238,103 @@ def written(transcript: Path, record: str) -> None:
 def renamed(transcript: Path) -> None:
     """The user's /rename, after hands decided its name against the transcript as it was."""
     written(transcript, '{"type":"custom-title","customTitle":"my thing","sessionId":"s"}')
+
+
+async def test_host_title_survives_same_process_compaction_but_cannot_reach_a_replacement(home: Home, tmp_path: Path) -> None:
+    session = SessionId(SID)
+    transcript = tmp_path / "session.jsonl"
+    _ = transcript.write_text("")
+    start = {**START, "source": "startup", "transcript_path": str(transcript)}
+    prompt = {**PROMPT, "transcript_path": str(transcript)}
+    assert (await run(home, start))[0] == 0
+    initial = records(home)[-1]
+    assert isinstance(initial, Heard) and initial.incarnation
+
+    def stage(record: Heard, decision: str) -> Path:
+        stat = transcript.stat()
+        guarded = home.spool / f"{SID}.{record.pid}.{record.incarnation}.title"
+        offer_title(home.spool, session, NAMED, None, 0, guarded=guarded, decision=decision,
+                    file_id=f"{stat.st_dev}:{stat.st_ino}")
+        return guarded
+
+    first = stage(initial, "first")
+    marker = home.spool / f".{SID}.{initial.pid}.naming"
+    old = first.stat().st_mtime - (KEPT_DAYS + 2) * 86400
+    for path in (first, marker):
+        os.utime(path, (old, old))
+    _ = await run(home, {**START, "session_id": "another-session", "source": "startup"})
+    assert first.exists() and marker.exists()
+    assert (await run(home, {**start, "source": "compact"}))[0] == 0
+    assert (await run(home, prompt))[1] == json.dumps(NAMED)
+    assert not first.exists()
+    read = records(home)[-1]
+    assert isinstance(read, Heard) and read.title == TitleGiven(NAMED, 0, "first")
+    assert (await run(home, prompt))[1] == ""
+    stale = stage(initial, "second")
+    assert (await run(home, {**start, "source": "resume"}))[0] == 0
+    offer_title(home.spool, session, NAMED, None, 0)  # legacy offer carries no incarnation
+    replacement = records(home)[-1]
+    assert isinstance(replacement, Heard) and replacement.incarnation != initial.incarnation
+    assert (await run(home, prompt))[1] == "" and stale.is_file()
+    _ = stage(replacement, "third")
+    renamed(transcript)
+    assert (await run(home, prompt))[1] == ""
+    read = records(home)[-1]
+    assert isinstance(read, Heard) and read.title == TitleRenamed(NAMED, 0, "third")
+
+
+async def test_stop_records_its_transcript_boundary_and_ended_session_cannot_apply_a_staged_title(home: Home, tmp_path: Path) -> None:
+    transcript = tmp_path / "local transcript.jsonl"
+    _ = transcript.write_text("first record\n")
+    start = {**START, "source": "startup", "transcript_path": str(transcript)}
+    prompt = {**PROMPT, "transcript_path": str(transcript)}
+    _ = await run(home, start)
+    _ = await run(home, {**start, "hook_event_name": "Stop"})
+    stop = records(home)[-1]
+    assert isinstance(stop, Heard) and stop.at_stop is not None and stop.incarnation is not None
+    info = transcript.stat()
+    assert stop.at_stop.file_id == f"{info.st_dev}:{info.st_ino}" and stop.at_stop.size == info.st_size
+    guarded = home.spool / f"{SID}.{stop.pid}.{stop.incarnation}.title"
+    offer_title(home.spool, SessionId(SID), NAMED, None, info.st_size, guarded=guarded, decision="title",
+                file_id=stop.at_stop.file_id)
+    _ = await run(home, {**start, "hook_event_name": "SessionEnd"})
+    assert (await run(home, prompt))[1] == ""
+
+
+async def test_an_end_waiting_for_input_cannot_retire_a_newer_incarnation(home: Home, tmp_path: Path) -> None:
+    transcript = tmp_path / "session.jsonl"
+    _ = transcript.write_text("")
+    start = {**START, "source": "startup", "transcript_path": str(transcript)}
+    _ = await run(home, start)
+    ready, go = tmp_path / "read-ready", tmp_path / "read-go"
+    os.mkfifo(ready)
+    os.mkfifo(go)
+    cat = tmp_path / "cat"
+    _ = cat.write_text('#!/bin/sh\nif [ "$#" -eq 0 ]; then echo ready > "$READY"; read -r answer < "$GO"; fi\nexec /bin/cat "$@"\n')
+    cat.chmod(0o700)
+    proc = await started(home, {**start, "hook_event_name": "SessionEnd"},
+                         {"PATH": f"{tmp_path}:{SYSTEM_PATH}", "READY": str(ready), "GO": str(go)})
+    class Process(Protocol):
+        def communicate(self) -> Awaitable[tuple[bytes, bytes]]: ...
+        def wait(self) -> Awaitable[int]: ...
+
+    pending: Process = proc
+    try:
+        assert await asyncio.to_thread(ready.read_text) == "ready\n"
+        _ = await run(home, {**start, "source": "resume"})
+        replacement = records(home)[-1]
+        assert isinstance(replacement, Heard) and replacement.incarnation
+        guarded = home.spool / f"{SID}.{replacement.pid}.{replacement.incarnation}.title"
+        stat = transcript.stat()
+        offer_title(home.spool, SessionId(SID), NAMED, None, 0, guarded=guarded, decision="new",
+                    file_id=f"{stat.st_dev}:{stat.st_ino}")
+        _ = await asyncio.to_thread(go.write_text, "go\n")
+        _ = await pending.communicate()
+        assert (await run(home, {**PROMPT, "transcript_path": str(transcript)}))[1] == json.dumps(NAMED)
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            _ = await pending.wait()
 
 
 async def test_a_title_object_inside_another_record_is_no_rename(home: Home, tmp_path: Path) -> None:
@@ -239,8 +349,8 @@ async def test_a_name_left_for_the_session_is_held_back_over_a_rename_made_since
     prompt = decided(home, tmp_path)
     renamed(Path(str(prompt["transcript_path"])))
     assert await run(home, prompt) == (0, "", "")
-    assert not title(home.spool, SessionId(SID)).exists()
-    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleRenamed(NAMED, DECIDED)]
+    assert not guarded_title(home).exists()
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleRenamed(NAMED, DECIDED, "decision")]
 
 
 async def test_the_title_claude_code_writes_again_as_the_session_goes_on_is_no_rename(
@@ -252,7 +362,7 @@ async def test_the_title_claude_code_writes_again_as_the_session_goes_on_is_no_r
         written(Path(str(prompt["transcript_path"])), TITLED)
     code, stdout, _ = await run(home, prompt)
     assert (code, json.loads(stdout)) == (0, NAMED)
-    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleGiven(NAMED, DECIDED)]
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleGiven(NAMED, DECIDED, "decision")]
 
 
 async def test_the_newest_title_decides_so_a_rename_claude_code_writes_again_holds_the_name_back(
@@ -262,7 +372,7 @@ async def test_the_newest_title_decides_so_a_rename_claude_code_writes_again_hol
     renamed(Path(str(prompt["transcript_path"])))
     renamed(Path(str(prompt["transcript_path"])))
     assert await run(home, prompt) == (0, "", "")
-    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleRenamed(NAMED, DECIDED)]
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleRenamed(NAMED, DECIDED, "decision")]
 
 
 async def test_a_title_record_whose_title_cannot_be_read_holds_the_name_back_unread(home: Home, tmp_path: Path) -> None:
@@ -270,14 +380,14 @@ async def test_a_title_record_whose_title_cannot_be_read_holds_the_name_back_unr
     # Torn by a Claude Code killed as it wrote it.
     written(Path(str(prompt["transcript_path"])), '{"type":"custom-title","customTi')
     assert await run(home, prompt) == (0, "", "")
-    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleUnreadable(NAMED, DECIDED)]
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleUnreadable(NAMED, DECIDED, "decision")]
 
 
 async def test_a_title_set_where_the_session_held_none_is_a_rename(home: Home, tmp_path: Path) -> None:
     prompt = decided(home, tmp_path, against=None)
     written(Path(str(prompt["transcript_path"])), TITLED)
     assert await run(home, prompt) == (0, "", "")
-    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleRenamed(NAMED, DECIDED)]
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleRenamed(NAMED, DECIDED, "decision")]
 
 
 async def test_a_title_holding_quotes_a_backslash_and_more_than_ascii_is_compared_as_claude_code_writes_it(
@@ -293,19 +403,19 @@ async def test_a_title_holding_quotes_a_backslash_and_more_than_ascii_is_compare
 
 
 async def test_a_name_left_for_the_session_is_held_back_where_its_transcript_cannot_be_read(home: Home) -> None:
-    offer_title(home.spool, SessionId(SID), NAMED, HELD, 0)
+    offer_for_hook(home, HELD, 0)
     assert await run(home, PROMPT) == (0, "", "")
-    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleUnreadable(NAMED, 0)]
+    assert [record.title for record in records(home) if isinstance(record, Heard)] == [TitleUnreadable(NAMED, 0, "decision")]
 
 
 async def test_a_name_left_for_the_session_is_held_back_where_its_transcript_is_shorter_than_was_read(
     home: Home, tmp_path: Path
 ) -> None:
     prompt = decided(home, tmp_path)
-    offer_title(home.spool, SessionId(SID), NAMED, HELD, DECIDED + 1)
+    offer_for_hook(home, HELD, DECIDED + 1, Path(str(prompt["transcript_path"])))
     assert await run(home, prompt) == (0, "", "")
     assert [record.title for record in records(home) if isinstance(record, Heard)] == [
-        TitleUnreadable(NAMED, DECIDED + 1)
+        TitleUnreadable(NAMED, DECIDED + 1, "decision")
     ]
 
 
@@ -459,7 +569,7 @@ async def test_a_start_prunes_what_has_gone_a_week_unwritten(home: Home) -> None
     assert await run(home, START) == (0, told(("hookSpecificOutput", STARTED)), "")
     # The lock files, which a hands may hold for longer than a week, are kept however long unwritten.
     assert sorted(path.name for path in home.spool.iterdir()) == sorted(
-        [ASKING, HEARING, "recent.jsonl", f"{SID}.jsonl"]
+        [ASKING, HEARING, "recent.jsonl", f"{SID}.jsonl", f".{SID}.{os.getpid()}.naming"]
     )
 
 
