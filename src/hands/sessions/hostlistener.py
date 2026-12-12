@@ -192,6 +192,14 @@ class Listener:
 
     async def serve(self, enrolled: Enrolled, channel: HubEnd) -> None:
         """Read what an admitted host reports on `channel` until the connection ends."""
+        # The WebSocket upgrade yields after admission. Recheck before publishing or replacing any host state.
+        if (closing := self._enrollment_end(enrolled.host, enrolled.token)) is not None:
+            with unit("host.connection", self._record, begun(self._clock)):
+                annotate(host=enrolled.host, connection=enrolled.connection, closed=closed_by(closing))
+                if closing.code == CloseCode.INTERNAL_ERROR:
+                    fail(closing.reason)
+                await channel.close(closing)
+            return
         await self._serve(enrolled, enrolled.connection, channel)
 
     async def serve_own(self, channel: HubEnd) -> None:
@@ -206,19 +214,27 @@ class Listener:
             for host in tuple(self._watching):
                 epoch, token = self._watching[host]
                 held = self._open.get(host)
-                match self._enrolled(host):
-                    case UnreadEnrollment(why=why):
-                        closing = Closing(
-                            CloseCode.INTERNAL_ERROR, f"the hub cannot read this host's enrollment: {why}"
-                        )
-                    case now if now != token:
-                        self._reports.withdrawn(host, epoch)
-                        del self._watching[host]
-                        closing = Closing(CloseCode.UNENROLLED, "this host's enrollment was removed or made again")
-                    case _:
-                        continue
+                closing = self._enrollment_end(host, token)
+                if closing is None:
+                    continue
+                if closing.code == CloseCode.UNENROLLED:
+                    self._reports.withdrawn(host, epoch)
+                    del self._watching[host]
+                elif held is None:
+                    with unit("host.enrollment", self._record, begun(self._clock)):
+                        annotate(host=host, epoch=epoch)
+                        fail(closing.reason)
                 if held is not None:
                     await held.channel.close(closing)
+
+    def _enrollment_end(self, host: HostName, token: Token) -> Closing | None:
+        match self._enrolled(host):
+            case UnreadEnrollment(why=why):
+                return Closing(CloseCode.INTERNAL_ERROR, f"the hub cannot read this host's enrollment: {why}")
+            case now if now != token:
+                return Closing(CloseCode.UNENROLLED, "this host's enrollment was removed or made again")
+            case _:
+                return None
 
     async def close_all(self, closing: Closing) -> None:
         """End every connection with `closing`, as the hub ends, and any served from now on."""
