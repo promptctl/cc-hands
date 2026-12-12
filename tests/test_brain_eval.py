@@ -40,7 +40,7 @@ FRESH = {
 }
 
 
-def names(sessions: Sessions) -> list[str]:
+def names(sessions: Sessions, local_sessions: bool = True) -> list[str]:
     with tempfile.TemporaryDirectory() as home:
         turn = brain_door(
             sessions,
@@ -49,8 +49,9 @@ def names(sessions: Sessions) -> list[str]:
             Refocus(sessions, Home(Path(home)), lambda _entry: None),
             lambda: None,
             Switches(Player(lambda _entry: None)),
+            local_sessions=local_sessions,
         )
-        return [served.tool.name for served in turn.serve(every_act(sessions, Home(Path(home))))]
+        return [served.tool.name for served in turn.serve(every_act(sessions, Home(Path(home)), local_sessions=local_sessions))]
 
 
 def test_the_tail_names_each_session_by_name_state_and_mode_with_the_id_for_the_tools_and_says_it_is_current() -> None:
@@ -68,12 +69,13 @@ def test_the_tail_with_nothing_running_says_so() -> None:
     )
 
 
-def test_the_prompt_names_no_tool_the_daemon_does_not_give() -> None:
+@pytest.mark.parametrize("local_sessions", [True, False])
+def test_the_prompt_names_no_tool_the_daemon_does_not_give(local_sessions: bool) -> None:
     # The rule in brain_instruction: a prompt that asks for a tool before it exists gets that tool paraphrased.
     # Every tool is snake_case, so every snake_case name in the prompt is a tool, bar the code names it quotes as ones never to say.
     quoted_code_names = {"parse_date", "test_invoice_total"}
-    given = set(names(new_sessions(clock=VirtualClock())))
-    prompt = brain_instruction(Path("/home/hands/audit"), Path("/home/hands/brain"), "hands", None)
+    given = set(names(new_sessions(clock=VirtualClock()), local_sessions))
+    prompt = brain_instruction(Path("/home/hands/audit"), Path("/home/hands/brain"), "hands", None, local_sessions=local_sessions)
     named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", prompt)) - quoted_code_names
     assert named, "the prompt names no tool at all"
     assert named <= given, f"the prompt names {sorted(named - given)}, which the daemon does not give"

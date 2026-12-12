@@ -303,7 +303,7 @@ async def mind(
                 Launch(
                     station,
                     llm.account,
-                    brain_instruction(log, llm.config_dir, hands, config.personality),
+                    brain_instruction(log, llm.config_dir, hands, config.personality, local_sessions=any(each.tool.name == "focus_session" for each in served)),
                     server.config(),
                     talk,
                     llm.brain,
@@ -562,7 +562,7 @@ async def run(
                     switches,
                     local_sessions=hearing is not None,
                 ),
-                lambda: as_sent(sessions, home),
+                (lambda: as_sent(sessions, home)) if hearing is not None else (lambda: "[hands] This hub uses enrolled hosts for session reports. Use session_overview for their current standing."),
                 lambda: front_now(screen, terminals, processes, sessions, environment),
                 lambda: floor_control.modality,
                 lambda: floor_control.opened,
