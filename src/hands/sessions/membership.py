@@ -36,9 +36,11 @@ def record_hook(processes: Processes, home: Home, event: str, heard: Membership,
         case "MessageDisplay":
             # Displayed text joins no session (hands.sessions.hooks.parse_display): one hands has not heard of is joined
             # by its next hook of another kind, and what it displayed before then is behind.
-            pass
+            current = recorded_membership(home, heard.id)
+            if current is not None and current.pid != heard.pid:
+                raise Rejected(f"display from pid {heard.pid} arrived after session {heard.id} moved to pid {current.pid}")
         case _:
-            match holder(processes, home, heard.pid):
+            match _holder_for_hook(processes, home, heard):
                 case None:
                     # A session running before the plugin was installed, or before `/reload-plugins`, never fires its
                     # start hook, so its first hook of any kind is where it joins. The daemon reads this file for every
@@ -124,9 +126,16 @@ def running(record: Recorded, started: Mapping[int, float]) -> bool:
     return still_running(record.membership.pid, record.written_at, started)
 
 
-def holder(processes: Processes, home: Home, pid: int) -> Membership | None:
-    """The session the process holds, as its files say; None when no file written while it ran names it."""
-    return holders(*naming(processes, home, pid)).get(pid)
+def _holder_for_hook(processes: Processes, home: Home, heard: Membership) -> Membership | None:
+    """Only a Start can transfer a session from a process that still holds it."""
+    records, _ = recorded(home)
+    pids = {heard.pid}
+    pids.update(record.membership.pid for record in records if record.membership.id == heard.id)
+    owners = holders(records, processes.starts(pids))
+    for pid, member in owners.items():
+        if member.id == heard.id and pid != heard.pid:
+            raise Rejected(f"session {heard.id} belongs to pid {pid}, not the hook's pid {heard.pid}")
+    return owners.get(heard.pid)
 
 
 def naming(processes: Processes, home: Home, pid: int) -> tuple[list[Recorded], Mapping[int, float]]:

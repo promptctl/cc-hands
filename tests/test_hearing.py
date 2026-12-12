@@ -227,9 +227,11 @@ async def test_a_session_resumed_in_another_terminal_is_kept_as_its_first_proces
 ) -> None:
     home = Home(tmp_path)
     resumed = CLAUDE + 1
-    async with listening(home, sessions) as heard:
+    async with listening(home, sessions, processes=processes(Running(CLAUDE), Running(resumed))) as heard:
         await heard.hook(START)
         await heard.hook(START, pid=resumed)
+        await heard.hook(STOP)
+        assert read_membership(home, SID).pid == resumed
         await heard.hook(END)
     assert read_membership(home, SID).pid == resumed
     replacement = sessions.live_session(SID)
