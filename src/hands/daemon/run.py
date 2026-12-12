@@ -130,6 +130,7 @@ from hands.voice.player import Player
 from hands.voice.progress_instruction import EXPLAIN_INSTRUCTION, EXPLAIN_TIMEOUT_SECONDS
 from hands.voice.readback import identifier, spoken_name
 from hands.voice.refocus import Refocus
+from hands.voice.selection import ConversationSelections
 from hands.voice.speech import relay
 from hands.voice.summaries import SummaryStore
 from hands.voice.summarising import SUMMARIES_TIMEOUT_SECONDS, keep_summarising
@@ -486,6 +487,7 @@ async def run(
                 sessions,
                 registry.snapshot,
                 selected,
+                ConversationSelections(lambda: call_spans.reply_address().destination, floor_control.when_gone).current,
                 terminals,
                 processes,
                 children,

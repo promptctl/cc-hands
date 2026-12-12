@@ -67,7 +67,7 @@ from hands.sessions.child import Children
 from hands.sessions.focus import Unreadable, focused
 from hands.sessions.home import Home
 from hands.sessions.overlays import Overlays
-from hands.sessions.overview import ReadDetail, ReadHosts, overview, session_ref
+from hands.sessions.overview import ReadDetail, ReadHosts, session_ref
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.registry import Listing, Sessions
@@ -77,6 +77,7 @@ from hands.voice.modelswitch import OwnModel, chosen
 from hands.voice.narrator import HeldSummaries, TurnSummaries, delivery, set_to
 from hands.voice.offeredmodels import OfferedModel
 from hands.voice.readback import identifier, keyboard_readback, readback, spoken_mode, spoken_name
+from hands.voice.selection import Selection, follow_session_tool, session_overview_tool
 from hands.voice.speech import answer_readback, told
 from hands.voice.summaries import Sighted, SummaryStore, sighted
 from hands.voice.tool import Answer, Result, Tool, read_back, tool
@@ -113,6 +114,7 @@ def acts(
     sessions: Sessions,
     hosts: ReadHosts,
     read_detail: ReadDetail,
+    current_selection: Callable[[], Selection | None],
     terminals: Terminals,
     processes: Processes,
     children: Children,
@@ -141,7 +143,8 @@ def acts(
     """
     overlays = Overlays(home)
     return [
-        session_overview_tool(hosts),
+        session_overview_tool(hosts, current_selection),
+        follow_session_tool(read_detail, current_selection),
         session_detail_tool(read_detail),
         list_sessions_tool(sessions, terminals, processes, overlays, home, environment),
         *session_tools(sessions, store),
@@ -165,21 +168,6 @@ def acts(
         start_session_tool(sessions.clock, terminals, processes, home, record, environment, sessions.live_members),
         close_session_tool(processes, home, record, sessions),
     ]
-
-
-def session_overview_tool(hosts: ReadHosts) -> Tool[Result]:
-    async def session_overview(include_quiet: bool = False) -> Result:
-        """Find sessions waiting for the user on the hub and its enrolled hosts. Read this for an attention overview.
-
-        Lead with the sessions waiting now. For an offline host say when it was last heard from, and qualify any
-        waiting session there as last seen waiting. Give a short count of other sessions. Keep the host and session ID together; a remote ID alone cannot address a local tool.
-
-        Args:
-            include_quiet: Include all sessions for an inventory such as “what is running?”.
-        """
-        return overview(hosts(), include_quiet=include_quiet)
-
-    return tool(session_overview)
 
 
 def session_detail_tool(read: ReadDetail) -> Tool[Result]:
