@@ -12,6 +12,7 @@ from typing import override
 
 from pipecat.frames.frames import (
     DataFrame,
+    ErrorFrame,
     Frame,
     SystemFrame,
     TranscriptionFrame,
@@ -24,6 +25,14 @@ from pipecat.turns.user_stop import BaseUserTurnStopStrategy
 
 from hands.core.place import ClientCall, ReplyTo
 from hands.voice.clips import Clip
+
+
+@dataclass(kw_only=True)
+class TurnFailed(ErrorFrame):
+    """Failure of a specific request. Its spoken explanation belongs to the same destination."""
+
+    reply_to: ReplyTo | None
+    turn_id: str | None = None
 
 
 @dataclass(kw_only=True)

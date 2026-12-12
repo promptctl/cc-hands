@@ -50,6 +50,7 @@ from hands.voice.turnstop import (
     ClipSent,
     GateTurnOpened,
     SpeechHeard,
+    TurnFailed,
     TurnOpened,
     TurnResolved,
     TurnUnheard,
@@ -464,7 +465,9 @@ class ClipOwner(FrameProcessor):
             # [LAW:no-silent-failure] a failed transcription is heard: the pipeline says an ErrorFrame from here aloud.
             why = f"nothing after {seconds:g} s" if bound.expired() else f"{type(error).__name__}: {error}"
             self._out.put_nowait(
-                ErrorFrame(error=f"Clip {clip.number} could not be transcribed: {why}", exception=error)
+                TurnFailed(
+                    error=f"Clip {clip.number} could not be transcribed: {why}", exception=error, reply_to=clip.reply_to
+                )
             )
             facts["transcript"] = "failed"
             return ()

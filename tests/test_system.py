@@ -17,6 +17,7 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.utils.errors import ErrorCategory
 
 from hands.clock import SYSTEM
+from hands.core.place import ClientCall
 from hands.core.runningon import LaunchedOn, RunningOn
 from hands.core.spoken import spoken
 from hands.core.stopfailure import LoginExpired
@@ -58,7 +59,7 @@ from hands.voice.system import (
     system_text,
     told,
 )
-from hands.voice.turnstop import TurnResolved, Words
+from hands.voice.turnstop import TurnFailed, TurnResolved, Words
 
 BUILT_IN = Devices(input="MacBook Pro Microphone", output="MacBook Pro Speakers")
 DEAF = Devices(input=None, output="Mac mini Speakers")
@@ -287,6 +288,25 @@ def test_an_error_is_told_by_the_processor_that_raised_it() -> None:
     assert services.alarm(ErrorFrame("device gone", processor=services.transport)) == Unrouted(
         str(services.transport), "device gone"
     )
+
+
+async def test_a_turn_failure_is_only_announced_to_its_originating_call() -> None:
+    services, speaker = Services(), Recorder()
+    posted: list[str] = []
+
+    async def notify(text: str) -> bool:
+        posted.append(text)
+        return True
+
+    channel = SystemChannel(speaker, speaker, notify, lambda _: None, VirtualClock())
+    calls = [ClientCall("A", "one"), ClientCall("B", "two")]
+    for call in calls:
+        problem = TurnFailed(error="failed to transcribe", processor=services.stt, reply_to=call)
+        await channel.sound(alarm(problem, stt=services.stt, llm=services.llm, tts=services.tts))
+    assert [f.reply_to for f in speaker.frames if isinstance(f, LineFrame)] == calls
+    await speaker.set_usable(False)
+    await channel.sound(Say(ModelUnreachable(), calls[0], "turn"))
+    assert posted == []
 
 
 class Recorder(Lines):

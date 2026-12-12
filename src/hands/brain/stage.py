@@ -106,7 +106,7 @@ from hands.voice.speech import Aloud, Narrated, brain_asks, brain_refused
 from hands.voice.system import system_text
 from hands.voice.tool import Answer, Result, Tool, said_back
 from hands.voice.trigger import Trigger
-from hands.voice.turnstop import ClipDiscarded
+from hands.voice.turnstop import ClipDiscarded, TurnFailed
 from hands.voice.utterance import Resumed, Utterance, Uttered, Uttering, uttering
 
 
@@ -822,7 +822,9 @@ class BrainStage(FrameProcessor):
             # [LAW:single-enforcer] a failure is spoken as the turn's words are (`_heard`): never for a turn nobody asked
             # under do not disturb. It is the turn's event's either way.
             if await self._heard(turn):
-                await self.push_error(failed)  # (untyped in Pipecat)
+                await self.push_error_frame(
+                    TurnFailed(error=failed, reply_to=turn.reply_to, turn_id=turn.span.traceparent)
+                )
             return failed
         elif failure is not None:
             # [LAW:no-silent-failure] said as an error from the model's stage, which the system channel words. No category:
@@ -831,7 +833,14 @@ class BrainStage(FrameProcessor):
             fail(failure.error)
             await self._say_fallback(turn, fallback)
             if await self._heard(turn):
-                await self.push_error(failure.error, exception=ModelFault(failure.fact))  # (untyped in Pipecat)
+                await self.push_error_frame(
+                    TurnFailed(
+                        error=failure.error,
+                        exception=ModelFault(failure.fact),
+                        reply_to=turn.reply_to,
+                        turn_id=turn.span.traceparent,
+                    )
+                )
             return failure.error
         match stopped and not turn.held_reply:
             case True:
