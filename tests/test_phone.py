@@ -446,11 +446,12 @@ async def test_a_press_and_release_with_no_audio_between_them_are_answered_unope
             silence_message(960),
         ]:
             call.page.send(said)
-        await call.until(lambda: len(call.page.told) == 3)
+        await call.until(lambda: len(call.page.told) >= 4)
     assert [json.loads(cast(str, told)) for told in call.page.told] == [
         {"kind": "unopened", "press": 1, "reason": "unheard", "why": UNHEARD},
         {"kind": "opened", "press": 2, "clip": 1},
         {"kind": "milestone", "milestone": "released", "clip": 1},
+        {"kind": "milestone", "milestone": "no words", "clip": 1},
     ]
 
 
