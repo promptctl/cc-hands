@@ -3448,7 +3448,7 @@ async def test_confirming_the_readback_sends_one_prompt_and_one_receipt_to_its_c
             assert "check the build" in str(proposal["says"])
             heard = spoken_text(str(proposal["says"])).text
             assert "letters https colon slash slash letters example dot letters com slash letters a" in heard
-            assert "line break then read begin spelling, letters src slash letters a dot letters py" in heard
+            assert "line break letters then, end spelling read begin spelling, letters src slash letters a dot letters py" in heard
             assert "studio" in heard
             assert "error" in await receipt.body()
         _ = rig.request(answering(name, proposal))

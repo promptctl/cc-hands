@@ -263,24 +263,25 @@ _CLOSES = {")": "(", "]": "["}
 def for_confirmation(text: str) -> str:
     """Say the contents of an action before a listener authorizes it, including syntax a speech engine skips."""
     words: list[str] = []
-    for match in re.finditer(r" +|\s|\S+", text):
+    for match in re.finditer(r" +|[^ ]+", text):
         token = match.group()
         if token.startswith(" "):
             if token != " " or match.start() == 0 or match.end() == len(text):
-                words.append(counted(len(token), "space"))
-        elif token == "\n":
-            words.append("line break")
-        elif token.isascii() and token.isalpha() and (token.islower() or token.istitle()):
+                words.append(f"begin spelling, {counted(len(token), 'space')}, end spelling")
+        elif token.isascii() and token.isalpha() and token.islower() and token != "begin":
             words.append(token)
         else:
             # Keep each written token together. Within it, distinguish a literal word like
             # "dash" from the punctuation and preserve case in identifiers such as fooBar.
             parts: list[str] = []
-            for part in re.findall(r"[a-z]+|.", token, re.DOTALL):
+            for segment in re.finditer(r"[a-z]+|.", token, re.DOTALL):
+                part = segment.group()
                 if part.isascii() and part.islower():
                     parts.append(f"letters {part}")
                 elif part.isascii() and part.isupper():
                     parts.append(f"capital {part}")
+                elif part == "\n":
+                    parts.append("line break")
                 else:
                     parts.append(_MARKS.get(part) or unicodedata.name(part, f"Unicode {ord(part):04X}").lower())
             words.append(f"begin spelling, {' '.join(parts)}, end spelling")

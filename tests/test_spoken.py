@@ -39,6 +39,11 @@ FIXTURE = Path(__file__).parent / "fixtures" / "session.jsonl"
         ("Keep fooBar", "Keep foo Bar"),
         ("Type -dash", "Type dash-"),
         ("Keep a space ", "Keep a space"),
+        ("north\nsouth", "north line break south"),
+        ("old  name", "old two spaces name"),
+        ("north\nsouth", "north \n south"),
+        ("keep it", "keep IT"),
+        ("begin spelling, two spaces, end spelling", "  "),
     ],
 )
 def test_confirmations_distinguish_written_syntax(joined: str, separated: str) -> None:
