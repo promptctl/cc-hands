@@ -45,6 +45,13 @@ def session_name(transcript: Path) -> str | None:
 
 
 @dataclass(frozen=True)
+class TranscriptEnd:
+    """Which transcript and how many bytes the Stop hook observed before its record was queued."""
+    file_id: str
+    size: int
+
+
+@dataclass(frozen=True)
 class Held:
     """The newest name a session was given, None before it has one, and how far into its transcript that was read: to
     the end of its last whole record, so a name set after is in a record past `through`."""
@@ -54,10 +61,10 @@ class Held:
     file_id: str | None = None
 
 
-def held_name(transcript: Path, *, require_file: bool = False) -> Held:
+def held_name(transcript: Path, *, require_file: bool = False, end: TranscriptEnd | None = None) -> Held:
     """As `session_name`, with how far the transcript was read to say it."""
     titles = Titles()
-    match titles.name(transcript, require_file=require_file):
+    match titles.name(transcript, require_file=require_file, end=end):
         case NameRead(name=name, unread=()):
             return Held(name, titles.through(transcript), titles.file_id if require_file else None)
         case NameRead(unread=unread):
@@ -96,18 +103,20 @@ class Titles:
         """How far the transcript has been read: to the end of its last whole record."""
         return self._titled.get(transcript, _Titled(0, None)).read
 
-    def name(self, transcript: Path, *, require_file: bool = False) -> NameRead:
+    def name(self, transcript: Path, *, require_file: bool = False, end: TranscriptEnd | None = None) -> NameRead:
         """As `session_name`, with each name record that cannot be read said once, in the read that goes past it."""
         titled = self._titled.get(transcript, _Titled(0, None))
         try:
             with transcript.open("rb") as file:
-                if require_file:
+                if require_file or end is not None:
                     info = os.fstat(file.fileno())
                     self.file_id = f"{info.st_dev}:{info.st_ino}"
+                    if end is not None and (end.file_id != self.file_id or not 0 <= end.size <= info.st_size):
+                        return NameRead(None, ("the stopped session transcript was replaced or truncated",))
                 # A transcript shorter than what was read of it was rewritten, and is read again from its start.
                 titled = titled if file.seek(0, os.SEEK_END) >= titled.read else _Titled(0, None)
                 file.seek(titled.read)
-                raw = file.read()
+                raw = file.read() if end is None else file.read(end.size - titled.read)
         except FileNotFoundError:
             if require_file:
                 return NameRead(None, ("the session transcript is missing",))

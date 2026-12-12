@@ -18,6 +18,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from hands.sessions.transcript import TranscriptEnd
 from hands.core.session import SessionId
 from hands.sessions.appended import Position
 from hands.sessions.files import replace_whole
@@ -117,6 +118,7 @@ class Heard:
     title: TitleTaken | None
     hook: Payload
     incarnation: str | None = None
+    at_stop: TranscriptEnd | None = None
 
 
 @dataclass(frozen=True)
@@ -145,6 +147,8 @@ def parse_record(spool: Path, line: bytes) -> Spooled:
             address = record.optional_text(FRITTER)
             reply = record.optional_text(REPLY)
             taken = record.fields.get(TITLE_TAKEN)
+            at_stop = record.fields.get("at_stop")
+            end = Payload.of(at_stop, "the stopped transcript") if at_stop is not None else None
             return Heard(
                 pid=parse_pid(record.integer(PID)),
                 fritter=Path(address) if address else None,
@@ -152,6 +156,7 @@ def parse_record(spool: Path, line: bytes) -> Spooled:
                 title=None if taken is None else _title_taken(Payload.of(taken, f"a record's {TITLE_TAKEN}")),
                 hook=Payload(record.mapping(HOOK)),
                 incarnation=record.optional_text("incarnation"),
+                at_stop=TranscriptEnd(end.text("file_id"), end.integer("size")) if end is not None else None,
             )
 
 

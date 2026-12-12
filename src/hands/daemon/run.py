@@ -85,7 +85,7 @@ from hands.sessions.hostlistener import Listener
 from hands.sessions.hostregistry import HostRegistry
 from hands.sessions.hostreport import CloseCode, Closing, failed
 from hands.sessions.liveness import SWEEP_SECONDS, sweep
-from hands.sessions.names import Names
+from hands.sessions.names import Names, SessionNames
 from hands.sessions.overlays import Overlays
 from hands.sessions.overview import ReadDetail, selected_reader
 from hands.sessions.payload import Rejected
@@ -403,9 +403,9 @@ async def run(
         # What each turn changed in the repository it ran in, which no transcript record need name.
         deltas = Deltas(record, environment, children)
         # Before the hooks are served: a turn that finishes while the models load is named once they have.
-        names = Names(home.spool)
         # Set by the registry as it changes: the hub's own host reports how its sessions stand then.
         changed = asyncio.Event()
+        names = SessionNames(home.spool, clock, lambda sid: sessions.live_session(sid), changed.set)
         sessions = Sessions(
             clock=clock,
             record=record,

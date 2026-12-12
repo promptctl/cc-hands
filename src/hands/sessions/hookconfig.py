@@ -185,7 +185,7 @@ rest=${payload#*\"hook_event_name\":\"}
 event=${rest%%\"*}
 [ -d "$spool" ] || mkdir -p "$spool"
 events=$spool/$session@events@
-offer=$spool/$session@title@
+offer=
 
 # A resumed or replaced process gets a new naming incarnation even when its session id and PID are reused.
 # Compaction in the same process preserves its staged title. A first live Stop can enroll an already-running session.
@@ -209,7 +209,25 @@ incarnation=
 if [ -f "$marker" ]; then IFS= read -r incarnation <"$marker"; fi
 case $incarnation in ''|*[!A-Za-z0-9]*) incarnation= ;; esac
 guarded=$spool/$session.$PPID.$incarnation@title@
-if [ -n "$incarnation" ] && [ -f "$guarded" ]; then offer=$guarded; fi
+ended=$spool/.$session.$PPID.$incarnation.ended
+if [ -n "$incarnation" ]; then
+    if [ "$event" = SessionEnd ]; then : >"$ended"; fi
+    if [ ! -f "$ended" ]; then offer=$guarded; fi
+fi
+# Capture the original file and offset without scanning the transcript in the calling session.
+# Record them together so a queued Stop can never adopt a /rename written after it.
+at_stop=
+if [ "$event" = Stop ] && [ -n "$incarnation" ] && [ ! -f "$ended" ]; then
+    rest=${payload#*\"transcript_path\":\"}
+    transcript=${rest%%\"*}
+    if [ -f "$transcript" ]; then
+        observed=$(stat -f '%d:%i:%z' "$transcript" 2>/dev/null) || observed=$(stat -c '%d:%i:%s' "$transcript")
+        case $observed in
+            ''|*[!0-9:]*) ;;
+            *:*:*) at_stop="\"at_stop\":{\"file_id\":\"${observed%:*}\",\"size\":${observed##*:}}," ;;
+        esac
+    fi
+fi
 
 # One record, appended whole: staged with a newline either side, then copied under an exclusive lock on the file, so
 # two hooks' writes never interleave (sh and cat write 4 KB at a time). The newline before it ends any line a killed
@@ -256,7 +274,7 @@ UserPromptSubmit)
 	# then: the user's /rename, which outranks the older decision. Claude Code writes a session's title again as it goes
 	# on, so a title record alone is no rename. Held back too where the transcript cannot be read to say. What came of
 	# it, and why, is in the record.
-	if mv "$offer" "$taking"; then
+	if [ -n "$offer" ] && mv "$offer" "$taking"; then
 		{ IFS= read -r since; IFS= read -r against; IFS= read -r offered; IFS= read -r decision; IFS= read -r file_id; } <"$taking"
 		rest=${payload#*\"transcript_path\":\"}
 		transcript=${rest%%\"*}
@@ -311,7 +329,7 @@ esac
 # The claude process is this script's parent: Claude Code spawns sh itself.
 scope=
 [ -z "$incarnation" ] || scope="\"incarnation\":\"$incarnation\","
-append "{${scope}\"@pid@\":$PPID,\"@fritter@\":$fritter,\"@reply@\":$reply,\"@title_taken@\":$taken,\"@hook@\":$payload}"
+append "{${scope}${at_stop}\"@pid@\":$PPID,\"@fritter@\":$fritter,\"@reply@\":$reply,\"@title_taken@\":$taken,\"@hook@\":$payload}"
 recorded=$?
 told=
 if [ $recorded -eq 0 ]; then
@@ -330,7 +348,14 @@ SessionStart)
 	# Every file @days@ days unwritten goes, read by hands or not, so a machine where hands never runs keeps no session's
 	# events past a week of its going quiet (hands.sessions.spool.KEPT_DAYS); but the files a hands locks as it hears,
 	# which it may hold longer.
-	find "$spool" -mindepth 1 ! -name @hearing@ ! -name @asking@ -mtime +@days@ -delete
+	# A live process can remain idle for weeks. Its title, incarnation and end marker outlive the sweep.
+    find "$spool" -mindepth 1 -mtime +@days@ \( -name '.*.naming' -o -name '.*.ended' -o -name '*.*.*@title@' \) -exec sh -c '
+        for file do
+            base=${file##*/}; base=${base#.}; tail=${base#*.}; pid=${tail%%.*}
+            case $pid in ""|*[!0-9]*) ;; *) if kill -0 "$pid" 2>/dev/null; then continue; fi ;; esac
+            rm -f "$file"
+        done' sh {} +
+    find "$spool" -mindepth 1 ! -name @hearing@ ! -name @asking@ ! -name '.*.naming' ! -name '.*.ended' ! -name '*.*.*@title@' -mtime +@days@ -delete
 	;;
 UserPromptSubmit)
 	if [ -n "$told" ]; then

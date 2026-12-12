@@ -13,10 +13,8 @@ from hands.clock import Clock
 from hands.core.session import Membership, Session, SessionId
 from hands.sessions.audit import Record
 from hands.sessions.channel import Ended, HostEnd
-from hands.sessions.names import Due, Finished, Names, name_output
+from hands.sessions.names import Finished, SessionNames
 from hands.sessions.payload import Payload, Rejected
-from hands.sessions.spool import TITLE, offer_title
-from hands.sessions.transcript import Held, held_name
 from hands.sessions.wide import annotate
 from hands.voice.naming import CLOSING_SHOWN, NAME_TIMEOUT_SECONDS, AskName, NameContext, judge_name
 from hands.voice.summary import Summariser, SummaryFailed
@@ -33,37 +31,22 @@ class Sender(Protocol):
     def send(self, frame: str) -> Awaitable[None]: ...
 
 
-class HostNames(Names):
+class HostNames(SessionNames):
     def __init__(
         self, spool: Path, clock: Clock, live: Callable[[SessionId], Session | None],
         peers: Callable[[], Sequence[Membership]], changed: Callable[[], None], record: Record,
     ) -> None:
-        super().__init__(spool)
-        self.clock = clock
-        self.live = live
+        super().__init__(spool, clock, live, changed)
         self.peers = peers
-        self.changed = changed
         self.record = record
         self.scope: str | None = None
         self.turns: dict[SessionId, Finished] = {}
         self.wake = asyncio.Event()
         self.request: tuple[str, asyncio.Future[str | None]] | None = None
 
-    def owns(self, turn: Finished) -> bool:
-        member = turn.membership
-        current = self.live(member.id)
-        if (current is None or current.membership != member or current.generation != turn.generation
-            or not turn.incarnation or not re.fullmatch(r"[a-zA-Z0-9]{8}", turn.incarnation)):
-            return False
-        try:
-            marker = self._spool / f".{member.id}.{member.pid}.naming"
-            return marker.read_text().strip() == turn.incarnation
-        except OSError:
-            return False
-
     @override
     def finished(self, turn: Finished) -> None:
-        if self.scope is None or not self.owns(turn):
+        if self.scope is None or turn.at_stop is None or not self.owns(turn):
             annotate(unnamed=turn.membership.id, reason="no negotiated naming link or live hook incarnation")
             return
         if len(self.turns) >= 64 and turn.membership.id not in self.turns:
@@ -73,31 +56,8 @@ class HostNames(Names):
         self.wake.set()
 
     @override
-    def pending(self, session: SessionId) -> Due | None:
-        due = super().pending(session)
-        if due is not None and due.owner is not None and not self.owns(due.owner):
-            del self._due[session]
-            return None
-        return due
-
-    @override
-    def stage(self, turn: Finished, name: str, against: Held) -> bool:
-        if turn.membership.id in self.turns or not self.owns(turn) or self.scope is None or against.file_id is None:
-            return False
-        member = turn.membership
-        try:
-            latest = held_name(member.transcript, require_file=True)
-        except Rejected:
-            return False
-        if latest.file_id != against.file_id or latest.name != against.name or latest.through < against.through:
-            return False
-        decision = self.clock.token(16)
-        guarded = self._spool / f"{member.id}.{member.pid}.{turn.incarnation}{TITLE}"
-        offer_title(self._spool, member.id, name_output(name), against.name, against.through,
-                    guarded=guarded, decision=decision, file_id=against.file_id)
-        self._due[member.id] = Due(name, against.name, against.through, turn, decision)
-        self.changed()
-        return True
+    def eligible(self, turn: Finished) -> bool:
+        return self.scope is not None and turn.membership.id not in self.turns and self.owns(turn)
 
     def answer(self, fields: Payload) -> None:
         if fields.text("scope") != self.scope or self.request is None:

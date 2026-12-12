@@ -9,13 +9,14 @@ import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Protocol
 
 from hands.clock import Clock
 from hands.core.session import Membership
 from hands.sessions.audit import Record
 from hands.sessions.names import Finished, Names
 from hands.sessions.payload import Rejected
-from hands.sessions.transcript import held_name, session_name
+from hands.sessions.transcript import Held, held_name, session_name
 from hands.sessions.wide import annotate, begun, fail, unit
 from hands.voice.summary import Summariser, SummaryFailed
 
@@ -91,6 +92,10 @@ class NameContext:
 type AskName = Callable[[NameContext], Awaitable[str]]
 
 
+class Stages(Protocol):
+    def stage(self, turn: Finished, name: str, against: Held) -> Awaitable[bool]: ...
+
+
 async def judge(
     clock: Clock, turn: Finished, names: Names, live: Sequence[Membership], name: Summariser, record: Record
 ) -> None:
@@ -102,6 +107,7 @@ async def judge_name(
     *, require_file: bool = False,
 ) -> None:
     """The owning host holds the title baseline. Only the naming context is given to the judge."""
+    require_file = require_file or turn.incarnation is not None
     session = turn.membership.id
     others = [other for other in live if other.cwd == turn.membership.cwd and other.id != session]
     # [LAW:nothing-unseen] `judged` says what came of it: `renamed` decided a new name, given at the session's next
@@ -111,7 +117,7 @@ async def judge_name(
         annotate(session=session)
         try:
             own, held = await asyncio.to_thread(
-                lambda: (held_name(turn.membership.transcript, require_file=require_file), [session_name(each.transcript) for each in others])
+                lambda: (held_name(turn.membership.transcript, require_file=require_file, end=turn.at_stop if require_file else None), [session_name(each.transcript) for each in others])
             )
         except Rejected as error:
             # [LAW:no-silent-failure] names hands cannot read cannot be judged against; the session keeps its own.
@@ -143,7 +149,14 @@ async def judge_name(
         if decided == before:
             annotate(judged=Judged.KEPT)
             return
-        if names.stage(turn, decided, own):
+        owner: Stages = names
+        try:
+            staged = await owner.stage(turn, decided, own)
+        except OSError as error:
+            annotate(judged=Judged.FAILED)
+            fail(f"the host could not stage the title: {error}")
+            return
+        if staged:
             annotate(judged=Judged.RENAMED)
         else:
             annotate(judged=Judged.KEPT, reason="the session or its title changed during naming")

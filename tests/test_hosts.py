@@ -111,6 +111,7 @@ from hands.sessions.hostreport import (
 )
 from hands.sessions.membership import write_membership
 from hands.sessions.names import Unnamed
+from hands.sessions.transcript import TranscriptEnd
 from hands.sessions.hostnaming import HostNames
 from hands.sessions.overview import selected_reader, session_ref
 from hands.sessions.payload import Payload, Rejected
@@ -409,7 +410,11 @@ class Peer:
         }
         marker = self.home.spool / f".{membership.id}.{membership.pid}.naming"
         incarnation = marker.read_text().strip() if marker.is_file() else None
-        await self.hearing.live(spool.Heard(parse_pid(membership.pid), None, reply, None, Payload(body), incarnation), FILED_AT)
+        end = None
+        if event == "Stop" and membership.transcript.is_file():
+            stat = membership.transcript.stat()
+            end = TranscriptEnd(f"{stat.st_dev}:{stat.st_ino}", stat.st_size)
+        await self.hearing.live(spool.Heard(parse_pid(membership.pid), None, reply, None, Payload(body), incarnation, end), FILED_AT)
 
     async def started(self, session: SessionId, n: int) -> Membership:
         membership = self.joined(session, n)
@@ -492,7 +497,7 @@ async def test_a_naming_decision_returns_only_to_the_host_that_reported_the_fini
 
 
 async def test_late_naming_decisions_respect_rename_replacement_and_disconnect(tmp_path: Path) -> None:
-    for change in ("rename", "replace", "disconnect"):
+    for change in ("rename", "replace", "disconnect", "unwritable"):
         clock = VirtualClock()
         hub = Hub(tmp_path / change / "hub", clock, naming=True)
         host = peer(tmp_path / change / "host", clock, naming=True)
@@ -529,13 +534,79 @@ async def test_late_naming_decisions_respect_rename_replacement_and_disconnect(t
             else:
                 if change == "rename":
                     _ = member.transcript.write_text('{"type":"custom-title","customTitle":"mine"}\n')
+                elif change == "unwritable":
+                    (host.home.spool / f"{member.id}.{member.pid}.aBcDeFgH.title").mkdir()
                 else:
                     _ = marker.write_text("newToken")
                     _ = await host.hooked(member, "SessionStart", source="resume")
                 reply.set_result("Old suggestion")
                 await judged
-        assert not list(host.home.spool.glob("*.title"))
+                assert FIRST in hub.heard.standing(A) and not hub.heard.losses
+        assert not any(path.is_file() for path in host.home.spool.glob("*.title"))
         assert host.reporter.standing()[FIRST].name != "Old suggestion"
+
+
+async def test_an_older_hub_keeps_receiving_reported_sessions_without_any_naming_requests(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    host = peer(tmp_path / "host", clock, naming=True)
+    member = await host.started(FIRST, 1)
+    host.home.spool.mkdir(exist_ok=True)
+    _ = (host.home.spool / f".{FIRST}.{member.pid}.naming").write_text("aBcDeFgH")
+    _ = member.transcript.write_text("")
+    async with running(hub, reporting(hub, host, A, hub.enroll(A))):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        _ = await host.hooked(member, "Stop", last_assistant_message="Finished", stop_hook_active=False,
+                              prompt_id="turn", permission_mode="default")
+        assert host.names is not None and host.names.scope is None and not host.names.turns
+        _ = await host.started(SECOND, 2)
+        await hub.heard.until(lambda: SECOND in hub.heard.standing(A))
+        assert not list(host.home.spool.glob("*.title"))
+
+
+async def test_a_queued_stop_cannot_adopt_a_user_rename_as_its_original_baseline(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock, naming=True)
+    host = peer(tmp_path / "host", clock, naming=True)
+    first = await host.started(FIRST, 1)
+    second = await host.started(SECOND, 2)
+    host.home.spool.mkdir(exist_ok=True)
+    for member in (first, second):
+        _ = (host.home.spool / f".{member.id}.{member.pid}.naming").write_text("aBcDeFgH")
+        _ = member.transcript.write_text("")
+    asked: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    resume: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    finished: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    contexts: list[str] = []
+
+    async def name(context: str) -> str:
+        contexts.append(context)
+        if len(contexts) == 1:
+            asked.set_result(None)
+            return await resume
+        return "Stale suggestion"
+
+    def record(entry: Entry) -> None:
+        host.recorded.append(entry)
+        if isinstance(entry, WideEvent) and entry.event == "name.judged" and entry.facts.get("session") == SECOND:
+            finished.set_result(None)
+
+    assert host.names is not None
+    host.names.record = record
+    hub.listener.name = name
+    async with running(hub, reporting(hub, host, A, hub.enroll(A))):
+        await hub.heard.until(lambda: SECOND in hub.heard.standing(A))
+        for member, prompt in ((first, "first"), (second, "second")):
+            _ = await host.hooked(member, "Stop", last_assistant_message=prompt, stop_hook_active=False,
+                                  prompt_id=prompt, permission_mode="default")
+            if member == first:
+                await asked
+        _ = second.transcript.write_text('{"type":"custom-title","customTitle":"User chose this"}\n')
+        resume.set_result("First work")
+        await finished
+        assert "User chose this" not in contexts[-1]
+        assert host.reporter.standing()[SECOND].name == "User chose this"
+        assert not list(host.home.spool.glob(f"{SECOND}.*.title"))
 
 
 async def test_each_hosts_sessions_reach_the_hub_as_that_hosts_the_hubs_own_among_them(tmp_path: Path) -> None:

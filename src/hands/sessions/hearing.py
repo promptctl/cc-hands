@@ -178,7 +178,7 @@ class Hearing:
                         annotate(stop=held)
                         live = self._sessions.live_session(stopped.session)
                         if stopped.closing is not None and live is not None and live.membership == named:
-                            self._names.finished(Finished(named, stopped.closing, heard.incarnation, live.generation))
+                            self._names.finished(Finished(named, stopped.closing, heard.incarnation, live.generation, heard.at_stop))
                     case Prompted() as prompted if heard.title is not None:
                         await self._names.taken(prompted.session, named.transcript, heard.title)
                     case _:
