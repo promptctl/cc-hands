@@ -59,7 +59,7 @@ class SendsRequests(Protocol):
     @property
     def detail_supported(self) -> bool: ...
 
-    async def request(self, frame: str) -> None: ...
+    def request(self, frame: str) -> Awaitable[None]: ...
 
 
 @runtime_checkable
@@ -68,6 +68,12 @@ class Directed(Protocol):
     def action_scope(self) -> str | None:
         """The negotiated action connection, or None on a peer that only reads and reports."""
         ...
+
+
+@runtime_checkable
+class Launches(Protocol):
+    @property
+    def launch_scope(self) -> str | None: ...
 
 
 class Ending:
@@ -95,12 +101,16 @@ class InProcess:
     """One connection inside this process, by its two ends: frames are received in the order they were sent, and either
     end's close is heard by the other."""
 
-    def __init__(self, *, detail_supported: bool = True, action_scope: str | None = None) -> None:
+    def __init__(
+        self, *, detail_supported: bool = True, action_scope: str | None = None, launch_supported: bool = False
+    ) -> None:
         requests: asyncio.Queue[str | Closed] = asyncio.Queue()
         frames: asyncio.Queue[str | Closed] = asyncio.Queue()
         self._ending = Ending()
-        self.host = _HostEnd(frames, requests, self._ending, action_scope)
-        self.hub = _HubEnd(frames, requests, self._ending, detail_supported or action_scope is not None, action_scope)
+        self.host = _HostEnd(frames, requests, self._ending, action_scope, launch_supported)
+        self.hub = _HubEnd(
+            frames, requests, self._ending, detail_supported or action_scope is not None, action_scope, launch_supported
+        )
 
     def drop(self, why: str) -> None:
         """End the connection with no close frame, as a network that fails between the two ends does: what was sent
@@ -115,8 +125,10 @@ class _HostEnd:
         requests: asyncio.Queue[str | Closed],
         ending: Ending,
         action_scope: str | None,
+        launch_supported: bool,
     ) -> None:
         self.action_scope = action_scope
+        self.launch_scope = action_scope if launch_supported else None
         self._incoming: Incoming[str | Closed] = requests
         self._requests = requests
         self._frames = frames
@@ -157,9 +169,11 @@ class _HubEnd:
         ending: Ending,
         detail_supported: bool,
         action_scope: str | None,
+        launch_supported: bool,
     ) -> None:
         self.detail_supported = detail_supported
         self.action_scope = action_scope
+        self.launch_scope = action_scope if launch_supported else None
         self._requests = requests
         self._frames = frames
         self._ending = ending

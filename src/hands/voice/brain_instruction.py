@@ -178,6 +178,9 @@ For a prompt, Escape, or a held permission decision, resolve the session and cal
 the proposal to this caller and hears their confirmation. Wait for that confirmation. Use session_action_receipt when
 they ask whether it happened. An uncertain receipt means it may have happened.
 
+When the user asks to start a session on a named host, call propose_host_start with the host, project and any model
+they specified. The named host resolves its directory. Hands asks this caller to confirm and returns its receipt.
+
 A terminal or directory on the hub belongs to the hub. Use the session's host tools for actions there. When the
 available tools cannot perform the requested action on that machine, tell the user plainly."""
 

@@ -12,9 +12,9 @@ from dataclasses import dataclass
 
 from hands.clock import Clock
 from hands.core.session import SessionId
-from hands.sessions import hostaction
+from hands.sessions import hostaction, hoststart
 from hands.sessions.audit import Record
-from hands.sessions.channel import Directed, Ended, HostEnd
+from hands.sessions.channel import Directed, Ended, HostEnd, Launches
 from hands.sessions.delivery import (
     Admitted,
     Attempt,
@@ -61,7 +61,14 @@ class Reported:
 class Reporter:
     """Tells a hub how each of one registry's sessions stands, on one connection at a time."""
 
-    def __init__(self, sessions: Sessions, changed: asyncio.Event, clock: Clock, period: float) -> None:
+    def __init__(
+        self,
+        sessions: Sessions,
+        changed: asyncio.Event,
+        clock: Clock,
+        period: float,
+        starter: hoststart.Starter | None = None,
+    ) -> None:
         self._sessions = sessions
         # Set by the registry as it changes (Sessions' `changed`): each is read again then.
         self._changed = changed
@@ -69,6 +76,7 @@ class Reporter:
         # How often they are read again with no change told: a session's name is its transcript's, which no change
         # to the registry says the setting of.
         self._period = period
+        self._starter = starter
 
     def standing(self) -> dict[SessionId, HostSession]:
         """Every live session as its host reports it now."""
@@ -81,7 +89,7 @@ class Reporter:
         """Report on `channel` until it ends."""
         sent: dict[SessionId, HostSession] = {}
         sending = asyncio.ensure_future(self._send(channel, sent))
-        ending = asyncio.ensure_future(listening(channel, self._read, self._act))
+        ending = asyncio.ensure_future(listening(channel, self._read, self._act, self._starter))
         try:
             await asyncio.wait({sending, ending}, return_when=asyncio.FIRST_COMPLETED)
             if sending.done() and not isinstance(sending.exception(), Ended):
@@ -128,13 +136,26 @@ async def listening(
     channel: HostEnd,
     read: Callable[[SessionId], Awaitable[Detail]],
     perform: Callable[[hostaction.Action], Coroutine[object, object, hostaction.Outcome]] | None = None,
+    starter: hoststart.Starter | None = None,
 ) -> Closed:
     actions = (
         hostaction.ReceivedActions(channel.action_scope, perform)
         if isinstance(channel, Directed) and channel.action_scope and perform is not None
         else None
     )
+
+    def perform_start(request: hoststart.Request) -> Coroutine[object, object, hoststart.Resolution | hoststart.Result]:
+        return request.perform(starter)
+
+    launches = (
+        hostaction.Received[hoststart.Request, hoststart.Resolution | hoststart.Result](
+            channel.launch_scope, perform_start, hoststart.NoStart, hoststart.PossibleStart
+        )
+        if isinstance(channel, Launches) and channel.launch_scope
+        else None
+    )
     delivering: set[asyncio.Future[hostaction.Outcome]] = set()
+    starting: set[asyncio.Future[hoststart.Resolution | hoststart.Result]] = set()
     tasks: set[asyncio.Task[None]] = set()
 
     async def answer(request: ReadRequest) -> None:
@@ -145,29 +166,38 @@ async def listening(
             # The hub has already settled this connection's pending reads.
             return
 
-    async def deliver(action: hostaction.Action, receipt: asyncio.Future[hostaction.Outcome]) -> None:
+    async def deliver[T](
+        encode: Callable[[T], str], receipt: asyncio.Future[T], pending: set[asyncio.Future[T]]
+    ) -> None:
         try:
-            await channel.send(action.answer(await receipt))
+            await channel.send(encode(await receipt))
         except Ended:
             return
         finally:
-            delivering.discard(receipt)
+            pending.discard(receipt)
 
     async with asyncio.TaskGroup() as group:
+
+        def send_once[T](
+            encode: Callable[[T], str], receipt: asyncio.Future[T], pending: set[asyncio.Future[T]]
+        ) -> str | None:
+            if receipt.done():
+                return encode(receipt.result())
+            if receipt not in pending:
+                pending.add(receipt)
+                delivery: Coroutine[object, object, None] = deliver(encode, receipt, pending)
+                _ = group.create_task(delivery)
+            return None
 
         def heard(frame: str) -> str | None:
             fields = Payload.parse(frame.encode())
             kind = fields.text("kind")
             if kind == "act" and actions is not None:
                 action = hostaction.Action.parse(fields)
-                receipt = actions.receive(action, group)
-                if receipt.done():
-                    return action.answer(receipt.result())
-                if receipt not in delivering:
-                    delivering.add(receipt)
-                    delivery: Coroutine[object, object, None] = deliver(action, receipt)
-                    _ = group.create_task(delivery)
-                return None
+                return send_once(action.answer, actions.receive(action, group), delivering)
+            if kind in ("resolve_project", "start_project") and launches is not None:
+                launch = hoststart.Request.parse(fields)
+                return send_once(launch.answer, launches.receive(launch, group), starting)
             if kind != "read_detail":
                 raise Rejected(
                     "this connection accepts only session detail requests"
@@ -190,7 +220,7 @@ async def listening(
             await channel.close(closing)
             return await channel.ended()
         finally:
-            for receipt in delivering:
+            for receipt in (*delivering, *starting):
                 _ = receipt.cancel()
             for task in tasks:
                 _ = task.cancel()

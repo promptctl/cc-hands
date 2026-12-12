@@ -66,7 +66,7 @@ from hands.daemon.starting import (
     keep_beating,
     start,
 )
-from hands.sessions import heartbeat, panes
+from hands.sessions import hoststart, heartbeat, panes
 from hands.sessions.attention import attention
 from hands.sessions.audit import Record
 from hands.sessions.authority import Uninterceptable
@@ -488,9 +488,11 @@ async def run(
             if hearing is not None:
                 # [LAW:no-ambient-temporal-coupling] once the first sweep has attached every session already running
                 # (`configured`), so the hub's own host's first snapshot holds them all.
+                starter = hoststart.on_host(home, clock, terminals, processes, record, environment, sessions.live_members)
+                reporter = Reporter(sessions, changed, clock, SWEEP_SECONDS, starter)
                 reporting = asyncio.create_task(
                     until_told(
-                        report_own(listener, Reporter(sessions, changed, clock, SWEEP_SECONDS), clock.uuid()),
+                        report_own(listener, reporter, clock.uuid()),
                         stop,
                         "the hub's own host's reports",
                     ),
@@ -518,6 +520,7 @@ async def run(
                 selected,
                 listener,
                 clock,
+                starts=listener,
             )
             tools = acts(
                 sessions,
@@ -679,7 +682,7 @@ async def hosts_told(
 async def report_own(listener: Listener, reporter: Reporter, action_scope: str | None = None) -> None:
     """The hub's own host reporting to the Listener in this process, as any host does over the network, until the hub
     ends the connection; whichever of the two raises ends the other."""
-    connection = InProcess(action_scope=action_scope)
+    connection = InProcess(action_scope=action_scope, launch_supported=True)
     async with asyncio.TaskGroup() as both:
         _ = both.create_task(listener.serve_own(connection.hub))
         _ = both.create_task(reporter.report(connection.host))

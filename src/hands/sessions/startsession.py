@@ -68,6 +68,17 @@ class NotStarted(Exception):
     cause."""
 
 
+class OpenUncertain(NotStarted):
+    """tmux did not answer whether a new window opened."""
+
+
+class WindowUnjoined(NotStarted):
+    def __init__(self, message: str, tmux_session: str, pane: str) -> None:
+        super().__init__(message)
+        self.tmux_session = tmux_session
+        self.pane = pane
+
+
 @dataclass(frozen=True)
 class Started:
     session: SessionId
@@ -117,7 +128,7 @@ async def start(
     # joined, and whether tmux's session was made for it.
     with wide.unit("session.start", record, wide.begun(clock)):
         wide.annotate(folder=folder, model=model, settings=SETTINGS)
-        where = _folder(folder)
+        where = project_folder(folder)
         terminal = as_from_a_terminal(environment)
         name = tmux_name(where)
         # [LAW:single-enforcer] the window runs `claude` as from a terminal outside any session whatever the tmux server
@@ -142,11 +153,14 @@ async def start(
                 raise NotStarted(f"hands starts a session in a tmux window, and none was opened: {reason}")
             case Unanswered(reason=reason):
                 # [LAW:no-silent-failure] a tmux that gave no answer may have opened the window all the same.
-                raise NotStarted(
+                raise OpenUncertain(
                     f"hands starts a session in a tmux window, and tmux did not say whether it opened one, so `claude` may be starting in tmux session {name} now: {reason}"
                 )
             case Opened() as window:
-                return await _started(home, clock, terminals, processes, members, where, name, window)
+                try:
+                    return await _started(home, clock, terminals, processes, members, where, name, window)
+                except NotStarted as error:
+                    raise WindowUnjoined(str(error), name, window.pane) from error
 
 
 async def _started(
@@ -170,7 +184,7 @@ async def _started(
     return Started(member.id, name, window.pane)
 
 
-def _folder(folder: Path) -> Path:
+def project_folder(folder: Path) -> Path:
     # [LAW:parse-dont-validate] the daemon's own working directory is no folder the user named.
     if not folder.expanduser().is_absolute():
         raise NotStarted(f"{folder} is no absolute folder, nor one from ~: give the folder's whole path")

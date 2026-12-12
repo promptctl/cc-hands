@@ -17,9 +17,9 @@ from typing import NewType, Protocol
 from hands.clock import Clock
 from hands.core.bearer import bears
 from hands.core.session import SessionId
-from hands.sessions import hostaction
+from hands.sessions import hostaction, hoststart
 from hands.sessions.audit import Record
-from hands.sessions.channel import Directed, Ended, HubEnd, SendsRequests
+from hands.sessions.channel import Directed, Ended, HubEnd, Launches, SendsRequests
 from hands.sessions.enrollment import CONNECTION_HEADER, Enrollment, NotEnrolled, Token, UnreadEnrollment
 from hands.sessions.hostdetail import MAX_READS, Detail, HostBusy, ReadRequest, answer_from
 from hands.sessions.hostreport import (
@@ -134,8 +134,12 @@ class _Open:
     issued: int = 0
     actions: dict[tuple[str, int, SessionId], asyncio.Future[hostaction.Outcome | None]] = field(default_factory=dict)
 
+    projects: dict[tuple[str, int], asyncio.Future[hoststart.Result | hoststart.Project | None]] = field(
+        default_factory=dict
+    )
+
     def end_requests(self) -> None:
-        for receipt in self.actions.values():
+        for receipt in (*self.actions.values(), *self.projects.values()):
             if not receipt.done():
                 receipt.set_result(None)
         for answer in self.pending.values():
@@ -293,6 +297,37 @@ class Listener:
             del held.actions[key]
         return hostaction.Outcome("possibly_written", "No receipt arrived. The action may have taken effect.")
 
+    async def resolve_at(self, host: HostName, name: str) -> hoststart.Target | hoststart.NoStart:
+        held = self._launch_link(host)
+        if held is None or not isinstance(held.channel, Launches) or not held.channel.launch_scope:
+            return hoststart.NoStart("That host is offline or its version cannot start sessions.")
+        scope = held.channel.launch_scope
+        result = await _project_request(self._clock, held, scope, name)
+        if (
+            isinstance(result, hoststart.Project)
+            and self._open.get(host) is held
+            and self.admitted_at(host, held.epoch)
+        ):
+            return hoststart.Target(host, held.epoch, scope, result)
+        if isinstance(result, hoststart.NoStart):
+            return result
+        return hoststart.NoStart("The host did not confirm the project on its current connection.")
+
+    async def start_at(self, target: hoststart.Target, model: str | None) -> hoststart.Result:
+        held = self._launch_link(target.host)
+        if held is None or held.epoch != target.epoch:
+            return hoststart.NoStart("The confirmed host connection ended. Select the project again.")
+        result = await _project_request(self._clock, held, target.scope, hoststart.OpenProject(target.project, model))
+        if isinstance(result, hoststart.Project):
+            return hoststart.PossibleStart("The host did not supply a launch receipt.")
+        return result
+
+    def _launch_link(self, host: HostName) -> _Open | None:
+        held = self._open.get(host)
+        if held is None or self._ending is not None or not self.admitted_at(host, held.epoch):
+            return None
+        return held
+
     async def keep_admitting(self, period: float) -> None:
         """Close each connection whose host is no longer enrolled on the token it was admitted on, a period at most after
         its enrollment was removed or made again, whether or not it is sending; until cancelled."""
@@ -409,6 +444,18 @@ class Listener:
                     if receipt is not None and not receipt.done():
                         receipt.set_result(outcome)
                     continue
+                if (
+                    fields.text("kind") == "project_receipt"
+                    and n > 0
+                    and isinstance(channel, Launches)
+                    and channel.launch_scope
+                ):
+                    project_key = hostaction.sequence(fields)
+                    launch_result = hoststart.receipt(fields)
+                    project_answer = held.projects.get(project_key)
+                    if project_answer is not None and not project_answer.done():
+                        project_answer.set_result(launch_result)
+                    continue
                 message = report_from(fields)
                 if n == 0 and not isinstance(message, HostSnapshot):
                     raise Rejected("a connection's first message is a snapshot")
@@ -443,3 +490,35 @@ def _said(message: HostMessage) -> dict[str, str | int | None]:
             return {"kind": "update", "session": session.id, "standing": standing_kind(session.standing)}
         case SessionEnded(session=session):
             return {"kind": "ended", "session": session}
+
+
+async def _project_request(
+    clock: Clock, held: _Open, scope: str, operation: str | hoststart.OpenProject
+) -> hoststart.Result | hoststart.Project:
+    channel = held.channel
+    if not isinstance(channel, SendsRequests) or not isinstance(channel, Launches) or channel.launch_scope != scope:
+        return hoststart.NoStart("The confirmed host connection is unavailable.")
+    if len(held.projects) >= hostaction.MAX_ACTIONS:
+        return hoststart.NoStart("This host is already handling its maximum number of project requests.")
+    held.issued += 1
+    request = hoststart.Request(scope, held.issued, operation)
+    key = scope, request.number
+    answer: asyncio.Future[hoststart.Result | hoststart.Project | None] = asyncio.get_running_loop().create_future()
+    held.projects[key] = answer
+    try:
+        async with clock.timeout(60.0):
+            await channel.request(request.frame())
+            result = await answer
+            if result is not None:
+                return result
+    except Ended:
+        return hoststart.NoStart("The connection ended before dispatch.")
+    except (TimeoutError, ConnectionError):
+        pass
+    finally:
+        del held.projects[key]
+    if isinstance(operation, str):
+        return hoststart.NoStart("The host did not answer the project lookup.")
+    return hoststart.PossibleStart(
+        "The host may have opened a window. No receipt arrived and the start has not been repeated."
+    )
