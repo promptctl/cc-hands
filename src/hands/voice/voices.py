@@ -283,7 +283,7 @@ class SaidInTTS(PocketTTSService):
                 )
                 await super()._push_tts_frames(said, *args, **kwargs)
                 if not said.will_be_spoken:
-                    await self.push_frame(SkippedLine(line))
+                    await self.push_frame(SkippedLine(line, self._reply_to))
 
     def __init__(
         self, clock: Clock, client: ClientVoice | None, *, settings: PocketTTSSettings, text_filters: list[SpokenForm]

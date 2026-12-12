@@ -28,7 +28,7 @@ from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from hands.core import playback
-from hands.core.place import ReplyTo
+from hands.core.place import ClientCall, ReplyAddress, ReplyTo
 from hands.core.playback import (
     Bookmark,
     Labelled,
@@ -55,9 +55,11 @@ class LineFrame(TTSSpeakFrame):
     turn_id: str | None = field(default=None, kw_only=True)
 
 
-def line_frame(line: Line, *, append_to_context: bool = True, reply_to: ReplyTo | None = None) -> LineFrame:
+def line_frame(
+    line: Line, *, append_to_context: bool = True, reply_to: ReplyTo | None = None, turn_id: str | None = None
+) -> LineFrame:
     """The frame that says `line`. [LAW:one-source-of-truth] its text is the line's."""
-    return LineFrame(line.text, append_to_context=append_to_context, line=line, reply_to=reply_to)
+    return LineFrame(line.text, append_to_context=append_to_context, line=line, reply_to=reply_to, turn_id=turn_id)
 
 
 @dataclass(kw_only=True)
@@ -79,6 +81,13 @@ class SkippedLine(DataFrame):
     """The speaker took up `line` and says it as nothing, so will never hand it on."""
 
     line: Line
+    reply_to: ReplyTo | None = None
+
+
+@dataclass
+class _Reading:
+    playback: Playback = field(default_factory=Playback)
+    last_line: int = 0
 
 
 class Player:
@@ -89,21 +98,53 @@ class Player:
     them to go back to.
     """
 
-    def __init__(self, record: Record) -> None:
+    def __init__(
+        self,
+        record: Record,
+        address: Callable[[], ReplyAddress] = ReplyAddress,
+        when_gone: Callable[[ClientCall], asyncio.Future[None]] | None = None,
+    ) -> None:
         self._record = record
-        self._playback = Playback()
+        self._address = address
+        self._when_gone = when_gone
+        self._shared = _Reading()
+        self._private: dict[ReplyTo, _Reading] = {}
+        self._position = 0
+        self._on_output: ReplyTo | None = None
         # Stood ahead of the TTS service, the one place the lines enter the pipeline; it passes everything else on.
         self.lines = Lines(self)
         # [LAW:no-shared-mutable-globals] each `heard` waiting on its line, by the marker behind it: settled by the output
         # passing the marker on, or by the next barge-in, whichever the output pushes first.
         self._hearing: dict[asyncio.Future[bool], Marker] = {}
         # [LAW:no-shared-mutable-globals] each `next_barge_in` waiting on the next barge-in to reach the output, which settles it.
-        self._barge_ins_waiting: list[asyncio.Future[Bookmark]] = []
+        self._barge_ins_waiting: list[tuple[ReplyTo | None, asyncio.Future[Bookmark]]] = []
 
     @property
     def waiting(self) -> int:
         """How many readings cut off wait to be gone back to."""
-        return len(self._playback.bookmarks)
+        return len(self._latest(self._address().destination).playback.bookmarks)
+
+    def _reading(self, destination: ReplyTo | None) -> _Reading:
+        if destination is None:
+            return self._shared
+        if isinstance(destination, ClientCall) and self._when_gone is not None:
+            gone = self._when_gone(destination)
+            if gone.done():
+                return _Reading()
+            if destination not in self._private:
+                gone.add_done_callback(lambda _: self._private.pop(destination, None))
+        return self._private.setdefault(destination, _Reading())
+
+    def _latest(self, destination: ReplyTo | None) -> _Reading:
+        # A caller may repeat shared narration or their own latest reply.
+        own = self._reading(destination)
+        return own if own.last_line >= self._shared.last_line else self._shared
+
+    def _writing(self, destination: ReplyTo | None) -> _Reading:
+        reading = self._reading(destination)
+        self._position += 1
+        reading.last_line = self._position
+        return reading
 
     def watching(self, speaker: FrameProcessor, output: FrameProcessor) -> BaseObserver:
         """The observer reading the speaker off what `speaker`, the TTS service, and `output`, the output transport, push."""
@@ -116,18 +157,25 @@ class Player:
                 # output transport pushes it.
                 pass
             case LineText(line=line) if frame.will_be_spoken:
-                self._playback = playback.handed(self._playback, line)
+                reading = self._writing(frame.reply_to)
+                reading.playback = playback.handed(reading.playback, line)
             case SkippedLine(line=line):
-                self._playback = playback.skipped(self._playback, line)
+                reading = self._reading(frame.reply_to)
+                reading.playback = playback.skipped(reading.playback, line)
             case AggregatedTextFrame(text=text) if frame.will_be_spoken:
-                self._playback = playback.streamed(self._playback, text)
+                reading = self._writing(frame.reply_to if isinstance(frame, RoutedText) else None)
+                reading.playback = playback.streamed(reading.playback, text)
             case _:
                 pass
 
     def played(self, frame: Frame) -> None:
         match frame:
             case TTSTextFrame() if frame.will_be_spoken:
-                self._playback = playback.finished(self._playback)
+                reading = self._reading(self._on_output)
+                reading.playback = playback.finished(reading.playback)
+                self._on_output = None
+            case AggregatedTextFrame() if frame.will_be_spoken:
+                self._on_output = frame.reply_to if isinstance(frame, RoutedText) else None
             case Marker():
                 # [LAW:no-ambient-temporal-coupling] read off the output's push, in order with its barge-ins: a marker
                 # waiting in Markers' queue is one a barge-in empties out, though its line played to the end.
@@ -137,17 +185,22 @@ class Player:
             case InterruptionFrame():
                 for hearing in self._hearing:
                     _settle(hearing, False)
-                was = self._playback
                 waiting, self._barge_ins_waiting = self._barge_ins_waiting, []
-                for barge_in in waiting:
+                for destination, barge_in in waiting:
                     if not barge_in.done():
+                        was = self._latest(destination).playback
                         barge_in.set_result(Bookmark((*was.reading, *was.coming), was.played))
-                self._playback = playback.barge_in(was)
-                # [LAW:nothing-unseen] every barge-in is a line, one that cut nothing off included.
+                # The pipeline drops every unfinished sentence on interruption. Each bookmark stays with its reader.
+                readings = (self._shared, *self._private.values())
+                latest = max(readings, key=lambda reading: reading.last_line)
+                was = latest.playback
+                for reading in readings:
+                    reading.playback = playback.barge_in(reading.playback)
+                self._on_output = None
                 self._record(
                     BargeIn(
                         None if was.over else (*was.reading, *was.coming)[was.played].text,
-                        len(self._playback.bookmarks),
+                        len(latest.playback.bookmarks),
                     )
                 )
             case _:
@@ -158,24 +211,32 @@ class Player:
         for frame in frames:
             match frame:
                 case LineFrame(line=line):
-                    self._playback = playback.queued(self._playback, line)
+                    reading = self._writing(frame.reply_to)
+                    reading.playback = playback.queued(reading.playback, line)
                 case _:
                     pass
 
-    def next_barge_in(self) -> asyncio.Future[Bookmark]:
+    def next_barge_in(self, destination: ReplyTo | None = None) -> asyncio.Future[Bookmark]:
         """The reading on the speaker when the next barge-in reaches it, and how many of its sentences had played to their
         end: all of them when it was cut off in none. Asked for before that barge-in is passed down, so it is the one."""
         barge_in = asyncio.get_running_loop().create_future()
-        self._barge_ins_waiting.append(barge_in)
+        self._barge_ins_waiting.append((destination, barge_in))
         return barge_in
 
     async def act(self, act: Act) -> tuple[Line, ...]:
         """Moves playback by `act`, and says what it says, which is always something: a reading said again, each line still
         whose it was, or why not. What it says is held whole from the start, so a barge-in on it loses none of it."""
-        self._playback, played = act(self._playback)
+        address = self._address()
+        source = self._latest(address.destination)
+        reading = self._reading(address.destination)
+        # Resuming shared narration consumes only the invoking caller's bookmark.
+        reading.last_line = source.last_line
+        reading.playback, played = act(source.playback)
         lines = said(played)
         # One line a frame, so each is a position.
-        await self.lines.push_frames(tuple(line_frame(line) for line in lines))
+        await self.lines.push_frames(
+            tuple(line_frame(line, reply_to=address.destination, turn_id=address.turn_id) for line in lines)
+        )
         return lines
 
     async def heard(self, line: Labelled) -> bool:
@@ -189,7 +250,10 @@ class Player:
         marker = Marker(lambda: None)
         self._hearing[hearing] = marker
         try:
-            await self.lines.push_frame(line_frame(line, append_to_context=False))
+            address = self._address()
+            await self.lines.push_frame(
+                line_frame(line, append_to_context=False, reply_to=address.destination, turn_id=address.turn_id)
+            )
             await self.lines.push_frame(marker)
             return await hearing
         finally:

@@ -58,7 +58,7 @@ from hands.core.brainwork import (
 from hands.core.effects import Deny
 from hands.core.front import InFront
 from hands.core.permissions import heard
-from hands.core.place import ClientCall, Modality, ReplyTo
+from hands.core.place import ClientCall, Modality, ReplyAddress, ReplyTo
 from hands.core.playback import Bookmark, Labelled, Line, Own, as_told, hands_says
 from hands.core.session import DenyAndInterrupt, Permission, SessionId
 from hands.core.stopfailure import LoginExpired, StopFailed
@@ -470,7 +470,7 @@ class BrainStage(FrameProcessor):
         opened: Callable[[], Trigger],
         record: Record,
         spans: CallSpans,
-        next_barge_in: Callable[[], asyncio.Future[Bookmark]],
+        next_barge_in: Callable[[ReplyTo | None], asyncio.Future[Bookmark]],
         aloud: Callable[[], Attention],
         clock: Clock,
         when_gone: Callable[[ClientCall], asyncio.Future[None]] | None = None,
@@ -596,7 +596,7 @@ class BrainStage(FrameProcessor):
                     _AskedAt(question, turn.reply_to) if turn is not None and question is not None else None
                 )
                 # Asked of the speaker before the barge-in goes down to it: it says how far it played once it gets there.
-                bookmark = self._next_barge_in()
+                bookmark = self._next_barge_in(turn.reply_to if turn is not None else None)
                 self._untold.append(_BargeIn(bookmark, self._barge_in(question)))
                 await self.push_frame(frame, direction)
                 if turn is not None and not turn.interrupted:
@@ -1311,7 +1311,7 @@ class BrainStage(FrameProcessor):
                     self._clock.wall(),
                     within(self._clock, turn.span),
                 )
-                self._spans.opened(opened.call, ran.span)
+                self._spans.opened(opened.call, ran.span, ReplyAddress(turn.reply_to, turn.span.traceparent))
                 turn.working.set()
             case Heard(exchange=exchange, event=BlockStopped(index=index)) if turn.voicing == (exchange, index):
                 turn.close()

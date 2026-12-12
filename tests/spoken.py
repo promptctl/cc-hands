@@ -20,6 +20,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
+from hands.core.place import ReplyTo
 from hands.core.playback import Bookmark, Line, Own
 from hands.voice.player import LineFrame, Marker
 from hands.voice.utterance import Uttered, Uttering
@@ -55,7 +56,7 @@ class Spoken(FrameProcessor):
         self.barge_ins_waiting: list[asyncio.Future[Bookmark]] = []
         self.playing: Bookmark | None = None
 
-    def next_barge_in(self) -> asyncio.Future[Bookmark]:
+    def next_barge_in(self, _destination: ReplyTo | None) -> asyncio.Future[Bookmark]:
         waiting = asyncio.get_running_loop().create_future()
         self.barge_ins_waiting.append(waiting)
         return waiting

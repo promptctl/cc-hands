@@ -18,6 +18,14 @@ class ClientCall:
 type ReplyTo = ClientCall | Literal["desk", "conversation"]
 
 
+@dataclass(frozen=True)
+class ReplyAddress:
+    """The destination and brain turn whose tool invocation is producing speech."""
+
+    destination: ReplyTo | None = None
+    turn_id: str | None = None
+
+
 # Whether the user can see a screen: a hint the brain chooses by, never a limit on what hands does.
 Modality = Literal["screen", "audio-only"]
 
