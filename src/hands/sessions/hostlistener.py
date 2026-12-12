@@ -40,6 +40,7 @@ from hands.sessions.hostreport import (
     standing_kind,
 )
 from hands.sessions.payload import Payload, Rejected
+from hands.sessions.startsession import Project
 from hands.sessions.wide import annotate, begun, count, fail, unit
 
 # A connection's id, as a host mints it (Clock.uuid) and names it by in CONNECTION_HEADER.
@@ -134,7 +135,7 @@ class _Open:
     issued: int = 0
     actions: dict[tuple[str, int, SessionId], asyncio.Future[hostaction.Outcome | None]] = field(default_factory=dict)
 
-    projects: dict[tuple[str, int], asyncio.Future[hoststart.Result | hoststart.Project | None]] = field(
+    projects: dict[tuple[str, int], asyncio.Future[hoststart.Result | Project | None]] = field(
         default_factory=dict
     )
 
@@ -304,7 +305,7 @@ class Listener:
         scope = held.channel.launch_scope
         result = await _project_request(self._clock, held, scope, name)
         if (
-            isinstance(result, hoststart.Project)
+            isinstance(result, Project)
             and self._open.get(host) is held
             and self.admitted_at(host, held.epoch)
         ):
@@ -318,7 +319,7 @@ class Listener:
         if held is None or held.epoch != target.epoch:
             return hoststart.NoStart("The confirmed host connection ended. Select the project again.")
         result = await _project_request(self._clock, held, target.scope, hoststart.OpenProject(target.project, model))
-        if isinstance(result, hoststart.Project):
+        if isinstance(result, Project):
             return hoststart.PossibleStart("The host did not supply a launch receipt.")
         return result
 
@@ -494,7 +495,7 @@ def _said(message: HostMessage) -> dict[str, str | int | None]:
 
 async def _project_request(
     clock: Clock, held: _Open, scope: str, operation: str | hoststart.OpenProject
-) -> hoststart.Result | hoststart.Project:
+) -> hoststart.Result | Project:
     channel = held.channel
     if not isinstance(channel, SendsRequests) or not isinstance(channel, Launches) or channel.launch_scope != scope:
         return hoststart.NoStart("The confirmed host connection is unavailable.")
@@ -503,7 +504,7 @@ async def _project_request(
     held.issued += 1
     request = hoststart.Request(scope, held.issued, operation)
     key = scope, request.number
-    answer: asyncio.Future[hoststart.Result | hoststart.Project | None] = asyncio.get_running_loop().create_future()
+    answer: asyncio.Future[hoststart.Result | Project | None] = asyncio.get_running_loop().create_future()
     held.projects[key] = answer
     try:
         async with clock.timeout(60.0):

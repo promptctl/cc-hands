@@ -1,7 +1,6 @@
 """Resolve a launch on the machine that owns the directory and opens the terminal."""
 
 import json
-import stat
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -15,16 +14,9 @@ from hands.sessions.hostaction import sequence
 from hands.sessions.hostreport import HostName
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import Processes
-from hands.sessions.startsession import NotStarted, OpenUncertain, Started, WindowUnjoined, project_folder, start
+from hands.sessions.startsession import NotStarted, OpenUncertain, Project, Started, WindowUnjoined, start
 from hands.sessions.terminals import Terminals
 from hands.threads import off_loop
-
-
-@dataclass(frozen=True)
-class Project:
-    path: str
-    device: int
-    inode: int
 
 
 @dataclass(frozen=True)
@@ -61,20 +53,16 @@ def resolve(project: str, members: Iterable[Membership]) -> Resolution:
             return NoStart(f"Several projects here are named {project}. Give the full path on this host.")
         folder = matches.pop()
     try:
-        path = project_folder(folder)
-        info = path.stat()
+        return Project.at(folder)
     except (NotStarted, OSError, RuntimeError, ValueError) as error:
         return NoStart(str(error))
-    if not stat.S_ISDIR(info.st_mode):
-        return NoStart(f"{path} is no longer a directory.")
-    return Project(str(path), info.st_dev, info.st_ino)
 
 
 class Starter:
     def __init__(
         self,
         members: Callable[[], Iterable[Membership]],
-        launch: Callable[[Path, str | None], Awaitable[Started]],
+        launch: Callable[[Project, str | None], Awaitable[Started]],
     ) -> None:
         self._members = members
         self._launch = launch
@@ -85,11 +73,8 @@ class Starter:
 
     def start(self, project: Project, model: str | None) -> Awaitable[Result]:
         async def launch() -> Result:
-            current = await off_loop(lambda: resolve(project.path, ()), "checking the confirmed project")
-            if current != project:
-                return NoStart("The project directory changed since it was confirmed. Select it again.")
             try:
-                return await self._launch(Path(project.path), model)
+                return await self._launch(project, model)
             except OpenUncertain as error:
                 return PossibleStart(str(error))
             except WindowUnjoined as error:
@@ -109,8 +94,8 @@ def on_host(
     environment: Mapping[str, str],
     members: Callable[[], Iterable[Membership]],
 ) -> Starter:
-    def launch(path: Path, model: str | None) -> Coroutine[object, object, Started]:
-        return start(home, clock, terminals, processes, record, path, model, environment, members)
+    def launch(project: Project, model: str | None) -> Coroutine[object, object, Started]:
+        return start(home, clock, terminals, processes, record, project, model, environment, members)
 
     return Starter(members, launch)
 

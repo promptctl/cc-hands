@@ -9,6 +9,7 @@ inside gave it is left out. The start returns once the session joined hands, nam
 
 import json
 import shlex
+import stat
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,6 +82,30 @@ class WindowUnjoined(NotStarted):
 
 
 @dataclass(frozen=True)
+class Project:
+    path: str
+    device: int
+    inode: int
+
+    @classmethod
+    def at(cls, folder: Path) -> "Project":
+        path = project_folder(folder)
+        try:
+            info = path.stat()
+        except OSError as error:
+            raise NotStarted(f"Cannot inspect the project folder {path}: {error}") from error
+        if not stat.S_ISDIR(info.st_mode):
+            raise NotStarted(f"{path} is no longer a directory.")
+        return cls(str(path), info.st_dev, info.st_ino)
+
+    def confirmed_folder(self) -> Path:
+        current = Project.at(Path(self.path))
+        if current != self:
+            raise NotStarted("The project directory changed since it was confirmed. Select it again.")
+        return Path(current.path)
+
+
+@dataclass(frozen=True)
 class Started:
     session: SessionId
     # The tmux session the window is in, and the pane `claude` runs in, as tmux names them (`%12`).
@@ -118,7 +143,7 @@ async def start(
     terminals: Terminals,
     processes: Processes,
     record: audit.Record,
-    folder: Path,
+    folder: Path | Project,
     model: str | None,
     environment: Mapping[str, str],
     members: Callable[[], Iterable[Membership]],
@@ -128,8 +153,12 @@ async def start(
     # [LAW:nothing-unseen] a start is one unit of work: where, on what, in which tmux session and pane, which session
     # joined, and whether tmux's session was made for it.
     with wide.unit("session.start", record, wide.begun(clock)):
-        wide.annotate(folder=folder, model=model, settings=SETTINGS)
-        where = await off_loop(lambda: project_folder(folder), "resolving the session folder")
+        wide.annotate(folder=folder.path if isinstance(folder, Project) else folder, model=model, settings=SETTINGS)
+
+        def working_directory() -> Path:
+            return folder.confirmed_folder() if isinstance(folder, Project) else project_folder(folder)
+
+        where = await off_loop(working_directory, "resolving the session folder")
         terminal = as_from_a_terminal(environment)
         name = tmux_name(where)
         # [LAW:single-enforcer] the window runs `claude` as from a terminal outside any session whatever the tmux server

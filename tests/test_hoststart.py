@@ -5,6 +5,8 @@ from pathlib import Path
 from typing import Protocol, override
 
 import pytest
+from fakeprocesses import processes
+from faketerminals import FakeTerminals
 
 from hands.brain.mcp import CallSpans
 from hands.core.bearer import bearer
@@ -12,17 +14,18 @@ from hands.core.effects import Input, Type
 from hands.core.place import ClientCall
 from hands.core.session import Membership, SessionId
 from hands.core.tmux import Keyboard
-from hands.sessions import hoststart
+from hands.sessions import hoststart, startsession
 from hands.sessions.channel import HostEnd, HubEnd, InProcess
 from hands.sessions.enrollment import Token
+from hands.sessions.home import Home
 from hands.sessions.hostlistener import Enrolled, HostReport, Listener
 from hands.sessions.hostregistry import HostRegistry
 from hands.sessions.hostreport import HostName
-from hands.sessions.hoststart import NoStart, PossibleStart, Project, Starter, StartsProjects, Target, resolve
+from hands.sessions.hoststart import NoStart, PossibleStart, Starter, StartsProjects, Target, resolve
 from hands.sessions.overview import selected_reader
 from hands.sessions.registry import Sessions, unread, untyped
 from hands.sessions.reporter import Reported, Reporter
-from hands.sessions.startsession import Started
+from hands.sessions.startsession import Project, Started
 from hands.sessions.wide import root
 from hands.virtualclock import VirtualClock
 from hands.voice.clips import ReplyAddress
@@ -44,26 +47,26 @@ def test_a_project_name_must_identify_a_single_directory_on_the_addressed_host(t
     assert isinstance(unknown, NoStart) and "full path" in unknown.reason
 
 
-async def test_an_empty_host_opens_the_confirmed_directory_once_and_rejects_a_replacement(tmp_path: Path) -> None:
+async def test_an_empty_host_refuses_a_replaced_directory_at_the_terminal_handoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = tmp_path / "workspace"
     path.mkdir()
-    opened: list[tuple[Path, str | None]] = []
-    joined = Started(SessionId("joined"), "workspace", "%1")
-
-    def launch(folder: Path, model: str | None) -> Awaitable[Started]:
-        opened.append((folder, model))
-        result: asyncio.Future[Started] = asyncio.get_running_loop().create_future()
-        result.set_result(joined)
-        return result
-
-    host = Starter(lambda: (), launch)
+    terminals = FakeTerminals()
+    host = hoststart.on_host(Home(tmp_path), VirtualClock(), terminals, processes(), lambda _: None, {}, lambda: ())
     target = await host.resolve(str(path))
     assert isinstance(target, Project)
-    assert await host.start(target, "sonnet") == joined
-    _ = path.rename(tmp_path / "old")
-    path.mkdir()
-    assert isinstance(await host.start(target, "sonnet"), NoStart)
-    assert opened == [(path.resolve(), "sonnet")]
+    original = startsession.project_folder
+
+    def replaced_before_open(folder: Path) -> Path:
+        _ = path.rename(tmp_path / "old")
+        path.mkdir()
+        return original(folder)
+
+    monkeypatch.setattr(startsession, "project_folder", replaced_before_open)
+    result = await host.start(target, "sonnet")
+    assert isinstance(result, NoStart) and "changed" in result.reason
+    assert not terminals.servers
 
 
 async def test_resolving_a_host_directory_leaves_the_hub_loop_free(
@@ -75,16 +78,16 @@ async def test_resolving_a_host_directory_leaves_the_hub_loop_free(
         assert asyncio.get_running_loop() is loop
         return (member(tmp_path),)
 
-    original = hoststart.project_folder
+    original = startsession.project_folder
 
     def directory(folder: Path) -> Path:
         with pytest.raises(RuntimeError, match="no running event loop"):
             _ = asyncio.get_running_loop()
         return original(folder)
 
-    monkeypatch.setattr(hoststart, "project_folder", directory)
+    monkeypatch.setattr(startsession, "project_folder", directory)
 
-    def unexpected(_path: Path, _model: str | None) -> Awaitable[Started]:
+    def unexpected(_project: Project, _model: str | None) -> Awaitable[Started]:
         raise AssertionError("a lookup cannot open a window")
 
     assert isinstance(await Starter(members, unexpected).resolve(tmp_path.name), Project)
@@ -155,14 +158,14 @@ async def test_only_the_named_hosts_window_opens_after_the_originating_caller_he
         path = tmp_path / name / "billing"
         path.mkdir(parents=True)
 
-        async def launch(folder: Path, model: str | None) -> Started:
-            opens.append((name, folder, model))
+        async def launch(project: Project, model: str | None) -> Started:
+            opens.append((name, Path(project.path), model))
             clock.advance(
                 12
             )  # The host can still be waiting for Claude Code to join after an ordinary action times out.
             return Started(SessionId("new"), "billing", "%2")
 
-        start: Callable[[Path, str | None], Coroutine[object, object, Started]] = launch
+        start: Callable[[Project, str | None], Coroutine[object, object, Started]] = launch
         return Starter(lambda: (member(path),), start)
 
     spans = CallSpans()
@@ -223,8 +226,8 @@ async def test_losing_an_empty_hosts_connection_after_dispatch_never_repeats_a_l
     joining: asyncio.Future[Started] = asyncio.get_running_loop().create_future()
     launched: list[Path] = []
 
-    def launch(folder: Path, _model: str | None) -> Awaitable[Started]:
-        launched.append(folder)
+    def launch(project: Project, _model: str | None) -> Awaitable[Started]:
+        launched.append(Path(project.path))
         entered.set_result(None)
         return joining
 
@@ -247,8 +250,8 @@ async def test_losing_an_empty_hosts_connection_after_dispatch_never_repeats_a_l
     replacement = Listener(HostName("hub"), lambda _: Token("token"), replacement_registry, clock, lambda _: None)
     restarted: StartsProjects = replacement
 
-    def after_restart(folder: Path, _model: str | None) -> Awaitable[Started]:
-        launched.append(folder)
+    def after_restart(project: Project, _model: str | None) -> Awaitable[Started]:
+        launched.append(Path(project.path))
         result: asyncio.Future[Started] = asyncio.get_running_loop().create_future()
         result.set_result(Started(SessionId("fresh"), "project", "%3"))
         return result
