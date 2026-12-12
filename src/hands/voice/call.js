@@ -22,8 +22,8 @@ async function deviceId() {
     return PAGE; // Storage may be unavailable in this browser. This page can still place and resume calls.
   }
 }
-export function openedSession(ref) {
-  if (activeCall()) call.tell({kind: "session_opened", host: ref.host, session_id: ref.session_id});
+export function openedSession({ref, membership}) {
+  if (activeCall()) call.tell({kind: "session_opened", host: ref.host, session_id: ref.session_id, membership});
 }
 
 export function activeCall() {

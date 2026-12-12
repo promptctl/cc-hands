@@ -1646,14 +1646,20 @@ def test_registry_keeps_observations_through_loss_and_reconciles_only_the_reconn
     original = registry.snapshot()
     local, other = original
     assert (local.host, other.host) == (HUB, A)
-    assert local.sessions == other.sessions == (Observation(shared, AT), Observation(second, AT))
+    for view, epoch in ((local, 1), (other, 2)):
+        membership = f"{epoch}/0/{AT.isoformat()}"
+        assert view.sessions == (Observation(shared, AT, membership), Observation(second, AT, membership))
 
     waiting = replace(shared, standing=HeldDialog("question", RequestId("q")))
     registry.reported(HostReport(A, HostOrder(2, 1), LATER, SessionUpdate(waiting)))
     registry.lost(A, 2, dropped("offline"))
     assert registry.snapshot() == (
         local,
-        HostView(A, Disconnected(2, dropped("offline"), LATER), (Observation(waiting, LATER), Observation(second, AT))),
+        HostView(
+            A,
+            Disconnected(2, dropped("offline"), LATER),
+            (Observation(waiting, LATER, other.sessions[0].membership), other.sessions[1]),
+        ),
     )
     for sequence in (0, 1):
         registry.reported(HostReport(A, HostOrder(3, sequence), LATER, HostSnapshot((waiting,))))
@@ -1662,9 +1668,9 @@ def test_registry_keeps_observations_through_loss_and_reconciles_only_the_reconn
     registry.reported(HostReport(A, HostOrder(3, 1), LATER, SessionEnded(FIRST)))
     assert registry.snapshot() == (
         local,
-        HostView(A, Connected(HostOrder(3, 1), LATER), (Observation(waiting, LATER),)),
+        HostView(A, Connected(HostOrder(3, 1), LATER), (Observation(waiting, LATER, f"3/1/{LATER.isoformat()}"),)),
     )
-    assert original[1].sessions == (Observation(shared, AT), Observation(second, AT))
+    assert [item.session for item in original[1].sessions] == [shared, second]
 
     registry.reported(HostReport(A, HostOrder(3, 2), LATER, SessionEnded(FIRST)))
     registry.lost(A, 3, dropped("offline again"))
@@ -1686,7 +1692,9 @@ def test_losing_a_connection_before_its_snapshot_seals_the_epoch_without_advanci
         HostView(A, Disconnected(3, lost, AT), ()),
     )
     registry.reported(HostReport(A, HostOrder(4, 0), LATER, HostSnapshot((session,))))
-    assert registry.snapshot()[1] == HostView(A, Connected(HostOrder(4, 0), LATER), (Observation(session, LATER),))
+    assert registry.snapshot()[1] == HostView(
+        A, Connected(HostOrder(4, 0), LATER), (Observation(session, LATER, f"4/0/{LATER.isoformat()}"),)
+    )
 
 
 async def test_each_report_is_an_event_of_its_host_order_and_standings_never_where_a_session_works() -> None:

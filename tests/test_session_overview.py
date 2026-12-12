@@ -69,6 +69,7 @@ async def test_an_empty_desk_can_ask_for_the_remote_wait_and_the_phone_sees_the_
         "sessions": [
             {
                 "ref": {"host": "studio", "session_id": "same"},
+                "membership": f"2/0/{clock.wall().isoformat()}",
                 "label": "site",
                 "state": "waiting for permission",
                 "stale": False,

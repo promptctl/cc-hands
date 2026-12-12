@@ -88,7 +88,7 @@ def build_voice(
     clips: Path,
     record: Record,
     echo_model: Callable[[], dtln.Model],
-    session_opened: Callable[[ClientCall, SessionRef], None] | None = None,
+    session_opened: Callable[[ClientCall, SessionRef, str], None] | None = None,
 ) -> Voice:
     """Wire mic, push-to-talk, the clip owner with Whisper transcribing and the streaming recognizer and the recorder
     listening, the model's stage, pocket-tts, speakers, and the phone beside the mic and speakers; each clip the recorder

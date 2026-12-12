@@ -412,6 +412,7 @@ class ScreenUnkept:
 @dataclass(frozen=True)
 class SessionOpened:
     ref: SessionRef
+    membership: str
 
 
 @dataclass(frozen=True)
@@ -468,7 +469,9 @@ def parse_said(message: object, rate: int) -> Said:
                             raise Rejected(f"it counts {samples} samples, and one message may count {most} at most")
                         return Silence(samples)
                     case "session_opened":
-                        return SessionOpened(session_ref(said.text("host"), said.text("session_id")))
+                        return SessionOpened(
+                            session_ref(said.text("host"), said.text("session_id")), said.text("membership")
+                        )
                     case "played":
                         utterance, seconds = said.text("utterance"), said.number("seconds")
                         if not utterance or not math.isfinite(seconds) or seconds < 0:
@@ -588,7 +591,7 @@ class Phone:
         audio_out_sample_rate: int,
         record: Record,
         speaking: Callable[[], bool],
-        session_opened: Callable[[ClientCall, SessionRef], None] | None = None,
+        session_opened: Callable[[ClientCall, SessionRef, str], None] | None = None,
     ) -> None:
         self._clock = clock
         self._floor_control = floor_control
@@ -727,9 +730,9 @@ class Phone:
         # [LAW:nothing-unseen] what a message makes of the gate is part of its call, in its trace.
         with continuing(call.began.span):
             match said:
-                case SessionOpened(ref=ref):
+                case SessionOpened(ref=ref, membership=membership):
                     if self._session_opened is not None:
-                        self._session_opened(call.asked.on_call(call.began), ref)
+                        self._session_opened(call.asked.on_call(call.began), ref, membership)
                 case ClientPlayed(utterance=utterance, seconds=seconds):
                     pending = call.playback.get(utterance)
                     if pending is not None and not pending.done():

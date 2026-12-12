@@ -663,9 +663,20 @@ async def test_a_client_view_belongs_to_the_human_action_its_call_and_the_report
     admitted = {west, east}
     views = ClientViews(registry, lambda host, _: host in admitted, lambda: floor.gate.phone_call, clock)
     phone = MemoryPhone(clock, floor, 16000, 24000, lambda _: None, lambda: False, views.opened)
-    opened = parse_said(json.dumps({"kind": "session_opened", "host": "west", "session_id": "shared"}), PAGE_RATE)
+
+    def click_west() -> phone_module.Said:
+        from hands.sessions.overview import overview
+
+        row = next(
+            row for row in overview(registry.snapshot(), include_quiet=True)["sessions"] if row["ref"]["host"] == west
+        )
+        return parse_said(
+            json.dumps({"kind": "session_opened", **row["ref"], "membership": row["membership"]}), PAGE_RATE
+        )
+
     west_snapshot = HostSnapshot((session,))
     registry.reported(HostReport(west, HostOrder(1, 0), clock.wall(), west_snapshot))
+    opened = click_west()
     first = await memory_call(phone, clock, "tablet", lambda _: None)
     call = first.asked.on_call(first.began)
     expected = ClientSessionOpened(west, session.id, "project, review", clock.wall().isoformat())
@@ -691,6 +702,8 @@ async def test_a_client_view_belongs_to_the_human_action_its_call_and_the_report
         registry.reported(HostReport(west, HostOrder(3, 0), clock.wall(), west_snapshot))
         assert isinstance(views.front(replacement), FrontUnread)
         phone.hear(second, opened)
+        assert isinstance(views.front(replacement), FrontUnread)
+        phone.hear(second, click_west())
         assert views.front(replacement) == expected
         registry.reported(HostReport(west, HostOrder(3, 1), clock.wall(), SessionEnded(session.id)))
         assert isinstance(views.front(replacement), FrontUnread)

@@ -16,7 +16,7 @@ from hands.sessions.overview import SessionRef
 class _Opened:
     call: ClientCall
     ref: SessionRef
-    epoch: int
+    membership: str
     at: str
 
 
@@ -40,16 +40,20 @@ class ClientViews:
             return seen[0], seen[1]
         return None
 
-    def opened(self, call: ClientCall, ref: SessionRef) -> None:
+    def opened(self, call: ClientCall, ref: SessionRef, membership: str) -> None:
         if self._current() == call:
             seen = self._live(ref)
-            self._last = _Opened(call, ref, seen[0].epoch, self._clock.wall().isoformat()) if seen else None
+            self._last = (
+                _Opened(call, ref, membership, self._clock.wall().isoformat())
+                if seen is not None and seen[1].membership == membership
+                else None
+            )
 
     def front(self, call: ClientCall) -> InFront:
         last = self._last
         if last is not None and self._current() == last.call == call:
             seen = self._live(last.ref)
-            if seen is not None and seen[0].epoch == last.epoch:
+            if seen is not None and seen[1].membership == last.membership:
                 session = seen[1].session
                 return ClientSessionOpened(last.ref["host"], session.id, identifier(session.cwd, session.name), last.at)
         return FrontUnread("no live session opened on this call")

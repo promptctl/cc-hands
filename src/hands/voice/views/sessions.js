@@ -32,7 +32,7 @@ export function mount(root, _route, signal) {
   function draw(view) {
     const content = document.createDocumentFragment();
     const current = selected && view.sessions.find(row => row.ref.host === selected.ref.host && row.ref.session_id === selected.ref.session_id);
-    if (current && (selected.stale !== current.stale || selected.observed_at !== current.observed_at || selected.state !== current.state)) {
+    if (current && (selected.membership !== current.membership || selected.stale !== current.stale || selected.observed_at !== current.observed_at || selected.state !== current.state)) {
       void show(current);
     } else if (selected && !current) {
       active?.abort();
@@ -52,7 +52,7 @@ export function mount(root, _route, signal) {
         const state = row.stale ? `Last seen ${row.state} on ${row.ref.host} · ${new Date(row.observed_at).toLocaleString()}` : row.state;
         const open = Object.assign(document.createElement("button"), {type: "button", textContent: row.label});
         open.addEventListener("click", event => {
-          if (event.isTrusted) openedSession(row.ref);
+          if (event.isTrusted) openedSession(row);
           void show(row);
         });
         item.append(open,

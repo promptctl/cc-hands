@@ -28,6 +28,7 @@ class SessionRef(TypedDict):
 
 
 class Row(TypedDict):
+    membership: str
     ref: SessionRef
     label: str
     state: str
@@ -63,6 +64,7 @@ def overview(hosts: tuple[HostView, ...], *, include_quiet: bool) -> Overview:
             session = observed.session
             rows.append(
                 Row(
+                    membership=observed.membership,
                     ref=SessionRef(host=host.host, session_id=session.id),
                     label=identifier(session.cwd, session.name) or str(session.cwd),
                     state=_state(session.standing),
