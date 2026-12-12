@@ -121,7 +121,7 @@ from hands.sessions.wide import Fact, WideEvent, begun, unit
 from hands.tasks import cancel_and_wait
 from hands.virtualclock import VirtualClock
 from hands.voice.phonepage import detail_route
-from hands.voice.tools import session_detail_tool
+from hands.voice.selection import session_detail_tool
 
 HUB = HostName("hub")
 A = HostName("studio")

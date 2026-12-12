@@ -487,7 +487,9 @@ async def run(
                 sessions,
                 registry.snapshot,
                 selected,
-                ConversationSelections(lambda: call_spans.reply_address().destination, floor_control.when_gone).current,
+                ConversationSelections(
+                    lambda: call_spans.reply_address().destination, floor_control.when_gone, call_spans.on_readback
+                ).current,
                 terminals,
                 processes,
                 children,

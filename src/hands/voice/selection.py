@@ -1,13 +1,16 @@
 """The sessions a listener was offered, and the one their follow-up refers to."""
 
 import asyncio
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
 from hands.core.place import ClientCall, ReplyTo
+from hands.core.spoken import spoken
 from hands.sessions.hostregistry import HostView
-from hands.sessions.overview import Overview, ReadDetail, ReadHosts, Row, SessionRef, overview
+from hands.sessions.overview import Overview, ReadDetail, ReadHosts, Row, SessionRef, overview, session_ref
+from hands.sessions.payload import Rejected
 from hands.voice.tool import Body, Result, Tool, read_back, tool
 
 Which = Literal["selected", "listed", "waiting", "last_seen_waiting"]
@@ -16,13 +19,21 @@ Which = Literal["selected", "listed", "waiting", "last_seen_waiting"]
 @dataclass(frozen=True)
 class Choice:
     row: Row
+    label: str
     project: str
     work: str
+    position: int
 
     def matches(self, name: str, host: str) -> bool:
-        return (not host or self.row["ref"]["host"].casefold() == host) and (
-            not name or name in (self.row["label"].casefold(), self.project.casefold(), self.work.casefold())
+        return (not host or _as_heard(self.row["ref"]["host"]) == host) and (
+            not name
+            or name
+            in (_as_heard(self.label), _as_heard(self.row["label"]), _as_heard(self.project), _as_heard(self.work))
         )
+
+
+def _as_heard(words: str) -> str:
+    return " ".join(spoken(words).text.casefold().split())
 
 
 @dataclass(frozen=True)
@@ -31,7 +42,9 @@ class Picked:
 
 
 class Selection:
-    def __init__(self) -> None:
+    def __init__(self, on_readback: Callable[[Callable[[], None]], None]) -> None:
+        self._on_readback = on_readback
+        self._issued = self._committed = 0
         self._offered: tuple[Choice, ...] = ()
         self._clarifying: tuple[Choice, ...] = ()
         self._selected: Picked | None = None
@@ -40,16 +53,25 @@ class Selection:
         sessions = {(host.host, item.session.id): item.session for host in hosts for item in host.sessions}
         choices: list[Choice] = []
         words: list[str] = []
-        for row in shown["sessions"]:
+        labels = [spoken(row["label"]).text for row in shown["sessions"]]
+        counts = Counter(label.casefold() for label in labels)
+        for position, (row, label) in enumerate(zip(shown["sessions"], labels, strict=True), start=1):
             ref = row["ref"]
             session = sessions[ref["host"], ref["session_id"]]
-            choices.append(Choice(row, session.cwd.name, session.name or ""))
+            if counts[label.casefold()] > 1 or not label:
+                label = f"choice {position}, {label or ref['host']}"
+            choices.append(Choice(row, label, session.cwd.name, session.name or "", position))
             state = row["state"]
             if row["stale"]:
                 state = f"last seen {state} at {row['observed_at']}"
-            words.append(f"{row['label']}, {state}.")
-        self._offered = tuple(choices)
-        self._clarifying = ()
+            words.append(f"{label}, {state}.")
+        offered = tuple(choices)
+
+        def remember() -> None:
+            self._offered = offered
+            self._clarifying = ()
+
+        self._after_readback(remember)
         if not words:
             words.append("No sessions are listed." if include_quiet else "No sessions are known to be waiting.")
         if not include_quiet and (other := shown["other_sessions"]):
@@ -59,45 +81,79 @@ class Selection:
             words.append(f"{offline['host']} is offline. " + (f"Last heard at {last}." if last else "No report yet."))
         return {**shown, **read_back(" ".join(words), "the session overview")}
 
+    def _after_readback(self, commit: Callable[[], None]) -> None:
+        self._issued += 1
+        version = self._issued
+
+        def received() -> None:
+            if version > self._committed:
+                self._committed = version
+                commit()
+
+        self._on_readback(received)
+
+    def select(self, ref: SessionRef) -> Picked:
+        self._issued += 1
+        self._committed = self._issued
+        self._clarifying = ()
+        self._selected = Picked(ref)
+        return self._selected
+
     def choose(self, which: Which, name: str, host: str, position: int) -> Picked | Result:
         if which == "selected":
             if name or host or position:
                 return {"error": "Use listed to choose by name, host or position."}
             if self._clarifying:
-                return self._question()
+                return self._question(self._clarifying)
             return self._selected or {"error": "No session has been selected in this conversation."}
+        name, host = _as_heard(name), _as_heard(host)
         choices = self._clarifying or self._offered
+        if (name or host) and not any(c.matches(name, host) for c in choices):
+            choices = self._offered
         if which != "listed":
             choices = tuple(c for c in choices if c.row["waiting"] and c.row["stale"] == (which == "last_seen_waiting"))
-        name, host = name.strip().casefold(), host.strip().casefold()
         choices = tuple(c for c in choices if c.matches(name, host))
         if position:
-            choices = choices[position - 1 : position] if 0 < position <= len(choices) else ()
+            if self._clarifying and len(self._clarifying) > 3:
+                choices = tuple(c for c in choices if c.position == position)
+            else:
+                choices = choices[position - 1 : position] if 0 < position <= len(choices) else ()
         if not choices:
             if self._clarifying:
-                return self._question()
+                return self._question(self._clarifying)
             return {"error": "No session matches that reference in this conversation’s overview."}
         if len(choices) > 1:
-            self._clarifying = choices
-            return self._question()
-        self._clarifying = ()
-        self._selected = Picked(choices[0].row["ref"])
-        return self._selected
+            self._selected = None
+            return self._question(choices)
+        return self.select(choices[0].row["ref"])
 
-    def _question(self) -> Result:
-        labels = [c.row["label"] for c in self._clarifying]
-        return read_back("Which session, " + ", or ".join(labels) + "?", "which session the user meant")
+    def _question(self, choices: tuple[Choice, ...]) -> Result:
+        def remember() -> None:
+            self._clarifying = choices
+
+        self._after_readback(remember)
+        if len(choices) > 3:
+            question = (
+                f"{len(choices)} sessions match. Which host, work name, or number from the overview did you mean?"
+            )
+        else:
+            question = "Which session, " + ", or ".join(c.label for c in choices) + "?"
+        return read_back(question, "which session the user meant")
 
 
 class ConversationSelections:
     """The desk and the live call own separate selections. The existing call lifetime releases its state."""
 
     def __init__(
-        self, destination: Callable[[], ReplyTo | None], when_gone: Callable[[ClientCall], asyncio.Future[None]]
+        self,
+        destination: Callable[[], ReplyTo | None],
+        when_gone: Callable[[ClientCall], asyncio.Future[None]],
+        on_readback: Callable[[Callable[[], None]], None],
     ) -> None:
         self._destination = destination
         self._when_gone = when_gone
-        self._desk = Selection()
+        self._on_readback = on_readback
+        self._desk = Selection(on_readback)
         self._remote: tuple[asyncio.Future[None], Selection] | None = None
 
     def current(self) -> Selection | None:
@@ -110,7 +166,7 @@ class ConversationSelections:
         if gone.done():
             return None
         if self._remote is None or self._remote[0] is not gone:
-            self._remote = gone, Selection()
+            self._remote = gone, Selection(self._on_readback)
             gone.add_done_callback(self._departed)
         return self._remote[1]
 
@@ -158,4 +214,22 @@ def follow_session_tool(read: ReadDetail, current: Callable[[], Selection | None
         return choice
 
     body: Body[Result] = follow_session
+    return tool(body)
+
+
+def session_detail_tool(read: ReadDetail, current: Callable[[], Selection | None] = lambda: None) -> Tool[Result]:
+    async def session_detail(host: str, session_id: str) -> Result:
+        """Read the selected session's pending question or latest update from its owning host.
+        Use only when the caller explicitly supplies both the host and session ID. Use follow_session for spoken references. A stale standing includes its observation time.
+        This leaves the current session focus in place.
+        """
+        try:
+            ref = session_ref(host, session_id)
+        except Rejected as error:
+            return {"error": str(error)}
+        if (selection := current()) is not None:
+            _ = selection.select(ref)
+        return await read(ref)
+
+    body: Body[Result] = session_detail
     return tool(body)

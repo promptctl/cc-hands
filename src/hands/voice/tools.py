@@ -67,7 +67,7 @@ from hands.sessions.child import Children
 from hands.sessions.focus import Unreadable, focused
 from hands.sessions.home import Home
 from hands.sessions.overlays import Overlays
-from hands.sessions.overview import ReadDetail, ReadHosts, session_ref
+from hands.sessions.overview import ReadDetail, ReadHosts
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.registry import Listing, Sessions
@@ -77,7 +77,7 @@ from hands.voice.modelswitch import OwnModel, chosen
 from hands.voice.narrator import HeldSummaries, TurnSummaries, delivery, set_to
 from hands.voice.offeredmodels import OfferedModel
 from hands.voice.readback import identifier, keyboard_readback, readback, spoken_mode, spoken_name
-from hands.voice.selection import Selection, follow_session_tool, session_overview_tool
+from hands.voice.selection import Selection, follow_session_tool, session_detail_tool, session_overview_tool
 from hands.voice.speech import answer_readback, told
 from hands.voice.summaries import Sighted, SummaryStore, sighted
 from hands.voice.tool import Answer, Result, Tool, read_back, tool
@@ -145,7 +145,7 @@ def acts(
     return [
         session_overview_tool(hosts, current_selection),
         follow_session_tool(read_detail, current_selection),
-        session_detail_tool(read_detail),
+        session_detail_tool(read_detail, current_selection),
         list_sessions_tool(sessions, terminals, processes, overlays, home, environment),
         *session_tools(sessions, store),
         tell_turn_tool(sessions, held_summaries),
@@ -168,21 +168,6 @@ def acts(
         start_session_tool(sessions.clock, terminals, processes, home, record, environment, sessions.live_members),
         close_session_tool(processes, home, record, sessions),
     ]
-
-
-def session_detail_tool(read: ReadDetail) -> Tool[Result]:
-    async def session_detail(host: str, session_id: str) -> Result:
-        """Read the selected session's pending question or latest update from its owning host.
-        Use the exact host and session_id from session_overview. A stale standing includes its observation time.
-        This leaves the current session focus in place.
-        """
-        try:
-            ref = session_ref(host, session_id)
-        except Rejected as error:
-            return {"error": str(error)}
-        return await read(ref)
-
-    return tool(session_detail)
 
 
 def list_sessions_tool(

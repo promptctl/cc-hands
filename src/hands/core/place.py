@@ -1,5 +1,6 @@
 """Where the user talks to hands from, and whether they can see a screen there."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -27,8 +28,13 @@ class PlaybackReceipt:
 
     played: bool = False
 
+    when_played: Callable[[], None] | None = None
+
     def confirm(self) -> None:
-        self.played = True
+        if not self.played:
+            self.played = True
+            if self.when_played is not None:
+                self.when_played()
 
 
 # Whether the user can see a screen: a hint the brain chooses by, never a limit on what hands does.
