@@ -9,9 +9,11 @@ from collections.abc import AsyncGenerator, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from functools import partial
 
+from loguru import logger
+
 from hands.clock import Clock
 from hands.threads import tell
-from hands.voice import eventtap
+from hands.voice import eventtap, talkkey
 from hands.voice.pushtotalk import KeyEvent, asked
 
 QUIT = "q"
@@ -44,6 +46,20 @@ async def tapped(
         yield
     finally:
         stop()
+
+
+@asynccontextmanager
+async def desk_tapped(clock: Clock, into: Callable[[KeyEvent], None]) -> AsyncGenerator[None]:
+    with talkkey.ownership(talkkey.directory()) as owned:
+        if owned and eventtap.granted():
+            async with tapped(clock, into):
+                yield
+        elif owned:
+            logger.warning("The desk has no Input Monitoring grant. The hub is serving calls without a desk key.")
+            yield
+        else:
+            logger.warning("Hands Client owns the global talk key. The hub is serving calls without a desk key.")
+            yield
 
 
 @contextmanager

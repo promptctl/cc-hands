@@ -114,7 +114,7 @@ from hands.voice.cues import RECEIVED, WORKING, IdleCues, cues
 from hands.voice.deskdriver import cpu_models, loaded
 from hands.voice.directed import DirectedActions
 from hands.voice.floor import Floor
-from hands.voice.floorcontrol import FloorControl, Move
+from hands.voice.floorcontrol import FloorControl, GateEnded, GateOpened, Move
 from hands.voice.gallerypage import Gallery
 from hands.voice.library import Library
 from hands.voice.listening import Driving, Listening
@@ -522,6 +522,12 @@ async def run(
                 clock,
                 starts=listener,
             )
+            def physical_offer(event: GateOpened | GateEnded) -> None:
+                call = floor_control.gate.phone_call
+                if isinstance(event, GateOpened) and event.by == "phone push-to-talk" and call is not None:
+                    directed.pressed(call, event.turn)
+
+            floor_control.watch(physical_offer)
             tools = acts(
                 sessions,
                 registry.snapshot,
@@ -901,13 +907,13 @@ async def converse(
         # its streams; the desk is driven from then on.
         await pipeline.started.wait()
         from hands.voice.atdesk import serve_desk
-        from hands.voice.keys import tapped
+        from hands.voice.keys import desk_tapped
 
         assert desk is not None
         await serve_desk(
             floor_control=voice.floor_control,
             modes=modes,
-            tapped=tapped,
+            tapped=desk_tapped,
             microphone=desk.input(),
             speaker=desk.output,
             over_hands=voice.stt.holds_hands,

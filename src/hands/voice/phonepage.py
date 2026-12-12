@@ -107,8 +107,13 @@ def parse_offer(body: object) -> Offer:
             synthesis = body.get("synthesis", "hub")
             if synthesis not in ("client", "hub"):
                 raise Rejected("an offer's synthesis must be client or hub")
+            recognition = body.get("recognition", "hub")
+            if recognition not in ("client", "hub"):
+                raise Rejected("an offer's recognition must be client or hub")
+            retires = body.get("playback") == "retirable"
             return Offer(
-                sdp, "offer", rate, Asked(page, claim, device if "device" in body else None, synthesis == "client")
+                sdp, "offer", rate, Asked(page, claim, device if "device" in body else None,
+                    synthesis == "client" or retires, recognition == "client", retires)
             )
         case _:
             raise Rejected(
@@ -158,7 +163,9 @@ def phone_routes(clock: Clock, phone: Phone, token: str, record: Record) -> list
                 return web.Response(status=409, text="another page has hands' phone; press Connect to take it")
             case answer:
                 return web.json_response(
-                    {"sdp": answer.sdp, "type": answer.type, "call": offer.asked.on_call(began).call}
+                    {"sdp": answer.sdp, "type": answer.type, "call": offer.asked.on_call(began).call,
+                     **({"recognition": "client"} if offer.asked.recognizes else {}),
+                     **({"playback": "retirable"} if offer.asked.retires else {})}
                 )
 
     return [

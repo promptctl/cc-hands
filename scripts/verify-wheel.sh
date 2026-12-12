@@ -28,6 +28,23 @@ case "$(uname -s)" in Linux) set -- --torch-backend cpu "$@" ;; esac
 stranger "$uv" tool install "$@"
 said=$(stranger hands --version)
 [ "$said" = "hands $expected" ] || { echo "verify-wheel: hands --version said '$said', not 'hands $expected'" >&2; exit 1; }
+if [ "$(uname -s)" = Darwin ]; then
+  stranger hands install-client
+  app="$fresh/home/Applications/Hands Client.app"
+  /usr/bin/codesign --verify --strict "$app"
+  /usr/bin/open -n -W -a "$app" --args --diagnose "$fresh/client.json"
+  stranger "$fresh/tools/hands/bin/python" - "$app" "$fresh/client.json" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+
+app, result = map(Path, sys.argv[1:])
+report = json.loads(result.read_text())
+assert report["bundle"] == "com.promptctl.hands.client" and Path(report["path"]).samefile(app)
+assert report["microphone"] in {"undetermined", "authorized", "denied", "restricted"}
+assert isinstance(report["input_monitoring"], bool)
+PYTHON
+fi
 # Where install-fritter copies from, as hands itself names it, so the check is of the path hands uses.
 fritter=$(stranger "$fresh/tools/hands/bin/python" -c 'from hands.sessions.wrapper import PACKAGED; print(PACKAGED)')
 # fritter puts its own terminal into raw mode, so it runs under script's pseudo-terminal. The program checks that

@@ -33,7 +33,7 @@ import fractions
 import json
 import math
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from typing import Literal, NewType, override
 
@@ -49,7 +49,9 @@ from hands.sessions.audit import Record
 from hands.sessions.overview import SessionRef, session_ref
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.wide import Begun, Fact, begun, continuing, ended, since
-from hands.voice.floorcontrol import FloorControl, Framed, Move, Refusal
+from hands.voice.clientrecognition import ClientRecognition
+from hands.voice.clips import Clip, Sound, Transcriber
+from hands.voice.floorcontrol import FloorControl, Framed, GateEnded, GateOpened, Move, Refusal
 from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipMilestone, ClipOpened, ClipReleased, Told, TurnUnopened
 from hands.voice.transcript import Line
 from hands.voice.trigger import PHONE_WAKE, PhoneListeningMode, Trigger
@@ -80,6 +82,8 @@ class Asked:
     claim: Claim
     device: str | None = None
     synthesizes: bool = False
+    recognizes: bool = False
+    retires: bool = False
 
     def on_call(self, began: Begun) -> ClientCall:
         """Older clients identify only their loaded page. Every offer has its own hub-issued span."""
@@ -421,6 +425,13 @@ class ClientPlayed:
     seconds: float
 
 
+@dataclass(frozen=True)
+class ClientWords:
+    press: int
+    clip: int
+    text: str | None
+
+
 # What the page sends over the call's data channel: its microphone, the samples it held back, its button, and what its
 # detector heard and is set to, and whether its screen stays on.
 Said = (
@@ -438,6 +449,7 @@ Said = (
     | ScreenKept
     | ScreenUnkept
     | ClientPlayed
+    | ClientWords
     | SessionOpened
 )
 
@@ -472,6 +484,12 @@ def parse_said(message: object, rate: int) -> Said:
                         return SessionOpened(
                             session_ref(said.text("host"), said.text("session_id")), said.text("membership")
                         )
+                    case "words":
+                        press, clip = said.integer("press"), said.integer("clip")
+                        text = said.optional_text("text")
+                        if min(press, clip) < 1 or (text is not None and (not text.strip() or len(text) > 16384)):
+                            raise Rejected("words needs a press, a clip and at most 16384 characters")
+                        return ClientWords(press, clip, text)
                     case "played":
                         utterance, seconds = said.text("utterance"), said.number("seconds")
                         if not utterance or not math.isfinite(seconds) or seconds < 0:
@@ -556,6 +574,7 @@ class Call:
     # with the clip it opened, or that it opened none.
     # [LAW:one-source-of-truth] the channel is ordered and reliable, so the call counts every press the page counts.
     playback: dict[str, asyncio.Future[float | None]] = field(default_factory=dict)
+    recognition: ClientRecognition = field(default_factory=ClientRecognition)
     presses: int = 0
     pressing: dict[int, int] = field(default_factory=dict[int, int])
     # How many milestones of its turns, and lines of the transcript, the page has been told.
@@ -609,6 +628,32 @@ class Phone:
         self._offered: Call | None = None
         # The moves the page's button has made, as the gate took them, for what follows a move: its tone and its words.
         self.moves: asyncio.Queue[Move] = asyncio.Queue()
+        floor_control.watch(self._gate_event)
+
+    def _gate_event(self, event: GateOpened | GateEnded) -> None:
+        call = self._call
+        if call is None or not call.asked.recognizes:
+            return
+        if isinstance(event, GateEnded):
+            call.recognition.ended(event.turn)
+        elif event.by != "phone push-to-talk":
+            call.recognition.clear()
+
+    def recognizer(self, hub: Transcriber) -> Transcriber:
+        phone = self
+
+        class CallTranscriber:
+            async def transcribed(self, clip: Clip, sound: Sound) -> str | None:
+                if clip.call is not None and clip.opener == "phone push-to-talk":
+                    call = phone._call
+                    if call is None or clip.call != call.asked.on_call(call.began):
+                        return None
+                    if call.asked.recognizes:
+                        return await call.recognition.words(clip.number)
+                decode: Callable[[Clip, Sound], Awaitable[str | None]] = hub.transcribed
+                return await decode(clip, sound)
+
+        return CallTranscriber()
 
     def follow(self, heard: Callable[[Framed], None]) -> None:
         """Call `heard` with each frame of the phone's audio the pipeline receives, and the gate it was captured under, as
@@ -733,6 +778,9 @@ class Phone:
                 case SessionOpened(ref=ref, membership=membership):
                     if self._session_opened is not None:
                         self._session_opened(call.asked.on_call(call.began), ref, membership)
+                case ClientWords(press=press, clip=clip, text=text):
+                    if call is self._call and call.asked.recognizes:
+                        call.recognition.completed(press, clip, text)
                 case ClientPlayed(utterance=utterance, seconds=seconds):
                     pending = call.playback.get(utterance)
                     if pending is not None and not pending.done():
@@ -747,7 +795,9 @@ class Phone:
                     self._open(call, self._press(call), "phone push-to-talk")
                 case "stop":
                     # The button ends only the clip it opened: the gate refuses a release over any other trigger's.
-                    self.took(self._floor_control.end(self._floor_control.gate.turn, "stop", "phone push-to-talk"))
+                    turn = self._floor_control.gate.turn
+                    call.recognition.released(turn)
+                    self.took(self._floor_control.end(turn, "stop", "phone push-to-talk"))
                 case Wake() | Unreadable():
                     self._wake(call, said)
                 case ModeSet(mode=mode):
@@ -850,7 +900,11 @@ class Phone:
         if "start" in taken:
             # [LAW:no-ambient-temporal-coupling] the press is bound to the turn it opened as it opens it, so the page learns its
             # clip exactly, however late either reaches it.
-            call.pressing[self._floor_control.gate.turn] = press
+            turn = self._floor_control.gate.turn
+            call.pressing[turn] = press
+            if call.asked.recognizes and by == "phone push-to-talk":
+                call.recognition.pressed(turn, press)
+                self._heard(call, Pcm(bytes(2 * round(call.rate * FRAME_SECS))))
         else:
             self._unopened(call, press, "busy")
         self.took(taken)
@@ -879,6 +933,7 @@ class Phone:
                 with continuing(call.began.span):
                     self._floor_control.go("desk")
                 call.outbound.stop()
+                call.recognition.clear()
                 for pending in call.playback.values():
                     if not pending.done():
                         pending.set_result(None)
@@ -924,6 +979,10 @@ class Phone:
                             case None:
                                 pass
                             case press:
+                                if isinstance(told, ClipOpened):
+                                    call.recognition.opened(turn, told.clip.number)
+                                else:
+                                    call.recognition.discard(turn)
                                 channel.send(wire(answer(press, told)))
                                 call.told += 1
                     case ClipReleased() | ClipDiscarded() | ClipMilestone():
@@ -963,6 +1022,8 @@ class Phone:
                     failure = f"client playback failed: {error}"
                 finally:
                     call.playback.pop(utterance, None)
+                    if seconds is None and call.asked.retires and call.channel.readyState == "open":
+                        call.channel.send(json.dumps({"kind": "retire", "utterance": utterance}))
         except BaseException as error:
             ended("client.playback", self._record, began, error, client=destination, turn=turn_id)
             raise

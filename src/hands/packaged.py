@@ -9,3 +9,5 @@ from typing import Final
 
 # fritter, which every session is started under.
 FRITTER: Final = PurePosixPath("bin/fritter")
+
+CLIENT_LAUNCHER: Final = PurePosixPath("bin/hands-client")

@@ -108,7 +108,7 @@ from hands.voice.speech import Aloud, Narrated, brain_asks, brain_refused
 from hands.voice.system import system_text
 from hands.voice.tool import Answer, Result, Tool, said_back
 from hands.voice.trigger import Trigger
-from hands.voice.turnstop import ClipDiscarded, TurnFailed, TurnOpened
+from hands.voice.turnstop import ClipDiscarded, GateTurnOpened, TurnFailed, TurnOpened
 from hands.voice.utterance import Resumed, Utterance, Uttered, Uttering, uttering
 
 
@@ -635,7 +635,10 @@ class BrainStage(FrameProcessor):
                 turn = self._facing()
                 question = turn.asking() if turn is not None and turn.reply_to in (None, clip.reply_to) else None
                 if self._directed is not None and question is None:
-                    offered = self._directed.offered(clip.reply_to)
+                    if isinstance(frame, GateTurnOpened) and clip.opener == "phone push-to-talk" and clip.call is not None:
+                        offered = self._directed.offered_on_press(clip.call, frame.turn)
+                    else:
+                        offered = self._directed.offered(clip.reply_to)
                     if offered is not None:
                         self._offers[clip] = offered
                 await self.push_frame(frame, direction)

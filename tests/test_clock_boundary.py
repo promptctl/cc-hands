@@ -8,8 +8,8 @@ from clockscan import METHODS, UNTYPED, WAITS, offenders, reached
 import hands
 
 # The composition roots, each binding the machine's clock for its process and reaching nothing else of the machine's time:
-# every hands command's.
-ROOTS = ("daemon/cli.py",)
+# the daemon commands and the standalone native client.
+ROOTS = ("daemon/cli.py", "client/app.py")
 
 
 def test_only_the_clock_adapter_reaches_real_time_and_randomness() -> None:

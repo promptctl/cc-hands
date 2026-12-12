@@ -575,7 +575,20 @@ speakers available. The desk and the connected phone share one active microphone
 back while the call stays connected.
 
 On a second Mac, `hands host` reports that Mac's sessions to the hub while someone works in them directly. The host
-needs hands and its plugin, as installed above. To speak to the hub from that Mac, open the hub's talk page there.
+needs hands and its plugin, as installed above. To speak to the hub from that Mac, open its talk page or run `hands install-client` and open
+**Hands Client** in your Applications folder. In its menu, choose **Pair with Hub** and paste the private
+HTTPS link from `hands phone` on the hub. The client stores the link in your login Keychain. Grant the client
+Microphone and Input Monitoring in System Settings, then choose **Connect**. Hold Right Shift in any app
+and release to send. Replies play on the calling Mac. The menu reports whether Whisper and Pocket TTS are
+running locally or on the hub. Quit the client to leave the call while your sessions continue reporting.
+
+For a hub with a private certificate, copy its public `~/.hands/phone/own.crt` over a trusted connection
+to `~/Library/Application Support/Hands Client/hub-ca.pem` on the client. Connect using a hostname or
+address covered by the certificate. A hub with a publicly trusted certificate needs only the talk-page link.
+
+One app per logged-in user can hold the global talk key. A Mac running the full hub already has desk voice.
+If the native client owns the key when the hub starts, the hub serves its calls and sessions while the
+client keeps the key. Quit the client and restart the desk hub to give the key back to the desk.
 During a call, opening a session on the Sessions page gives your next voice question context about the last session
 you opened there. A desk turn reads the local screen. A new call starts with no session open in its context.
 To send a prompt to a session on another Mac, first identify the session by voice. Ask Hands to send your words there.
