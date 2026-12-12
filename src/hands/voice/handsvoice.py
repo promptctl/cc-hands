@@ -11,7 +11,7 @@ from typing import Literal
 from hands.voice.pushtotalk import Instant
 
 # Where hands spoke: at the desk, with a microphone there to hear an answer or with none, or at the phone.
-Spoken = Literal["desk", "deaf desk", "phone"]
+Spoken = Literal["desk", "deaf desk", "phone", "undelivered"]
 
 
 @dataclass(frozen=True)

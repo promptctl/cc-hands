@@ -473,6 +473,11 @@ def test_hands_stopping_speaking_at_the_desk_opens_the_window_cued_its_end_asked
         (run([SpeechStarted(0.5)], at("conversation"))[0], STOPPED_SPEAKING, "conversation"),
         (
             at("off"),
+            HandsStoppedSpeaking(1.0, "undelivered"),
+            "undelivered",
+        ),
+        (
+            at("off"),
             HandsStoppedSpeaking(1.0, "phone"),
             "phone",
         ),  # Hands spoke at the phone, where its own page listens.

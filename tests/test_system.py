@@ -3,6 +3,7 @@
 import asyncio
 import os
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import override
@@ -298,7 +299,8 @@ async def test_a_turn_failure_is_only_announced_to_its_originating_call() -> Non
         posted.append(text)
         return True
 
-    channel = SystemChannel(speaker, speaker, notify, lambda _: None, VirtualClock())
+    post: Callable[[str], Awaitable[bool]] = notify
+    channel = SystemChannel(speaker, speaker, post, lambda _: None, VirtualClock())
     calls = [ClientCall("A", "one"), ClientCall("B", "two")]
     for call in calls:
         problem = TurnFailed(error="failed to transcribe", processor=services.stt, reply_to=call)

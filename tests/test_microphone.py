@@ -5,6 +5,7 @@ import contextlib
 import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast, override
 from unittest.mock import Mock
@@ -60,6 +61,7 @@ from hands.voice.devicechoice import (
 )
 from hands.voice.echo import Cancelled, Echo
 from hands.voice.floorcontrol import FloorControl, Framed, GatedAudio, GateWritten
+from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking
 from hands.voice.microphone import (
     WRITE_AHEAD_SECS,
     Attached,
@@ -919,6 +921,21 @@ async def test_a_tone_that_fails_to_play_loses_only_the_tone(devices: Rig) -> No
     await devices.written()
     devices.stream.write = written
     await devices.play(LOUD, at=1.0)
+    assert devices.stream.written == [LOUD]
+
+
+async def test_a_desk_reply_finishing_after_a_phone_connects_opens_follow_up_at_the_desk(devices: Rig) -> None:
+    synthesis = replace(_synthesis("alba"), reply_to="desk")
+    devices.floor_control.go("phone")
+    async with devices.speaker.spoken() as events:
+        await devices.speaker.push_frame(BotStartedSpeakingFrame())
+        await devices.speaker.write_transport_frame(SpeakingIn(synthesis))
+        await devices.tts(LOUD, at=1.0)
+        await devices.speaker.push_frame(BotStoppedSpeakingFrame())
+        assert isinstance(await anext(events), HandsStartedSpeaking)
+        stopped = await anext(events)
+        assert isinstance(stopped, HandsStoppedSpeaking)
+        assert stopped.to == "desk"
     assert devices.stream.written == [LOUD]
 
 

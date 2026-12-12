@@ -436,6 +436,7 @@ class Speaker(LocalAudioOutputTransport):
         # into the sender's chunks at ingress, and at egress, the synthesis of the last `SpeakingIn` the sender wrote.
         self._chunker = Chunker()
         self._writing: Synthesis | None = None
+        self._delivered_to: Spoken = "undelivered"
         self.syntheses = Syntheses(record)
 
     @property
@@ -623,24 +624,19 @@ class Speaker(LocalAudioOutputTransport):
         else:
             self.idle.set()
         # [LAW:one-source-of-truth] each edge of hands' speech is told as it moves who is speaking, once, though Pipecat
-        # pushes each edge both ways; the gate says where hands is, read as its speech stops: where it was heard.
+        # pushes each edge both ways. Follow-up listening belongs where the speech was delivered.
         match was, self.hands_speaking:
             case False, True:
                 self._spoken.publish(HandsStartedSpeaking())
             case True, False:
-                self._spoken.publish(HandsStoppedSpeaking(self._clock.now(), self._spoken_to()))
+                destination = self._delivered_to
+                self._delivered_to = "undelivered"
+                if destination == "desk" and self._deaf():
+                    destination = "deaf desk"
+                self._spoken.publish(HandsStoppedSpeaking(self._clock.now(), destination))
             case _:
                 pass
         await super().push_frame(frame, direction)
-
-    def _spoken_to(self) -> Spoken:
-        """Where hands spoke, as its speech stops: where the gate says hands is, and at the desk, whether a microphone is
-        there to hear an answer."""
-        match self._floor_control.gate.place:
-            case "phone":
-                return "phone"
-            case "desk":
-                return "deaf desk" if self._deaf() else "desk"
 
     @override
     async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
@@ -651,10 +647,12 @@ class Speaker(LocalAudioOutputTransport):
             case Synthesis(reply_to=ClientCall() as destination):
                 length = seconds(len(frame.audio), frame.sample_rate, frame.num_channels)
                 if await self._phone.play_for(destination, frame.audio):
+                    self._delivered_to = "phone"
                     self.syntheses.phoned(synthesis, length)
                     if any(frame.audio):
                         self.sounded_at = self._clock.now()
                     return True
+                self._delivered_to = "undelivered"
                 self.syntheses.undelivered(synthesis, length)
                 return False
             case Synthesis(reply_to="desk"):
@@ -665,9 +663,16 @@ class Speaker(LocalAudioOutputTransport):
             case "phone":
                 if frame.audio.count(0) != len(frame.audio):
                     self.sounded_at = self._clock.now()
-                self.syntheses.phoned(synthesis, seconds(len(frame.audio), frame.sample_rate, frame.num_channels))
-                await self._phone.play(frame.audio)
-                return True
+                sent = await self._phone.play(frame.audio)
+                if synthesis is not None:
+                    duration = seconds(len(frame.audio), frame.sample_rate, frame.num_channels)
+                    if sent:
+                        self._delivered_to = "phone"
+                        self.syntheses.phoned(synthesis, duration)
+                    else:
+                        self._delivered_to = "undelivered"
+                        self.syntheses.undelivered(synthesis, duration)
+                return sent
             case "desk":
                 return await self._write_here(frame, synthesis)
 
@@ -694,6 +699,8 @@ class Speaker(LocalAudioOutputTransport):
             opened.stream.write(frame.audio, synthesis)
 
         await opened.writes.run(write)
+        if synthesis is not None:
+            self._delivered_to = "undelivered" if isinstance(opened.device, Off) else "desk"
         return True
 
     def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played:
