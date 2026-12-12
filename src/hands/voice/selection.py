@@ -24,7 +24,9 @@ class Choice:
     work: str
     position: int
 
-    def matches(self, name: str, host: str) -> bool:
+    def matches(self, which: Which, name: str, host: str) -> bool:
+        if which != "listed" and (not self.row["waiting"] or self.row["stale"] != (which == "last_seen_waiting")):
+            return False
         return (not host or _as_heard(self.row["ref"]["host"]) == host) and (
             not name
             or name
@@ -44,7 +46,7 @@ class Picked:
 class Selection:
     def __init__(self, on_readback: Callable[[Callable[[], None]], None]) -> None:
         self._on_readback = on_readback
-        self._issued = self._committed = 0
+        self._issued = self._overview_at = self._clarification_at = 0
         self._offered: tuple[Choice, ...] = ()
         self._clarifying: tuple[Choice, ...] = ()
         self._selected: Picked | None = None
@@ -67,11 +69,17 @@ class Selection:
             words.append(f"{label}, {state}.")
         offered = tuple(choices)
 
-        def remember() -> None:
-            self._offered = offered
-            self._clarifying = ()
+        version = self._next()
 
-        self._after_readback(remember)
+        def remember() -> None:
+            if version > self._overview_at:
+                self._offered = offered
+                self._overview_at = version
+            if version > self._clarification_at:
+                self._clarifying = ()
+                self._clarification_at = version
+
+        self._on_readback(remember)
         if not words:
             words.append("No sessions are listed." if include_quiet else "No sessions are known to be waiting.")
         if not include_quiet and (other := shown["other_sessions"]):
@@ -81,20 +89,12 @@ class Selection:
             words.append(f"{offline['host']} is offline. " + (f"Last heard at {last}." if last else "No report yet."))
         return {**shown, **read_back(" ".join(words), "the session overview")}
 
-    def _after_readback(self, commit: Callable[[], None]) -> None:
+    def _next(self) -> int:
         self._issued += 1
-        version = self._issued
-
-        def received() -> None:
-            if version > self._committed:
-                self._committed = version
-                commit()
-
-        self._on_readback(received)
+        return self._issued
 
     def select(self, ref: SessionRef) -> Picked:
-        self._issued += 1
-        self._committed = self._issued
+        self._clarification_at = self._next()
         self._clarifying = ()
         self._selected = Picked(ref)
         return self._selected
@@ -107,12 +107,9 @@ class Selection:
                 return self._question(self._clarifying)
             return self._selected or {"error": "No session has been selected in this conversation."}
         name, host = _as_heard(name), _as_heard(host)
-        choices = self._clarifying or self._offered
-        if (name or host) and not any(c.matches(name, host) for c in choices):
-            choices = self._offered
-        if which != "listed":
-            choices = tuple(c for c in choices if c.row["waiting"] and c.row["stale"] == (which == "last_seen_waiting"))
-        choices = tuple(c for c in choices if c.matches(name, host))
+        choices = tuple(c for c in (self._clarifying or self._offered) if c.matches(which, name, host))
+        if not choices and self._clarifying and (name or host or which != "listed"):
+            choices = tuple(c for c in self._offered if c.matches(which, name, host))
         if position:
             if self._clarifying and len(self._clarifying) > 3:
                 choices = tuple(c for c in choices if c.position == position)
@@ -128,16 +125,28 @@ class Selection:
         return self.select(choices[0].row["ref"])
 
     def _question(self, choices: tuple[Choice, ...]) -> Result:
-        def remember() -> None:
-            self._clarifying = choices
+        version = self._next()
 
-        self._after_readback(remember)
+        def remember() -> None:
+            if version > self._clarification_at:
+                self._clarification_at = version
+                self._clarifying = choices
+
+        self._on_readback(remember)
         if len(choices) > 3:
             question = (
                 f"{len(choices)} sessions match. Which host, work name, or number from the overview did you mean?"
             )
         else:
-            question = "Which session, " + ", or ".join(c.label for c in choices) + "?"
+            labels = [spoken(c.row["label"]).text for c in choices]
+            counts = Counter(label.casefold() for label in labels)
+            alternatives = [
+                f"choice {i}, {label or choice.row['ref']['host']}"
+                if not label or counts[label.casefold()] > 1
+                else label
+                for i, (choice, label) in enumerate(zip(choices, labels, strict=True), start=1)
+            ]
+            question = "Which session, " + ", or ".join(alternatives) + "?"
         return read_back(question, "which session the user meant")
 
 

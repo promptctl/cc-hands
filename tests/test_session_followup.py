@@ -192,3 +192,50 @@ async def test_homophones_remain_ambiguous_and_a_named_choice_can_leave_clarific
     assert len(str(many["says"]).split()) <= 20
     assert (await follow.body(which="listed", position=1)) == many
     assert (await follow.body(which="listed", position=2))["text"] == "east asks about row-0"
+
+
+async def test_qualification_uses_the_freshness_in_the_question_and_numbers_in_the_answer() -> None:
+    hosts = Hosts()
+    hosts.report(
+        EAST, 0, replace(WAIT, cwd=Path("/alpha"), name=None), replace(WAIT, id=SessionId("b"), cwd=Path("/red team"))
+    )
+    hosts.report(WEST, 0, replace(WAIT, cwd=Path("/red_team")))
+    selections = ConversationSelections(lambda: "desk", lambda _: asyncio.Future(), lambda heard: heard())
+    show = session_overview_tool(hosts.registry.snapshot, selections.current)
+    follow = follow_session_tool(selected_reader(hosts.registry, hosts, hosts.clock), selections.current)
+    await show.body()
+    question = await follow.body(which="listed", name="red team")
+    assert str(question["says"]).count("choice 2") == 1
+    assert "choice 1" in str(question["says"])
+    assert (await follow.body(which="listed", position=2))["text"] == "west asks about same"
+    hosts.report(EAST, 1, WAIT, replace(WAIT, id=SessionId("b")))
+    hosts.report(WEST, 1, WAIT)
+    hosts.registry.lost(WEST, 2, dropped("offline"))
+    await show.body()
+    assert "says" in await follow.body(which="waiting", name="review")
+    assert (await follow.body(which="last_seen_waiting", name="review"))["kind"] == "stale"
+
+
+async def test_a_qualified_read_does_not_discard_an_overview_still_being_spoken() -> None:
+    hosts = Hosts()
+    hosts.report(EAST, 0, replace(WAIT, name="alpha"))
+    hosts.report(WEST, 0, replace(WAIT, name="bravo"))
+    spans = CallSpans()
+    selections = ConversationSelections(
+        lambda: spans.reply_address().destination, lambda _: asyncio.Future(), spans.on_readback
+    )
+    show = session_overview_tool(hosts.registry.snapshot, selections.current)
+    read = selected_reader(hosts.registry, hosts, hosts.clock)
+    explicit, follow = session_detail_tool(read, selections.current), follow_session_tool(read, selections.current)
+    for call in ("overview", "detail"):
+        spans.opened(call, root(hosts.clock), ReplyAddress("desk"))
+    with spans.running("overview"):
+        await show.body()
+    with spans.running("detail"):
+        await explicit.body(host=WEST, session_id="same")
+    heard = spans.readback_receipt("overview")
+    assert heard is not None
+    heard.confirm()
+    with spans.running("detail"):
+        assert (await follow.body(which="selected"))["text"] == "west asks about same"
+        assert (await follow.body(which="listed", position=1))["text"] == "east asks about same"

@@ -650,15 +650,22 @@ class Speaker(LocalAudioOutputTransport):
     @override
     async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
         synthesis = self._of(frame)
+        if synthesis is None or self._receipt is None:
+            return await self._write_audio(frame, synthesis)
+        # A receipt is restored only after the addressed output accepted this chunk. Losing even one is audible.
+        receipt, self._receipt = self._receipt, None
+        sent = await self._write_audio(frame, synthesis)
+        if sent and self._writing is synthesis:
+            self._receipt = receipt
+        return sent
+
+    async def _write_audio(self, frame: OutputAudioRawFrame, synthesis: Synthesis | None) -> bool:
         # [LAW:no-ambient-temporal-coupling] a queued reply still belongs to the desk or call that opened the turn.
         # Unsolicited room audio and the shared conversation page follow the floor.
         match synthesis:
             case Synthesis(reply_to=ClientCall() as destination):
                 length = seconds(len(frame.audio), frame.sample_rate, frame.num_channels)
-                # A rejected or failed chunk makes confirmation of this sentence impossible.
-                receipt, self._receipt = self._receipt, None
                 if await self._phone.play_for(destination, frame.audio):
-                    self._receipt = receipt
                     self._delivered_to = "phone"
                     self.syntheses.phoned(synthesis, length)
                     if any(frame.audio):
