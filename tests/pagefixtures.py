@@ -145,6 +145,7 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
     # The environment hands was started in, as it stood: one a test changes after does not reach the page's writes.
     pages = phone_pages(
         SYSTEM,
+        tuple,
         spawned_on(SYSTEM),
         phone,
         brain,

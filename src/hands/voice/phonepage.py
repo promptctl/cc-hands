@@ -29,13 +29,15 @@ from hands.sessions.backlog import Lit
 from hands.sessions.bound import bound
 from hands.sessions.child import Children
 from hands.sessions.home import Home
+from hands.sessions.overview import Overview, ReadHosts, overview
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import annotate, begun, continuing, fail, unit
 from hands.voice.backlogpage import backlog_routes
-from hands.voice.bearerroute import REFUSED, refusal
+from hands.voice.bearerroute import REFUSED, Handler, bearer_only, refusal
 from hands.voice.brainpage import Watched, brain_routes
 from hands.voice.conversationpage import Conversation, conversation_routes
 from hands.voice.gallerypage import Gallery, gallery_routes
+from hands.voice.longpoll import page_left, version_of, waited
 from hands.voice.pagescript import script_route
 from hands.voice.phone import PAGE_RATES, Asked, CallDeclined, CallRefused, Offer, Phone, call_ended
 from hands.voice.phoneaddress import PHONE_HOST, PHONE_PORT, Tailnet, Untailed, own_certificate, server_context
@@ -154,8 +156,23 @@ def phone_routes(clock: Clock, phone: Phone, token: str, record: Record) -> list
     ]
 
 
+def sessions_route(clock: Clock, hosts: ReadHosts, token: str, record: Record) -> web.RouteDef:
+    async def look() -> tuple[str, Overview]:
+        shown = overview(hosts(), include_quiet=True)
+        return version_of(shown), shown
+
+    read: Callable[[], Awaitable[tuple[str, Overview]]] = look
+
+    async def listed(request: web.Request) -> web.Response:
+        return web.json_response(await waited(clock, read, request.query.get("seen"), lambda: page_left(request)))
+
+    handler: Handler = listed
+    return web.get("/sessions/list", bearer_only(clock, "sessions.list", record, token)(handler))
+
+
 def phone_pages(
     clock: Clock,
+    hosts: ReadHosts,
     children: Children,
     phone: Phone,
     brain: Watched,
@@ -179,6 +196,7 @@ def phone_pages(
     route and of the pages in a browser.
     """
     app = web.Application()
+    app.add_routes([sessions_route(clock, hosts, token, record)])
     app.add_routes(phone_routes(clock, phone, token, record))
     app.add_routes(brain_routes(clock, brain, token, record))
     app.add_routes(conversation_routes(clock, Conversation(audit), typed, token, record))

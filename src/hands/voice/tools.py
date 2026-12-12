@@ -67,6 +67,7 @@ from hands.sessions.child import Children
 from hands.sessions.focus import Unreadable, focused
 from hands.sessions.home import Home
 from hands.sessions.overlays import Overlays
+from hands.sessions.overview import ReadHosts, overview
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.registry import Listing, Sessions
@@ -110,6 +111,7 @@ _COMMAND_NAME = re.compile(r"/?([A-Za-z0-9][A-Za-z0-9_:-]*)")
 
 def acts(
     sessions: Sessions,
+    hosts: ReadHosts,
     terminals: Terminals,
     processes: Processes,
     children: Children,
@@ -138,6 +140,7 @@ def acts(
     """
     overlays = Overlays(home)
     return [
+        session_overview_tool(hosts),
         list_sessions_tool(sessions, terminals, processes, overlays, home, environment),
         *session_tools(sessions, store),
         tell_turn_tool(sessions, held_summaries),
@@ -162,6 +165,21 @@ def acts(
     ]
 
 
+def session_overview_tool(hosts: ReadHosts) -> Tool[Result]:
+    async def session_overview(include_quiet: bool = False) -> Result:
+        """Find sessions waiting for the user on the hub and its enrolled hosts. Read this for an attention overview.
+
+        Lead with the sessions waiting now. For an offline host say when it was last heard from, and qualify any
+        waiting session there as last seen waiting. Give a short count of other sessions.
+
+        Args:
+            include_quiet: Include all sessions when the user asks for the full list.
+        """
+        return overview(hosts(), include_quiet=include_quiet)
+
+    return tool(session_overview)
+
+
 def list_sessions_tool(
     sessions: Sessions,
     terminals: Terminals,
@@ -176,7 +194,7 @@ def list_sessions_tool(
         A session's name is its project, then a short name for its work: "cc-hands, naming fix". That is how the user
         speaks of a session, and how you speak of one to them.
 
-        Call this when the user asks what is running, what sessions exist, what
+        Call this for local focus, terminal, overlay, or mode information, or when the user asks what
         Claude is working on, or what mode a session is in. A session's mode is the
         one it reported when it last did something: a mode changed at its keyboard
         while it sits at its prompt is seen when it is next prompted, and one changed
