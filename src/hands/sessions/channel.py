@@ -7,6 +7,7 @@ run both ends on. tests/channelcontract.py holds both to what this says.
 """
 
 import asyncio
+from collections.abc import Awaitable
 from typing import Protocol
 
 from hands.sessions.hostreport import Closed, Closing, closed_by, dropped
@@ -44,7 +45,7 @@ class HubEnd(Protocol):
         frame after it."""
         ...
 
-    async def close(self, closing: Closing) -> None:
+    def close(self, closing: Closing) -> Awaitable[None]:
         """End the connection with `closing`, unless it has ended already."""
         ...
 

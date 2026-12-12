@@ -82,7 +82,7 @@ from hands.sessions.hostlistener import (
     Unenrolled,
     Unread,
 )
-from hands.sessions.hostregistry import Disconnected, HostRegistry, HostView, Observation
+from hands.sessions.hostregistry import Connected, Disconnected, HostRegistry, HostView, Observation
 from hands.sessions.hostreport import (
     AtWork,
     CloseCode,
@@ -366,6 +366,10 @@ class Heard:
         self.losses.append((host, epoch, closed))
         self._told.set()
 
+    def withdrawn(self, host: HostName, epoch: int) -> None:
+        self.registry.withdrawn(host, epoch)
+        self._told.set()
+
     async def until(self, holds: Callable[[], bool]) -> None:
         """Once `holds` does, as what the Listener hands it changes: one that never does is ended by the suite's timeout."""
         while not holds():
@@ -399,6 +403,9 @@ class Hub:
         self.serving: list[asyncio.Future[None]] = []
         # Whether anything answers at the hub's address: a hub that stopped answers nothing.
         self.up = True
+
+    def checking_enrollments(self) -> Coroutine[object, object, None]:
+        return self.listener.keep_admitting(PERIOD)
 
     def enroll(self, host: HostName) -> Token:
         return enroll(self.clock, self.home, host, HUB)
@@ -914,7 +921,7 @@ async def test_a_host_unenrolled_while_connected_and_quiet_is_closed_within_a_pe
     clock = VirtualClock()
     hub = Hub(tmp_path / "hub", clock)
     a = peer(tmp_path / "a", clock)
-    async with running(hub, reporting(hub, a, A, hub.enroll(A)), hub.listener.keep_admitting(PERIOD)):
+    async with running(hub, reporting(hub, a, A, hub.enroll(A)), hub.checking_enrollments()):
         await hub.heard.until(lambda: hub.heard.orders(A) == [HostOrder(1, 0)])
         assert unenroll(hub.home, A)
         await clock.sleeping(PERIOD)
@@ -931,13 +938,51 @@ async def test_a_host_unenrolled_while_connected_and_quiet_is_closed_within_a_pe
         assert a.delivering.now == Unreached("the hub refused studio", clock.wall() - timedelta(seconds=1))
 
 
+@pytest.mark.parametrize("offline", [False, True], ids=["connected", "disconnected"])
+async def test_unenrolling_a_host_withdraws_its_sessions_and_refuses_its_old_connection(
+    tmp_path: Path,
+    offline: bool,
+) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    a = peer(tmp_path / "a", clock)
+    await a.started(FIRST, 1)
+    old_token = hub.enroll(A)
+    async with running(hub, reporting(hub, a, A, old_token), hub.checking_enrollments()):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        if offline:
+            hub.channels[A][0].drop("offline")
+            await hub.heard.until(lambda: bool(hub.heard.losses))
+            assert FIRST in hub.heard.standing(A)
+        assert unenroll(hub.home, A)
+        await clock.sleeping(PERIOD)
+        clock.advance(PERIOD)
+        await hub.heard.until(lambda: not hub.heard.registry.snapshot() and bool(hub.heard.losses))
+        [(host, epoch, closed)] = hub.heard.losses
+        assert (host, epoch) == (A, 1)
+        assert closed == (
+            dropped("offline")
+            if offline
+            else Closed(CloseCode.UNENROLLED, "this host's enrollment was removed or made again")
+        )
+        # The old credential cannot return, even after a new machine takes the same label.
+        new_token = hub.enroll(A)
+        assert isinstance(hub.listener.admits(A, bearer(old_token), CONNECTION), Unenrolled)
+        new = peer(tmp_path / "new", clock)
+        async with running(hub, reporting(hub, new, A, new_token)):
+            await hub.heard.until(lambda: len(hub.heard.orders(A)) == 2)
+            [view] = hub.heard.registry.snapshot()
+            assert view.sessions == ()
+            assert isinstance(view.connection, Connected)
+
+
 async def test_a_host_whose_enrollment_the_hub_cannot_read_is_closed_as_the_hubs_failure_saying_why(
     tmp_path: Path,
 ) -> None:
     clock = VirtualClock()
     hub = Hub(tmp_path / "hub", clock)
     a = peer(tmp_path / "a", clock)
-    async with running(hub, reporting(hub, a, A, hub.enroll(A)), hub.listener.keep_admitting(PERIOD)):
+    async with running(hub, reporting(hub, a, A, hub.enroll(A)), hub.checking_enrollments()):
         await hub.heard.until(lambda: hub.heard.orders(A) == [HostOrder(1, 0)])
         _ = (hub.home.hosts / "studio.token").write_bytes(b"\xff")
         await clock.sleeping(PERIOD)
@@ -1541,19 +1586,22 @@ def test_registry_keeps_observations_through_loss_and_reconciles_only_the_reconn
     registry.lost(A, 2, dropped("offline"))
     assert registry.snapshot() == (
         local,
-        HostView(A, Disconnected(2, dropped("offline")), LATER, (Observation(waiting, LATER), Observation(second, AT))),
+        HostView(A, Disconnected(2, dropped("offline"), LATER), (Observation(waiting, LATER), Observation(second, AT))),
     )
     for sequence in (0, 1):
         registry.reported(HostReport(A, HostOrder(3, sequence), LATER, HostSnapshot((waiting,))))
     registry.reported(HostReport(A, HostOrder(2, 99), LATER, SessionEnded(FIRST)))
     registry.lost(A, 2, dropped("late close"))
     registry.reported(HostReport(A, HostOrder(3, 1), LATER, SessionEnded(FIRST)))
-    assert registry.snapshot() == (local, HostView(A, HostOrder(3, 1), LATER, (Observation(waiting, LATER),)))
+    assert registry.snapshot() == (
+        local,
+        HostView(A, Connected(HostOrder(3, 1), LATER), (Observation(waiting, LATER),)),
+    )
     assert original[1].sessions == (Observation(shared, AT), Observation(second, AT))
 
     registry.reported(HostReport(A, HostOrder(3, 2), LATER, SessionEnded(FIRST)))
     registry.lost(A, 3, dropped("offline again"))
-    assert registry.snapshot()[1] == HostView(A, Disconnected(3, dropped("offline again")), LATER, ())
+    assert registry.snapshot()[1] == HostView(A, Disconnected(3, dropped("offline again"), LATER), ())
 
 
 def test_losing_a_connection_before_its_snapshot_seals_the_epoch_without_advancing_last_heard() -> None:
@@ -1567,11 +1615,11 @@ def test_losing_a_connection_before_its_snapshot_seals_the_epoch_without_advanci
         registry.reported(HostReport(A, HostOrder(epoch, 1), LATER, SessionUpdate(session)))
         registry.lost(A, epoch, dropped("late close"))
     assert registry.snapshot() == (
-        HostView(B, Disconnected(1, lost), None, ()),
-        HostView(A, Disconnected(3, lost), AT, ()),
+        HostView(B, Disconnected(1, lost, None), ()),
+        HostView(A, Disconnected(3, lost, AT), ()),
     )
     registry.reported(HostReport(A, HostOrder(4, 0), LATER, HostSnapshot((session,))))
-    assert registry.snapshot()[1] == HostView(A, HostOrder(4, 0), LATER, (Observation(session, LATER),))
+    assert registry.snapshot()[1] == HostView(A, Connected(HostOrder(4, 0), LATER), (Observation(session, LATER),))
 
 
 async def test_each_report_is_an_event_of_its_host_order_and_standings_never_where_a_session_works() -> None:

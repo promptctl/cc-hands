@@ -72,6 +72,10 @@ class HostReports(Protocol):
         """The host's connection of `epoch` ended, and how: nothing it holds is reported again but on a later epoch."""
         ...
 
+    def withdrawn(self, host: HostName, epoch: int) -> None:
+        """The enrollment that admitted this host through this epoch no longer holds."""
+        ...
+
 
 @dataclass(frozen=True)
 class Enrolled:
@@ -120,7 +124,6 @@ Refusal = Malformed | Unenrolled | Unread
 @dataclass(frozen=True)
 class _Open:
     epoch: int
-    admission: Admission
     channel: HubEnd
 
 
@@ -143,6 +146,8 @@ class Listener:
         # [LAW:one-source-of-truth] the one counter of the connections accepted, so no two share an epoch.
         self._accepted = 0
         self._open: dict[HostName, _Open] = {}
+        # Keep watching an enrollment while its last reported sessions are visible, including after disconnect.
+        self._watching: dict[HostName, tuple[int, Token]] = {}
         # How the hub ended, once it has: every connection open then is closed with it, and any served after.
         self._ending: Closing | None = None
 
@@ -198,24 +203,22 @@ class Listener:
         its enrollment was removed or made again, whether or not it is sending; until cancelled."""
         while True:
             await self._clock.sleep(period)
-            for held in list(self._open.values()):
-                match held.admission:
-                    case Enrolled(host=host, token=token):
-                        match self._enrolled(host):
-                            case UnreadEnrollment(why=why):
-                                await held.channel.close(
-                                    Closing(
-                                        CloseCode.INTERNAL_ERROR, f"the hub cannot read this host's enrollment: {why}"
-                                    )
-                                )
-                            case now if now != token:
-                                await held.channel.close(
-                                    Closing(CloseCode.UNENROLLED, "this host's enrollment was removed or made again")
-                                )
-                            case _:
-                                pass
-                    case Own():
-                        pass
+            for host in tuple(self._watching):
+                epoch, token = self._watching[host]
+                held = self._open.get(host)
+                match self._enrolled(host):
+                    case UnreadEnrollment(why=why):
+                        closing = Closing(
+                            CloseCode.INTERNAL_ERROR, f"the hub cannot read this host's enrollment: {why}"
+                        )
+                    case now if now != token:
+                        self._reports.withdrawn(host, epoch)
+                        del self._watching[host]
+                        closing = Closing(CloseCode.UNENROLLED, "this host's enrollment was removed or made again")
+                    case _:
+                        continue
+                if held is not None:
+                    await held.channel.close(closing)
 
     async def close_all(self, closing: Closing) -> None:
         """End every connection with `closing`, as the hub ends, and any served from now on."""
@@ -226,7 +229,12 @@ class Listener:
     async def _serve(self, admission: Admission, connection: str, channel: HubEnd) -> None:
         host = admission.host
         self._accepted += 1
-        held = _Open(self._accepted, admission, channel)
+        held = _Open(self._accepted, channel)
+        if isinstance(admission, Enrolled):
+            watched = self._watching.get(host)
+            if watched is not None and watched[1] != admission.token:
+                self._reports.withdrawn(host, watched[0])
+            self._watching[host] = (held.epoch, admission.token)
         replaced = self._open.get(host)
         self._open[host] = held
         # [LAW:nothing-unseen] one event for each connection, open for as long as it is: the host, the id the host's own
