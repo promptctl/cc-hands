@@ -25,6 +25,7 @@ from hands.sessions.processes import Process, Processes, StartedAs, TableRefused
 from hands.sessions.proxyenv import restore_script, restored
 from hands.sessions.terminals import Dead, Opened, Terminals, UnknownSignal, Unopened
 from hands.sessions.waitstatus import Exited, Signalled
+from hands.threads import off_loop
 
 # What a session gives each process it runs, naming itself as their parent: Claude Code's, and fritter's
 # address. A `claude` started under Claude Code's is a child of that session, not one of its own: it writes its turns
@@ -128,7 +129,7 @@ async def start(
     # joined, and whether tmux's session was made for it.
     with wide.unit("session.start", record, wide.begun(clock)):
         wide.annotate(folder=folder, model=model, settings=SETTINGS)
-        where = project_folder(folder)
+        where = await off_loop(lambda: project_folder(folder), "resolving the session folder")
         terminal = as_from_a_terminal(environment)
         name = tmux_name(where)
         # [LAW:single-enforcer] the window runs `claude` as from a terminal outside any session whatever the tmux server

@@ -247,7 +247,7 @@ class DirectedActions:
         if self._client(address.destination) is not caller or caller.generation != generation:
             return {"error": "The caller or request changed before the project was presented."}
         folder = for_confirmation(target.project.path)
-        chosen_model = for_confirmation(model) if model else "the default model"
+        chosen_model = f"the model named {for_confirmation(model)}" if model else "Claude Code’s default model"
         label = f"{folder} on host {for_confirmation(target.host)}, using {chosen_model}"
         proposal = StartProposal(address, target, model or None, label)
         caller.proposal = proposal

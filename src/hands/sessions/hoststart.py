@@ -17,6 +17,7 @@ from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.startsession import NotStarted, OpenUncertain, Started, WindowUnjoined, project_folder, start
 from hands.sessions.terminals import Terminals
+from hands.threads import off_loop
 
 
 @dataclass(frozen=True)
@@ -78,12 +79,13 @@ class Starter:
         self._members = members
         self._launch = launch
 
-    def resolve(self, name: str) -> Resolution:
-        return resolve(name, self._members())
+    def resolve(self, name: str) -> Awaitable[Resolution]:
+        members = tuple(self._members())
+        return off_loop(lambda: resolve(name, members), "resolving the host project")
 
     def start(self, project: Project, model: str | None) -> Awaitable[Result]:
         async def launch() -> Result:
-            current = resolve(project.path, ())
+            current = await off_loop(lambda: resolve(project.path, ()), "checking the confirmed project")
             if current != project:
                 return NoStart("The project directory changed since it was confirmed. Select it again.")
             try:
@@ -150,7 +152,7 @@ class Request:
             return NoStart("This host does not launch sessions.")
         match self.operation:
             case str() as name:
-                return starter.resolve(name)
+                return await starter.resolve(name)
             case OpenProject(project=project, model=model):
                 return await starter.start(project, model)
 

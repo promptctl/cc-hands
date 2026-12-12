@@ -4,12 +4,15 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Protocol, override
 
+import pytest
+
 from hands.brain.mcp import CallSpans
 from hands.core.bearer import bearer
 from hands.core.effects import Input, Type
 from hands.core.place import ClientCall
 from hands.core.session import Membership, SessionId
 from hands.core.tmux import Keyboard
+from hands.sessions import hoststart
 from hands.sessions.channel import HostEnd, HubEnd, InProcess
 from hands.sessions.enrollment import Token
 from hands.sessions.hostlistener import Enrolled, HostReport, Listener
@@ -54,13 +57,37 @@ async def test_an_empty_host_opens_the_confirmed_directory_once_and_rejects_a_re
         return result
 
     host = Starter(lambda: (), launch)
-    target = host.resolve(str(path))
+    target = await host.resolve(str(path))
     assert isinstance(target, Project)
     assert await host.start(target, "sonnet") == joined
     _ = path.rename(tmp_path / "old")
     path.mkdir()
     assert isinstance(await host.start(target, "sonnet"), NoStart)
     assert opened == [(path.resolve(), "sonnet")]
+
+
+async def test_resolving_a_host_directory_leaves_the_hub_loop_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop = asyncio.get_running_loop()
+
+    def members() -> tuple[Membership, ...]:
+        assert asyncio.get_running_loop() is loop
+        return (member(tmp_path),)
+
+    original = hoststart.project_folder
+
+    def directory(folder: Path) -> Path:
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            _ = asyncio.get_running_loop()
+        return original(folder)
+
+    monkeypatch.setattr(hoststart, "project_folder", directory)
+
+    def unexpected(_path: Path, _model: str | None) -> Awaitable[Started]:
+        raise AssertionError("a lookup cannot open a window")
+
+    assert isinstance(await Starter(members, unexpected).resolve(tmp_path.name), Project)
 
 
 class ReadyHosts(HostRegistry):
@@ -163,6 +190,9 @@ async def test_only_the_named_hosts_window_opens_after_the_originating_caller_he
         connected(listener, registry, clock, west, host(west)),
     ):
         with spans.running("ask"):
+            default = await propose.body(host="west", project="billing")
+            literal = await propose.body(host="west", project="billing", model="the default model")
+            assert default["says"] != literal["says"]
             prompt = await propose.body(host="west", project="billing", model="sonnet")
             assert all(word in str(prompt["says"]) for word in ("west", "billing", "sonnet", "start it"))
             assert not opens and controls.offered(call) is None
