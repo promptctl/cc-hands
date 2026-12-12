@@ -114,6 +114,7 @@ from hands.virtualclock import VirtualClock
 from hands.voice.braindoor import ServedTool, stay_silent_tool
 from hands.voice.clips import Clip
 from hands.voice.conversation import ReplyStarted, UserWords
+from hands.voice.floorcontrol import FloorControl
 from hands.voice.player import line_frame
 from hands.voice.speech import Aloud, Narrated
 from hands.voice.tool import Result, read_back, tool
@@ -285,6 +286,7 @@ class Rig:
     triggers: list[Trigger]
     # Each running call's span, as hands' MCP server finds it.
     call_spans: CallSpans
+    floor: FloorControl
     # What the user set hands to say unprompted, the last of these, read as each turn nobody waits on starts.
     attention: list[Attention]
     exchanges: int = 0
@@ -446,6 +448,7 @@ async def rig() -> AsyncGenerator[Rig, None]:
 
     out = Spoken()
     settings = [Attention()]
+    floor = FloorControl(clock, recorded.append)
     stage = BrainStage(
         brain,
         TOOLS,
@@ -459,6 +462,7 @@ async def rig() -> AsyncGenerator[Rig, None]:
         out.next_barge_in,
         lambda: settings[-1],
         clock,
+        when_gone=floor.when_gone,
     )
     async with running([stage, out]) as run:
         # As the daemon runs it: a watch beside the pipeline.
@@ -479,6 +483,7 @@ async def rig() -> AsyncGenerator[Rig, None]:
                 modalities,
                 triggers,
                 call_spans,
+                floor,
                 settings,
             )
         finally:
@@ -2749,8 +2754,26 @@ async def test_a_question_asked_after_the_interruption_is_not_answered_by_its_wo
     rig.brain.end()
 
 
+async def test_a_departed_calls_permission_is_declined_and_the_desk_can_ask_next(rig: Rig) -> None:
+    call = ClientCall("Mac", "call A")
+    rig.floor.go("phone", call)
+    await rig.worker.queue_frame(UserWords("build the project", call))
+    await rig.until(lambda: bool(rig.brain.asked))
+    exchange, _ = rig.request()
+    rig.calls(exchange, ("c1", "Bash"))
+    held = rig.brain.permit("Bash", {"command": "make a"})
+    await rig.until(lambda: "May I use Bash to run make a? Say yes to allow it." in rig.out.said())
+    rig.floor.go("desk")
+    assert await held.decided() == Deny("the call that requested this permission has ended")
+    rig.brain.end()
+    await rig.say("what is waiting?")
+    assert "what is waiting?" in rig.brain.asked[-1]
+    rig.brain.end()
+
+
 async def test_another_calls_yes_cannot_answer_a_held_permission(rig: Rig) -> None:
     first, second = ClientCall("Mac", "call A"), ClientCall("phone", "call B")
+    rig.floor.go("phone", first)
     await rig.worker.queue_frame(UserWords("build the project", first))
     await rig.until(lambda: bool(rig.brain.asked))
     exchange, _ = rig.request()

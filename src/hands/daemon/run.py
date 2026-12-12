@@ -45,7 +45,7 @@ from hands.brain.usage import Usage
 from hands.clock import Clock, dashed
 from hands.core.attention import Attention
 from hands.core.front import InFront
-from hands.core.place import Modality
+from hands.core.place import ClientCall, Modality
 from hands.core.playback import Bookmark
 from hands.core.runningon import FoundOn
 from hands.core.session import Runnable, SessionId
@@ -269,6 +269,7 @@ async def mind(
     environment: Mapping[str, str],
     next_barge_in: Callable[[], asyncio.Future[Bookmark]],
     aloud: Callable[[], Attention],
+    when_gone: Callable[[ClientCall], asyncio.Future[None]] | None = None,
 ) -> AsyncGenerator[Mind]:
     """The model for the whole conversation: the brain's process, started by `start_brain`, the MCP server it reaches hands
     through, the stage that speaks for it from the wire, the keeper of its context, and what answers hands' side questions.
@@ -314,7 +315,7 @@ async def mind(
         asides = Asides(clock, through, Newest(session), record)
         held.push_async_callback(asides.close)
         stage = BrainStage(
-            brain, served, tail, refocus, front, modality, opened, record, spans, next_barge_in, aloud, clock
+            brain, served, tail, refocus, front, modality, opened, record, spans, next_barge_in, aloud, clock, when_gone
         )
         keeper = Keeper(clock, partial(asides.ask, AsideKind.LINE, within=LINE_TIME), store, EVERY, record)
         with wire.joined(Kept(stage, keeper, asides, brain, usage)):
@@ -523,6 +524,7 @@ async def run(
                 environment,
                 player.next_barge_in,
                 lambda: attention(home),
+                when_gone=floor_control.when_gone,
             ) as minded:
                 # What Whisper is prompted with, read as each clip is transcribed.
                 vocabulary = Vocabulary(sessions, children, home, environment, record)

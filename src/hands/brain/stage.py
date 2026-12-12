@@ -58,7 +58,7 @@ from hands.core.brainwork import (
 from hands.core.effects import Deny
 from hands.core.front import InFront
 from hands.core.permissions import heard
-from hands.core.place import Modality, ReplyTo
+from hands.core.place import ClientCall, Modality, ReplyTo
 from hands.core.playback import Bookmark, Labelled, Line, Own, as_told, hands_says
 from hands.core.session import DenyAndInterrupt, Permission, SessionId
 from hands.core.stopfailure import LoginExpired, StopFailed
@@ -473,9 +473,11 @@ class BrainStage(FrameProcessor):
         next_barge_in: Callable[[], asyncio.Future[Bookmark]],
         aloud: Callable[[], Attention],
         clock: Clock,
+        when_gone: Callable[[ClientCall], asyncio.Future[None]] | None = None,
     ) -> None:
         super().__init__()  # (untyped in Pipecat)
         self._brain = brain
+        self._when_gone = when_gone
         # What is in front on the Mac's screen, read as the user's words arrive.
         self._front = front
         # Whether the user can see a screen, read as their words arrive.
@@ -933,6 +935,18 @@ class BrainStage(FrameProcessor):
             # Nothing more of the turn is said, so they would never hear it asked.
             asked.settle(Deny(BARGED_IN))
             return
+        if isinstance(turn.reply_to, ClientCall) and self._when_gone is not None:
+            gone = self._when_gone(turn.reply_to)
+
+            def refuse(_gone: asyncio.Future[None]) -> None:
+                asked.settle(Deny("the call that requested this permission has ended"))
+
+            if gone.done():
+                refuse(gone)
+                return
+            gone.add_done_callback(refuse)
+            # An answer frees the departure watch while the call is still up.
+            asked.replying.add_done_callback(lambda _: gone.remove_done_callback(refuse))
         turn.asked.append(asked)
         turn.point(asked)
 

@@ -19,6 +19,7 @@ arming and who has a clip open, so a rule about whose a turn is is a transition 
 is told by the gate as it opens and ends one.
 """
 
+import asyncio
 import threading
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractContextManager
@@ -347,6 +348,7 @@ class FloorControl:
     ) -> None:
         self._clock = clock
         self._gate = Gate()
+        self._call_end: asyncio.Future[None] | None = None
         self._modality: Modality = modality_at(self._gate.place)
         self._record = record
         # Who is told as the gate opens and ends a turn, however it came to.
@@ -403,7 +405,21 @@ class FloorControl:
     def go(self, to: Place, call: ClientCall | None = None) -> None:
         """Report that a call has come, `to` the phone, or gone, `to` the desk. A clip it sends is told to the watchers; no
         tone follows it, for the call it would sound to is gone or not the one hands was at."""
+        previous = self._gate.phone_call
         self._become(lambda gate: gate.called(to, call), "call")
+        if previous != self._gate.phone_call and self._call_end is not None:
+            self._call_end.set_result(None)
+            self._call_end = None
+
+    def when_gone(self, call: ClientCall) -> asyncio.Future[None]:
+        """Completes on departure even if another call from the same device immediately replaces it."""
+        if call != self._gate.phone_call:
+            gone: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            gone.set_result(None)
+            return gone
+        if self._call_end is None:
+            self._call_end = asyncio.get_running_loop().create_future()
+        return self._call_end
 
     def switch(self, to: Modality) -> None:
         """Report that the user asked to be taken as `to` from now on, until hands next moves between the desk and the phone."""
