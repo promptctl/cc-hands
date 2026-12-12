@@ -20,7 +20,9 @@ from pipecat.transports.local.audio import LocalAudioTransportParams
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
 from hands.clock import Clock
+from hands.core.place import ClientCall
 from hands.sessions.audit import Record
+from hands.sessions.overview import SessionRef
 from hands.sessions.wide import annotate
 from hands.voice import conversation, dtln, loads, pinnedfile, streaming, voicechoice, voices
 from hands.voice.backends import ClaudeCodeBackend
@@ -86,6 +88,7 @@ def build_voice(
     clips: Path,
     record: Record,
     echo_model: Callable[[], dtln.Model],
+    session_opened: Callable[[ClientCall, SessionRef], None] | None = None,
 ) -> Voice:
     """Wire mic, push-to-talk, the clip owner with Whisper transcribing and the streaming recognizer and the recorder
     listening, the model's stage, pocket-tts, speakers, and the phone beside the mic and speakers; each clip the recorder
@@ -107,6 +110,7 @@ def build_voice(
         audio_out_sample_rate=params.audio_out_sample_rate,
         record=record,
         speaking=lambda: transport.output().hands_speaking,
+        session_opened=session_opened,
     )
     # [LAW:nothing-unseen] the echo canceller's model is loaded here, fetched the first time, and the first canceller's
     # parts are built from it, not as the microphone opens, where 41 MB over the network would hold the audio device up:

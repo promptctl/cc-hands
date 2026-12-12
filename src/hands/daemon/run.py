@@ -108,6 +108,7 @@ from hands.voice.atphone import drive as follow_the_phone
 from hands.voice.brain_instruction import brain_instruction
 from hands.voice.braindoor import BrainDoor, brain_door
 from hands.voice.briefing import as_sent
+from hands.voice.clientfront import ClientViews
 from hands.voice.clips import Trigger
 from hands.voice.conversation import cue_receipt, record_turns
 from hands.voice.cues import RECEIVED, WORKING, IdleCues, cues
@@ -273,6 +274,7 @@ async def mind(
     aloud: Callable[[], Attention],
     when_gone: Callable[[ClientCall], asyncio.Future[None]] | None = None,
     call_spans: CallSpans | None = None,
+    client_front: Callable[[ClientCall], InFront] | None = None,
 ) -> AsyncGenerator[Mind]:
     """The model for the whole conversation: the brain's process, started by `start_brain`, the MCP server it reaches hands
     through, the stage that speaks for it from the wire, the keeper of its context, and what answers hands' side questions.
@@ -318,7 +320,20 @@ async def mind(
         asides = Asides(clock, through, Newest(session), record)
         held.push_async_callback(asides.close)
         stage = BrainStage(
-            brain, served, tail, refocus, front, modality, opened, record, spans, next_barge_in, aloud, clock, when_gone
+            brain,
+            served,
+            tail,
+            refocus,
+            front,
+            modality,
+            opened,
+            record,
+            spans,
+            next_barge_in,
+            aloud,
+            clock,
+            when_gone,
+            client_front,
         )
         keeper = Keeper(clock, partial(asides.ask, AsideKind.LINE, within=LINE_TIME), store, EVERY, record)
         with wire.joined(Kept(stage, keeper, asides, brain, usage)):
@@ -446,6 +461,7 @@ async def run(
         # [LAW:one-source-of-truth] one owner of where the user is: the voice's triggers move it, set_modality switches it,
         # and the brain's stage reads it.
         floor_control = FloorControl(clock, record)
+        client_views = ClientViews(registry, listener.admitted_at, lambda: floor_control.gate.phone_call, clock)
         # [LAW:one-source-of-truth] one holder of where playback is: the pipeline's taps move it, the playback tools read it.
         player = Player(record, call_spans.reply_address, floor_control.when_gone)
         # [LAW:one-source-of-truth] one queue of the cues owed to silence: the tools, the relay, and the turn's receipt owe
@@ -542,6 +558,7 @@ async def run(
                 lambda: attention(home),
                 when_gone=floor_control.when_gone,
                 call_spans=call_spans,
+                client_front=client_views.front,
             ) as minded:
                 # What Whisper is prompted with, read as each clip is transcribed.
                 vocabulary = Vocabulary(sessions, children, home, environment, record)
@@ -564,6 +581,7 @@ async def run(
                             home.clips,
                             record,
                             dtln.pretrained,
+                            session_opened=client_views.opened,
                         ),
                         "the voice load",
                     ),
