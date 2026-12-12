@@ -1,6 +1,7 @@
 """The host command's first report after restart and renewed enrollment, on controlled peers."""
 
 import asyncio
+import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
@@ -102,7 +103,7 @@ def test_restarted_host_folds_offline_sessions_before_its_first_accepted_report(
         with pytest.raises(Restarted) as caught:
             _ = main_on_fakes(argv, clock, processes=table)
         executable, safe_path, module_flag, module, *args = caught.value.argv
-        assert executable
+        assert executable == sys.executable
         assert (safe_path, module_flag, module) == ("-P", "-m", "hands.daemon")
         assert args == ["--home", str(home.root), "host", "--restarted"]
         return args
