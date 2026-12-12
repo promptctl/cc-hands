@@ -49,7 +49,6 @@ from hands.daemon.starting import (
 from hands.sessions import audit, backlog, filing, grouping, heartbeat, panes, recall, tmux, wide, wrapper
 from hands.sessions.child import Children, ChildrenOn, SpawnedChildren
 from hands.sessions.home import Home, default_home
-from hands.sessions.kernel import KERNEL
 from hands.sessions.otlp import Exports, exporting
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Pid, Processes, parse_pid
@@ -263,6 +262,8 @@ class Parties:
 def parties_on(machine: configdir.Machine) -> Parties:
     """[LAW:one-source-of-truth] the real parties, on this Mac's processes, with the brain under `machine`'s policy: what
     `entry` binds."""
+    from hands.sessions.kernel import KERNEL
+
     return Parties(
         processes=KERNEL,
         indicators=SpawnedIndicators(),

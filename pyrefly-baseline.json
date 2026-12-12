@@ -42352,21 +42352,21 @@
     },
     {
       "column": 30,
-      "path": "tests/test_hosts.py",
+      "path": "tests/hosthub.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `wait` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
       "column": 63,
-      "path": "tests/test_hosts.py",
+      "path": "tests/hosthub.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
       "column": 77,
-      "path": "tests/test_hosts.py",
+      "path": "tests/hosthub.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `serve` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
@@ -42701,8 +42701,8 @@
       "severity": "error"
     },
     {
-      "column": 79,
-      "path": "tests/test_hosts.py",
+      "column": 30,
+      "path": "tests/hosthub.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `keep_admitting` is partially unknown; it contains an implicit `Any`",
       "severity": "error"

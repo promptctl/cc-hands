@@ -14,7 +14,8 @@ import aiohttp
 import pytest
 from aiohttp import web
 from channelcontract import ChannelContract
-from test_hosts import CONNECTION, FIRST, HUB, A, Heard
+from hosthub import HUB, Heard
+from test_hosts import CONNECTION, FIRST, A
 
 from hands.clock import SYSTEM
 from hands.core.bearer import bearer
