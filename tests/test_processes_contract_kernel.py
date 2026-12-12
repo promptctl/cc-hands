@@ -1,4 +1,4 @@
-"""The processes contract (processescontract.py) held to the kernel's (hands.sessions.kernel.KERNEL), on processes the
+"""The processes contract (processescontract.py) held to the platform's kernel adapter, on processes the
 test starts: `outside`."""
 
 import asyncio
@@ -10,8 +10,9 @@ from contextlib import suppress
 import pytest
 from processescontract import ProcessesContract
 
-from hands.sessions.kernel import KERNEL, KernelProcesses
-from hands.sessions.processes import Pid, parse_pid
+from hands.brain import configdir
+from hands.daemon.cli import parties_on
+from hands.sessions.processes import Pid, Processes, parse_pid
 
 pytestmark = pytest.mark.outside
 
@@ -24,16 +25,19 @@ pid = os.fork()
 if pid == 0:
     os.setsid()
     os._exit(0)
-watch = select.kqueue()
-try:
-    # Armed apart from the wait, so a refusal raises: one asked to wait as well comes back as an event instead.
-    watch.control(
-        [select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT, select.KQ_NOTE_EXIT)], 0
-    )
-except ProcessLookupError:
-    pass
+if hasattr(os, "waitid"):
+    os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
 else:
-    watch.control(None, 1)
+    watch = select.kqueue()
+    try:
+        # Armed apart from the wait, so a refusal raises: one asked to wait as well comes back as an event instead.
+        watch.control(
+            [select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT, select.KQ_NOTE_EXIT)], 0
+        )
+    except ProcessLookupError:
+        pass
+    else:
+        watch.control(None, 1)
 print(pid, flush=True)
 sys.stdin.read()
 """
@@ -44,10 +48,11 @@ class Kernel:
 
     def __init__(self) -> None:
         self._started: dict[int, asyncio.subprocess.Process] = {}
+        self._processes = parties_on(configdir.this_machine()).processes
 
     @property
-    def processes(self) -> KernelProcesses:
-        return KERNEL
+    def processes(self) -> Processes:
+        return self._processes
 
     async def _start(self, *argv: str) -> asyncio.subprocess.Process:
         started = await asyncio.create_subprocess_exec(

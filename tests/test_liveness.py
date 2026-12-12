@@ -17,7 +17,7 @@ from hands.sessions.home import Home
 from hands.sessions.liveness import observations, sweep
 from hands.sessions.membership import Recorded, recorded, remove_ended_membership, write_membership
 from hands.sessions.payload import Rejected
-from hands.sessions.processes import START_SLACK_SECONDS, parse_pid
+from hands.sessions.processes import PID_MAX, START_SLACK_SECONDS, parse_pid
 from hands.virtualclock import VirtualClock
 
 # Pids the fake table holds: two sessions' processes, running since long before any file here was written; and one it does
@@ -88,7 +88,7 @@ def test_a_listed_session_whose_file_stayed_gone_moved_on_if_another_session_hol
     )
 
 
-@pytest.mark.parametrize("number", [0, -1, 100_000, 2**63])
+@pytest.mark.parametrize("number", [0, -1, PID_MAX + 1, 2**63])
 def test_a_number_no_process_can_have_is_not_a_pid(number: int) -> None:
     with pytest.raises(Rejected, match="not a process id"):
         parse_pid(number)
@@ -187,7 +187,7 @@ async def test_a_restarted_daemon_lists_the_sessions_the_last_one_did(tmp_path: 
     assert len(after.live()) == 2
 
 
-@pytest.mark.parametrize("pid", [0, -1, 100000, 99999999999])
+@pytest.mark.parametrize("pid", [0, -1, PID_MAX + 1, 99999999999])
 def test_a_file_naming_no_possible_pid_is_removed_before_the_process_table_is_asked(tmp_path: Path, pid: int) -> None:
     home = Home(tmp_path)
     home.memberships.mkdir()

@@ -262,10 +262,16 @@ class Parties:
 def parties_on(machine: configdir.Machine) -> Parties:
     """[LAW:one-source-of-truth] the real parties, on this Mac's processes, with the brain under `machine`'s policy: what
     `entry` binds."""
-    from hands.sessions.kernel import KERNEL
+    if sys.platform == "linux":
+        from hands.sessions.procfs import LinuxProcesses
 
+        processes: Processes = LinuxProcesses()
+    else:
+        from hands.sessions.kernel import KERNEL
+
+        processes = KERNEL
     return Parties(
-        processes=KERNEL,
+        processes=processes,
         indicators=SpawnedIndicators(),
         machine=machine,
         children_on=SpawnedChildren,
@@ -905,11 +911,17 @@ def inherited(path: Path) -> int | None:
 
 def holder(descriptor: int) -> int | None:
     """The pid of the process whose lock on `descriptor`'s file refused this one's, or None where none holds it now."""
-    # macOS's struct flock: l_start, l_len, l_pid, l_type, l_whence; a length of 0 asks about the whole file.
-    shape = "qqihh"
-    _, _, pid, kind, _ = struct.unpack(
-        shape, fcntl.fcntl(descriptor, fcntl.F_GETLK, struct.pack(shape, 0, 0, 0, fcntl.F_WRLCK, os.SEEK_SET))
-    )
+    if sys.platform == "linux":
+        # Linux LP64 flock stores type and whence first; the trailing pad completes its native alignment.
+        shape = "hhqqi0q"
+        query = struct.pack(shape, fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0)
+        type_field, pid_field = 0, 4
+    else:
+        shape = "qqihh"
+        query = struct.pack(shape, 0, 0, 0, fcntl.F_WRLCK, os.SEEK_SET)
+        type_field, pid_field = 3, 2
+    reply = cast(tuple[int, ...], struct.unpack(shape, fcntl.fcntl(descriptor, fcntl.F_GETLK, query)))
+    kind, pid = reply[type_field], reply[pid_field]
     return None if kind == fcntl.F_UNLCK else pid
 
 
