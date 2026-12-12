@@ -38,6 +38,8 @@ class Answered:
 class ClosedUnread:
     """A host's websocket the hub has closed, its close come and not yet read, as a send to it is reset."""
 
+    protocol: str | None = None
+
     def __init__(self, code: int, reason: str) -> None:
         self._come = [WSMessage(WSMsgType.CLOSE, code, reason)]
 
@@ -78,6 +80,8 @@ async def test_a_send_reset_as_the_hubs_close_comes_ends_as_that_close_says(
 
 class Lost:
     """A host's websocket lost as a send to it waits, as aiohttp fails that send, its socket keeping no error of its own."""
+
+    protocol: str | None = None
 
     async def send_str(self, _frame: str) -> None:
         raise ConnectionError("Connection lost")

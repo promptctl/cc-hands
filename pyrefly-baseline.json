@@ -3480,7 +3480,7 @@
       "severity": "error"
     },
     {
-      "column": 99,
+      "column": 89,
       "path": "src/hands/daemon/cli.py",
       "name": "explicit-any-use",
       "concise_description": "The type of attribute `restarted` is an explicit `Any`",

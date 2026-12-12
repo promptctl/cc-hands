@@ -8,6 +8,7 @@ status file and transcripts, and the process table. The hub is told the result.
 
 import asyncio
 import sys
+from collections.abc import Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from functools import partial
@@ -25,12 +26,14 @@ from hands.sessions.home import Home
 from hands.sessions.hostlink import connect
 from hands.sessions.liveness import SWEEP_SECONDS, sweep
 from hands.sessions.names import Unnamed
+from hands.sessions.panes import keyboards
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.reader import Reader
-from hands.sessions.registry import Sessions, unread, untyped
+from hands.sessions.registry import Sessions
 from hands.sessions.reporter import Delivering, Reporter, keep_reporting
 from hands.sessions.tail import Tails
+from hands.sessions.terminals import Fritters, Terminals, type_into
 from hands.sessions.upkeep import keeping
 from hands.tasks import cancel_and_wait
 
@@ -50,7 +53,16 @@ UNJOINED = (
 )
 
 
-def host_here(clock: Clock, processes: Processes, home: Home, heart: heartbeat.Heart, record: Record) -> HostEnded:
+def host_here(
+    clock: Clock,
+    processes: Processes,
+    home: Home,
+    heart: heartbeat.Heart,
+    record: Record,
+    terminals: Terminals,
+    fritters: Fritters,
+    environment: Mapping[str, str],
+) -> HostEnded:
     """`hands host` in this process, on a home it holds, until it is told to stop or to start again; how it ended.
 
     [LAW:no-ambient-temporal-coupling] the first heartbeat goes out before the hooks are served, so a hook posted
@@ -70,7 +82,9 @@ def host_here(clock: Clock, processes: Processes, home: Home, heart: heartbeat.H
     hub = str(joined.address)
     delivering = Delivering(clock, resumed(left, hub))
     heart.host_beat("starting", 0, hub, delivering.now)
-    served = asyncio.run(serve_host(clock, processes, home, joined, heart, delivering, record))
+    served = asyncio.run(
+        serve_host(clock, processes, home, joined, heart, delivering, record, terminals, fritters, environment)
+    )
     heart.host_beat(LAST_BEAT[served.ending], served.live, hub, delivering.now)
     return served.ending
 
@@ -120,6 +134,9 @@ async def serve_host(
     heart: heartbeat.Heart,
     delivering: Delivering,
     record: Record,
+    terminals: Terminals,
+    fritters: Fritters,
+    environment: Mapping[str, str],
 ) -> Served:
     """This host's session parts, and its reporting to the hub `joined` names, until a stop signal."""
     stop = host_stop()
@@ -128,8 +145,8 @@ async def serve_host(
     sessions = Sessions(
         clock=clock,
         record=record,
-        typist=untyped,
-        keyboards=unread,
+        typist=partial(type_into, terminals, fritters),
+        keyboards=partial(keyboards, terminals, processes, environment=environment),
         changed=changed.set,
         # A host speaks nothing: what a turn told and what was heard are not narrated here, and the hub narrates none
         # of a host's yet (promptctl-devices-so9.rhi). The `applied` event of each still says what the registry decided.

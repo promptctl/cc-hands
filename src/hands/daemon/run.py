@@ -483,7 +483,7 @@ async def run(
             # (`configured`), so the hub's own host's first snapshot holds them all.
             reporting = asyncio.create_task(
                 until_told(
-                    report_own(listener, Reporter(sessions, changed, clock, SWEEP_SECONDS)),
+                    report_own(listener, Reporter(sessions, changed, clock, SWEEP_SECONDS), clock.uuid()),
                     stop,
                     "the hub's own host's reports",
                 ),
@@ -649,10 +649,10 @@ async def hosts_told(
     return False
 
 
-async def report_own(listener: Listener, reporter: Reporter) -> None:
+async def report_own(listener: Listener, reporter: Reporter, action_scope: str | None = None) -> None:
     """The hub's own host reporting to the Listener in this process, as any host does over the network, until the hub
     ends the connection; whichever of the two raises ends the other."""
-    connection = InProcess()
+    connection = InProcess(action_scope=action_scope)
     async with asyncio.TaskGroup() as both:
         _ = both.create_task(listener.serve_own(connection.hub))
         _ = both.create_task(reporter.report(connection.host))

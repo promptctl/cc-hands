@@ -477,7 +477,7 @@ def main(
                     arguments.listening_mode,
                 )
             case "host":
-                return host_daemon(clock, parties.processes, home, audit_log, restarted=arguments.restarted)
+                return host_daemon(clock, parties, home, audit_log, restarted=arguments.restarted)
             case "tmux-status":
                 return show_segment(clock, parties.processes, home)
             case _:
@@ -536,7 +536,7 @@ def model_flag(text: str) -> OfferedModel:
         raise Rejected(f"--model: {error}") from error
 
 
-def host_daemon(clock: Clock, processes: Processes, home: Home, audit_log: audit.AuditLog, *, restarted: bool) -> int:
+def host_daemon(clock: Clock, parties: Parties, home: Home, audit_log: audit.AuditLog, *, restarted: bool) -> int:
     """`hands host`: a host's agent, on a home it holds; started again in this process when it is told to restart.
 
     [LAW:nothing-unseen] like `hands run`, a command not inside a hands.command event, which held open over the agent
@@ -550,12 +550,16 @@ def host_daemon(clock: Clock, processes: Processes, home: Home, audit_log: audit
             pass
     # Imported here so that no other command loads aiohttp's client and cryptography.
     from hands.daemon.hostrun import Unstarted, host_here
+    from hands.sessions.typing import FritterSockets
 
     began = wide.begun(clock)
     # No watchdog: an agent whose loop stops turning is read as not responding, from its heartbeat.
     heart = heartbeat.Heart(home.status, os.getpid(), clock.wall(), heartbeat.HEARTBEAT, lambda: None, clock)
     try:
-        ended = host_here(clock, processes, home, heart, audit_log.record)
+        terminals = parties.terminals_on(parties.children_on(clock, audit_log.record), os.environ)
+        ended = host_here(
+            clock, parties.processes, home, heart, audit_log.record, terminals, FritterSockets(), os.environ
+        )
     except BaseException as error:
         wide.ended("hands.host", audit_log.record, began, error, pid=os.getpid())
         raise
