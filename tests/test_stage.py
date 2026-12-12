@@ -1291,7 +1291,8 @@ async def test_a_turn_the_user_spoke_over_may_close_on_stay_silent_after_it_acte
     assert (turn.facts["failed"], turn.counts["silence_refused"]) == (None, 0)
 
 
-async def test_a_private_interruption_waits_for_the_caller_who_heard_that_reply(rig: Rig) -> None:
+@pytest.mark.parametrize("brain_finished", [False, True])
+async def test_a_private_interruption_waits_for_the_caller_who_heard_that_reply(rig: Rig, brain_finished: bool) -> None:
     phone = ClientCall("phone", "first")
     rig.floor.go("phone", phone)
     await rig.worker.queue_frame(UserWords("read the question", phone))
@@ -1299,11 +1300,15 @@ async def test_a_private_interruption_waits_for_the_caller_who_heard_that_reply(
     exchange, _ = rig.request()
     rig.stream(exchange, "Private phone question.")
     await rig.until(lambda: rig.out.said() == ["Private phone question."])
+    if brain_finished:
+        rig.brain.end()
+        await rig.turned()
     rig.out.playing = Bookmark((Own("Private phone question."),), 0)
     await rig.interrupt()
     await rig.stop()
     await rig.worker.queue_frame(UserWords("what is running at the desk?"))
-    rig.brain.end()
+    if not brain_finished:
+        rig.brain.end()
     await rig.until(lambda: len(rig.brain.asked) == 2)
     assert "Private phone question." not in rig.brain.asked[-1]
     exchange, _ = rig.request()

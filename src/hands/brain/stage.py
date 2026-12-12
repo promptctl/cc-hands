@@ -58,7 +58,7 @@ from hands.core.effects import Deny
 from hands.core.front import InFront
 from hands.core.permissions import heard
 from hands.core.place import ClientCall, Modality, PlaybackReceipt, ReplyTo
-from hands.core.playback import Bookmark, Labelled, Line, Own, as_told, hands_says
+from hands.core.playback import Bookmark, InterruptedReadings, Labelled, Line, Own, as_told, hands_says
 from hands.core.session import DenyAndInterrupt, Permission, SessionId
 from hands.core.stopfailure import LoginExpired, StopFailed
 from hands.core.trace import Span
@@ -460,7 +460,7 @@ class _Turn:
 class _BargeIn:
     """A barge-in: the reading the speaker says it cut off, once the speaker has, and the turn it stopped, if any."""
 
-    bookmark: asyncio.Future[Bookmark]
+    readings: asyncio.Future[InterruptedReadings]
     stopped: _Turn | None
 
 
@@ -478,7 +478,7 @@ class BrainStage(FrameProcessor):
         opened: Callable[[], Trigger],
         record: Record,
         spans: CallSpans,
-        next_barge_in: Callable[[ReplyTo | None], asyncio.Future[Bookmark]],
+        next_barge_in: Callable[[], asyncio.Future[InterruptedReadings]],
         aloud: Callable[[], Attention],
         clock: Clock,
         when_gone: Callable[[ClientCall], asyncio.Future[None]] | None = None,
@@ -621,10 +621,7 @@ class BrainStage(FrameProcessor):
                     _AskedAt(question, turn.reply_to) if turn is not None and question is not None else None
                 )
                 # Asked of the speaker before the barge-in goes down to it: it says how far it played once it gets there.
-                bookmark = self._next_barge_in(turn.reply_to if turn is not None else None)
-                self._remember(
-                    turn.reply_to if turn is not None else None, _BargeIn(bookmark, self._barge_in(question))
-                )
+                self._remember(None, _BargeIn(self._next_barge_in(), self._barge_in(question)))
                 await self.push_frame(frame, direction)
                 if turn is not None and not turn.interrupted:
                     if turn.replying:
@@ -749,17 +746,28 @@ class BrainStage(FrameProcessor):
         taken: Seconds,
     ) -> str | None:
         destination = asker.reply_to if isinstance(asker, UserAsked) else None
-        untold = [item for owner, item in self._untold if owner is None or owner == destination]
-        self._untold = [(owner, item) for owner, item in self._untold if owner is not None and owner != destination]
-        # Left again, whole, by a turn the brain never took. A turn a barge-in stopped is told what it has said so far: one
-        # Claude Code opened itself may run on long after the user's words, which are typed at once.
+        pending = self._untold
+        self._untold = []
         telling = self._clock.now()
-        note = _notes(*[await _told(item) for item in untold])
-        # [LAW:nothing-unseen] how long the barge-ins' bookmarks took to settle, as each barge-in reached the output, which the
-        # user waits through.
-        annotate(
-            barge_ins_told=sum(isinstance(item, _BargeIn) for item in untold), told_ms=_ms(self._clock.now() - telling)
-        )
+        notes: list[str] = []
+        retained: list[tuple[ReplyTo, str]] = []
+        cuts = 0
+        for owner, item in pending:
+            if isinstance(item, _BargeIn):
+                by_listener = await _interruption_notes(item)
+                cuts += 1
+            else:
+                by_listener = {owner: item}
+            for listener, words in by_listener.items():
+                if listener is None or listener == destination:
+                    notes.append(words)
+                elif words:
+                    retained.append((listener, words))
+        # Barge-ins arriving while earlier reads settled are later than every retained note.
+        for listener, words in reversed(retained):
+            self._remember(listener, words, first=True)
+        note = _notes(*notes)
+        annotate(barge_ins_told=cuts, told_ms=_ms(self._clock.now() - telling))
         # After the words, so a turn of the user's never opens with [hands], which marks a message as hands' own.
         typed = _notes(text, _seen(asker), note)
         # What is typed into the brain for the turn, as it is typed.
@@ -1480,18 +1488,14 @@ def _cut_note(bookmark: Bookmark) -> str:
     return f"[hands] The user cut in.{_heard_of(bookmark, '', ())}" if bookmark.at < len(bookmark.lines) else ""
 
 
-async def _told(untold: "_BargeIn | str") -> str:
-    """What the brain is told of a note left for it, or of a barge-in once the speaker says what it cut off: of the turn it
-    stopped, as far as that turn has gone, or else of what it cut off alone."""
-    match untold:
-        case str() as note:
-            return note
-        case _BargeIn(bookmark=bookmark, stopped=stopped):
-            match stopped:
-                case None:
-                    return _cut_note(await bookmark)
-                case turn:
-                    return _barge_in_note(await bookmark, "".join((*turn.spoken, *_left(turn))), turn.readbacks)
+async def _interruption_notes(interruption: _BargeIn) -> dict[ReplyTo | None, str]:
+    readings = await interruption.readings
+    notes = {listener: _cut_note(mark) for listener, mark in readings.items() if mark.at < len(mark.lines)}
+    turn = interruption.stopped
+    if turn is not None:
+        mark = readings.get(turn.reply_to, Bookmark((), 0))
+        notes[turn.reply_to] = _barge_in_note(mark, "".join((*turn.spoken, *_left(turn))), turn.readbacks)
+    return notes
 
 
 def _heard_of(bookmark: Bookmark, words: str, readbacks: Sequence[Labelled]) -> str:

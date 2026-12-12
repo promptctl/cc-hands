@@ -45,8 +45,8 @@ from hands.brain.usage import Usage
 from hands.clock import Clock, dashed
 from hands.core.attention import Attention
 from hands.core.front import InFront
-from hands.core.place import ClientCall, Modality, ReplyTo
-from hands.core.playback import Bookmark
+from hands.core.place import ClientCall, Modality
+from hands.core.playback import InterruptedReadings
 from hands.core.runningon import FoundOn
 from hands.core.session import Runnable, SessionId
 from hands.core.wire import UPSTREAM, Answering, Exchanged, Heard, Observed, Received, Sent, ThroughProxy
@@ -267,7 +267,7 @@ async def mind(
     hands: str,
     record: Record,
     environment: Mapping[str, str],
-    next_barge_in: Callable[[ReplyTo | None], asyncio.Future[Bookmark]],
+    next_barge_in: Callable[[], asyncio.Future[InterruptedReadings]],
     aloud: Callable[[], Attention],
     when_gone: Callable[[ClientCall], asyncio.Future[None]] | None = None,
     call_spans: CallSpans | None = None,

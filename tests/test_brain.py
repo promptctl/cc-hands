@@ -101,8 +101,7 @@ from hands.core import loopback
 from hands.core.attention import Attention
 from hands.core.effects import Allow, Deny, Effect, Summarise
 from hands.core.permissions import heard
-from hands.core.place import ReplyTo
-from hands.core.playback import Bookmark
+from hands.core.playback import InterruptedReadings
 from hands.core.session import DenyAndInterrupt, Permission, PinnedClaude, Runnable, SessionId, pasted
 from hands.core.stopfailure import StopFailed
 from hands.core.wire import (
@@ -164,7 +163,7 @@ def real_tmux(terminal: Mapping[str, str]) -> Terminals:
 pytestmark = pytest.mark.usefixtures("errors")
 
 
-def never_barged_in(destination: ReplyTo | None) -> asyncio.Future[Bookmark]:
+def never_barged_in() -> asyncio.Future[InterruptedReadings]:
     """The speaker's reading at a barge-in, which a test with no speaker never has."""
     return asyncio.get_running_loop().create_future()
 

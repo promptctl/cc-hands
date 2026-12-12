@@ -1,6 +1,7 @@
 """Playback: where the speaker is, where readings were cut off, and what going back, skipping, and repeating say."""
 
 import asyncio
+from asyncio import wait_for
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from functools import reduce
@@ -315,11 +316,11 @@ async def test_replay_follows_the_invoking_tool_while_another_caller_barges_in_a
         player.handed(sentence)
         player.played(sentence)
         player.played(ended(text))
-    phone_cut = player.next_barge_in(phone)
-    desk_cut = player.next_barge_in("desk")
+    interruption = player.next_barge_in()
     player.played(InterruptionFrame())
-    assert await phone_cut == Bookmark(own("Phone answer."), 1)
-    assert await desk_cut == Bookmark(own("Desk answer."), 1)
+    readings = await interruption
+    assert readings[phone] == Bookmark(own("Phone answer."), 1)
+    assert readings["desk"] == Bookmark(own("Desk answer."), 1)
 
     async with stood(player) as (_, heard):
         with calls.running("from-phone"):
@@ -357,6 +358,28 @@ async def test_a_completed_room_announcement_preserves_the_desks_private_resume_
         assert player.waiting == 0
 
 
+@pytest.mark.parametrize(("action", "expected"), [("resume", "Private one."), ("skip", "Private two.")])
+async def test_a_room_announcement_leaves_the_most_recent_cut_with_its_reader(action: str, expected: str) -> None:
+    player = Player(lambda _: None, lambda: ReplyAddress("desk"))
+    for who, texts in ((None, ("Room one.", "Room two.")), ("desk", ("Private one.", "Private two."))):
+        for text in texts:
+            sentence = RoutedText(text, AggregationType.SENTENCE, reply_to=who)
+            sentence.will_be_spoken = True
+            player.handed(sentence)
+            player.played(sentence)
+        player.played(InterruptionFrame())
+    shared = spoken("The build finished.")
+    player.handed(shared)
+    player.played(shared)
+    player.played(ended(shared.text))
+    assert player.waiting == 2
+    async with stood(player):
+        tool = next(tool for tool in playback_tools(player) if tool.name == action)
+        result = await tool.body()
+        assert expected in str(result["said"]) and "Room" not in str(result["said"])
+        assert player.waiting == 1
+
+
 async def test_a_line_that_crosses_the_lines_is_coming_so_a_barge_in_before_it_reaches_the_speaker_keeps_it() -> None:
     player = Player(lambda _: None)
     async with stood(player) as (run, heard):
@@ -366,7 +389,7 @@ async def test_a_line_that_crosses_the_lines_is_coming_so_a_barge_in_before_it_r
         stopped = player.next_barge_in()
         await run.worker.queue_frame(InterruptionFrame())
         # The speaker here passes the frame on as it is, so the line never reached it: it is unheard with the rest.
-        assert await asyncio.wait_for(stopped, 2.0) == Bookmark((Own("Here it is."), DRAFT), 0)
+        assert (await wait_for(stopped, 2.0))[None] == Bookmark((Own("Here it is."), DRAFT), 0)
 
 
 class CutAtFirstLine(FrameProcessor):
@@ -485,14 +508,14 @@ async def test_the_next_barge_in_asked_for_ahead_of_it_says_how_far_the_reading_
         await heard.until(1, TTSTextFrame)
         reading = player.next_barge_in()
         await run.worker.queue_frame(InterruptionFrame())
-        assert await asyncio.wait_for(reading, 2.0) == Bookmark(own("The parser is fixed.", "Its tests pass."), 1)
+        assert (await wait_for(reading, 2.0))[None] == Bookmark(own("The parser is fixed.", "Its tests pass."), 1)
         # Each asked for is settled by the next barge-in alone: one played to its end cut nothing off.
         for frame in (spoken("Done."), ended("Done.")):
             await run.worker.queue_frame(frame)
         await heard.until(2, TTSTextFrame)
         reading = player.next_barge_in()
         await run.worker.queue_frame(InterruptionFrame())
-        assert await asyncio.wait_for(reading, 2.0) == Bookmark(own("Done."), 1)
+        assert (await wait_for(reading, 2.0))[None] == Bookmark(own("Done."), 1)
 
 
 class Stubbed(SaidInTTS):
@@ -527,9 +550,9 @@ async def test_a_native_sentence_without_a_playback_receipt_stays_at_the_resume_
     async with running([player.lines, tts, output, heard], [player.watching(tts, output)]) as run:
         await run.worker.queue_frame(line_frame(Own("Timed out."), reply_to=call, turn_id="turn"))
         await heard.until(1, TTSTextFrame)
-        cut = player.next_barge_in(call)
+        cut = player.next_barge_in()
         await run.worker.queue_frame(InterruptionFrame())
-        assert await asyncio.wait_for(cut, 2.0) == Bookmark(own("Timed out."), 0)
+        assert (await wait_for(cut, 2.0))[call] == Bookmark(own("Timed out."), 0)
 
 
 async def test_hands_tts_hands_each_line_on_still_whose_it_is_and_says_which_it_dropped() -> None:

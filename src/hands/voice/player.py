@@ -31,6 +31,7 @@ from hands.core import playback
 from hands.core.place import ClientCall, PlaybackReceipt, ReplyTo
 from hands.core.playback import (
     Bookmark,
+    InterruptedReadings,
     Labelled,
     LastOne,
     Line,
@@ -130,7 +131,7 @@ class Player:
         # passing the marker on, or by the next barge-in, whichever the output pushes first.
         self._hearing: dict[asyncio.Future[bool], Marker] = {}
         # [LAW:no-shared-mutable-globals] each `next_barge_in` waiting on the next barge-in to reach the output, which settles it.
-        self._barge_ins_waiting: list[tuple[ReplyTo | None, asyncio.Future[Bookmark]]] = []
+        self._barge_ins_waiting: list[asyncio.Future[InterruptedReadings]] = []
 
     @property
     def waiting(self) -> int:
@@ -207,16 +208,23 @@ class Player:
                 for hearing in self._hearing:
                     _settle(hearing, False)
                 waiting, self._barge_ins_waiting = self._barge_ins_waiting, []
-                for destination, barge_in in waiting:
-                    if not barge_in.done():
-                        was = max(self._histories(destination), key=lambda item: item.last_line).playback
-                        barge_in.set_result(Bookmark((*was.reading, *was.coming), was.played))
+                if waiting:
+                    # The output knows what was cut, even after the originating brain turn has finished.
+                    originals = {None: self._shared, **{who: own for who, (own, _) in self._listeners.items()}}
+                    cuts: InterruptedReadings = {
+                        owner: Bookmark((*reading.playback.reading, *reading.playback.coming), reading.playback.played)
+                        for owner, reading in originals.items()
+                    }
+                    for barge_in in waiting:
+                        if not barge_in.done():
+                            barge_in.set_result(cuts)
                 # The pipeline drops every unfinished sentence on interruption. Each bookmark stays with its reader.
                 readings = (self._shared, *(reading for pair in self._listeners.values() for reading in pair))
                 latest = max(readings, key=lambda reading: reading.last_line)
                 was = latest.playback
+                self._position += 1
                 for reading in readings:
-                    reading.playback = playback.barge_in(reading.playback)
+                    reading.playback = playback.barge_in(reading.playback, self._position)
                     reading.missed = False
                 self._on_output, self._receipt = None, None
                 self._record(
@@ -238,11 +246,11 @@ class Player:
                 case _:
                     pass
 
-    def next_barge_in(self, destination: ReplyTo | None = None) -> asyncio.Future[Bookmark]:
+    def next_barge_in(self) -> asyncio.Future[InterruptedReadings]:
         """The reading on the speaker when the next barge-in reaches it, and how many of its sentences had played to their
         end: all of them when it was cut off in none. Asked for before that barge-in is passed down, so it is the one."""
         barge_in = asyncio.get_running_loop().create_future()
-        self._barge_ins_waiting.append((destination, barge_in))
+        self._barge_ins_waiting.append(barge_in)
         return barge_in
 
     async def act(self, act: Act) -> tuple[Line, ...]:
@@ -250,11 +258,14 @@ class Player:
         whose it was, or why not. What it says is held whole from the start, so a barge-in on it loses none of it."""
         address = self._address()
         histories = self._histories(address.destination)
+
         # Repeat follows what was said last. Resume and skip select an interrupted reading.
-        source = max(
-            histories,
-            key=lambda reading: (act is not playback.repeat and bool(reading.playback.bookmarks), reading.last_line),
-        )
+        def order(reading: _Reading) -> tuple[int, int]:
+            marks = playback.resumable(reading.playback) if act is playback.resume else reading.playback.bookmarks
+            cut = marks[-1].cut if marks and act is not playback.repeat else 0
+            return cut, reading.last_line
+
+        source = max(histories, key=order)
         source.playback, played = act(source.playback)
         lines = said(played)
         # One line a frame, so each is a position.
