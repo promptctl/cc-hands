@@ -1,0 +1,60 @@
+"""A selected session as its owning host can read it now."""
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Literal
+
+from loguru import logger
+
+from hands.core.dialog import asks
+from hands.core.session import Held, Session, SessionId
+from hands.core.standing import AtDialog, spoken, standing_of
+from hands.core.turn import Said
+from hands.sessions.backfill import read_transcript
+
+
+@dataclass(frozen=True)
+class Detail:
+    kind: Literal["dialog", "update", "standing", "gone"]
+    text: str
+
+
+async def read_detail(find: Callable[[SessionId], Session | None], session_id: SessionId) -> Detail:
+    """Only local membership can name the transcript. A dialog that arrived during the read takes precedence."""
+    session = find(session_id)
+    if session is None:
+        return Detail("gone", "This session is no longer on this host.")
+    standing = standing_of(session)
+    if isinstance(standing, AtDialog):
+        return _dialog(standing)
+
+    try:
+        reading = await asyncio.to_thread(read_transcript, session.membership.transcript)
+    except FileNotFoundError:
+        latest = None
+    except OSError:
+        # Filesystem paths belong to the host. Record the underlying error there.
+        logger.exception("Could not read the transcript of session {}", session_id)
+        latest = None
+    else:
+        latest = next(
+            (step.text for step in reversed(reading.happenings) if isinstance(step, Said) and step.text.strip()),
+            None,
+        )
+
+    now = find(session_id)
+    if now is None or now.membership != session.membership:
+        return Detail("gone", "The session that was asked about is no longer on this host.")
+    standing = standing_of(now)
+    if isinstance(standing, AtDialog):
+        return _dialog(standing)
+    if latest is not None:
+        return Detail("update", latest)
+    return Detail("standing", f"The session is {spoken(standing)}. No transcript update is available.")
+
+
+def _dialog(standing: AtDialog) -> Detail:
+    if isinstance(standing.by, Held):
+        return Detail("dialog", f"The session {asks(standing.by.on)}")
+    return Detail("standing", f"The session is {spoken(standing)}. Its dialog text is unavailable.")
