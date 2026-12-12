@@ -67,7 +67,7 @@ from hands.core.attention import Attention
 from hands.core.brainwork import AlreadyEnded, Idle, NotWorking, Running, Stopping, Working
 from hands.core.effects import Allow, Deny
 from hands.core.events import Ending, Joined, PermissionRequested
-from hands.core.front import FrontUnread, InFront, NoSessionInFront, SessionInFront, told
+from hands.core.front import ClientSessionOpened, FrontUnread, InFront, NoSessionInFront, SessionInFront, told
 from hands.core.place import ClientCall, Modality
 from hands.core.playback import Bookmark, Labelled, Own, hands_says
 from hands.core.session import DenyAndInterrupt, Membership, Permission, PromptId, RequestId, SessionId
@@ -278,6 +278,7 @@ class Rig:
     refocused: list[tuple[SessionId, int]]
     # What is in front on the Mac's screen as a user's turn is submitted: the last of these, read when it is asked.
     fronts: list[InFront]
+    client_fronts: dict[ClientCall, InFront]
     # The stage asking the brain each turn, as the daemon runs it beside the pipeline.
     asking: asyncio.Task[None]
     # Whether the user can see a screen as their turn is submitted: the last of these.
@@ -435,6 +436,7 @@ async def rig() -> AsyncGenerator[Rig, None]:
     refocused: list[tuple[SessionId, int]] = []
     # A screen left unread by default: its note is nothing, so the user's words reach the brain as they were said.
     fronts: list[InFront] = [UNREAD]
+    client_fronts: dict[ClientCall, InFront] = {}
 
     async def refocus(session: SessionId) -> None:
         refocused.append((session, len(brain.asked)))
@@ -463,6 +465,7 @@ async def rig() -> AsyncGenerator[Rig, None]:
         lambda: settings[-1],
         clock,
         when_gone=floor.when_gone,
+        client_front=lambda call: client_fronts.get(call, UNREAD),
     )
     async with running([stage, out]) as run:
         # As the daemon runs it: a watch beside the pipeline.
@@ -479,6 +482,7 @@ async def rig() -> AsyncGenerator[Rig, None]:
                 clock,
                 refocused,
                 fronts,
+                client_fronts,
                 asking,
                 modalities,
                 triggers,
@@ -770,6 +774,28 @@ async def test_two_calls_waiting_for_one_brain_get_their_own_prompts_and_replies
         ]
         rig.brain.end()
     await rig.turned(3)
+
+
+async def test_only_the_initiating_client_supplies_a_queued_turns_session_context(rig: Rig) -> None:
+    call = ClientCall("tablet", "A")
+    desk = SessionInFront("iTerm2", SessionId("desk-session"), "desk project")
+    opened = ClientSessionOpened("west", SessionId("remote"), "web project", rig.clock.wall().isoformat())
+    rig.fronts.append(desk)
+    await rig.say("hold the desk")
+    rig.client_fronts[call] = opened
+    await rig.worker.queue_frame(UserWords("what was I reviewing?", call))
+    await rig.worker.queue_frame(UserWords("shared message", "conversation"))
+    await rig.drain()
+    rig.client_fronts.clear()
+    rig.brain.end()
+    await rig.until(lambda: len(rig.brain.asked) == 2)
+    assert rig.brain.asked[-1] == heard(f"what was I reviewing?\n\n{told(opened)}")
+    exchange, _ = rig.request()
+    rig.stream(exchange, "The web project.")
+    rig.brain.end()
+    await rig.until(lambda: len(rig.brain.asked) == 3)
+    assert rig.brain.asked[-1] == heard("shared message")
+    assert any(row[4] == UserAsked("screen", "push-to-talk", opened, 0.0, call) for row in spoke(rig.recorded))
 
 
 async def test_a_users_turn_carries_what_was_in_front_as_it_was_submitted_and_its_event_says_what_was_read(

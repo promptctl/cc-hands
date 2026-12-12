@@ -12,6 +12,7 @@ from hands.sessions.hostreport import Closed, HostName, HostSession, HostSnapsho
 class Observation:
     session: HostSession
     heard: datetime
+    membership: str  # Identifies this continuous appearance on the reporting connection.
 
 
 @dataclass(frozen=True)
@@ -89,12 +90,22 @@ class HostRegistry:
                 pass
 
         current = Connected(report.order, report.heard)
+        previous = (
+            host.sessions
+            if isinstance(host, _Host)
+            and isinstance(host.connection, Connected)
+            and host.connection.epoch == current.epoch
+            else {}
+        )
+
+        def observed(session: HostSession) -> Observation:
+            old = previous.get(session.id)
+            membership = old.membership if old else f"{current.epoch}/{report.order.n}/{report.heard.isoformat()}"
+            return Observation(session, report.heard, membership)
+
         if isinstance(report.message, HostSnapshot):
             self._revision += 1
-            self._hosts[report.host] = _Host(
-                current,
-                {each.id: Observation(each, report.heard) for each in report.message.sessions},
-            )
+            self._hosts[report.host] = _Host(current, {each.id: observed(each) for each in report.message.sessions})
             return
         # The listener admits deltas only after the connection's first snapshot.
         if (
@@ -105,7 +116,7 @@ class HostRegistry:
             raise ValueError("a session change requires a snapshot from its connection")
         match report.message:
             case SessionUpdate(session=session):
-                host.sessions[session.id] = Observation(session, report.heard)
+                host.sessions[session.id] = observed(session)
             case SessionEnded(session=ended):
                 _ = host.sessions.pop(ended, None)
         host.connection = current

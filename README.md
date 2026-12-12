@@ -551,6 +551,8 @@ back while the call stays connected.
 
 On a second Mac, `hands host` reports that Mac's sessions to the hub while someone works in them directly. The host
 needs hands and its plugin, as installed above. To speak to the hub from that Mac, open the hub's talk page there.
+During a call, opening a session on the Sessions page gives your next voice question context about the last session
+you opened there. A desk turn reads the local screen. A new call starts with no session open in its context.
 Use one daemon per Hands home. The hub already serves its own sessions, and both commands acquire the same home lock.
 
 ```

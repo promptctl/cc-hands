@@ -35,10 +35,14 @@ from test_clipowner import Scripted
 from hands.clock import SYSTEM, Clock
 from hands.core.bearer import bearer
 from hands.core.brainwork import BrainWork, Idle, NotWorking, StopOutcome
+from hands.core.front import ClientSessionOpened, FrontUnread
 from hands.core.place import ClientCall
+from hands.core.session import SessionId
 from hands.sessions.audit import Entry
 from hands.sessions.home import Home
+from hands.sessions.hostlistener import HostOrder, HostReport
 from hands.sessions.hostregistry import HostRegistry
+from hands.sessions.hostreport import AtWork, HostSession, HostSnapshot, SessionEnded, dropped, host_name
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.summaries import Summaries
 from hands.sessions.wide import WideEvent, begun, unit
@@ -46,6 +50,7 @@ from hands.virtualclock import VirtualClock
 from hands.voice import phone as phone_module
 from hands.voice import phonepage
 from hands.voice.bearerroute import NO_TOKEN, REFUSED
+from hands.voice.clientfront import ClientViews
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip
 from hands.voice.echo import EchoCanceller
@@ -645,6 +650,70 @@ async def test_a_late_reply_cannot_cross_into_the_replacement_call(next_device: 
         assert await sent
         assert frame.samples == 480
         assert json.loads(second_channel[0])["text"] == "B's answer"
+    finally:
+        await phone.stop()
+
+
+async def test_a_client_view_belongs_to_the_human_action_its_call_and_the_reporting_host() -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    registry = HostRegistry()
+    west, east = host_name("west"), host_name("east")
+    session = HostSession(SessionId("shared"), Path("/code/project"), "review", AtWork())
+    admitted = {west, east}
+    views = ClientViews(registry, lambda host, _: host in admitted, lambda: floor.gate.phone_call, clock)
+    phone = MemoryPhone(clock, floor, 16000, 24000, lambda _: None, lambda: False, views.opened)
+
+    def click_west() -> phone_module.Said:
+        from hands.sessions.overview import overview
+
+        row = next(
+            row for row in overview(registry.snapshot(), include_quiet=True)["sessions"] if row["ref"]["host"] == west
+        )
+        return parse_said(
+            json.dumps({"kind": "session_opened", **row["ref"], "membership": row["membership"]}), PAGE_RATE
+        )
+
+    west_snapshot = HostSnapshot((session,))
+    registry.reported(HostReport(west, HostOrder(1, 0), clock.wall(), west_snapshot))
+    opened = click_west()
+    first = await memory_call(phone, clock, "tablet", lambda _: None)
+    call = first.asked.on_call(first.began)
+    expected = ClientSessionOpened(west, session.id, "project, review", clock.wall().isoformat())
+    try:
+        assert isinstance(views.front(call), FrontUnread)
+        phone.hear(first, opened)
+        assert views.front(call) == expected
+        registry.reported(HostReport(west, HostOrder(1, 1), clock.wall(), west_snapshot))
+        assert views.front(call) == expected
+        registry.reported(HostReport(east, HostOrder(2, 0), clock.wall(), HostSnapshot((session,))))
+        floor.move("start", "push-to-talk")
+        assert views.front(call) == expected
+        second = await memory_call(phone, clock, "tablet", lambda _: None)
+        replacement = second.asked.on_call(second.began)
+        phone.hear(first, opened)
+        assert isinstance(views.front(call), FrontUnread)
+        assert isinstance(views.front(replacement), FrontUnread)
+        phone.hear(second, opened)
+        assert views.front(replacement) == expected
+        admitted.remove(west)
+        assert isinstance(views.front(replacement), FrontUnread)
+        registry.lost(west, 1, dropped("went offline"))
+        admitted.add(west)
+        assert isinstance(views.front(replacement), FrontUnread)
+        registry.reported(HostReport(west, HostOrder(3, 0), clock.wall(), west_snapshot))
+        assert isinstance(views.front(replacement), FrontUnread)
+        phone.hear(second, opened)
+        assert isinstance(views.front(replacement), FrontUnread)
+        phone.hear(second, click_west())
+        assert views.front(replacement) == expected
+        registry.reported(HostReport(west, HostOrder(3, 1), clock.wall(), HostSnapshot(())))
+        assert isinstance(views.front(replacement), FrontUnread)
+        registry.reported(HostReport(west, HostOrder(3, 2), clock.wall(), west_snapshot))
+        assert isinstance(views.front(replacement), FrontUnread)
+        phone.hear(second, click_west())
+        registry.reported(HostReport(west, HostOrder(3, 3), clock.wall(), SessionEnded(session.id)))
+        assert isinstance(views.front(replacement), FrontUnread)
     finally:
         await phone.stop()
 

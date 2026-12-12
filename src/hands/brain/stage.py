@@ -55,7 +55,7 @@ from hands.core.brainwork import (
     Working,
 )
 from hands.core.effects import Deny
-from hands.core.front import InFront
+from hands.core.front import FrontUnread, InFront
 from hands.core.permissions import heard
 from hands.core.place import ClientCall, Modality, PlaybackReceipt, ReplyTo
 from hands.core.playback import Bookmark, InterruptedReadings, Labelled, Line, Own, as_told, hands_says
@@ -125,8 +125,8 @@ class Asking(Protocol):
 
 @dataclass(frozen=True)
 class UserAsked:
-    """The user's words: whether they could see a screen, the trigger that opened their turn, and what was in front on the
-    Mac's as they were submitted, and how long reading it took, in milliseconds."""
+    """The user's words: whether they could see a screen, the trigger that opened their turn, and the desk screen or client session
+    observation at submission, with how long reading it took in milliseconds."""
 
     modality: Modality
     opened: Trigger
@@ -488,12 +488,14 @@ class BrainStage(FrameProcessor):
         aloud: Callable[[], Attention],
         clock: Clock,
         when_gone: Callable[[ClientCall], asyncio.Future[None]] | None = None,
+        client_front: Callable[[ClientCall], InFront] | None = None,
     ) -> None:
         super().__init__()  # (untyped in Pipecat)
         self._brain = brain
         self._when_gone = when_gone
         # What is in front on the Mac's screen, read as the user's words arrive.
         self._front = front
+        self._client_front = client_front
         # Whether the user can see a screen, read as their words arrive.
         self._modality = modality
         # The trigger that opened the gate's last turn.
@@ -520,7 +522,7 @@ class BrainStage(FrameProcessor):
         # Each thing waiting is kept with when it arrived, and the user's words with when they let go of the key on them,
         # if they did, and the read of the screen begun as they arrived. Hands' queue holds what it says as written beside
         # what it hands the brain, so a session's story is heard in the order it happened.
-        self._words: deque[tuple[str, Seconds, Seconds | None, ReplyTo, asyncio.Task[UserAsked]]] = deque()
+        self._words: deque[tuple[str, Seconds, Seconds | None, ReplyTo, asyncio.Future[UserAsked]]] = deque()
         self._hands: deque[tuple[Narrated | Aloud, Seconds]] = deque()
         # When the user last let go of the key on words not yet handed to the brain: what their wait is timed from. One, not
         # one per clip: a clip let go of while an earlier one is still transcribed joins that clip's turn (ClipsResolvedTurnStop), and
@@ -682,15 +684,32 @@ class BrainStage(FrameProcessor):
 
     def _read_front(
         self, modality: Modality, opened: Trigger, reply_to: ReplyTo, clip: Clip | None
-    ) -> asyncio.Task[UserAsked]:
-        async def read() -> UserAsked:
-            began = self._clock.now()
-            front = await self._front()
+    ) -> asyncio.Future[UserAsked]:
+        def asked(front: InFront, began: Seconds) -> UserAsked:
             return UserAsked(modality, opened, front, (self._clock.now() - began) * 1000, reply_to, clip)
 
-        return asyncio.create_task(read(), name="the screen as the user's words arrived")
+        if reply_to == "desk":
 
-    async def _upcoming(self) -> tuple[tuple[str, asyncio.Task[UserAsked]] | Narrated | Aloud, Seconds, Seconds | None]:
+            async def read_desk() -> UserAsked:
+                began = self._clock.now()
+                return asked(await self._front(), began)
+
+            return asyncio.create_task(read_desk(), name="the desk screen as the user's words arrived")
+
+        # Capture the call's view before yielding. The person may open a different row while this turn waits.
+        began = self._clock.now()
+        front = (
+            self._client_front(reply_to)
+            if isinstance(reply_to, ClientCall) and self._client_front is not None
+            else FrontUnread("no client session observation for this turn")
+        )
+        ready: asyncio.Future[UserAsked] = asyncio.get_running_loop().create_future()
+        ready.set_result(asked(front, began))
+        return ready
+
+    async def _upcoming(
+        self,
+    ) -> tuple[tuple[str, asyncio.Future[UserAsked]] | Narrated | Aloud, Seconds, Seconds | None]:
         """What is next: the user's words while any wait, since what they said goes ahead of what hands has to tell, all
         that waits of them asked as one turn, with when the last of them arrived and when the user let go of the key on it,
         since the user waits from the last words they said."""

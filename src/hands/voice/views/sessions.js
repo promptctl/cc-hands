@@ -1,4 +1,5 @@
 // The phone reads the hub's attention order and host-qualified labels, just as the voice overview does.
+import {openedSession} from "/call.js";
 import {asked, reading, unanswered} from "/hands.js";
 
 export function mount(root, _route, signal) {
@@ -31,7 +32,7 @@ export function mount(root, _route, signal) {
   function draw(view) {
     const content = document.createDocumentFragment();
     const current = selected && view.sessions.find(row => row.ref.host === selected.ref.host && row.ref.session_id === selected.ref.session_id);
-    if (current && (selected.stale !== current.stale || selected.observed_at !== current.observed_at || selected.state !== current.state)) {
+    if (current && (selected.membership !== current.membership || selected.stale !== current.stale || selected.observed_at !== current.observed_at || selected.state !== current.state)) {
       void show(current);
     } else if (selected && !current) {
       active?.abort();
@@ -50,7 +51,10 @@ export function mount(root, _route, signal) {
         const item = document.createElement("li");
         const state = row.stale ? `Last seen ${row.state} on ${row.ref.host} · ${new Date(row.observed_at).toLocaleString()}` : row.state;
         const open = Object.assign(document.createElement("button"), {type: "button", textContent: row.label});
-        open.addEventListener("click", () => void show(row));
+        open.addEventListener("click", event => {
+          if (event.isTrusted) openedSession(row);
+          void show(row);
+        });
         item.append(open,
           Object.assign(document.createElement("small"), {textContent: state}));
         list.append(item);
