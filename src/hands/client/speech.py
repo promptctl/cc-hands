@@ -11,7 +11,6 @@ from hands.clock import Clock
 from hands.sessions.audit import Record
 from hands.threads import SerialThread
 from hands.voice.clips import Clip, Sound, Transcriber
-from hands.voice.voicechoice import DEFAULT
 
 
 def recognizer(clock: Clock, record: Record) -> Recognize:
@@ -39,6 +38,7 @@ class Pocket(Protocol):
 
 def renderer() -> Render:
     import torch
+    from hands.voice.voicechoice import DEFAULT
     from pocket_tts.models.tts_model import TTSModel
 
     model = cast(Pocket, TTSModel.load_model())

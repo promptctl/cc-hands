@@ -29,13 +29,14 @@ the phone back and forth between them; only a press takes it from another page.
 """
 
 import asyncio
+import base64
 import fractions
 import json
 import math
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
-from typing import Literal, NewType, override
+from typing import Literal, NewType, Protocol, override
 
 import numpy as np
 from aiortc import MediaStreamTrack, RTCConfiguration, RTCDataChannel, RTCPeerConnection, RTCSessionDescription
@@ -72,6 +73,17 @@ PhoneGone = Literal["replaced", "hung up", "failed", "idle timeout", "stopped"]
 # resume it, as a page whose call dropped asks on its own, which no other page's call or offer gives way to.
 
 
+class ReadbackPlayer(Protocol):
+    def play_readback(self, destination: ClientCall, pcm: bytes, rate: int) -> Awaitable[bool]: ...
+
+
+class Playback(Protocol):
+    def await_playback(
+        self, destination: ClientCall, turn_id: str | None, began: Begun,
+        request: Callable[[RTCDataChannel, str], None], timeout: float,
+    ) -> Awaitable[ClientPlayback]: ...
+
+
 @dataclass(frozen=True)
 class Asked:
     """Which page an offer came from, by the name it made itself as it opened, and what it asked of the phone."""
@@ -83,6 +95,7 @@ class Asked:
     recognizes: bool = False
     retires: bool = False
     arms: bool = False
+    drains: bool = False
 
     def on_call(self, began: Begun) -> ClientCall:
         """Older clients identify only their loaded page. Every offer has its own hub-issued span."""
@@ -1017,6 +1030,35 @@ class Phone:
         current = call is not None and call.asked.on_call(call.began) == destination
         if current and call is not None and not call.asked.synthesizes:
             return "hub"
+        def request(channel: RTCDataChannel, utterance: str) -> None:
+            channel.send(json.dumps({"kind": "speak", "text": text, "utterance": utterance, "turn": turn_id}))
+
+        playback: Playback = self
+        played = playback.await_playback(destination, turn_id, began, request, max(15.0, len(text) / 4.0))
+        return await played
+
+    def drains_readback(self, destination: ClientCall) -> bool:
+        call = self._call
+        return call is not None and call.asked.on_call(call.began) == destination and call.asked.drains
+
+    async def play_readback(self, destination: ClientCall, pcm: bytes, rate: int) -> bool:
+        # Ordered, bounded SCTP messages carry the exact samples whose device drain is acknowledged.
+        def request(channel: RTCDataChannel, utterance: str) -> None:
+            for start in range(0, len(pcm), 8192):
+                samples = base64.b64encode(pcm[start:start + 8192]).decode("ascii")
+                channel.send(json.dumps({"kind": "pcm", "utterance": utterance, "samples": samples}))
+            channel.send(json.dumps({"kind": "play", "utterance": utterance, "bytes": len(pcm), "rate": rate}))
+
+        playback: Playback = self
+        played = playback.await_playback(destination, None, begun(self._clock), request, 15.0 + len(pcm) / (2 * rate))
+        return await played == "played"
+
+    async def await_playback(
+        self, destination: ClientCall, turn_id: str | None, began: Begun,
+        request: Callable[[RTCDataChannel, str], None], timeout: float,
+    ) -> ClientPlayback:
+        call = self._call
+        current = call is not None and call.asked.on_call(call.began) == destination
         utterance = began.span.traceparent
         seconds, failure = None, "the originating call has ended"
         try:
@@ -1024,11 +1066,9 @@ class Phone:
                 played: asyncio.Future[float | None] = asyncio.get_running_loop().create_future()
                 call.playback[utterance] = played
                 try:
-                    call.channel.send(
-                        json.dumps({"kind": "speak", "text": text, "utterance": utterance, "turn": turn_id})
-                    )
+                    request(call.channel, utterance)
                     # Includes time to queue and play the sentence. A live but muted client cannot hold the brain forever.
-                    async with self._clock.timeout(max(15.0, len(text) / 4.0)):
+                    async with self._clock.timeout(timeout):
                         seconds = await played
                     if seconds is not None:
                         failure = None if seconds > 0 else "the client played no audio"
@@ -1038,7 +1078,7 @@ class Phone:
                     failure = f"client playback failed: {error}"
                 finally:
                     call.playback.pop(utterance, None)
-                    if seconds is None and call.asked.retires and call.channel.readyState == "open":
+                    if seconds is None and (call.asked.retires or call.asked.drains) and call.channel.readyState == "open":
                         call.channel.send(json.dumps({"kind": "retire", "utterance": utterance}))
         except BaseException as error:
             ended("client.playback", self._record, began, error, client=destination, turn=turn_id)

@@ -21,7 +21,7 @@ from hands.tasks import cancel_and_wait
 from hands.voice.clips import Clip, Sound
 from hands.voice.floorcontrol import FloorControl, GateWritten, GatedAudio
 from hands.voice.milestone import ClipOpened
-from hands.voice.phone import Phone
+from hands.voice.phone import Phone, ReadbackPlayer
 from hands.voice.phoneaddress import own_certificate, server_context
 from hands.voice.phonepage import phone_routes
 
@@ -155,6 +155,15 @@ async def test_the_native_client_sends_one_physical_turn_and_receipts_private_ou
             assert not reply.done()
             hardware.drained.set_result(0.02)
             assert await reply == "played"
+            hardware.heard = loop.create_future()
+            hardware.drained = loop.create_future()
+            pcm = raw * 18
+            player: ReadbackPlayer = phone
+            readback = asyncio.ensure_future(player.play_readback(clip.call, pcm, 24000))
+            assert await hardware.heard == Audio(pcm, 24000)
+            assert not readback.done()
+            hardware.drained.set_result(len(pcm) / 48000)
+            assert await readback
             assert await phone.play_for(clip.call, b"\x00\x20" * 2400)
             await hardware.cue
     finally:

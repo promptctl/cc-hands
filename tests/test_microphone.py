@@ -7,7 +7,7 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import replace
 from types import SimpleNamespace
-from typing import Any, cast, override
+from typing import Any, Protocol, cast, override
 from unittest.mock import Mock
 
 import pyaudio
@@ -976,6 +976,41 @@ async def test_a_thin_client_confirms_a_question_only_after_every_chunk_is_deliv
     assert not receipt.played
     await devices.speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 0.04, None)))
     assert receipt.played == all(chunks)
+
+
+async def test_native_hub_generated_readback_waits_for_the_callers_speaker(devices: Rig) -> None:
+    call = ClientCall("mac", "first")
+    synthesis = replace(_synthesis("alba"), reply_to=call)
+    receipt = PlaybackReceipt()
+    loop = asyncio.get_running_loop()
+    heard: asyncio.Future[bytes] = loop.create_future()
+    drained: asyncio.Future[bool] = loop.create_future()
+
+    async def playback(destination: ClientCall, pcm: bytes, rate: int) -> bool:
+        assert destination == call and rate == 16000
+        heard.set_result(pcm)
+        return await drained
+
+    def native(destination: ClientCall) -> bool:
+        return destination == call
+
+    devices.speaker._sample_rate = 16000
+    devices.phone.drains_readback = native
+    devices.phone.play_readback = playback
+    devices.speaker.syntheses.opened(synthesis)
+    await devices.speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+    await devices.tts(LOUD, at=1.00)
+    await devices.tts(LOUD, at=1.02)
+    class Writes(Protocol):
+        def write_transport_frame(self, frame: Frame) -> Awaitable[None]: ...
+
+    writer: Writes = devices.speaker
+    done = asyncio.ensure_future(writer.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 0.04, None))))
+    assert await heard == LOUD * 2
+    assert not receipt.played
+    drained.set_result(True)
+    await done
+    assert receipt.played
 
 
 async def test_each_chunk_of_tts_is_written_as_the_synthesis_the_sender_last_wrote_the_start_of_and_a_cue_as_nobody_s(

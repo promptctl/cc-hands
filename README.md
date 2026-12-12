@@ -580,7 +580,8 @@ needs hands and its plugin, as installed above. To speak to the hub from that Ma
 HTTPS link from `hands phone` on the hub. The client stores the link in your login Keychain. Grant the client
 Microphone and Input Monitoring in System Settings, then choose **Connect**. Hold Right Shift in any app
 and release to send. Replies play on the calling Mac. The menu reports whether Whisper and Pocket TTS are
-running locally or on the hub. Quit the client to leave the call while your sessions continue reporting.
+running locally or on the hub. When the hub generates a confirmation readback, the Mac acknowledges it after
+its speaker finishes. A press begun before that acknowledgment cannot confirm the action. Quit the client to leave the call while your sessions continue reporting.
 
 For a hub with a private certificate, copy its public `~/.hands/phone/own.crt` over a trusted connection
 to `~/Library/Application Support/Hands Client/hub-ca.pem` on the client. Connect using a hostname or

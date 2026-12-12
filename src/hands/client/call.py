@@ -112,6 +112,7 @@ async def call(
             await peer.setLocalDescription(await peer.createOffer())
             offer = {
                 "gesture": "arm",
+                "readback": "pcm",
                 "type": "offer",
                 "sdp": peer.localDescription.sdp,
                 "device": device,

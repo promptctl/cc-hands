@@ -23,12 +23,13 @@ from hands.clock import Clock
 from hands.core.place import ClientCall, PlaybackReceipt, ReplyTo
 from hands.fanout import Fanout
 from hands.sessions.audit import Played, Record
+from hands.voice.callprotocol import MAX_READBACK_BYTES
 from hands.voice.clips import Synthesis
 from hands.voice.cues import Cue, sound
 from hands.voice.echo import seconds
 from hands.voice.floorcontrol import FloorControl
 from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice, Spoken
-from hands.voice.phone import Phone
+from hands.voice.phone import Phone, ReadbackPlayer
 from hands.voice.synthesis import Chunker, Chunking, Ended, Made, SpeakingIn, Syntheses
 from hands.voice.turnstop import TurnOpened
 
@@ -62,6 +63,8 @@ class RoutedSpeaker(BaseOutputTransport):
         self._chunker = Chunker()
         self._writing: Synthesis | None = None
         self._receipt: PlaybackReceipt | None = None
+        self._readback: bytearray | None = None
+        self._readback_overflow = False
         self._delivered_to: Spoken = "undelivered"
         self.syntheses = Syntheses(record)
 
@@ -112,14 +115,35 @@ class RoutedSpeaker(BaseOutputTransport):
         match frame:
             case SpeakingIn(synthesis=synthesis, receipt=receipt):
                 self._writing, self._receipt = synthesis, receipt
+                destination = synthesis.reply_to
+                self._readback = (
+                    bytearray() if receipt is not None and isinstance(destination, ClientCall)
+                    and self._phone.drains_readback(destination) else None
+                )
+                self._readback_overflow = False
             case Ended() as end:
-                if (
+                pcm, self._readback = self._readback, None
+                complete = (
                     self._receipt is not None
                     and self._writing is end.synthesis
                     and isinstance(end.how, Made)
                     and end.how.made > 0
                     and end.how.failure is None
-                ):
+                )
+                if pcm is not None and isinstance(end.synthesis.reply_to, ClientCall):
+                    complete = complete and bool(pcm) and not self._readback_overflow
+                    if complete:
+                        player: ReadbackPlayer = self._phone
+                        complete = await player.play_readback(end.synthesis.reply_to, bytes(pcm), self.sample_rate)
+                    duration = len(pcm) / (2 * self.sample_rate)
+                    if complete:
+                        self.syntheses.phoned(end.synthesis, duration)
+                        self._delivered_to = "phone"
+                        self.sounded_at = self._clock.now()
+                    else:
+                        self.syntheses.undelivered(end.synthesis, end.how.made if isinstance(end.how, Made) else duration)
+                        self._delivered_to = "undelivered"
+                if complete and self._receipt is not None:
                     self._receipt.confirm()
                 self._writing, self._receipt = None, None
                 self._end(end)
@@ -167,6 +191,12 @@ class RoutedSpeaker(BaseOutputTransport):
     async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
         writes: _AudioWrites = self
         synthesis = self._of(frame)
+        if synthesis is not None and self._readback is not None:
+            if len(self._readback) + len(frame.audio) > MAX_READBACK_BYTES:
+                self._readback_overflow = True
+            elif not self._readback_overflow:
+                self._readback.extend(frame.audio)
+            return not self._readback_overflow
         if synthesis is None or self._receipt is None:
             return await writes.write_routed_audio(frame, synthesis)
         # A receipt is restored only after the addressed output accepted this chunk. Losing even one is audible.

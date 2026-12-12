@@ -1,12 +1,14 @@
 """One native call owns its gestures, local decodes, and acknowledged playout."""
 
 import asyncio
+import base64
 import json
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
 from hands.clock import Clock
+from hands.voice.callprotocol import MAX_READBACK_BYTES
 from hands.voice.pushtotalk import Idle, KeyEvent, PushToTalk, step
 
 
@@ -59,6 +61,7 @@ class Controller:
         self._presses: dict[int, Recording] = {}
         self._decoding: set[asyncio.Task[None]] = set()
         self._playback: dict[str, asyncio.Task[None]] = {}
+        self._pcm: tuple[str, bytearray] | None = None
         self._speaker = asyncio.Lock()
         self.live = True
 
@@ -143,7 +146,34 @@ class Controller:
             case {"kind": "speak", "utterance": str(utterance), "text": str(text)}:
                 if self.render and utterance not in self._playback:
                     self._playback[utterance] = asyncio.create_task(self._speech.speak(utterance, text, self.render))
+            case {"kind": "pcm", "utterance": str(utterance), "samples": str(samples)}:
+                if self._pcm is None or self._pcm[0] != utterance:
+                    self._pcm = utterance, bytearray()
+                try:
+                    chunk = base64.b64decode(samples, validate=True)
+                except ValueError:
+                    self._pcm = None
+                    return
+                if len(self._pcm[1]) + len(chunk) > MAX_READBACK_BYTES:
+                    self._pcm = None
+                    return
+                self._pcm[1].extend(chunk)
+            case {"kind": "play", "utterance": str(utterance), "bytes": int(size), "rate": int(rate)}:
+                received, self._pcm = self._pcm, None
+                if (received is not None and received[0] == utterance and len(received[1]) == size
+                    and size > 0 and size % 2 == 0 and 8000 <= rate <= 96000 and utterance not in self._playback):
+                    audio = Audio(bytes(received[1]), rate)
+
+                    async def supplied(_text: str) -> Audio:
+                        return audio
+
+                    render_audio: Render = supplied
+                    self._playback[utterance] = asyncio.create_task(self._speech.speak(utterance, "", render_audio))
+                else:
+                    self.send(json.dumps({"kind": "played", "utterance": utterance, "seconds": 0}))
             case {"kind": "retire", "utterance": str(utterance)}:
+                if self._pcm is not None and self._pcm[0] == utterance:
+                    self._pcm = None
                 if (task := self._playback.pop(utterance, None)) is not None:
                     _ = task.cancel()
             case _:
