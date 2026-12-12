@@ -22,6 +22,7 @@ from loguru import logger
 
 from hands.clock import Clock
 from hands.core.bearer import bearer, bears
+from hands.core.place import PlaybackReceipt
 from hands.core.trace import Span
 from hands.sessions.audit import Record, said
 from hands.sessions.onloopback import on_loopback
@@ -53,6 +54,13 @@ TOOL_USE_ID = "claudecode/toolUseId"
 _SHARED = ReplyAddress()
 
 
+@dataclass
+class _Invocation:
+    span: Span
+    address: ReplyAddress
+    receipt: PlaybackReceipt | None = None
+
+
 class CallSpans:
     """The span of each call the brain's replies are running, by its tool_use id: the brain's stage mints it as it hears
     the call's block close, and the call's run here is its child. The proxy hands the stage each byte before Claude Code
@@ -60,11 +68,11 @@ class CallSpans:
 
     def __init__(self) -> None:
         # [LAW:no-shared-mutable-globals] owned here: written by `opened` and `ended`, read by `span`.
-        self._spans: dict[str, tuple[Span, ReplyAddress]] = {}
-        self._reply = ContextVar("the tool call's reply address", default=_SHARED)
+        self._spans: dict[str, _Invocation] = {}
+        self._running: ContextVar[_Invocation | None] = ContextVar("the running tool call", default=None)
 
     def opened(self, call: str, span: Span, address: ReplyAddress = _SHARED) -> None:
-        self._spans[call] = span, address
+        self._spans[call] = _Invocation(span, address)
 
     def ended(self, calls: Iterable[str]) -> None:
         for call in calls:
@@ -73,22 +81,31 @@ class CallSpans:
     def span(self, call: str | None) -> Span | None:
         """The span of a call, None for one no turn is running: a call made outside a voice turn is a trace of its own."""
         known = self._spans.get(call) if call is not None else None
-        return known[0] if known is not None else None
+        return known.span if known is not None else None
 
     @contextmanager
     def running(self, call: str | None) -> Generator[None]:
         # [LAW:no-ambient-temporal-coupling] capture the tool-use ID once, before awaiting any part of this invocation.
         known = self._spans.get(call) if call is not None else None
-        span, address = known if known is not None else (None, _SHARED)
-        token = self._reply.set(address)
+        token = self._running.set(known)
         try:
-            with continuing(span):
+            with continuing(known.span if known is not None else None):
                 yield
         finally:
-            self._reply.reset(token)
+            self._running.reset(token)
 
     def reply_address(self) -> ReplyAddress:
-        return self._reply.get()
+        running = self._running.get()
+        return _SHARED if running is None else running.address
+
+    def on_readback(self, heard: Callable[[], None]) -> None:
+        """Attach a consequence to this tool call's actual output, including remote playback acknowledgment."""
+        if (running := self._running.get()) is not None:
+            running.receipt = PlaybackReceipt(when_played=heard)
+
+    def readback_receipt(self, call: str) -> PlaybackReceipt | None:
+        running = self._spans.get(call)
+        return running.receipt if running is not None else None
 
 
 @dataclass(frozen=True)

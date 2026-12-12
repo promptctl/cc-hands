@@ -1483,10 +1483,14 @@ async def test_a_readback_a_call_hands_hands_ends_the_turn_and_is_said_by_hands_
     await rig.say("make it add tests too")
     exchange, _ = rig.request()
     rig.calls(exchange, ("t1", "mcp__hands__amend_draft"))
+    delivered: list[str] = []
+    with rig.call_spans.running("t1"):
+        rig.call_spans.on_readback(lambda: delivered.append("heard"))
     _, route = rig.request(answering("mcp__hands__amend_draft", amended("api", "add tests too")))
     assert route == Synthesize(SILENT, APART)
     rig.brain.end()
     await rig.until(lambda: rig.out.said() == ["amended for api: add tests too"])
+    assert delivered == ["heard"]
     # hands-readback-ddk: said after the turn's reply has ended, where it is a turn of its own, over once it is said.
     await rig.until(lambda: rig.out.shape() == ["LLMFullResponseStartFrame", "LLMFullResponseEndFrame", "LineFrame"])
 
@@ -1495,6 +1499,9 @@ async def test_a_readback_of_a_turn_the_user_spoke_over_is_told_the_brain_never_
     await rig.say("make it add tests too")
     exchange, _ = rig.request()
     rig.calls(exchange, ("t1", "mcp__hands__amend_draft"))
+    delivered: list[str] = []
+    with rig.call_spans.running("t1"):
+        rig.call_spans.on_readback(lambda: delivered.append("heard"))
     # Spoken over as a text block opens after the call, before a word of it.
     rig.stream(exchange)
     await rig.interrupt()
@@ -1511,6 +1518,7 @@ async def test_a_readback_of_a_turn_the_user_spoke_over_is_told_the_brain_never_
     # Its text is in no turn typed: the brain is told which line the user missed, never what it said.
     assert not any("amended for api: add tests too" in typed for typed in rig.brain.asked)
     assert "amended for api: add tests too" not in rig.out.said()
+    assert delivered == []
     rig.brain.end()
 
 

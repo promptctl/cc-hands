@@ -939,6 +939,19 @@ async def test_a_desk_reply_finishing_after_a_phone_connects_opens_follow_up_at_
     assert devices.stream.written == [LOUD]
 
 
+async def test_disabled_desk_speaker_does_not_confirm_a_spoken_overview(devices: Rig) -> None:
+    attached = devices.speaker.opened
+    assert attached is not None
+    devices.speaker.opened = replace(attached, device=Off())
+    synthesis = replace(_synthesis("alba"), reply_to="desk")
+    receipt = PlaybackReceipt()
+    devices.speaker.syntheses.opened(synthesis)
+    await devices.speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+    await devices.tts(LOUD, at=1.00)
+    await devices.speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 0.02, None)))
+    assert not receipt.played
+
+
 @pytest.mark.parametrize("chunks", [(True, True), (False, True), (True, False)])
 async def test_a_thin_client_confirms_a_question_only_after_every_chunk_is_delivered(
     devices: Rig, chunks: tuple[bool, bool]

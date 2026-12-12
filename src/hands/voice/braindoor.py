@@ -25,7 +25,7 @@ from hands.voice.modelswitch import BargedIn, Switch, Switches
 from hands.voice.player import Player
 from hands.voice.readback import spoken_name
 from hands.voice.refocus import NotRunning, Refocus, move_focus
-from hands.voice.tool import After, Answer, Body, Result, Tool, result_of, tool, with_result
+from hands.voice.tool import After, Answer, Body, Result, Tool, result_of, said_back, tool, with_result
 
 # What a call means to the conversation. "reply": the model is asked to go on once it has the result. "silence": the call
 # is the whole reply and hands says something for it: a draft read back, playback resumed, the model switched. "nothing":
@@ -49,7 +49,7 @@ def whole(silences: Sequence[bool]) -> bool:
 
 def silent(served_tool: ServedTool, result: Result) -> bool:
     """Whether the call is the whole reply: a silence or nothing tool's, unless it was refused."""
-    return served_tool.then != "reply" and "error" not in result
+    return "error" not in result and (served_tool.then != "reply" or said_back(result) is not None)
 
 
 def _plain(body: Body[Answer]) -> Body[Answer]:

@@ -258,6 +258,12 @@ class Broken:
     repeated: bool = False
 
 
+@dataclass(frozen=True)
+class _Readback:
+    line: Labelled
+    receipt: PlaybackReceipt | None
+
+
 @dataclass
 class _Turn:
     """One question to the brain, from its write to stdin to its result line."""
@@ -314,7 +320,7 @@ class _Turn:
     # The calls the turn's last reply made whole, by id, which run until its next request leaves.
     calls: dict[str, str] = field(default_factory=dict[str, str])
     # What hands says for the turn's calls once its own words are said: what each handed hands to say, and its label.
-    readbacks: list[Labelled] = field(default_factory=list[Labelled])
+    readbacks: list[_Readback] = field(default_factory=list[_Readback])
     # The user barged in on the turn, which is said to nobody from then on: the barge-in that stopped it tells the brain so.
     interrupted: bool = False
     # How many times the user interrupted the turn and stopped nothing of it: nothing it said or asked was still to be
@@ -839,7 +845,9 @@ class BrainStage(FrameProcessor):
             # Said by hands, as each call handed it to say; to nobody once the user spoke over the turn, which the barge-in
             # that stopped it tells the brain.
             for readback in () if turn.interrupted else turn.readbacks:
-                await self._say(turn, line_frame(readback))
+                frame = line_frame(readback.line)
+                frame.receipt = readback.receipt
+                await self._say(turn, frame)
         finally:
             # [LAW:nothing-unseen] what the turn did is on its event however it ended, a turn cancelled mid-way included.
             self._account(turn, asker, arrived, released, taken, ended)
@@ -928,7 +936,7 @@ class BrainStage(FrameProcessor):
             asker=asker,
             exchanges=tuple(turn.exchanges),
             text="".join(turn.spoken),
-            readbacks=tuple(readback.text for readback in turn.readbacks),
+            readbacks=tuple(readback.line.text for readback in turn.readbacks),
             broken=tuple(turn.broken),
             interrupted=turn.interrupted,
             # The wait, then where it went: transcribing what was said, waiting behind the turn before it, and the rest,
@@ -1180,18 +1188,18 @@ class BrainStage(FrameProcessor):
                 ran.answered, ran.is_error = now, answer.is_error
         # Only the calls this turn's last reply opened: a request carries every result of the brain's history.
         answers = [
-            (self._tools.get(turn.calls[answer.call]), _result(answer))
+            (answer.call, self._tools.get(turn.calls[answer.call]), _result(answer))
             for answer in carried
             if answer.call in turn.calls
         ]
         # Said by hands once the brain's own words are, whatever the model does next: what a call of hands' own tools hands
         # it to say. What any other returns is the brain's to read, whatever its shape.
         turn.readbacks.extend(
-            readback
-            for tool, result in answers
+            _Readback(readback, self._spans.readback_receipt(call))
+            for call, tool, result in answers
             if tool is not None and result is not None and (readback := said_back(result)) is not None
         )
-        held = whole([tool is not None and result is not None and silent(tool, result) for tool, result in answers])
+        held = whole([tool is not None and result is not None and silent(tool, result) for _, tool, result in answers])
         # [LAW:single-enforcer] a turn that acted is not let close on stay_silent with nothing heard after what it did: the
         # model is asked on, told to say what it did. Once: a second time, it is held, and the turn's end fails it.
         refusing = held and turn.owes_word(self._tools) and not turn.silence_refused
@@ -1494,7 +1502,9 @@ async def _interruption_notes(interruption: _BargeIn) -> dict[ReplyTo | None, st
     turn = interruption.stopped
     if turn is not None:
         mark = readings.get(turn.reply_to, Bookmark((), 0))
-        notes[turn.reply_to] = _barge_in_note(mark, "".join((*turn.spoken, *_left(turn))), turn.readbacks)
+        notes[turn.reply_to] = _barge_in_note(
+            mark, "".join((*turn.spoken, *_left(turn))), [readback.line for readback in turn.readbacks]
+        )
     return notes
 
 
