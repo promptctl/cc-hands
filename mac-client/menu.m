@@ -31,6 +31,7 @@ typedef void (*Action)(const char *, const char *);
 @end
 
 static HandsMenu *menu;
+void HandsFinish(void) { dispatch_async(dispatch_get_main_queue(), ^{ [menu quit:nil]; }); }
 void HandsStatus(const char *raw) {
     NSString *message = [NSString stringWithUTF8String:raw];
     dispatch_async(dispatch_get_main_queue(), ^{

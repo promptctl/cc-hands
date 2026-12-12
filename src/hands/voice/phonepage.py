@@ -113,7 +113,7 @@ def parse_offer(body: object) -> Offer:
             retires = body.get("playback") == "retirable"
             return Offer(
                 sdp, "offer", rate, Asked(page, claim, device if "device" in body else None,
-                    synthesis == "client" or retires, recognition == "client", retires)
+                    synthesis == "client" or retires, recognition == "client", retires, body.get("gesture") == "arm")
             )
         case _:
             raise Rejected(
@@ -164,6 +164,7 @@ def phone_routes(clock: Clock, phone: Phone, token: str, record: Record) -> list
             case answer:
                 return web.json_response(
                     {"sdp": answer.sdp, "type": answer.type, "call": offer.asked.on_call(began).call,
+                     **({"gesture": "arm"} if offer.asked.arms else {}),
                      **({"recognition": "client"} if offer.asked.recognizes else {}),
                      **({"playback": "retirable"} if offer.asked.retires else {})}
                 )

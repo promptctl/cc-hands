@@ -49,6 +49,7 @@ from hands.sessions.audit import Record
 from hands.sessions.overview import SessionRef, session_ref
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.wide import Begun, Fact, begun, continuing, ended, since
+from hands.voice.callprotocol import FRAME_SECS, Claim
 from hands.voice.clientrecognition import ClientRecognition
 from hands.voice.clips import Clip, Sound, Transcriber
 from hands.voice.floorcontrol import FloorControl, Framed, GateEnded, GateOpened, Move, Refusal
@@ -57,8 +58,6 @@ from hands.voice.transcript import Line
 from hands.voice.trigger import PHONE_WAKE, PhoneListeningMode, Trigger
 from hands.voice.wakeword import THRESHOLD
 
-# The length of each frame sent to the phone: Opus's own 20 ms.
-FRAME_SECS = 0.02
 # How long the page may send nothing before its call is taken to be over. The page sends a message every 20 ms, audio or
 # a `silence`, for as long as it is open, so a channel idle this long is a page closed, a phone put to sleep, or a network gone: measured
 # 2026-10-03, a browser closed outright leaves aiortc's connection "connected" for good.
@@ -71,7 +70,6 @@ PhoneGone = Literal["replaced", "hung up", "failed", "idle timeout", "stopped"]
 
 # What an offer asks of the phone: to take it from whatever page has it, as a press of the page's Connect asks, or to
 # resume it, as a page whose call dropped asks on its own, which no other page's call or offer gives way to.
-Claim = Literal["take", "resume"]
 
 
 @dataclass(frozen=True)
@@ -84,6 +82,7 @@ class Asked:
     synthesizes: bool = False
     recognizes: bool = False
     retires: bool = False
+    arms: bool = False
 
     def on_call(self, began: Begun) -> ClientCall:
         """Older clients identify only their loaded page. Every offer has its own hub-issued span."""
@@ -330,14 +329,8 @@ class Silence:
             raise Rejected(f"the phone's page held back {self.samples} samples, which is not a count of at least 1")
 
 
-def silence_message(samples: int) -> str:
-    """A `silence` as the Python players of the page write it, the smoke and the tests. The page writes its own in call.js;
-    `parse_said` decides whether either is read, and the Chrome test in tests/test_pages.py holds the page's to it."""
-    return json.dumps({"kind": "silence", "samples": samples})
-
-
 # The page's button: pressed, which opens a turn, or released, which ends it.
-Button = Literal["start", "stop"]
+Button = Literal["start", "stop", "arm", "disarm", "cancel"]
 
 
 @dataclass(frozen=True)
@@ -467,6 +460,8 @@ def parse_said(message: object, rate: int) -> Said:
                     f"the phone's page sent audio of {len(message)} bytes, which is not from 1 to {most} whole 16-bit samples"
                 )
             return Pcm(message)
+        case "arm" | "disarm" | "cancel" as gesture:
+            return gesture
         case "press":
             return "start"
         case "release":
@@ -575,6 +570,7 @@ class Call:
     # [LAW:one-source-of-truth] the channel is ordered and reliable, so the call counts every press the page counts.
     playback: dict[str, asyncio.Future[float | None]] = field(default_factory=dict)
     recognition: ClientRecognition = field(default_factory=ClientRecognition)
+    armed: Callable[[int], None] | None = None
     presses: int = 0
     pressing: dict[int, int] = field(default_factory=dict[int, int])
     # How many milestones of its turns, and lines of the transcript, the page has been told.
@@ -628,7 +624,11 @@ class Phone:
         self._offered: Call | None = None
         # The moves the page's button has made, as the gate took them, for what follows a move: its tone and its words.
         self.moves: asyncio.Queue[Move] = asyncio.Queue()
+        self._capture: Callable[[ClientCall], Callable[[int], None]] | None = None
         floor_control.watch(self._gate_event)
+
+    def on_physical_press(self, capture: Callable[[ClientCall], Callable[[int], None]]) -> None:
+        self._capture = capture
 
     def _gate_event(self, event: GateOpened | GateEnded) -> None:
         call = self._call
@@ -791,6 +791,14 @@ class Phone:
                     call.held_back += samples
                     # [LAW:dataflow-not-control-flow] silence is the audio it stands for: it takes the path audio takes.
                     self._heard(call, Pcm(bytes(2 * samples)))
+                case "arm":
+                    if call.asked.arms and self._capture is not None:
+                        call.armed = self._capture(call.asked.on_call(call.began))
+                case "disarm":
+                    call.armed = None
+                case "cancel":
+                    if call.asked.arms:
+                        self.took(self._floor_control.end(self._floor_control.gate.turn, "drop", "phone push-to-talk"))
                 case "start":
                     self._open(call, self._press(call), "phone push-to-talk")
                 case "stop":
@@ -896,12 +904,20 @@ class Phone:
     def _open(self, call: Call, press: int, by: Trigger) -> None:
         """`press` asks the gate for a clip at the phone, for `by`. The gate says whether it opened one: the turn it opened is
         the press's, and a press over its own trigger's open clip opens none and is answered so at once."""
+        captured = None
+        if by == "phone push-to-talk":
+            if call.asked.arms:
+                captured, call.armed = call.armed, None
+            elif self._capture is not None:
+                captured = self._capture(call.asked.on_call(call.began))
         taken = self._floor_control.move("start", by)
         if "start" in taken:
             # [LAW:no-ambient-temporal-coupling] the press is bound to the turn it opened as it opens it, so the page learns its
             # clip exactly, however late either reaches it.
             turn = self._floor_control.gate.turn
             call.pressing[turn] = press
+            if captured is not None:
+                captured(turn)
             if call.asked.recognizes and by == "phone push-to-talk":
                 call.recognition.pressed(turn, press)
                 self._heard(call, Pcm(bytes(2 * round(call.rate * FRAME_SECS))))

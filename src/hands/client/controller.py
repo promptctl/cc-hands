@@ -42,6 +42,7 @@ class Controller:
         render: Render | None,
         play: Play,
         status: Callable[[str], None],
+        arms: bool,
     ) -> None:
         self._speech: SpeechTasks = self
         self.clock = clock
@@ -50,6 +51,7 @@ class Controller:
         self.render = render
         self.play = play
         self.status = status
+        self.arms = arms
         self.key: PushToTalk = Idle()
         self.before: bytearray | None = None
         self.current: Recording | None = None
@@ -67,8 +69,12 @@ class Controller:
         for move in moves:
             match move:
                 case "arm":
-                    self.before = bytearray()
+                    if self.arms:
+                        self.send("arm")
+                        self.before = bytearray()
                 case "disarm":
+                    if self.arms:
+                        self.send("disarm")
                     self.before = None
                 case "start":
                     self.presses += 1
@@ -155,6 +161,11 @@ class Controller:
             _ = self._playback.pop(utterance, None)
         if self.live:
             self.send(json.dumps({"kind": "played", "utterance": utterance, "seconds": seconds}))
+
+    def input_lost(self) -> None:
+        if self.live and self.arms and self.current is not None:
+            self.send("cancel")
+        self.live = False
 
     async def close(self) -> None:
         self.live = False

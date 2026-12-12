@@ -68,6 +68,7 @@ from hands.voice.milestone import (
     Told,
     TurnUnopened,
 )
+from hands.voice.callprotocol import silence_message
 from hands.voice.phone import (
     Asked,
     CallDeclined,
@@ -83,7 +84,6 @@ from hands.voice.phone import (
     answer,
     kind,
     parse_said,
-    silence_message,
 )
 from hands.voice.phoneaddress import (
     RENEW_DAYS,

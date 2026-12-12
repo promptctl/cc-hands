@@ -1,11 +1,13 @@
 import asyncio
-from collections.abc import Awaitable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, cast
 
 import pytest
 
 from hands.client.controller import Audio, Controller, Play, Recognize, Render
+from hands.client.media import Devices, Stream
 from hands.client.pairing import Pairing
 from hands.sessions.payload import Payload
 from hands.virtualclock import VirtualClock
@@ -13,7 +15,7 @@ from hands.voice.clientrecognition import ClientRecognition
 from hands.voice.phone import ClientWords, parse_said
 from hands.voice.phonepage import parse_offer
 from hands.voice.pushtotalk import LongPressed, OtherInput, Pressed, Released
-from hands.voice.talkkey import ownership
+from hands.voice.talkkey import ownership, when_available
 from hands.voice.voiceturn import TurnId
 
 
@@ -35,6 +37,88 @@ def test_global_key_has_one_owner_and_can_be_reclaimed_after_the_owner_quits(tmp
         assert desk and not client
     with ownership(tmp_path) as client, ownership(tmp_path) as desk:
         assert client and not desk
+
+
+async def test_desk_claims_its_key_after_permission_and_client_release() -> None:
+    clock = VirtualClock()
+    granted = False
+    owned = False
+    claims = 0
+    notices: list[str] = []
+    listening: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    stopped = asyncio.Event()
+
+    @contextmanager
+    def claim() -> Generator[bool]:
+        nonlocal claims
+        claims += 1
+        yield owned
+
+    @asynccontextmanager
+    async def listen() -> AsyncGenerator[None]:
+        listening.set_result(None)
+        try:
+            yield
+        finally:
+            stopped.set()
+
+    class Sleeps(Protocol):
+        def sleeping(self, until: float) -> Awaitable[None]: ...
+
+    sleeps: Sleeps = clock
+    async with when_available(clock, lambda: granted, claim, listen, notices.append):
+        await sleeps.sleeping(1)
+        assert claims == 0
+        granted = True
+        clock.advance(1)
+        await sleeps.sleeping(2)
+        assert claims == 1 and not listening.done()
+        owned = True
+        clock.advance(1)
+        await listening
+    assert stopped.is_set() and claims == 2
+    assert notices == ["Input Monitoring is unavailable", "Hands Client owns Right Shift"]
+
+
+async def test_microphone_loss_invalidates_capture_and_releases_stream() -> None:
+    for failure in ("stopped", "stalled", "partial"):
+        check_input_loss(failure)
+
+
+def check_input_loss(failure: str) -> None:
+    class Input:
+        active = True
+        closed = False
+        callback: Callable[[bytes, int, object, int], tuple[None, int]] | None = None
+
+        def open(self, **settings: object) -> Stream:
+            self.callback = cast(Callable[[bytes, int, object, int], tuple[None, int]], settings["stream_callback"])
+            return self
+
+        def close(self) -> None:
+            self.closed = True
+
+        def is_active(self) -> bool:
+            return self.active
+
+        def terminate(self) -> None:
+            pass
+
+    clock = VirtualClock()
+    hardware = Input()
+    recorded: list[bytes] = []
+    with Devices(clock, hardware).microphone(recorded.append) as healthy:
+        healthy()
+        if failure == "stopped":
+            hardware.active = False
+        elif failure == "stalled":
+            clock.advance(2)
+        else:
+            assert hardware.callback is not None
+            _ = hardware.callback(b"", 320, None, 0)
+        with pytest.raises(RuntimeError, match="microphone"):
+            healthy()
+    assert hardware.closed and not recorded
 
 
 async def test_physical_input_and_drained_output_choose_their_engines_independently() -> None:
@@ -81,7 +165,7 @@ async def exercise_engines(local_recognition: bool, local_speech: bool) -> None:
     speaker: Play = play
     desk = Controller(
         VirtualClock(),
-        send, decoder if local_recognition else None, synthesizer if local_speech else None, speaker, lambda _: None
+        send, decoder if local_recognition else None, synthesizer if local_speech else None, speaker, lambda _: None, arms=True
     )
     end: Ends = desk
     try:
@@ -89,19 +173,20 @@ async def exercise_engines(local_recognition: bool, local_speech: bool) -> None:
         desk.microphone(audio.pcm)
         desk.key_event(OtherInput())
         desk.key_event(Released())
-        assert not sent
+        assert sent == ["arm", "disarm"]
+        sent.clear()
         desk.key_event(Pressed(1))
         desk.microphone(audio.pcm)
         desk.key_event(LongPressed(1))
         desk.microphone(audio.pcm)
         desk.key_event(Released())
         if local_recognition:
-            assert sent == ["press", "release"] and not decoding.done()
+            assert sent == ["arm", "press", "release"] and not decoding.done()
             desk.message({"kind": "opened", "press": 1, "clip": 31})
             await opened
             assert parse_said(sent[-1], 16000) == ClientWords(1, 31, "send it")
         else:
-            assert sent == ["press", audio.pcm, audio.pcm, "release"]
+            assert sent == ["arm", "press", audio.pcm, audio.pcm, "release"]
         desk.message({"kind": "speak", "utterance": "u", "text": "Reply here"})
         if local_speech:
             await playing

@@ -3,7 +3,7 @@
 import asyncio
 import ssl
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Generator
-from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Protocol
 
@@ -15,6 +15,7 @@ from hands.client.call import call
 from hands.client.controller import Audio, Recognize, Render
 from hands.client.pairing import Pairing
 from hands.clock import SYSTEM, Clock
+from hands.core.place import ClientCall
 from hands.sessions.home import Home
 from hands.tasks import cancel_and_wait
 from hands.voice.clips import Clip, Sound
@@ -24,27 +25,34 @@ from hands.voice.phone import Phone
 from hands.voice.phoneaddress import own_certificate, server_context
 from hands.voice.phonepage import phone_routes
 
-pytestmark = pytest.mark.outside
 from hands.voice.pushtotalk import KeyEvent, LongPressed, Pressed, Released
 from hands.voice.voices import ClientVoice
 
+
+pytestmark = pytest.mark.outside
 
 class AudioDevices:
     def __init__(self) -> None:
         self.capture: Callable[[bytes], None] | None = None
         self.heard: asyncio.Future[Audio] = asyncio.get_running_loop().create_future()
+        self.cue: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self.drained: asyncio.Future[float] = asyncio.get_running_loop().create_future()
 
     @contextmanager
-    def microphone(self, capture: Callable[[bytes], None]) -> Generator[None]:
+    def microphone(self, capture: Callable[[bytes], None]) -> Generator[Callable[[], None]]:
         self.capture = capture
         try:
-            yield
+            yield lambda: None
         finally:
             self.capture = None
 
-    def downlink(self, rate: int) -> AbstractContextManager[Callable[[bytes], None]]:
-        raise AssertionError(f"the hub agreed to send speech as text, got {rate} Hz audio")
+    @contextmanager
+    def downlink(self, rate: int) -> Generator[Callable[[bytes], None]]:
+        assert rate == 16000
+        def hear(pcm: bytes) -> None:
+            if not self.cue.done() and any(pcm):
+                self.cue.set_result(None)
+        yield hear
 
     def play(self, audio: Audio) -> Awaitable[float]:
         self.heard.set_result(audio)
@@ -62,6 +70,16 @@ async def test_the_native_client_sends_one_physical_turn_and_receipts_private_ou
     trusted = ssl.create_default_context(cafile=cert)
     floor = FloorControl(SYSTEM, lambda _: None)
     phone = Phone(SYSTEM, floor, 16000, 24000, lambda _: None, lambda: False)
+    arm: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    readback_complete = False
+    at_press: list[bool] = []
+
+    def physical_press(_call: ClientCall) -> Callable[[int], None]:
+        delivered = readback_complete
+        arm.set_result(None)
+        return lambda _turn: at_press.append(delivered)
+
+    phone.on_physical_press(physical_press)
     app = web.Application()
     _ = app.add_routes(phone_routes(SYSTEM, phone, "test-bearer", lambda _: None))
     server = TestServer(app, host="127.0.0.1", scheme="https")
@@ -119,8 +137,11 @@ async def test_the_native_client_sends_one_physical_turn_and_receipts_private_ou
         async with asyncio.timeout(10):
             into = await keys
             into(Pressed(0))
+            await arm
+            readback_complete = True
             into(LongPressed(0))
             clip = await clip_open
+            assert at_press == [False]
             assert hardware.capture is not None
             hardware.capture(raw)
             into(Released())
@@ -134,6 +155,8 @@ async def test_the_native_client_sends_one_physical_turn_and_receipts_private_ou
             assert not reply.done()
             hardware.drained.set_result(0.02)
             assert await reply == "played"
+            assert await phone.play_for(clip.call, b"\x00\x20" * 2400)
+            await hardware.cue
     finally:
         for task in tasks:
             await cancel_and_wait(task)

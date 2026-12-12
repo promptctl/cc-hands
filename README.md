@@ -588,7 +588,7 @@ address covered by the certificate. A hub with a publicly trusted certificate ne
 
 One app per logged-in user can hold the global talk key. A Mac running the full hub already has desk voice.
 If the native client owns the key when the hub starts, the hub serves its calls and sessions while the
-client keeps the key. Quit the client and restart the desk hub to give the key back to the desk.
+client keeps the key. Disconnect the client to return the key to the running desk hub once it has Input Monitoring permission.
 During a call, opening a session on the Sessions page gives your next voice question context about the last session
 you opened there. A desk turn reads the local screen. A new call starts with no session open in its context.
 To send a prompt to a session on another Mac, first identify the session by voice. Ask Hands to send your words there.

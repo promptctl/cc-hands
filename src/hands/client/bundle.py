@@ -53,6 +53,7 @@ def install(children: Children, applications: Path) -> Path:
                     "CFBundleShortVersionString": version("hands"),
                     "LSMinimumSystemVersion": "12.0",
                     "LSUIElement": True,
+                    "NSLocalNetworkUsageDescription": "Hands Client connects to your paired Hands hub to carry your voice call.",
                     "NSMicrophoneUsageDescription": "Hands Client uses your microphone when you hold the talk key to speak to your hub.",
                 }
             )

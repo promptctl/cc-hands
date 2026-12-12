@@ -52,7 +52,7 @@ from hands.sessions.startsession import as_from_a_terminal, joined
 from hands.sessions.wide import annotate
 from hands.threads import off_loop
 from hands.voice import clips, mlxthread, transcription
-from hands.voice.phone import silence_message
+from hands.voice.callprotocol import FRAME_SECS, silence_message
 from hands.voice.phoneaddress import PHONE_PORT, phone_token
 
 # Each stage of the pipeline, in the order the turns reach it: hands running; a session started from the `claude` on
@@ -85,7 +85,6 @@ POLL_SECONDS = 0.2
 
 # The call's audio, both ways: 16-bit mono at the rate `say` is asked for and Whisper hears at, in the page's 20 ms frames.
 RATE = clips.RATE
-FRAME_SECS = 0.02
 FRAME_BYTES = round(RATE * FRAME_SECS) * 2
 # A frame of hands' speech is voiced above this RMS; the silence it sends between utterances is all zeros.
 VOICED_RMS = 100.0

@@ -25,15 +25,22 @@ class Hardware(Protocol):
 
 
 class Devices:
-    def __init__(self, clock: Clock) -> None:
+    def __init__(self, clock: Clock, hardware: Hardware | None = None) -> None:
         self.clock = clock
-        self.audio = cast(Hardware, pyaudio.PyAudio())
+        self.audio = hardware if hardware is not None else cast(Hardware, pyaudio.PyAudio())
 
     @contextmanager
-    def microphone(self, capture: Callable[[bytes], None]) -> Generator[None]:
+    def microphone(self, capture: Callable[[bytes], None]) -> Generator[Callable[[], None]]:
         loop = asyncio.get_running_loop()
+        last = self.clock.now()
+        fault: str | None = None
 
-        def hear(data: bytes, _frames: int, _timing: object, _flags: int) -> tuple[None, int]:
+        def hear(data: bytes, frames: int, _timing: object, flags: int) -> tuple[None, int]:
+            nonlocal last, fault
+            if flags & pyaudio.paInputOverflow or len(data) != frames * 2:
+                fault = "The microphone lost part of the recording."
+                return None, pyaudio.paAbort
+            last = self.clock.now()
             _ = tell(loop, capture, data)
             return None, pyaudio.paContinue
 
@@ -45,8 +52,13 @@ class Devices:
             frames_per_buffer=RATE // 50,
             stream_callback=hear,
         )
+
+        def healthy() -> None:
+            if fault or not stream.is_active() or self.clock.now() - last > 1.0:
+                raise RuntimeError(fault or "The microphone stopped delivering audio.")
+
         try:
-            yield
+            yield healthy
         finally:
             stream.close()
 

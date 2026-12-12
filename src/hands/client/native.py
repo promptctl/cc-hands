@@ -27,6 +27,8 @@ class Native:
         self.ask_microphone = cast(Callable[[], None], app.HandsAskMic)
         app.HandsStatus.restype = None
         self._status = cast(Callable[[bytes], None], app.HandsStatus)
+        app.HandsFinish.restype = None
+        self.finish = cast(Callable[[], None], app.HandsFinish)
         app.HandsRunMenu.restype = None
         self._menu = cast(Callable[[object], None], app.HandsRunMenu)
         app.HandsDevice.restype = ctypes.c_char_p

@@ -1,10 +1,10 @@
 """Load each local speech capability independently, away from the GUI and call loop."""
 
 from collections.abc import Awaitable, Callable
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
-import torch
-from pocket_tts.models.tts_model import TTSModel
+if TYPE_CHECKING:
+    from torch import Tensor
 
 from hands.client.controller import Audio, Recognize, Render
 from hands.clock import Clock
@@ -34,10 +34,13 @@ class Pocket(Protocol):
     sample_rate: int
 
     def get_state_for_audio_prompt(self, audio: str, /) -> object: ...
-    def generate_audio(self, state: object, text: str, /) -> torch.Tensor: ...
+    def generate_audio(self, state: object, text: str, /) -> "Tensor": ...
 
 
 def renderer() -> Render:
+    import torch
+    from pocket_tts.models.tts_model import TTSModel
+
     model = cast(Pocket, TTSModel.load_model())
     state = model.get_state_for_audio_prompt(DEFAULT)
     line = SerialThread("Hands Client local speech")

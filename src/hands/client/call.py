@@ -17,7 +17,7 @@ from hands.core.bearer import bearer
 from hands.sessions.payload import Payload
 from hands.tasks import cancel_and_wait
 from hands.voice.clips import RATE
-from hands.voice.phone import FRAME_SECS, Claim, silence_message
+from hands.voice.callprotocol import FRAME_SECS, Claim, silence_message
 from hands.voice.pushtotalk import KeyEvent
 
 
@@ -52,7 +52,7 @@ class Peer(Protocol):
 
 class Devices(Protocol):
     def play(self, audio: Audio) -> Awaitable[float]: ...
-    def microphone(self, capture: Callable[[bytes], None]) -> AbstractContextManager[None]: ...
+    def microphone(self, capture: Callable[[bytes], None]) -> AbstractContextManager[Callable[[], None]]: ...
     def downlink(self, rate: int) -> AbstractContextManager[Callable[[bytes], None]]: ...
 
 
@@ -64,13 +64,12 @@ class Body(Protocol):
     def read(self) -> Awaitable[bytes]: ...
 
 
-async def receive(track: Track, output: Callable[[bytes], None] | None) -> None:
+async def receive(track: Track, output: Callable[[bytes], None]) -> None:
     converter = AudioResampler(format="s16", layout="mono", rate=RATE)
     while True:
         frame = await track.recv()
-        if output is not None:
-            for chunk in converter.resample(frame):
-                output(chunk.to_ndarray().tobytes())
+        for chunk in converter.resample(frame):
+            output(chunk.to_ndarray().tobytes())
 
 
 def settle(future: asyncio.Future[None]) -> None:
@@ -85,7 +84,7 @@ async def call(
     claim: Claim,
     trusted: ssl.SSLContext,
     clock: Clock,
-    devices: Devices,
+    devices: Devices | None,
     keys: Callable[[Clock, Callable[[KeyEvent], None]], AbstractAsyncContextManager[None]],
     recognize: Recognize | None,
     render: Render | None,
@@ -112,6 +111,7 @@ async def call(
         async with clock.timeout(25):
             await peer.setLocalDescription(await peer.createOffer())
             offer = {
+                "gesture": "arm",
                 "type": "offer",
                 "sdp": peer.localDescription.sdp,
                 "device": device,
@@ -131,7 +131,10 @@ async def call(
                         raise RuntimeError(f"The hub refused the call (HTTP {response.status}).")
                     body: Body = response
                     answer = Payload.parse(await body.read())
-            play: Play = devices.play
+            async def unavailable(_audio: Audio) -> float:
+                return 0.0
+
+            play: Play = devices.play if devices else unavailable
             controller = Controller(
                 clock,
                 channel.send,
@@ -139,6 +142,7 @@ async def call(
                 render if answer.optional_text("playback") == "retirable" else None,
                 play,
                 status,
+                answer.optional_text("gesture") == "arm",
             )
             closer: Closes = controller
             _ = stack.push_async_callback(closer.close)
@@ -151,7 +155,10 @@ async def call(
             await peer.setRemoteDescription(RTCSessionDescription(answer.text("sdp"), answer.text("type")))
             await opened
             incoming = await track
-        output = stack.enter_context(devices.downlink(RATE)) if not controller.render else None
+        if devices is None:
+            # The installed app can verify its connection without requesting device permissions.
+            return
+        output = stack.enter_context(devices.downlink(RATE))
         hearing: Coroutine[object, object, None] = receive(incoming, output)
         listening = asyncio.create_task(hearing)
 
@@ -160,18 +167,34 @@ async def call(
 
         stopping: Callable[[], Awaitable[None]] = stop_listening
         _ = stack.push_async_callback(stopping)
-        _ = stack.enter_context(devices.microphone(controller.microphone))
-        async with keys(clock, controller.key_event):
+        healthy = stack.enter_context(devices.microphone(controller.microphone))
+
+        def check_input() -> bool:
+            try:
+                healthy()
+            except RuntimeError as error:
+                controller.input_lost()
+                status(str(error))
+                settle(ended)
+                return False
+            return True
+
+        def key_event(event: KeyEvent) -> None:
+            if check_input():
+                controller.key_event(event)
+
+        async with keys(clock, key_event):
             status(
                 f"Connected to {pairing.origin} · hold Right Shift to talk. "
                 f"Recognition on {'Mac' if controller.recognize else 'hub'}, speech on {'Mac' if controller.render else 'hub'}."
             )
             silence = silence_message(RATE // 50)
-            while not ended.done():
+            while not ended.done() and check_input():
                 if listening.done():
                     listening.result()
                     break
                 if controller.recognize or controller.current is None:
                     channel.send(silence)
                 await clock.sleep(FRAME_SECS)
-        status("Call ended.")
+        if controller.live:
+            status("Call ended.")

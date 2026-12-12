@@ -50,16 +50,13 @@ async def tapped(
 
 @asynccontextmanager
 async def desk_tapped(clock: Clock, into: Callable[[KeyEvent], None]) -> AsyncGenerator[None]:
-    with talkkey.ownership(talkkey.directory()) as owned:
-        if owned and eventtap.granted():
-            async with tapped(clock, into):
-                yield
-        elif owned:
-            logger.warning("The desk has no Input Monitoring grant. The hub is serving calls without a desk key.")
-            yield
-        else:
-            logger.warning("Hands Client owns the global talk key. The hub is serving calls without a desk key.")
-            yield
+    async with talkkey.when_available(
+        clock, eventtap.granted, lambda: talkkey.ownership(talkkey.directory()),
+        lambda: tapped(clock, into), lambda reason: logger.warning(
+            f"{reason}. The hub is serving calls and will resume its desk key when available."
+        ),
+    ):
+        yield
 
 
 @contextmanager

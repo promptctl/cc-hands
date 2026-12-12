@@ -9,7 +9,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 from hands.client.call import call
 from hands.client.controller import Recognize, Render
@@ -22,11 +22,11 @@ from hands.tasks import cancel_and_wait
 from hands.threads import off_loop, tell
 from hands.voice import eventtap, talkkey
 from hands.voice.keys import tapped
-from hands.voice.phone import Claim
+from hands.voice.callprotocol import Claim
 from hands.voice.pushtotalk import KeyEvent
 
 
-type Command = tuple[Pairing | None, Claim] | None
+type Command = tuple[Pairing | None, Claim] | Literal["diagnose"] | None
 
 
 class Commands(Protocol):
@@ -47,6 +47,7 @@ class CallTasks(Protocol):
 
 class Arguments(argparse.Namespace):
     diagnose: Path | None = None
+    check_connection: Path | None = None
 
 
 class Calls:
@@ -109,7 +110,7 @@ class Calls:
                 finally:
                     hardware.close()
         except Exception as error:
-            self.native.status(f"Disconnected. {error}")
+            self.native.status(f"Disconnected. {error or type(error).__name__}")
 
     async def change(self, pair: Pairing | None, claim: Claim) -> None:
         async with self.changes:
@@ -128,29 +129,49 @@ def main() -> None:
     _ = parser.add_argument(
         "--diagnose", type=Path, help="write the running app identity and consent states, then quit"
     )
+    _ = parser.add_argument("--check-connection", type=Path, help="check the HTTPS link in this private file without opening audio devices")
     args, _ = parser.parse_known_args(namespace=Arguments())
     native = Native()
-    if isinstance(args.diagnose, Path):
-        _ = args.diagnose.write_text(
-            json.dumps(
-                {
-                    "bundle": native.identifier().decode(),
-                    "path": native.path().decode(),
-                    "microphone": native.microphone(),
-                    "input_monitoring": eventtap.granted(),
-                }
-            )
-        )
-        return
-    calls: CallTasks = Calls(native, native.device(), SYSTEM)
+    clock = SYSTEM
+    output = args.diagnose
+    link = args.check_connection
+    if link and not output:
+        parser.error("--check-connection needs --diagnose for its result")
+    device = clock.token(16) if output else native.device()
+    report: dict[str, str | bool] = {}
+    if output:
+        report.update(bundle=native.identifier().decode(), path=native.path().decode(),
+                      microphone=native.microphone(), input_monitoring=eventtap.granted())
+    calls: CallTasks = Calls(native, device, clock)
     ready: Future[tuple[asyncio.AbstractEventLoop, asyncio.Queue[Command]]] = Future()
+
+    async def diagnose() -> None:
+        assert output is not None
+        try:
+            if link is not None:
+                pair = Pairing.read(link.read_text())
+                authority = link.parent / "hub-ca.pem"
+                trusted = ssl.create_default_context(cafile=authority if authority.is_file() else None)
+                await call(pair, device, clock.token(16), "resume", trusted, clock, None,
+                           global_key, None, None, native.status)
+                report.update(connected=True, device=device)
+        except Exception as error:
+            report["error"] = str(error) or type(error).__name__
+        finally:
+            try:
+                _ = output.write_text(json.dumps(report))
+            finally:
+                native.finish()
 
     async def worker() -> None:
         queue: asyncio.Queue[Command] = asyncio.Queue()
         ready.set_result((asyncio.get_running_loop(), queue))
         commands: Commands = queue
         while (command := await commands.get()) is not None:
-            await calls.change(*command)
+            if command == "diagnose":
+                await diagnose()
+            else:
+                await calls.change(*command)
         await calls.change(None, "take")
 
     def drive() -> None:
@@ -166,6 +187,11 @@ def main() -> None:
 
     def act(action: bytes, value: bytes) -> None:
         try:
+            if output is not None:
+                if action != b"ready":
+                    return
+                _ = tell(loop, queue.put_nowait, "diagnose")
+                return
             if action == b"disconnect":
                 change(None, "take")
                 return

@@ -264,11 +264,14 @@ class DirectedActions:
             and seen[1].membership == membership
         )
 
-    def pressed(self, call: ClientCall, turn: int) -> None:
-        client = self._client(call)
-        if client is not None:
-            offered = self.offered(call)
-            client.physical_offer = (turn, offered) if offered is not None else None
+    def capture_press(self, call: ClientCall) -> Callable[[int], None]:
+        client, offered = self._client(call), self.offered(call)
+
+        def opened(turn: int) -> None:
+            if client is not None:
+                client.physical_offer = (turn, offered) if offered is not None else None
+
+        return opened
 
     def offered_on_press(self, call: ClientCall, turn: int) -> Proposal | None:
         client = self._client(call)

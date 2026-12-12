@@ -114,7 +114,7 @@ from hands.voice.cues import RECEIVED, WORKING, IdleCues, cues
 from hands.voice.deskdriver import cpu_models, loaded
 from hands.voice.directed import DirectedActions
 from hands.voice.floor import Floor
-from hands.voice.floorcontrol import FloorControl, GateEnded, GateOpened, Move
+from hands.voice.floorcontrol import FloorControl, Move
 from hands.voice.gallerypage import Gallery
 from hands.voice.library import Library
 from hands.voice.listening import Driving, Listening
@@ -522,12 +522,6 @@ async def run(
                 clock,
                 starts=listener,
             )
-            def physical_offer(event: GateOpened | GateEnded) -> None:
-                call = floor_control.gate.phone_call
-                if isinstance(event, GateOpened) and event.by == "phone push-to-talk" and call is not None:
-                    directed.pressed(call, event.turn)
-
-            floor_control.watch(physical_offer)
             tools = acts(
                 sessions,
                 registry.snapshot,
@@ -628,6 +622,7 @@ async def run(
                     clock,
                 )
                 if voice is not None:
+                    voice.phone.on_physical_press(directed.capture_press)
                     summarise = minded.summariser(AsideKind.SUMMARY, SUMMARY_INSTRUCTION, SUMMARIES_TIMEOUT_SECONDS)
                     await converse(
                         clock,
