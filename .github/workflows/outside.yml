@@ -109,7 +109,9 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Exercise process identity, child exit, spool delivery and restart
         # These contracts have their own fixtures. The desktop testbed provisions Mac speech models.
-        run: uv run --locked pytest --noconftest tests/test_headless_hub.py tests/test_processes_contract_kernel.py tests/test_spoolreader.py
+        run: >-
+          uv run --locked pytest --noconftest tests/test_headless_hub.py tests/test_processes_contract_kernel.py
+          tests/test_spoolreader.py tests/test_brain_eval.py::test_the_prompt_names_no_tool_the_daemon_does_not_give
 
       - name: Build and install the native Linux wheel
         run: |

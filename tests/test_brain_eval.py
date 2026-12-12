@@ -9,14 +9,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from conftest import new_sessions
 from served import every_act
 
 from hands.core.session import SessionId
 from hands.core.wire import Exchanged, MainTurn, Unreached
 from hands.sessions.audit import SEGMENT_GLOB, AuditLog, Transcribed, segment
 from hands.sessions.home import Home
-from hands.sessions.registry import Sessions
+from hands.sessions.registry import Sessions, unread, untyped
 from hands.sessions.wide import annotate, begun, fail, root, unit
 from hands.virtualclock import VirtualClock
 from hands.voice.brain_instruction import brain_instruction
@@ -74,7 +73,8 @@ def test_the_prompt_names_no_tool_the_daemon_does_not_give(local_sessions: bool)
     # The rule in brain_instruction: a prompt that asks for a tool before it exists gets that tool paraphrased.
     # Every tool is snake_case, so every snake_case name in the prompt is a tool, bar the code names it quotes as ones never to say.
     quoted_code_names = {"parse_date", "test_invoice_total"}
-    given = set(names(new_sessions(clock=VirtualClock()), local_sessions))
+    sessions = Sessions(clock=VirtualClock(), record=lambda _: None, typist=untyped, keyboards=unread)
+    given = set(names(sessions, local_sessions))
     prompt = brain_instruction(Path("/home/hands/audit"), Path("/home/hands/brain"), "hands", None, local_sessions=local_sessions)
     named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", prompt)) - quoted_code_names
     assert named, "the prompt names no tool at all"

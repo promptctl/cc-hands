@@ -277,6 +277,7 @@ async def mind(
     call_spans: CallSpans | None = None,
     client_front: Callable[[ClientCall], InFront] | None = None,
     directed: DirectedActions | None = None,
+    local_sessions: bool = True,
 ) -> AsyncGenerator[Mind]:
     """The model for the whole conversation: the brain's process, started by `start_brain`, the MCP server it reaches hands
     through, the stage that speaks for it from the wire, the keeper of its context, and what answers hands' side questions.
@@ -303,7 +304,7 @@ async def mind(
                 Launch(
                     station,
                     llm.account,
-                    brain_instruction(log, llm.config_dir, hands, config.personality, local_sessions=any(each.tool.name == "focus_session" for each in served)),
+                    brain_instruction(log, llm.config_dir, hands, config.personality, local_sessions=local_sessions),
                     server.config(),
                     talk,
                     llm.brain,
@@ -580,6 +581,7 @@ async def run(
                 call_spans=call_spans,
                 client_front=client_views.front,
                 directed=directed,
+                local_sessions=hearing is not None,
             ) as minded:
                 floor = Floor(lambda id: spoken_name(sessions, id), sessions.live_sessions, clock)
 
