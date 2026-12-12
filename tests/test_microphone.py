@@ -1018,6 +1018,33 @@ async def test_native_hub_generated_readback_waits_for_the_callers_speaker(devic
     assert receipt.played
 
 
+async def test_long_native_choices_play_in_segments_before_the_list_becomes_selectable(devices: Rig) -> None:
+    call = ClientCall("mac", "choices")
+    synthesis = replace(_synthesis("alba"), reply_to=call)
+    receipt = ReadbackReceipt()
+    devices.speaker._sample_rate = 16000
+    counts: list[int] = []
+
+    def native(destination: ClientCall) -> bool:
+        return destination == call
+
+    async def play(destination: ClientCall, pcm: bytes, rate: int) -> bool:
+        assert destination == call and rate == 16000 and not receipt.played
+        counts.append(len(pcm))
+        return True
+
+    devices.phone.drains_readback = native
+    devices.phone.play_readback = play
+    devices.speaker.syntheses.opened(synthesis)
+    await devices.speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+    for second in range(61):
+        await devices.tts(bytes(32000), at=second)
+        assert len(counts) == second + 1
+    await devices.tts(bytes(400), at=61)
+    await devices.speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 61.0125, None)))
+    assert counts == [32000] * 61 + [400] and receipt.played
+
+
 async def test_each_chunk_of_tts_is_written_as_the_synthesis_the_sender_last_wrote_the_start_of_and_a_cue_as_nobody_s(
     devices: Rig,
 ) -> None:

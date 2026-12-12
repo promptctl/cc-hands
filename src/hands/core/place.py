@@ -38,7 +38,7 @@ class PlaybackReceipt:
 
 
 class ReadbackReceipt(PlaybackReceipt):
-    """The readback whose audible completion makes a proposed action eligible for confirmation."""
+    """The readback whose audible completion makes a spoken choice or proposed action available."""
 
 
 # Whether the user can see a screen: a hint the brain chooses by, never a limit on what hands does.

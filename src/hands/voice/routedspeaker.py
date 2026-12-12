@@ -23,7 +23,6 @@ from hands.clock import Clock
 from hands.core.place import ClientCall, PlaybackReceipt, ReadbackReceipt, ReplyTo
 from hands.fanout import Fanout
 from hands.sessions.audit import Played, Record
-from hands.voice.callprotocol import MAX_READBACK_BYTES
 from hands.voice.clips import Synthesis
 from hands.voice.cues import Cue, sound
 from hands.voice.echo import seconds
@@ -64,7 +63,8 @@ class RoutedSpeaker(BaseOutputTransport):
         self._writing: Synthesis | None = None
         self._receipt: PlaybackReceipt | None = None
         self._readback: bytearray | None = None
-        self._readback_overflow = False
+        self._readback_failed = False
+        self._readback_played = 0.0
         self._delivered_to: Spoken = "undelivered"
         self.syntheses = Syntheses(record)
 
@@ -120,7 +120,8 @@ class RoutedSpeaker(BaseOutputTransport):
                     bytearray() if isinstance(receipt, ReadbackReceipt) and isinstance(destination, ClientCall)
                     and self._phone.drains_readback(destination) else None
                 )
-                self._readback_overflow = False
+                self._readback_failed = False
+                self._readback_played = 0.0
             case Ended() as end:
                 pcm, self._readback = self._readback, None
                 complete = (
@@ -131,17 +132,20 @@ class RoutedSpeaker(BaseOutputTransport):
                     and end.how.failure is None
                 )
                 if pcm is not None and isinstance(end.synthesis.reply_to, ClientCall):
-                    complete = complete and bool(pcm) and not self._readback_overflow
-                    if complete:
-                        player: ReadbackPlayer = self._phone
+                    complete = complete and not self._readback_failed
+                    player: ReadbackPlayer = self._phone
+                    if complete and pcm:
                         complete = await player.play_readback(end.synthesis.reply_to, bytes(pcm), self.sample_rate)
-                    duration = len(pcm) / (2 * self.sample_rate)
-                    if complete:
-                        self.syntheses.phoned(end.synthesis, duration)
+                        if complete:
+                            self._readback_played += len(pcm) / (2 * self.sample_rate)
+                    if self._readback_played:
+                        self.syntheses.phoned(end.synthesis, self._readback_played)
                         self._delivered_to = "phone"
                         self.sounded_at = self._clock.now()
-                    else:
-                        self.syntheses.undelivered(end.synthesis, end.how.made if isinstance(end.how, Made) else duration)
+                    complete = complete and self._readback_played > 0
+                    if not complete:
+                        made = end.how.made if isinstance(end.how, Made) else self._readback_played
+                        self.syntheses.undelivered(end.synthesis, max(0.0, made - self._readback_played))
                         self._delivered_to = "undelivered"
                 if complete and self._receipt is not None:
                     self._receipt.confirm()
@@ -191,12 +195,21 @@ class RoutedSpeaker(BaseOutputTransport):
     async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
         writes: _AudioWrites = self
         synthesis = self._of(frame)
-        if synthesis is not None and self._readback is not None:
-            if len(self._readback) + len(frame.audio) > MAX_READBACK_BYTES:
-                self._readback_overflow = True
-            elif not self._readback_overflow:
-                self._readback.extend(frame.audio)
-            return not self._readback_overflow
+        if synthesis is not None and self._readback is not None and isinstance(synthesis.reply_to, ClientCall):
+            if self._readback_failed:
+                return False
+            # Play long spoken choices as they are produced. Each one-second segment is acknowledged on this call.
+            segment = 2 * frame.sample_rate
+            player: ReadbackPlayer = self._phone
+            self._readback.extend(frame.audio)
+            while len(self._readback) >= segment:
+                pcm = bytes(self._readback[:segment])
+                del self._readback[:segment]
+                if not await player.play_readback(synthesis.reply_to, pcm, frame.sample_rate):
+                    self._readback_failed = True
+                    return False
+                self._readback_played += len(pcm) / (2 * frame.sample_rate)
+            return True
         if synthesis is None or self._receipt is None:
             return await writes.write_routed_audio(frame, synthesis)
         # A receipt is restored only after the addressed output accepted this chunk. Losing even one is audible.
