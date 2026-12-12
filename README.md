@@ -553,6 +553,12 @@ On a second Mac, `hands host` reports that Mac's sessions to the hub while someo
 needs hands and its plugin, as installed above. To speak to the hub from that Mac, open the hub's talk page there.
 During a call, opening a session on the Sessions page gives your next voice question context about the last session
 you opened there. A desk turn reads the local screen. A new call starts with no session open in its context.
+To send a prompt to a session on another Mac, first identify the session by voice. Ask Hands to send your words there.
+Hands reads back the words and the destination. Say “send it” to authorize that send. For an interruption it asks you
+to say “press Escape”. For a held permission it reads the question and asks for “allow it” or “deny it”. The answer
+goes to the request you heard. If the connection drops after dispatch, Hands reports that the action may have taken
+effect. Asking what happened reads the receipt; sending again takes another authorization.
+
 Use one daemon per Hands home. The hub already serves its own sessions, and both commands acquire the same home lock.
 
 ```

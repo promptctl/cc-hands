@@ -94,7 +94,7 @@ class Reporter:
         return Reported(closed, sum(1 for session in now.keys() | sent.keys() if now.get(session) != sent.get(session)))
 
     def _act(self, action: hostaction.Action) -> Coroutine[object, object, hostaction.Outcome]:
-        return hostaction.apply(self._sessions, action)
+        return self._sessions.directed(action)
 
     def _read(self, session: SessionId) -> Awaitable[Detail]:
         return read_detail(self._sessions.live_session, session)

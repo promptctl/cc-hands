@@ -4,7 +4,7 @@ import json
 import re
 from asyncio import to_thread
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from loguru import logger
@@ -26,6 +26,7 @@ class Detail:
     kind: DetailKind
     text: str
     permission_request: RequestId | None = None
+    membership: str | None = None
 
 
 # Each link serves a bounded number of reads alongside its standing reports.
@@ -66,6 +67,7 @@ class ReadRequest:
                     else {
                         "result": detail.kind,
                         "text": bounded(detail.text, 64000),
+                        **({"membership": detail.membership} if detail.membership is not None else {}),
                         **(
                             {"permission_request": detail.permission_request}
                             if detail.permission_request is not None
@@ -92,7 +94,12 @@ def answer_from(fields: Payload) -> tuple[ReadRequest, Detail | HostBusy]:
     permission = fields.optional_text("permission_request")
     if permission is not None and (kind != "dialog" or not permission):
         raise Rejected("only a held permission dialog can carry its request ID")
-    return request, Detail(kind, fields.text("text"), RequestId(permission) if permission is not None else None)
+    return request, Detail(
+        kind,
+        fields.text("text"),
+        RequestId(permission) if permission is not None else None,
+        fields.optional_text("membership"),
+    )
 
 
 async def read_detail(find: Callable[[SessionId], Session | None], session_id: SessionId) -> Detail:
@@ -102,7 +109,7 @@ async def read_detail(find: Callable[[SessionId], Session | None], session_id: S
         return Detail("gone", "This session is no longer on this host.")
     standing = standing_of(session)
     if isinstance(standing, AtDialog):
-        return _dialog(standing)
+        return replace(_dialog(standing), membership=str(session.generation))
 
     try:
         reading = await to_thread(read_transcript, session.membership.transcript)
@@ -121,14 +128,18 @@ async def read_detail(find: Callable[[SessionId], Session | None], session_id: S
             break
 
     now = find(session_id)
-    if now is None or now.membership != session.membership:
+    if now is None or now.generation != session.generation or now.membership != session.membership:
         return Detail("gone", "The session that was asked about is no longer on this host.")
     standing = standing_of(now)
     if isinstance(standing, AtDialog):
-        return _dialog(standing)
+        return replace(_dialog(standing), membership=str(session.generation))
     if latest is not None:
-        return Detail("update", latest)
-    return Detail("standing", f"The session is {spoken(standing)}. No transcript update is available.")
+        return Detail("update", latest, membership=str(session.generation))
+    return Detail(
+        "standing",
+        f"The session is {spoken(standing)}. No transcript update is available.",
+        membership=str(session.generation),
+    )
 
 
 def _dialog(standing: AtDialog) -> Detail:

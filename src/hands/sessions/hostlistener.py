@@ -263,7 +263,7 @@ class Listener:
         return detail if detail is not None else Unavailable("The connection ended during the read.")
 
     async def act_at(
-        self, host: HostName, session: SessionId, epoch: int, operation: hostaction.Operation
+        self, host: HostName, session: SessionId, epoch: int, operation: hostaction.Operation, membership: str
     ) -> hostaction.Outcome:
         """Issue once on the connection the person authorized, and report what is known about the effect."""
         held = self._open.get(host)
@@ -275,7 +275,7 @@ class Listener:
         if len(held.actions) >= hostaction.MAX_ACTIONS:
             return hostaction.Outcome("unwritten", "This host is already handling its maximum number of actions.")
         held.issued += 1
-        action = hostaction.Action(channel.action_scope, held.issued, session, operation)
+        action = hostaction.Action(channel.action_scope, held.issued, session, operation, membership)
         key = action.connection, action.number, action.session
         receipt: asyncio.Future[hostaction.Outcome | None] = asyncio.get_running_loop().create_future()
         held.actions[key] = receipt

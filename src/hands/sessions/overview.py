@@ -52,7 +52,7 @@ class Overview(TypedDict):
 type ReadHosts = Callable[[], tuple[HostView, ...]]
 
 
-def overview(hosts: tuple[HostView, ...], *, include_quiet: bool) -> Overview:
+def overview(hosts: tuple[HostView, ...], *, include_quiet: bool, qualify_hosts: bool = False) -> Overview:
     rows: list[Row] = []
     offline: list[OfflineHost] = []
     for host in hosts:
@@ -77,7 +77,7 @@ def overview(hosts: tuple[HostView, ...], *, include_quiet: bool) -> Overview:
     # Resolve collisions before filtering: a spoken label and its entry on the phone must name the same session.
     labels = Counter(row["label"].casefold() for row in rows)
     for row in rows:
-        if labels[row["label"].casefold()] > 1:
+        if qualify_hosts or labels[row["label"].casefold()] > 1:
             row["label"] += f" on {row['ref']['host']}"
     # Reserve literal names before assigning spoken numbers: a project's name may itself end in "session 1".
     qualified = Counter(row["label"].casefold() for row in rows)
@@ -149,7 +149,7 @@ def selected_reader(registry: HostRegistry, hosts: DetailHost, clock: Clock) -> 
         seen = registry.locate(host, session)
         if seen is None or not hosts.admitted_at(host, seen[0].epoch):
             return absent
-        connection, _ = seen
+        connection, original = seen
         detail = (
             Unavailable("The host is offline.")
             if isinstance(connection, Disconnected)
@@ -162,6 +162,8 @@ def selected_reader(registry: HostRegistry, hosts: DetailHost, clock: Clock) -> 
         link, observed = current
         if link.epoch != connection.epoch:
             detail = Unavailable("The host reconnected during the read.")
+        elif original.membership != observed.membership:
+            return absent
         stale = isinstance(link, Disconnected)
         result: dict[str, object] = {
             "ref": ref,
@@ -177,6 +179,8 @@ def selected_reader(registry: HostRegistry, hosts: DetailHost, clock: Clock) -> 
             }
         if isinstance(detail, Unavailable):
             return {**result, "kind": "unavailable", "text": detail.why}
+        if detail.membership is not None:
+            result["host_membership"] = detail.membership
         if detail.permission_request is not None:
             result["permission_request"] = detail.permission_request
             result["host_epoch"] = link.epoch

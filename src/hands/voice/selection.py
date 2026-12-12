@@ -67,6 +67,10 @@ class Selection:
         self._clarifying: tuple[Choice, ...] = ()
         self._selected: Picked | None = None
 
+    @property
+    def chosen(self) -> Picked | None:
+        return None if self._clarifying else self._selected
+
     def present(self, shown: Overview, hosts: tuple[HostView, ...], include_quiet: bool) -> Result:
         sessions = {(host.host, item.session.id): item.session for host in hosts for item in host.sessions}
         choices: list[Choice] = []
@@ -174,7 +178,9 @@ class ConversationSelections:
         self._remote: tuple[asyncio.Future[None], Selection] | None = None
 
     def current(self) -> Selection | None:
-        destination = self._destination()
+        return self.for_destination(self._destination())
+
+    def for_destination(self, destination: ReplyTo | None) -> Selection | None:
         if destination == "desk":
             return self._desk
         if not isinstance(destination, ClientCall):

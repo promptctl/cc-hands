@@ -45,7 +45,9 @@ class Outcome:
 
 
 class DirectsActions(Protocol):
-    def act_at(self, host: HostName, session: SessionId, epoch: int, operation: Operation) -> Awaitable[Outcome]: ...
+    def act_at(
+        self, host: HostName, session: SessionId, epoch: int, operation: Operation, membership: str
+    ) -> Awaitable[Outcome]: ...
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,7 @@ class Action:
     number: int
     session: SessionId
     operation: Operation
+    membership: str
 
     def frame(self) -> str:
         match self.operation:
@@ -70,7 +73,14 @@ class Action:
                 if isinstance(decision, Deny):
                     fields["message"] = decision.message
         return json.dumps(
-            {"kind": "act", "connection": self.connection, "number": self.number, "session_id": self.session, **fields}
+            {
+                "kind": "act",
+                "connection": self.connection,
+                "number": self.number,
+                "session_id": self.session,
+                "membership": self.membership,
+                **fields,
+            }
         )
 
     @classmethod
@@ -92,7 +102,7 @@ class Action:
                 )
             case other:
                 raise Rejected(f"unknown directed operation {other!r}")
-        return cls(conn, number, session, operation)
+        return cls(conn, number, session, operation, fields.text("membership"))
 
     def answer(self, result: Outcome) -> str:
         return json.dumps(

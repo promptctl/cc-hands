@@ -71,6 +71,7 @@ from hands.sessions.payload import Rejected, prompt_text
 from hands.sessions.processes import Processes
 from hands.sessions.registry import Listing, Sessions
 from hands.sessions.terminals import Terminals
+from hands.voice.directed import ActionTools, directed_tools
 from hands.voice.listening import Listening, ListeningMode
 from hands.voice.modelswitch import OwnModel, chosen
 from hands.voice.narrator import HeldSummaries, TurnSummaries, delivery, set_to
@@ -129,6 +130,7 @@ def acts(
     catalogue: spotify.Catalogue,
     environment: Mapping[str, str],
     record: Record,
+    directed: ActionTools | None = None,
 ) -> list[Tool[Answer]]:
     """hands' own tools, in the order its schema lists them, each the act alone: [LAW:types-are-the-program] built with
     no player, no refocus and no cue, so none can speak a voice turn's line, wait on a heard line, or move the focus. A
@@ -145,6 +147,7 @@ def acts(
         session_overview_tool(hosts, current_selection),
         follow_session_tool(read_detail, current_selection),
         session_detail_tool(read_detail, current_selection),
+        *directed_tools(directed),
         list_sessions_tool(sessions, terminals, processes, overlays, home, environment),
         *session_tools(sessions, store),
         tell_turn_tool(sessions, held_summaries),

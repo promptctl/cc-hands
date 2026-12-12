@@ -61,6 +61,7 @@ from hands.core.events import (
 )
 from hands.core.keyboard import KeyboardOutcome, KeyboardRequest
 from hands.core.permissions import Answer, Outcome, answer
+from hands.core.reach import SessionEnded
 from hands.core.reducer import reduce
 from hands.core.session import (
     Gone,
@@ -80,6 +81,9 @@ from hands.core.tmux import Keyboard, NotInTmux, PaneUnread
 from hands.sessions import wide
 from hands.sessions.audit import Record, Typing, TypingConfirmed, TypingFailed, TypingUnconfirmed
 from hands.sessions.delta import Changes, NoChanges
+from hands.sessions.hostaction import Action
+from hands.sessions.hostaction import Outcome as ActionOutcome
+from hands.sessions.hostaction import apply as apply_directed
 from hands.sessions.names import Decided, Unnamed
 from hands.sessions.terminals import Unconfirmed, Untyped
 from hands.sessions.transcript import Titles
@@ -419,11 +423,24 @@ class Sessions:
                 recording.add_done_callback(self._performed)
         return outcome
 
+    async def directed(self, action: Action) -> ActionOutcome:
+        with unit("host.action", self._record, begun(self._clock)):
+            annotate(connection=action.connection, number=action.number, session=action.session)
+            live = self.live_session(action.session)
+            if live is None or str(live.generation) != action.membership:
+                result = ActionOutcome("unwritten", "The session on this host changed after the proposal was read.")
+            else:
+                result = await apply_directed(self, action)
+            annotate(status=result.status)
+            return result
+
     async def draft(self, request: DraftRequest) -> DraftOutcome:
         """Apply a draft request. A send is typed into its session, and the outcome is whether that was done."""
         match request:
             case drafts.SendDraft(session=session, authorized_text=text):
-                pane: Keyboard = await self._pane(session)
+                pane = await self._pane(session)
+                if isinstance(pane, SessionEnded):
+                    return pane
                 decidable: drafts.Decidable = drafts.Sending(session, pane, text)
             case drafts.StageDraft() | drafts.AmendDraft() | drafts.DiscardDraft():
                 decidable = request
@@ -438,13 +455,15 @@ class Sessions:
     async def keyboard(self, request: KeyboardRequest) -> KeyboardOutcome:
         """Apply a command or an interrupt. It is typed into its session, and the outcome is whether that was done."""
         pane = await self._pane(request.session)
+        if isinstance(pane, SessionEnded):
+            return pane
         match keyboard.decide(self._registry, request, pane):
             case Type() as effect:
                 return await self._type(effect)
             case outcome:
                 return outcome
 
-    async def _pane(self, session: SessionId) -> Keyboard:
+    async def _pane(self, session: SessionId) -> Keyboard | SessionEnded:
         """The tmux pane whose keys reach the session now, read before a request to type into it is decided."""
         match self._registry.sessions.get(session):
             case None:
@@ -452,6 +471,9 @@ class Sessions:
                 return NotInTmux()
             case known:
                 [pane] = await self._keyboards([known.membership.pid])
+                current = self._registry.sessions.get(session)
+                if current is None or current.generation != known.generation or current.membership != known.membership:
+                    return SessionEnded(session)
                 return pane
 
     async def _type[I: Input](self, effect: Type[I]) -> Typed[I] | NotTyped[I] | MaybeTyped[I]:
