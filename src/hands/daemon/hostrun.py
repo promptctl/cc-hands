@@ -17,7 +17,7 @@ import aiohttp
 
 from hands.clock import Clock
 from hands.daemon.starting import LAST_BEAT, STOP_SIGNALS, Ending, keep_beating
-from hands.sessions import heartbeat
+from hands.sessions import hoststart, heartbeat
 from hands.sessions.audit import Record
 from hands.sessions.delivery import Connecting, Delivery, HubRestarting, HubStopped, undelivered
 from hands.sessions.enrollment import Joined, read_joined
@@ -156,7 +156,8 @@ async def serve_host(
     # [LAW:single-enforcer] the one reader of Claude Code's statuses and transcripts here, as in `hands run`.
     tails = Tails(sessions)
     reader = Reader(sessions, tails, sessions.apply)
-    reporter = Reporter(sessions, changed, clock, SWEEP_SECONDS)
+    starter = hoststart.on_host(home, clock, terminals, processes, record, environment, sessions.live_members)
+    reporter = Reporter(sessions, changed, clock, SWEEP_SECONDS, starter)
     async with AsyncExitStack() as held:
         hearing = Hearing(processes, home, sessions, Unnamed(), record, reader, lambda: undelivered(delivering.now))
         following = hear(home, hearing)

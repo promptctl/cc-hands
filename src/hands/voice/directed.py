@@ -10,10 +10,13 @@ from hands.core.effects import Allow, Deny
 from hands.core.place import ClientCall, ReplyTo
 from hands.core.session import RequestId
 from hands.core.spoken import for_confirmation
+from hands.sessions import hoststart
 from hands.sessions.hostaction import AnswerPermission, DirectsActions, Operation, Outcome, PressEscape, SendPrompt
 from hands.sessions.hostregistry import Connected, HostRegistry
+from hands.sessions.hostreport import host_name
 from hands.sessions.overview import ReadDetail, overview
 from hands.sessions.payload import Rejected, prompt_text
+from hands.sessions.startsession import Started
 from hands.voice.clips import ReplyAddress
 from hands.voice.selection import Picked, Selection
 from hands.voice.tool import Body, Result, Tool, read_back, tool
@@ -22,7 +25,7 @@ Requested = Literal["prompt", "escape", "allow", "deny"]
 
 
 @dataclass(eq=False)
-class Proposal:
+class SessionProposal:
     address: ReplyAddress
     target: Picked
     membership: str
@@ -35,17 +38,59 @@ class Proposal:
 
 
 @dataclass(eq=False)
+class StartProposal:
+    address: ReplyAddress
+    target: hoststart.Target
+    model: str | None
+    label: str
+    confirmation: str = "start it"
+    delivered: bool = False
+
+
+type Proposal = SessionProposal | StartProposal
+
+
+@dataclass(frozen=True)
+class LaunchOutcome:
+    status: Literal["not_started", "possibly_started", "opened_unjoined", "joined"]
+    message: str
+    details: Result
+
+
+def launch_outcome(target: hoststart.Target, result: hoststart.Result) -> LaunchOutcome:
+    match result:
+        case Started(session=session, pane=pane, tmux_session=tmux):
+            return LaunchOutcome(
+                "joined",
+                "The new session joined Hands.",
+                {"session": {"host": target.host, "session_id": session}, "tmux_session": tmux, "pane": pane},
+            )
+        case hoststart.OpenWindow(reason=reason, pane=pane, tmux_session=tmux):
+            return LaunchOutcome("opened_unjoined", reason, {"tmux_session": tmux, "pane": pane})
+        case hoststart.PossibleStart(reason):
+            return LaunchOutcome("possibly_started", reason, {})
+        case hoststart.NoStart(reason):
+            return LaunchOutcome("not_started", reason, {})
+
+
+type ActionResult = Outcome | LaunchOutcome
+
+
+@dataclass(eq=False)
 class Receipt:
     id: str
     proposal: Proposal
-    outcome: Outcome | None = None
-    pending: asyncio.Future[Outcome] | None = None
+    outcome: ActionResult | None = None
+    pending: asyncio.Future[ActionResult] | None = None
 
     def report(self) -> Result:
         action = self.proposal
         return {
             "action_id": self.id,
-            "target": action.target.ref,
+            "target": action.target.ref
+            if isinstance(action, SessionProposal)
+            else {"host": action.target.host, "project": action.target.project.path, "model": action.model},
+            **(self.outcome.details if isinstance(self.outcome, LaunchOutcome) else {}),
             "status": "pending" if self.outcome is None else self.outcome.status,
             "message": "Awaiting the host receipt." if self.outcome is None else self.outcome.message,
         }
@@ -77,6 +122,7 @@ class DirectedActions:
         read: ReadDetail,
         hosts: DirectsActions,
         clock: Clock,
+        starts: hoststart.StartsProjects | None = None,
     ) -> None:
         self._address = address
         self._when_gone = when_gone
@@ -85,6 +131,7 @@ class DirectedActions:
         self._registry = registry
         self._read = read
         self._hosts = hosts
+        self._starts = starts
         self._clock = clock
         self._clients: dict[ReplyTo, _Conversation] = {}
 
@@ -142,7 +189,8 @@ class DirectedActions:
             if row["ref"] == picked.ref
         )
         if picked.choice is not None and (
-            picked.choice.project != observation.session.cwd.name or picked.choice.work != (observation.session.name or "")
+            picked.choice.project != observation.session.cwd.name
+            or picked.choice.work != (observation.session.name or "")
         ):
             return {"error": "The selected session was renamed. Select it again to confirm the current name."}
         label = (
@@ -171,7 +219,7 @@ class DirectedActions:
                     return {"error": str(fault)}
                 confirmation = "send it"
                 description = f"To send these words to {label}: {for_confirmation(text)}"
-        proposal = Proposal(
+        proposal = SessionProposal(
             address, picked, observation.membership, connection.epoch, host_membership, label, operation, confirmation
         )
         owner: _Conversation = client
@@ -179,6 +227,32 @@ class DirectedActions:
 
         self._on_readback(lambda: owner.heard(proposal))
         return read_back(f"{description}, say “{confirmation}”.", "the action and how to confirm it")
+
+    async def propose_start(self, host: str, project: str, model: str) -> Result:
+        address = self._address()
+        caller = self._client(address.destination)
+        if caller is None or address.turn_id is None or self._starts is None:
+            return {"error": "A host start needs a current caller and a host connection."}
+        caller.generation += 1
+        generation = caller.generation
+        caller.proposal = None
+        caller.repeat = None
+        try:
+            name = host_name(host)
+        except Rejected as error:
+            return {"error": str(error)}
+        target = await self._starts.resolve_at(name, project)
+        if isinstance(target, hoststart.NoStart):
+            return {"error": target.reason}
+        if self._client(address.destination) is not caller or caller.generation != generation:
+            return {"error": "The caller or request changed before the project was presented."}
+        folder = for_confirmation(target.project.path)
+        chosen_model = f"the model named {for_confirmation(model)}" if model else "Claude Code’s default model"
+        label = f"{folder} on host {for_confirmation(target.host)}, using {chosen_model}"
+        proposal = StartProposal(address, target, model or None, label)
+        caller.proposal = proposal
+        self._on_readback(lambda: caller.heard(proposal))
+        return read_back(f"To start a new session in {label}, say “start it”.", "the host, project and model")
 
     def _present(self, picked: Picked, epoch: int, membership: str) -> bool:
         seen = self._registry.locate(picked.ref["host"], picked.ref["session_id"])
@@ -215,7 +289,7 @@ class DirectedActions:
                 client.repeat = previous
             return previous
         proposal = offered or current
-        if proposal is None or confirmation not in ("send it", "press escape", "allow it", "deny it"):
+        if proposal is None or confirmation not in ("send it", "press escape", "allow it", "deny it", "start it"):
             return None
         selection = self._selection(destination)
         receipt = Receipt(self._clock.uuid(), proposal)
@@ -224,19 +298,23 @@ class DirectedActions:
             or current is None
             or not current.delivered
             or proposal.confirmation != confirmation
-            or selection is None
-            or selection.chosen is not proposal.target
+            or (
+                isinstance(proposal, SessionProposal) and (selection is None or selection.chosen is not proposal.target)
+            )
         ):
             # This answer was meant for a directed action. Falling through to the ordinary brain could
             # interpret the same words as permission to send a completely unrelated local draft.
-            receipt.outcome = Outcome(
-                "unwritten", "That confirmation no longer matches a current proposal. Nothing was sent."
+            reason = "That confirmation no longer matches a current proposal."
+            receipt.outcome = (
+                LaunchOutcome("not_started", reason, {})
+                if isinstance(proposal, StartProposal)
+                else Outcome("unwritten", reason + " Nothing was sent.")
             )
         if client is not None:
             client.receipt = client.repeat = receipt
         return receipt
 
-    async def apply(self, receipt: Receipt) -> Outcome:
+    async def apply(self, receipt: Receipt) -> ActionResult:
         """Called by the stage's single consumer when it takes this authorized turn from its queue."""
         if receipt.outcome is not None:
             return receipt.outcome
@@ -244,11 +322,22 @@ class DirectedActions:
             return await asyncio.shield(receipt.pending)
         receipt.pending = asyncio.get_running_loop().create_future()
         proposal = receipt.proposal
-        result = Outcome("possibly_written", "The action was interrupted before the host receipt was available.")
+        result: ActionResult = (
+            LaunchOutcome("possibly_started", "The call was interrupted before the host answered.", {})
+            if isinstance(proposal, StartProposal)
+            else Outcome("possibly_written", "The action was interrupted before the host receipt was available.")
+        )
         try:
             client = self._client(proposal.address.destination)
             selection = self._selection(proposal.address.destination)
-            if client is None or selection is None or selection.chosen is not proposal.target:
+            if isinstance(proposal, StartProposal):
+                if client is None or self._starts is None:
+                    result = LaunchOutcome("not_started", "The caller left before dispatch.", {})
+                else:
+                    result = launch_outcome(
+                        proposal.target, await self._starts.start_at(proposal.target, proposal.model)
+                    )
+            elif client is None or selection is None or selection.chosen is not proposal.target:
                 result = Outcome("unwritten", "The caller or selected session changed before dispatch.")
             elif not self._present(proposal.target, proposal.epoch, proposal.membership):
                 result = Outcome("unwritten", "The selected host connection or session membership changed.")
@@ -272,10 +361,11 @@ class DirectedActions:
 class SpokenActions(Protocol):
     def offered(self, destination: ReplyTo) -> Proposal | None: ...
     def answer(self, offered: Proposal | None, destination: ReplyTo, words: str) -> Receipt | None: ...
-    def apply(self, receipt: Receipt) -> Awaitable[Outcome]: ...
+    def apply(self, receipt: Receipt) -> Awaitable[ActionResult]: ...
 
 
 class ActionTools(Protocol):
+    def propose_start(self, host: str, project: str, model: str) -> Awaitable[Result]: ...
     def propose(self, action: Requested, text: str) -> Awaitable[Result]: ...
     def latest(self) -> Result: ...
 
@@ -299,3 +389,21 @@ def directed_tools(actions: ActionTools | None) -> tuple[Tool[Result], Tool[Resu
     propose: Body[Result] = propose_session_action
     latest: Body[Result] = session_action_receipt
     return tool(propose), tool(latest)
+
+
+def host_start_tool(actions: ActionTools | None) -> Tool[Result]:
+    async def propose_host_start(host: str, project: str, model: str = "") -> Result:
+        """Propose a new session on the enrolled host explicitly named by the caller. Hands reads back the resolved
+        directory, host and model. Wait for this caller to confirm.
+
+        Args:
+            host: The host named by the user.
+            project: A project name or absolute or home-relative path on that host.
+            model: A model the user requested, or empty for Claude Code's default on the host.
+        """
+        return (
+            await actions.propose_start(host, project, model) if actions else {"error": "Host starts are unavailable."}
+        )
+
+    body: Body[Result] = propose_host_start
+    return tool(body)

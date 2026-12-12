@@ -72,7 +72,7 @@ from hands.sessions.payload import Rejected, prompt_text
 from hands.sessions.processes import Processes
 from hands.sessions.registry import Listing, Sessions
 from hands.sessions.terminals import Terminals
-from hands.voice.directed import ActionTools, directed_tools
+from hands.voice.directed import ActionTools, directed_tools, host_start_tool
 from hands.voice.listening import Listening, ListeningMode
 from hands.voice.modelswitch import OwnModel, chosen
 from hands.voice.narrator import HeldSummaries, TurnSummaries, delivery, set_to
@@ -177,6 +177,7 @@ def acts(
         follow_session_tool(read_detail, current_selection),
         session_detail_tool(read_detail, current_selection),
         *directed_tools(directed),
+        host_start_tool(directed),
         *local,
         attention_tool(home),
         modality_tool(switch),

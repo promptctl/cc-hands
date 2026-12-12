@@ -117,10 +117,15 @@ class Action:
 
 
 def identity(fields: Payload) -> tuple[str, int, SessionId]:
+    connection, number = sequence(fields)
+    return connection, number, fields.session_id()
+
+
+def sequence(fields: Payload) -> tuple[str, int]:
     connection, number = fields.text("connection"), fields.integer("number")
     if not connection or number < 1:
         raise Rejected("an action needs its connection and a positive sequence number")
-    return connection, number, fields.session_id()
+    return connection, number
 
 
 def outcome_from(fields: Payload) -> Outcome:
@@ -185,36 +190,58 @@ async def apply(sessions: ActionTarget, action: Action) -> Outcome:
 MAX_ACTIONS = 64
 
 
-class ReceivedActions:
+class Numbered(Protocol):
+    @property
+    def connection(self) -> str: ...
+    @property
+    def number(self) -> int: ...
+
+
+class Received[Request: Numbered, Receipt]:
     """One ordered connection. Keep a bounded receipt history and never execute an old number again."""
 
-    def __init__(self, connection: str, perform: Callable[[Action], Coroutine[object, object, Outcome]]) -> None:
+    def __init__(
+        self,
+        connection: str,
+        perform: Callable[[Request], Coroutine[object, object, Receipt]],
+        refused: Callable[[str], Receipt],
+        uncertain: Callable[[str], Receipt],
+    ) -> None:
         self.connection = connection
         self._perform = perform
+        self._refused = refused
+        self._uncertain = uncertain
         self._through = 0
-        self._receipts: dict[int, tuple[Action, asyncio.Future[Outcome]]] = {}
+        self._receipts: dict[int, tuple[Request, asyncio.Future[Receipt]]] = {}
 
-    def receive(self, action: Action, group: asyncio.TaskGroup) -> asyncio.Future[Outcome]:
+    def receive(self, action: Request, group: asyncio.TaskGroup) -> asyncio.Future[Receipt]:
         if action.connection != self.connection:
-            return _finished("possibly_written", "This action belongs to an earlier connection.")
+            return _finished(self._uncertain("This action belongs to an earlier connection."))
         if (prior := self._receipts.get(action.number)) is not None:
             if prior[0] == action:
                 return prior[1]
-            return _finished("unwritten", "That sequence number was already used for a different action.")
+            return _finished(self._refused("That sequence number was already used for a different action."))
         if action.number <= self._through:
-            return _finished("possibly_written", "The receipt has expired. The action was not repeated.")
+            return _finished(self._uncertain("The receipt has expired. The action was not repeated."))
         self._through = action.number
         if len(self._receipts) >= MAX_ACTIONS:
             completed = next((n for n, (_, receipt) in self._receipts.items() if receipt.done()), None)
             if completed is None:
-                return _finished("unwritten", "The host is busy completing earlier actions.")
+                return _finished(self._refused("The host is busy completing earlier actions."))
             del self._receipts[completed]
         receipt = group.create_task(self._perform(action))
         self._receipts[action.number] = action, receipt
         return receipt
 
 
-def _finished(status: Status, message: str) -> asyncio.Future[Outcome]:
-    answer: asyncio.Future[Outcome] = asyncio.get_running_loop().create_future()
-    answer.set_result(Outcome(status, message))
+class ReceivedActions(Received[Action, Outcome]):
+    def __init__(self, connection: str, perform: Callable[[Action], Coroutine[object, object, Outcome]]) -> None:
+        super().__init__(
+            connection, perform, lambda why: Outcome("unwritten", why), lambda why: Outcome("possibly_written", why)
+        )
+
+
+def _finished[T](value: T) -> asyncio.Future[T]:
+    answer: asyncio.Future[T] = asyncio.get_running_loop().create_future()
+    answer.set_result(value)
     return answer

@@ -36,7 +36,8 @@ CLOSE_SECONDS = 1.0
 
 DETAIL_PROTOCOL = "hands.session-detail.v1"
 ACTION_PROTOCOL = "hands.session-action.v1"
-PROTOCOLS = (ACTION_PROTOCOL, DETAIL_PROTOCOL)
+START_PROTOCOL = "hands.host-start.v1"
+PROTOCOLS = (START_PROTOCOL, ACTION_PROTOCOL, DETAIL_PROTOCOL)
 
 
 class Refused(IntEnum):
@@ -96,7 +97,8 @@ class HubSocket:
     """The hub's end of one host's websocket, prepared."""
 
     def __init__(self, socket: web.WebSocketResponse, connection: str | None = None) -> None:
-        self.action_scope = connection if socket.ws_protocol == ACTION_PROTOCOL else None
+        self.action_scope = connection if socket.ws_protocol in (START_PROTOCOL, ACTION_PROTOCOL) else None
+        self.launch_scope = connection if socket.ws_protocol == START_PROTOCOL else None
         self._socket = socket
         self._ending = Ending()
 
@@ -205,7 +207,8 @@ class _HostSocket:
     """A host's end of its websocket to the hub, which sends it nothing but pings and its close."""
 
     def __init__(self, socket: aiohttp.ClientWebSocketResponse, connection: str | None = None) -> None:
-        self.action_scope = connection if socket.protocol == ACTION_PROTOCOL else None
+        self.action_scope = connection if socket.protocol in (START_PROTOCOL, ACTION_PROTOCOL) else None
+        self.launch_scope = connection if socket.protocol == START_PROTOCOL else None
         self._socket = socket
         self._frames: _SocketFrames = socket
         self._ending = Ending()

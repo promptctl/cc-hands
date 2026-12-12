@@ -584,6 +584,12 @@ to say “press Escape”. For a held permission it reads the question and asks 
 goes to the request you heard. If the connection drops after dispatch, Hands reports that the action may have taken
 effect. Asking what happened reads the receipt; sending again takes another authorization.
 
+To open a session on another machine, say “start a session in billing on studio.” Studio resolves the project.
+If two directories match, or studio has no running session in billing, give its full path on studio.
+Hands reads back the directory, host and model. Say “start it” on the same call or at the same desk to open
+the window. Hands reports when the session joins, when a window opened but the session did not join, or when
+the host could have opened a window before the connection dropped. Asking for the receipt never opens another window.
+
 Use one daemon per Hands home. The hub already serves its own sessions, and both commands acquire the same home lock.
 
 ```
