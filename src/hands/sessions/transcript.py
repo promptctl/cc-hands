@@ -64,7 +64,7 @@ class Held:
 def held_name(transcript: Path, *, require_file: bool = False, end: TranscriptEnd | None = None) -> Held:
     """As `session_name`, with how far the transcript was read to say it."""
     titles = Titles()
-    match titles.name(transcript, require_file=require_file, end=end):
+    match titles.name(transcript, require_file=require_file, end=end, identify=True):
         case NameRead(name=name, unread=(), file_id=file_id):
             return Held(name, titles.through(transcript), file_id)
         case NameRead(unread=unread):

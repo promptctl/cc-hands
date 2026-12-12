@@ -198,7 +198,11 @@ PermissionRequest)
 esac
 # The claude process is this script's parent: Claude Code spawns sh itself.
 scope=
-[ -z "$incarnation" ] && [ "$event" != Stop ] || scope="\"incarnation\":\"$incarnation\","
+# A hook delayed across rotation is recorded against its original owner, even when it could take no title.
+if [ "$current" != "$before" ]; then
+    case $before in *[!A-Za-z0-9]*) incarnation= ;; *) incarnation=$before ;; esac
+fi
+[ -z "$incarnation" ] && [ "$event" != Stop ] && [ "$current" = "$before" ] || scope="\"incarnation\":\"$incarnation\","
 append "{${scope}${at_stop}\"pid\":$PPID,\"fritter\":$fritter,\"reply\":$reply,\"title\":$taken,\"hook\":$payload}"
 recorded=$?
 told=

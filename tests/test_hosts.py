@@ -496,6 +496,57 @@ async def test_a_naming_decision_returns_only_to_the_host_that_reported_the_fini
         assert a.reporter.standing()[FIRST].name is None
 
 
+async def test_old_end_leaves_resumed_membership_and_reporting_intact(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    host = peer(tmp_path / "host", clock, naming=True)
+    member = await host.started(FIRST, 1)
+    host.home.spool.mkdir(exist_ok=True)
+    marker = host.home.spool / f".{member.id}.{member.pid}.naming"
+    _ = marker.write_text("newToken")
+    _ = await host.hooked(member, "SessionStart", source="resume")
+    old_end = spool.Heard(parse_pid(member.pid), None, None, None, Payload({
+        "session_id": FIRST, "transcript_path": str(member.transcript), "cwd": str(member.cwd),
+        "hook_event_name": "SessionEnd", "reason": "exit",
+    }), "oldToken")
+    with unit("spool.caught_up", host.recorded.append, begun(clock), ("records",)):
+        host.hearing.past(old_end, FILED_AT)
+    assert host.home.membership(FIRST).is_file()
+    await host.hearing.live(old_end, FILED_AT)
+    assert host.home.membership(FIRST).is_file() and FIRST in host.reporter.standing()
+    _ = await host.hooked(member, "SessionEnd", reason="exit")
+    assert not host.home.membership(FIRST).exists() and FIRST not in host.reporter.standing()
+
+
+async def test_naming_and_reporting_agree_after_transcript_replacement(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock, naming=True)
+    host = peer(tmp_path / "host", clock, naming=True)
+    member = await host.started(FIRST, 1)
+    host.home.spool.mkdir(exist_ok=True)
+    _ = (host.home.spool / f".{FIRST}.{member.pid}.naming").write_text("aBcDeFgH")
+    _ = member.transcript.write_text("")
+    contexts: list[str] = []
+
+    async def name(context: str) -> str:
+        contexts.append(context)
+        return "First name" if len(contexts) == 1 else "Replacement name"
+
+    hub.listener.name = name
+    async with running(hub, reporting(hub, host, A, hub.enroll(A))):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        _ = await host.hooked(member, "Stop", last_assistant_message="First", stop_hook_active=False,
+                              prompt_id="first", permission_mode="default")
+        await hub.heard.until(lambda: hub.heard.standing(A)[FIRST].name == "First name")
+        replacement = tmp_path / "replacement.jsonl"
+        _ = replacement.write_text("")
+        _ = replacement.replace(member.transcript)
+        assert host.reporter.standing()[FIRST].name is None
+        _ = await host.hooked(member, "Stop", last_assistant_message="Replacement", stop_hook_active=False,
+                              prompt_id="replacement", permission_mode="default")
+        await hub.heard.until(lambda: hub.heard.standing(A)[FIRST].name == "Replacement name")
+        assert "It has no name yet." in contexts[1]
+
+
 async def test_late_naming_decisions_respect_rename_replacement_and_disconnect(tmp_path: Path) -> None:
     for change in ("rename", "replace", "disconnect", "unwritable"):
         clock = VirtualClock()
