@@ -21,7 +21,7 @@ from hands.clock import Clock
 from hands.core.session import Membership, Session, SessionId
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.spool import TITLE, TitleGiven, TitleRenamed, TitleTaken, TitleUnreadable, offer_title
-from hands.sessions.transcript import Held, TranscriptEnd, held_name, session_name
+from hands.sessions.transcript import Held, NameRead, TranscriptEnd, held_name, session_name
 from hands.threads import settles_off_loop
 from hands.sessions.wide import annotate, fail
 
@@ -80,6 +80,10 @@ class Decided(Protocol):
     """The names hands decided and has not yet given, which every listing names its session by."""
 
     def current(self, session: SessionId, held: str | None) -> str | None: ...
+
+
+    def listed(self, session: SessionId, read: NameRead) -> str | None:
+        return self.current(session, read.name)
 
 
 class Naming(Protocol):
@@ -186,26 +190,22 @@ class SessionNames(Names):
         if (current is None or current.membership != member or current.generation != turn.generation
             or not turn.incarnation or not re.fullmatch(r"[a-zA-Z0-9]{8}", turn.incarnation)):
             return False
-        try:
-            marker = self._spool / f".{member.id}.{member.pid}.naming"
-            ended = self._spool / f".{member.id}.{member.pid}.{turn.incarnation}.ended"
-            return marker.read_text().strip() == turn.incarnation and not ended.exists()
-        except OSError:
-            return False
+        return True
 
     @override
     def pending(self, session: SessionId) -> Due | None:
         due = super().pending(session)
-        if due is not None and due.owner is not None:
-            try:
-                info = due.owner.membership.transcript.stat()
-                current = due.file_id == f"{info.st_dev}:{info.st_ino}" and self.owns(due.owner)
-            except OSError:
-                current = False
-            if not current:
-                del self._due[session]
-                return None
+        if due is not None and due.owner is not None and not self.owns(due.owner):
+            del self._due[session]
+            return None
         return due
+
+    @override
+    def listed(self, session: SessionId, read: NameRead) -> str | None:
+        due = self.pending(session)
+        if due is not None and due.file_id is not None and read.file_id != due.file_id:
+            return read.name
+        return self.current(session, read.name)
 
     def eligible(self, turn: Finished) -> bool:
         return self.owns(turn)
@@ -225,6 +225,10 @@ class SessionNames(Names):
 
         def prepare() -> bool:
             try:
+                marker = self._spool / f".{member.id}.{member.pid}.naming"
+                ended = self._spool / f".{member.id}.{member.pid}.{turn.incarnation}.ended"
+                if marker.read_text().strip() != turn.incarnation or ended.exists():
+                    return False
                 latest = held_name(member.transcript, require_file=True)
             except Rejected:
                 return False

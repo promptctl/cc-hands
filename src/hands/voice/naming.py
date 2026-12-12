@@ -115,6 +115,10 @@ async def judge_name(
     # from the model; `refused` had an answer that is not a name, which `reply` holds. The last three fail the unit.
     with unit("name.judged", record, begun(clock)):
         annotate(session=session)
+        if turn.incarnation is not None and turn.at_stop is None:
+            annotate(judged=Judged.UNREAD)
+            fail("the Stop hook could not observe the original transcript")
+            return
         try:
             own, held = await asyncio.to_thread(
                 lambda: (held_name(turn.membership.transcript, require_file=require_file, end=turn.at_stop if require_file else None), [session_name(each.transcript) for each in others])

@@ -10,7 +10,7 @@ from hands.core.session import Membership, Session, SessionId, Unreported
 from hands.sessions.audit import Entry
 from hands.sessions.names import SessionNames, Due, Finished, Names
 from hands.sessions.spool import title
-from hands.sessions.transcript import Held, TranscriptEnd
+from hands.sessions.transcript import Held, Titles, TranscriptEnd
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
 from hands.voice.summary import Summariser
@@ -65,6 +65,16 @@ async def judged(
     return line
 
 
+def test_listing_restarts_its_title_read_on_a_replacement_transcript_of_the_same_length(tmp_path: Path) -> None:
+    titles = Titles()
+    first = transcript(tmp_path, "first")
+    assert titles.name(first).name == "first"
+    replacement = tmp_path / "new-file"
+    _ = replacement.write_text(written("later"))
+    _ = replacement.replace(first)
+    assert titles.name(first).name == "later"
+
+
 async def test_the_local_hubs_modern_hook_receives_the_same_guarded_title(tmp_path: Path) -> None:
     clock = VirtualClock()
     source = transcript(tmp_path, "original")
@@ -76,6 +86,10 @@ async def test_the_local_hubs_modern_hook_receives_the_same_guarded_title(tmp_pa
     names = SessionNames(spool, clock, lambda _sid: live, lambda: None)
     stat = source.stat()
     turn = Finished(membership, "The work changed.", "newToken", 1, TranscriptEnd(f"{stat.st_dev}:{stat.st_ino}", stat.st_size))
+    missing = Finished(membership, "An older turn.", "newToken", 1)
+    asked: list[str] = []
+    await judge(clock, missing, names, (membership,), answering("Old name", asked), lambda _: None)
+    assert not asked and not list(spool.glob("*.title"))
     await judge(clock, turn, names, (membership,), answering("Local name", []), lambda _: None)
     guarded = spool / f"{membership.id}.{membership.pid}.newToken.title"
     assert guarded.is_file() and not (spool / f"{membership.id}.title").exists()

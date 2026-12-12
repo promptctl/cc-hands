@@ -65,8 +65,8 @@ def held_name(transcript: Path, *, require_file: bool = False, end: TranscriptEn
     """As `session_name`, with how far the transcript was read to say it."""
     titles = Titles()
     match titles.name(transcript, require_file=require_file, end=end):
-        case NameRead(name=name, unread=()):
-            return Held(name, titles.through(transcript), titles.file_id if require_file else None)
+        case NameRead(name=name, unread=(), file_id=file_id):
+            return Held(name, titles.through(transcript), file_id)
         case NameRead(unread=unread):
             raise Rejected("; ".join(unread))
 
@@ -76,6 +76,7 @@ class _Titled:
     # How far the transcript has been read, to the end of its last whole record, and the newest name in what was read.
     read: int
     name: str | None
+    file_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,7 @@ class NameRead:
 
     name: str | None
     unread: tuple[str, ...] = ()
+    file_id: str | None = None
 
 
 class Titles:
@@ -96,25 +98,24 @@ class Titles:
     """
 
     def __init__(self) -> None:
-        self.file_id: str | None = None
         self._titled: dict[Path, _Titled] = {}
 
     def through(self, transcript: Path) -> int:
         """How far the transcript has been read: to the end of its last whole record."""
         return self._titled.get(transcript, _Titled(0, None)).read
 
-    def name(self, transcript: Path, *, require_file: bool = False, end: TranscriptEnd | None = None) -> NameRead:
+    def name(self, transcript: Path, *, require_file: bool = False, end: TranscriptEnd | None = None, identify: bool = False) -> NameRead:
         """As `session_name`, with each name record that cannot be read said once, in the read that goes past it."""
         titled = self._titled.get(transcript, _Titled(0, None))
+        file_id: str | None = None
         try:
             with transcript.open("rb") as file:
-                if require_file or end is not None:
-                    info = os.fstat(file.fileno())
-                    self.file_id = f"{info.st_dev}:{info.st_ino}"
-                    if end is not None and (end.file_id != self.file_id or not 0 <= end.size <= info.st_size):
-                        return NameRead(None, ("the stopped session transcript was replaced or truncated",))
-                # A transcript shorter than what was read of it was rewritten, and is read again from its start.
-                titled = titled if file.seek(0, os.SEEK_END) >= titled.read else _Titled(0, None)
+                info = os.fstat(file.fileno())
+                file_id = f"{info.st_dev}:{info.st_ino}"
+                if end is not None and (end.file_id != file_id or not 0 <= end.size <= info.st_size):
+                    return NameRead(None, ("the stopped session transcript was replaced or truncated",))
+                if titled.file_id != file_id or info.st_size < titled.read:
+                    titled = _Titled(0, None)
                 file.seek(titled.read)
                 raw = file.read() if end is None else file.read(end.size - titled.read)
         except FileNotFoundError:
@@ -141,8 +142,8 @@ class Titles:
                 except Rejected as fault:
                     unread.append(str(fault))
         # [LAW:no-silent-failure] read past, so what is wrong with a record is said once, not at every read after it.
-        self._titled[transcript] = _Titled(titled.read + len(raw) - len(unfinished), name)
-        return NameRead(name, tuple(unread))
+        self._titled[transcript] = _Titled(titled.read + len(raw) - len(unfinished), name, file_id)
+        return NameRead(name, tuple(unread), file_id if require_file or end is not None or identify else None)
 
 
 # Only these record types carry a turn; the rest (modes, titles, snapshots, every other attachment) are skipped unparsed.

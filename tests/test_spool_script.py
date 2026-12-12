@@ -5,9 +5,10 @@ import asyncio
 import fcntl
 import json
 import os
-from collections.abc import Generator, Mapping
+from collections.abc import Awaitable, Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Protocol
 
 import pytest
 from conftest import PLUGIN, SYSTEM_PATH, hook_argv
@@ -190,7 +191,7 @@ def guarded_title(home: Home) -> Path:
 
 def offer_for_hook(home: Home, against: str | None, through: int, transcript: Path | None = None) -> None:
     home.spool.mkdir(parents=True, exist_ok=True)
-    _ = (home.spool / f".{SID}.{os.getpid()}.naming").write_text("abcd1234")
+    _ = (home.spool / f".{SID}.{os.getpid()}.naming").write_text("abcd1234\n")
     stamp = transcript.stat() if transcript is not None else None
     file_id = f"{stamp.st_dev}:{stamp.st_ino}" if stamp is not None else "0:0"
     offer_title(home.spool, SessionId(SID), NAMED, against, through, guarded=guarded_title(home),
@@ -298,6 +299,42 @@ async def test_stop_records_its_transcript_boundary_and_ended_session_cannot_app
                 file_id=stop.at_stop.file_id)
     _ = await run(home, {**start, "hook_event_name": "SessionEnd"})
     assert (await run(home, prompt))[1] == ""
+
+
+async def test_an_end_waiting_for_input_cannot_retire_a_newer_incarnation(home: Home, tmp_path: Path) -> None:
+    transcript = tmp_path / "session.jsonl"
+    _ = transcript.write_text("")
+    start = {**START, "source": "startup", "transcript_path": str(transcript)}
+    _ = await run(home, start)
+    ready, go = tmp_path / "read-ready", tmp_path / "read-go"
+    os.mkfifo(ready)
+    os.mkfifo(go)
+    cat = tmp_path / "cat"
+    _ = cat.write_text('#!/bin/sh\nif [ "$#" -eq 0 ]; then echo ready > "$READY"; read -r answer < "$GO"; fi\nexec /bin/cat "$@"\n')
+    cat.chmod(0o700)
+    proc = await started(home, {**start, "hook_event_name": "SessionEnd"},
+                         {"PATH": f"{tmp_path}:{SYSTEM_PATH}", "READY": str(ready), "GO": str(go)})
+    class Process(Protocol):
+        def communicate(self) -> Awaitable[tuple[bytes, bytes]]: ...
+        def wait(self) -> Awaitable[int]: ...
+
+    pending: Process = proc
+    try:
+        assert await asyncio.to_thread(ready.read_text) == "ready\n"
+        _ = await run(home, {**start, "source": "resume"})
+        replacement = records(home)[-1]
+        assert isinstance(replacement, Heard) and replacement.incarnation
+        guarded = home.spool / f"{SID}.{replacement.pid}.{replacement.incarnation}.title"
+        stat = transcript.stat()
+        offer_title(home.spool, SessionId(SID), NAMED, None, 0, guarded=guarded, decision="new",
+                    file_id=f"{stat.st_dev}:{stat.st_ino}")
+        _ = await asyncio.to_thread(go.write_text, "go\n")
+        _ = await pending.communicate()
+        assert (await run(home, {**PROMPT, "transcript_path": str(transcript)}))[1] == json.dumps(NAMED)
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            _ = await pending.wait()
 
 
 async def test_a_title_object_inside_another_record_is_no_rename(home: Home, tmp_path: Path) -> None:

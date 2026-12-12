@@ -20,6 +20,14 @@ home=${HANDS_HOME:-$HOME/.hands}
 case $home in "~") home=$HOME ;; "~/"*) home=$HOME/${home#"~/"} ;; esac
 case $home in /*) ;; *) exit 0 ;; esac
 spool=$home/spool
+# Capture this process's existing session incarnations before reading the hook payload. An old End can
+# finish receiving its input after a new Start, but it still belongs to the session that invoked it.
+owners=$(
+    for owner in "$spool"/.*."$PPID".naming; do
+        [ -f "$owner" ] || continue
+        if IFS= read -r token <"$owner"; then printf '%s:%s\n' "${owner##*/}" "$token"; fi
+    done
+)
 # The whole payload is read before anything is written, so a stdin cut off midway never leaves half an event.
 payload=$(cat)
 # Claude Code writes the hook's own fields before its input, and a name inside a string has its quotes escaped, so the
@@ -38,23 +46,37 @@ offer=
 # A resumed or replaced process gets a new naming incarnation even when its session id and PID are reused.
 # Compaction in the same process preserves its staged title. A first live Stop can enroll an already-running session.
 marker=$spool/.$session.$PPID.naming
+# All names here have only the validated session id, PID and alphanumeric incarnation.
+before=
+key=${marker##*/}:
+while IFS= read -r entry; do
+    case $entry in "$key"*) before=${entry#"$key"}; break ;; esac
+done <<OWNERS
+$owners
+OWNERS
+current=
+if [ -f "$marker" ]; then IFS= read -r current <"$marker"; fi
+incarnation=$before
 rotate=
-case $event in
-SessionStart)
-    case $payload in *'"source":"compact"'*) ;; *) rotate=yes ;; esac ;;
-esac
-case $event in
-SessionStart|Stop)
-    if [ -n "$rotate" ] || [ ! -f "$marker" ]; then
-        if tmp=$(mktemp "$spool/.naming.XXXXXXXX"); then
-            printf '%s\n' "${tmp##*.}" >"$tmp"
-            if [ -n "$rotate" ]; then mv "$tmp" "$marker"; else ln "$tmp" "$marker"; fi
-            rm -f "$tmp"
-        fi
-    fi ;;
-esac
-incarnation=
-if [ -f "$marker" ]; then IFS= read -r incarnation <"$marker"; fi
+if [ "$current" = "$before" ]; then
+    case $event in
+    SessionStart)
+        case $payload in *'"source":"compact"'*) ;; *) rotate=yes ;; esac ;;
+    esac
+    case $event in
+    SessionStart|Stop)
+        if [ -n "$rotate" ] || [ ! -f "$marker" ]; then
+            if tmp=$(mktemp "$spool/.naming.XXXXXXXX"); then
+                printf '%s\n' "${tmp##*.}" >"$tmp"
+                if [ -n "$rotate" ]; then mv "$tmp" "$marker"; else ln "$tmp" "$marker"; fi
+                rm -f "$tmp"
+                IFS= read -r incarnation <"$marker"
+            fi
+        fi ;;
+    esac
+elif [ "$event" != SessionEnd ]; then
+    incarnation=
+fi
 case $incarnation in ''|*[!A-Za-z0-9]*) incarnation= ;; esac
 guarded=$spool/$session.$PPID.$incarnation.title
 ended=$spool/.$session.$PPID.$incarnation.ended
@@ -176,7 +198,7 @@ PermissionRequest)
 esac
 # The claude process is this script's parent: Claude Code spawns sh itself.
 scope=
-[ -z "$incarnation" ] || scope="\"incarnation\":\"$incarnation\","
+[ -z "$incarnation" ] && [ "$event" != Stop ] || scope="\"incarnation\":\"$incarnation\","
 append "{${scope}${at_stop}\"pid\":$PPID,\"fritter\":$fritter,\"reply\":$reply,\"title\":$taken,\"hook\":$payload}"
 recorded=$?
 told=
