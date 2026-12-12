@@ -72,6 +72,10 @@ class HostReports(Protocol):
         """The host's connection of `epoch` ended, and how: nothing it holds is reported again but on a later epoch."""
         ...
 
+    def withdrawn(self, host: HostName, epoch: int) -> None:
+        """The enrollment that admitted this host through this epoch no longer holds."""
+        ...
+
 
 @dataclass(frozen=True)
 class Enrolled:
@@ -120,7 +124,6 @@ Refusal = Malformed | Unenrolled | Unread
 @dataclass(frozen=True)
 class _Open:
     epoch: int
-    admission: Admission
     channel: HubEnd
 
 
@@ -143,6 +146,8 @@ class Listener:
         # [LAW:one-source-of-truth] the one counter of the connections accepted, so no two share an epoch.
         self._accepted = 0
         self._open: dict[HostName, _Open] = {}
+        # Keep watching an enrollment while its last reported sessions are visible, including after disconnect.
+        self._watching: dict[HostName, tuple[int, Token]] = {}
         # How the hub ended, once it has: every connection open then is closed with it, and any served after.
         self._ending: Closing | None = None
 
@@ -187,6 +192,14 @@ class Listener:
 
     async def serve(self, enrolled: Enrolled, channel: HubEnd) -> None:
         """Read what an admitted host reports on `channel` until the connection ends."""
+        # The WebSocket upgrade yields after admission. Recheck before publishing or replacing any host state.
+        if (closing := self._enrollment_end(enrolled.host, enrolled.token)) is not None:
+            with unit("host.connection", self._record, begun(self._clock)):
+                annotate(host=enrolled.host, connection=enrolled.connection, closed=closed_by(closing))
+                if closing.code == CloseCode.INTERNAL_ERROR:
+                    fail(closing.reason)
+                await channel.close(closing)
+            return
         await self._serve(enrolled, enrolled.connection, channel)
 
     async def serve_own(self, channel: HubEnd) -> None:
@@ -198,24 +211,30 @@ class Listener:
         its enrollment was removed or made again, whether or not it is sending; until cancelled."""
         while True:
             await self._clock.sleep(period)
-            for held in list(self._open.values()):
-                match held.admission:
-                    case Enrolled(host=host, token=token):
-                        match self._enrolled(host):
-                            case UnreadEnrollment(why=why):
-                                await held.channel.close(
-                                    Closing(
-                                        CloseCode.INTERNAL_ERROR, f"the hub cannot read this host's enrollment: {why}"
-                                    )
-                                )
-                            case now if now != token:
-                                await held.channel.close(
-                                    Closing(CloseCode.UNENROLLED, "this host's enrollment was removed or made again")
-                                )
-                            case _:
-                                pass
-                    case Own():
-                        pass
+            for host in tuple(self._watching):
+                epoch, token = self._watching[host]
+                held = self._open.get(host)
+                closing = self._enrollment_end(host, token)
+                if closing is None:
+                    continue
+                if closing.code == CloseCode.UNENROLLED:
+                    self._reports.withdrawn(host, epoch)
+                    del self._watching[host]
+                elif held is None:
+                    with unit("host.enrollment", self._record, begun(self._clock)):
+                        annotate(host=host, epoch=epoch)
+                        fail(closing.reason)
+                if held is not None:
+                    await held.channel.close(closing)
+
+    def _enrollment_end(self, host: HostName, token: Token) -> Closing | None:
+        match self._enrolled(host):
+            case UnreadEnrollment(why=why):
+                return Closing(CloseCode.INTERNAL_ERROR, f"the hub cannot read this host's enrollment: {why}")
+            case now if now != token:
+                return Closing(CloseCode.UNENROLLED, "this host's enrollment was removed or made again")
+            case _:
+                return None
 
     async def close_all(self, closing: Closing) -> None:
         """End every connection with `closing`, as the hub ends, and any served from now on."""
@@ -226,7 +245,12 @@ class Listener:
     async def _serve(self, admission: Admission, connection: str, channel: HubEnd) -> None:
         host = admission.host
         self._accepted += 1
-        held = _Open(self._accepted, admission, channel)
+        held = _Open(self._accepted, channel)
+        if isinstance(admission, Enrolled):
+            watched = self._watching.get(host)
+            if watched is not None and watched[1] != admission.token:
+                self._reports.withdrawn(host, watched[0])
+            self._watching[host] = (held.epoch, admission.token)
         replaced = self._open.get(host)
         self._open[host] = held
         # [LAW:nothing-unseen] one event for each connection, open for as long as it is: the host, the id the host's own
@@ -275,7 +299,10 @@ class Listener:
                 closing = Closing(CloseCode.INVALID_FRAME_PAYLOAD_DATA, str(fault))
                 await channel.close(closing)
                 return closed_by(closing)
-            self._reports.reported(HostReport(host, HostOrder(epoch, n), self._clock.wall(), message))
+            report = HostReport(host, HostOrder(epoch, n), self._clock.wall(), message)
+            with unit("host.report", self._record, begun(self._clock)):
+                annotate(host=host, epoch=epoch, n=n, **_said(message))
+                self._reports.reported(report)
             count(reports=1)
             n += 1
         return frame
@@ -290,22 +317,6 @@ def _message(frame: str | bytes, first: bool) -> HostMessage:
             if first and not isinstance(message, HostSnapshot):
                 raise Rejected("a connection's first message is a snapshot")
             return message
-
-
-class RecordedReports:
-    """HostReports that holds nothing: each report is an event of its own, until the hub's registry takes them
-    (promptctl-devices-so9.roh). Each connection's end is on the Listener's own event of it."""
-
-    def __init__(self, record: Record, clock: Clock) -> None:
-        self._record = record
-        self._clock = clock
-
-    def reported(self, report: HostReport) -> None:
-        with unit("host.report", self._record, begun(self._clock)):
-            annotate(host=report.host, epoch=report.order.epoch, n=report.order.n, **_said(report.message))
-
-    def lost(self, host: HostName, epoch: int, closed: Closed) -> None:
-        pass
 
 
 def _said(message: HostMessage) -> dict[str, str | int | None]:

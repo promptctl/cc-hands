@@ -81,7 +81,8 @@ from hands.sessions.front import read_front
 from hands.sessions.hearing import Hearing, hear
 from hands.sessions.home import Home
 from hands.sessions.hostlink import serve_hosts
-from hands.sessions.hostlistener import Listener, RecordedReports
+from hands.sessions.hostlistener import Listener
+from hands.sessions.hostregistry import HostRegistry
 from hands.sessions.hostreport import CloseCode, Closing, failed
 from hands.sessions.liveness import SWEEP_SECONDS, sweep
 from hands.sessions.names import Names
@@ -405,7 +406,8 @@ async def run(
         run_start.heard(spool=home.spool)
         # [LAW:one-type-per-behavior] every host's sessions reach the hub through one Listener, the hub's own among them.
         this_host = own_host(socket.gethostname())
-        listener = Listener(this_host, enrolled(home), RecordedReports(record, clock), clock, record)
+        registry = HostRegistry()
+        listener = Listener(this_host, enrolled(home), registry, clock, record)
         try:
             identity = hub_identity(clock, home)
         except Rejected as error:

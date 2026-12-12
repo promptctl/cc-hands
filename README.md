@@ -545,7 +545,9 @@ hands unenroll studio                   # on the hub: end the host's access; a r
 The code admits the host until it is unenrolled, so keep it to yourself. The host trusts the hub's certificate alone,
 at any address it reaches the hub on, and the hub listens on port 47617. While the hub cannot be reached, each of the
 host's sessions says why in every hook, and `hands status` there says it too. A hub that was stopped is quiet, as
-hands off is. For now the hub records each host's reports in its log (`host.report`); it does not yet speak of them.
+hands off is. The hub keeps each host's latest session observations and the time it heard them.
+If a host disconnects, its observations become stale until it sends a new snapshot. Unenrolling a host removes its
+sessions from the hub's view. Each report is also recorded in the log (`host.report`).
 
 ## Prior art
 

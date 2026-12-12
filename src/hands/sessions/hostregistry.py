@@ -1,0 +1,122 @@
+"""The hub's view of what each session host last reported, retained across lost connections."""
+
+from dataclasses import dataclass
+from datetime import datetime
+
+from hands.core.session import SessionId
+from hands.sessions.hostlistener import HostOrder, HostReport
+from hands.sessions.hostreport import Closed, HostName, HostSession, HostSnapshot, SessionEnded, SessionUpdate
+
+
+@dataclass(frozen=True)
+class Observation:
+    session: HostSession
+    heard: datetime
+
+
+@dataclass(frozen=True)
+class Connected:
+    order: HostOrder
+    last_heard: datetime
+
+    @property
+    def epoch(self) -> int:
+        return self.order.epoch
+
+
+@dataclass(frozen=True)
+class Disconnected:
+    epoch: int
+    closed: Closed
+    last_heard: datetime | None
+
+
+@dataclass(frozen=True)
+class HostView:
+    """One host as of a read. A disconnected host can have reported nothing, or last reported an empty snapshot."""
+
+    host: HostName
+    connection: Connected | Disconnected
+    sessions: tuple[Observation, ...]
+
+
+@dataclass
+class _Host:
+    connection: Connected | Disconnected
+    sessions: dict[SessionId, Observation]
+
+
+@dataclass(frozen=True)
+class _Withdrawn:
+    """Only the high-water mark remains, so late callbacks cannot publish a revoked enrollment again."""
+
+    epoch: int
+
+
+class HostRegistry:
+    """The listener supplies reports in order within a connection, beginning with a complete snapshot."""
+
+    def __init__(self) -> None:
+        self._hosts: dict[HostName, _Host | _Withdrawn] = {}
+
+    def snapshot(self) -> tuple[HostView, ...]:
+        return tuple(
+            HostView(name, host.connection, tuple(host.sessions.values()))
+            for name, host in self._hosts.items()
+            if isinstance(host, _Host)
+        )
+
+    def reported(self, report: HostReport) -> None:
+        host = self._hosts.get(report.host)
+        match host:
+            case _Withdrawn(epoch=epoch) | _Host(connection=Disconnected(epoch=epoch)) if report.order.epoch <= epoch:
+                return
+            case _Host(connection=Connected(order=previous)) if report.order <= previous:
+                return
+            case _:
+                pass
+
+        current = Connected(report.order, report.heard)
+        if isinstance(report.message, HostSnapshot):
+            self._hosts[report.host] = _Host(
+                current,
+                {each.id: Observation(each, report.heard) for each in report.message.sessions},
+            )
+            return
+        # The listener admits deltas only after the connection's first snapshot.
+        if (
+            not isinstance(host, _Host)
+            or not isinstance(host.connection, Connected)
+            or host.connection.epoch != report.order.epoch
+        ):
+            raise ValueError("a session change requires a snapshot from its connection")
+        match report.message:
+            case SessionUpdate(session=session):
+                host.sessions[session.id] = Observation(session, report.heard)
+            case SessionEnded(session=ended):
+                _ = host.sessions.pop(ended, None)
+        host.connection = current
+
+    def lost(self, host: HostName, epoch: int, closed: Closed) -> None:
+        known = self._hosts.get(host)
+        match known:
+            case _Withdrawn(epoch=through) if epoch <= through:
+                return
+            case None | _Withdrawn():
+                self._hosts[host] = _Host(Disconnected(epoch, closed, None), {})
+            case _Host(connection=connection) if epoch > connection.epoch or (
+                epoch == connection.epoch and isinstance(connection, Connected)
+            ):
+                known.connection = Disconnected(epoch, closed, connection.last_heard)
+            case _:
+                pass
+
+    def withdrawn(self, host: HostName, epoch: int) -> None:
+        known = self._hosts.get(host)
+        match known:
+            case _Host(connection=connection) if connection.epoch > epoch:
+                return
+            case _Withdrawn(epoch=through) if through >= epoch:
+                return
+            case _:
+                self._hosts[host] = _Withdrawn(epoch)

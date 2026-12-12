@@ -79,10 +79,10 @@ from hands.sessions.hostlistener import (
     HostReport,
     Listener,
     Malformed,
-    RecordedReports,
     Unenrolled,
     Unread,
 )
+from hands.sessions.hostregistry import Connected, Disconnected, HostRegistry, HostView, Observation
 from hands.sessions.hostreport import (
     AtWork,
     CloseCode,
@@ -351,16 +351,23 @@ def test_only_a_hub_unreached_leaves_a_hook_undelivered() -> None:
 class Heard:
     """HostReports holding what the Listener handed it, in the hub's order, and waking whoever waits on it."""
 
+    registry: HostRegistry = field(default_factory=HostRegistry)
     reports: list[HostReport] = field(default_factory=list[HostReport])
     losses: list[tuple[HostName, int, Closed]] = field(default_factory=list[tuple[HostName, int, Closed]])
     _told: asyncio.Event = field(default_factory=asyncio.Event)
 
     def reported(self, report: HostReport) -> None:
+        self.registry.reported(report)
         self.reports.append(report)
         self._told.set()
 
     def lost(self, host: HostName, epoch: int, closed: Closed) -> None:
+        self.registry.lost(host, epoch, closed)
         self.losses.append((host, epoch, closed))
+        self._told.set()
+
+    def withdrawn(self, host: HostName, epoch: int) -> None:
+        self.registry.withdrawn(host, epoch)
         self._told.set()
 
     async def until(self, holds: Callable[[], bool]) -> None:
@@ -371,16 +378,12 @@ class Heard:
 
     def standing(self, host: HostName) -> dict[SessionId, HostSession]:
         """What the hub holds of `host`: its latest snapshot, and what came after it, in the hub's order."""
-        held: dict[SessionId, HostSession] = {}
-        for report in sorted((each for each in self.reports if each.host == host), key=lambda each: each.order):
-            match report.message:
-                case HostSnapshot(sessions=sessions):
-                    held = {each.id: each for each in sessions}
-                case SessionUpdate(session=session):
-                    held[session.id] = session
-                case SessionEnded(session=ended):
-                    del held[ended]
-        return held
+        return {
+            item.session.id: item.session
+            for view in self.registry.snapshot()
+            if view.host == host
+            for item in view.sessions
+        }
 
     def orders(self, host: HostName) -> list[HostOrder]:
         return [each.order for each in self.reports if each.host == host]
@@ -400,6 +403,9 @@ class Hub:
         self.serving: list[asyncio.Future[None]] = []
         # Whether anything answers at the hub's address: a hub that stopped answers nothing.
         self.up = True
+
+    def checking_enrollments(self) -> Coroutine[object, object, None]:
+        return self.listener.keep_admitting(PERIOD)
 
     def enroll(self, host: HostName) -> Token:
         return enroll(self.clock, self.home, host, HUB)
@@ -533,7 +539,7 @@ async def test_each_hosts_sessions_reach_the_hub_as_that_hosts_the_hubs_own_amon
     # Each started before its host connects: the first snapshot holds it.
     await a.started(FIRST, 1)
     await b.started(SECOND, 2)
-    await own.started(session_id(3), 3)
+    await own.started(FIRST, 1)
     async with running(
         hub,
         reporting(hub, a, A, hub.enroll(A)),
@@ -549,7 +555,7 @@ async def test_each_hosts_sessions_reach_the_hub_as_that_hosts_the_hubs_own_amon
         assert [(name, list(hub.heard.standing(name))) for name in (A, B, HUB)] == [
             (A, [FIRST]),
             (B, [SECOND]),
-            (HUB, [session_id(3)]),
+            (HUB, [FIRST]),
         ]
         assert hub.heard.standing(A)[FIRST].cwd == Path("/code/1")
         # One epoch for each connection, the hub's own among them, and each one's snapshot first.
@@ -915,7 +921,7 @@ async def test_a_host_unenrolled_while_connected_and_quiet_is_closed_within_a_pe
     clock = VirtualClock()
     hub = Hub(tmp_path / "hub", clock)
     a = peer(tmp_path / "a", clock)
-    async with running(hub, reporting(hub, a, A, hub.enroll(A)), hub.listener.keep_admitting(PERIOD)):
+    async with running(hub, reporting(hub, a, A, hub.enroll(A)), hub.checking_enrollments()):
         await hub.heard.until(lambda: hub.heard.orders(A) == [HostOrder(1, 0)])
         assert unenroll(hub.home, A)
         await clock.sleeping(PERIOD)
@@ -932,13 +938,51 @@ async def test_a_host_unenrolled_while_connected_and_quiet_is_closed_within_a_pe
         assert a.delivering.now == Unreached("the hub refused studio", clock.wall() - timedelta(seconds=1))
 
 
+@pytest.mark.parametrize("offline", [False, True], ids=["connected", "disconnected"])
+async def test_unenrolling_a_host_withdraws_its_sessions_and_refuses_its_old_connection(
+    tmp_path: Path,
+    offline: bool,
+) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    a = peer(tmp_path / "a", clock)
+    await a.started(FIRST, 1)
+    old_token = hub.enroll(A)
+    async with running(hub, reporting(hub, a, A, old_token), hub.checking_enrollments()):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        if offline:
+            hub.channels[A][0].drop("offline")
+            await hub.heard.until(lambda: bool(hub.heard.losses))
+            assert FIRST in hub.heard.standing(A)
+        assert unenroll(hub.home, A)
+        await clock.sleeping(PERIOD)
+        clock.advance(PERIOD)
+        await hub.heard.until(lambda: not hub.heard.registry.snapshot() and bool(hub.heard.losses))
+        [(host, epoch, closed)] = hub.heard.losses
+        assert (host, epoch) == (A, 1)
+        assert closed == (
+            dropped("offline")
+            if offline
+            else Closed(CloseCode.UNENROLLED, "this host's enrollment was removed or made again")
+        )
+        # The old credential cannot return, even after a new machine takes the same label.
+        new_token = hub.enroll(A)
+        assert isinstance(hub.listener.admits(A, bearer(old_token), CONNECTION), Unenrolled)
+        new = peer(tmp_path / "new", clock)
+        async with running(hub, reporting(hub, new, A, new_token)):
+            await hub.heard.until(lambda: len(hub.heard.orders(A)) == 2)
+            [view] = hub.heard.registry.snapshot()
+            assert view.sessions == ()
+            assert isinstance(view.connection, Connected)
+
+
 async def test_a_host_whose_enrollment_the_hub_cannot_read_is_closed_as_the_hubs_failure_saying_why(
     tmp_path: Path,
 ) -> None:
     clock = VirtualClock()
     hub = Hub(tmp_path / "hub", clock)
     a = peer(tmp_path / "a", clock)
-    async with running(hub, reporting(hub, a, A, hub.enroll(A)), hub.listener.keep_admitting(PERIOD)):
+    async with running(hub, reporting(hub, a, A, hub.enroll(A)), hub.checking_enrollments()):
         await hub.heard.until(lambda: hub.heard.orders(A) == [HostOrder(1, 0)])
         _ = (hub.home.hosts / "studio.token").write_bytes(b"\xff")
         await clock.sleeping(PERIOD)
@@ -1525,31 +1569,85 @@ def test_hands_join_on_a_home_whose_heartbeat_cannot_be_read_takes_none_for_runn
     assert read_joined(host) is not None
 
 
-def test_each_report_is_an_event_of_its_host_order_and_standings_never_where_a_session_works() -> None:
+def test_registry_keeps_observations_through_loss_and_reconciles_only_the_reconnecting_host() -> None:
+    registry = HostRegistry()
+    shared = HostSession(FIRST, Path("/code/project"), "project", AtWork())
+    second = replace(shared, id=SECOND)
+    snapshot = HostSnapshot((shared, second))
+    registry.reported(HostReport(HUB, HostOrder(1, 0), AT, snapshot))
+    registry.reported(HostReport(A, HostOrder(2, 0), AT, snapshot))
+    original = registry.snapshot()
+    local, other = original
+    assert (local.host, other.host) == (HUB, A)
+    assert local.sessions == other.sessions == (Observation(shared, AT), Observation(second, AT))
+
+    waiting = replace(shared, standing=HeldDialog("question", RequestId("q")))
+    registry.reported(HostReport(A, HostOrder(2, 1), LATER, SessionUpdate(waiting)))
+    registry.lost(A, 2, dropped("offline"))
+    assert registry.snapshot() == (
+        local,
+        HostView(A, Disconnected(2, dropped("offline"), LATER), (Observation(waiting, LATER), Observation(second, AT))),
+    )
+    for sequence in (0, 1):
+        registry.reported(HostReport(A, HostOrder(3, sequence), LATER, HostSnapshot((waiting,))))
+    registry.reported(HostReport(A, HostOrder(2, 99), LATER, SessionEnded(FIRST)))
+    registry.lost(A, 2, dropped("late close"))
+    registry.reported(HostReport(A, HostOrder(3, 1), LATER, SessionEnded(FIRST)))
+    assert registry.snapshot() == (
+        local,
+        HostView(A, Connected(HostOrder(3, 1), LATER), (Observation(waiting, LATER),)),
+    )
+    assert original[1].sessions == (Observation(shared, AT), Observation(second, AT))
+
+    registry.reported(HostReport(A, HostOrder(3, 2), LATER, SessionEnded(FIRST)))
+    registry.lost(A, 3, dropped("offline again"))
+    assert registry.snapshot()[1] == HostView(A, Disconnected(3, dropped("offline again"), LATER), ())
+
+
+def test_losing_a_connection_before_its_snapshot_seals_the_epoch_without_advancing_last_heard() -> None:
+    registry = HostRegistry()
+    lost = dropped("no frames")
+    registry.lost(B, 1, lost)
+    registry.reported(HostReport(A, HostOrder(2, 0), AT, HostSnapshot(())))
+    registry.lost(A, 3, lost)
+    session = HostSession(FIRST, Path("/code/project"), None, AtWork())
+    for epoch in (2, 3):
+        registry.reported(HostReport(A, HostOrder(epoch, 1), LATER, SessionUpdate(session)))
+        registry.lost(A, epoch, dropped("late close"))
+    assert registry.snapshot() == (
+        HostView(B, Disconnected(1, lost, None), ()),
+        HostView(A, Disconnected(3, lost, AT), ()),
+    )
+    registry.reported(HostReport(A, HostOrder(4, 0), LATER, HostSnapshot((session,))))
+    assert registry.snapshot()[1] == HostView(A, Connected(HostOrder(4, 0), LATER), (Observation(session, LATER),))
+
+
+async def test_each_report_is_an_event_of_its_host_order_and_standings_never_where_a_session_works() -> None:
     entries: list[Entry] = []
-    reports = RecordedReports(entries.append, VirtualClock())
+    listener = Listener(HUB, lambda _: TOKEN, HostRegistry(), VirtualClock(), entries.append)
+    channel = InProcess()
     at_work = HostSession(FIRST, Path("/code/private"), "named", AtWork())
-    for n, message in enumerate(
-        (
-            HostSnapshot((at_work, HostSession(SECOND, Path("/code/elsewhere"), None, AtRest()))),
-            SessionUpdate(at_work),
-            SessionEnded(FIRST),
-        )
+    for message in (
+        HostSnapshot((at_work, HostSession(SECOND, Path("/code/elsewhere"), None, AtRest()))),
+        SessionUpdate(at_work),
+        SessionEnded(FIRST),
     ):
-        reports.reported(HostReport(A, HostOrder(2, n), AT, message))
+        await channel.host.send(encoded(message))
+    channel.drop("finished")
+    await listener.serve(enrolled_as(CONNECTION), channel.hub)
     said = [dict(each.facts) for each in events(entries) if each.event == "host.report"]
     assert said == [
         {
             "host": A,
-            "epoch": 2,
+            "epoch": 1,
             "n": 0,
             "kind": "snapshot",
             "sessions": 2,
             "standing.at-work": 1,
             "standing.at-rest": 1,
         },
-        {"host": A, "epoch": 2, "n": 1, "kind": "update", "session": FIRST, "standing": "at-work"},
-        {"host": A, "epoch": 2, "n": 2, "kind": "ended", "session": FIRST},
+        {"host": A, "epoch": 1, "n": 1, "kind": "update", "session": FIRST, "standing": "at-work"},
+        {"host": A, "epoch": 1, "n": 2, "kind": "ended", "session": FIRST},
     ]
 
 
