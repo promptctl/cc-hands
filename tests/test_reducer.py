@@ -585,14 +585,18 @@ def test_a_compacted_session_is_kept_whole_under_its_new_membership(before: Sess
     """Compaction starts a session again in the middle of what it was doing, in the same process, whose status file it
     goes on writing: a report, a turn, or a told turn dropped here would not come again."""
     moved = replace(ONE, pid=7777)
-    assert reduce(registry(before), Joined(moved, "compact")) == (registry(replace(before, membership=moved)), [])
+    assert reduce(registry(before), Joined(ONE, "compact")) == (registry(before), [])
+    assert reduce(registry(before), Joined(moved, "compact")) == (
+        registry(replace(before, membership=moved, generation=1)),
+        [],
+    )
 
 
 @pytest.mark.parametrize("before", [*[holding(state, Opened(TURN)) for state in LIVE], GONE])
 @pytest.mark.parametrize("source", ["startup", "resume", "clear"])
 def test_any_start_but_compaction_waits_for_its_status_to_be_read(before: Registry, source: StartSource) -> None:
     # a session resumed after a crash never sent the Stop or SessionEnd the registry is still waiting for
-    assert reduce(before, Joined(ONE, source))[0] == holding(Unreported())
+    assert reduce(before, Joined(ONE, source))[0] == registry(Session(ONE, Unreported(), mode=None, generation=1))
 
 
 def test_a_fork_joins_as_a_new_session_beside_the_one_it_was_forked_from() -> None:
@@ -612,7 +616,7 @@ def test_a_branch_ends_its_parent_quietly_and_joins_the_fork_in_the_same_process
 
 
 def test_an_ended_session_compacting_waits_for_its_status_to_be_read() -> None:
-    assert reduce(GONE, Joined(ONE, "compact")) == (holding(Unreported()), [])
+    assert reduce(GONE, Joined(ONE, "compact")) == (registry(Session(ONE, Unreported(), mode=None, generation=1)), [])
 
 
 @pytest.mark.parametrize("event", SESSION_EVENTS)
