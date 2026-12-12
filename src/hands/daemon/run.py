@@ -114,6 +114,7 @@ from hands.voice.conversation import cue_receipt, record_turns
 from hands.voice.cues import RECEIVED, WORKING, IdleCues, cues
 from hands.voice.deskdriver import loaded
 from hands.voice.devices import follow_devices
+from hands.voice.directed import DirectedActions
 from hands.voice.floor import Floor
 from hands.voice.floorcontrol import FloorControl, Move
 from hands.voice.gallerypage import Gallery
@@ -275,6 +276,7 @@ async def mind(
     when_gone: Callable[[ClientCall], asyncio.Future[None]] | None = None,
     call_spans: CallSpans | None = None,
     client_front: Callable[[ClientCall], InFront] | None = None,
+    directed: DirectedActions | None = None,
 ) -> AsyncGenerator[Mind]:
     """The model for the whole conversation: the brain's process, started by `start_brain`, the MCP server it reaches hands
     through, the stage that speaks for it from the wire, the keeper of its context, and what answers hands' side questions.
@@ -334,6 +336,7 @@ async def mind(
             clock,
             when_gone,
             client_front,
+            directed,
         )
         keeper = Keeper(clock, partial(asides.ask, AsideKind.LINE, within=LINE_TIME), store, EVERY, record)
         with wire.joined(Kept(stage, keeper, asides, brain, usage)):
@@ -483,7 +486,7 @@ async def run(
             # (`configured`), so the hub's own host's first snapshot holds them all.
             reporting = asyncio.create_task(
                 until_told(
-                    report_own(listener, Reporter(sessions, changed, clock, SWEEP_SECONDS)),
+                    report_own(listener, Reporter(sessions, changed, clock, SWEEP_SECONDS), clock.uuid()),
                     stop,
                     "the hub's own host's reports",
                 ),
@@ -499,13 +502,24 @@ async def run(
             voice_choices = voices.Voices(
                 home, player.lines, voices.fetched, Library(clock), config.voice, SampleLines(home, read.settings)
             )
+            selections = ConversationSelections(
+                lambda: call_spans.reply_address().destination, floor_control.when_gone, call_spans.on_readback
+            )
+            directed = DirectedActions(
+                call_spans.reply_address,
+                floor_control.when_gone,
+                selections.for_destination,
+                call_spans.on_readback,
+                registry,
+                selected,
+                listener,
+                clock,
+            )
             tools = acts(
                 sessions,
                 registry.snapshot,
                 selected,
-                ConversationSelections(
-                    lambda: call_spans.reply_address().destination, floor_control.when_gone, call_spans.on_readback
-                ).current,
+                selections.current,
                 terminals,
                 processes,
                 children,
@@ -521,6 +535,7 @@ async def run(
                 Catalogue(credentials(environment), clock),
                 environment,
                 record,
+                directed,
             )
             # The page's own reads and choices, each the one its tool makes: the same chooser, listening mode, key, model, and speaker.
             # [LAW:single-enforcer] one owner of a switch under way, whether the user asks by voice or on the page.
@@ -559,6 +574,7 @@ async def run(
                 when_gone=floor_control.when_gone,
                 call_spans=call_spans,
                 client_front=client_views.front,
+                directed=directed,
             ) as minded:
                 # What Whisper is prompted with, read as each clip is transcribed.
                 vocabulary = Vocabulary(sessions, children, home, environment, record)
@@ -649,10 +665,10 @@ async def hosts_told(
     return False
 
 
-async def report_own(listener: Listener, reporter: Reporter) -> None:
+async def report_own(listener: Listener, reporter: Reporter, action_scope: str | None = None) -> None:
     """The hub's own host reporting to the Listener in this process, as any host does over the network, until the hub
     ends the connection; whichever of the two raises ends the other."""
-    connection = InProcess()
+    connection = InProcess(action_scope=action_scope)
     async with asyncio.TaskGroup() as both:
         _ = both.create_task(listener.serve_own(connection.hub))
         _ = both.create_task(reporter.report(connection.host))

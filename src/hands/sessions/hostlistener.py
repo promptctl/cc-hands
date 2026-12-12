@@ -17,8 +17,9 @@ from typing import NewType, Protocol
 from hands.clock import Clock
 from hands.core.bearer import bears
 from hands.core.session import SessionId
+from hands.sessions import hostaction
 from hands.sessions.audit import Record
-from hands.sessions.channel import Ended, HubEnd, SendsRequests
+from hands.sessions.channel import Directed, Ended, HubEnd, SendsRequests
 from hands.sessions.enrollment import CONNECTION_HEADER, Enrollment, NotEnrolled, Token, UnreadEnrollment
 from hands.sessions.hostdetail import MAX_READS, Detail, HostBusy, ReadRequest, answer_from
 from hands.sessions.hostreport import (
@@ -124,13 +125,19 @@ class Unread:
 Refusal = Malformed | Unenrolled | Unread
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Open:
     epoch: int
     channel: HubEnd
     pending: dict[ReadRequest, asyncio.Future[Detail | HostBusy | None]] = field(default_factory=dict)
 
-    def end_reads(self) -> None:
+    issued: int = 0
+    actions: dict[tuple[str, int, SessionId], asyncio.Future[hostaction.Outcome | None]] = field(default_factory=dict)
+
+    def end_requests(self) -> None:
+        for receipt in self.actions.values():
+            if not receipt.done():
+                receipt.set_result(None)
         for answer in self.pending.values():
             if not answer.done():
                 answer.set_result(None)
@@ -255,6 +262,37 @@ class Listener:
             return Unavailable("This host is still serving earlier detail reads. Try again shortly.")
         return detail if detail is not None else Unavailable("The connection ended during the read.")
 
+    async def act_at(
+        self, host: HostName, session: SessionId, epoch: int, operation: hostaction.Operation, membership: str
+    ) -> hostaction.Outcome:
+        """Issue once on the connection the person authorized, and report what is known about the effect."""
+        held = self._open.get(host)
+        if held is None or held.epoch != epoch or self._ending is not None or not self.admitted_at(host, epoch):
+            return hostaction.Outcome("unwritten", "The authorized host connection is no longer available.")
+        channel = held.channel
+        if not isinstance(channel, SendsRequests) or not isinstance(channel, Directed) or not channel.action_scope:
+            return hostaction.Outcome("unwritten", "This host does not support directed actions.")
+        if len(held.actions) >= hostaction.MAX_ACTIONS:
+            return hostaction.Outcome("unwritten", "This host is already handling its maximum number of actions.")
+        held.issued += 1
+        action = hostaction.Action(channel.action_scope, held.issued, session, operation, membership)
+        key = action.connection, action.number, action.session
+        receipt: asyncio.Future[hostaction.Outcome | None] = asyncio.get_running_loop().create_future()
+        held.actions[key] = receipt
+        try:
+            async with self._clock.timeout(10.0):
+                await channel.request(action.frame())
+                result = await receipt
+                if result is not None:
+                    return result
+        except Ended:
+            return hostaction.Outcome("unwritten", "The connection had already ended before dispatch.")
+        except (TimeoutError, ConnectionError):
+            pass
+        finally:
+            del held.actions[key]
+        return hostaction.Outcome("possibly_written", "No receipt arrived. The action may have taken effect.")
+
     async def keep_admitting(self, period: float) -> None:
         """Close each connection whose host is no longer enrolled on the token it was admitted on, a period at most after
         its enrollment was removed or made again, whether or not it is sending; until cancelled."""
@@ -289,7 +327,7 @@ class Listener:
         """End every connection with `closing`, as the hub ends, and any served from now on."""
         self._ending = closing
         for held in list(self._open.values()):
-            held.end_reads()
+            held.end_requests()
             await held.channel.close(closing)
 
     async def _serve(self, admission: Admission, connection: str, channel: HubEnd) -> None:
@@ -313,7 +351,7 @@ class Listener:
                 if replaced is not None:
                     # A host makes one connection at a time: an earlier one still open is one it already gave up on.
                     annotate(replaced=replaced.epoch)
-                    replaced.end_reads()
+                    replaced.end_requests()
                     await replaced.channel.close(
                         Closing(CloseCode.REPLACED, "a later connection from this host replaced this one")
                     )
@@ -333,7 +371,7 @@ class Listener:
                 closed = closed_by(closing)
                 raise
             finally:
-                held.end_reads()
+                held.end_requests()
                 if self._open.get(host) is held:
                     del self._open[host]
                 annotate(closed=closed)
@@ -358,6 +396,18 @@ class Listener:
                     answer = held.pending.get(request)
                     if answer is not None and not answer.done():
                         answer.set_result(result)
+                    continue
+                if (
+                    fields.text("kind") == "action_receipt"
+                    and n > 0
+                    and isinstance(channel, Directed)
+                    and channel.action_scope
+                ):
+                    key = hostaction.identity(fields)
+                    outcome = hostaction.outcome_from(fields)
+                    receipt = held.actions.get(key)
+                    if receipt is not None and not receipt.done():
+                        receipt.set_result(outcome)
                     continue
                 message = report_from(fields)
                 if n == 0 and not isinstance(message, HostSnapshot):

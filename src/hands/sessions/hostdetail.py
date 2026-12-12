@@ -4,13 +4,13 @@ import json
 import re
 from asyncio import to_thread
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from loguru import logger
 
 from hands.core.dialog import asks
-from hands.core.session import Held, Session, SessionId
+from hands.core.session import Held, Permission, RequestId, Session, SessionId
 from hands.core.standing import AtDialog, spoken, standing_of
 from hands.core.summaries import bounded
 from hands.core.turn import Budget, Said, describe
@@ -25,10 +25,13 @@ DETAIL_KINDS: tuple[DetailKind, ...] = ("dialog", "update", "standing", "gone")
 class Detail:
     kind: DetailKind
     text: str
+    permission_request: RequestId | None = None
+    membership: str | None = None
 
 
 # Each link serves a bounded number of reads alongside its standing reports.
 MAX_READS = 8
+_MAX_DETAIL_CHARS = 64000
 # A detail read returns one transcript event. Keep enough of its input and outcome to explain it.
 _DETAIL = Budget(opening=1200, said=1200, input=500, result=1200, steps=1, files=0, commits=0, changes=0)
 
@@ -62,7 +65,16 @@ class ReadRequest:
                 **(
                     {"result": "busy"}
                     if isinstance(detail, HostBusy)
-                    else {"result": detail.kind, "text": bounded(detail.text, 64000)}
+                    else {
+                        "result": detail.kind,
+                        "text": bounded(detail.text, _MAX_DETAIL_CHARS),
+                        **({"membership": detail.membership} if detail.membership is not None else {}),
+                        **(
+                            {"permission_request": detail.permission_request}
+                            if detail.permission_request is not None and len(detail.text) <= _MAX_DETAIL_CHARS
+                            else {}
+                        ),
+                    }
                 ),
             }
         )
@@ -80,7 +92,15 @@ def answer_from(fields: Payload) -> tuple[ReadRequest, Detail | HostBusy]:
     if fields.text("result") == "busy":
         return request, HostBusy()
     kind = one_of(fields.text("result"), DETAIL_KINDS, "detail kind")
-    return request, Detail(kind, fields.text("text"))
+    permission = fields.optional_text("permission_request")
+    if permission is not None and (kind != "dialog" or not permission):
+        raise Rejected("only a held permission dialog can carry its request ID")
+    return request, Detail(
+        kind,
+        fields.text("text"),
+        RequestId(permission) if permission is not None else None,
+        fields.optional_text("membership"),
+    )
 
 
 async def read_detail(find: Callable[[SessionId], Session | None], session_id: SessionId) -> Detail:
@@ -90,7 +110,7 @@ async def read_detail(find: Callable[[SessionId], Session | None], session_id: S
         return Detail("gone", "This session is no longer on this host.")
     standing = standing_of(session)
     if isinstance(standing, AtDialog):
-        return _dialog(standing)
+        return replace(_dialog(standing), membership=str(session.generation))
 
     try:
         reading = await to_thread(read_transcript, session.membership.transcript)
@@ -109,17 +129,25 @@ async def read_detail(find: Callable[[SessionId], Session | None], session_id: S
             break
 
     now = find(session_id)
-    if now is None or now.membership != session.membership:
+    if now is None or now.generation != session.generation or now.membership != session.membership:
         return Detail("gone", "The session that was asked about is no longer on this host.")
     standing = standing_of(now)
     if isinstance(standing, AtDialog):
-        return _dialog(standing)
+        return replace(_dialog(standing), membership=str(session.generation))
     if latest is not None:
-        return Detail("update", latest)
-    return Detail("standing", f"The session is {spoken(standing)}. No transcript update is available.")
+        return Detail("update", latest, membership=str(session.generation))
+    return Detail(
+        "standing",
+        f"The session is {spoken(standing)}. No transcript update is available.",
+        membership=str(session.generation),
+    )
 
 
 def _dialog(standing: AtDialog) -> Detail:
     if isinstance(standing.by, Held):
-        return Detail("dialog", f"The session {asks(standing.by.on)}")
+        return Detail(
+            "dialog",
+            f"The session {asks(standing.by.on, whole_permission=True)}",
+            standing.by.request if isinstance(standing.by.on, Permission) else None,
+        )
     return Detail("standing", f"The session is {spoken(standing)}. Its dialog text is unavailable.")

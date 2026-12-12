@@ -57,6 +57,8 @@ def _spoken_choices(choices: tuple[Choice, ...]) -> tuple[Choice, ...]:
 @dataclass(frozen=True)
 class Picked:
     ref: SessionRef
+    choice: Choice | None = None
+    observed: tuple[str, str] | None = None
 
 
 class Selection:
@@ -66,6 +68,10 @@ class Selection:
         self._offered: tuple[Choice, ...] = ()
         self._clarifying: tuple[Choice, ...] = ()
         self._selected: Picked | None = None
+
+    @property
+    def chosen(self) -> Picked | None:
+        return None if self._clarifying else self._selected
 
     def present(self, shown: Overview, hosts: tuple[HostView, ...], include_quiet: bool) -> Result:
         sessions = {(host.host, item.session.id): item.session for host in hosts for item in host.sessions}
@@ -107,11 +113,24 @@ class Selection:
         self._issued += 1
         return self._issued
 
-    def select(self, ref: SessionRef) -> Picked:
+    def select(self, ref: SessionRef, choice: Choice | None = None) -> Picked:
         self._clarification_at = self._next()
         self._clarifying = ()
-        self._selected = Picked(ref)
+        self._selected = Picked(ref, choice)
         return self._selected
+
+    def observed(self, picked: Picked, detail: Result) -> Result:
+        membership, generation = detail.get("membership"), detail.get("host_membership")
+        if (
+            self._selected is picked
+            and picked.observed is None
+            and isinstance(membership, str)
+            and isinstance(generation, str)
+            and (picked.choice is None or picked.choice.row["membership"] == membership)
+        ):
+            # A view can follow an id across a restart. A selection used to write stays bound to its first read.
+            self._selected = replace(picked, observed=(membership, generation))
+        return detail
 
     def choose(self, which: Which, name: str, host: str, position: int) -> Picked | Result:
         if which == "selected":
@@ -136,7 +155,7 @@ class Selection:
         if len(choices) > 1:
             self._selected = None
             return self._question(choices)
-        return self.select(choices[0].row["ref"])
+        return self.select(choices[0].row["ref"], choices[0])
 
     def _question(self, choices: tuple[Choice, ...]) -> Result:
         if len(choices) <= 3:
@@ -174,7 +193,9 @@ class ConversationSelections:
         self._remote: tuple[asyncio.Future[None], Selection] | None = None
 
     def current(self) -> Selection | None:
-        destination = self._destination()
+        return self.for_destination(self._destination())
+
+    def for_destination(self, destination: ReplyTo | None) -> Selection | None:
         if destination == "desk":
             return self._desk
         if not isinstance(destination, ClientCall):
@@ -227,7 +248,7 @@ def follow_session_tool(read: ReadDetail, current: Callable[[], Selection | None
             return {"error": "This request has no active desk or call conversation."}
         choice = selection.choose(which, name, host, position)
         if isinstance(choice, Picked):
-            return await read(choice.ref)
+            return selection.observed(choice, await read(choice.ref))
         return choice
 
     body: Body[Result] = follow_session
@@ -245,7 +266,8 @@ def session_detail_tool(read: ReadDetail, current: Callable[[], Selection | None
         except Rejected as error:
             return {"error": str(error)}
         if (selection := current()) is not None:
-            _ = selection.select(ref)
+            picked = selection.select(ref)
+            return selection.observed(picked, await read(ref))
         return await read(ref)
 
     body: Body[Result] = session_detail

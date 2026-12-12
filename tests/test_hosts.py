@@ -22,13 +22,14 @@ from aiohttp.test_utils import make_mocked_request
 from conftest import FILED_AT, new_sessions
 from fakeparties import main_on_fakes
 from fakeprocesses import Running, processes
+from faketerminals import FakeFritters, FakeTerminals
 from hosthub import HUB, PERIOD, Heard, Hub
 from spooled import Waiting
 
 from hands.core.bearer import bearer
-from hands.core.effects import Allow
+from hands.core.effects import Allow, Deny, HookReply
 from hands.core.events import Joined as SessionJoined
-from hands.core.events import PermissionRequested
+from hands.core.events import Located, PermissionRequested
 from hands.core.session import Membership, Permission, RequestId, SessionId
 from hands.core.standing import AtRest, Delegating, NotReported, ShellRunning, UnknownStatus
 from hands.core.status import UnknownReason
@@ -37,7 +38,7 @@ from hands.daemon.hostrun import UNJOINED, Unstarted, host_here, resumed
 from hands.daemon.restart import RESTART_SIGNAL
 from hands.daemon.run import hosts_told, report_own, until_told
 from hands.daemon.starting import CannotStart, Failing, QuitKey, SettingsEdited, Stop
-from hands.sessions import audit, heartbeat, spool
+from hands.sessions import audit, heartbeat, hostaction, spool
 from hands.sessions.audit import Entry
 from hands.sessions.channel import Ended, HostEnd, Incoming, InProcess
 from hands.sessions.delivery import (
@@ -521,7 +522,11 @@ async def test_phone_and_voice_read_the_selected_hosts_session_with_the_same_id_
         )
         await hub.heard.until(lambda: isinstance(hub.heard.standing(A)[FIRST].standing, HeldDialog))
         selected = await voice.body(host=A, session_id=FIRST)
-        assert selected["kind"] == "dialog" and "rm -r build" in str(selected["text"])
+        assert selected["kind"] == "dialog"
+        assert "rm -r build" in str(selected["text"])
+        assert selected["permission_request"] == "a"
+        assert selected["host_epoch"] == hub.heard.orders(A)[-1].epoch
+        assert "permission_request" not in desk_result
         for auth, status in (("", 401), ("Bearer key", 200)):
             req = make_mocked_request(
                 "GET", f"/sessions/detail?host={A}&session_id={FIRST}", headers={"Authorization": auth}, app=page
@@ -543,6 +548,137 @@ async def test_phone_and_voice_read_the_selected_hosts_session_with_the_same_id_
         assert stale["kind"] == "stale" and stale["observed_at"] == clock.wall().isoformat()
         assert unenroll(hub.home, A)
         assert (await read(session_ref(A, FIRST)))["kind"] == "absent"
+
+
+async def test_a_directed_permission_answers_only_the_observed_request_on_its_own_host(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    route: hostaction.DirectsActions = hub.listener
+    desk, studio = peer(tmp_path / "desk", clock), peer(tmp_path / "studio", clock)
+    request = RequestId("same-hook-id")
+
+    def hold(host: Peer, request: RequestId) -> asyncio.Future[HookReply]:
+        return host.sessions.hold(PermissionRequested(FIRST, 0.0, request, Permission("Bash", TOOL_INPUT), None))
+
+    for host in (desk, studio):
+        await host.started(FIRST, 1)
+    local, remote = hold(desk, request), hold(studio, request)
+    own: Coroutine[object, object, None] = report_own(hub.listener, desk.reporter, clock.uuid())
+    async with running(hub, own, reporting(hub, studio, A, hub.enroll(A))):
+        await hub.heard.until(lambda: all(FIRST in hub.heard.standing(name) for name in (HUB, A)))
+        epoch = hub.heard.orders(A)[0].epoch
+        decision = Deny("Leave this build in place.")
+        operation = hostaction.AnswerPermission(request, decision)
+        selected = await selected_reader(hub.heard.registry, hub.listener, clock)(session_ref(A, FIRST))
+        member = selected["host_membership"]
+        assert isinstance(member, str)
+        assert (await route.act_at(A, FIRST, epoch, operation, member)).status == "answered"
+        assert await remote == decision
+        assert not local.done()
+        replacement = hold(studio, RequestId("new-hook"))
+        assert (await route.act_at(A, FIRST, epoch, operation, member)).status == "unwritten"
+        assert not replacement.done()
+        assert not local.done()
+        assert unenroll(hub.home, A)
+        new = hostaction.AnswerPermission(RequestId("new-hook"), Allow())
+        assert (await route.act_at(A, FIRST, epoch, new, member)).status == "unwritten"
+        assert not replacement.done()
+
+
+async def test_a_restart_with_the_same_session_id_pid_and_hook_id_cannot_receive_an_earlier_answer(
+    tmp_path: Path,
+) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    studio = peer(tmp_path / "studio", clock)
+    member = studio.joined(FIRST, 1)
+    await studio.sessions.apply(SessionJoined(member, "startup"))
+    request = RequestId("same hook")
+    wait = PermissionRequested(FIRST, 0.0, request, Permission("Bash", TOOL_INPUT), None)
+    first = studio.sessions.hold(wait)
+    route: hostaction.DirectsActions = hub.listener
+    read = selected_reader(hub.heard.registry, hub.listener, clock)
+    async with running(hub, reporting(hub, studio, A, hub.enroll(A))):
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        shown = await read(session_ref(A, FIRST))
+        original = shown["host_membership"]
+        assert isinstance(original, str)
+        await studio.sessions.apply(Located(replace(member)))
+        assert (await read(session_ref(A, FIRST)))["host_membership"] == original
+        await studio.sessions.apply(SessionJoined(replace(member), "resume"))
+        assert first.done()
+        replacement = studio.sessions.hold(wait)
+        operation = hostaction.AnswerPermission(request, Allow())
+        epoch = hub.heard.orders(A)[0].epoch
+        assert (await route.act_at(A, FIRST, epoch, operation, original)).status == "unwritten"
+        assert not replacement.done()
+        current = (await read(session_ref(A, FIRST)))["host_membership"]
+        assert isinstance(current, str)
+        assert current != original
+        assert (await route.act_at(A, FIRST, epoch, operation, current)).status == "answered"
+        assert await replacement == Allow()
+
+
+async def test_duplicate_and_expired_receipts_never_repeat_the_host_action() -> None:
+    started: list[int] = []
+    release = asyncio.Event()
+
+    async def write(action: hostaction.Action) -> hostaction.Outcome:
+        started.append(action.number)
+        await release.wait()
+        return hostaction.Outcome("written", "The host wrote Escape.")
+
+    perform: Callable[[hostaction.Action], Coroutine[object, object, hostaction.Outcome]] = write
+    owner = hostaction.ReceivedActions(CONNECTION, perform)
+    first = hostaction.Action(CONNECTION, 1, FIRST, hostaction.PressEscape(), "member")
+    async with asyncio.TaskGroup() as group:
+        pending = owner.receive(first, group)
+        assert owner.receive(first, group) is pending
+        assert (await owner.receive(replace(first, session=SECOND), group)).status == "unwritten"
+        release.set()
+        assert (await pending).status == "written"
+        assert owner.receive(first, group) is pending
+        for n in range(2, hostaction.MAX_ACTIONS + 2):
+            assert (await owner.receive(replace(first, number=n), group)).status == "written"
+        assert (await owner.receive(first, group)).status == "possibly_written"
+        assert (await owner.receive(replace(first, connection="old"), group)).status == "possibly_written"
+        assert started == list(range(1, hostaction.MAX_ACTIONS + 2))
+
+
+async def test_a_missing_action_receipt_is_uncertain_and_never_replayed_on_reconnect(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    route: hostaction.DirectsActions = hub.listener
+    token = hub.enroll(A)
+    channel = InProcess(action_scope=CONNECTION)
+    admitted = hub.listener.admits(A, bearer(token), CONNECTION)
+    assert isinstance(admitted, Enrolled)
+    requests: asyncio.Queue[str] = asyncio.Queue()
+    operation = hostaction.PressEscape()
+    member = "original"
+    incoming: Incoming[str] = requests
+    host: HostEnd = channel.host
+
+    def serve(link: InProcess) -> Coroutine[object, object, None]:
+        return hub.listener.serve(admitted, link.hub)
+
+    async with running(hub, serve(channel), host.ended(requests.put_nowait)):
+        await channel.host.send(encoded(HostSnapshot(())))
+        await hub.heard.until(lambda: len(hub.heard.reports) == 1)
+        epoch = hub.heard.orders(A)[0].epoch
+        issued: Awaitable[hostaction.Outcome] = route.act_at(A, FIRST, epoch, operation, member)
+        pending = asyncio.ensure_future(issued)
+        dispatched = hostaction.Action.parse(Payload.parse((await incoming.get()).encode()))
+        assert (dispatched.session, dispatched.connection, dispatched.operation) == (FIRST, CONNECTION, operation)
+        channel.drop("lost after receiving the key")
+        assert (await pending).status == "possibly_written"
+        replacement = InProcess()
+        async with running(hub, serve(replacement)):
+            await replacement.host.send(encoded(HostSnapshot(())))
+            await hub.heard.until(lambda: len(hub.heard.reports) == 2)
+            assert (await route.act_at(A, FIRST, epoch, operation, member)).status == "unwritten"
+            legacy_epoch = hub.heard.orders(A)[-1].epoch
+            assert (await route.act_at(A, FIRST, legacy_epoch, operation, member)).status == "unwritten"
 
 
 async def test_a_retry_while_timed_out_reads_still_run_leaves_the_host_reporting(tmp_path: Path) -> None:
@@ -1840,12 +1976,14 @@ def test_hands_host_on_a_home_that_joined_no_hub_or_one_it_cannot_read_does_not_
     clock = VirtualClock(AT)
     home = Home(tmp_path)
     heart = heartbeat.Heart(home.status, 4242, AT, heartbeat.HEARTBEAT, lambda: None, clock)
-    assert host_here(clock, processes(), home, heart, lambda _: None) == Unstarted(UNJOINED)
+    assert host_here(clock, processes(), home, heart, lambda _: None, FakeTerminals(), FakeFritters(), {}) == Unstarted(
+        UNJOINED
+    )
     assert not home.status.exists()
     # What a last agent said of its hub is kept through a start that cannot read which hub this home joined.
     heartbeat.write(home.status, host_beat("stopped", HubStopped(AT)))
     _ = home.hub.write_text("{")
-    match host_here(clock, processes(), home, heart, lambda _: None):
+    match host_here(clock, processes(), home, heart, lambda _: None, FakeTerminals(), FakeFritters(), {}):
         case Unstarted(why=why):
             assert str(home.hub) in why
         case other:
@@ -1858,7 +1996,9 @@ def test_hands_host_on_a_home_that_joined_no_hub_or_one_it_cannot_read_does_not_
     # One that cannot be read at all is refused as one that does not parse is.
     home.hub.unlink()
     home.hub.mkdir()
-    assert isinstance(host_here(clock, processes(), home, heart, lambda _: None), Unstarted)
+    assert isinstance(
+        host_here(clock, processes(), home, heart, lambda _: None, FakeTerminals(), FakeFritters(), {}), Unstarted
+    )
     assert f"{home.hub} cannot be read" in heartbeat.describe(heartbeat.look(processes(), home.status, AT), AT)
 
 

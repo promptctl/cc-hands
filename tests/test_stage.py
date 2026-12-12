@@ -8,7 +8,8 @@ set up on purpose, not waited for.
 import asyncio
 import itertools
 import json
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +17,8 @@ from typing import Any, Literal
 
 import pytest
 from conftest import patiently, running, settled
+from faketerminals import PASTE_END, PASTE_START, FakeFritters, FakePane, FakeServer, FakeTerminals
+from hosthub import HUB, Hub
 from pipecat.frames.frames import (
     ErrorFrame,
     InterruptionFrame,
@@ -30,6 +33,9 @@ from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.utils.errors import ErrorCategory
 from spoken import Received, Spoken
+from test_hosts import FIRST, A
+from test_hosts import peer as session_peer
+from test_hosts import running as host_connections
 from test_narrator import heard as unasked
 
 from hands.brain import stage
@@ -65,13 +71,15 @@ from hands.brain.stage import (
 from hands.core import place
 from hands.core.attention import Attention
 from hands.core.brainwork import AlreadyEnded, Idle, NotWorking, Running, Stopping, Working
-from hands.core.effects import Allow, Deny
+from hands.core.effects import Allow, Deny, Input, Type
 from hands.core.events import Ending, Joined, PermissionRequested
 from hands.core.front import ClientSessionOpened, FrontUnread, InFront, NoSessionInFront, SessionInFront, told
 from hands.core.place import ClientCall, Modality
 from hands.core.playback import Bookmark, Labelled, Own, hands_says
 from hands.core.session import DenyAndInterrupt, Membership, Permission, PromptId, RequestId, SessionId
+from hands.core.spoken import spoken as spoken_text
 from hands.core.stopfailure import LoginExpired, StopFailed
+from hands.core.tmux import Keyboard, Pane
 from hands.core.trace import Span
 from hands.core.wire import (
     Answering,
@@ -98,7 +106,9 @@ from hands.core.wire import (
     UsageLimitReached,
     unstreamed,
 )
+from hands.daemon.run import report_own
 from hands.sessions.audit import Entry
+from hands.sessions.delivery import Connecting
 from hands.sessions.model_facts import (
     ModelActedUntold,
     ModelFact,
@@ -108,18 +118,23 @@ from hands.sessions.model_facts import (
     ModelUnanswered,
     ModelUnreachable,
 )
+from hands.sessions.overview import selected_reader
 from hands.sessions.registry import Sessions
+from hands.sessions.reporter import Delivering, Reporter, keep_reporting
+from hands.sessions.terminals import type_into
 from hands.sessions.wide import WideEvent, root
 from hands.virtualclock import VirtualClock
 from hands.voice.braindoor import ServedTool, stay_silent_tool
 from hands.voice.clips import Clip
 from hands.voice.conversation import ReplyStarted, ReplyText, UserWords
+from hands.voice.directed import DirectedActions, directed_tools
 from hands.voice.floorcontrol import FloorControl
-from hands.voice.player import line_frame
+from hands.voice.player import LineFrame, line_frame
+from hands.voice.selection import ConversationSelections, session_detail_tool
 from hands.voice.speech import Aloud, Narrated
 from hands.voice.tool import Result, read_back, tool
 from hands.voice.trigger import Trigger
-from hands.voice.turnstop import ClipDiscarded
+from hands.voice.turnstop import ClipDiscarded, TurnOpened
 
 BRAIN = SessionId("brain-session")
 ANSWERED = BrainAnswered("p1", None)
@@ -428,6 +443,14 @@ class Rig:
 
 @pytest.fixture
 async def rig() -> AsyncGenerator[Rig, None]:
+    async with stage_on() as running_stage:
+        yield running_stage
+
+
+@asynccontextmanager
+async def stage_on(
+    actions_on: Callable[[CallSpans, FloorControl], DirectedActions] | None = None,
+) -> AsyncGenerator[Rig, None]:
     clock = VirtualClock()
     # The brain's model on the stage's one clock: what it holds is timed as the stage times it.
     brain = FakeBrain(sessions=model(clock, lambda _: None, lambda _: None, lambda _: None))
@@ -451,9 +474,11 @@ async def rig() -> AsyncGenerator[Rig, None]:
     out = Spoken()
     settings = [Attention()]
     floor = FloorControl(clock, recorded.append)
+    directed = actions_on(call_spans, floor) if actions_on else None
+    tools = [*TOOLS, *(ServedTool(act, "reply") for act in directed_tools(directed))] if directed else TOOLS
     stage = BrainStage(
         brain,
-        TOOLS,
+        tools,
         lambda: standing[-1],
         refocus,
         front,
@@ -466,6 +491,7 @@ async def rig() -> AsyncGenerator[Rig, None]:
         clock,
         when_gone=floor.when_gone,
         client_front=lambda call: client_fronts.get(call, UNREAD),
+        directed=directed,
     )
     async with running([stage, out]) as run:
         # As the daemon runs it: a watch beside the pipeline.
@@ -3343,3 +3369,107 @@ async def test_a_turn_nobody_waited_on_reads_do_not_disturb_once(rig: Rig, monke
     notified.ended.set_result(BrainAnswered(PromptId("n1"), None))
     await rig.turned()
     assert len(reads) == 1
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["tmux-pane", "fritter"])
+async def test_confirming_the_readback_sends_one_prompt_and_one_receipt_to_its_caller(
+    tmp_path: Path, wrapped: bool
+) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    # The desk and studio hold the same session id and project name.
+    desk = session_peer(tmp_path / "desk", clock)
+    await desk.sessions.apply(Joined(desk.joined(FIRST, 1), "startup"))
+    socket = tmp_path / "tmux"
+    pane = FakePane("%1", 17, "build", pid=4001)
+    terminals = FakeTerminals({socket: FakeServer(panes=[pane])})
+    fritter = tmp_path / "fritter"
+    fritters = FakeFritters({fritter: 4001})
+
+    async def keyboards(pids: Sequence[int]) -> list[Keyboard]:
+        assert list(pids) == [4001]
+        return [Pane(socket, "%1", "build", 0)]
+
+    def type_input(effect: Type[Input]) -> Awaitable[None]:
+        return type_into(terminals, fritters, effect)
+
+    read_keyboards: Callable[[Sequence[int]], Awaitable[list[Keyboard]]] = keyboards
+    changed = asyncio.Event()
+    sessions = Sessions(clock, lambda _: None, typist=type_input, keyboards=read_keyboards, changed=changed.set)
+    member = Membership(FIRST, 4001, Path("/code/1"), tmp_path / "log", fritter if wrapped else None)
+    await sessions.apply(Joined(member, "startup"))
+    call = ClientCall("phone", "first")
+    read = selected_reader(hub.heard.registry, hub.listener, clock)
+    controls: list[DirectedActions] = []
+    selections: list[ConversationSelections] = []
+
+    def connected(spans: CallSpans, floor: FloorControl) -> DirectedActions:
+        floor.go("phone", call)
+        selected = ConversationSelections(lambda: spans.reply_address().destination, floor.when_gone, spans.on_readback)
+        selections.append(selected)
+        actions = DirectedActions(
+            spans.reply_address,
+            floor.when_gone,
+            selected.for_destination,
+            spans.on_readback,
+            hub.heard.registry,
+            read,
+            hub.listener,
+            clock,
+        )
+        controls.append(actions)
+        return actions
+
+    own: Awaitable[object] = report_own(hub.listener, desk.reporter, clock.uuid())
+    remote: Awaitable[object] = keep_reporting(
+        hub.connect(A, hub.enroll(A)),
+        Reporter(sessions, changed, clock, 2),
+        Delivering(clock, Connecting()),
+        clock,
+        lambda _: None,
+    )
+    async with (
+        host_connections(hub, own, remote),
+        stage_on(connected) as rig,
+    ):
+        await hub.heard.until(lambda: all(FIRST in hub.heard.standing(host) for host in (A, HUB)))
+        rig.out.delivers_private_lines = True
+        prompt = "check the build at [site](https://example.com/a)\nthen read src/a.py"
+        await rig.worker.queue_frame(UserWords("Send my build instructions to the selected studio session.", call))
+        await rig.until(lambda: len(rig.brain.asked) == 1)
+        exchange, _ = rig.request()
+        name = "mcp__hands__propose_session_action"
+        rig.calls(exchange, ("t1", name))
+        propose, receipt = directed_tools(controls[0])
+        with rig.call_spans.running("t1"):
+            detail = await session_detail_tool(read, selections[0].current).body(host=A, session_id=FIRST)
+            assert detail["kind"] == "standing"
+            proposal = await propose.body(action="prompt", text=prompt)
+            assert "check the build" in str(proposal["says"])
+            heard = spoken_text(str(proposal["says"])).text
+            assert "letters https colon slash slash letters example dot letters com slash letters a" in heard
+            assert "line break letters then, end spelling read begin spelling, letters src slash letters a dot letters py" in heard
+            assert "studio" in heard
+            assert "error" in await receipt.body()
+        _ = rig.request(answering(name, proposal))
+        rig.brain.end()
+        await rig.until(lambda: str(proposal["says"]) in rig.out.said())
+        assert (pane.read, fritters.read) == ("", {})
+        confirming = Clip(2, "typed", call)
+        desk_turn = Clip(1, "push-to-talk")
+        await rig.worker.queue_frame(TurnOpened(clip=desk_turn))
+        await rig.interrupt()
+        await rig.worker.queue_frame(TurnOpened(clip=confirming))
+        await rig.stop()
+        await rig.worker.queue_frame(UserWords("What time is it?", "desk", desk_turn))
+        await rig.worker.queue_frame(UserWords("Send it.", call, confirming))
+        await rig.until(lambda: len(rig.brain.asked) == 2)
+        rig.brain.end()
+        await rig.until(lambda: any("The host wrote the prompt." in line for line in rig.out.said()))
+        typed = PASTE_START + " " + prompt + PASTE_END + "\r"
+        assert (pane.read, fritters.read) == (("", {fritter: typed}) if wrapped else (typed, {}))
+        [line] = [frame for frame in rig.out.frames if isinstance(frame, LineFrame) and "The host wrote" in frame.text]
+        assert line.reply_to == call
+        assert line.turn_id is not None
+        assert len(rig.brain.asked) == 2
+        assert controls[0].offered(call) is None

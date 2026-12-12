@@ -95,7 +95,7 @@ class Hub:
                 return NoAnswer("nothing answered at the hub")
             match self.listener.admits(host, bearer(token), connection):
                 case Enrolled() as admitted:
-                    channel = InProcess()
+                    channel = InProcess(action_scope=connection)
                     self.channels[host].append(channel)
                     self.serving.append(asyncio.ensure_future(self.listener.serve(admitted, channel.hub)))
                     return channel.host

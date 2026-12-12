@@ -10,6 +10,7 @@ from hands.core.session import SessionId
 from hands.core.standing import AtRest
 from hands.sessions.focus import focused, set_focus
 from hands.sessions.home import Home
+from hands.sessions.hostaction import Operation, Outcome
 from hands.sessions.hostdetail import Detail
 from hands.sessions.hostlistener import HostOrder, HostReport
 from hands.sessions.hostregistry import HostRegistry
@@ -18,6 +19,7 @@ from hands.sessions.overview import SessionRef, selected_reader
 from hands.sessions.wide import root
 from hands.virtualclock import VirtualClock
 from hands.voice.clips import ReplyAddress
+from hands.voice.directed import DirectedActions, SpokenActions, directed_tools
 from hands.voice.selection import (
     ConversationSelections,
     follow_session_tool,
@@ -54,7 +56,7 @@ class Hosts:
             if not self.reading.done():
                 self.reading.set_result(None)
             await self.hold
-        return Detail("dialog", f"{host} asks about {session}")
+        return Detail("dialog", f"{host} asks about {session}", membership="host-member")
 
 
 async def test_follow_the_wait_then_reread_the_same_ref_as_the_overview_changes(tmp_path: Path) -> None:
@@ -244,3 +246,95 @@ async def test_a_qualified_read_does_not_discard_an_overview_still_being_spoken(
     with spans.running("detail"):
         assert (await follow.body(which="selected"))["text"] == "west asks about same"
         assert (await follow.body(which="listed", position=1))["text"] == "east asks about same"
+
+
+async def test_only_the_caller_who_heard_the_current_proposal_can_send_it_once() -> None:
+    hosts = Hosts()
+    hosts.report(WEST, 0, IDLE)
+    spans = CallSpans()
+    call = ClientCall("phone", "active")
+    live: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    selections = ConversationSelections(lambda: spans.reply_address().destination, lambda _: live, spans.on_readback)
+    read = selected_reader(hosts.registry, hosts, hosts.clock)
+    sent: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    released: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    writes: list[Operation] = []
+
+    class Writer:
+        async def act_at(
+            self, host: HostName, session: SessionId, epoch: int, operation: Operation, membership: str
+        ) -> Outcome:
+            assert (host, session, epoch, membership) == (WEST, IDLE.id, 2, "host-member")
+            writes.append(operation)
+            sent.set_result(None)
+            await released
+            return Outcome("written", "The host wrote the prompt.")
+
+    actions = DirectedActions(
+        spans.reply_address,
+        lambda _: live,
+        selections.for_destination,
+        spans.on_readback,
+        hosts.registry,
+        read,
+        Writer(),
+        hosts.clock,
+    )
+    propose, latest = directed_tools(actions)
+    for invocation in ("old", "new", "confirmed", "late"):
+        spans.opened(invocation, root(hosts.clock), ReplyAddress(call, "turn"))
+    spans.opened("desk", root(hosts.clock), ReplyAddress("desk", "desk-turn"))
+    with spans.running("old"):
+        await session_detail_tool(read, selections.current).body(host=WEST, session_id=IDLE.id)
+        assert "says" in await propose.body(action="escape")
+    with spans.running("new"):
+        assert "says" in await propose.body(action="prompt", text="new proposal")
+    current, old = spans.readback_receipt("new"), spans.readback_receipt("old")
+    assert current is not None
+    assert old is not None
+    current.confirm()
+    offered = actions.offered(call)
+    assert actions.answer(offered, "desk", "send it") is None
+    old.confirm()
+    refused = actions.answer(offered, call, "send it")
+    assert refused is not None
+    assert refused.outcome is not None
+    assert refused.outcome.status == "unwritten"
+    assert not writes
+    with spans.running("confirmed"):
+        assert "says" in await propose.body(action="prompt", text="one send")
+        playback = spans.readback_receipt("confirmed")
+        assert playback is not None
+        assert actions.offered(call) is None
+        playback.confirm()
+        offered = actions.offered(call)
+        receipt = actions.answer(offered, call, "Send it.")
+        assert receipt is not None
+        assert actions.answer(offered, call, "send it") is receipt
+        speaker: SpokenActions = actions
+        applied = asyncio.ensure_future(speaker.apply(receipt))
+        await sent
+        assert (await latest.body())["status"] == "pending"
+        repeated = asyncio.ensure_future(speaker.apply(receipt))
+        released.set_result(None)
+        assert await applied == await repeated == await speaker.apply(receipt)
+        assert (await latest.body())["action_id"] == receipt.id
+        assert len(writes) == 1
+    with spans.running("desk"):
+        assert "error" in await latest.body()
+    with spans.running("late"):
+        hosts.hold = asyncio.get_running_loop().create_future()
+        reading = asyncio.ensure_future(propose.body(action="prompt", text="stale"))
+        await hosts.reading
+        assert actions.answer(None, call, "cancel") is None
+        hosts.hold.set_result(None)
+        assert "error" in await reading
+        hosts.epochs[WEST] += 1
+        hosts.report(WEST, 0, replace(IDLE, name="replacement"))
+        assert "changed" in str((await propose.body(action="prompt", text="prior selection"))["error"])
+        assert not actions.offered(call)
+        await session_detail_tool(read, selections.current).body(host=WEST, session_id=IDLE.id)
+        refreshed = await propose.body(action="prompt", text="new selection")
+        assert "replacement" in str(refreshed["says"])
+        live.set_result(None)
+        assert "error" in await latest.body()

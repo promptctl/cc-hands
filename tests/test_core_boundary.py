@@ -20,6 +20,7 @@ ALLOWED = (
     "pathlib",
     "re",
     "typing",
+    "unicodedata",  # Spoken confirmations name literal characters using the built-in Unicode database.
     "urllib.parse",
     "hands.core",
 )

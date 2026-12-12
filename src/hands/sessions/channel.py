@@ -62,6 +62,14 @@ class SendsRequests(Protocol):
     async def request(self, frame: str) -> None: ...
 
 
+@runtime_checkable
+class Directed(Protocol):
+    @property
+    def action_scope(self) -> str | None:
+        """The negotiated action connection, or None on a peer that only reads and reports."""
+        ...
+
+
 class Ending:
     """[LAW:one-source-of-truth] how one connection ended: set once, by whichever end ended it first, and read by both."""
 
@@ -87,12 +95,12 @@ class InProcess:
     """One connection inside this process, by its two ends: frames are received in the order they were sent, and either
     end's close is heard by the other."""
 
-    def __init__(self, *, detail_supported: bool = True) -> None:
+    def __init__(self, *, detail_supported: bool = True, action_scope: str | None = None) -> None:
         requests: asyncio.Queue[str | Closed] = asyncio.Queue()
         frames: asyncio.Queue[str | Closed] = asyncio.Queue()
         self._ending = Ending()
-        self.host = _HostEnd(frames, requests, self._ending)
-        self.hub = _HubEnd(frames, requests, self._ending, detail_supported)
+        self.host = _HostEnd(frames, requests, self._ending, action_scope)
+        self.hub = _HubEnd(frames, requests, self._ending, detail_supported or action_scope is not None, action_scope)
 
     def drop(self, why: str) -> None:
         """End the connection with no close frame, as a network that fails between the two ends does: what was sent
@@ -102,8 +110,13 @@ class InProcess:
 
 class _HostEnd:
     def __init__(
-        self, frames: asyncio.Queue[str | Closed], requests: asyncio.Queue[str | Closed], ending: Ending
+        self,
+        frames: asyncio.Queue[str | Closed],
+        requests: asyncio.Queue[str | Closed],
+        ending: Ending,
+        action_scope: str | None,
     ) -> None:
+        self.action_scope = action_scope
         self._incoming: Incoming[str | Closed] = requests
         self._requests = requests
         self._frames = frames
@@ -143,8 +156,10 @@ class _HubEnd:
         requests: asyncio.Queue[str | Closed],
         ending: Ending,
         detail_supported: bool,
+        action_scope: str | None,
     ) -> None:
         self.detail_supported = detail_supported
+        self.action_scope = action_scope
         self._requests = requests
         self._frames = frames
         self._ending = ending

@@ -15,6 +15,7 @@ from test_narrator import rendered
 
 from hands.core.effects import Allow, Asking, Heard, HookReply, Narrate, Withdraw
 from hands.core.events import Joined, Located, PermissionRequested, StatusReported, Tick, ToolFinished
+from hands.core.permissions import NotWaiting
 from hands.core.session import AskedQuestion, Held, Membership, Option, Permission, Plan, Question, RequestId, SessionId
 from hands.core.status import Busy, Idle, Report, Stamp
 from hands.sessions.audit import Entry
@@ -375,8 +376,8 @@ async def test_a_reply_decided_while_a_closed_hooks_cancellation_is_in_flight_is
         request, waiting = await asking_in_process(heard)
         await waits_on_its_reply(waiting, sessions, request.request)
         waiting.cancel()  # cancels the request's future at once; the handler forgets the request only when it next runs
-        # A voice answer is decided, and its reply performed, before the handler has run.
-        sessions.answer(request.request, Allow())
+        # The answer cannot be handed to the closed hook.
+        assert sessions.answer(request.request, Allow()) == NotWaiting(request.request)
         with pytest.raises(asyncio.CancelledError):
             await waiting
     finally:
@@ -392,8 +393,8 @@ async def test_a_reply_decided_after_shutdown_let_its_hook_go_is_logged_as_never
     try:
         request, waiting = await asking_in_process(heard)
         sessions.release_waiting()
-        # A voice answer is decided, and its reply performed, before the handler has run with its Withdraw.
-        sessions.answer(request.request, Allow())
+        # The hook already has its withdrawal.
+        assert sessions.answer(request.request, Allow()) == NotWaiting(request.request)
         assert await waiting == Withdraw()
     finally:
         logger.remove(sink)

@@ -373,6 +373,8 @@ class Session:
     # Every subagent it started in the background that has not reported back: from the result of the call that launched
     # it until the notification of its end, completed or stopped.
     background: frozenset[AgentId] = frozenset()
+    # Scoped to this registry and session id. A resumed process is a new target for authorized keyboard operations.
+    generation: int = 0
 
 
 def delegating(session: Session) -> bool:
@@ -416,6 +418,7 @@ class Gone:
     held hook let go as it ended, and it starts again as a new Session."""
 
     membership: Membership
+    generation: int = 0
 
 
 # Every session the registry has heard of, live or ended.

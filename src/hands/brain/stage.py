@@ -24,6 +24,7 @@ from datetime import datetime
 from functools import partial
 from itertools import cycle
 from typing import Protocol, cast, override
+from weakref import WeakKeyDictionary
 
 from loguru import logger
 from pipecat.frames.frames import (
@@ -100,13 +101,14 @@ from hands.sessions.wide import Begun, annotate, begun, child, continuing, count
 from hands.voice.braindoor import ServedTool, silent, whole
 from hands.voice.clips import Clip, ReplyAddress
 from hands.voice.conversation import ReplyStarted, ReplyText, UserWords
+from hands.voice.directed import Proposal, Receipt, SpokenActions
 from hands.voice.narrator import set_to
 from hands.voice.player import LineFrame, Marker, line_frame
 from hands.voice.speech import Aloud, Narrated, brain_asks, brain_refused
 from hands.voice.system import system_text
 from hands.voice.tool import Answer, Result, Tool, said_back
 from hands.voice.trigger import Trigger
-from hands.voice.turnstop import ClipDiscarded, TurnFailed
+from hands.voice.turnstop import ClipDiscarded, TurnFailed, TurnOpened
 from hands.voice.utterance import Resumed, Utterance, Uttered, Uttering, uttering
 
 
@@ -470,6 +472,13 @@ class _BargeIn:
     stopped: _Turn | None
 
 
+@dataclass(frozen=True)
+class _Authorized:
+    receipt: Receipt
+    clip: Clip | None
+    actions: SpokenActions
+
+
 class BrainStage(FrameProcessor):
     """The LLM stage under the brain: the user's words in, the brain's words out as LLM text frames, and a barge-in passed on."""
 
@@ -489,6 +498,7 @@ class BrainStage(FrameProcessor):
         clock: Clock,
         when_gone: Callable[[ClientCall], asyncio.Future[None]] | None = None,
         client_front: Callable[[ClientCall], InFront] | None = None,
+        directed: SpokenActions | None = None,
     ) -> None:
         super().__init__()  # (untyped in Pipecat)
         self._brain = brain
@@ -496,6 +506,8 @@ class BrainStage(FrameProcessor):
         # What is in front on the Mac's screen, read as the user's words arrive.
         self._front = front
         self._client_front = client_front
+        self._directed = directed
+        self._offers: WeakKeyDictionary[Clip, Proposal] = WeakKeyDictionary()
         # Whether the user can see a screen, read as their words arrive.
         self._modality = modality
         # The trigger that opened the gate's last turn.
@@ -522,7 +534,9 @@ class BrainStage(FrameProcessor):
         # Each thing waiting is kept with when it arrived, and the user's words with when they let go of the key on them,
         # if they did, and the read of the screen begun as they arrived. Hands' queue holds what it says as written beside
         # what it hands the brain, so a session's story is heard in the order it happened.
-        self._words: deque[tuple[str, Seconds, Seconds | None, ReplyTo, asyncio.Future[UserAsked]]] = deque()
+        self._words: deque[_Authorized | tuple[str, Seconds, Seconds | None, ReplyTo, asyncio.Future[UserAsked]]] = (
+            deque()
+        )
         self._hands: deque[tuple[Narrated | Aloud, Seconds]] = deque()
         # When the user last let go of the key on words not yet handed to the brain: what their wait is timed from. One, not
         # one per clip: a clip let go of while an earlier one is still transcribed joins that clip's turn (ClipsResolvedTurnStop), and
@@ -581,12 +595,23 @@ class BrainStage(FrameProcessor):
                 # What the user says while the brain asks them is their answer, not a turn of their own: the brain is held
                 # mid-turn, and hears it as its tool's run or refusal.
                 self._released, self._answering = None, None
+                if self._directed is not None:
+                    _ = self._directed.answer(None, destination, words)
                 held.question.settle(heard(words))
             case UserWords(words=words, reply_to=reply_to):
                 # [LAW:no-ambient-temporal-coupling] the screen is read from as the words arrive, not as their turn is
                 # taken: the user may look elsewhere, or switch to audio-only, while it waits.
                 released, self._released = self._released, None
                 arrived = self._clock.now()
+                first = frame.first_clip or frame.clip
+                offered = self._offers.pop(first, None) if first is not None else None
+                if (
+                    self._directed is not None
+                    and (receipt := self._directed.answer(offered, reply_to, words)) is not None
+                ):
+                    self._words.append(_Authorized(receipt, frame.clip, self._directed))
+                    self._waiting.set()
+                    return
                 match released:
                     case None:
                         let_go, opened = None, self._opened()
@@ -604,6 +629,16 @@ class BrainStage(FrameProcessor):
                         # simply the next turn. A telling is not answered in, as it is not acknowledged: what it says is
                         # the session's, and its words are all heard of it.
                         pass
+            case TurnOpened(clip=clip):
+                # A typed phone clip can open while a desk clip is still being transcribed.
+                # Each captures its own offer, even when Pipecat broadcasts just one interruption.
+                turn = self._facing()
+                question = turn.asking() if turn is not None and turn.reply_to in (None, clip.reply_to) else None
+                if self._directed is not None and question is None:
+                    offered = self._directed.offered(clip.reply_to)
+                    if offered is not None:
+                        self._offers[clip] = offered
+                await self.push_frame(frame, direction)
             case ClipDiscarded():
                 await self.push_frame(frame, direction)
             case UserStartedSpeakingFrame():
@@ -657,6 +692,29 @@ class BrainStage(FrameProcessor):
             # Taken from its queue: how long it waited there, which reading the screen is not.
             taken = self._clock.now()
             match waiting:
+                case _Authorized(receipt=receipt, clip=clip, actions=actions):
+                    proposal = receipt.proposal
+                    address = proposal.address
+                    with unit("session.action", self._record, begun(self._clock)):
+                        annotate(
+                            action_id=receipt.id,
+                            host=proposal.target.ref["host"],
+                            session=proposal.target.ref["session_id"],
+                            turn_id=address.turn_id,
+                        )
+                        outcome = await actions.apply(receipt)
+                        annotate(status=outcome.status)
+                        await self._floor_open()
+                        await self.push_frame(
+                            line_frame(
+                                hands_says(f"{proposal.label}. {outcome.message}"),
+                                reply_to=address.destination,
+                                turn_id=address.turn_id,
+                                clip=clip,
+                                append_to_context=False,
+                            )
+                        )
+                        self._remember(address.destination, f"[hands] Action receipt {receipt.id}: {outcome.message}")
                 case (str() as text, reading):
                     asker = await reading
                     await self._ask(text, asker, (), (), arrived, released, taken)
@@ -709,7 +767,7 @@ class BrainStage(FrameProcessor):
 
     async def _upcoming(
         self,
-    ) -> tuple[tuple[str, asyncio.Future[UserAsked]] | Narrated | Aloud, Seconds, Seconds | None]:
+    ) -> tuple[tuple[str, asyncio.Future[UserAsked]] | _Authorized | Narrated | Aloud, Seconds, Seconds | None]:
         """What is next: the user's words while any wait, since what they said goes ahead of what hands has to tell, all
         that waits of them asked as one turn, with when the last of them arrived and when the user let go of the key on it,
         since the user waits from the last words they said."""
@@ -719,13 +777,17 @@ class BrainStage(FrameProcessor):
         if not self._words:
             told, arrived = self._hands.popleft()
             return told, arrived, None
-        text, arrived, released, destination, reading = self._words.popleft()
+        first = self._words.popleft()
+        if isinstance(first, _Authorized):
+            return first, self._clock.now(), None
+        text, arrived, released, destination, reading = first
         words = [text]
         # [LAW:one-source-of-truth] only consecutive words from the same destination belong in one prompt.
         # The most recent screen reading from that client describes the turn.
-        while self._words and self._words[0][3] == destination:
+        while self._words and isinstance(next_words := self._words[0], tuple) and next_words[3] == destination:
             reading.cancel()
-            text, arrived, released, _, reading = self._words.popleft()
+            _ = self._words.popleft()
+            text, arrived, released, _, reading = next_words
             words.append(text)
         return ("\n\n".join(words), reading), arrived, released
 
@@ -993,6 +1055,9 @@ class BrainStage(FrameProcessor):
         """What hands had for the brain to tell, said as written since the brain did not: a system fact, kept out of the replies the audit log records."""
         for line in fallback:
             await self._say(turn, line_frame(hands_says(line), append_to_context=False))
+
+    def _floor_open(self) -> Awaitable[bool]:
+        return self._floor.wait()
 
     async def _say(self, turn: _Turn, line: LineFrame) -> None:
         """Says a line of hands' own after a turn, once hands has the floor: never over the user. An interruption after it

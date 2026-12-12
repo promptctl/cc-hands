@@ -9,10 +9,11 @@ from hands.core.summaries import bounded
 _INPUT_SHOWN = 800
 
 
-def asks(on: Blocker) -> str:
+def asks(on: Blocker, *, whole_permission: bool = False) -> str:
     match on:
         case Permission(tool=tool, input=input):
-            shown = bounded(json.dumps(dict(input), ensure_ascii=False), _INPUT_SHOWN)
+            serialized = json.dumps(dict(input), ensure_ascii=False)
+            shown = serialized if whole_permission else bounded(serialized, _INPUT_SHOWN)
             return f"is waiting for permission to use {tool} with this input: {shown}."
         case Question(asked=asked):
             # Shown whole, however long: a question cut short cannot be answered.

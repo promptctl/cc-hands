@@ -60,7 +60,8 @@ from hands.core.events import (
     Unqueuing,
 )
 from hands.core.keyboard import KeyboardOutcome, KeyboardRequest
-from hands.core.permissions import Answer, Outcome, answer
+from hands.core.permissions import Answer, NotWaiting, Outcome, answer
+from hands.core.reach import SessionEnded
 from hands.core.reducer import reduce
 from hands.core.session import (
     Gone,
@@ -80,6 +81,9 @@ from hands.core.tmux import Keyboard, NotInTmux, PaneUnread
 from hands.sessions import wide
 from hands.sessions.audit import Record, Typing, TypingConfirmed, TypingFailed, TypingUnconfirmed
 from hands.sessions.delta import Changes, NoChanges
+from hands.sessions.hostaction import Action
+from hands.sessions.hostaction import Outcome as ActionOutcome
+from hands.sessions.hostaction import apply as apply_directed
 from hands.sessions.names import Decided, Unnamed
 from hands.sessions.terminals import Unconfirmed, Untyped
 from hands.sessions.transcript import Titles
@@ -409,8 +413,12 @@ class Sessions:
                 # Performed at once, in no session's order: the session is waiting on this very reply, and its hook is
                 # answered by the time the call returns.
                 applying = begun(self._clock)
-                self._reply(session, held, sent)
-                performed = [Performed(reply, "ok", since(self._clock, applying.began), None)]
+                failure = self._reply(session, held, sent)
+                if failure is not None:
+                    outcome = NotWaiting(held)
+                performed = [
+                    Performed(reply, "ok" if failure is None else "failed", since(self._clock, applying.began), failure)
+                ]
                 finished: asyncio.Future[None] = asyncio.get_running_loop().create_future()
                 finished.set_result(None)
                 self._hearing.add(
@@ -419,11 +427,25 @@ class Sessions:
                 recording.add_done_callback(self._performed)
         return outcome
 
+    async def directed(self, action: Action) -> ActionOutcome:
+        with unit("host.action", self._record, begun(self._clock)):
+            annotate(connection=action.connection, number=action.number, session=action.session)
+            live = self.live_session(action.session)
+            if live is None or str(live.generation) != action.membership:
+                result = ActionOutcome("unwritten", "The session on this host changed after the proposal was read.")
+            else:
+                result = await apply_directed(self, action)
+            annotate(status=result.status)
+            return result
+
     async def draft(self, request: DraftRequest) -> DraftOutcome:
         """Apply a draft request. A send is typed into its session, and the outcome is whether that was done."""
         match request:
-            case drafts.SendDraft(session=session):
-                decidable: drafts.Decidable = drafts.Sending(session, await self._pane(session))
+            case drafts.SendDraft(session=session, authorized_text=text):
+                pane = await self._pane(session)
+                if isinstance(pane, SessionEnded):
+                    return pane
+                decidable: drafts.Decidable = drafts.Sending(session, pane, text)
             case drafts.StageDraft() | drafts.AmendDraft() | drafts.DiscardDraft():
                 decidable = request
         after, decided = drafts.decide(self._registry, decidable)
@@ -437,13 +459,15 @@ class Sessions:
     async def keyboard(self, request: KeyboardRequest) -> KeyboardOutcome:
         """Apply a command or an interrupt. It is typed into its session, and the outcome is whether that was done."""
         pane = await self._pane(request.session)
+        if isinstance(pane, SessionEnded):
+            return pane
         match keyboard.decide(self._registry, request, pane):
             case Type() as effect:
                 return await self._type(effect)
             case outcome:
                 return outcome
 
-    async def _pane(self, session: SessionId) -> Keyboard:
+    async def _pane(self, session: SessionId) -> Keyboard | SessionEnded:
         """The tmux pane whose keys reach the session now, read before a request to type into it is decided."""
         match self._registry.sessions.get(session):
             case None:
@@ -451,6 +475,9 @@ class Sessions:
                 return NotInTmux()
             case known:
                 [pane] = await self._keyboards([known.membership.pid])
+                current = self._registry.sessions.get(session)
+                if current is None or current.generation != known.generation or current.membership != known.membership:
+                    return SessionEnded(session)
                 return pane
 
     async def _type[I: Input](self, effect: Type[I]) -> Typed[I] | NotTyped[I] | MaybeTyped[I]:
@@ -579,7 +606,7 @@ class Sessions:
             case Audit(record=record):
                 logger.log(*_audited(record))
             case Reply(session=session, request=request, reply=reply):
-                self._reply(session, request, reply)
+                _ = self._reply(session, request, reply)
             case Narrate() | Progress() | Tell():
                 self._heard_sink(effect)
             case Summarise() | SessionGone():
@@ -606,7 +633,7 @@ class Sessions:
             case Compare(session=session, again=again):
                 await self._changes.compare(session, again)
 
-    def _reply(self, session: SessionId, request: RequestId, reply: HookReply) -> None:
+    def _reply(self, session: SessionId, request: RequestId, reply: HookReply) -> str | None:
         waiting = self._waiting.get(request)
         match waiting:
             case None:
@@ -620,9 +647,10 @@ class Sessions:
             case _:
                 logger.info(f"replying to session {session} request {request}: {reply}")
                 waiting.set_result(reply)
-                return
+                return None
         # [LAW:no-silent-failure] said with its cause, in the words the hook's own close uses for a reply it never got.
         logger.warning(f"reply {reply} for session {session} request {request} was never delivered: {why}")
+        return why
 
 
 def _unperformed(effects: list[Effect]) -> list[Performed]:

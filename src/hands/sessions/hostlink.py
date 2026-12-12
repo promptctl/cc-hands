@@ -35,6 +35,8 @@ CLOSE_SECONDS = 1.0
 
 
 DETAIL_PROTOCOL = "hands.session-detail.v1"
+ACTION_PROTOCOL = "hands.session-action.v1"
+PROTOCOLS = (ACTION_PROTOCOL, DETAIL_PROTOCOL)
 
 
 class Refused(IntEnum):
@@ -61,9 +63,9 @@ async def serve_hosts(listener: Listener, identity: HubIdentity, host: str | Non
             request.headers.get(CONNECTION_HEADER, ""),
         ):
             case Enrolled() as enrolled:
-                socket = web.WebSocketResponse(heartbeat=PING_SECONDS, protocols=(DETAIL_PROTOCOL,))
+                socket = web.WebSocketResponse(heartbeat=PING_SECONDS, protocols=PROTOCOLS)
                 await socket.prepare(request)
-                await listener.serve(enrolled, HubSocket(socket))
+                await listener.serve(enrolled, HubSocket(socket, enrolled.connection))
                 return socket
             case Malformed():
                 return web.Response(status=Refused.MALFORMED)
@@ -93,13 +95,14 @@ async def serve_hosts(listener: Listener, identity: HubIdentity, host: str | Non
 class HubSocket:
     """The hub's end of one host's websocket, prepared."""
 
-    def __init__(self, socket: web.WebSocketResponse) -> None:
+    def __init__(self, socket: web.WebSocketResponse, connection: str | None = None) -> None:
+        self.action_scope = connection if socket.ws_protocol == ACTION_PROTOCOL else None
         self._socket = socket
         self._ending = Ending()
 
     @property
     def detail_supported(self) -> bool:
-        return self._socket.ws_protocol == DETAIL_PROTOCOL
+        return self._socket.ws_protocol in PROTOCOLS
 
     async def request(self, frame: str) -> None:
         if (closed := self._ending.closed) is not None:
@@ -142,7 +145,7 @@ async def connect(
             socket = await session.ws_connect(
                 url,
                 headers={"Authorization": bearer(joined.token), CONNECTION_HEADER: connection},
-                protocols=(DETAIL_PROTOCOL,),
+                protocols=PROTOCOLS,
                 ssl=pinned(joined.certificate),
                 heartbeat=PING_SECONDS,
                 timeout=aiohttp.ClientWSTimeout(ws_close=CLOSE_SECONDS),
@@ -160,7 +163,7 @@ async def connect(
                 return NotAdmitted(f"the hub at {joined.address} could not be met over TLS: {failed}")
     except (aiohttp.ClientError, OSError) as unanswered:
         return NoAnswer(f"nothing answered as a hub at {joined.address}: {type(unanswered).__name__}: {unanswered}")
-    return _HostSocket(socket)
+    return _HostSocket(socket, connection)
 
 
 def unadmitted(address: HubAddress, status: int) -> NotAdmitted:
@@ -201,7 +204,8 @@ class _SocketFrames(Protocol):
 class _HostSocket:
     """A host's end of its websocket to the hub, which sends it nothing but pings and its close."""
 
-    def __init__(self, socket: aiohttp.ClientWebSocketResponse) -> None:
+    def __init__(self, socket: aiohttp.ClientWebSocketResponse, connection: str | None = None) -> None:
+        self.action_scope = connection if socket.protocol == ACTION_PROTOCOL else None
         self._socket = socket
         self._frames: _SocketFrames = socket
         self._ending = Ending()
@@ -228,7 +232,7 @@ class _HostSocket:
             while self._ending.closed is None:
                 match await self._frames.receive():
                     case aiohttp.WSMessage(type=WSMsgType.TEXT, data=str() as text) if (
-                        heard is not None and self._socket.protocol == DETAIL_PROTOCOL
+                        heard is not None and self._socket.protocol in PROTOCOLS
                     ):
                         if (reply := heard(text)) is not None:
                             try:
