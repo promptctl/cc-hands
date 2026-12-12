@@ -45,6 +45,7 @@ class Spoken(FrameProcessor):
         self.frames: list[Frame] = []
         # While set, a marker is not played, as when what is ahead of it is still being said.
         self.holding = False
+        self.delivers_private_lines = True
         # How many clip releases have passed the stage, the ones it was told to throw away included.
         self.releases = 0
         # How many of the user's turns have stopped past the stage.
@@ -90,6 +91,8 @@ class Spoken(FrameProcessor):
                     waiting, self.barge_ins_waiting = self.barge_ins_waiting, list[asyncio.Future[Bookmark]]()
                     for barge_in in waiting:
                         barge_in.set_result(Bookmark(said, len(said)) if self.playing is None else self.playing)
+                if isinstance(frame, LineFrame) and frame.receipt is not None and self.delivers_private_lines:
+                    frame.receipt.confirm()
                 self.frames.append(frame)
                 if isinstance(frame, LLMTextFrame | TTSSpeakFrame):
                     self.uttering.append(frame.text)

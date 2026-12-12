@@ -2771,6 +2771,20 @@ async def test_a_departed_calls_permission_is_declined_and_the_desk_can_ask_next
     rig.brain.end()
 
 
+async def test_a_permission_question_that_did_not_play_is_denied_while_the_call_remains_connected(rig: Rig) -> None:
+    call = ClientCall("phone", "connected")
+    rig.floor.go("phone", call)
+    rig.out.delivers_private_lines = False
+    await rig.worker.queue_frame(UserWords("build the project", call))
+    await rig.until(lambda: bool(rig.brain.asked))
+    exchange, _ = rig.request()
+    rig.calls(exchange, ("c1", "Bash"))
+    held = rig.brain.permit("Bash", {"command": "make a"})
+    await rig.until(lambda: not held.open)
+    assert await held.decided() == Deny("the permission question did not play on the originating call")
+    rig.brain.end()
+
+
 async def test_another_calls_yes_cannot_answer_a_held_permission(rig: Rig) -> None:
     first, second = ClientCall("Mac", "call A"), ClientCall("phone", "call B")
     rig.floor.go("phone", first)

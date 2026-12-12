@@ -37,12 +37,12 @@ from test_atphone import Page
 from test_clipowner import Scripted, Seen
 
 from hands.clock import SYSTEM
-from hands.core.place import Place
+from hands.core.place import ClientCall, Place, PlaybackReceipt
 from hands.sessions.audit import Entry, Logged, Record
 from hands.sessions.wide import WideEvent, begun
 from hands.virtualclock import VirtualClock
 from hands.voice.clipowner import ClipOwner
-from hands.voice.clips import Clip, Playhead, Reference, ReferenceFrames
+from hands.voice.clips import Clip, Playhead, Reference, ReferenceFrames, Synthesis
 from hands.voice.cues import OPENED, sound
 from hands.voice.devicechoice import (
     Auto,
@@ -76,7 +76,7 @@ from hands.voice.microphone import (
     Pull,
 )
 from hands.voice.phone import Pcm, Phone
-from hands.voice.synthesis import Ended, SpeakingIn, Syntheses, Synthesis, Taken
+from hands.voice.synthesis import Ended, Made, SpeakingIn, Syntheses, Taken
 from hands.voice.system import AudioMoved, system_text
 from hands.voice.turnstop import TurnOpened
 
@@ -937,6 +937,31 @@ async def test_a_desk_reply_finishing_after_a_phone_connects_opens_follow_up_at_
         assert isinstance(stopped, HandsStoppedSpeaking)
         assert stopped.to == "desk"
     assert devices.stream.written == [LOUD]
+
+
+@pytest.mark.parametrize("chunks", [(True, True), (False, True), (True, False)])
+async def test_a_thin_client_confirms_a_question_only_after_every_chunk_is_delivered(
+    devices: Rig, chunks: tuple[bool, bool]
+) -> None:
+    call = ClientCall("phone", "first")
+    synthesis = replace(_synthesis("alba"), reply_to=call)
+    receipt = PlaybackReceipt()
+    results = iter(chunks)
+
+    def play_for(destination: ClientCall, audio: bytes) -> asyncio.Future[bool]:
+        assert (destination, audio) == (call, LOUD)
+        delivered: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        delivered.set_result(next(results))
+        return delivered
+
+    devices.phone.play_for = play_for
+    devices.speaker.syntheses.opened(synthesis)
+    await devices.speaker.write_transport_frame(SpeakingIn(synthesis, receipt))
+    await devices.tts(LOUD, at=1.00)
+    await devices.tts(LOUD, at=1.02)
+    assert not receipt.played
+    await devices.speaker.write_transport_frame(Ended(synthesis, Made(synthesis, 0.01, 0.04, None)))
+    assert receipt.played == all(chunks)
 
 
 async def test_each_chunk_of_tts_is_written_as_the_synthesis_the_sender_last_wrote_the_start_of_and_a_cue_as_nobody_s(

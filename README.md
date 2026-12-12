@@ -545,8 +545,13 @@ receives `{"kind":"speak","turn":"…","utterance":"…","text":"…"}`. After i
 
 ## Sessions on another Mac
 
-The Mac that runs `hands run` is the hub. Another Mac whose sessions it should know of is a session host. The host needs
-hands and its plugin, as installed above. It hears and says nothing, so the brain and the talk key stay on the hub.
+The Mac that runs `hands run` is the hub. It reports its own sessions, accepts calls, and keeps its desk mic and
+speakers available. The desk and the connected phone share one active microphone. Desk push-to-talk takes the floor
+back while the call stays connected.
+
+On a second Mac, `hands host` reports that Mac's sessions to the hub while someone works in them directly. The host
+needs hands and its plugin, as installed above. To speak to the hub from that Mac, open the hub's talk page there.
+Use one daemon per Hands home. The hub already serves its own sessions, and both commands acquire the same home lock.
 
 ```
 hands enroll studio                     # on the hub: admit the host `studio`, and print the code it joins with; --hub host:port names where

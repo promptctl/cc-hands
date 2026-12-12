@@ -26,6 +26,19 @@ class ReplyAddress:
     turn_id: str | None = None
 
 
+type ClientPlayback = Literal["hub", "played", "undelivered"]
+
+
+@dataclass
+class PlaybackReceipt:
+    """One private line whose listener must hear it before its caller can act."""
+
+    played: bool = False
+
+    def confirm(self) -> None:
+        self.played = True
+
+
 # Whether the user can see a screen: a hint the brain chooses by, never a limit on what hands does.
 Modality = Literal["screen", "audio-only"]
 

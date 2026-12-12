@@ -31,8 +31,8 @@ from pocket_tts.utils.config import load_config
 from pocket_tts.utils.utils import download_if_necessary, get_predefined_voice
 
 from hands.clock import Clock
-from hands.core.place import ClientCall, ReplyTo
-from hands.core.playback import Line, hands_says
+from hands.core.place import ClientCall, ClientPlayback, ReplyTo
+from hands.core.playback import hands_says
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import begun
@@ -215,7 +215,7 @@ class Voices:
 
 
 class ClientVoice(Protocol):
-    def speak_on_client(self, destination: ClientCall, text: str, turn_id: str | None) -> Awaitable[bool]: ...
+    def speak_on_client(self, destination: ClientCall, text: str, turn_id: str | None) -> Awaitable[ClientPlayback]: ...
 
 
 class SaidInTTS(PocketTTSService):
@@ -231,7 +231,7 @@ class SaidInTTS(PocketTTSService):
 
     # The line whose LineFrame is being made into speech, for the one call that makes it (`_push_tts_frames`): None while
     # the model's text is.
-    _making: Line | None = None
+    _making: LineFrame | None = None
     _reply_to: ReplyTo | None = None
     _turn_id: str | None = None
 
@@ -246,10 +246,10 @@ class SaidInTTS(PocketTTSService):
                     await super().process_frame(frame, direction)
                 finally:
                     self._reply_to, self._turn_id = None, None
-            case LineFrame(line=line, reply_to=reply_to, turn_id=turn_id):
+            case LineFrame(reply_to=reply_to, turn_id=turn_id):
                 previous = self._reply_to, self._turn_id
                 self._reply_to, self._turn_id = reply_to, turn_id
-                self._making = line
+                self._making = frame
                 try:
                     await super().process_frame(frame, direction)
                 finally:
@@ -273,7 +273,7 @@ class SaidInTTS(PocketTTSService):
                     src_frame.text, src_frame.aggregated_by, raw_text=src_frame.raw_text, reply_to=self._reply_to
                 )
                 await super()._push_tts_frames(text, *args, **kwargs)
-            case line:
+            case LineFrame(line=line):
                 said = LineText(
                     src_frame.text,
                     src_frame.aggregated_by,
@@ -296,12 +296,17 @@ class SaidInTTS(PocketTTSService):
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
         # [LAW:no-ambient-temporal-coupling] yielded, never pushed, so each keeps its place among the audio in Pipecat's
         # audio context; a barge-in may drop either, and the speaker ends what it opened (`hands.voice.synthesis`).
-        if (
-            isinstance(self._reply_to, ClientCall)
-            and self._client is not None
-            and await self._client.speak_on_client(self._reply_to, text, self._turn_id)
-        ):
-            return
+        receipt = self._making.receipt if self._making is not None else None
+        if isinstance(self._reply_to, ClientCall) and self._client is not None:
+            match await self._client.speak_on_client(self._reply_to, text, self._turn_id):
+                case "played":
+                    if receipt is not None:
+                        receipt.confirm()
+                    return
+                case "undelivered":
+                    return
+                case "hub":
+                    pass
         synthesis = Synthesis(
             require_given(self._settings.voice, "Pocket TTS voice"),
             text,
@@ -309,7 +314,7 @@ class SaidInTTS(PocketTTSService):
             self._reply_to,
             self._turn_id,
         )
-        yield SpeakingIn(synthesis)
+        yield SpeakingIn(synthesis, receipt)
         made, failure = 0.0, None
         # Pipecat's tracing decorator leaves the method untyped.
         said = cast(Callable[[str, str], AsyncGenerator[Frame | None, None]], super().run_tts)

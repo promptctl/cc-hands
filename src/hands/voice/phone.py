@@ -44,7 +44,7 @@ from av import AudioFrame, AudioResampler
 from loguru import logger
 
 from hands.clock import Clock
-from hands.core.place import ClientCall, ReplyTo
+from hands.core.place import ClientCall, ClientPlayback, ReplyTo
 from hands.sessions.audit import Record
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.wide import Begun, Fact, begun, continuing, ended, since
@@ -918,13 +918,13 @@ class Phone:
             case _:
                 pass
 
-    async def speak_on_client(self, destination: ClientCall, text: str, turn_id: str | None) -> bool:
-        """Handle a private sentence here, or return False when the connected client requests the hub's TTS."""
+    async def speak_on_client(self, destination: ClientCall, text: str, turn_id: str | None) -> ClientPlayback:
+        """Acknowledge what played on this call, or request synthesis on the hub."""
         began = begun(self._clock)
         call = self._call
         current = call is not None and call.asked.on_call(call.began) == destination
         if current and call is not None and not call.asked.synthesizes:
-            return False
+            return "hub"
         utterance = began.span.traceparent
         seconds, failure = None, "the originating call has ended"
         try:
@@ -939,16 +939,18 @@ class Phone:
                     async with self._clock.timeout(max(15.0, len(text) / 4.0)):
                         seconds = await played
                     if seconds is not None:
-                        failure = None
+                        failure = None if seconds > 0 else "the client played no audio"
                 except TimeoutError:
                     failure = "the client did not acknowledge playback"
+                except Exception as error:
+                    failure = f"client playback failed: {error}"
                 finally:
                     call.playback.pop(utterance, None)
         except BaseException as error:
             ended("client.playback", self._record, began, error, client=destination, turn=turn_id)
             raise
         ended("client.playback", self._record, began, None, failure, client=destination, turn=turn_id, played_s=seconds)
-        return True
+        return "played" if failure is None else "undelivered"
 
     def call_for(self, call_id: str) -> ClientCall | None:
         if self._call is None:

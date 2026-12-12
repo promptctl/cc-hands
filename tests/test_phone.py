@@ -656,17 +656,50 @@ async def test_only_the_call_that_spoke_the_sentence_can_acknowledge_its_playbac
             json.dumps({"kind": "played", "utterance": said.text("utterance"), "seconds": 0.8}), PAGE_RATE
         )
         phone.hear(first, played)
-        assert await task
+        assert await task == "played"
         task = asyncio.ensure_future(client.speak_on_client(destination, "one more", "turn one"))
         await messages.get()
         second = await memory_call(phone, clock, "second", messages.put_nowait, synthesizes=True)
         phone.hear(second, played)
-        assert await task
-        assert await phone.speak_on_client(destination, "late", "turn one")
+        assert await task == "undelivered"
+        assert await phone.speak_on_client(destination, "late", "turn one") == "undelivered"
         assert messages.empty()
         playback = [entry for entry in recorded if isinstance(entry, WideEvent) and entry.event == "client.playback"]
         assert [(e.outcome, e.facts["played_s"]) for e in playback] == [("ok", 0.8), ("failed", None), ("failed", None)]
         assert all(e.facts["client"] == destination and e.facts["turn"] == "turn one" for e in playback)
+    finally:
+        await phone.stop()
+
+
+async def test_a_live_native_call_that_never_acknowledges_playback_releases_the_sentence() -> None:
+    clock = VirtualClock()
+    floor = FloorControl(clock, lambda _: None)
+    recorded: list[Entry] = []
+    phone = MemoryPhone(
+        clock,
+        floor,
+        audio_in_sample_rate=16000,
+        audio_out_sample_rate=24000,
+        record=recorded.append,
+        speaking=lambda: False,
+    )
+    messages = asyncio.Queue[str]()
+    call = await memory_call(phone, clock, "phone", messages.put_nowait, synthesizes=True)
+    destination = call.asked.on_call(call.began)
+    client: ClientVoice = phone
+    try:
+        speaking = asyncio.ensure_future(client.speak_on_client(destination, "May I proceed?", "turn"))
+        message = await messages.get()
+        assert Payload.parse(message.encode()).text("kind") == "speak"
+        for _ in range(8):
+            clock.advance(2.1)
+            call.heard.set()  # Ordinary data-channel traffic keeps the call alive without acknowledging speech.
+            await clock.scheduled(clock.now() + phone_module.IDLE_TIMEOUT_SECONDS)
+        assert await speaking == "undelivered"
+        assert phone.call_for(destination.call) == destination
+        assert any(
+            isinstance(e, WideEvent) and e.event == "client.playback" and e.outcome == "failed" for e in recorded
+        )
     finally:
         await phone.stop()
 

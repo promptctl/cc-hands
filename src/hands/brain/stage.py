@@ -58,7 +58,7 @@ from hands.core.brainwork import (
 from hands.core.effects import Deny
 from hands.core.front import InFront
 from hands.core.permissions import heard
-from hands.core.place import ClientCall, Modality, ReplyAddress, ReplyTo
+from hands.core.place import ClientCall, Modality, PlaybackReceipt, ReplyAddress, ReplyTo
 from hands.core.playback import Bookmark, Labelled, Line, Own, as_told, hands_says
 from hands.core.session import DenyAndInterrupt, Permission, SessionId
 from hands.core.stopfailure import LoginExpired, StopFailed
@@ -376,10 +376,12 @@ class _Turn:
         self.marked += 1
         self.said.put_nowait(point)
 
-    def reach(self, point: _Point) -> None:
+    def reach(self, point: _Point, receipt: PlaybackReceipt | None = None) -> None:
         """The speaker has played everything up to `point`: a question so played is heard to its end."""
         self.reached += 1
         match point:
+            case Asked() as asked if receipt is not None and not receipt.played:
+                asked.settle(Deny("the permission question did not play on the originating call"))
             case Asked() as asked:
                 self.heard = asked
             case _Close():
@@ -1054,14 +1056,18 @@ class BrainStage(FrameProcessor):
         question = point if isinstance(point, Asked) and point.open else None
         # The reply so far ends first, so what TTS holds of it is said ahead of the Marker: a text block's last sentence as
         # the block closes, never held back for words that come after a call.
+        receipt = PlaybackReceipt() if question is not None and isinstance(turn.reply_to, ClientCall) else None
         match question:
             case Asked(permission=permission):
-                await self._aside(turn, line_frame(hands_says(brain_asks(permission)), reply_to=turn.reply_to))
+                line = line_frame(hands_says(brain_asks(permission)), reply_to=turn.reply_to)
+                line.receipt = receipt
+                await self._aside(turn, line)
             case None:
                 await self._reply(turn, False)
+
         # [LAW:single-enforcer] each point's one Marker. [LAW:no-ambient-temporal-coupling] a question is answerable once
         # the speaker has played it to its end, which the marker is told of, and never if a barge-in cut it off.
-        await self.push_frame(Marker(partial(turn.reach, point)))
+        await self.push_frame(Marker(partial(turn.reach, point, receipt)))
         match question:
             case Asked(permission=permission) as asked:
                 # One question at a time, so what the user answers is the question they heard last.

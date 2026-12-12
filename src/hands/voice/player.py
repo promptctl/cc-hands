@@ -28,7 +28,7 @@ from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from hands.core import playback
-from hands.core.place import ClientCall, ReplyAddress, ReplyTo
+from hands.core.place import ClientCall, PlaybackReceipt, ReplyAddress, ReplyTo
 from hands.core.playback import (
     Bookmark,
     Labelled,
@@ -53,6 +53,7 @@ class LineFrame(TTSSpeakFrame):
     line: Line = field(kw_only=True)
     reply_to: ReplyTo | None = field(default=None, kw_only=True)
     turn_id: str | None = field(default=None, kw_only=True)
+    receipt: PlaybackReceipt | None = field(default=None, kw_only=True)
 
 
 def line_frame(
@@ -251,11 +252,12 @@ class Player:
         self._hearing[hearing] = marker
         try:
             address = self._address()
-            await self.lines.push_frame(
-                line_frame(line, append_to_context=False, reply_to=address.destination, turn_id=address.turn_id)
-            )
+            frame = line_frame(line, append_to_context=False, reply_to=address.destination, turn_id=address.turn_id)
+            if isinstance(address.destination, ClientCall):
+                frame.receipt = PlaybackReceipt()
+            await self.lines.push_frame(frame)
             await self.lines.push_frame(marker)
-            return await hearing
+            return await hearing and (frame.receipt is None or frame.receipt.played)
         finally:
             del self._hearing[hearing]
 

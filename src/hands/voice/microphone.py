@@ -62,7 +62,7 @@ from pipecat.transports.local.audio import (
 )
 
 from hands.clock import Clock
-from hands.core.place import ClientCall, ReplyTo
+from hands.core.place import ClientCall, PlaybackReceipt, ReplyTo
 from hands.fanout import Fanout
 from hands.sessions.audit import Played, Record
 from hands.sessions.wide import annotate, begun, count, unit
@@ -436,6 +436,7 @@ class Speaker(LocalAudioOutputTransport):
         # into the sender's chunks at ingress, and at egress, the synthesis of the last `SpeakingIn` the sender wrote.
         self._chunker = Chunker()
         self._writing: Synthesis | None = None
+        self._receipt: PlaybackReceipt | None = None
         self._delivered_to: Spoken = "undelivered"
         self.syntheses = Syntheses(record)
 
@@ -582,10 +583,18 @@ class Speaker(LocalAudioOutputTransport):
         # [LAW:no-ambient-temporal-coupling] the egress: the sender's audio task hands this each frame queued among the
         # audio, in order, after what is ahead of it has been written.
         match frame:
-            case SpeakingIn(synthesis=synthesis):
-                self._writing = synthesis
+            case SpeakingIn(synthesis=synthesis, receipt=receipt):
+                self._writing, self._receipt = synthesis, receipt
             case Ended() as end:
-                self._writing = None
+                if (
+                    self._receipt is not None
+                    and self._writing is end.synthesis
+                    and isinstance(end.how, Made)
+                    and end.how.made > 0
+                    and end.how.failure is None
+                ):
+                    self._receipt.confirm()
+                self._writing, self._receipt = None, None
                 self._end(end)
             case _:
                 pass
@@ -646,7 +655,10 @@ class Speaker(LocalAudioOutputTransport):
         match synthesis:
             case Synthesis(reply_to=ClientCall() as destination):
                 length = seconds(len(frame.audio), frame.sample_rate, frame.num_channels)
+                # A rejected or failed chunk makes confirmation of this sentence impossible.
+                receipt, self._receipt = self._receipt, None
                 if await self._phone.play_for(destination, frame.audio):
+                    self._receipt = receipt
                     self._delivered_to = "phone"
                     self.syntheses.phoned(synthesis, length)
                     if any(frame.audio):

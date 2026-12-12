@@ -22,6 +22,7 @@ from typing import Literal
 
 from pipecat.frames.frames import DataFrame, Frame, TTSAudioRawFrame, UninterruptibleFrame
 
+from hands.core.place import PlaybackReceipt
 from hands.sessions.wide import Fact, WideEvent, ended
 from hands.voice.clips import Synthesis
 
@@ -32,6 +33,7 @@ class SpeakingIn(DataFrame):
     line with the audio, so the speaker knows whose each chunk it plays is."""
 
     synthesis: Synthesis
+    receipt: PlaybackReceipt | None = None
 
 
 @dataclass
