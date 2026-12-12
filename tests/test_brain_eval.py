@@ -64,7 +64,7 @@ def test_the_tail_names_each_session_by_name_state_and_mode_with_the_id_for_the_
 def test_the_tail_with_nothing_running_says_so() -> None:
     assert (
         tail([], None)
-        == "[hands] No Claude Code sessions are running now. No session is focused. Mention this only if the user asks."
+        == "[hands] No Claude Code sessions are running on the hub. No session is focused. Mention this only if the user asks."
     )
 
 

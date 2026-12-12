@@ -480,6 +480,7 @@ async def run(
             )
             tools = acts(
                 sessions,
+                registry.snapshot,
                 terminals,
                 processes,
                 children,
@@ -558,6 +559,7 @@ async def run(
                     summarise = minded.summariser(AsideKind.SUMMARY, SUMMARY_INSTRUCTION, SUMMARIES_TIMEOUT_SECONDS)
                     await converse(
                         clock,
+                        registry,
                         voice,
                         processes,
                         children,
@@ -675,6 +677,7 @@ async def configured(
 
 async def converse(
     clock: Clock,
+    hosts: HostRegistry,
     voice: Voice,
     processes: Processes,
     children: Children,
@@ -857,6 +860,7 @@ async def converse(
                         clock,
                         phone_pages(
                             clock,
+                            hosts,
                             children,
                             voice.phone,
                             minded.llm,

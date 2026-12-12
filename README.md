@@ -549,6 +549,10 @@ hands off is. The hub keeps each host's latest session observations and the time
 If a host disconnects, its observations become stale until it sends a new snapshot. Unenrolling a host removes its
 sessions from the hub's view. Each report is also recorded in the log (`host.report`).
 
+Ask “what needs my attention?” at the desk or on the browser call to hear the waiting sessions across enrolled
+hosts. Ask for all sessions to include the quiet ones. The phone's Sessions page shows the same order. If a host
+is offline, Hands tells you when it last heard from it. Reading the overview keeps your current session focus.
+
 ## Prior art
 
 Happy (`~/code/happy`) does hands-free Claude Code over ElevenLabs ConvAI. Its core

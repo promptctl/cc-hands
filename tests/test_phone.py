@@ -36,6 +36,7 @@ from hands.core.bearer import bearer
 from hands.core.brainwork import BrainWork, Idle, NotWorking, StopOutcome
 from hands.sessions.audit import Entry
 from hands.sessions.home import Home
+from hands.sessions.hostregistry import HostRegistry
 from hands.sessions.payload import Rejected
 from hands.sessions.summaries import Summaries
 from hands.sessions.wide import WideEvent, begun, unit
@@ -913,6 +914,7 @@ async def page_server(tmp_path: Path) -> AsyncGenerator[Served, None]:
         TestServer(
             phone_pages(
                 SYSTEM,
+                HostRegistry(),
                 FakeChildren(SYSTEM),
                 phone,
                 IdleBrain(),
@@ -1269,6 +1271,7 @@ async def _served(
     )
     pages = phone_pages(
         SYSTEM,
+        HostRegistry(),
         FakeChildren(SYSTEM),
         phone,
         IdleBrain(),
@@ -1433,6 +1436,7 @@ async def test_a_call_to_the_served_page_is_the_root_of_a_trace_of_its_own_and_t
             SYSTEM,
             phone_pages(
                 SYSTEM,
+                HostRegistry(),
                 FakeChildren(SYSTEM),
                 phone,
                 IdleBrain(),
@@ -1535,6 +1539,7 @@ async def test_a_read_the_page_leaves_waiting_at_hands_ends_there_saying_the_pag
             SYSTEM,
             phone_pages(
                 SYSTEM,
+                HostRegistry(),
                 FakeChildren(SYSTEM),
                 phone,
                 brain,
@@ -1619,6 +1624,7 @@ async def test_a_deed_whose_phone_goes_away_before_it_is_answered_runs_to_its_en
             SYSTEM,
             phone_pages(
                 SYSTEM,
+                HostRegistry(),
                 FakeChildren(SYSTEM),
                 phone,
                 IdleBrain(),
