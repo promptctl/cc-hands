@@ -9,6 +9,7 @@ from hands.core import status
 from hands.core.drafts import (
     AmendDraft,
     Decidable,
+    DifferentDraft,
     DiscardDraft,
     DraftAmended,
     DraftDiscarded,
@@ -135,6 +136,16 @@ def test_a_send_is_typed_into_the_fritter_that_wrapped_the_session_and_the_draft
 ) -> None:
     typed = Type(ONE.id, Fritter(Path("/tmp/fritter-1/session.sock"), pid=1), input=Text(FIX.text))
     assert decide(wrapped(state, {ONE.id: FIX}), Sending(ONE.id, NotInTmux())) == (wrapped(state), typed)
+
+
+def test_a_directed_prompt_can_only_send_the_text_authorized_for_its_session() -> None:
+    pane = Pane(Path("/tmp/tmux-501/default"), "%3", "work", 1)
+    requested = Sending(ONE.id, pane, FIX.text)
+    for original in (registry(), staged()):
+        assert decide(original, requested) == (registry(), Type(ONE.id, pane, Text(FIX.text)))
+    amended = registry(drafts={ONE.id: BETTER})
+    assert decide(amended, requested) == (amended, DifferentDraft(ONE.id))
+    assert decide(registry(AT_DIALOG), requested) == (registry(AT_DIALOG), AtItsDialog(ONE.id))
 
 
 def test_text_is_typed_behind_a_space_so_a_leading_sigil_is_read_as_text() -> None:

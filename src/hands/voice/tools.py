@@ -28,7 +28,6 @@ from hands.core.effects import Allow, Answers, Approve, Command, Decision, Deny,
 from hands.core.keyboard import Interrupt, SendCommand
 from hands.core.place import Modality
 from hands.core.session import (
-    KEYSTROKES,
     CommandName,
     Membership,
     PromptText,
@@ -68,7 +67,7 @@ from hands.sessions.focus import Unreadable, focused
 from hands.sessions.home import Home
 from hands.sessions.overlays import Overlays
 from hands.sessions.overview import ReadDetail, ReadHosts
-from hands.sessions.payload import Rejected
+from hands.sessions.payload import Rejected, prompt_text
 from hands.sessions.processes import Processes
 from hands.sessions.registry import Listing, Sessions
 from hands.sessions.terminals import Terminals
@@ -1462,7 +1461,7 @@ def parse_draft(text: str, resolutions: list[Resolved]) -> Staged:
     """The model's arguments, parsed once into a draft whose text is safe to type."""
     # [LAW:parse-dont-validate] PromptText is made here and nowhere else.
     return Staged(
-        _prompt_text(text, "the draft text"),
+        prompt_text(text, "the draft text"),
         tuple(Resolution(heard=item["heard"], meant=item["meant"]) for item in resolutions),
     )
 
@@ -1487,16 +1486,4 @@ def _command_args(args: str) -> PromptText | None:
     if "\n" in args:
         # A command is one line: what a line break does inside one, pasted, is unmeasured.
         raise Rejected("a command's arguments are one line, and these hold a line break")
-    return _prompt_text(args, "the argument string")
-
-
-def _prompt_text(text: str, what: str) -> PromptText:
-    if not text.strip():
-        raise Rejected(f"{what} is empty")
-    if KEYSTROKES.search(text):
-        # A tab is one: typed into a session it cycles the mode, and fritter refuses it by name at the socket.
-        # Refusing it here instead means the model is told while it still has the words to fix.
-        raise Rejected(f"{what} holds a control character, which would press a key when it is typed")
-    if text.endswith("\\"):
-        raise Rejected(f"{what} ends with a backslash, which turns the Return that sends it into a newline")
-    return PromptText(text)
+    return prompt_text(args, "the argument string")

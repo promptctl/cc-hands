@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Self, cast
 
-from hands.core.session import SessionId
+from hands.core.session import KEYSTROKES, PromptText, SessionId
 
 # Claude Code's session ids are UUIDs. Anything else could name a path outside the sessions directory.
 # [LAW:one-source-of-truth] the characters of a Claude Code session id, which the hook script names its files by too
@@ -17,6 +17,18 @@ _SESSION_ID = re.compile(f"[{SESSION_ID_CHARACTERS}]+")
 
 class Rejected(Exception):
     """Input that does not parse. The message names what was wrong with it."""
+
+
+def prompt_text(text: str, what: str) -> PromptText:
+    if not text.strip():
+        raise Rejected(f"{what} is empty")
+    if KEYSTROKES.search(text):
+        # A tab is one: typed into a session it cycles the mode, and fritter refuses it by name at the socket.
+        # Refusing it here instead means the model is told while it still has the words to fix.
+        raise Rejected(f"{what} holds a control character, which would press a key when it is typed")
+    if text.endswith("\\"):
+        raise Rejected(f"{what} ends with a backslash, which turns the Return that sends it into a newline")
+    return PromptText(text)
 
 
 class NotJson(Rejected):

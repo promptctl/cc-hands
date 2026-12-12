@@ -422,8 +422,9 @@ class Sessions:
     async def draft(self, request: DraftRequest) -> DraftOutcome:
         """Apply a draft request. A send is typed into its session, and the outcome is whether that was done."""
         match request:
-            case drafts.SendDraft(session=session):
-                decidable: drafts.Decidable = drafts.Sending(session, await self._pane(session))
+            case drafts.SendDraft(session=session, authorized_text=text):
+                pane: Keyboard = await self._pane(session)
+                decidable: drafts.Decidable = drafts.Sending(session, pane, text)
             case drafts.StageDraft() | drafts.AmendDraft() | drafts.DiscardDraft():
                 decidable = request
         after, decided = drafts.decide(self._registry, decidable)

@@ -7729,7 +7729,7 @@
       "severity": "error"
     },
     {
-      "column": 82,
+      "column": 45,
       "path": "src/hands/sessions/registry.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `_pane` is partially unknown; it contains an implicit `Any`",
