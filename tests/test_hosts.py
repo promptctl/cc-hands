@@ -521,7 +521,11 @@ async def test_phone_and_voice_read_the_selected_hosts_session_with_the_same_id_
         )
         await hub.heard.until(lambda: isinstance(hub.heard.standing(A)[FIRST].standing, HeldDialog))
         selected = await voice.body(host=A, session_id=FIRST)
-        assert selected["kind"] == "dialog" and "rm -r build" in str(selected["text"])
+        assert selected["kind"] == "dialog"
+        assert "rm -r build" in str(selected["text"])
+        assert selected["permission_request"] == "a"
+        assert selected["host_epoch"] == hub.heard.orders(A)[-1].epoch
+        assert "permission_request" not in desk_result
         for auth, status in (("", 401), ("Bearer key", 200)):
             req = make_mocked_request(
                 "GET", f"/sessions/detail?host={A}&session_id={FIRST}", headers={"Authorization": auth}, app=page

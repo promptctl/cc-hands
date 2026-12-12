@@ -10,7 +10,7 @@ from typing import Literal
 from loguru import logger
 
 from hands.core.dialog import asks
-from hands.core.session import Held, Session, SessionId
+from hands.core.session import Held, Permission, RequestId, Session, SessionId
 from hands.core.standing import AtDialog, spoken, standing_of
 from hands.core.summaries import bounded
 from hands.core.turn import Budget, Said, describe
@@ -25,6 +25,7 @@ DETAIL_KINDS: tuple[DetailKind, ...] = ("dialog", "update", "standing", "gone")
 class Detail:
     kind: DetailKind
     text: str
+    permission_request: RequestId | None = None
 
 
 # Each link serves a bounded number of reads alongside its standing reports.
@@ -62,7 +63,15 @@ class ReadRequest:
                 **(
                     {"result": "busy"}
                     if isinstance(detail, HostBusy)
-                    else {"result": detail.kind, "text": bounded(detail.text, 64000)}
+                    else {
+                        "result": detail.kind,
+                        "text": bounded(detail.text, 64000),
+                        **(
+                            {"permission_request": detail.permission_request}
+                            if detail.permission_request is not None
+                            else {}
+                        ),
+                    }
                 ),
             }
         )
@@ -80,7 +89,10 @@ def answer_from(fields: Payload) -> tuple[ReadRequest, Detail | HostBusy]:
     if fields.text("result") == "busy":
         return request, HostBusy()
     kind = one_of(fields.text("result"), DETAIL_KINDS, "detail kind")
-    return request, Detail(kind, fields.text("text"))
+    permission = fields.optional_text("permission_request")
+    if permission is not None and (kind != "dialog" or not permission):
+        raise Rejected("only a held permission dialog can carry its request ID")
+    return request, Detail(kind, fields.text("text"), RequestId(permission) if permission is not None else None)
 
 
 async def read_detail(find: Callable[[SessionId], Session | None], session_id: SessionId) -> Detail:
@@ -121,5 +133,9 @@ async def read_detail(find: Callable[[SessionId], Session | None], session_id: S
 
 def _dialog(standing: AtDialog) -> Detail:
     if isinstance(standing.by, Held):
-        return Detail("dialog", f"The session {asks(standing.by.on)}")
+        return Detail(
+            "dialog",
+            f"The session {asks(standing.by.on)}",
+            standing.by.request if isinstance(standing.by.on, Permission) else None,
+        )
     return Detail("standing", f"The session is {spoken(standing)}. Its dialog text is unavailable.")

@@ -177,6 +177,9 @@ def selected_reader(registry: HostRegistry, hosts: DetailHost, clock: Clock) -> 
             }
         if isinstance(detail, Unavailable):
             return {**result, "kind": "unavailable", "text": detail.why}
+        if detail.permission_request is not None:
+            result["permission_request"] = detail.permission_request
+            result["host_epoch"] = link.epoch
         return {**result, "kind": detail.kind, "text": detail.text, "read_at": clock.wall().isoformat()}
 
     return read
