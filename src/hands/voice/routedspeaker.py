@@ -1,0 +1,265 @@
+"""Route a synthesis to the speaker that owns its turn and record what that speaker accepted."""
+
+import asyncio
+from collections.abc import AsyncIterator, Awaitable
+from contextlib import AbstractAsyncContextManager
+from typing import Literal, Protocol, overload, override
+
+from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    Frame,
+    InterruptionFrame,
+    OutputAudioRawFrame,
+    StartFrame,
+    TTSAudioRawFrame,
+    UserStoppedSpeakingFrame,
+)
+from pipecat.processors.frame_processor import FrameDirection
+from pipecat.transports.base_output import BaseOutputTransport
+from pipecat.transports.base_transport import TransportParams
+
+from hands.clock import Clock
+from hands.core.place import ClientCall, PlaybackReceipt, ReplyTo
+from hands.fanout import Fanout
+from hands.sessions.audit import Played, Record
+from hands.voice.clips import Synthesis
+from hands.voice.cues import Cue, sound
+from hands.voice.echo import seconds
+from hands.voice.floorcontrol import FloorControl
+from hands.voice.handsvoice import HandsStartedSpeaking, HandsStoppedSpeaking, HandsVoice, Spoken
+from hands.voice.phone import Phone
+from hands.voice.synthesis import Chunker, Chunking, Ended, Made, SpeakingIn, Syntheses
+from hands.voice.turnstop import TurnOpened
+
+
+class _AudioWrites(Protocol):
+    def write_routed_audio(self, frame: OutputAudioRawFrame, synthesis: Synthesis | None) -> Awaitable[bool]: ...
+    def write_desk_audio(self, frame: OutputAudioRawFrame, synthesis: Synthesis | None) -> Awaitable[bool]: ...
+
+
+class RoutedSpeaker(BaseOutputTransport):
+    """Private replies use the addressed call. A transport with desk audio supplies the local writes."""
+
+    def __init__(
+        self, params: TransportParams, floor_control: FloorControl, phone: Phone, record: Record, clock: Clock
+    ) -> None:
+        super().__init__(params)
+        self._floor_control = floor_control
+        self._phone = phone
+        self._record = record
+        self._clock = clock
+        self.sounded_at: float | None = None
+        # Who is speaking, as the frames passing out of the pipeline say: hands as its sender starts and stops, the user
+        # as a turn opens and closes. `idle` is set while it is nobody, and a cue for silence waits on it.
+        self._speaking: set[Literal["hands", "user"]] = set()
+        self.idle = asyncio.Event()
+        self.idle.set()
+        # Hands' speech starting and stopping, told to each listener.
+        self._spoken: Fanout[HandsVoice] = Fanout()
+        # [LAW:one-source-of-truth] whose each byte of hands' speech is travels with it (`hands.voice.synthesis`): cut
+        # into the sender's chunks at ingress, and at egress, the synthesis of the last `SpeakingIn` the sender wrote.
+        self._chunker = Chunker()
+        self._writing: Synthesis | None = None
+        self._receipt: PlaybackReceipt | None = None
+        self._delivered_to: Spoken = "undelivered"
+        self.syntheses = Syntheses(record)
+
+    @override
+    async def start(self, frame: StartFrame) -> None:
+        await super().start(frame)
+        self._start_output()
+        await super().set_transport_ready(frame)
+
+    def _start_output(self) -> None:
+        """A local stream begins before Pipecat starts its sender."""
+
+    @property
+    def hands_speaking(self) -> bool:
+        """Whether hands is speaking, between its sender's start and stop."""
+        return "hands" in self._speaking
+
+    def spoken(self) -> AbstractAsyncContextManager[AsyncIterator[HandsVoice]]:
+        """Each time hands starts speaking, and stops, with where it spoke, as its sender says, from now on."""
+        return self._spoken.subscribed()
+
+    @override
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        # [LAW:single-enforcer] the ingress: hands' TTS audio reaches the sender as whole chunks of one synthesis each,
+        # and each synthesis the speaker opens is ended here, once (`hands.voice.synthesis.Chunker`).
+        chunking = Chunking(self.audio_chunk_size, self.sample_rate)
+        match frame:
+            case SpeakingIn(synthesis=synthesis):
+                self.syntheses.opened(synthesis)
+                passed = self._chunker.speaking_in(frame, chunking)
+            case TTSAudioRawFrame():
+                passed = self._chunker.heard(frame, chunking)
+            case Made():
+                passed = self._chunker.made(frame, chunking)
+            case InterruptionFrame():
+                # Pipecat's sender drops what it holds first; the end comes behind what of the synthesis still plays.
+                await super().process_frame(frame, direction)
+                passed = self._chunker.interrupted()
+            case _:
+                passed = [frame]
+        for each in passed:
+            await super().process_frame(each, direction)
+
+    @override
+    async def write_transport_frame(self, frame: Frame) -> None:
+        # [LAW:no-ambient-temporal-coupling] the egress: the sender's audio task hands this each frame queued among the
+        # audio, in order, after what is ahead of it has been written.
+        match frame:
+            case SpeakingIn(synthesis=synthesis, receipt=receipt):
+                self._writing, self._receipt = synthesis, receipt
+            case Ended() as end:
+                if (
+                    self._receipt is not None
+                    and self._writing is end.synthesis
+                    and isinstance(end.how, Made)
+                    and end.how.made > 0
+                    and end.how.failure is None
+                ):
+                    self._receipt.confirm()
+                self._writing, self._receipt = None, None
+                self._end(end)
+            case _:
+                pass
+        await super().write_transport_frame(frame)
+
+    @override
+    async def push_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
+        # [LAW:one-source-of-truth] the sender pushes both edges of hands' speech through here, an interruption stops it,
+        # and the user's turn edges pass through on their way out.
+        was = self.hands_speaking
+        match frame:
+            case BotStartedSpeakingFrame():
+                self._speaking.add("hands")
+            case BotStoppedSpeakingFrame():
+                self._speaking.discard("hands")
+            case TurnOpened():
+                # The user is speaking from their turn's first clip, before it cuts anything off.
+                self._speaking.add("user")
+            case UserStoppedSpeakingFrame():
+                self._speaking.discard("user")
+            case _:
+                pass
+        if self._speaking:
+            self.idle.clear()
+        else:
+            self.idle.set()
+        # [LAW:one-source-of-truth] each edge of hands' speech is told as it moves who is speaking, once, though Pipecat
+        # pushes each edge both ways. Follow-up listening belongs where the speech was delivered.
+        match was, self.hands_speaking:
+            case False, True:
+                self._spoken.publish(HandsStartedSpeaking())
+            case True, False:
+                destination = self._delivered_to
+                self._delivered_to = "undelivered"
+                if destination == "desk" and self.desk_deaf():
+                    destination = "deaf desk"
+                self._spoken.publish(HandsStoppedSpeaking(self._clock.now(), destination))
+            case _:
+                pass
+        await super().push_frame(frame, direction)
+
+    @override
+    async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
+        writes: _AudioWrites = self
+        synthesis = self._of(frame)
+        if synthesis is None or self._receipt is None:
+            return await writes.write_routed_audio(frame, synthesis)
+        # A receipt is restored only after the addressed output accepted this chunk. Losing even one is audible.
+        receipt, self._receipt = self._receipt, None
+        sent = await writes.write_routed_audio(frame, synthesis)
+        if sent and self._writing is synthesis:
+            self._receipt = receipt
+        return sent
+
+    async def write_routed_audio(self, frame: OutputAudioRawFrame, synthesis: Synthesis | None) -> bool:
+        # [LAW:no-ambient-temporal-coupling] a queued reply still belongs to the desk or call that opened the turn.
+        # Unsolicited room audio and the shared conversation page follow the floor.
+        writes: _AudioWrites = self
+        match synthesis:
+            case Synthesis(reply_to=ClientCall() as destination):
+                length = seconds(len(frame.audio), frame.sample_rate, frame.num_channels)
+                if await self._phone.play_for(destination, frame.audio):
+                    self._delivered_to = "phone"
+                    self.syntheses.phoned(synthesis, length)
+                    if any(frame.audio):
+                        self.sounded_at = self._clock.now()
+                    return True
+                self._delivered_to = "undelivered"
+                self.syntheses.undelivered(synthesis, length)
+                return False
+            case Synthesis(reply_to="desk"):
+                return await writes.write_desk_audio(frame, synthesis)
+            case _:
+                pass
+        match self._floor_control.gate.place:
+            case "phone":
+                if frame.audio.count(0) != len(frame.audio):
+                    self.sounded_at = self._clock.now()
+                sent = await self._phone.play(frame.audio)
+                if synthesis is not None:
+                    duration = seconds(len(frame.audio), frame.sample_rate, frame.num_channels)
+                    if sent:
+                        self._delivered_to = "phone"
+                        self.syntheses.phoned(synthesis, duration)
+                    else:
+                        self._delivered_to = "undelivered"
+                        self.syntheses.undelivered(synthesis, duration)
+                return sent
+            case "desk":
+                return await writes.write_desk_audio(frame, synthesis)
+
+    def _of(self, frame: OutputAudioRawFrame) -> Synthesis | None:
+        """Whose `frame` is: the synthesis being written for a chunk of TTS audio, none for the silence and padding the
+        transport writes of its own."""
+        match frame:
+            case TTSAudioRawFrame():
+                return self._writing
+            case _:
+                return None
+
+    def desk_deaf(self) -> bool:
+        return True
+
+    async def write_desk_audio(self, frame: OutputAudioRawFrame, synthesis: Synthesis | None) -> bool:
+        self._delivered_to = "undelivered"
+        if synthesis is not None:
+            self.syntheses.undelivered(synthesis, seconds(len(frame.audio), frame.sample_rate, frame.num_channels))
+        return False
+
+    def _end(self, end: Ended) -> None:
+        self.syntheses.finished(end)
+
+    @override
+    async def cleanup(self) -> None:
+        try:
+            await super().cleanup()
+        finally:
+            self.syntheses.close()
+
+    @overload
+    def cue(self, cue: Cue, reply_to: None = None) -> Played: ...
+
+    @overload
+    def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played | asyncio.Future[bool]: ...
+
+    def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played | asyncio.Future[bool]:
+        """Deliver the cue to its addressed client, or to the current floor for an ordinary cue."""
+        if isinstance(reply_to, ClientCall):
+            written = self._phone.play_for(reply_to, sound(cue, self.sample_rate, 1))
+            if written.done() and not written.result():
+                return "undelivered"
+            self.sounded_at = self._clock.now()
+            return written
+        if reply_to is None and self._floor_control.gate.place == "phone":
+            self.sounded_at = self._clock.now()
+            _ = self._phone.play(sound(cue, self.sample_rate, 1))
+            return "phone"
+        return self._desk_cue(cue)
+
+    def _desk_cue(self, _cue: Cue, /) -> Played:
+        return "unattached"

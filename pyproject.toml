@@ -103,7 +103,7 @@ project-includes = ["src", "tests", "scripts"]
 # What tests import from scripts/, as pytest's pythonpath below puts it on the path, and what they import from one another
 # (conftest, fakechildren, ...), as pytest's rootdir puts it on the path for each test module. The fixtures run as child
 # scripts, which import their siblings from their own directory.
-search-path = ["scripts", "tests", "tests/fixtures"]
+search-path = ["scripts", "tests", "tests/fixtures", "typings"]
 python-version = "3.12.0"
 preset = "strict"
 # The errors that exist when the strict preset was adopted, recorded so they can be burned down: a new error is still reported.

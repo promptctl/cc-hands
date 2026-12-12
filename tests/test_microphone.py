@@ -26,6 +26,7 @@ from pipecat.frames.frames import (
     UserStoppedSpeakingFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessorSetup
+from pipecat.transports.base_output import BaseOutputTransport
 from pipecat.transports.local.audio import (
     LocalAudioInputTransport,
     LocalAudioOutputTransport,
@@ -1058,13 +1059,16 @@ async def test_a_chunk_queued_behind_a_cue_is_played_after_the_cue(devices: Rig)
 async def test_the_speaker_is_idle_while_neither_hands_nor_the_user_is_speaking(
     monkeypatch: pytest.MonkeyPatch, devices: Rig
 ) -> None:
-    pushed: list[Frame] = []
+    pushed: list[tuple[Frame, FrameDirection]] = []
 
-    async def passed(_self: object, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
-        pushed.append(frame)
+    def passed(_self: object, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> asyncio.Future[None]:
+        pushed.append((frame, direction))
+        finished: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        finished.set_result(None)
+        return finished
 
     # Pipecat's sender pushes each edge of hands' speech through the transport, downstream and up.
-    monkeypatch.setattr(LocalAudioOutputTransport, "push_frame", passed)
+    monkeypatch.setattr(BaseOutputTransport, "push_frame", passed)
     assert devices.speaker.idle.is_set()
     await devices.speaker.push_frame(BotStartedSpeakingFrame())
     assert not devices.speaker.idle.is_set()
@@ -1079,7 +1083,9 @@ async def test_the_speaker_is_idle_while_neither_hands_nor_the_user_is_speaking(
     assert not devices.speaker.idle.is_set()
     await devices.speaker.push_frame(UserStoppedSpeakingFrame())
     assert devices.speaker.idle.is_set()
-    assert len(pushed) == 7  # each passed on
+    assert [direction for _, direction in pushed] == [
+        FrameDirection.DOWNSTREAM, FrameDirection.UPSTREAM, *([FrameDirection.DOWNSTREAM] * 5)
+    ]
 
 
 class Device:
