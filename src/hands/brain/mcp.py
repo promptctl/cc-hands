@@ -22,13 +22,13 @@ from loguru import logger
 
 from hands.clock import Clock
 from hands.core.bearer import bearer, bears
-from hands.core.place import ReplyAddress
 from hands.core.trace import Span
 from hands.sessions.audit import Record, said
 from hands.sessions.onloopback import on_loopback
 from hands.sessions.payload import NotJson, Payload, Rejected
 from hands.sessions.wide import annotate, begun, continuing, fail, unit
 from hands.voice.answered import answered_then
+from hands.voice.clips import ReplyAddress
 from hands.voice.tool import After, Answer, Result, Tool, audited
 
 # What the brain's --mcp-config names this server; its tools reach the model as mcp__hands__<tool>.

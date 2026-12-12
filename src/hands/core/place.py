@@ -18,14 +18,6 @@ class ClientCall:
 type ReplyTo = ClientCall | Literal["desk", "conversation"]
 
 
-@dataclass(frozen=True)
-class ReplyAddress:
-    """The destination and brain turn whose tool invocation is producing speech."""
-
-    destination: ReplyTo | None = None
-    turn_id: str | None = None
-
-
 type ClientPlayback = Literal["hub", "played", "undelivered"]
 
 

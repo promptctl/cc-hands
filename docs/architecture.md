@@ -2333,8 +2333,8 @@ turn. `failed` is a pipeline error that leaves the release unanswered: one after
 the turn was sent, which is its reply failing, or one while the turn was taken in
 where the turn then ends with no words, which is Whisper failing on it. Both end
 the turn's latency window, so what hands says next, the failure itself included,
-is not timed as the answer. `first audio` is the first sound after the release,
-whatever hands said with it, and the page says only that hands spoke.
+is not timed as the answer. `first audio` is the first TTS audio chunk the hub's output transport delivers for that clip.
+A native client that synthesizes speech itself reports completed playback on its own call.
 
 A clip's release names the clip by number, since a hand at the desk can take hands
 there and send the phone's clip while its button is still held, which the page then
@@ -2342,10 +2342,8 @@ says. Which clip is the page's is bound on hands' side, never by when a message
 arrives: the page and its call each number the presses on the ordered channel, the
 call notes the gate's turn each press opened as it arrives, and the clip the clip
 owner opens as that turn is told to the page as that press's. The page takes only the
-release of the shown press's clip. The milestones after the release are of the turn and carry no
-clip, so the page places them by where they fall: each names the milestones it may
-come after, and until hands says it took the clip shown, nothing else told is of it. A milestone of a clip the
-page has let go of is not shown. A call's `phone.call` event counts the milestones its
+release of the shown press's clip. Each later milestone carries the same clip number. A late reply can
+still be measured for its original question while the page shows a newer press. A call's `phone.call` event counts the milestones its
 page was told.
 
 hands answers every press of the page's exactly once: `opened`, naming the press and

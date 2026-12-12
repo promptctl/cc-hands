@@ -74,6 +74,15 @@ class Clip:
         return "conversation" if self.opener == "typed" else "desk"
 
 
+@dataclass(frozen=True)
+class ReplyAddress:
+    """The destination and brain turn whose tool invocation is producing speech."""
+
+    destination: ReplyTo | None = None
+    turn_id: str | None = None
+    clip: Clip | None = None
+
+
 # What the gate did with a clip of its own as it ended: sent it to be transcribed, or threw it away.
 Fate = Literal["sent", "dropped"]
 
@@ -105,6 +114,7 @@ class Synthesis:
     begun: Begun
     reply_to: ReplyTo | None = None
     turn_id: str | None = None
+    clip: Clip | None = None
 
 
 @dataclass(frozen=True)

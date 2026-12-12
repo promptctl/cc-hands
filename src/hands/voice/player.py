@@ -28,7 +28,7 @@ from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from hands.core import playback
-from hands.core.place import ClientCall, PlaybackReceipt, ReplyAddress, ReplyTo
+from hands.core.place import ClientCall, PlaybackReceipt, ReplyTo
 from hands.core.playback import (
     Bookmark,
     Labelled,
@@ -42,6 +42,7 @@ from hands.core.playback import (
     hands_says,
 )
 from hands.sessions.audit import BargeIn, Record
+from hands.voice.clips import Clip, ReplyAddress
 
 Act = Callable[[Playback], tuple[Playback, Played]]
 
@@ -54,13 +55,21 @@ class LineFrame(TTSSpeakFrame):
     reply_to: ReplyTo | None = field(default=None, kw_only=True)
     turn_id: str | None = field(default=None, kw_only=True)
     receipt: PlaybackReceipt | None = field(default=None, kw_only=True)
+    clip: Clip | None = field(default=None, kw_only=True)
 
 
 def line_frame(
-    line: Line, *, append_to_context: bool = True, reply_to: ReplyTo | None = None, turn_id: str | None = None
+    line: Line,
+    *,
+    append_to_context: bool = True,
+    reply_to: ReplyTo | None = None,
+    turn_id: str | None = None,
+    clip: Clip | None = None,
 ) -> LineFrame:
     """The frame that says `line`. [LAW:one-source-of-truth] its text is the line's."""
-    return LineFrame(line.text, append_to_context=append_to_context, line=line, reply_to=reply_to, turn_id=turn_id)
+    return LineFrame(
+        line.text, append_to_context=append_to_context, line=line, reply_to=reply_to, turn_id=turn_id, clip=clip
+    )
 
 
 @dataclass(kw_only=True)
@@ -236,7 +245,10 @@ class Player:
         lines = said(played)
         # One line a frame, so each is a position.
         await self.lines.push_frames(
-            tuple(line_frame(line, reply_to=address.destination, turn_id=address.turn_id) for line in lines)
+            tuple(
+                line_frame(line, reply_to=address.destination, turn_id=address.turn_id, clip=address.clip)
+                for line in lines
+            )
         )
         return lines
 
@@ -252,7 +264,9 @@ class Player:
         self._hearing[hearing] = marker
         try:
             address = self._address()
-            frame = line_frame(line, append_to_context=False, reply_to=address.destination, turn_id=address.turn_id)
+            frame = line_frame(
+                line, append_to_context=False, reply_to=address.destination, turn_id=address.turn_id, clip=address.clip
+            )
             if isinstance(address.destination, ClientCall):
                 frame.receipt = PlaybackReceipt()
             await self.lines.push_frame(frame)

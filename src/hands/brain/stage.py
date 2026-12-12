@@ -31,7 +31,6 @@ from pipecat.frames.frames import (
     InterruptionFrame,
     LLMContextFrame,
     LLMFullResponseEndFrame,
-    LLMTextFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
@@ -58,7 +57,7 @@ from hands.core.brainwork import (
 from hands.core.effects import Deny
 from hands.core.front import InFront
 from hands.core.permissions import heard
-from hands.core.place import ClientCall, Modality, PlaybackReceipt, ReplyAddress, ReplyTo
+from hands.core.place import ClientCall, Modality, PlaybackReceipt, ReplyTo
 from hands.core.playback import Bookmark, Labelled, Line, Own, as_told, hands_says
 from hands.core.session import DenyAndInterrupt, Permission, SessionId
 from hands.core.stopfailure import LoginExpired, StopFailed
@@ -99,7 +98,8 @@ from hands.sessions.model_facts import (
 )
 from hands.sessions.wide import Begun, annotate, begun, child, continuing, count, fail, here, root, unit, within
 from hands.voice.braindoor import ServedTool, silent, whole
-from hands.voice.conversation import ReplyStarted, UserWords
+from hands.voice.clips import Clip, ReplyAddress
+from hands.voice.conversation import ReplyStarted, ReplyText, UserWords
 from hands.voice.narrator import set_to
 from hands.voice.player import LineFrame, Marker, line_frame
 from hands.voice.speech import Aloud, Narrated, brain_asks, brain_refused
@@ -133,6 +133,7 @@ class UserAsked:
     front: InFront
     read_ms: float
     reply_to: ReplyTo = "desk"
+    clip: Clip | None = None
 
 
 @dataclass(frozen=True)
@@ -194,6 +195,7 @@ class _Aside:
     line: str
     since: Seconds
     reply_to: ReplyTo | None
+    clip: Clip | None
 
 
 @dataclass(frozen=True)
@@ -445,6 +447,10 @@ class _Turn:
     def reply_to(self) -> ReplyTo | None:
         return self.asker.reply_to if isinstance(self.asker, UserAsked) else None
 
+    @property
+    def clip(self) -> Clip | None:
+        return self.asker.clip if isinstance(self.asker, UserAsked) else None
+
     def asking(self) -> Asked | None:
         """The permission the user's next words answer: the one they heard asked, while it is still open."""
         return self.heard if self.heard is not None and self.heard.open else None
@@ -561,13 +567,13 @@ class BrainStage(FrameProcessor):
                         let_go, opened = None, self._opened()
                     case (let_go, opened):
                         pass
-                front = self._read_front(self._modality(), opened, reply_to)
+                front = self._read_front(self._modality(), opened, reply_to, frame.clip)
                 self._words.append((words, arrived, let_go, reply_to, front))
                 self._waiting.set()
                 match self._facing():
                     case _Turn(asker=UserAsked() | Unawaited()) as turn if not turn.interrupted:
                         # Said behind the user's turn, and heard: they hear so in its own voice.
-                        turn.aside(_Aside(next(self._answers), _since(arrived, let_go), reply_to))
+                        turn.aside(_Aside(next(self._answers), _since(arrived, let_go), reply_to, frame.clip))
                     case _:
                         # No turn of the user's to answer in, or one spoken over, whose voice is stopped: the words are
                         # simply the next turn. A telling is not answered in, as it is not acknowledged: what it says is
@@ -605,7 +611,9 @@ class BrainStage(FrameProcessor):
                     if turn.replying:
                         # A barge-in ends the reply under way for everything behind this stage, and the turn goes on
                         # through it: what it says next is a reply started again, written whole at its end.
-                        await self.push_frame(ReplyStarted(reply_to=turn.reply_to, turn_id=turn.span.traceparent))
+                        await self.push_frame(
+                            ReplyStarted(reply_to=turn.reply_to, turn_id=turn.span.traceparent, clip=turn.clip)
+                        )
                     # It cut off none of what the turn is still to say of the sessions.
                     await self.push_frame(Resumed(turn.utterances))
             case LLMContextFrame():
@@ -650,11 +658,13 @@ class BrainStage(FrameProcessor):
                     for frame in uttering(utterances, (spoken,)):
                         await self.push_frame(frame)
 
-    def _read_front(self, modality: Modality, opened: Trigger, reply_to: ReplyTo) -> asyncio.Task[UserAsked]:
+    def _read_front(
+        self, modality: Modality, opened: Trigger, reply_to: ReplyTo, clip: Clip | None
+    ) -> asyncio.Task[UserAsked]:
         async def read() -> UserAsked:
             began = self._clock.now()
             front = await self._front()
-            return UserAsked(modality, opened, front, (self._clock.now() - began) * 1000, reply_to)
+            return UserAsked(modality, opened, front, (self._clock.now() - began) * 1000, reply_to, clip)
 
         return asyncio.create_task(read(), name="the screen as the user's words arrived")
 
@@ -825,7 +835,7 @@ class BrainStage(FrameProcessor):
             # under do not disturb. It is the turn's event's either way.
             if await self._heard(turn):
                 await self.push_error_frame(
-                    TurnFailed(error=failed, reply_to=turn.reply_to, turn_id=turn.span.traceparent)
+                    TurnFailed(error=failed, reply_to=turn.reply_to, turn_id=turn.span.traceparent, clip=turn.clip)
                 )
             return failed
         elif failure is not None:
@@ -841,6 +851,7 @@ class BrainStage(FrameProcessor):
                         exception=ModelFault(failure.fact),
                         reply_to=turn.reply_to,
                         turn_id=turn.span.traceparent,
+                        clip=turn.clip,
                     )
                 )
             return failure.error
@@ -931,7 +942,7 @@ class BrainStage(FrameProcessor):
         """Says a line of hands' own after a turn, once hands has the floor: never over the user. An interruption after it
         is handed on flushes it with everything else on its way to the speaker."""
         await self._floor.wait()
-        line.reply_to, line.turn_id = turn.reply_to, turn.span.traceparent
+        line.reply_to, line.turn_id, line.clip = turn.reply_to, turn.span.traceparent, turn.clip
         await self.push_frame(line)
 
     def _put(self, turn: _Turn, asked: Asked) -> None:
@@ -967,7 +978,7 @@ class BrainStage(FrameProcessor):
         # barge-in the turn goes on through starts again only a reply that has not ended.
         turn.replying = under_way
         await self.push_frame(
-            ReplyStarted(reply_to=turn.reply_to, turn_id=turn.span.traceparent)
+            ReplyStarted(reply_to=turn.reply_to, turn_id=turn.span.traceparent, clip=turn.clip)
             if under_way
             else LLMFullResponseEndFrame()
         )
@@ -991,7 +1002,7 @@ class BrainStage(FrameProcessor):
                     turn.asides.append((line, _ms(self._clock.now() - since)))
                     await self._floor.wait()
                     await self.push_frame(
-                        line_frame(hands_says(line), append_to_context=False, reply_to=words.reply_to)
+                        line_frame(hands_says(line), append_to_context=False, reply_to=words.reply_to, clip=words.clip)
                     )
             turn.in_hand = None
             words = await self._take(turn)
@@ -1008,12 +1019,13 @@ class BrainStage(FrameProcessor):
                     # The brain's own words after a refusal are its acknowledgement of it.
                     if has_words(words):
                         turn.unacknowledged.clear()
-                    await self.push_frame(LLMTextFrame(words))
+                    await self.push_frame(ReplyText(words, clip=turn.clip))
                 case _Aside(line=line, since=since):
                     turn.asides.append((line, _ms(self._clock.now() - since)))
                     # Kept out of the replies the audit log records: the brain never said it.
                     await self._aside(
-                        turn, line_frame(hands_says(line), append_to_context=False, reply_to=words.reply_to)
+                        turn,
+                        line_frame(hands_says(line), append_to_context=False, reply_to=words.reply_to, clip=words.clip),
                     )
                     await self._reply(turn, True)
                 case _Close() | Asked() as point:
@@ -1059,7 +1071,7 @@ class BrainStage(FrameProcessor):
         receipt = PlaybackReceipt() if question is not None and isinstance(turn.reply_to, ClientCall) else None
         match question:
             case Asked(permission=permission):
-                line = line_frame(hands_says(brain_asks(permission)), reply_to=turn.reply_to)
+                line = line_frame(hands_says(brain_asks(permission)), reply_to=turn.reply_to, clip=turn.clip)
                 line.receipt = receipt
                 await self._aside(turn, line)
             case None:
@@ -1205,7 +1217,7 @@ class BrainStage(FrameProcessor):
         await turn.working.wait()
         await self._clock.sleep(ACKNOWLEDGE_SECONDS)
         if turn.unheard():
-            turn.aside(_Aside(next(self._acknowledgements), turn.since, turn.reply_to))
+            turn.aside(_Aside(next(self._acknowledgements), turn.since, turn.reply_to, turn.clip))
 
     def work(self) -> BrainWork:
         """What the brain is doing now: the turn in flight, if any, and each call its replies made that is still running,
@@ -1317,7 +1329,7 @@ class BrainStage(FrameProcessor):
                     self._clock.wall(),
                     within(self._clock, turn.span),
                 )
-                self._spans.opened(opened.call, ran.span, ReplyAddress(turn.reply_to, turn.span.traceparent))
+                self._spans.opened(opened.call, ran.span, ReplyAddress(turn.reply_to, turn.span.traceparent, turn.clip))
                 turn.working.set()
             case Heard(exchange=exchange, event=BlockStopped(index=index)) if turn.voicing == (exchange, index):
                 turn.close()

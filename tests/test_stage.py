@@ -113,7 +113,7 @@ from hands.sessions.wide import WideEvent, root
 from hands.virtualclock import VirtualClock
 from hands.voice.braindoor import ServedTool, stay_silent_tool
 from hands.voice.clips import Clip
-from hands.voice.conversation import ReplyStarted, UserWords
+from hands.voice.conversation import ReplyStarted, ReplyText, UserWords
 from hands.voice.floorcontrol import FloorControl
 from hands.voice.player import line_frame
 from hands.voice.speech import Aloud, Narrated
@@ -739,7 +739,7 @@ async def test_a_turn_goes_to_the_brain_and_its_words_come_off_the_wire(rig: Rig
     await rig.until(lambda: len(rig.out.said()) == 2)
     rig.brain.end()
     await rig.until(lambda: "LLMFullResponseEndFrame" in rig.out.shape())
-    assert rig.out.shape() == ["LLMFullResponseStartFrame", "LLMTextFrame", "LLMTextFrame", "LLMFullResponseEndFrame"]
+    assert rig.out.shape() == ["LLMFullResponseStartFrame", "ReplyText", "ReplyText", "LLMFullResponseEndFrame"]
     assert rig.out.said() == ["Two sessions ", "are running."]
     # The audit log ties what was spoken to the exchange on the wire it came from.
     assert ((exchange,), "Two sessions are running.", (), False, ASKED, 0.0, None) in spoke(rig.recorded)
@@ -749,8 +749,8 @@ async def test_two_calls_waiting_for_one_brain_get_their_own_prompts_and_replies
     first = ClientCall("desk browser", "call A")
     second = ClientCall("phone", "call B")
     await rig.say("hold the brain")
-    await rig.worker.queue_frame(UserWords("read the pending question", first))
-    await rig.worker.queue_frame(UserWords("what is its latest update?", second))
+    await rig.worker.queue_frame(UserWords("read the pending question", first, Clip(1, "typed", first)))
+    await rig.worker.queue_frame(UserWords("what is its latest update?", second, Clip(2, "typed", second)))
     await rig.drain()
     rig.brain.end()
     for number, (words, destination) in enumerate(
@@ -764,7 +764,10 @@ async def test_two_calls_waiting_for_one_brain_get_their_own_prompts_and_replies
         rig.stream(exchange, answer)
         await rig.until(lambda answer=answer: answer in rig.out.said())
         starts = [frame for frame in rig.out.frames if isinstance(frame, ReplyStarted)]
-        assert starts[-1].reply_to == destination
+        assert (starts[-1].reply_to, starts[-1].clip) == (destination, Clip(number - 1, "typed", destination))
+        assert [frame.clip for frame in rig.out.frames if isinstance(frame, ReplyText) and frame.text == answer] == [
+            starts[-1].clip
+        ]
         rig.brain.end()
     await rig.turned(3)
 
@@ -1914,7 +1917,7 @@ async def test_a_reply_the_api_breaks_mid_stream_is_said_once_as_far_as_it_came_
         )
     )
     await rig.until(lambda: len(rig.errors) == 1)
-    assert rig.out.shape() == ["LLMFullResponseStartFrame", "LLMTextFrame", "LLMTextFrame", "LLMFullResponseEndFrame"]
+    assert rig.out.shape() == ["LLMFullResponseStartFrame", "ReplyText", "ReplyText", "LLMFullResponseEndFrame"]
     assert rig.out.said() == ["1. Lighthouses stand ", "on rocky coasts and h"]
     assert rig.errors[0].processor is rig.stage
     assert "Connection lost mid-response" in rig.errors[0].error

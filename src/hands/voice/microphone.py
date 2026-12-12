@@ -712,7 +712,10 @@ class Speaker(LocalAudioOutputTransport):
 
         await opened.writes.run(write)
         if synthesis is not None:
-            self._delivered_to = "undelivered" if isinstance(opened.device, Off) else "desk"
+            if isinstance(opened.device, Off):
+                self._delivered_to = "undelivered"
+                return False
+            self._delivered_to = "desk"
         return True
 
     def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played:

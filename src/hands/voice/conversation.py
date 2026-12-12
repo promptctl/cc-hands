@@ -18,6 +18,7 @@ from pipecat.frames.frames import (
     LLMAssistantPushAggregationFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
+    LLMTextFrame,
     TranscriptionFrame,
     UninterruptibleFrame,
 )
@@ -33,8 +34,9 @@ from pipecat.processors.frame_processor import FrameDirection
 
 from hands.core.place import ReplyTo
 from hands.sessions.audit import Record, Replied, Transcribed
+from hands.voice.clips import Clip
 from hands.voice.turnstart import BargeInWritten
-from hands.voice.turnstop import Words
+from hands.voice.turnstop import TurnResolved, Words
 
 
 @dataclass(kw_only=True)
@@ -43,6 +45,14 @@ class ReplyStarted(LLMFullResponseStartFrame):
 
     reply_to: ReplyTo | None = None
     turn_id: str | None = None
+    clip: Clip | None = None
+
+
+@dataclass(kw_only=True)
+class ReplyText(LLMTextFrame):
+    """A token from the brain, tied to the release that asked for it."""
+
+    clip: Clip | None
 
 
 @dataclass
@@ -54,6 +64,7 @@ class UserWords(DataFrame, UninterruptibleFrame):
 
     words: str
     reply_to: ReplyTo = "desk"
+    clip: Clip | None = None
 
 
 class Unkept(LLMContext):
@@ -91,6 +102,19 @@ class UserTurns(LLMUserAggregator):
     """
 
     _reply_to: ReplyTo = "desk"
+    _clip: Clip | None = None
+
+    @override
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        # A silent release can close this caller's existing words. Its answer is timed from that final release.
+        if (
+            isinstance(frame, TurnResolved)
+            and frame.sent
+            and self._aggregation
+            and frame.clip.reply_to == self._reply_to
+        ):
+            self._clip = frame.clip
+        await super().process_frame(frame, direction)
 
     @override
     async def _handle_transcription(self, frame: TranscriptionFrame) -> None:
@@ -100,6 +124,7 @@ class UserTurns(LLMUserAggregator):
             if self._aggregation and self._reply_to != reply_to:
                 await self._push_aggregation()
             self._reply_to = reply_to
+            self._clip = frame.clip if isinstance(frame, Words) else None
         await super()._handle_transcription(frame)
 
     @override
@@ -111,9 +136,9 @@ class UserTurns(LLMUserAggregator):
         if not self._aggregation:
             return ""
         words = self.aggregation_string()
-        reply_to = self._reply_to
+        reply_to, clip = self._reply_to, self._clip
         await self.reset()
-        await self.push_frame(UserWords(words, reply_to))
+        await self.push_frame(UserWords(words, reply_to, clip))
         await self._call_event_handler(  # (untyped in Pipecat)
             "on_user_turn_message_added",
             Submitted(content=words, timestamp=self._user_turn_start_timestamp, reply_to=reply_to),

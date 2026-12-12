@@ -94,11 +94,7 @@ const OWN = {
 };
 // What an end of the clip may come after: the button down, a wake heard, or the button let go.
 const OPEN = ["held", "woken", "sent"];
-// The milestones hands tells (hands.voice.milestone), each naming the milestones it may come after. The release names the
-// clip it took, so the page takes only its own press's: let go, or still held as a hand at the desk took hands there and
-// sent it, which the page says, since hands hears the desk from then on. The milestones after it are of the turn and carry no clip, so what places them is where they fall: one that
-// cannot come after the shown clip's last is of a clip the page has let go of, and until hands says it took this clip,
-// nothing else told is of it.
+// Each milestone names the clip that reached it. The page also checks the allowed transitions for that clip.
 const TOLD = {
   "released": {after: OPEN, text: () => held ? "Sent: hands went to the desk, and hears you there now." : "Received. Transcribing…", counts: true},
   // The clip was thrown away, so nothing of it was sent: it ends as a release ends it, and no reply is coming.

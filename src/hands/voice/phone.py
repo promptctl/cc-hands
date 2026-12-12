@@ -49,7 +49,7 @@ from hands.sessions.audit import Record
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.wide import Begun, Fact, begun, continuing, ended, since
 from hands.voice.floorcontrol import FloorControl, Framed, Move, Refusal
-from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipOpened, ClipReleased, Milestone, Told, TurnUnopened
+from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipMilestone, ClipOpened, ClipReleased, Told, TurnUnopened
 from hands.voice.transcript import Line
 from hands.voice.trigger import PHONE_WAKE, PhoneListeningMode, Trigger
 from hands.voice.wakeword import THRESHOLD
@@ -203,7 +203,7 @@ def answer(press: int, told: ClipOpened | TurnUnopened) -> Opened | Unopened:
             return Unopened(press, "unheard")
 
 
-def wire(told: Opened | Unopened | ClipReleased | ClipDiscarded | Milestone | Line) -> str:
+def wire(told: Opened | Unopened | ClipReleased | ClipDiscarded | ClipMilestone | Line) -> str:
     """[LAW:single-enforcer] what the page is told, as it reads it: one JSON object, its `kind` saying which."""
     match told:
         case Opened(press=press, clip=clip):
@@ -214,8 +214,8 @@ def wire(told: Opened | Unopened | ClipReleased | ClipDiscarded | Milestone | Li
             return json.dumps({"kind": "milestone", "milestone": "released", "clip": clip.number})
         case ClipDiscarded(clip=clip):
             return json.dumps({"kind": "milestone", "milestone": "discarded", "clip": clip.number})
-        case str():
-            return json.dumps({"kind": "milestone", "milestone": told})
+        case ClipMilestone(clip=clip, milestone=milestone):
+            return json.dumps({"kind": "milestone", "milestone": milestone, "clip": clip.number})
         case line:
             return json.dumps({"kind": kind(type(line)), **asdict(line)})
 
@@ -909,7 +909,7 @@ class Phone:
                             case press:
                                 channel.send(wire(answer(press, told)))
                                 call.told += 1
-                    case ClipReleased() | ClipDiscarded() | str():
+                    case ClipReleased() | ClipDiscarded() | ClipMilestone():
                         channel.send(wire(told))
                         call.told += 1
                     case line:

@@ -52,7 +52,16 @@ from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.gallerypage import Gallery
 from hands.voice.latency import LatencyObserver
 from hands.voice.microphone import GatedAudioTransport, Output, PortAudio
-from hands.voice.milestone import UNHEARD, ClipDiscarded, ClipOpened, ClipReleased, Milestone, Told, TurnUnopened
+from hands.voice.milestone import (
+    UNHEARD,
+    ClipDiscarded,
+    ClipMilestone,
+    ClipOpened,
+    ClipReleased,
+    Milestone,
+    Told,
+    TurnUnopened,
+)
 from hands.voice.phone import (
     Asked,
     CallDeclined,
@@ -319,7 +328,13 @@ LINES: list[Line] = [
 # All a turn answered from the phone tells the page, in its order: the clip its press opened, as the gate's first turn,
 # released, and the turn's milestones.
 PRESSED = Clip(3, "phone push-to-talk")
-TOLD: list[Told] = [ClipOpened(PRESSED, 0), ClipReleased(PRESSED), ClipDiscarded(PRESSED), *get_args(Milestone)]
+MILESTONES = cast(tuple[Milestone, ...], get_args(Milestone))
+TOLD: list[Told] = [
+    ClipOpened(PRESSED, 0),
+    ClipReleased(PRESSED),
+    ClipDiscarded(PRESSED),
+    *(ClipMilestone(PRESSED, name) for name in MILESTONES),
+]
 
 
 @pytest.mark.outside
@@ -337,7 +352,7 @@ async def test_the_page_is_told_each_milestone_of_its_turn_and_each_line_of_the_
         {"kind": "opened", "press": 1, "clip": 3},
         {"kind": "milestone", "milestone": "released", "clip": 3},
         {"kind": "milestone", "milestone": "discarded", "clip": 3},
-        *({"kind": "milestone", "milestone": milestone} for milestone in get_args(Milestone)),
+        *({"kind": "milestone", "milestone": milestone, "clip": 3} for milestone in MILESTONES),
         {"kind": "heard", "text": "Is the parser fixed?"},
         {"kind": "saying", "text": "It is.", "chars_per_sec": 15.0},
         {"kind": "spoken"},

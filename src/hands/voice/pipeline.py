@@ -183,7 +183,7 @@ def build_voice(
         # The phone is told each milestone of every turn, as the latency log is, and each line of the transcript, and passes
         # them to the page of the call that is up.
         observers=[
-            LatencyObserver(clock, stt, phone.tell),
+            LatencyObserver(clock, stt, phone.tell, output),
             TranscriptObserver(stt, output, phone.tell),
             player.watching(tts, output),
             Audible(clock, output),

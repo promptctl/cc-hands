@@ -36,6 +36,7 @@ from hands.core.playback import hands_says
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import begun
+from hands.voice.clips import Clip
 from hands.voice.conversation import ReplyStarted
 from hands.voice.echo import seconds
 from hands.voice.library import Found, Library, address
@@ -234,27 +235,28 @@ class SaidInTTS(PocketTTSService):
     _making: LineFrame | None = None
     _reply_to: ReplyTo | None = None
     _turn_id: str | None = None
+    _clip: Clip | None = None
 
     @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         match frame:
             case ReplyStarted(reply_to=reply_to, turn_id=turn_id):
-                self._reply_to, self._turn_id = reply_to, turn_id
+                self._reply_to, self._turn_id, self._clip = reply_to, turn_id, frame.clip
                 await super().process_frame(frame, direction)
             case LLMFullResponseEndFrame() | InterruptionFrame():
                 try:
                     await super().process_frame(frame, direction)
                 finally:
-                    self._reply_to, self._turn_id = None, None
+                    self._reply_to, self._turn_id, self._clip = None, None, None
             case LineFrame(reply_to=reply_to, turn_id=turn_id):
-                previous = self._reply_to, self._turn_id
-                self._reply_to, self._turn_id = reply_to, turn_id
+                previous = self._reply_to, self._turn_id, self._clip
+                self._reply_to, self._turn_id, self._clip = reply_to, turn_id, frame.clip
                 self._making = frame
                 try:
                     await super().process_frame(frame, direction)
                 finally:
                     self._making = None
-                    self._reply_to, self._turn_id = previous
+                    self._reply_to, self._turn_id, self._clip = previous
             case TTSSpeakFrame():
                 # [LAW:no-silent-failure] [LAW:single-enforcer] every line of hands' is a LineFrame, queued as it passes the
                 # player's `lines`: one that is not would be told the brain as its own words.
@@ -270,7 +272,10 @@ class SaidInTTS(PocketTTSService):
         match self._making:
             case None:
                 text = RoutedText(
-                    src_frame.text, src_frame.aggregated_by, raw_text=src_frame.raw_text, reply_to=self._reply_to
+                    src_frame.text,
+                    src_frame.aggregated_by,
+                    raw_text=src_frame.raw_text,
+                    reply_to=self._reply_to,
                 )
                 await super()._push_tts_frames(text, *args, **kwargs)
             case LineFrame(line=line):
@@ -313,6 +318,7 @@ class SaidInTTS(PocketTTSService):
             begun(self._clock),
             self._reply_to,
             self._turn_id,
+            self._clip,
         )
         yield SpeakingIn(synthesis, receipt)
         made, failure = 0.0, None

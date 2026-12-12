@@ -33,6 +33,7 @@ class TurnFailed(ErrorFrame):
 
     reply_to: ReplyTo | None
     turn_id: str | None = None
+    clip: Clip | None = None
 
 
 @dataclass(kw_only=True)
@@ -90,7 +91,11 @@ class Words(TranscriptionFrame, UninterruptibleFrame):
     """What the transcriber heard said in a clip. The user's own, so no interruption drops it: one can land while the turn's words
     are still on their way to it, since a turn the voice opened cuts hands off only once speech in it is heard."""
 
-    reply_to: ReplyTo = "desk"
+    clip: Clip
+
+    @property
+    def reply_to(self) -> ReplyTo:
+        return self.clip.reply_to
 
 
 @dataclass(kw_only=True)
@@ -112,6 +117,7 @@ class TurnResolved(DataFrame, UninterruptibleFrame):
     """
 
     clip: Clip
+    sent: bool = True
 
 
 class ClipsResolvedTurnStop(BaseUserTurnStopStrategy):

@@ -412,7 +412,7 @@ class ClipOwner(FrameProcessor):
         try:
             match ending:
                 case _Written(text=text):
-                    self._out.put_nowait(Words(text, "", self._stamp(), _LANGUAGE, reply_to=ending.clip.reply_to))
+                    self._out.put_nowait(Words(text, "", self._stamp(), _LANGUAGE, clip=ending.clip))
                     facts["transcript"] = "words"
                 case _Spoken(clip=clip, fate=fate, sound=sound):
                     match fate:
@@ -432,7 +432,9 @@ class ClipOwner(FrameProcessor):
                                 self._out.put_nowait(each)
             # [LAW:dataflow-not-control-flow] heard, heard nothing, failed, or thrown away, the owner is done with the clip.
             self._barged_in.discard(ending.clip)
-            self._out.put_nowait(TurnResolved(clip=ending.clip))
+            self._out.put_nowait(
+                TurnResolved(clip=ending.clip, sent=isinstance(ending, _Written) or ending.fate == "sent")
+            )
         except asyncio.CancelledError as cancelled:
             ended("clip", self._record, ending.began, cancelled, **facts)
             raise
@@ -466,7 +468,10 @@ class ClipOwner(FrameProcessor):
             why = f"nothing after {seconds:g} s" if bound.expired() else f"{type(error).__name__}: {error}"
             self._out.put_nowait(
                 TurnFailed(
-                    error=f"Clip {clip.number} could not be transcribed: {why}", exception=error, reply_to=clip.reply_to
+                    error=f"Clip {clip.number} could not be transcribed: {why}",
+                    exception=error,
+                    reply_to=clip.reply_to,
+                    clip=clip,
                 )
             )
             facts["transcript"] = "failed"
@@ -478,7 +483,7 @@ class ClipOwner(FrameProcessor):
                 return ()
             case words:
                 facts["transcript"] = "words"
-                return (Words(words, "", self._stamp(), _LANGUAGE, reply_to=clip.reply_to),)
+                return (Words(words, "", self._stamp(), _LANGUAGE, clip=clip),)
 
     async def _hear(self, listener: Listener, hearings: "asyncio.Queue[tuple[Clip, Hearing, Begun]]") -> None:
         """Run one listener's hearings in the order it returned them, each as one `hearing` event."""

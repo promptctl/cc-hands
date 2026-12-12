@@ -18,7 +18,7 @@ from pipecat.utils.text.base_text_aggregator import AggregationType
 
 from hands.brain.mcp import CallSpans
 from hands.clock import SYSTEM
-from hands.core.place import ClientCall, ReplyAddress, ReplyTo
+from hands.core.place import ClientCall, ReplyTo
 from hands.core.playback import (
     BOOKMARKS,
     Bookmark,
@@ -47,6 +47,7 @@ from hands.core.trace import Span
 from hands.sessions.audit import BargeIn, Entry
 from hands.sessions.wide import WideEvent
 from hands.voice.braindoor import playback_tools
+from hands.voice.clips import ReplyAddress
 from hands.voice.player import LineFrame, LineText, Player, RoutedText, SkippedLine, line_frame, said
 from hands.voice.spoken import SpokenForm
 from hands.voice.tool import audited
