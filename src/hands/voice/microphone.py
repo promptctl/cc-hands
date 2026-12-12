@@ -33,7 +33,7 @@ from contextlib import AbstractAsyncContextManager, aclosing
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import partial
-from typing import Literal, Protocol, cast, override
+from typing import Literal, Protocol, cast, overload, override
 
 import pyaudio
 from loguru import logger
@@ -718,7 +718,13 @@ class Speaker(LocalAudioOutputTransport):
             self._delivered_to = "desk"
         return True
 
-    def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played:
+    @overload
+    def cue(self, cue: Cue, reply_to: None = None) -> Played: ...
+
+    @overload
+    def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played | asyncio.Future[bool]: ...
+
+    def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played | asyncio.Future[bool]:
         """Hand a turn's cue to the stream attached now, ahead of the pipeline's next chunk, and not wait for it to play.
 
         [LAW:no-ambient-temporal-coupling] a turn's edge calls this, and the gate's next move never waits on the
@@ -733,7 +739,7 @@ class Speaker(LocalAudioOutputTransport):
             if written.done() and not written.result():
                 return "undelivered"
             self.sounded_at = self._clock.now()
-            return "phone"
+            return written
         place = "desk" if reply_to == "desk" else self._floor_control.gate.place
         match place, self._attached.is_set():
             case "phone", _:

@@ -31,7 +31,7 @@ from pocket_tts.utils.config import load_config
 from pocket_tts.utils.utils import download_if_necessary, get_predefined_voice
 
 from hands.clock import Clock
-from hands.core.place import ClientCall, ClientPlayback, ReplyTo
+from hands.core.place import ClientCall, ClientPlayback, PlaybackReceipt, ReplyTo
 from hands.core.playback import hands_says
 from hands.sessions.home import Home
 from hands.sessions.payload import Rejected
@@ -233,6 +233,7 @@ class SaidInTTS(PocketTTSService):
     # The line whose LineFrame is being made into speech, for the one call that makes it (`_push_tts_frames`): None while
     # the model's text is.
     _making: LineFrame | None = None
+    _sentence_receipt: PlaybackReceipt | None = None
     _reply_to: ReplyTo | None = None
     _turn_id: str | None = None
     _clip: Clip | None = None
@@ -269,26 +270,34 @@ class SaidInTTS(PocketTTSService):
         # [LAW:types-are-the-program] Pipecat makes a LineFrame's sentence new, of its text alone, and pushes on the very
         # frame it hands this, marked `will_be_spoken` once past its gates: so the line rides that frame, and whether the
         # speaker skipped it is Pipecat's own answer, never a guess at its gates.
-        match self._making:
-            case None:
-                text = RoutedText(
-                    src_frame.text,
-                    src_frame.aggregated_by,
-                    raw_text=src_frame.raw_text,
-                    reply_to=self._reply_to,
-                )
-                await super()._push_tts_frames(text, *args, **kwargs)
-            case LineFrame(line=line):
-                said = LineText(
-                    src_frame.text,
-                    src_frame.aggregated_by,
-                    raw_text=src_frame.raw_text,
-                    line=line,
-                    reply_to=self._reply_to,
-                )
-                await super()._push_tts_frames(said, *args, **kwargs)
-                if not said.will_be_spoken:
-                    await self.push_frame(SkippedLine(line, self._reply_to))
+        making = self._making
+        receipt = making.receipt if making is not None else None
+        if receipt is None and isinstance(self._reply_to, ClientCall):
+            receipt = PlaybackReceipt()
+        if making is None:
+            sentence = RoutedText(
+                src_frame.text,
+                src_frame.aggregated_by,
+                raw_text=src_frame.raw_text,
+                reply_to=self._reply_to,
+                receipt=receipt,
+            )
+        else:
+            sentence = LineText(
+                src_frame.text,
+                src_frame.aggregated_by,
+                raw_text=src_frame.raw_text,
+                line=making.line,
+                reply_to=self._reply_to,
+                receipt=receipt,
+            )
+        self._sentence_receipt = receipt
+        try:
+            await super()._push_tts_frames(sentence, *args, **kwargs)
+        finally:
+            self._sentence_receipt = None
+        if making is not None and not sentence.will_be_spoken:
+            await super().push_frame(SkippedLine(making.line, self._reply_to))
 
     def __init__(
         self, clock: Clock, client: ClientVoice | None, *, settings: PocketTTSSettings, text_filters: list[SpokenForm]
@@ -301,7 +310,7 @@ class SaidInTTS(PocketTTSService):
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
         # [LAW:no-ambient-temporal-coupling] yielded, never pushed, so each keeps its place among the audio in Pipecat's
         # audio context; a barge-in may drop either, and the speaker ends what it opened (`hands.voice.synthesis`).
-        receipt = self._making.receipt if self._making is not None else None
+        receipt = self._sentence_receipt
         if isinstance(self._reply_to, ClientCall) and self._client is not None:
             match await self._client.speak_on_client(self._reply_to, text, self._turn_id):
                 case "played":

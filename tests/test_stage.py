@@ -1291,6 +1291,31 @@ async def test_a_turn_the_user_spoke_over_may_close_on_stay_silent_after_it_acte
     assert (turn.facts["failed"], turn.counts["silence_refused"]) == (None, 0)
 
 
+async def test_a_private_interruption_waits_for_the_caller_who_heard_that_reply(rig: Rig) -> None:
+    phone = ClientCall("phone", "first")
+    rig.floor.go("phone", phone)
+    await rig.worker.queue_frame(UserWords("read the question", phone))
+    await rig.until(lambda: len(rig.brain.asked) == 1)
+    exchange, _ = rig.request()
+    rig.stream(exchange, "Private phone question.")
+    await rig.until(lambda: rig.out.said() == ["Private phone question."])
+    rig.out.playing = Bookmark((Own("Private phone question."),), 0)
+    await rig.interrupt()
+    await rig.stop()
+    await rig.worker.queue_frame(UserWords("what is running at the desk?"))
+    rig.brain.end()
+    await rig.until(lambda: len(rig.brain.asked) == 2)
+    assert "Private phone question." not in rig.brain.asked[-1]
+    exchange, _ = rig.request()
+    rig.stream(exchange, "The desk is idle.")
+    await rig.until(lambda: "The desk is idle." in rig.out.said())
+    rig.brain.end()
+    await rig.turned(2)
+    await rig.worker.queue_frame(UserWords("where were we?", phone))
+    await rig.until(lambda: len(rig.brain.asked) == 3)
+    assert "Private phone question." in rig.brain.asked[-1]
+
+
 async def test_a_barge_in_mid_reply_stops_it_being_said_and_the_brains_turn_runs_on_to_its_end(rig: Rig) -> None:
     await rig.say("tell me everything")
     exchange, _ = rig.request()
@@ -3113,13 +3138,13 @@ async def test_hands_words_filed_into_a_turn_claude_code_opened_itself_are_answe
 
 
 async def test_a_turn_nobody_waited_on_leaves_what_the_next_turn_tells_the_brain_as_it_found_it(rig: Rig) -> None:
-    rig.stage._untold = ["[hands] what the user did not hear"]
+    rig.stage._untold = [("desk", "[hands] what the user did not hear")]
     notified = rig.brain.opens()
     told, _ = rig.request()
     rig.stream(told, "Half a")
     notified.ended.set_exception(RuntimeError("the brain exited"))
     await rig.turned()
-    assert rig.stage._untold == ["[hands] what the user did not hear"]
+    assert rig.stage._untold == [("desk", "[hands] what the user did not hear")]
     await rig.say("hello")
     assert rig.brain.asked[-1].endswith("[hands] what the user did not hear")
 

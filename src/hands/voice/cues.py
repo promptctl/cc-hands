@@ -8,8 +8,9 @@ is speaking, so none is ever heard over a voice.
 
 import asyncio
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, partial
 from typing import Protocol
 
 import numpy as np
@@ -17,7 +18,7 @@ from loguru import logger
 
 from hands.clock import Clock
 from hands.core.place import ReplyTo
-from hands.sessions.audit import Cued, Played, Record
+from hands.sessions.audit import Cued, Played
 from hands.voice.desk import ModeChanged
 from hands.voice.floorcontrol import Move
 from hands.voice.pushtotalk import MAX_SPEECH_SECONDS
@@ -113,13 +114,18 @@ def sound(cue: Cue, sample_rate: int, channels: int) -> bytes:
     return np.repeat(mono, channels).tobytes()
 
 
+def _delivered(record: Callable[[Cued], None], line: str, folded: int, waited: float, written: asyncio.Future[bool]) -> None:
+    place: Played = "phone" if not written.cancelled() and written.result() else "undelivered"
+    record(Cued(line, folded, waited, place))
+
+
 class IdleSpeaker(Protocol):
     """A speaker that says when nobody is speaking, and plays a cue at once, saying where it went."""
 
     @property
     def idle(self) -> asyncio.Event: ...
 
-    def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played: ...
+    def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played | asyncio.Future[bool]: ...
 
 
 class IdleCues:
@@ -135,7 +141,7 @@ class IdleCues:
     def owe(self, cue: IdleCue) -> None:
         self._owed.put_nowait((cue, self._clock.now()))
 
-    async def keep_playing(self, speaker: IdleSpeaker, record: Record) -> None:
+    async def keep_playing(self, speaker: IdleSpeaker, record: Callable[[Cued], None]) -> None:
         """Play each cue owed once nobody is speaking and its spacing is up, until cancelled. What is owed of one cue
         while it waits is played with it, once, so a burst of acts is one tone."""
         held: dict[IdleCue, list[float]] = {}
@@ -157,7 +163,10 @@ class IdleCues:
                 logger.info(cue.cue.line)
                 played = speaker.cue(cue.cue, cue.reply_to)
                 # [LAW:nothing-unseen] which cue played and where, how many it stood for, and how long it was held.
-                record(Cued(cue.cue.line, len(ats), now - ats[0], played))
+                if isinstance(played, asyncio.Future):
+                    played.add_done_callback(partial(_delivered, record, cue.cue.line, len(ats), now - ats[0]))
+                else:
+                    record(Cued(cue.cue.line, len(ats), now - ats[0], played))
 
     async def _owed_within(self, seconds: float) -> list[tuple[IdleCue, float]]:
         """Every cue owed now, waiting up to `seconds` of the clock's time for one if none is."""

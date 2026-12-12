@@ -130,10 +130,15 @@ class Speaker:
         self.idle = Idle()
         self.played: list[Cue] = []
         self.destinations: list[ReplyTo | None] = []
+        self.pending: list[asyncio.Future[bool]] = []
 
-    def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played:
+    def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played | asyncio.Future[bool]:
         self.played.append(cue)
         self.destinations.append(reply_to)
+        if isinstance(reply_to, ClientCall):
+            written: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+            self.pending.append(written)
+            return written
         return "desk"
 
     async def heard(self, count: int) -> list[Cue]:
@@ -150,7 +155,8 @@ class Speaker:
 async def test_receipts_waiting_for_silence_keep_the_call_that_submitted_each_turn() -> None:
     clock, speaker = VirtualClock(), Speaker()
     owed = IdleCues(clock)
-    cueing = asyncio.create_task(owed.keep_playing(speaker, lambda _: None))
+    recorded: list[Cued] = []
+    cueing = asyncio.create_task(owed.keep_playing(speaker, recorded.append))
     destinations = [ClientCall("one", "A"), ClientCall("two", "B")]
     try:
         for destination in destinations:
@@ -159,6 +165,11 @@ async def test_receipts_waiting_for_silence_keep_the_call_that_submitted_each_tu
         speaker.idle.set()
         assert await speaker.heard(2) == [RECEIVED.cue, RECEIVED.cue]
         assert speaker.destinations == destinations
+        assert recorded == []
+        for receipt, delivered in zip(speaker.pending, (False, True), strict=True):
+            receipt.set_result(delivered)
+        await patiently(lambda: len(recorded) == 2, lambda: len(recorded))
+        assert [event.played for event in recorded] == ["undelivered", "phone"]
     finally:
         cueing.cancel()
         await asyncio.gather(cueing, return_exceptions=True)

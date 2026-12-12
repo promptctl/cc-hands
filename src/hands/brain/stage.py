@@ -540,11 +540,28 @@ class BrainStage(FrameProcessor):
         self._running: _Turn | None = None
         # The turns Claude Code opened itself, each run to its end in a task of the stage's own.
         self._unawaited_runs: set[asyncio.Task[str | None]] = set()
-        # [LAW:single-enforcer] [LAW:no-ambient-temporal-coupling] what the brain is told with its next turn, in the order
-        # it happened: each barge-in since it was last typed to, whether it stopped a turn or came after every turn's end,
-        # whoever asked the turn; and what the last turn left (`_leave`): what the API broke off, which Claude Code keeps
-        # out of the brain's history, or that the turn the user spoke over then failed.
-        self._untold: list[_BargeIn | str] = []
+        # Shared observations travel with the next prompt. Private interruptions wait for the same caller.
+        self._untold: list[tuple[ReplyTo | None, _BargeIn | str]] = []
+        self._watching_notes: set[ClientCall] = set()
+
+    def _remember(self, owner: ReplyTo | None, note: _BargeIn | str, *, first: bool = False) -> None:
+        if not note:
+            return
+        if isinstance(owner, ClientCall) and self._when_gone is not None:
+            gone = self._when_gone(owner)
+            if gone.done():
+                return
+            if owner not in self._watching_notes:
+                self._watching_notes.add(owner)
+                gone.add_done_callback(lambda _: self._forget_notes(owner))
+        if first:
+            self._untold.insert(0, (owner, note))
+        else:
+            self._untold.append((owner, note))
+
+    def _forget_notes(self, call: ClientCall) -> None:
+        self._watching_notes.discard(call)
+        self._untold = [(owner, item) for owner, item in self._untold if owner != call]
 
     @override
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
@@ -605,7 +622,9 @@ class BrainStage(FrameProcessor):
                 )
                 # Asked of the speaker before the barge-in goes down to it: it says how far it played once it gets there.
                 bookmark = self._next_barge_in(turn.reply_to if turn is not None else None)
-                self._untold.append(_BargeIn(bookmark, self._barge_in(question)))
+                self._remember(
+                    turn.reply_to if turn is not None else None, _BargeIn(bookmark, self._barge_in(question))
+                )
                 await self.push_frame(frame, direction)
                 if turn is not None and not turn.interrupted:
                     if turn.replying:
@@ -729,7 +748,9 @@ class BrainStage(FrameProcessor):
         released: Seconds | None,
         taken: Seconds,
     ) -> str | None:
-        untold, self._untold = self._untold, []
+        destination = asker.reply_to if isinstance(asker, UserAsked) else None
+        untold = [item for owner, item in self._untold if owner is None or owner == destination]
+        self._untold = [(owner, item) for owner, item in self._untold if owner is not None and owner != destination]
         # Left again, whole, by a turn the brain never took. A turn a barge-in stopped is told what it has said so far: one
         # Claude Code opened itself may run on long after the user's words, which are typed at once.
         telling = self._clock.now()
@@ -829,7 +850,7 @@ class BrainStage(FrameProcessor):
             if turn.interrupted or spoken:
                 self._leave(asker, FAILED_AFTER if turn.interrupted else _broken_off("".join(spoken)))
             else:
-                self._untold.insert(0, note)
+                self._remember(turn.reply_to, note, first=True)
             await self._say_fallback(turn, fallback)
             # [LAW:single-enforcer] a failure is spoken as the turn's words are (`_heard`): never for a turn nobody asked
             # under do not disturb. It is the turn's event's either way.
@@ -878,7 +899,7 @@ class BrainStage(FrameProcessor):
         that typed the one before it: a turn nobody waited on typed none, and leaves the note as it found it."""
         match asker:
             case UserAsked() | HandsAsked():
-                self._untold.append(note)
+                self._remember(asker.reply_to if isinstance(asker, UserAsked) else None, note)
             case Unawaited():
                 pass
 
