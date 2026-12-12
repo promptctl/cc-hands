@@ -28,15 +28,9 @@ from hands.clock import Clock
 from hands.sessions.audit import Record
 from hands.sessions.wide import annotate
 from hands.threads import SerialThread
-from hands.voice import loads, mlxthread
+from hands.voice import hub, loads, mlxthread
 from hands.voice.clips import RATE, Clip, Fate, Heard, Hearings, Samples, Sound, decoded
 from hands.voice.mlxthread import OnMLX
-
-# The models, fetched from the Hugging Face hub into its cache on the first load, at the revisions measured for them.
-MODEL = "nvidia/nemotron-speech-streaming-en-0.6b"
-REVISION = "ebe59e5a817142986528bbbee5dba8db7b38ed50"
-DIARIZATION = "mlx-community/Nemotron-3-Diarization"
-DIARIZATION_REVISION = "59ed2dbfc1346dcea9d423c71306a3a2499c568f"
 
 # How the pair cuts the run, which `load` reads off the models and refuses to differ: a mel frame every MEL_HOP samples,
 # each needing N_FFT // 2 samples past its centre, and an encoder frame every SUBSAMPLING mel frames.
@@ -329,11 +323,11 @@ class StreamingRecognizer:
         try:
             with loads.loading(self._clock, "streaming.loaded", self._record):
                 annotate(
-                    model=MODEL,
-                    revision=REVISION,
+                    model=hub.STREAMING.repo,
+                    revision=hub.STREAMING.revision,
                     transcription_delay_ms=CHUNK * MEL_HOP * 1000 // RATE,
-                    diarization=DIARIZATION,
-                    diarization_revision=DIARIZATION_REVISION,
+                    diarization=hub.DIARIZATION.repo,
+                    diarization_revision=hub.DIARIZATION.revision,
                     preset=PRESET,
                     hangover_chunks=HANGOVER_CHUNKS,
                 )
@@ -527,8 +521,8 @@ class Paired:
         return Closed(speakers, tuple(last))
 
 
-def diarizer(on: OnMLX, weights: Path) -> Any:
-    """Nemotron 3 Diarization at PRESET, from `weights`, the directory `fetched` fetched it into.
+def diarizer(on: OnMLX, directory: Path) -> Any:
+    """Nemotron 3 Diarization at PRESET, from `directory`, the one `weights` fetched it into.
 
     [LAW:parse-dont-validate] a diarizer that cuts the run other than `steps` says is refused here, so no hearing is timed
     on a grid it does not commit on."""
@@ -537,7 +531,7 @@ def diarizer(on: OnMLX, weights: Path) -> Any:
     from mlx_audio.vad import load as loaded
 
     # [LAW:one-source-of-truth] the model's class is told by its repository's name, as a load by that name tells it.
-    model = cast(Any, loaded(weights, model_name_parts=get_model_name_parts(DIARIZATION)))
+    model = cast(Any, loaded(directory, model_name_parts=get_model_name_parts(hub.DIARIZATION.repo)))
     model.set_streaming_config(PRESET)
     modules, processor, factor = (
         model.config.modules_config,
@@ -553,19 +547,25 @@ def diarizer(on: OnMLX, weights: Path) -> Any:
     )
     if cut != (RATE, MEL_HOP, N_FFT, STEP, AHEAD):
         raise ValueError(
-            f"{DIARIZATION} at {PRESET} cuts the run as (rate, mel hop, FFT, step, look-ahead) {cut}; hands times its hearings on {(RATE, MEL_HOP, N_FFT, STEP, AHEAD)}"
+            f"{hub.DIARIZATION.repo} at {PRESET} cuts the run as (rate, mel hop, FFT, step, look-ahead) {cut}; hands times its hearings on {(RATE, MEL_HOP, N_FFT, STEP, AHEAD)}"
         )
     return model
+
+
+def weights() -> tuple[Path, Path]:
+    """The pair's directories, the recognizer's and the diarizer's, fetched into the hub's cache now unless they are there
+    already. [LAW:one-source-of-truth] fetched as mlx-audio's loads fetch them."""
+    from mlx_audio.utils import get_model_path
+
+    return get_model_path(hub.STREAMING.repo, revision=hub.STREAMING.revision), get_model_path(
+        hub.DIARIZATION.repo, revision=hub.DIARIZATION.revision
+    )
 
 
 def fetched(hangover_chunks: int) -> Callable[[OnMLX], Paired]:
     """The pair, fetched into the hub's cache now unless it is there already: what makes the run's session of it at
     `hangover_chunks` (`load`) from the directories fetched, on the MLX thread, which a download never holds up."""
-    from mlx_audio.utils import get_model_path
-
-    # [LAW:one-source-of-truth] fetched as mlx-audio's loads fetch them.
-    recognizer = get_model_path(MODEL, revision=REVISION)
-    diarization = get_model_path(DIARIZATION, revision=DIARIZATION_REVISION)
+    recognizer, diarization = weights()
     return lambda on: load(on, recognizer, diarization, hangover_chunks)
 
 
@@ -577,13 +577,13 @@ def load(on: OnMLX, recognizer: Path, diarization: Path, hangover_chunks: int) -
     from mlx_audio.stt import load as loaded
     from mlx_audio.utils import get_model_name_parts
 
-    model = cast(Any, loaded(recognizer, model_name_parts=get_model_name_parts(MODEL)))
+    model = cast(Any, loaded(recognizer, model_name_parts=get_model_name_parts(hub.STREAMING.repo)))
     # [LAW:parse-dont-validate] the session checks the two models hear the same rate and hop, and `diarizer` that they
     # are hands'; this, the recognizer's own FFT, which places a clip's last mel frame for `through`, and the chunk
     # the hangover counts in.
     if model.preprocessor_config.n_fft != N_FFT:
         raise ValueError(
-            f"{MODEL} frames the run with an FFT of {model.preprocessor_config.n_fft}; hands places a clip's last mel frame on {N_FFT}"
+            f"{hub.STREAMING.repo} frames the run with an FFT of {model.preprocessor_config.n_fft}; hands places a clip's last mel frame on {N_FFT}"
         )
     session = model.create_speaker_streaming_session(
         diarizer(on, diarization),
@@ -593,6 +593,6 @@ def load(on: OnMLX, recognizer: Path, diarization: Path, hangover_chunks: int) -
     )
     if session.chunk_mel != CHUNK:
         raise ValueError(
-            f"{MODEL}'s session takes chunks of {session.chunk_mel} mel frames; hands gates speakers in chunks of {CHUNK}"
+            f"{hub.STREAMING.repo}'s session takes chunks of {session.chunk_mel} mel frames; hands gates speakers in chunks of {CHUNK}"
         )
     return Paired(session)

@@ -1,0 +1,28 @@
+# A group of weights (src/hands/voice/hub.py) for an outside test job: restored from the cache outside.yml's `weights` job filled
+# when the job's tests load it, and nothing when they do not. One call per group, since GitHub runs no loop of steps.
+name: weights
+description: One group's weights from its cache, if the job's tests load it
+inputs:
+  group:
+    description: The group, a key of src/hands/voice/hub.py's GROUPS
+    required: true
+  weights:
+    description: The groups the job's tests load, comma-separated, or none
+    required: true
+runs:
+  using: composite
+  steps:
+    # Python writes the keys itself, from the pins and with nothing installed: what an import prints on stdout cannot become part of one.
+    - name: The cache's key
+      id: keys
+      if: contains(format(',{0},', inputs.weights), format(',{0},', inputs.group))
+      shell: bash
+      run: python3 -I tests/weight_caches.py github-output >> "$GITHUB_OUTPUT"
+    # [LAW:no-ambient-temporal-coupling] the cache is filled by the `weights` job, which the test jobs come after, never by a test
+    # job: a miss stops the job, since a download is what its limit cannot hold.
+    - if: steps.keys.outcome == 'success'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.keys.outputs[format('{0}_paths', inputs.group)] }}
+        key: ${{ steps.keys.outputs[format('{0}_key', inputs.group)] }}
+        fail-on-cache-miss: true

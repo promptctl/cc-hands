@@ -1,12 +1,12 @@
 """The harness that scores an echo-cancelling chain (tests/echoscore.py): what it counts as hands' words leaked and a
 person's words lost, on takes built here, so the numbers a later ticket picks a chain by mean what they say."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 import echoes
 import numpy as np
 import pytest
-from conftest import PAIRS
 from echoscore import (
     CHAINS,
     LATE,
@@ -15,7 +15,7 @@ from echoscore import (
     Take,
     Word,
     erle,
-    heard_words,
+    fed,
     judged,
     normal,
     recorded,
@@ -23,10 +23,10 @@ from echoscore import (
     summary,
     words_of,
 )
+from recordings import Dated
 
 from hands.sessions.wide import begun
 from hands.virtualclock import VirtualClock
-from hands.voice import mlxthread, streaming
 from hands.voice.clips import RATE, SLOT, Playhead, Synthesis
 from hands.voice.streaming import Said
 
@@ -215,21 +215,26 @@ def test_a_take_whose_samples_and_slots_are_not_one_stretch_is_none() -> None:
         Take("short", np.zeros(SLOT, np.int16), np.zeros(2 * SLOT, np.int16), ((), ()), ())
 
 
-@pytest.fixture(scope="module")
-def pair() -> streaming.Session:
-    return mlxthread.call(PAIRS.fetched(streaming.HANGOVER_CHUNKS))
-
-
+# Outside for the canceller's model, the chain this holds: what the recognizer decoded of each take is served from its
+# recording (conftest's `pair_session`), which holds the cleaned audio it was made from, so a canceller that cleans a take otherwise
+# fails here until the take's recording is made again on the real pair, and is scored there.
 @pytest.mark.outside
 @pytest.mark.parametrize("fixture", TAKES, ids=lambda fixture: fixture.name)
-def test_the_desks_canceller_lets_none_of_hands_words_through_and_keeps_a_persons_words_on_every_take(
-    fixture: Path, pair: streaming.Session
+def test_the_desks_canceller_lets_none_of_hands_words_through_cuts_hands_off_at_none_of_them_and_keeps_a_persons_words_on_every_take(
+    fixture: Path, pair_session: Callable[[str], Dated]
 ) -> None:
     """The epic's numbers, held: over the twelve takes, 0 of hands' words leaked and 1 of 101 of a person's lost. That
     one, "wait" in hands_no_echo_in_two_voices.flac, is lost with no canceller as well (the `raw` chain), the recognizer's own."""
     take = recorded(fixture)
     cleaned = CHAINS["desk"](take)
-    score = scored(take, cleaned, heard_words(pair, cleaned))
+    heard = fed(pair_session(f"desk-{fixture.stem}"), cleaned)
+    score = scored(take, cleaned, heard.words)
     assert score.leaked == (), summary(score)
     assert score.stray == (), summary(score)
     assert score.lost == (("wait",) if fixture == echoes.NO_ECHO_TWO_VOICES else ()), summary(score)
+    # A barge-in asked for before the person's first word is hands' own voice or the room cutting hands off. Each is asked
+    # as the take is fed, so one before the person comes of the take before them.
+    assert [cut for cut in heard.barge_ins if cut[0] < take.double_talk_onset] == [], (
+        heard.barge_ins,
+        take.double_talk_onset,
+    )

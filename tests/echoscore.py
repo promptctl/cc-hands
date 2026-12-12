@@ -3,8 +3,8 @@ lost (promptctl-voice-i15t.65f.1w5). Every ticket of promptctl-voice-i15t.65f pi
 
 A take is what scripts/record-double-talk.py recorded: what the microphone captured, the reference hands played, which of
 hands' sentences played in each 10 ms, and the person's lines as said, each with when it began. A chain is the function
-from a take to the sound the recognizer hears; the recognizer is the real pair, and what it decoded is dated by mlx-audio's
-own alignment (`listening.Timed`). The score is a measurement and not product code, so it may judge whose a word is by its
+from a take to the sound the recognizer hears; the recognizer is the real pair, or what it decoded served again
+(tests/recordings.py), and what it decoded is dated by mlx-audio's own alignment (`recordings.Token`). The score is a measurement and not product code, so it may judge whose a word is by its
 text and its time, which the product may not.
 
 What a score counts, over one take:
@@ -25,14 +25,14 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import echoes
 import numpy as np
-from listening import Live, tapped
+from listening import Overheard
+from recordings import Dated
 
-from hands.voice import mlxthread
-from hands.voice.clips import RATE, SLOT, Playhead, decoded
+from hands.voice import streaming
+from hands.voice.clips import RATE, SLOT, Playhead, Samples, decoded
 from hands.voice.dtln import pretrained
 from hands.voice.streaming import CHUNK, MEL_HOP, Said
 
@@ -101,15 +101,15 @@ TAKES = (
 )
 
 # A chain: what the recognizer hears of a take, as mono samples in [-1, 1) from the take's start.
-type Chain = Callable[[Take], np.ndarray]
+type Chain = Callable[[Take], Samples]
 
 
-def desk(take: Take) -> np.ndarray:
+def desk(take: Take) -> Samples:
     """hands' own canceller (hands.voice.echo), as the desk runs it."""
     return decoded(echoes.replayed(pretrained().stages(), take.capture, take.reference, take.playheads).cancelled)
 
 
-def raw(take: Take) -> np.ndarray:
+def raw(take: Take) -> Samples:
     """No canceller: the microphone as it captured, the control a chain's leak is read against."""
     return decoded(take.capture.tobytes())
 
@@ -152,21 +152,30 @@ def words_of(tokens: Iterable[tuple[int, float, str]], closing: Iterable[Said], 
     )
 
 
-def heard_words(pair: Any, samples: np.ndarray) -> tuple[Word, ...]:
-    """What the pair, restarted, decodes from `samples` fed as one clip, as hands' listener feeds a clip, each word dated.
-    The words decoded as the clip closed follow every token the session dated, so none is dated before the last of them."""
-    mlxthread.call(pair.reset)
-    with tapped(pair) as tap:
-        _, ended = Live(pair).spoken(samples.astype(np.float32))
-    closed_at = max((start for _, start, _ in tap.tokens), default=ended.seconds)
-    heard = words_of(tap.tokens, ended.closed.words, closed_at)
-    # [LAW:no-silent-failure] a word dated past the clip's own length means the pair was not restarted: every date, and
+@dataclass(frozen=True)
+class Heard:
+    """A clip as the real pair heard it: each word dated, and each barge-in asked for as it was fed (listening.Overheard),
+    at the place in the clip it was asked."""
+
+    words: tuple[Word, ...]
+    barge_ins: tuple[tuple[float, float], ...]
+
+
+def fed(session: Dated, samples: Samples) -> Heard:
+    """What `session`, a run just begun, hears of `samples` fed as one clip, as hands' listener feeds a clip. The words
+    decoded as the clip closed follow every token the session dated, so none is dated before the last of them.
+    [LAW:carrying-cost] one feed gives both: on CI the real pair takes up to a minute over a take."""
+    overheard = Overheard(streaming.Stream(session))
+    ended = overheard.held(samples)
+    closed_at = max((start for _, start, _ in session.tokens), default=ended.seconds)
+    heard = words_of(session.tokens, ended.closed.words, closed_at)
+    # [LAW:no-silent-failure] a word dated past the clip's own length means the run was not begun anew: every date, and
     # every verdict that rests on one, would be off by the length of what it heard before.
     if heard and heard[-1].start > ended.seconds + LATE:
         raise ValueError(
             f"a word dated {heard[-1].start:.2f} s in a clip of {ended.seconds:.2f} s: the pair did not restart"
         )
-    return heard
+    return Heard(heard, tuple(overheard.barge_ins))
 
 
 @dataclass(frozen=True)

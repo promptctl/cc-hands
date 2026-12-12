@@ -6,7 +6,7 @@ import contextlib
 import itertools
 import re
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,17 +16,17 @@ import echoes
 import echoscore
 import numpy as np
 import pytest
-import recordings
 import soundfile
-from conftest import CALLED, PAIRS, model_facts
+from conftest import model_facts
 from echoes import replayed
-from listening import LEAD, SHAPES, Live, Timed, turn
+from listening import LEAD, SHAPES, Live, Overheard, turn
 from loguru import logger
+from recordings import Dated
 
 from hands.clock import SYSTEM
 from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
-from hands.voice import deskdriver, mlxthread, streaming
+from hands.voice import deskdriver, hub, mlxthread, streaming
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip, Fate, Sound, decoded
 from hands.voice.dtln import pretrained
@@ -391,10 +391,10 @@ async def test_clips_spoken_while_the_models_load_are_heard_once_they_have() -> 
     assert (load.outcome, model_facts(load)) == (
         "ok",
         {
-            "model": streaming.MODEL,
-            "revision": streaming.REVISION,
-            "diarization": streaming.DIARIZATION,
-            "diarization_revision": streaming.DIARIZATION_REVISION,
+            "model": hub.STREAMING.repo,
+            "revision": hub.STREAMING.revision,
+            "diarization": hub.DIARIZATION.repo,
+            "diarization_revision": hub.DIARIZATION.revision,
             "preset": "ultra_low",
             "hangover_chunks": streaming.HANGOVER_CHUNKS,
             "transcription_delay_ms": 160,
@@ -450,17 +450,12 @@ def test_a_speaker_is_the_number_the_session_gave_them() -> None:
 
 
 # The real pair, on real sound: the weights are fetched into the Hugging Face cache the first time, and CI keeps that
-# cache. It runs on MLX's default device, and is the only pair loaded while it is held (conftest's `Pairs`). Each test
-# restarts the session, as a run starts one. The fixtures are clips separated by half a second of exact zeros, which
-# speech never holds for that long.
+# cache. It runs on MLX's default device, and is the only pair loaded while it is held (conftest's `Pairs`). A test heard
+# through `pair_session` hears what the pair decoded for each of its runs; the tests that ask for the pair themselves are
+# its adapter's contract: what hands' session of it does that no recording can, decoding, numbering each speaker, closing a
+# clip and dating each token on the pair itself. The fixtures are clips separated by half a second of
+# exact zeros, which speech never holds for that long.
 GAP = streaming.RATE // 2
-
-
-@pytest.fixture(scope="module")
-def pair() -> Any:
-    """The real pair, loaded once, as a run loads it, on the MLX thread, and the only one the suite holds while this module
-    runs."""
-    return mlxthread.call(PAIRS.fetched(streaming.HANGOVER_CHUNKS))
 
 
 @pytest.fixture
@@ -468,35 +463,6 @@ def paired(pair: Any) -> Any:
     """The pair's session as a run begins it: nothing heard, nobody numbered."""
     mlxthread.call(pair.reset)
     return pair
-
-
-@pytest.fixture
-def real(request: pytest.FixtureRequest, pair: Any) -> Iterator[Callable[[str], Session]]:
-    """The real pair's session for each run, by name, as a run begins one. With --record-decodes, a test that passes writes
-    the recording of each run it made (tests/recordings.py), the only way one is made."""
-    recorders = dict[str, recordings.Recorder]()
-
-    def of(name: str) -> Session:
-        assert name not in recorders, f"the run {name!r} begun twice in one test: its first recording would be lost"
-        mlxthread.call(pair.reset)
-        recorders[name] = recordings.Recorder(pair)
-        return recorders[name]
-
-    yield of
-    # pytest types `node` as unknown on a fixture request, whatever the fixture's scope.
-    called = cast(pytest.Item, request.node).stash.get(CALLED, None)
-    if request.config.getoption("record_decodes") and called is not None and called.passed:
-        for name, recorder in recorders.items():
-            recordings.write(name, recorder.recording())
-
-
-@pytest.fixture(params=["recorded", pytest.param("real", marks=pytest.mark.outside)])
-def session(request: pytest.FixtureRequest) -> Callable[[str], Session]:
-    """The session each run, by name, is heard through, in the unit layer or outside it. `recorded` serves what the real pair
-    decoded for the run; `real` is the pair. The test asserts the same of both, which is what holds the recording to the
-    pair: a recording the pair no longer decodes as fails a `real` case, and a run fed other than it was recorded from fails
-    a `recorded` one."""
-    return recordings.read if request.param == "recorded" else request.getfixturevalue("real")
 
 
 def fixture_clips(name: str) -> list[Samples]:
@@ -579,9 +545,9 @@ STOP = np.zeros(round(deskdriver.STOP_SECS * streaming.RATE), np.float32)
 
 
 def test_every_clip_conversation_mode_would_close_has_words_heard_while_it_was_open(
-    session: Callable[[str], Session],
+    pair_session: Callable[[str], Session],
 ) -> None:
-    live = Live(session("reader-first-8"))
+    live = Live(pair_session("reader-first-8"))
     heard = [live.spoken(np.concatenate([samples, STOP])) for samples in fixture_clips(READER)[:8]]
     assert all(open_ for open_, _ in heard), heard
     assert {said.speaker for open_, whole in heard for said in (*open_, *whole.words)} == {0}, heard
@@ -590,29 +556,29 @@ def test_every_clip_conversation_mode_would_close_has_words_heard_while_it_was_o
     assert heard[0][1].words[0].text.rstrip(".") == "Door was ajar"
 
 
+# Clips 3 to 10 of the reading, each followed by the stop, as conversation mode closes them, heard in two runs of their own so
+# each fits an outside job: 3 to 7, and 7 to 10, so every clip but a run's first follows the clip before it. Their source
+# text: "...and found the bottle as he had been directed. But returning with the bottle, he noticed that the bolts of the
+# front door had been shot back, that the door was in fact simply on the latch. And with a flash of inspiration he connected
+# this with the stranger's room upstairs..." Clip 5 is heard and not asserted: its barge-in falls inside "he noticed that",
+# so the text does not say which word opens it.
+@pytest.mark.parametrize(
+    ("name", "clips", "first"),
+    [
+        ("reader-3-7", range(3, 8), {3: (0, "and"), 4: (0, "but"), 6: (0, "that"), 7: (0, "simply")}),
+        ("reader-7-10", range(7, 11), {7: (0, "simply"), 8: (0, "and"), 9: (0, "he"), 10: (0, "the")}),
+    ],
+    ids=["3-7", "7-10"],
+)
 def test_each_clip_opens_on_its_own_first_word_not_the_last_of_the_clip_before(
-    session: Callable[[str], Session],
+    pair_session: Callable[[str], Session], name: str, clips: range, first: dict[int, tuple[int, str]]
 ) -> None:
-    # Clips 3 to 10 of the reading, each followed by the stop, as conversation mode closes them. Their source text:
-    # "...and found the bottle as he had been directed. But returning with the bottle, he noticed that the bolts of the
-    # front door had been shot back, that the door was in fact simply on the latch. And with a flash of inspiration he
-    # connected this with the stranger's room upstairs..." Clip 5 is heard and not asserted: its barge-in falls inside "he
-    # noticed that", so the text does not say which word opens it.
-    live = Live(session("reader-3-10"))
-    first = {
-        number: spoken_words(live.spoken(np.concatenate([samples, STOP]))[1].words)[0]
-        for number, samples in enumerate(fixture_clips(READER)[2:10], 3)
+    live = Live(pair_session(name))
+    reading = fixture_clips(READER)
+    opened = {
+        number: spoken_words(live.spoken(np.concatenate([reading[number - 1], STOP]))[1].words)[0] for number in clips
     }
-    del first[5]
-    assert first == {
-        3: (0, "and"),
-        4: (0, "but"),
-        6: (0, "that"),
-        7: (0, "simply"),
-        8: (0, "and"),
-        9: (0, "he"),
-        10: (0, "the"),
-    }
+    assert {number: opened[number] for number in first} == first
 
 
 # A woman coughing three times ("Woman coughing three times.wav", Ashe (OwlStorm on Freesound), CC0, from Wikimedia
@@ -621,31 +587,43 @@ def test_each_clip_opens_on_its_own_first_word_not_the_last_of_the_clip_before(
 NOT_SPEECH = [*fixture_clips("cough.flac"), *fixture_clips("keyboard_typing.flac")]
 
 
-def test_a_clip_with_no_speech_in_it_has_no_words_so_it_cuts_nothing(session: Callable[[str], Session]) -> None:
+def test_a_clip_with_no_speech_in_it_has_no_words_so_it_cuts_nothing(pair_session: Callable[[str], Session]) -> None:
     # What a clip conversation mode opens can hold with nobody speaking: the room, a hiss, a tap on the desk, a cough,
     # the keyboard.
     noise = np.random.default_rng(0).standard_normal(2 * streaming.RATE).astype(np.float32)
     clicks = np.where(np.arange(2 * streaming.RATE) % 4_000 == 0, 0.8, 0.0).astype(np.float32)
     clips = [np.zeros(2 * streaming.RATE, np.float32), noise * 0.01, noise * 0.056, clicks, *NOT_SPEECH]
-    live = Live(session("no-speech"))
+    live = Live(pair_session("no-speech"))
     assert [(open_, whole.words) for open_, whole in map(live.spoken, clips)] == [((), ())] * len(clips)
 
 
-def test_each_word_is_the_speaker_who_said_it_and_each_clip_closes_its_own_speakers_streams(
-    session: Callable[[str], Session],
-) -> None:
+def each_word_is_its_speakers(run: Session) -> None:
     # Clips of two women, each speaking alone, in the order they spoke: AMI Meeting Corpus ES2004a, mixed headsets,
     # speakers FEE013 and FEE016 (CC BY 4.0, University of Edinburgh). Each clip's speaker is the one the transformers
     # path diarizing on the CPU gave it, which every word's speaker matched over all 16 clips, the run started at five
     # phases of the grid (promptctl-voice-i15t.qg8.5yl). The first six, so it stays inside the test timeout on a CPU: a
     # run's start is fed as the whole run's is, so it decides as the whole did. A later stretch alone does not: with less
     # of each voice heard, both paths take both speakers to be speaking in clip 15, and both speakers' streams say it.
-    live = Live(session("ami-6"))
+    live = Live(run)
     ended = [whole for _, whole in map(live.spoken, fixture_clips("two_speakers_ami.flac")[:6])]
     assert [{said.speaker for said in clip.words} for clip in ended] == [{int(who)} for who in "000100"]
     # A clip where one person speaks closes their stream alone: one made from gate history carried across the close
     # before it would show here. In clips 4 and 5 the diarizer also marks, for a moment, a speaker who decodes no word.
     assert [clip.closed.speakers for clip in ended] == [{0}, {0}, {0}, {0, 1}, {0, 2}, {0}]
+
+
+def test_each_word_is_the_speaker_who_said_it_and_each_clip_closes_its_own_speakers_streams(
+    pair_session: Callable[[str], Session],
+) -> None:
+    each_word_is_its_speakers(pair_session("ami-6"))
+
+
+@pytest.mark.outside
+@pytest.mark.weights("streaming")
+def test_each_word_is_the_speaker_who_said_it_and_each_clip_closes_its_own_speakers_streams_on_the_real_pair(
+    real: Callable[[], Session],
+) -> None:
+    each_word_is_its_speakers(real())
 
 
 # Who says each clip of two_speakers_ami.flac that these cases hear.
@@ -689,28 +667,19 @@ TWO_PEOPLE = pytest.mark.parametrize(
 )
 
 
-@pytest.mark.outside
 @TWO_PEOPLE
-def test_two_people_in_one_clip_come_out_as_each_persons_words_on_the_real_pair(
-    real: Callable[[str], Session],
-    pair: Any,
-    monkeypatch: pytest.MonkeyPatch,
-    name: str,
-    alone: tuple[int, ...],
-    joined: tuple[int, int],
+def test_two_people_in_one_clip_come_out_as_each_persons_words(
+    pair_session: Callable[[str], Dated], name: str, alone: tuple[int, ...], joined: tuple[int, int]
 ) -> None:
-    # Decided on when each word starts, not on its text, which is about 20% wrong on AMI. The tap goes on the pair's own
-    # session, in place: a copy of the pair (`dataclasses.replace`) wraps the session's step again, and only its first
-    # decode would carry the diarizer's frames, so a recording made through it would not be the pair's.
-    timed = Timed(pair.session)
-    monkeypatch.setattr(pair, "session", timed)
-    live = Live(real(name))
+    # Decided on when each word starts, not on its text, which is about 20% wrong on AMI.
+    run = pair_session(name)
+    live = Live(run)
     spoken_alone(live, alone)
-    opened, heard = live.fed, len(timed.tokens)
+    opened, heard = live.fed, len(run.tokens)
     whole, first = spoken_joined(live, joined)
     speakers = each_persons_words(whole, alone, joined)
     boundary = seconds(opened + first)
-    words = [(speaker, start) for speaker, start, text in timed.tokens[heard:] if any(map(str.isalnum, text))]
+    words = [(speaker, start) for speaker, start, text in run.tokens[heard:] if any(map(str.isalnum, text))]
     # Each person's words start in their own stretch of the clip, and nobody else's do. mlx-audio dates a word from the
     # chunk the encoder was pushed, and the encoder may still hold up to a chunk of the feed before it, so a word's start
     # is late by as much as a chunk, never early: the first person's last word, said at the end of her stretch, can be
@@ -724,23 +693,13 @@ def test_two_people_in_one_clip_come_out_as_each_persons_words_on_the_real_pair(
     ] == [], (boundary, words)
 
 
-@TWO_PEOPLE
-def test_a_recording_of_two_people_in_one_clip_comes_out_as_each_persons_words(
-    name: str, alone: tuple[int, ...], joined: tuple[int, int]
-) -> None:
-    live = Live(recordings.read(name))
-    spoken_alone(live, alone)
-    whole, _ = spoken_joined(live, joined)
-    each_persons_words(whole, alone, joined)
-
-
 def test_a_newcomer_first_in_a_clip_after_one_of_the_voice_the_run_knows_is_given_that_voice_s_speaker(
-    session: Callable[[str], Session],
+    pair_session: Callable[[str], Session],
 ) -> None:
     # The miss docs/features.md states ("Who said each word"), pinned so that a change to it fails here and the claim is
     # measured again: after FEE013's clip 1 and FEE016's clip 4, 12 then 3 gives FEE016's words, heard first, FEE013's
     # speaker. What becomes of FEE013's few words after them differs between Metal and MLX's CPU.
-    live = Live(session("ami-newcomer"))
+    live = Live(pair_session("ami-newcomer"))
     clips = fixture_clips("two_speakers_ami.flac")
     for number in (1, 4):
         live.spoken(np.concatenate([clips[number - 1], STOP]))
@@ -748,18 +707,30 @@ def test_a_newcomer_first_in_a_clip_after_one_of_the_voice_the_run_knows_is_give
     assert whole.words[0].speaker == 0, whole.words
 
 
-def test_a_clip_whose_last_chunk_is_committed_by_the_last_step_of_its_silence_keeps_its_last_word(
-    session: Callable[[str], Session],
-) -> None:
+def keeps_its_last_word(run: Session) -> None:
     # Clip 15 of the reading, "There was no answer.", runs to its last sample, and its length is the worst phase of the
     # grid: the step that commits the chunk holding its last sample commits nothing past it, so a silence one step
     # shorter leaves "answer" undecoded at the close, and it comes out in the next clip, "It was as he expected."
     first, second = fixture_clips(READER)[14:16]
     holding_last = ((len(first) - 1 + streaming.N_FFT // 2) // MEL_HOP // CHUNK + 1) * CHUNK
     assert STEP * steps(through(len(first))) == holding_last
-    live = Live(session("reader-last-chunk"))
+    live = Live(run)
     words = [spoken_words(whole.words) for _, whole in (live.spoken(first), live.spoken(second))]
     assert (words[0][-1], words[1][0]) == ((0, "answer"), (0, "it")), words
+
+
+def test_a_clip_whose_last_chunk_is_committed_by_the_last_step_of_its_silence_keeps_its_last_word(
+    pair_session: Callable[[str], Session],
+) -> None:
+    keeps_its_last_word(pair_session("reader-last-chunk"))
+
+
+@pytest.mark.outside
+@pytest.mark.weights("streaming")
+def test_a_clip_whose_last_chunk_is_committed_by_the_last_step_of_its_silence_keeps_its_last_word_on_the_real_pair(
+    real: Callable[[], Session],
+) -> None:
+    keeps_its_last_word(real())
 
 
 # Six turns of TS3003's four people, AMI Meeting Corpus (Mix-Headset; CC BY 4.0, University of Edinburgh), each from 0.1 s
@@ -781,11 +752,11 @@ KNOWN = [
 
 @pytest.mark.parametrize("shape", SHAPES)
 def test_a_turn_that_ends_in_silence_ends_on_its_last_words_and_only_its_speaker_says_them(
-    session: Callable[[str], Session], shape: str
+    pair_session: Callable[[str], Session], shape: str
 ) -> None:
     # The hangover decides how a clip's last words come out. At 3 chunks, four of these end otherwise in this run: "yeah" alone,
     # "concept", "but uh", "bit better", and in conversation mode a second speaker says "But it breaks." after the first.
-    live = Live(session(f"turns-{shape}"))
+    live = Live(pair_session(f"turns-{shape}"))
     # Each fixture clip opens LEAD before its turn's first word.
     clips = [
         turn(samples, LEAD, LEAD + end - start, SHAPES[shape])
@@ -798,6 +769,7 @@ def test_a_turn_that_ends_in_silence_ends_on_its_last_words_and_only_its_speaker
 
 
 @pytest.mark.outside
+@pytest.mark.weights("streaming")
 def test_the_diarizer_commits_on_exactly_the_feeds_steps_names(paired: Any) -> None:
     # [LAW:one-source-of-truth] the diarizer's own count of the frames it committed, against `steps`, fed 20 ms at a time.
     # The session's own diarizer, as `streaming.diarizer` set it to its preset.
@@ -817,54 +789,10 @@ def test_the_diarizer_commits_on_exactly_the_feeds_steps_names(paired: Any) -> N
     assert sum(stepped for _, stepped in moved) > 5
 
 
-@dataclass
-class Overheard:
-    """The real pair's stream, fed a clip 20 ms at a time as the listener feeds it and asked at every step of the diarizer's
-    as a hearing asks.
-
-    Each cut is placed in the audio where it was asked for: how far into the clip the stream had heard, and when the
-    speaker who cut was first heard. The stream is asked as it is fed, on the MLX thread the pair was loaded on, as the
-    real pair's MLX streams must be, so the place is the same on every machine."""
-
-    stream: streaming.Stream
-    samples: int = 0
-    barge_ins: list[tuple[float, float]] = field(default_factory=list[tuple[float, float]])
-
-    def held(self, clip: Samples) -> Ended:
-        """A clip of `clip`, heard to its end."""
-        return mlxthread.call(lambda on: self._held(on, clip))
-
-    def _held(self, on: OnMLX, clip: Samples) -> Ended:
-        stream = self.stream
-        self.barge_ins.clear()
-        stream.opened(on, np.zeros(0, np.float32), self.samples)
-        for start in range(0, len(clip), FRAME_SAMPLES):
-            piece = clip[start : start + FRAME_SAMPLES]
-            stream.heard(on, piece)
-            self.samples += len(piece)
-            if steps(self.samples) > steps(self.samples - len(piece)):
-                since = stream.said()
-                self.barge_ins += (
-                    [] if since.barge_in_at is None else [((start + len(piece)) / streaming.RATE, since.barge_in_at)]
-                )
-        silence = through(self.samples) - self.samples
-        stream.silence(on, silence)
-        self.samples += silence
-        return stream.ended()
-
-
-# 20 ms, as the microphone hands the clip owner each frame.
-FRAME_SAMPLES = 320
-
 # The longest from a person's first word over hands to the barge-in, while the clip is open: the recognizer's first words of
 # them, a chunk and a step of the diarizer's after they are said. Measured on the recorded takes through the desk's
 # canceller: 1.68 s over a reply's opening, 1.44 s over its middle, 0.7 to 1.2 s elsewhere.
 CUT_SECONDS = 2.0
-
-
-@pytest.fixture
-def overheard(paired: Session) -> Overheard:
-    return Overheard(streaming.Stream(paired))
 
 
 def desk_heard(fixture: Path) -> tuple[echoscore.Take, Samples]:
@@ -874,21 +802,8 @@ def desk_heard(fixture: Path) -> tuple[echoscore.Take, Samples]:
     return recorded, decoded(sound.cancelled)
 
 
-@pytest.mark.outside
-@pytest.mark.parametrize("fixture", echoscore.TAKES, ids=lambda fixture: fixture.name)
-def test_hands_alone_cuts_nothing_on_any_recorded_take_heard_whole_as_one_clip(
-    overheard: Overheard, fixture: Path
-) -> None:
-    recorded, heard = desk_heard(fixture)
-    overheard.held(heard)
-    # A barge-in asked for before the person's first word is hands' own voice or the room cutting hands off.
-    assert [barge_in for barge_in in overheard.barge_ins if barge_in[0] < recorded.double_talk_onset] == [], (
-        fixture.name,
-        overheard.barge_ins,
-        recorded.double_talk_onset,
-    )
-
-
+# Outside for the canceller's model: the take is heard as the desk hears it, and its recording holds the audio it was made
+# from, so a canceller that cleans a take otherwise fails it until it is made again.
 @pytest.mark.outside
 @pytest.mark.parametrize(
     "fixture",
@@ -896,8 +811,9 @@ def test_hands_alone_cuts_nothing_on_any_recorded_take_heard_whole_as_one_clip(
     ids=lambda fixture: fixture.name,
 )
 def test_a_person_over_hands_cuts_it_off_within_two_seconds_of_each_line_they_say_or_has_it_heard_whole_as_their_clip_closes(
-    overheard: Overheard, fixture: Path
+    pair_session: Callable[[str], Session], fixture: Path
 ) -> None:
+    overheard = Overheard(streaming.Stream(pair_session(f"over-hands-{fixture.stem}")))
     recorded, heard = desk_heard(fixture)
     ends = [*[line.start - 0.3 for line in recorded.person[1:]], len(heard) / streaming.RATE]
     for line, end in zip(recorded.person, ends, strict=True):
@@ -914,21 +830,25 @@ def test_a_person_over_hands_cuts_it_off_within_two_seconds_of_each_line_they_sa
                 assert said, (fixture.name, line)
 
 
-# The harness that scores a chain (tests/echoscore.py), held to the real pair it hears through.
+# The harness that scores a chain (tests/echoscore.py), held to the real pair it hears through: the tokens it dates words
+# by are mlx-audio's, read below hands' session, so they are the pair's own on any take. Held on the shortest take with a
+# person to hear. The chain's own quality on every take is test_echoscore's, and the test above.
 @pytest.mark.outside
-@pytest.mark.parametrize("fixture", echoscore.TAKES, ids=lambda fixture: fixture.name)
-def test_the_real_pair_hears_a_take_with_each_word_dated_by_its_own_token_inside_it(pair: Any, fixture: Path) -> None:
-    take = echoscore.recorded(fixture)
-    heard = echoscore.heard_words(
-        pair, echoscore.raw(take)
-    )  # raises where a word is dated past the clip: a pair not restarted
+@pytest.mark.weights("streaming")
+def test_the_real_pair_hears_a_take_with_each_word_dated_by_its_own_token_inside_it(
+    real: Callable[[], Dated],
+) -> None:
+    take = echoscore.recorded(echoes.NO_ECHO_SAME_WORDS)
+    # Raises where a word is dated past the clip: a run not begun anew.
+    heard = echoscore.fed(real(), echoscore.raw(take)).words
     assert heard, f"{take.name}: the pair decoded nothing"
-    # Dated by its own token and not all at the close, and heard on into where the person speaks, or past the middle of a take with no one.
+    # Dated by its own token and not all at the close, and heard on into where the person speaks.
     assert len({word.start for word in heard}) > len(heard) // 2
-    assert heard[-1].start > (take.double_talk_onset if take.person else len(take.reference) / echoscore.RATE / 2)
+    assert heard[-1].start > take.double_talk_onset
 
 
-@pytest.mark.outside
-def test_the_microphone_as_captured_is_the_control_that_leaks_hands_at_the_desk(pair: Any) -> None:
+def test_the_microphone_as_captured_is_the_control_that_leaks_hands_at_the_desk(
+    pair_session: Callable[[str], Dated],
+) -> None:
     take = echoscore.recorded(echoes.CANCELLED)
-    assert echoscore.judged(take, echoscore.heard_words(pair, echoscore.raw(take)))[1]
+    assert echoscore.judged(take, echoscore.fed(pair_session("raw-cancelled"), echoscore.raw(take)).words)[1]

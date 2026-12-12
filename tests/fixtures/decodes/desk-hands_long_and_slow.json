@@ -1,0 +1,8 @@
+{"key": ["nvidia/nemotron-speech-streaming-en-0.6b at ebe59e5a817142986528bbbee5dba8db7b38ed50", "mlx-community/Nemotron-3-Diarization at 59ed2dbfc1346dcea9d423c71306a3a2499c568f", "mlx 0.32.4", "mlx-metal 0.32.4", "mlx-audio 0.6.2", "preset ultra_low", "lookahead 1", "hangover_chunks 0"],
+"total": 423776,
+"feeds": [
+
+],
+"closes": [
+[423776, "47b4f4f416b759b73752929f518bb61ffcce65f2554a3328eefe348ab1d985ca", [], []]
+]}

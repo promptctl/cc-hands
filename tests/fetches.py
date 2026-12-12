@@ -6,8 +6,8 @@ a run that resolved a name to fetch would go on resolving names once it is offli
 Warm, each fetch is a look at what is already there. The process reads its Fetches on stdin, writes a line for each
 fetch, and fails naming what it could not fetch and why."""
 
+import argparse
 import asyncio
-import hashlib
 import json
 import os
 import signal
@@ -18,19 +18,20 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
+from typing import cast
 
 import httpx
 import huggingface_hub.constants
 import pytest
 from huggingface_hub.errors import RevisionResolutionError
 from huggingface_hub.utils.tqdm import disable_progress_bars
-from mlx_audio.utils import get_model_path
 from npm_registry import REGISTRY
 from sentences import INSTALL_FAILURES, PUNKT_TAB, install
 
 from hands.brain import pinned
 from hands.clock import SYSTEM
-from hands.voice import deskdriver, dtln, ortweb, streaming, transcription, voiceprints
+from hands.voice import deskdriver, dtln, hub, ortweb, streaming, transcription, voiceprints
+from hands.voice.hub import Group
 from hands.voice.pinnedfile import PinnedCache, Unserved
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import HEY_HANDS
@@ -41,35 +42,32 @@ MOCK_MODULE = "github.com/promptctl/mock-anthropic"
 MOCK_RELEASE = "v0.1.0"
 
 
-@dataclass(frozen=True)
-class Weights:
-    """A model's weights on the Hugging Face hub, at the revision hands pins it to: `what` of them is fetched, and
-    `fetch` is the call its load makes to fetch them, so the run fetches what a load would."""
-
-    what: str
-    fetch: Callable[[], object]
-
-
-def loaded_by_mlx_audio(repo: str, revision: str) -> Weights:
-    return Weights(f"{repo} at {revision}", partial(get_model_path, repo, revision=revision))
+# [LAW:one-source-of-truth] each group fetched by the module that loads it, with the call its load fetches by, so the run
+# fetches what a load would: the pins of each group are src/hands/voice/hub.py's.
+LOADS: Mapping[Group, Callable[[], object]] = {
+    "streaming": streaming.weights,
+    "smart_turn": deskdriver.weights,
+    "whisper": transcription.weights,
+    "voiceprint": voiceprints.weights,
+}
 
 
-# [LAW:one-source-of-truth] every speech weight a test loads from the Hugging Face hub, the one list the run fetches from
-# it and CI keys its cache of the hub on (hub_key): each weight's `what` names the pins its fetch reads.
-WEIGHTS = (
-    loaded_by_mlx_audio(streaming.MODEL, streaming.REVISION),
-    loaded_by_mlx_audio(streaming.DIARIZATION, streaming.DIARIZATION_REVISION),
-    loaded_by_mlx_audio(deskdriver.SMART_TURN, deskdriver.SMART_TURN_REVISION),
-    Weights(f"{transcription.MODEL} at {transcription.REVISION}", transcription.weights),
-    # The voiceprint model is one file of a repository of many, so only it is fetched.
-    Weights(f"{voiceprints.FILE} from {voiceprints.MODEL} at {voiceprints.REVISION}", voiceprints.weights),
-)
+# Every group of weights: what a run fetches when it is not told which its tests load.
+EVERY = frozenset(hub.GROUPS)
+# [LAW:parse-dont-validate] each group by its name, the one reading of a name a run's --weights or a test's mark gives.
+NAMED: Mapping[str, Group] = {group: group for group in hub.GROUPS}
 
 
-def hub_key() -> str:
-    """What CI keys its cache of the hub on: a digest of what of each weight WEIGHTS fetches, so a weight added, or moved
-    to another repository, revision or file, is a new key."""
-    return hashlib.sha256("\n".join(weights.what for weights in WEIGHTS).encode()).hexdigest()[:16]
+def groups(text: str) -> frozenset[Group]:
+    """A `--weights` value: group names of hands/voice/hub.py, comma-separated, or `none`, the tests that load none."""
+    if text == "none":
+        return frozenset()
+    names = text.split(",")
+    if unknown := sorted(name for name in names if name not in NAMED):
+        raise argparse.ArgumentTypeError(
+            f"--weights names {unknown}: it takes {', '.join(NAMED)}, comma-separated, or none"
+        )
+    return frozenset(NAMED[name] for name in names)
 
 
 @dataclass(frozen=True)
@@ -84,20 +82,27 @@ class Fetches:
     dtln: Path
     runtime: Path
     machine: dict[str, str]
-    # The run is the unit layer's, held to nothing outside the process (tests/offline.py): of all this, its tests read only
-    # the sentence tokenizer, so that is all it fetches. The rest is a weight it cannot read or a process it cannot start.
-    unit: bool = False
+    # The groups of weights (hands/voice/hub.py) the run fetches, with all else an outside test reads. None for a run held to
+    # nothing outside the process (tests/offline.py): of all this, its tests read only the sentence tokenizer, so that is all it
+    # fetches. The rest is a weight it cannot read or a process it cannot start.
+    weights: frozenset[Group] | None
 
     def mock_binary(self) -> Path:
         """The mock at MOCK_RELEASE, in its release's own directory."""
         return self.mock / MOCK_RELEASE / "mock-anthropic"
 
     def written(self) -> str:
-        return json.dumps(asdict(self), default=str)
+        return json.dumps(
+            {**asdict(self), "weights": None if self.weights is None else sorted(self.weights)}, default=str
+        )
 
     @staticmethod
     def read(text: str) -> "Fetches":
         read = json.loads(text)
+        named: object = read["weights"]
+        weights: frozenset[Group] | None = (
+            None if named is None else frozenset(NAMED[str(name)] for name in cast(list[object], named))
+        )
         return Fetches(
             Path(read["nltk_data"]),
             Path(read["wake_word"]),
@@ -106,7 +111,7 @@ class Fetches:
             Path(read["dtln"]),
             Path(read["runtime"]),
             read["machine"],
-            read["unit"],
+            weights,
         )
 
 
@@ -140,6 +145,20 @@ def installed_mock(binary: Path, machine: Mapping[str, str]) -> Path:
     return binary
 
 
+def fetch_weights(held: frozenset[Group], write: Callable[[str], object]) -> None:
+    """The weights of the groups `held` (hands/voice/hub.py) into the hub's cache, each named by `write` as it goes: what a run
+    fetches of them, and what outside.yml's `weights` jobs fetch to fill the cache of a group."""
+    disable_progress_bars()
+    for group in sorted(held):
+        # The hub's failures are its client's, its own OSErrors, and a revision it could not resolve with nothing in the cache.
+        fetching(
+            write,
+            f"{' and '.join(pin.what for pin in hub.GROUPS[group])} from the Hugging Face hub",
+            (httpx.HTTPError, OSError, RevisionResolutionError),
+            LOADS[group],
+        )
+
+
 def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
     """Every fetch the run makes, as `fetches` says, each named by `write` as it goes."""
     # The line each fetch writes says what the run is fetching; the hub's bars would break it.
@@ -150,7 +169,7 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
         INSTALL_FAILURES,
         partial(asyncio.run, install(PUNKT_TAB, fetches.nltk_data, partial(pinned.download, pinned.STALL_SECONDS))),
     )
-    if fetches.unit:
+    if fetches.weights is None:
         return
     fetching(
         write,
@@ -158,14 +177,7 @@ def fetch_all(fetches: Fetches, write: Callable[[str], object]) -> None:
         (Unserved,),
         partial(dtln.fetched, fetches.dtln),
     )
-    for weights in WEIGHTS:
-        # The hub's failures are its client's, its own OSErrors, and a revision it could not resolve with nothing in the cache.
-        fetching(
-            write,
-            f"{weights.what} from the Hugging Face hub",
-            (httpx.HTTPError, OSError, RevisionResolutionError),
-            weights.fetch,
-        )
+    fetch_weights(fetches.weights, write)
     # The models the word hands ships is heard with: openWakeWord's two feature models, fetched, and its own, in the package.
     fetching(
         write,
@@ -224,9 +236,23 @@ def failed(returncode: int) -> str:
     return f"the run's fetches failed with a defect (exit {returncode}): its stack is above"
 
 
+class Told(argparse.Namespace):
+    """What the command line tells the process: the groups whose weights alone it fetches, or None for every fetch of a run."""
+
+    weights: frozenset[Group] | None
+
+
 if __name__ == "__main__":
+    arguments = argparse.ArgumentParser(
+        description="Every fetch of the run whose Fetches are on stdin, as conftest's child is given them; with --weights, those groups' weights alone, as outside.yml's `weights` jobs fetch them to fill a group's cache."
+    )
+    _ = arguments.add_argument("--weights", type=groups, metavar="GROUPS")
+    told = arguments.parse_args(namespace=Told()).weights
     try:
-        fetch_all(Fetches.read(sys.stdin.read()), partial(print, end="", flush=True))
+        if told is None:
+            fetch_all(Fetches.read(sys.stdin.read()), partial(print, end="", flush=True))
+        else:
+            fetch_weights(told, partial(print, end="", flush=True))
     except pytest.UsageError as error:
         print(error, file=sys.stderr)
         sys.exit(CANNOT_FETCH)

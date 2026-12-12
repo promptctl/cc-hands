@@ -7,15 +7,22 @@ description: Go, uv on Python 3.12, and PortAudio, for a checkout that has its h
 runs:
   using: composite
   steps:
-    # hatch_build.py builds fritter with Go when the checkout is installed or built.
+    # hatch_build.py builds fritter with Go when the checkout is installed or built. [LAW:one-source-of-truth] a cache key is
+    # written once, by the first job to finish under it, so it hashes what its contents are built from: Go's build cache here
+    # holds the build hatch_build.py runs (no cgo, -trimpath), which outside.yml's race build of fritter does not, and which
+    # saves 14 s of a cold build on every job that prepares.
     - uses: actions/setup-go@v5
       with:
         go-version-file: fritter/go.mod
-        cache-dependency-path: fritter/go.sum
-    # Without a pin uv takes the newest Python on the runner; 3.12 is the oldest hands supports.
+        cache-dependency-path: |
+          fritter/go.sum
+          hatch_build.py
+    # Without a pin uv takes the newest Python on the runner; 3.12 is the oldest hands supports. uv's cache keeps the wheels it
+    # built from source (PyAudio's, 10 s), so its key is the lock of the environment those wheels are built for.
     - uses: astral-sh/setup-uv@v6
       with:
         python-version: "3.12"
+        cache-dependency-glob: uv.lock
     # PyAudio ships wheels only for Windows, so on a Mac it builds against Homebrew's PortAudio.
     - name: PortAudio
       shell: bash

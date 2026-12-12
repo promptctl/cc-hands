@@ -23,6 +23,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 from typing import Any, Literal, cast, get_args, override
 
 import numpy as np
@@ -36,7 +37,7 @@ from hands.clock import Clock
 from hands.sessions import wide
 from hands.sessions.wide import WideEvent, annotate, count, unit
 from hands.threads import off_loop
-from hands.voice import loads, mlxthread, voiceturn
+from hands.voice import hub, loads, mlxthread, voiceturn
 from hands.voice.clips import Trigger
 from hands.voice.desk import (
     ByHand,
@@ -74,10 +75,6 @@ from hands.voice.voiceturn import Judging, TurnEnded
 STOP_SECS = 0.8
 
 
-# Smart Turn v3.2 ported to MLX, fetched from the Hugging Face hub into its cache on the first load, at the revision
-# measured for it.
-SMART_TURN = "mlx-community/smart-turn-v3"
-SMART_TURN_REVISION = "74af1538ebace37b0fcc667a6a8a3d902d73eee0"
 # The port's weights, under the name its repository gives them: in the hub's cache once the port is fetched.
 SMART_TURN_WEIGHTS = "model.safetensors"
 
@@ -86,21 +83,28 @@ class Unported(Exception):
     """Smart Turn's port could not be fetched or loaded, and why."""
 
 
+def weights() -> Path:
+    """Smart Turn's MLX port's directory, fetched into the hub's cache now unless it is there already. [LAW:one-source-of-truth]
+    fetched as mlx-audio's load fetches it."""
+    from mlx_audio.utils import get_model_path
+
+    return get_model_path(hub.SMART_TURN.repo, revision=hub.SMART_TURN.revision)
+
+
 def fetched() -> Callable[[OnMLX], Any]:
     """Smart Turn's MLX port, fetched into the hub's cache now unless it is there already: what loads it, with every weight,
     from the directory fetched, on the MLX thread, which a download never holds up. [LAW:types-are-the-program] a load
     given a directory reads it alone, so the load never asks the hub."""
     # mlx-audio ships no types.
-    from mlx_audio.utils import get_model_name_parts, get_model_path
+    from mlx_audio.utils import get_model_name_parts
     from mlx_audio.vad import load
 
-    # [LAW:one-source-of-truth] fetched as mlx-audio's load fetches it.
-    port = _unported(lambda: get_model_path(SMART_TURN, revision=SMART_TURN_REVISION))
+    port = _unported(weights)
     # [LAW:no-silent-failure] strict: a weight the port's loader no longer maps fails the load, where it would be left at
     # random and every verdict after it noise. [LAW:one-source-of-truth] the port's class is told by its repository's
     # name, as a load by that name tells it.
     return lambda on: _unported(
-        lambda: cast(Any, load(port, strict=True, model_name_parts=get_model_name_parts(SMART_TURN)))
+        lambda: cast(Any, load(port, strict=True, model_name_parts=get_model_name_parts(hub.SMART_TURN.repo)))
     )
 
 
@@ -111,7 +115,7 @@ def _unported[T](got: Callable[[], T]) -> T:
     try:
         return got()
     except Exception as error:
-        raise Unported(f"Smart Turn, {SMART_TURN} at {SMART_TURN_REVISION}: {error}") from error
+        raise Unported(f"Smart Turn, {hub.SMART_TURN.repo} at {hub.SMART_TURN.revision}: {error}") from error
 
 
 class SmartTurn(BaseSmartTurn):
@@ -209,7 +213,7 @@ async def loaded(
         with loads.loading(clock, name, emit):
             # [LAW:nothing-unseen] the Smart Turn being loaded, before the load, so one that fails says which; and the
             # pause the detector ends speech at, as it was loaded with it, and how long Smart Turn's warm-up took.
-            annotate(smart_turn=SMART_TURN, smart_turn_revision=SMART_TURN_REVISION)
+            annotate(smart_turn=hub.SMART_TURN.repo, smart_turn_revision=hub.SMART_TURN.revision)
             # Smart Turn fetched, and Silero loaded, off the MLX thread, so a download holds up only this load, and Smart
             # Turn then loaded and warmed up on it, as every model's load is; all inside the unit, so the load's time and
             # growth are all on it, the wait behind other models' MLX work included.

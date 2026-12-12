@@ -46,11 +46,10 @@ jobs:
         run: make check-unit SHARD=${{ matrix.shard }}/${{ strategy.job-total }}
       # What each test cost, into this job's log, so a cancelled or failed run keeps its numbers: `gh run view --log` reads
       # them, and tests/shards.py makes the cost file from them. A log and nothing beyond it: a store that refused an upload
-      # would fail a suite that passed. continue-on-error for the same reason: a report that cannot be read shows red on its
-      # own step and does not gate the suite's verdict. --no-sync: the locked environment is already built.
+      # would fail a suite that passed. [LAW:no-silent-failure] a report that cannot be read fails the job, since the shards'
+      # next costs are read from it. --no-sync: the locked environment is already built.
       - name: What each test cost
         if: always() && steps.check.outcome != 'skipped'
-        continue-on-error: true
         run: uv run --no-sync python tests/costs.py .pytest_cache/check-unit-log.jsonl
       # The digest of the test ids this shard collected (tests/shards.py), for the verdict to hold the shards to one.
       - uses: actions/upload-artifact@v4
@@ -87,16 +86,6 @@ jobs:
       # commit is master merged with the PR, so a PR whose branch is on the line is refused too.
       - name: Not built on the rewound line
         run: scripts/not-rewound.sh "$GITHUB_SHA"
-      - name: Every job passed
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          failed=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key) is \(.value.result), not success"' <<< "$NEEDS")
-          test -z "$failed" || { echo "$failed" >&2; exit 1; }
-      # [LAW:single-enforcer] a test is in exactly one shard when every shard collected the same ids (tests/agreement.py).
-      - uses: actions/download-artifact@v4
+      - uses: ./.github/actions/verdict
         with:
-          pattern: collected-*
-          path: collected
-      - name: Every shard collected the same tests
-        run: python3 -I tests/agreement.py collected/*/collected
+          needs: ${{ toJSON(needs) }}

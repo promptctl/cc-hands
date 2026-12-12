@@ -36,14 +36,24 @@ from a tmux server's own notifications. A wait that never ends is ended by the s
 
 ## The real pair, and its recordings
 
-`Stream` reads the streaming pair only through `streaming.Session`, so its logic runs in the unit layer on a recording of
-what the pair decoded (tests/recordings.py, tests/fixtures/decodes). Each such test takes the `session` fixture and runs
-twice with the same assertions: `recorded`, in `make check`, and `real`, the pair, `outside`. The two-people case adds
-to `real` the check of when each word starts, which a recording does not keep. The `real` case is what holds a recording
-to the pair: one the pair no longer decodes as fails there, and one fed other audio (checked at each close) or in other
-feeds than it was made from fails `recorded`, naming it. A recording is made one way: `pytest tests/test_streaming.py -k
-real --record-decodes` writes the recording of each run a passing `real` case made. Run it after a pin bump or an edit to the
-pair's code, and commit what it changes; the diff is what the pair now decodes differently.
+`Stream` reads the streaming pair only through `streaming.Session`, so hands' logic over what the pair decodes runs on a
+recording of it (tests/recordings.py, tests/fixtures/decodes). A test takes the `pair_session` fixture, and each run it names
+is served what the pair decoded for that run, with the tokens mlx-audio dated in it, which the echo harness dates words by
+(tests/echoscore.py). Such a test runs in the layer the rest of it needs and loads no pair: the reading and AMI cases in
+`make check`; the desk's takes `outside`, for the echo canceller's model that cleans them; talking over hands `outside`, for
+Silero and Smart Turn.
+
+A recording is served only to the run it was made from: a run fed other audio (checked at each close, so a canceller that
+cleans a take otherwise is caught) or in other feeds fails, naming it. And only under the key it was made under: the pair's
+pins, the versions uv.lock pins of mlx, mlx-metal and mlx-audio, and the preset, look-ahead and hangover hands makes the
+session with. A recording made under another key fails, naming what moved. `pytest --record-decodes` makes them: it runs
+only the tests that take `pair_session`, each on the real pair, and writes the recording of every run of one that passes.
+Run it on a Mac after anything the key or the audio holds moves, and commit what it changes; the diff is what the pair now
+decodes differently.
+
+The outside layer holds hands' session of the pair, which reaches into mlx-audio's internals, to the real pair on a runner,
+in the tests that take `real`: each word's speaker and each clip's closed speakers, a clip's last word kept by its close, the
+diarizer's steps against `steps`, and the harness's dating of words by token.
 
 ## The brain's terminal, and its one smoke test
 
@@ -51,7 +61,7 @@ hands' decisions about what Claude Code does (a dialog held, a stop, a turn open
 unit layer: a `Brain` built of fakes and `BrainStage` on a `VirtualClock`, Claude Code's turns played from tests/turns.py. What hands
 relies on of Claude Code's own terminal is a contract, tests/terminalcontract.py, written once and run by two modules: against
 the fake Claude Code (tests/claudescreen.py) in `make check` (test_terminal_contract.py), and against the pinned Claude Code in
-a terminal of hands' own, with the mock of Anthropic's API as its model, in `make check-rest` (test_terminal_contract_pinned.py).
+a terminal of hands' own, with the mock of Anthropic's API as its model, in `make check-outside` (test_terminal_contract_pinned.py).
 A claim the pin stops keeping fails the second, and the fake is changed to match. tests/test_pinned_brain.py is the brain's one
 smoke test, the happy path through hands' proxy, and tests/test_session_contract_pinned.py pins the order of a /clear's and a
 /resume's end, start and first request that the brain follows. The rig the three pinned modules share is tests/pinnedbrain.py.
@@ -103,7 +113,7 @@ the test's own and the fritter this checkout carries, `outside` (test_terminals_
 
 tests/test_pages.py runs each phone page's own code in the installed Google Chrome, driven by Playwright, against
 `phonepage.phone_pages`, the routes hands serves the phone, on the route tests' fakes. Chrome must be installed, as it is
-on GitHub's macos-15 runner image, which outside.yml's `rest` job runs on: one that is missing fails the test. Every page test ends by failing on any uncaught error or `console.error`
+on GitHub's macos-15 runner image, which outside.yml's jobs run on: one that is missing fails the test. Every page test ends by failing on any uncaught error or `console.error`
 its pages made, whether the test passed or not.
 
 A page test that needs speech as the microphone is tests/test_phonewakepage.py's kind. The page's `getUserMedia` is replaced by an
@@ -116,16 +126,17 @@ holds a fetch, or fails one, does it with Playwright's `route`, not a fake in th
 ## The commands
 
 - `make check`: the unit layer (`make check-unit`) and the type checks, `pyrefly` and wake-training's (`make check-types`). Run it on every turn.
-- `make check-pair`: the real pair's cases, the `outside` tests in tests/test_streaming.py, with no hold. They load the speech
-  models.
-- `make check-rest`: every other `outside` test with no hold, then fritter's Go tests and wake-training's suite.
+- `make check-outside`: every `outside` test, with no hold. `WEIGHTS=` and `SHARD=K/N` run a part of it, as outside.yml's jobs do:
+  `WEIGHTS=whisper,smart_turn` the tests that load exactly those groups of weights (the `weights` marks; hands/voice/hub.py names
+  the groups), none of them for `WEIGHTS=none`. Given neither, it fetches every group and runs every test.
+- `make check-fritter` and `make check-wake-training`: fritter's Go tests and wake-training's suite.
 - `make audit`: the `outside` tests under the same hold, each expected to be refused. One that is not does not need its
   mark; run it when a test moves down.
 
 ## Where CI runs the suite
 
 A job's 5 minutes hold about 100 s of tests: a macOS job spends 95 s before its first test, on the runner, the tools, the
-locked environment and pytest's collection, and a job that loads the speech models 50 to 100 s more restoring their cache. A
+locked environment and pytest's collection, and a job that loads the speech models up to a minute more restoring them. A
 Free plan runs 5 macOS jobs at once, shared by every PR, the merge queue and master. So the suite is on two paths.
 
 `.github/workflows/test.yml`, every PR and the merge queue, ends inside 5 minutes: `make check-unit` as the shards of its
@@ -136,10 +147,43 @@ loses no test: it unbalances the shards, and each prints what it was packed at b
 setups the file does not name. Each also records a digest of the test ids it collected, and the check `test` passes when all
 of the jobs did and the shards' digests are one: a test is in exactly one shard when they collected the same.
 
-`.github/workflows/outside.yml`, daily and on request, runs what `test` leaves out: `make check-pair` and `make check-rest`,
-the tests marked `outside`, fritter's Go tests and wake-training's suite. They are about 1,800 s of tests and each job spends
-150 s before its first, so held to 5 minutes they would be 60 jobs and more against the 5 runners; they are not on the path a
-merge waits on. The check `outside` passes when both did.
+`.github/workflows/outside.yml`, daily and on request, runs what `test` leaves out: the tests marked `outside`, as shards of
+`make check-outside`, and fritter's Go tests and wake-training's suite, a job each. Every job ends inside 5 minutes: a job that
+does not fit is a slow job to make faster, not a limit to raise. A shard holds tests that load the same groups of weights
+(src/hands/voice/hub.py), from the modules its entry names and no others, and its job restores those weights and no others,
+which a `weights` job per group has cached first. Its tests run inside a pytest session bounded in seconds
+(`--session-timeout`, which tests/timeouts.py holds every test's setup and call to), all the job's limit leaves it: a test
+that outgrew its price is stopped there and named, and the job still prints what each finished test cost, where a
+cancellation would name nothing. tests/test_outside_jobs.py holds outside.yml's matrix, on every PR, to the shards the outside
+tests collected and tests/shard-costs-outside.json ask for (tests/outside_jobs.py), and prints that matrix when the two
+differ; a test too long for a job alone fails it by name. The check `outside` passes when every job did and the shards'
+digests are one; it is on no path a merge waits on.
+
+A job pays for more than its tests, and what it pays is measured on dispatched runs, each fixed cost the median over the
+test jobs of runs 47809739124 and 47821144194 (`gh api repos/{owner}/{repo}/actions/runs/<run>/jobs` for the step times, each
+job's log for the lines inside its step):
+
+| cost (tests/outside_jobs.py) | measured | from |
+|---|---|---|
+| `BEFORE` | 55 s | the job's start to its first weights step: the checkout, `prepare`, `testbed` and the small caches (47821144194, after its caches were keyed on what they hold) |
+| `RESTORING` | streaming 51 s, whisper 33 s, smart_turn and voiceprint 2 s | each group's weights step |
+| `STARTING` | 25 s | `make check-outside`'s start to pytest's header, where the session's bound starts: uv and the suite's imports |
+| `COLLECTING` | 5.5 s | the header to the shard's line: the session's fetches and the collection of the job's own modules |
+| `AFTER` | 38 s | the session's bound to the job's end, in the jobs whose bound fired: the stopped test's teardown, the process's exit, the cost report and the post steps |
+
+The slowest job of 47809739124 paid 1.26 times those medians before its session, about 40 s past them, so `MARGIN`, 1.25,
+applies to every fixed cost. A test, and a module's setup, are priced at the most a run of these jobs measured, which is the
+slowest runner's already, so the margin is not applied to them again. On a runner the streaming pair is about ten times
+slower than on a Mac, and a streaming job's session holds about 80 s, the pair's load among them: one desk take on the real
+pair alone needed more (47826708031). So what hands does with the pair's answers runs on their recordings ("The real pair,
+and its recordings" above), and the streaming jobs hold the four cases of its adapter's contract.
+
+| outside.yml | test jobs | macOS runner minutes | first test job ends | the run ends |
+|---|---|---|---|---|
+| before: `pair` and `rest`, 40 and 30 minutes (master, 45565455590 and the 4 daily runs after it) | 2 | 36–47 | 13–22 min | 20–36 min: 3 of 5 cancelled at `rest`'s limit, 1 red, 1 green |
+| 5 minutes, packed at 1.25 times every cost (47809739124, 2 or 3 runners free) | 42 | 145 | 4.6 min | 63 min: 2 cancelled at the limit and 2 stopped at the session's bound, all streaming jobs, and 1 red on master's own test_shim |
+| 5 minutes, the real pair's variants on recordings, warm (48009869165) | 18 | 54 | 5.4 min | 15.8 min, green; the longest job 256 s |
+| the same at 14 jobs priced by that run, cold: every weights cache evicted (48012571705) | 14 | 45 | 7.0 min | 16.8 min: the one streaming job stopped at its session's bound on its last test, inside 5 minutes; its prices, folded in, ask for 15 jobs |
 
 ## Placing a new test
 
