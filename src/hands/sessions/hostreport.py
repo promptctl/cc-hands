@@ -173,7 +173,10 @@ def decoded(frame: str) -> HostMessage:
 
     [LAW:parse-dont-validate] a standing a newer hands reports is read as UnknownStanding; any other fault, a kind of
     message this hands does not read among them, is not the wire's shape, and none of the frame is read."""
-    fields = Payload.parse(frame.encode())
+    return report_from(Payload.parse(frame.encode()))
+
+
+def report_from(fields: Payload) -> HostMessage:
     match fields.text("kind"):
         case "snapshot":
             sessions = tuple(_session(each) for each in fields.items("sessions"))

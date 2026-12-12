@@ -7,7 +7,7 @@ starts from a snapshot of now, never from what an old one left unsent.
 """
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 
 from hands.clock import Clock
@@ -26,6 +26,7 @@ from hands.sessions.delivery import (
     Unreached,
     delivered,
 )
+from hands.sessions.hostdetail import MAX_READS, Detail, HostBusy, ReadRequest, read_detail, request_from
 from hands.sessions.hostreport import (
     CloseCode,
     Closed,
@@ -37,6 +38,7 @@ from hands.sessions.hostreport import (
     encoded,
     host_session,
 )
+from hands.sessions.payload import Rejected
 from hands.sessions.registry import Sessions
 from hands.sessions.wide import annotate, begun, fail, unit
 from hands.tasks import cancel_and_wait
@@ -78,7 +80,7 @@ class Reporter:
         """Report on `channel` until it ends."""
         sent: dict[SessionId, HostSession] = {}
         sending = asyncio.ensure_future(self._send(channel, sent))
-        ending = asyncio.ensure_future(channel.ended())
+        ending = asyncio.ensure_future(listening(channel, self._read))
         try:
             await asyncio.wait({sending, ending}, return_when=asyncio.FIRST_COMPLETED)
             if sending.done() and not isinstance(sending.exception(), Ended):
@@ -89,6 +91,9 @@ class Reporter:
             await cancel_and_wait(sending, ending)
         now = self.standing()
         return Reported(closed, sum(1 for session in now.keys() | sent.keys() if now.get(session) != sent.get(session)))
+
+    def _read(self, session: SessionId) -> Awaitable[Detail]:
+        return read_detail(self._sessions.live_session, session)
 
     async def _send(self, channel: HostEnd, sent: dict[SessionId, HostSession]) -> None:
         snapshot = self.standing()
@@ -113,6 +118,40 @@ class Reporter:
             pass
         # Cleared before the sessions are read, so a change made while they are is read on the next waking.
         self._changed.clear()
+
+
+async def listening(channel: HostEnd, read: Callable[[SessionId], Awaitable[Detail]]) -> Closed:
+    tasks: set[asyncio.Task[None]] = set()
+
+    async def answer(request: ReadRequest) -> None:
+        detail = await read(request.session)
+        try:
+            await channel.send(request.answer(detail))
+        except Ended:
+            # The hub has already settled this connection's pending reads.
+            return
+
+    async with asyncio.TaskGroup() as group:
+
+        def heard(frame: str) -> str | None:
+            request = request_from(frame)
+            if len(tasks) >= MAX_READS:
+                return request.answer(HostBusy())
+            work: Coroutine[object, object, None] = answer(request)
+            task = group.create_task(work)
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+            return None
+
+        try:
+            return await channel.ended(heard)
+        except Rejected as fault:
+            closing = Closing(CloseCode.INVALID_FRAME_PAYLOAD_DATA, str(fault))
+            await channel.close(closing)
+            return await channel.ended()
+        finally:
+            for task in tasks:
+                _ = task.cancel()
 
 
 class Delivering:

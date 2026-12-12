@@ -67,7 +67,7 @@ from hands.sessions.child import Children
 from hands.sessions.focus import Unreadable, focused
 from hands.sessions.home import Home
 from hands.sessions.overlays import Overlays
-from hands.sessions.overview import ReadHosts, overview
+from hands.sessions.overview import ReadDetail, ReadHosts, overview, session_ref
 from hands.sessions.payload import Rejected
 from hands.sessions.processes import Processes
 from hands.sessions.registry import Listing, Sessions
@@ -112,6 +112,7 @@ _COMMAND_NAME = re.compile(r"/?([A-Za-z0-9][A-Za-z0-9_:-]*)")
 def acts(
     sessions: Sessions,
     hosts: ReadHosts,
+    read_detail: ReadDetail,
     terminals: Terminals,
     processes: Processes,
     children: Children,
@@ -141,6 +142,7 @@ def acts(
     overlays = Overlays(home)
     return [
         session_overview_tool(hosts),
+        session_detail_tool(read_detail),
         list_sessions_tool(sessions, terminals, processes, overlays, home, environment),
         *session_tools(sessions, store),
         tell_turn_tool(sessions, held_summaries),
@@ -178,6 +180,21 @@ def session_overview_tool(hosts: ReadHosts) -> Tool[Result]:
         return overview(hosts(), include_quiet=include_quiet)
 
     return tool(session_overview)
+
+
+def session_detail_tool(read: ReadDetail) -> Tool[Result]:
+    async def session_detail(host: str, session_id: str) -> Result:
+        """Read the selected session's pending question or latest update from its owning host.
+        Use the exact host and session_id from session_overview. A stale standing includes its observation time.
+        This leaves the current session focus in place.
+        """
+        try:
+            ref = session_ref(host, session_id)
+        except Rejected as error:
+            return {"error": str(error)}
+        return await read(ref)
+
+    return tool(session_detail)
 
 
 def list_sessions_tool(

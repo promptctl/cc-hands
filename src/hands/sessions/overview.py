@@ -1,13 +1,25 @@
 """The hub's attention view, as the voice and the phone read it from one snapshot."""
 
 from collections import Counter
-from collections.abc import Callable
-from typing import TypedDict
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Protocol, TypedDict
 
+from hands.clock import Clock
 from hands.core.session import SessionId, identifier
 from hands.core.standing import AtDialog, Working, spoken
-from hands.sessions.hostregistry import Disconnected, HostView
-from hands.sessions.hostreport import AtWork, HeldDialog, HostName, StatusDialog, UnknownStanding, WireStanding
+from hands.sessions.hostdetail import Detail
+from hands.sessions.hostlistener import Unavailable
+from hands.sessions.hostregistry import Disconnected, HostRegistry, HostView
+from hands.sessions.hostreport import (
+    AtWork,
+    HeldDialog,
+    HostName,
+    StatusDialog,
+    UnknownStanding,
+    WireStanding,
+    host_name,
+)
+from hands.sessions.payload import Payload
 
 
 class SessionRef(TypedDict):
@@ -112,3 +124,57 @@ def _state(standing: WireStanding) -> str:
             return f"unrecognized standing ({kind})"
         case _:
             return spoken(standing)
+
+
+type ReadDetail = Callable[[SessionRef], Awaitable[Mapping[str, object]]]
+
+
+def session_ref(host: str, session_id: str) -> SessionRef:
+    return SessionRef(host=host_name(host), session_id=Payload({"session_id": session_id}).session_id())
+
+
+class DetailHost(Protocol):
+    def admitted_at(self, host: HostName, epoch: int) -> bool: ...
+    def read_at(self, host: HostName, session: SessionId, epoch: int) -> Awaitable[Detail | Unavailable]: ...
+
+
+def selected_reader(registry: HostRegistry, hosts: DetailHost, clock: Clock) -> ReadDetail:
+    """The hub's one qualified session read for the phone and the voice."""
+
+    async def read(ref: SessionRef) -> Mapping[str, object]:
+        host, session = ref["host"], ref["session_id"]
+        absent = {"ref": ref, "kind": "absent", "text": "This session is unavailable on this host."}
+        seen = registry.locate(host, session)
+        if seen is None or not hosts.admitted_at(host, seen[0].epoch):
+            return absent
+        connection, _ = seen
+        detail = (
+            Unavailable("The host is offline.")
+            if isinstance(connection, Disconnected)
+            else await hosts.read_at(host, session, connection.epoch)
+        )
+        # A read can outlive its session, enrollment, or connection. Only facts still admitted may leave the hub.
+        current = registry.locate(host, session)
+        if current is None or not hosts.admitted_at(host, current[0].epoch):
+            return absent
+        link, observed = current
+        if link.epoch != connection.epoch:
+            detail = Unavailable("The host reconnected during the read.")
+        stale = isinstance(link, Disconnected)
+        result: dict[str, object] = {
+            "ref": ref,
+            "state": _state(observed.session.standing),
+            "observed_at": observed.heard.isoformat(),
+            "stale": stale,
+        }
+        if stale:
+            return {
+                **result,
+                "kind": "stale",
+                "text": "The host is offline. Only its last observed standing is available.",
+            }
+        if isinstance(detail, Unavailable):
+            return {**result, "kind": "unavailable", "text": detail.why}
+        return {**result, "kind": detail.kind, "text": detail.text, "read_at": clock.wall().isoformat()}
+
+    return read

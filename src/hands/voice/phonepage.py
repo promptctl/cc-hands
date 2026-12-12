@@ -30,7 +30,7 @@ from hands.sessions.bound import bound
 from hands.sessions.child import Children
 from hands.sessions.home import Home
 from hands.sessions.hostregistry import HostRegistry
-from hands.sessions.overview import Overview, overview
+from hands.sessions.overview import Overview, ReadDetail, overview, session_ref
 from hands.sessions.payload import Rejected
 from hands.sessions.wide import annotate, begun, continuing, fail, unit
 from hands.voice.backlogpage import backlog_routes
@@ -178,6 +178,21 @@ def sessions_route(clock: Clock, hosts: HostRegistry, token: str, record: Record
     return web.get("/sessions/list", bearer_only(clock, "sessions.list", record, token)(handler))
 
 
+def detail_route(clock: Clock, read: ReadDetail, token: str, record: Record) -> web.RouteDef:
+    async def selected(request: web.Request) -> web.Response:
+        try:
+            ref = session_ref(request.query.get("host", ""), request.query.get("session_id", ""))
+        except Rejected as error:
+            fail(str(error))
+            return web.Response(status=400, text=str(error))
+        detail = await read(ref)
+        annotate(host=ref["host"], session=ref["session_id"], outcome=str(detail["kind"]))
+        return web.json_response(detail, headers={"Cache-Control": "no-store"})
+
+    handler: Handler = selected
+    return web.get("/sessions/detail", bearer_only(clock, "sessions.detail", record, token)(handler))
+
+
 def phone_pages(
     clock: Clock,
     hosts: HostRegistry,
@@ -193,6 +208,8 @@ def phone_pages(
     gallery: Gallery,
     models: WakeModels,
     runtime: PinnedCache,
+    *,
+    read_detail: ReadDetail,
 ) -> web.Application:
     """Every page the phone opens, under the phone's `token`. The phone's page reads and stops `brain`. The conversation
     page reads the audit log at `audit` and hands `typed` what is typed into it; the backlog page reads its summaries
@@ -204,7 +221,7 @@ def phone_pages(
     route and of the pages in a browser.
     """
     app = web.Application()
-    app.add_routes([sessions_route(clock, hosts, token, record)])
+    app.add_routes([sessions_route(clock, hosts, token, record), detail_route(clock, read_detail, token, record)])
     app.add_routes(phone_routes(clock, phone, token, record))
     app.add_routes(brain_routes(clock, brain, token, record))
     app.add_routes(conversation_routes(clock, Conversation(audit), typed, token, record))

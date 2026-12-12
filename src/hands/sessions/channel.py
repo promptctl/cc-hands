@@ -7,8 +7,8 @@ run both ends on. tests/channelcontract.py holds both to what this says.
 """
 
 import asyncio
-from collections.abc import Awaitable
-from typing import Protocol
+from collections.abc import Awaitable, Callable
+from typing import Protocol, runtime_checkable
 
 from hands.sessions.hostreport import Closed, Closing, closed_by, dropped
 
@@ -26,11 +26,11 @@ class HostEnd(Protocol):
         """Send one text frame; raises Ended once the connection has ended."""
         ...
 
-    async def ended(self) -> Closed:
+    def ended(self, heard: Callable[[str], str | None] | None = None, /) -> Awaitable[Closed]:
         """How the connection ended, once it has: by whichever end's close, or drop, came first.
 
         An end that hears its hub only as it reads it hears it while this is awaited, so a host awaits it for as long as
-        it is connected: the hub's close, and its pings, are answered then."""
+        it is connected. A negotiated request reaches heard, whose optional immediate reply is sent on the same link."""
         ...
 
     async def close(self, closing: Closing) -> None:
@@ -50,6 +50,18 @@ class HubEnd(Protocol):
         ...
 
 
+class Incoming[T](Protocol):
+    def get(self) -> Awaitable[T]: ...
+
+
+@runtime_checkable
+class SendsRequests(Protocol):
+    @property
+    def detail_supported(self) -> bool: ...
+
+    async def request(self, frame: str) -> None: ...
+
+
 class Ending:
     """[LAW:one-source-of-truth] how one connection ended: set once, by whichever end ended it first, and read by both."""
 
@@ -67,19 +79,20 @@ class Ending:
     def closed(self) -> Closed | None:
         return self._closed.result() if self._closed.done() else None
 
-    async def wait(self) -> Closed:
-        return await asyncio.shield(self._closed)
+    def wait(self) -> Awaitable[Closed]:
+        return asyncio.shield(self._closed)
 
 
 class InProcess:
     """One connection inside this process, by its two ends: frames are received in the order they were sent, and either
     end's close is heard by the other."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, detail_supported: bool = True) -> None:
+        requests: asyncio.Queue[str | Closed] = asyncio.Queue()
         frames: asyncio.Queue[str | Closed] = asyncio.Queue()
         self._ending = Ending()
-        self.host = _HostEnd(frames, self._ending)
-        self.hub = _HubEnd(frames, self._ending)
+        self.host = _HostEnd(frames, requests, self._ending)
+        self.hub = _HubEnd(frames, requests, self._ending, detail_supported)
 
     def drop(self, why: str) -> None:
         """End the connection with no close frame, as a network that fails between the two ends does: what was sent
@@ -88,7 +101,11 @@ class InProcess:
 
 
 class _HostEnd:
-    def __init__(self, frames: asyncio.Queue[str | Closed], ending: Ending) -> None:
+    def __init__(
+        self, frames: asyncio.Queue[str | Closed], requests: asyncio.Queue[str | Closed], ending: Ending
+    ) -> None:
+        self._incoming: Incoming[str | Closed] = requests
+        self._requests = requests
         self._frames = frames
         self._ending = ending
 
@@ -97,7 +114,16 @@ class _HostEnd:
             raise Ended(closed)
         self._frames.put_nowait(frame)
 
-    async def ended(self) -> Closed:
+    async def ended(self, heard: Callable[[str], str | None] | None = None, /) -> Closed:
+        if heard is None:
+            return await self._ending.wait()
+        while self._ending.closed is None:
+            frame = await self._incoming.get()
+            if isinstance(frame, Closed):
+                return frame
+            if self._ending.closed is None:
+                if (reply := heard(frame)) is not None:
+                    self._frames.put_nowait(reply)
         return await self._ending.wait()
 
     async def close(self, closing: Closing) -> None:
@@ -107,13 +133,27 @@ class _HostEnd:
         if self._ending.end(closed):
             # Received after every frame sent before it.
             self._frames.put_nowait(closed)
+            self._requests.put_nowait(closed)
 
 
 class _HubEnd:
-    def __init__(self, frames: asyncio.Queue[str | Closed], ending: Ending) -> None:
+    def __init__(
+        self,
+        frames: asyncio.Queue[str | Closed],
+        requests: asyncio.Queue[str | Closed],
+        ending: Ending,
+        detail_supported: bool,
+    ) -> None:
+        self.detail_supported = detail_supported
+        self._requests = requests
         self._frames = frames
         self._ending = ending
         self._closed_here = False
+
+    async def request(self, frame: str) -> None:
+        if (closed := self._ending.closed) is not None:
+            raise Ended(closed)
+        self._requests.put_nowait(frame)
 
     async def receive(self) -> str | Closed:
         closed = self._ending.closed
@@ -126,3 +166,4 @@ class _HubEnd:
             self._closed_here = True
             # A receive waiting on the next frame is handed the close: no frame is waiting before it.
             self._frames.put_nowait(closed_by(closing))
+            self._requests.put_nowait(closed_by(closing))

@@ -10,7 +10,7 @@ import os
 import stat
 import sys
 from collections import defaultdict
-from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Literal, TypedDict, override
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
 from conftest import FILED_AT, new_sessions
 from fakeparties import main_on_fakes
 from fakeprocesses import Running, processes
@@ -25,7 +27,9 @@ from spooled import Waiting
 
 from hands.core.bearer import bearer
 from hands.core.effects import Allow
-from hands.core.session import Membership, RequestId, SessionId
+from hands.core.events import Joined as SessionJoined
+from hands.core.events import PermissionRequested
+from hands.core.session import Membership, Permission, RequestId, SessionId
 from hands.core.standing import AtRest, Delegating, NotReported, ShellRunning, UnknownStatus
 from hands.core.status import UnknownReason
 from hands.daemon import exits, indicator, joining, restart
@@ -35,7 +39,7 @@ from hands.daemon.run import hosts_told, report_own, until_told
 from hands.daemon.starting import CannotStart, Failing, QuitKey, SettingsEdited, Stop
 from hands.sessions import audit, heartbeat, spool
 from hands.sessions.audit import Entry
-from hands.sessions.channel import Ended, HostEnd, InProcess
+from hands.sessions.channel import Ended, HostEnd, Incoming, InProcess
 from hands.sessions.delivery import (
     STOOD_SECONDS,
     Admitted,
@@ -71,6 +75,7 @@ from hands.sessions.enrollment import (
 from hands.sessions.files import place_new
 from hands.sessions.hearing import Hearing
 from hands.sessions.home import Home
+from hands.sessions.hostdetail import MAX_READS, Detail, request_from
 from hands.sessions.hostlink import unadmitted
 from hands.sessions.hostlistener import (
     ConnectionId,
@@ -105,15 +110,18 @@ from hands.sessions.hostreport import (
 )
 from hands.sessions.membership import write_membership
 from hands.sessions.names import Unnamed
+from hands.sessions.overview import selected_reader, session_ref
 from hands.sessions.payload import Payload, Rejected
 from hands.sessions.processes import parse_pid
 from hands.sessions.reader import Reader
 from hands.sessions.registry import Sessions
-from hands.sessions.reporter import RETRY_SECONDS, Connect, Delivering, Reporter, keep_reporting
+from hands.sessions.reporter import RETRY_SECONDS, Connect, Delivering, Reporter, keep_reporting, listening
 from hands.sessions.tail import Tails
 from hands.sessions.wide import Fact, WideEvent, begun, unit
 from hands.tasks import cancel_and_wait
 from hands.virtualclock import VirtualClock
+from hands.voice.phonepage import detail_route
+from hands.voice.tools import session_detail_tool
 
 HUB = HostName("hub")
 A = HostName("studio")
@@ -516,7 +524,7 @@ def peer(root: Path, clock: VirtualClock, delivery: Delivery = CONNECTING) -> Pe
 
 
 @asynccontextmanager
-async def running(hub: Hub, *started: Coroutine[object, object, object]) -> AsyncGenerator[None]:
+async def running(hub: Hub, *started: Awaitable[object]) -> AsyncGenerator[None]:
     """Each of `started` running for as long as the block, then cancelled with every connection the hub serves."""
     tasks = [asyncio.ensure_future(each) for each in started]
     try:
@@ -567,6 +575,150 @@ async def test_each_hosts_sessions_reach_the_hub_as_that_hosts_the_hubs_own_amon
             Reached(clock.wall(), clock.wall()),
             Reached(clock.wall(), clock.wall()),
         )
+
+
+async def test_phone_and_voice_read_the_selected_hosts_session_with_the_same_id_and_project(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    studio, desk = peer(tmp_path / "studio", clock), peer(tmp_path / "desk", clock)
+    remote = studio.joined(FIRST, 1)
+    local = desk.joined(FIRST, 1)
+    studio.sessions.hear(SessionJoined(remote, "startup"))
+    desk.sessions.hear(SessionJoined(local, "startup"))
+    assert remote.id == local.id and remote.cwd == local.cwd
+    for member, words in ((remote, "Studio built the index."), (local, "Desk is compiling.")):
+        record = {"type": "assistant", "uuid": "r1", "message": {"content": [{"type": "text", "text": words}]}}
+        _ = member.transcript.write_text(json.dumps(record, separators=(",", ":")) + "\n")
+    read = selected_reader(hub.heard.registry, hub.listener, clock)
+    voice = session_detail_tool(read)
+    page = web.Application()
+    routes = page.add_routes([detail_route(clock, read, "key", hub.entries.append)])
+    route = next(route for route in routes if route.method == "GET")
+    async with running(hub, report_own(hub.listener, desk.reporter), reporting(hub, studio, A, hub.enroll(A))):
+        await hub.heard.until(lambda: all(FIRST in hub.heard.standing(name) for name in (A, HUB)))
+        studio_result, desk_result = await asyncio.gather(
+            voice.body(host=A, session_id=FIRST), voice.body(host=HUB, session_id=FIRST)
+        )
+        assert (studio_result["text"], desk_result["text"]) == ("Studio built the index.", "Desk is compiling.")
+        assert studio_result["observed_at"] == studio_result["read_at"] == clock.wall().isoformat()
+        _ = studio.sessions.hold(
+            PermissionRequested(FIRST, at=0.0, request=RequestId("a"), on=Permission("Bash", TOOL_INPUT), mode=None)
+        )
+        await hub.heard.until(lambda: isinstance(hub.heard.standing(A)[FIRST].standing, HeldDialog))
+        selected = await voice.body(host=A, session_id=FIRST)
+        assert selected["kind"] == "dialog" and "rm -r build" in str(selected["text"])
+        for auth, status in (("", 401), ("Bearer key", 200)):
+            req = make_mocked_request(
+                "GET", f"/sessions/detail?host={A}&session_id={FIRST}", headers={"Authorization": auth}, app=page
+            )
+            response = await route.handler(req)
+            assert isinstance(response, web.Response) and response.status == status
+            if status == 200:
+                assert json.loads(response.text or "") == selected
+        malformed = make_mocked_request(
+            "GET", "/sessions/detail?host=%2F", headers={"Authorization": "Bearer key"}, app=page
+        )
+        assert (await route.handler(malformed)).status == 400
+        events = [event for event in hub.entries if isinstance(event, WideEvent) and event.event == "sessions.detail"]
+        assert events[-1].error and events[-2].facts["outcome"] == "dialog"
+        assert (events[-2].facts["host"], events[-2].facts["session"]) == (A, FIRST)
+        hub.channels[A][0].drop("network down")
+        await hub.heard.until(lambda: bool(hub.heard.losses))
+        stale = await read(session_ref(A, FIRST))
+        assert stale["kind"] == "stale" and stale["observed_at"] == clock.wall().isoformat()
+        assert unenroll(hub.home, A)
+        assert (await read(session_ref(A, FIRST)))["kind"] == "absent"
+
+
+async def test_a_retry_while_timed_out_reads_still_run_leaves_the_host_reporting(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    host = await hub.connect(A, hub.enroll(A))(CONNECTION)
+    assert not isinstance(host, (NoAnswer, NotAdmitted))
+    entered, finished, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    started = completed = 0
+
+    async def slow(session: SessionId) -> Detail:
+        nonlocal started, completed
+        assert session == FIRST
+        started += 1
+        if started == MAX_READS:
+            entered.set()
+        await release.wait()
+        completed += 1
+        if completed == MAX_READS:
+            finished.set()
+        return Detail("update", "ready")
+
+    read = selected_reader(hub.heard.registry, hub.listener, clock)
+    ref = session_ref(A, FIRST)
+    reported = HostSession(FIRST, Path("/code/shared"), None, AtRest())
+    resolve: Callable[[SessionId], Awaitable[Detail]] = slow
+    async with running(hub, listening(host, resolve)):
+        await host.send(encoded(HostSnapshot((reported,))))
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        pending = [asyncio.ensure_future(read(ref)) for _ in range(MAX_READS)]
+        await entered.wait()
+        clock.advance(11)
+        assert all("in time" in str(result["text"]) for result in await asyncio.gather(*pending))
+        busy = await read(ref)
+        assert busy["kind"] == "unavailable" and "earlier detail reads" in str(busy["text"])
+        await host.send(encoded(SessionUpdate(replace(reported, name="still reporting"))))
+        await hub.heard.until(lambda: hub.heard.standing(A)[FIRST].name == "still reporting")
+        release.set()
+        await finished.wait()
+        assert (await read(ref))["text"] == "ready"
+        assert len(hub.channels[A]) == 1
+
+
+async def test_replaced_and_revoked_connections_cannot_supply_an_inflight_detail(tmp_path: Path) -> None:
+    clock = VirtualClock()
+    hub = Hub(tmp_path / "hub", clock)
+    token = hub.enroll(A)
+    read = selected_reader(hub.heard.registry, hub.listener, clock)
+    ref = session_ref(A, FIRST)
+    reported = HostSession(FIRST, Path("/code/shared"), None, AtRest())
+    link = InProcess()
+    admitted = hub.listener.admits(A, bearer(token), CONNECTION)
+    assert isinstance(admitted, Enrolled)
+    requests: asyncio.Queue[str] = asyncio.Queue()
+    incoming: Incoming[str] = requests
+
+    def receive(host: HostEnd) -> Awaitable[Closed]:
+        return host.ended(requests.put_nowait)
+
+    def serve(channel: InProcess) -> Coroutine[object, object, None]:
+        return hub.listener.serve(admitted, channel.hub)
+
+    async with running(hub, serve(link), receive(link.host)):
+        await link.host.send(encoded(HostSnapshot((reported,))))
+        await hub.heard.until(lambda: FIRST in hub.heard.standing(A))
+        first = asyncio.ensure_future(read(ref))
+        original = request_from(await incoming.get())
+        replacement = InProcess(detail_supported=False)
+        async with running(hub, serve(replacement)):
+            await replacement.host.send(encoded(HostSnapshot((reported,))))
+            await hub.heard.until(lambda: len(hub.heard.reports) == 2)
+            assert (await first)["kind"] == "unavailable"
+            assert "version" in str((await read(ref))["text"])
+            with pytest.raises(Ended):
+                await link.host.send(original.answer(Detail("update", "old reply")))
+        new = InProcess()
+        async with running(hub, serve(new), receive(new.host)):
+            await new.host.send(encoded(HostSnapshot((reported,))))
+            await hub.heard.until(lambda: len(hub.heard.reports) == 3)
+            late = asyncio.ensure_future(read(ref))
+            old = request_from(await incoming.get())
+            clock.advance(11)
+            assert "in time" in str((await late)["text"])
+            retry = asyncio.ensure_future(read(ref))
+            current = request_from(await incoming.get())
+            assert old.id != current.id
+            await new.host.send(old.answer(Detail("update", "timed out")))
+            assert unenroll(hub.home, A)
+            await new.host.send(current.answer(Detail("update", "withdrawn")))
+            result = await retry
+            assert result["kind"] == "absent" and "withdrawn" not in str(result)
 
 
 async def test_a_hook_held_at_a_dialog_reaches_the_hub_as_held_and_answering_it_at_the_keyboard_lets_it_go(
@@ -673,7 +825,7 @@ class Stalling:
         self.sent.append(frame)
         self.opened.set()
 
-    async def ended(self) -> Closed:
+    async def ended(self, _heard: Callable[[str], str | None] | None = None, /) -> Closed:
         return await asyncio.shield(self._ended)
 
     async def close(self, closing: Closing) -> None:
@@ -802,7 +954,7 @@ class Breaking(HostEnd):
         raise RuntimeError("boom")
 
     @override
-    async def ended(self) -> Closed:
+    async def ended(self, _heard: Callable[[str], str | None] | None = None, /) -> Closed:
         return await asyncio.shield(self._ended)
 
     @override

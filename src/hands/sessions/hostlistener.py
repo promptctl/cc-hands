@@ -6,18 +6,21 @@ period after, of whether it is still enrolled. [LAW:one-type-per-behavior] the h
 read the same way, so every session the hub knows of reached it by one path.
 """
 
+import asyncio
 import re
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import NewType, Protocol
 
 from hands.clock import Clock
 from hands.core.bearer import bears
+from hands.core.session import SessionId
 from hands.sessions.audit import Record
-from hands.sessions.channel import HubEnd
+from hands.sessions.channel import Ended, HubEnd, SendsRequests
 from hands.sessions.enrollment import CONNECTION_HEADER, Enrollment, NotEnrolled, Token, UnreadEnrollment
+from hands.sessions.hostdetail import MAX_READS, Detail, HostBusy, ReadRequest, answer_from
 from hands.sessions.hostreport import (
     CloseCode,
     Closed,
@@ -28,14 +31,14 @@ from hands.sessions.hostreport import (
     SessionEnded,
     SessionUpdate,
     closed_by,
-    decoded,
     dropped,
     failed,
     faulted,
     host_name,
+    report_from,
     standing_kind,
 )
-from hands.sessions.payload import Rejected
+from hands.sessions.payload import Payload, Rejected
 from hands.sessions.wide import annotate, begun, count, fail, unit
 
 # A connection's id, as a host mints it (Clock.uuid) and names it by in CONNECTION_HEADER.
@@ -125,6 +128,17 @@ Refusal = Malformed | Unenrolled | Unread
 class _Open:
     epoch: int
     channel: HubEnd
+    pending: dict[ReadRequest, asyncio.Future[Detail | HostBusy | None]] = field(default_factory=dict)
+
+    def end_reads(self) -> None:
+        for answer in self.pending.values():
+            if not answer.done():
+                answer.set_result(None)
+
+
+@dataclass(frozen=True)
+class Unavailable:
+    why: str
 
 
 class Listener:
@@ -206,6 +220,41 @@ class Listener:
         """Read what the hub's own host reports on `channel`, the one in this process, until the connection ends."""
         await self._serve(Own(self._own), "own", channel)
 
+    def admitted_at(self, host: HostName, epoch: int) -> bool:
+        if host == self._own:
+            return True
+        watched = self._watching.get(host)
+        return watched is not None and watched[0] == epoch and self._enrollment_end(host, watched[1]) is None
+
+    async def read_at(self, host: HostName, session: SessionId, epoch: int) -> Detail | Unavailable:
+        """Read on the exact connection that supplied the observation."""
+        held = self._open.get(host)
+        if held is None or held.epoch != epoch or not self.admitted_at(host, epoch) or self._ending is not None:
+            return Unavailable("The reporting connection is unavailable.")
+        channel = held.channel
+        if not isinstance(channel, SendsRequests) or not channel.detail_supported:
+            return Unavailable("This host reports sessions but its version cannot read their detail.")
+        if len(held.pending) >= MAX_READS:
+            return Unavailable("This host is already answering its maximum number of reads.")
+        request = ReadRequest(self._clock.uuid(), session)
+        answer: asyncio.Future[Detail | HostBusy | None] = asyncio.get_running_loop().create_future()
+        held.pending[request] = answer
+        try:
+            async with self._clock.timeout(10.0):
+                await channel.request(request.frame())
+                detail = await answer
+        except TimeoutError:
+            return Unavailable("The host did not answer the read in time.")
+        except (Ended, ConnectionError):
+            return Unavailable("The connection ended before the host answered.")
+        finally:
+            del held.pending[request]
+        if self._ending is not None or self._open.get(host) is not held or not self.admitted_at(host, epoch):
+            return Unavailable("The reporting connection changed during the read.")
+        if isinstance(detail, HostBusy):
+            return Unavailable("This host is still serving earlier detail reads. Try again shortly.")
+        return detail if detail is not None else Unavailable("The connection ended during the read.")
+
     async def keep_admitting(self, period: float) -> None:
         """Close each connection whose host is no longer enrolled on the token it was admitted on, a period at most after
         its enrollment was removed or made again, whether or not it is sending; until cancelled."""
@@ -240,6 +289,7 @@ class Listener:
         """End every connection with `closing`, as the hub ends, and any served from now on."""
         self._ending = closing
         for held in list(self._open.values()):
+            held.end_reads()
             await held.channel.close(closing)
 
     async def _serve(self, admission: Admission, connection: str, channel: HubEnd) -> None:
@@ -263,13 +313,14 @@ class Listener:
                 if replaced is not None:
                     # A host makes one connection at a time: an earlier one still open is one it already gave up on.
                     annotate(replaced=replaced.epoch)
+                    replaced.end_reads()
                     await replaced.channel.close(
                         Closing(CloseCode.REPLACED, "a later connection from this host replaced this one")
                     )
                 if self._ending is not None:
                     # [LAW:no-ambient-temporal-coupling] a connection served as the hub ends is closed as every other is.
                     await channel.close(self._ending)
-                closed = await self._read(host, held.epoch, channel)
+                closed = await self._read(host, held)
                 if faulted(closed):
                     # [LAW:nothing-unseen] one reading of how it ended decides the event's outcome, whoever closed it:
                     # its own reading, the enrollment sweep, or its host.
@@ -282,17 +333,35 @@ class Listener:
                 closed = closed_by(closing)
                 raise
             finally:
+                held.end_reads()
                 if self._open.get(host) is held:
                     del self._open[host]
                 annotate(closed=closed)
                 # [LAW:single-enforcer] told here, however the reading ended, so no connection's end goes untold.
                 self._reports.lost(host, held.epoch, closed)
 
-    async def _read(self, host: HostName, epoch: int, channel: HubEnd) -> Closed:
+    async def _read(self, host: HostName, held: _Open) -> Closed:
+        epoch, channel = held.epoch, held.channel
         n = 0
         while not isinstance(frame := await channel.receive(), Closed):
             try:
-                message = _message(frame, first=n == 0)
+                if isinstance(frame, bytes):
+                    raise Rejected("a host's frames are text")
+                fields = Payload.parse(frame.encode())
+                if (
+                    fields.text("kind") == "detail"
+                    and n > 0
+                    and isinstance(channel, SendsRequests)
+                    and channel.detail_supported
+                ):
+                    request, result = answer_from(fields)
+                    answer = held.pending.get(request)
+                    if answer is not None and not answer.done():
+                        answer.set_result(result)
+                    continue
+                message = report_from(fields)
+                if n == 0 and not isinstance(message, HostSnapshot):
+                    raise Rejected("a connection's first message is a snapshot")
             except Rejected as fault:
                 # [LAW:parse-dont-validate] a frame not in the wire's shape is never read in part: the host's last
                 # snapshot, and what came validly after it, stand.
@@ -306,17 +375,6 @@ class Listener:
             count(reports=1)
             n += 1
         return frame
-
-
-def _message(frame: str | bytes, first: bool) -> HostMessage:
-    match frame:
-        case bytes():
-            raise Rejected("a host's frames are text")
-        case str():
-            message = decoded(frame)
-            if first and not isinstance(message, HostSnapshot):
-                raise Rejected("a connection's first message is a snapshot")
-            return message
 
 
 def _said(message: HostMessage) -> dict[str, str | int | None]:
