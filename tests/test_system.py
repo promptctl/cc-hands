@@ -355,6 +355,24 @@ async def test_a_fact_goes_to_speech_while_it_works_and_to_the_screen_when_it_do
     ]
 
 
+async def test_a_hub_without_a_desk_speaks_a_fault_only_to_the_call_that_asked() -> None:
+    tts = Recorder()
+    recorded: list[Entry] = []
+    channel = SystemChannel(tts, tts, None, recorded.append, VirtualClock())
+    await channel.say(TranscriptionFailed())
+    await channel.sound(Post("no voice"))
+    assert not tts.frames
+    assert not recorded
+
+    call = ClientCall("browser", "first")
+    await channel.say(TranscriptionFailed(), call, "turn-one")
+    assert len(tts.frames) == 1
+    line = tts.frames[0]
+    assert isinstance(line, LineFrame)
+    assert (line.reply_to, line.turn_id) == (call, "turn-one")
+    assert recorded == [Announced("Speech recognition failed for that turn.", "speech")]
+
+
 def speaking(clock: VirtualClock) -> tuple[Recorder, list[Entry], SystemChannel]:
     """A channel whose speech works, so nothing it says should reach the screen."""
     tts, recorded = Recorder(), list[Entry]()

@@ -122,6 +122,32 @@ is not, what does it; it exits 0 only when every step is done.
    session is open in a folder named `smoke`, the run stops at `joined` and names it,
    since hands would call both sessions `smoke`.
 
+## Running a Linux hub
+
+On a 64-bit x86 or Arm Linux machine, `hands run` serves the brain, connected session hosts, and voice clients.
+Talk from the browser on your phone or another computer. The hub performs speech recognition and synthesis on
+the CPU for a browser caller. A client that supplies its own transcription or synthesis can use either independently.
+
+Install uv, curl and tmux. The brain runs in tmux and uses curl to deliver its session hooks. From a release
+that includes a wheel for your architecture, install Hands with that release’s constraints and the CPU build of PyTorch.
+
+```sh
+version=X.Y.Z
+release=https://github.com/brandon-fryslie/cc-hands/releases/download/v$version
+uv tool install --python 3.12 --torch-backend cpu --constraints "$release/constraints.txt" \
+  "$release/hands-$version-py3-none-linux_$(uname -m).whl"
+export PATH="$HOME/.local/bin:$HOME/.hands/bin:$PATH"
+hands install-fritter
+hands install-brain
+hands login
+hands run
+```
+
+Keep that PATH in the shell that starts Hands. In a second terminal, `hands status` reports readiness and
+`hands phone` prints the talk-page address. The first voice startup fetches the English Whisper model and
+Pocket TTS weights. To include Claude Code sessions you use directly on the hub, install Claude Code and the
+Hands plugin as described above. Enroll other machines with `hands enroll` and `hands join`.
+
 ## The brain
 
 The brain makes the workflow eyes-free as well as hands-free: a full

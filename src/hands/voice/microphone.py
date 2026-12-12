@@ -29,7 +29,7 @@ import queue
 import threading
 from collections import defaultdict, deque
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, aclosing
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import partial
@@ -38,18 +38,13 @@ from typing import Protocol, cast, override
 import pyaudio
 from loguru import logger
 from pipecat.frames.frames import (
-    CancelFrame,
-    EndFrame,
-    EndWorkerFrame,
     OutputAudioRawFrame,
-    StartFrame,
 )
-from pipecat.processors.frame_processor import FrameDirection, FrameProcessor, FrameProcessorSetup
+from pipecat.processors.frame_processor import FrameProcessor, FrameProcessorSetup
 from pipecat.transports.base_input import BaseInputTransport
 from pipecat.transports.base_output import BaseOutputTransport
 from pipecat.transports.base_transport import BaseTransport
 from pipecat.transports.local.audio import (
-    LocalAudioInputTransport,
     LocalAudioTransport,
     LocalAudioTransportParams,
 )
@@ -67,6 +62,7 @@ from hands.voice.devicechoice import (
     BuiltIns,
     Choice,
     Choices,
+    Devices as Devices,
     Hardware,
     HeardOn,
     Instead,
@@ -82,6 +78,7 @@ from hands.voice.devicechoice import (
 )
 from hands.voice.echo import COUNTS, SAMPLE_BYTES, Echo, frame_bytes, seconds
 from hands.voice.floorcontrol import FloorControl, Framed
+from hands.voice.gateinput import GateInput, end_input
 from hands.voice.phone import Phone
 from hands.voice.portaudio import Channels, Lists, default_input, device_index, name_of
 from hands.voice.processortask import task_of
@@ -578,7 +575,7 @@ class Speaker(RoutedSpeaker):
         return "desk"
 
 
-class GatedMicrophone(LocalAudioInputTransport):
+class GatedMicrophone(GateInput):
     """The pipeline's audio input: the local microphone, through the echo canceller and silent while the gate is up, or
     the phone's microphone while hands is at the phone, delivered in order with the gate writes."""
 
@@ -592,18 +589,15 @@ class GatedMicrophone(LocalAudioInputTransport):
         clock: Clock,
         choice: Choice,
     ) -> None:
-        # [LAW:parse-dont-validate] `_forward` pushes the gate's stream as it is, never through Pipecat's audio task, so a
-        # param that configures that task is refused here rather than ignored.
-        if params.audio_in_filter is not None or not params.audio_in_passthrough:
-            raise ValueError("the gated microphone forwards the gate's stream unfiltered, and always passes it through")
-        super().__init__(py_audio, params)
+        super().__init__(params, floor_control, "the microphone stopped: its input could not be forwarded")
+        self._py_audio = py_audio
+        self._input_index = params.input_device_index
+        self._in_stream: Stream | None = None
         self._clock = clock
-        self._floor_control = floor_control
         self._choice = choice
         # The canceller the first stream is opened with; each stream after it is opened with its own.
         self._echo = echo
         self._record = record
-        self._forwarding: asyncio.Task[None] | None = None
         # What the attached stream was opened on; None until setup opens the first.
         self.opened: Input | None = None
         # Who hears the desk whatever the gate says. [LAW:no-shared-mutable-globals] published to on the event loop
@@ -652,7 +646,7 @@ class GatedMicrophone(LocalAudioInputTransport):
             # back after a reopen has attached the next never touches the new one from a second thread.
             stream_callback=partial(self._captured, echo),
             input=True,
-            input_device_index=self._params.input_device_index if index is None else index,
+            input_device_index=self._input_index if index is None else index,
         )
 
     def attach(self, py_audio: PortAudio, opened: Input) -> None:
@@ -691,60 +685,14 @@ class GatedMicrophone(LocalAudioInputTransport):
         return self._overheard.subscribed()
 
     @override
-    async def start(self, frame: StartFrame) -> None:
-        await super().start(frame)
-        self._forwarding = task_of(self, self._forward(), "the pipeline's input")
-
-    @override
-    async def set_transport_ready(self, frame: StartFrame) -> None:
-        # [LAW:single-enforcer] `_forward` is the pipeline's one audio input path, so Pipecat's audio task, which this
-        # hook starts as the transport starts, is not started: no queue sits unfed beside the gate's stream for a later
-        # change to push into. Pipecat's pause on a StopFrame would start one; hands sends no StopFrame.
-        pass
-
-    async def _forward(self) -> None:
-        # [LAW:no-ambient-temporal-coupling] one path for both inputs' frames and the gate writes, in the order floor
-        # control enqueued them. Not Pipecat's audio queue: a gate write is not audio and cannot join it. The gate's stream
-        # is consumed once, here, from its first write on.
-        try:
-            async with aclosing(self._floor_control.frames()) as frames:
-                async for frame in frames:
-                    await self.push_frame(frame)
-        except Exception as error:
-            # [LAW:no-silent-failure] this is the only path into the pipeline from either input: if it ended quietly,
-            # hands would keep running with no audio input and no turn would end. The pipeline is ended instead, and the
-            # run with it.
-            await _end(self, "the microphone stopped: its input could not be forwarded", error)
-
-    async def _stop_forwarding(self) -> None:
-        """Push nothing more, as Pipecat stops its own audio task: after the pipeline's end, no processor would receive
-        it. Returns once the task has ended, so a stop and a cancel together each return only then.
-
-        [LAW:no-ambient-temporal-coupling] runs ahead of Pipecat's own stop, cancel and cleanup, so nothing is pushed
-        into a transport they have taken down."""
-        match self._forwarding:
-            case asyncio.Task() as forwarding:
-                await self.cancel_task(forwarding)  # (untyped in Pipecat)
-                self._forwarding = None
-            case None:
-                # Never started, or stopped already.
-                pass
-
-    @override
-    async def stop(self, frame: EndFrame) -> None:
-        await self._stop_forwarding()
-        await super().stop(frame)
-
-    @override
-    async def cancel(self, frame: CancelFrame) -> None:
-        await self._stop_forwarding()
-        await super().cancel(frame)
+    def _start_source(self) -> None:
+        if self._in_stream is not None:
+            self._in_stream.start_stream()
 
     @override
     async def cleanup(self) -> None:
-        await self._stop_forwarding()
         # As for the speaker: off the loop, where closing a microphone whose device is gone takes seconds.
-        await BaseInputTransport.cleanup(self)
+        await super().cleanup()
         await _let_go_at_cleanup(self._clock, self._held(), self.let_go, lambda: None)
 
     def _captured(
@@ -775,15 +723,6 @@ class GatedMicrophone(LocalAudioInputTransport):
         return None, pyaudio.paContinue
 
 
-async def _end(processor: FrameProcessor, stopped: str, error: Exception) -> None:
-    """End the pipeline `processor` is in, for the run to end with it, saying which device `stopped` and why.
-
-    [LAW:one-source-of-truth] the one ending of the speaker's and the microphone's, whose error and end say the same
-    words."""
-    await processor.push_error(stopped, exception=error, force_treat_as_permanent=True)  # (untyped in Pipecat)
-    await processor.push_frame(EndWorkerFrame(reason=stopped), FrameDirection.UPSTREAM)
-
-
 def _ended(processor: FrameProcessor, stopped: str, error: Exception) -> None:
     """From a device's thread: the pipeline `processor` is in, ended on the loop, as a task of the processor's own, which
     Pipecat holds and whose failure it says; where the loop has closed, the run has ended, and the failure is said here.
@@ -797,19 +736,7 @@ def _ended(processor: FrameProcessor, stopped: str, error: Exception) -> None:
 def _ending(processor: FrameProcessor, stopped: str, error: Exception) -> asyncio.Task[None]:
     """The task, on the loop, that ends the pipeline: its coroutine is made where it runs, and none for a loop already
     closed."""
-    return task_of(processor, _end(processor, stopped, error), "ending the pipeline")
-
-
-@dataclass(frozen=True)
-class Devices:
-    """The devices the transport is on, by the names the system gives them."""
-
-    input: HeardOn
-    output: PlayedOn
-
-    @property
-    def deaf(self) -> bool:
-        return hears_nothing(self.input)
+    return task_of(processor, end_input(processor, stopped, error), "ending the pipeline")
 
 
 class GatedAudioTransport(LocalAudioTransport):

@@ -175,3 +175,15 @@ def lost_microphone(heard: HeardOn) -> bool:
 def hears_nothing(heard: HeardOn) -> bool:
     """Whether a microphone on `heard` has no device to open, so a press to talk hears nothing, whoever chose it."""
     return lost_microphone(heard) or isinstance(heard, Off)
+
+
+@dataclass(frozen=True)
+class Devices:
+    """The devices the transport is on, by the names the system gives them."""
+
+    input: HeardOn
+    output: PlayedOn
+
+    @property
+    def deaf(self) -> bool:
+        return hears_nothing(self.input)

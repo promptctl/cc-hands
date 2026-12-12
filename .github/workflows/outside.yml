@@ -98,9 +98,22 @@ jobs:
         continue-on-error: true
         run: uv run --no-sync python tests/costs.py .pytest_cache/${{ matrix.target }}-log.jsonl
 
+  linux:
+    name: Linux kernel and session spool
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+      - name: Exercise process identity, child exit, spool delivery and restart
+        # These contracts have their own fixtures. The desktop testbed provisions Mac speech models.
+        run: uv run --locked pytest --noconftest tests/test_processes_contract_kernel.py tests/test_spoolreader.py
+
   # The verdict of the tiers, on ubuntu for the same reason as test.yml's.
   outside:
-    needs: tiers
+    needs: [tiers, linux]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -108,4 +121,5 @@ jobs:
       - name: Every tier passed
         env:
           TIERS: ${{ needs.tiers.result }}
-        run: test "$TIERS" = success || { echo "the tiers' result is $TIERS, not success" >&2; exit 1; }
+          LINUX: ${{ needs.linux.result }}
+        run: test "$TIERS" = success && test "$LINUX" = success

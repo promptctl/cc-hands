@@ -94,7 +94,7 @@ def check(
     processes: Processes,
     home: Home,
     path: str,
-    granted: bool,
+    granted: bool | None,
     reached: Finding,
     running: Finding,
     keyboards: Keyboards,
@@ -105,13 +105,13 @@ def check(
     # [LAW:dataflow-not-control-flow] every step is looked at every time: one that is missing hides none after it.
     return [
         claude(path),
-        portaudio(),
+        *([portaudio()] if granted is not None else []),
         tmux(path),
         installed(children, path),
         shim(home, path),
         plugin(children, home, path),
         reached,
-        grant(granted),
+        *([grant(granted)] if granted is not None else []),
         running,
         sessions(processes, home, path, keyboards),
     ]

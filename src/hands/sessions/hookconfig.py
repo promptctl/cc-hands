@@ -199,8 +199,16 @@ leave_name() {
 	rm -f "$taking"
 }
 trap 'rm -f "$staged"; leave_name; exit 0' TERM INT HUP
+# Both helpers take the same BSD-style advisory locks as the spool reader. A busy hearing lock reports 75.
+if [ -x /usr/bin/lockf ]; then
+	lock_events() { /usr/bin/lockf -k "$events" cat "$staged"; }
+	check_hearing() { /usr/bin/lockf -k "$spool/@asking@" /usr/bin/lockf -k -t 0 "$spool/@hearing@" true; }
+else
+	lock_events() { flock "$events" cat "$staged"; }
+	check_hearing() { flock "$spool/@asking@" flock -n -E 75 "$spool/@hearing@" true; }
+fi
 append() {
-	printf '\n%s\n' "$1" >"$staged" && /usr/bin/lockf -k "$events" cat "$staged" >>"$events"
+	printf '\n%s\n' "$1" >"$staged" && lock_events >>"$events"
 	appended=$?
 	rm -f "$staged"
 	return $appended
@@ -256,7 +264,7 @@ PermissionRequest)
 	# lock that cannot be taken at once is held. With none hearing, nothing would answer, and its dialog alone does.
 	# Hooks ask one at a time, each under the asking lock, under which hands takes the hearing lock too: so the hearing
 	# lock held as a hook asks is a hands', never another hook's asking.
-	/usr/bin/lockf -k "$spool/@asking@" /usr/bin/lockf -k -t 0 "$spool/@hearing@" true
+	check_hearing
 	if [ $? -eq 75 ]; then
 		# Opened read and write before the request is written: hands never finds it without its reader, and the open
 		# waits for no writer. A hook killed while it waits, at an Esc, or as the session exits, says so.

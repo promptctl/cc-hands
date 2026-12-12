@@ -243,7 +243,13 @@ def phone_pages(
 
 
 async def serve_phone(
-    clock: Clock, pages: web.Application, home: Home, asked: Callable[[], Awaitable[Tailnet | Untailed]], record: Record
+    clock: Clock,
+    pages: web.Application,
+    home: Home,
+    asked: Callable[[], Awaitable[Tailnet | Untailed]],
+    record: Record,
+    *,
+    listening: Callable[[], None] | None = None,
 ) -> Never:
     """Serve `pages` on every address this machine has, until cancelled; under the tailnet's name, with the certificate
     Tailscale gives `asked`, asked for again when `_Served` says.
@@ -266,6 +272,8 @@ async def serve_phone(
             # The port the page was bound on, which a phone's address names.
             [(_host, port)] = bound(runner)
             annotate(port=port)
+            if listening is not None:
+                listening()
         # No renewal is part of whatever unit is open where the page is served.
         with continuing(None):
             while True:

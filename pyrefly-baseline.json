@@ -3564,14 +3564,14 @@
       "severity": "error"
     },
     {
-      "column": 100,
+      "column": 89,
       "path": "src/hands/daemon/cli.py",
       "name": "explicit-any-use",
       "concise_description": "The type of this argument is an explicit `Any`",
       "severity": "error"
     },
     {
-      "column": 110,
+      "column": 99,
       "path": "src/hands/daemon/cli.py",
       "name": "explicit-any-use",
       "concise_description": "The type of attribute `verbose` is an explicit `Any`",
@@ -4663,7 +4663,7 @@
       "severity": "error"
     },
     {
-      "column": 59,
+      "column": 63,
       "path": "src/hands/daemon/run.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `keep_sampling` is partially unknown; it contains an implicit `Any`",
@@ -4677,14 +4677,14 @@
       "severity": "error"
     },
     {
-      "column": 62,
+      "column": 63,
       "path": "src/hands/daemon/run.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 70,
+      "column": 71,
       "path": "src/hands/daemon/run.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `say` is partially unknown; it contains an implicit `Any`",

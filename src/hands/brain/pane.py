@@ -262,13 +262,22 @@ def main(workspace: Path) -> None:
         except OSError as error:
             # [LAW:no-silent-failure] said in ERR, which hands reads; fritter runs on, and is waited for all the same.
             print(f"fritter's pid could not be written: {error}", file=sys.stderr, flush=True)
-        with closing(select.kqueue()) as watch:
-            # [LAW:no-ambient-temporal-coupling] the hangup wakes the wait on fritter, armed on it before it is let
-            # through: one that comes once Python last ran its handlers, and before the wait blocks, is never left to
-            # wait out fritter's end. kqueue(2): a signal's event is recorded alongside its handler.
-            signal_watched(watch, signal.SIGHUP)
-            _ = signal.pthread_sigmask(signal.SIG_SETMASK, given)
-            exited_unreaped(watch, fritter)
+        if sys.platform == "linux":
+            # Reap only after the HUP handler is disabled. Blocking both signals around the
+            # exit check prevents a hangup just before a blocking wait from being missed.
+            watched = {signal.SIGHUP, signal.SIGCHLD}
+            _ = signal.pthread_sigmask(signal.SIG_BLOCK, watched)
+            while os.waitid(os.P_PID, fritter, os.WEXITED | os.WNOWAIT | os.WNOHANG) is None:
+                if signal.sigwait(watched) == signal.SIGHUP:
+                    hang_up(signal.SIGHUP, None)
+        else:
+            with closing(select.kqueue()) as watch:
+                # [LAW:no-ambient-temporal-coupling] the hangup wakes the wait on fritter, armed on it before it is let
+                # through: one that comes once Python last ran its handlers, and before the wait blocks, is never left to
+                # wait out fritter's end. kqueue(2): a signal's event is recorded alongside its handler.
+                signal_watched(watch, signal.SIGHUP)
+                _ = signal.pthread_sigmask(signal.SIG_SETMASK, given)
+                exited_unreaped(watch, fritter)
         # Not passed on from here: fritter is reaped next, and its pid then names no process of the pane's.
         _ = signal.signal(signal.SIGHUP, signal.SIG_IGN)
         _, wait_status = os.waitpid(fritter, 0)

@@ -10,13 +10,13 @@ import math
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING, Protocol
 
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_response_universal import LLMUserAggregatorParams
 from pipecat.processors.aggregators.llm_text_processor import LLMTextProcessor
 from pipecat.processors.frame_processor import FrameProcessor
-from pipecat.transports.local.audio import LocalAudioTransportParams
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
 from hands.clock import Clock
@@ -24,7 +24,7 @@ from hands.core.place import ClientCall
 from hands.sessions.audit import Record
 from hands.sessions.overview import SessionRef
 from hands.sessions.wide import annotate
-from hands.voice import conversation, dtln, loads, pinnedfile, streaming, voicechoice, voices
+from hands.voice import conversation, dtln, loads, pinnedfile, voicechoice, voices
 from hands.voice.backends import ClaudeCodeBackend
 from hands.voice.clipowner import ClipOwner
 from hands.voice.devicechoice import Choices
@@ -32,7 +32,9 @@ from hands.voice.echo import EchoCanceller
 from hands.voice.floor import Floor
 from hands.voice.floorcontrol import FloorControl
 from hands.voice.latency import LatencyObserver
-from hands.voice.microphone import GatedAudioTransport
+from hands.voice.clips import Transcriber
+from hands.voice.remoteaudio import RemoteAudio
+from hands.voice.routedspeaker import RoutedSpeaker
 from hands.voice.phone import Phone
 from hands.voice.player import Lines, Markers, Player
 from hands.voice.recorder import Recorder
@@ -43,7 +45,8 @@ from hands.voice.turnstop import ClipsResolvedTurnStop
 from hands.voice.utterance import Audible
 from hands.voice.voices import SaidInTTS
 from hands.voice.wakeword import HEY_HANDS, Word
-from hands.voice.whisper import Whisper
+if TYPE_CHECKING:
+    from hands.voice.microphone import GatedAudioTransport
 
 
 @dataclass(frozen=True)
@@ -60,13 +63,18 @@ class VoiceConfig:
     devices: Choices = field(default_factory=Choices)
 
 
+class Audio(Protocol):
+    def input(self) -> FrameProcessor: ...
+    def output(self) -> RoutedSpeaker: ...
+
+
 @dataclass(frozen=True)
-class Voice:
+class BuiltVoice[T: Audio]:
     """The assembled pipeline plus the handles its edges need: floor control, the audio devices, the phone, the three stages that report failures (the clip owner for the user's words, the model's stage, pocket-tts), and the two sides of the conversation."""
 
     worker: PipelineWorker
     floor_control: FloorControl
-    audio: GatedAudioTransport
+    audio: T
     phone: Phone
     stt: ClipOwner
     llm: FrameProcessor
@@ -75,6 +83,9 @@ class Voice:
     tts: SaidInTTS
     user_turns: conversation.UserTurns
     assistant_turns: conversation.AssistantTurns
+
+
+type Voice = BuiltVoice[GatedAudioTransport]
 
 
 def build_voice(
@@ -94,6 +105,63 @@ def build_voice(
     listening, the model's stage, pocket-tts, speakers, and the phone beside the mic and speakers; each clip the recorder
     hears is kept under `clips`, in a directory of this build's own. The echo canceller runs the model `echo_model` loads
     (`hands.voice.dtln.pretrained` at the desk)."""
+    from pipecat.transports.local.audio import LocalAudioTransportParams
+    from hands.voice import streaming
+    from hands.voice.microphone import GatedAudioTransport
+    from hands.voice.whisper import Whisper
+
+    def desk(phone: Phone) -> GatedAudioTransport:
+        # [LAW:nothing-unseen] the echo canceller's model is loaded here, fetched the first time, and the first canceller's
+        # parts are built from it, not as the microphone opens, where 41 MB over the network would hold the audio device up:
+        # its event times both, says what they grew the process by, and says which files were fetched or written over. A
+        # reopen's canceller builds parts of its own from the same model.
+        with loads.loading(clock, "echo.loaded", record):
+            model = echo_model()
+            annotate(**pinnedfile.facts(model.how))
+            echo = EchoCanceller(model.stages())
+        return GatedAudioTransport(
+            clock,
+            LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True),
+            floor_control,
+            phone,
+            record,
+            echo,
+            lambda: EchoCanceller(model.stages()),
+            choices=config.devices,
+        )
+
+    def hear() -> ClipOwner:
+        # Whisper says what each clip sent held; the streaming recognizer hears each clip's words while it is open, each with
+        # who said it, on a line of its own that its models' fetch and load hold up alone. The recorder keeps each clip in a
+        # directory of the run's own, named by when the voice was built: a clip's number is the run's.
+        recorder = Recorder(clock, clips, clock.wall().strftime("%Y-%m-%dT%H-%M-%SZ"), record)
+        whisper = Whisper(clock=clock, prompt=prompt, record=record)
+        listeners = (streaming.StreamingRecognizer(clock, streaming.fetched, record), recorder)
+        return ClipOwner(clock, whisper, listeners, record)
+
+    return _assemble(clock, config, llm, floor_control, player, floor, record, desk, hear, session_opened)
+
+
+def build_remote_voice(
+    clock: Clock, config: VoiceConfig, llm: FrameProcessor, floor_control: FloorControl, player: Player,
+    floor: Floor, transcriber: Transcriber, clips: Path, record: Record,
+    session_opened: Callable[[ClientCall, SessionRef, str], None] | None = None,
+) -> BuiltVoice[RemoteAudio]:
+    def hear() -> ClipOwner:
+        recorder = Recorder(clock, clips, clock.wall().strftime("%Y-%m-%dT%H-%M-%SZ"), record)
+        return ClipOwner(clock, transcriber, (recorder,), record)
+
+    return _assemble(
+        clock, config, llm, floor_control, player, floor, record,
+        lambda phone: RemoteAudio(clock, floor_control, phone, record), hear, session_opened,
+    )
+
+
+def _assemble[T: Audio](
+    clock: Clock, config: VoiceConfig, llm: FrameProcessor, floor_control: FloorControl,
+    player: Player, floor: Floor, record: Record, audio: Callable[[Phone], T], hear: Callable[[], ClipOwner],
+    session_opened: Callable[[ClientCall, SessionRef, str], None] | None,
+) -> BuiltVoice[T]:
     # [LAW:one-source-of-truth] the gate is the only voice activity signal:
     # it mutes the microphone at the transport, and the clip owner reads it off
     # each frame to push the VAD frames the turn strategies act on, so the user
@@ -112,24 +180,7 @@ def build_voice(
         speaking=lambda: transport.output().hands_speaking,
         session_opened=session_opened,
     )
-    # [LAW:nothing-unseen] the echo canceller's model is loaded here, fetched the first time, and the first canceller's
-    # parts are built from it, not as the microphone opens, where 41 MB over the network would hold the audio device up:
-    # its event times both, says what they grew the process by, and says which files were fetched or written over. A
-    # reopen's canceller builds parts of its own from the same model.
-    with loads.loading(clock, "echo.loaded", record):
-        model = echo_model()
-        annotate(**pinnedfile.facts(model.how))
-        echo = EchoCanceller(model.stages())
-    transport = GatedAudioTransport(
-        clock,
-        LocalAudioTransportParams(audio_in_enabled=True, audio_out_enabled=True),
-        floor_control,
-        phone,
-        record,
-        echo,
-        lambda: EchoCanceller(model.stages()),
-        choices=config.devices,
-    )
+    transport = audio(phone)
     # [LAW:nothing-unseen] PocketTTS loads its model as it is made: a load of its own, as every model's is, and made before
     # the streaming pair starts its load on a thread of its own, so neither load's growth is the other's.
     with loads.loading(clock, "tts.loaded", record):
@@ -139,14 +190,7 @@ def build_voice(
     # The reply is broken into the pieces that filter sees here, ahead of the service, so a fenced block reaches it
     # whole; Pipecat flushes this aggregator at the end of each reply and resets it on a barge-in.
     pieces = LLMTextProcessor(text_aggregator=FenceAggregator())
-    # Whisper says what each clip sent held; the streaming recognizer hears each clip's words while it is open, each with
-    # who said it, on a line of its own that its models' fetch and load hold up alone. The recorder keeps each clip in a
-    # directory of the run's own, named by when the voice was built: a clip's number is the run's.
-    recorder = Recorder(clock, clips, clock.wall().strftime("%Y-%m-%dT%H-%M-%SZ"), record)
-    whisper = Whisper(clock=clock, prompt=prompt, record=record)
-    listeners = (streaming.StreamingRecognizer(clock, streaming.fetched, record), recorder)
-    stt = ClipOwner(clock, whisper, listeners, record)
-
+    stt = hear()
     start = TriggerTurnStart(clock, record)
     turns = UserTurnStrategies(
         start=[start],
@@ -194,7 +238,7 @@ def build_voice(
         ],
         idle_timeout_secs=None,
     )
-    return Voice(
+    return BuiltVoice(
         worker=worker,
         floor_control=floor_control,
         audio=transport,

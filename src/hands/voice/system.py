@@ -35,8 +35,9 @@ from hands.sessions.model_facts import (
 from hands.sessions.wide import begun, ended
 from hands.voice.devicechoice import HeardOn, Instead, Missing, Off, PlayedOn
 from hands.voice.floorcontrol import Move
-from hands.voice.microphone import Devices
-from hands.voice.pipeline import Voice
+from hands.voice.devicechoice import Devices
+from hands.voice.pipeline import BuiltVoice, Voice
+from hands.voice.remoteaudio import RemoteAudio
 from hands.voice.player import Lines, line_frame
 from hands.voice.pushtotalk import MAX_SPEECH_SECONDS
 from hands.voice.turnstop import TurnFailed
@@ -49,7 +50,7 @@ class Started:
 
     after_crash: bool
     running_on: FoundOn
-    devices: Devices
+    devices: Devices | None
 
 
 @dataclass(frozen=True)
@@ -87,8 +88,11 @@ SystemFact = ModelFact | Started | TranscriptionFailed | NoMicrophone | Micropho
 
 def system_text(fact: SystemFact) -> str:
     match fact:
-        case Started(after_crash=after_crash, running_on=running_on, devices=Devices(input=heard, output=played)):
-            return f"{_up(after_crash, running_on)}{_started_hearing(heard)}{_started_playing(played)}."
+        case Started(after_crash=after_crash, running_on=running_on, devices=devices):
+            up = _up(after_crash, running_on)
+            if devices is None:
+                return f"{up}, ready for remote clients."
+            return f"{up}{_started_hearing(devices.input)}{_started_playing(devices.output)}."
         case ModelUnreachable():
             return "The language model is unreachable."
         case ModelFailed(category=category):
@@ -331,7 +335,7 @@ class SystemChannel:
         self,
         tts: FrameProcessor,
         lines: Lines,
-        notify: Notify,
+        notify: Notify | None,
         record: Record,
         clock: Clock,
         throttle: float = THROTTLE_SECONDS,
@@ -351,6 +355,12 @@ class SystemChannel:
         if not self._claim(_fault(fact), reply_to):
             # Said and audited once already inside this window; the terminal is not where it is read again.
             return
+        if self._notify is None and reply_to in (None, "desk"):
+            if isinstance(fact, Started):
+                logger.info(text)
+            else:
+                logger.error(text)
+            return
         if self._tts.is_usable:
             # [LAW:effects-at-boundaries] queued just ahead of the TTS, past the model, because this channel reports the model's own failures;
             # kept out of the replies the audit log records too, where it would read as a reply the model gave.
@@ -368,7 +378,7 @@ class SystemChannel:
                 client=reply_to,
                 turn=turn_id,
             )
-        elif await self._notify(f"hands cannot speak, so: {text}"):
+        elif self._notify is not None and await self._notify(f"hands cannot speak, so: {text}"):
             self._record(Announced(text, "screen"))
 
     def _claim(self, fault: str, reply_to: ReplyTo | None = None) -> bool:
@@ -402,7 +412,7 @@ class SystemChannel:
                 logger.error(post.text)
                 # [LAW:single-enforcer] the same window `say` takes: a TTS that fails fails once per frame it
                 # was handed, and hundreds of notifications fill the screen exactly as hundreds filled the ear.
-                if self._claim(post.fault) and await self._notify(post.text):
+                if self._notify is not None and self._claim(post.fault) and await self._notify(post.text):
                     self._record(Announced(post.text, "screen"))
             case Unrouted(source=source, error=error):
                 # [LAW:no-silent-failure] no sentence fits, so the log carries it.
@@ -426,13 +436,14 @@ def told(move: Move, devices: Devices) -> tuple[NoMicrophone | MicrophoneOff | T
             return ()
 
 
-def listen(voice: Voice, channel: SystemChannel, after_crash: bool, running_on: FoundOn) -> None:
+def listen(voice: Voice | BuiltVoice[RemoteAudio], channel: SystemChannel, after_crash: bool, running_on: FoundOn) -> None:
     """Connect the pipeline's own reports to the channel: its start, on the model the brain runs on, and its errors."""
 
     @voice.worker.event_handler("on_pipeline_started")
     async def announce(_worker: PipelineWorker, _frame: Frame) -> None:
         # The devices are read once the pipeline has opened its streams on them.
-        await channel.say(Started(after_crash, running_on, voice.audio.devices))
+        devices = None if isinstance(voice.audio, RemoteAudio) else voice.audio.devices
+        await channel.say(Started(after_crash, running_on, devices))
 
     @voice.worker.event_handler("on_pipeline_error")
     async def failed(_worker: PipelineWorker, error: ErrorFrame) -> None:
