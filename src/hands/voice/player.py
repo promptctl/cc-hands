@@ -103,6 +103,19 @@ class _Reading:
     missed: bool = False
 
 
+def _as_heard(histories: tuple[_Reading, ...]) -> Playback:
+    """One listener's playback in order, whether the words were private or shared."""
+    current = max(histories, key=lambda history: history.last_line).playback
+    earlier = [
+        (mark, history.last_line)
+        for history in histories
+        for mark in history.playback.bookmarks
+        if mark is not current.stopped
+    ]
+    earlier.sort(key=lambda entry: (entry[0].cut, entry[1]))
+    return replace(current, interrupted=tuple(mark for mark, _ in earlier[-playback.BOOKMARKS :]))
+
+
 class Player:
     """Where playback is, and the lines to say again, which `lines` hands the TTS service the moment they are asked for.
 
@@ -136,7 +149,7 @@ class Player:
     @property
     def waiting(self) -> int:
         """How many readings cut off wait to be gone back to."""
-        return sum(len(reading.playback.bookmarks) for reading in self._histories(self._address().destination))
+        return len(_as_heard(self._histories(self._address().destination)).bookmarks)
 
     def _histories(self, destination: ReplyTo | None) -> tuple[_Reading, ...]:
         if destination is None:
@@ -259,14 +272,16 @@ class Player:
         address = self._address()
         histories = self._histories(address.destination)
 
-        # Repeat follows what was said last. Resume and skip select an interrupted reading.
-        def order(reading: _Reading) -> tuple[int, int]:
-            marks = playback.resumable(reading.playback) if act is playback.resume else reading.playback.bookmarks
-            cut = marks[-1].cut if marks and act is not playback.repeat else 0
-            return cut, reading.last_line
-
-        source = max(histories, key=order)
-        source.playback, played = act(source.playback)
+        # Apply the existing resume/skip distinction once to everything this listener could hear.
+        following, played = act(_as_heard(histories))
+        remaining = {id(mark) for mark in following.bookmarks}
+        for history in histories:
+            before = history.playback
+            history.playback = replace(
+                before,
+                interrupted=tuple(mark for mark in before.interrupted if id(mark) in remaining),
+                stopped=before.stopped if id(before.stopped) in remaining else None,
+            )
         lines = said(played)
         # One line a frame, so each is a position.
         await self.lines.push_frames(

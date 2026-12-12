@@ -197,11 +197,7 @@ def resume(playback: Playback) -> tuple[Playback, Played]:
     """ "Go back to what you were talking about": the latest reading cut off before the one the user just barged in on,
     from the start of the sentence it stopped on. The one barged in on is what they are going back from, and is left; with none
     before it, it is the one gone back to."""
-    return _popped(playback, resumable(playback), 0)
-
-
-def resumable(playback: Playback) -> tuple[Bookmark, ...]:
-    return playback.interrupted or _held(playback.stopped)
+    return _popped(playback, playback.interrupted or _held(playback.stopped), 0)
 
 
 def skip(playback: Playback) -> tuple[Playback, Played]:

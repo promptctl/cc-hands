@@ -358,8 +358,18 @@ async def test_a_completed_room_announcement_preserves_the_desks_private_resume_
         assert player.waiting == 0
 
 
-@pytest.mark.parametrize(("action", "expected"), [("resume", "Private one."), ("skip", "Private two.")])
-async def test_a_room_announcement_leaves_the_most_recent_cut_with_its_reader(action: str, expected: str) -> None:
+@pytest.mark.parametrize(
+    ("announcement", "action", "expected", "remaining"),
+    [
+        (False, "resume", "Room one.", 0),
+        (False, "skip", "Private two.", 1),
+        (True, "resume", "Private one.", 1),
+        (True, "skip", "Private two.", 1),
+    ],
+)
+async def test_replay_spans_the_listeners_shared_and_private_cuts(
+    announcement: bool, action: str, expected: str, remaining: int
+) -> None:
     player = Player(lambda _: None, lambda: ReplyAddress("desk"))
     for who, texts in ((None, ("Room one.", "Room two.")), ("desk", ("Private one.", "Private two."))):
         for text in texts:
@@ -368,16 +378,17 @@ async def test_a_room_announcement_leaves_the_most_recent_cut_with_its_reader(ac
             player.handed(sentence)
             player.played(sentence)
         player.played(InterruptionFrame())
-    shared = spoken("The build finished.")
-    player.handed(shared)
-    player.played(shared)
-    player.played(ended(shared.text))
+    if announcement:
+        shared = spoken("The build finished.")
+        player.handed(shared)
+        player.played(shared)
+        player.played(ended(shared.text))
     assert player.waiting == 2
     async with stood(player):
         tool = next(tool for tool in playback_tools(player) if tool.name == action)
         result = await tool.body()
-        assert expected in str(result["said"]) and "Room" not in str(result["said"])
-        assert player.waiting == 1
+        assert expected in str(result["said"])
+        assert player.waiting == remaining
 
 
 async def test_a_line_that_crosses_the_lines_is_coming_so_a_barge_in_before_it_reaches_the_speaker_keeps_it() -> None:
