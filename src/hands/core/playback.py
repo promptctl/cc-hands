@@ -15,7 +15,9 @@ tells the brain of a line can quote one it did not write.
 """
 
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+
+from hands.core.place import ReplyTo
 
 # How many cut-off readings are kept to go back to. Each barge-in that is never resumed leaves one, so the stack is
 # bounded by the user's own barging in, and past this the oldest goes: nobody goes back nine readings by voice.
@@ -74,6 +76,11 @@ class Bookmark:
 
     lines: tuple[Line, ...]
     at: int
+    # Playback order at the interruption. Completing a later sentence leaves this order intact.
+    cut: int = field(default=0, compare=False)
+
+
+type InterruptedReadings = dict[ReplyTo | None, Bookmark]
 
 
 @dataclass(frozen=True)
@@ -147,7 +154,7 @@ def finished(playback: Playback) -> Playback:
     return replace(playback, played=min(playback.played + 1, len(playback.reading)))
 
 
-def barge_in(playback: Playback) -> Playback:
+def barge_in(playback: Playback, cut: int = 0) -> Playback:
     """The user barged in: the reading stops, with what hands had yet to hand of it, and the sentence it stopped on is
     bookmarked to go back to. A reading that had played to its end is not cut off, and leaves nothing to go back to."""
     whole = (*playback.reading, *playback.coming)
@@ -155,7 +162,9 @@ def barge_in(playback: Playback) -> Playback:
     return (
         pressed
         if playback.over
-        else replace(pressed, reading=whole, played=len(whole), coming=(), stopped=Bookmark(whole, playback.played))
+        else replace(
+            pressed, reading=whole, played=len(whole), coming=(), stopped=Bookmark(whole, playback.played, cut)
+        )
     )
 
 

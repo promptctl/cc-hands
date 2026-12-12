@@ -77,6 +77,7 @@ from hands.sessions.model_facts import ModelFailed
 from hands.sessions.registry import EFFECT_KINDS, Performed
 from hands.sessions.wide import WideEvent, annotate, begun, fail, root, unit
 from hands.virtualclock import VirtualClock
+from hands.voice.clips import Clip
 from hands.voice.tool import Called, audited, tool
 
 # When hands heard a Stop, on the clock Claude Code stamps a status with.
@@ -1118,7 +1119,13 @@ def test_a_brain_turn_is_written_with_what_was_in_front_as_the_user_asked_it_and
     path = tmp_path / "audit"
     log = AuditLog(path, clock=lambda: AT)
     for asker in (
-        UserAsked("screen", "push-to-talk", SessionInFront("iTerm2", SessionId("s1"), "hands, docs"), 4.2),
+        UserAsked(
+            "screen",
+            "push-to-talk",
+            SessionInFront("iTerm2", SessionId("s1"), "hands, docs"),
+            4.2,
+            clip=Clip(17, "push-to-talk"),
+        ),
         HandsAsked(),
     ):
         with unit("voice.turn", log.record, begun(SYSTEM)):
@@ -1130,5 +1137,7 @@ def test_a_brain_turn_is_written_with_what_was_in_front_as_the_user_asked_it_and
         "opened": "push-to-talk",
         "front": {"type": "SessionInFront", "app": "iTerm2", "session": "s1", "name": "hands, docs"},
         "read_ms": 4.2,
+        "reply_to": "desk",
+        "clip": {"type": "Clip", "number": 17, "opener": "push-to-talk", "call": None},
     }
     assert hands["facts"]["asker"] == {"type": "HandsAsked"}

@@ -34,6 +34,7 @@ from hands.voice.phoneaddress import address_with_token, phone_token
 from hands.voice.phonepage import phone_pages
 from hands.voice.pinnedfile import Download, PinnedCache
 from hands.voice.summaries import SummaryStore
+from hands.voice.turnstop import Typed
 from hands.voice.wakemodels import WakeModels
 from hands.voice.wakeword import HEY_HANDS, Word
 
@@ -132,8 +133,8 @@ async def hands(tmp_path: Path, wake_models: WakeModels, wake_word: Word, onnx_r
     )
     brain, typed, voices = Brain(), list[str](), Voicing()
 
-    async def typing(text: str) -> None:
-        typed.append(text)
+    async def typing(submission: Typed) -> None:
+        typed.append(submission.text)
         bell.ring()
 
     gallery = Gallery(

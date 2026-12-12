@@ -12,6 +12,7 @@ from typing import override
 
 from pipecat.frames.frames import (
     DataFrame,
+    ErrorFrame,
     Frame,
     SystemFrame,
     TranscriptionFrame,
@@ -22,7 +23,17 @@ from pipecat.frames.frames import (
 from pipecat.turns.types import ProcessFrameResult
 from pipecat.turns.user_stop import BaseUserTurnStopStrategy
 
+from hands.core.place import ClientCall, ReplyTo
 from hands.voice.clips import Clip
+
+
+@dataclass(kw_only=True)
+class TurnFailed(ErrorFrame):
+    """Failure of a specific request. Its spoken explanation belongs to the same destination."""
+
+    reply_to: ReplyTo | None
+    turn_id: str | None = None
+    clip: Clip | None = None
 
 
 @dataclass(kw_only=True)
@@ -34,6 +45,7 @@ class Typed(DataFrame, UninterruptibleFrame):
     """
 
     text: str
+    call: ClientCall | None = None
 
 
 @dataclass(kw_only=True)
@@ -74,9 +86,16 @@ class TurnUnheard(SystemFrame):
     turn: int
 
 
+@dataclass(kw_only=True)
 class Words(TranscriptionFrame, UninterruptibleFrame):
     """What the transcriber heard said in a clip. The user's own, so no interruption drops it: one can land while the turn's words
     are still on their way to it, since a turn the voice opened cuts hands off only once speech in it is heard."""
+
+    clip: Clip
+
+    @property
+    def reply_to(self) -> ReplyTo:
+        return self.clip.reply_to
 
 
 @dataclass(kw_only=True)
@@ -98,6 +117,7 @@ class TurnResolved(DataFrame, UninterruptibleFrame):
     """
 
     clip: Clip
+    sent: bool = True
 
 
 class ClipsResolvedTurnStop(BaseUserTurnStopStrategy):

@@ -21,12 +21,14 @@ from pathlib import Path
 from aiohttp import web
 
 from hands.clock import Clock
+from hands.core.place import ClientCall
 from hands.sessions.audit import Record, past
-from hands.sessions.payload import Rejected
+from hands.sessions.payload import Payload, Rejected
 from hands.sessions.recall import Moment, Moments, Reading
 from hands.sessions.wide import annotate, count, fail
 from hands.voice.bearerroute import bearer_only
 from hands.voice.longpoll import page_left, waited
+from hands.voice.turnstop import Typed
 
 # How many of the newest moments a page is given: an hour's talk and more, never the whole log.
 NEWEST = 200
@@ -80,22 +82,32 @@ def parse_seen(query: str | None) -> int | None:
             raise Rejected("seen is the changes a page was last given, a whole number")
 
 
-def parse_typed(body: bytes) -> str:
+def parse_typed(body: bytes) -> tuple[str, str | None]:
     """The words a page sent, as its request's body; raises Rejected naming what is wrong with them."""
     try:
         sent: object = json.loads(body)
     except ValueError as error:
         # Not JSON, or not text at all: JSONDecodeError and UnicodeDecodeError are both ValueErrors.
         raise Rejected(f"words typed are JSON: {error}") from error
-    match sent:
-        case {"text": str(text)} if text.strip():
-            return text.strip()
-        case _:
-            raise Rejected("words typed are {text}, with something in it")
+    payload = Payload.of(sent, "words typed")
+    text = payload.text("text").strip()
+    if not text:
+        raise Rejected("words typed are {text}, with something in it")
+    if "call" not in payload.fields:
+        return text, None
+    call = payload.text("call")
+    if not call:
+        raise Rejected("a call identifier must be nonempty")
+    return text, call
 
 
 def conversation_routes(
-    clock: Clock, conversation: Conversation, typed: Callable[[str], Awaitable[None]], token: str, record: Record
+    clock: Clock,
+    conversation: Conversation,
+    typed: Callable[[Typed], Awaitable[None]],
+    token: str,
+    record: Record,
+    call_for: Callable[[str], ClientCall | None],
 ) -> list[web.RouteDef]:
     """The page, the read of the conversation, and the words typed into it.
 
@@ -127,12 +139,17 @@ def conversation_routes(
     @bearer_only(clock, "conversation.typed", record, token)
     async def sent(request: web.Request) -> web.Response:
         try:
-            text = parse_typed(await request.read())
+            data = parse_typed(await request.read())
+            words, call_id = data
         except Rejected as error:
             fail(str(error))
             return web.Response(status=400, text=str(error))
-        annotate(chars=len(text))
-        await typed(text)
+        annotate(chars=len(words))
+        call = call_for(call_id) if call_id is not None else None
+        if call_id is not None and call is None:
+            fail("the originating call has ended")
+            return web.Response(status=409, text="the originating call has ended")
+        await typed(Typed(text=words, call=call))
         return web.Response(status=202)
 
     return [

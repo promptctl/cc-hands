@@ -131,7 +131,7 @@ def build_voice(
     with loads.loading(clock, "tts.loaded", record):
         annotate(voice=str(config.voice))
         # [LAW:single-enforcer] the service's own filter is the one every utterance meets (`voices.hands_tts`).
-        tts = voices.hands_tts(clock, config.voice)
+        tts = voices.hands_tts(clock, config.voice, phone)
     # The reply is broken into the pieces that filter sees here, ahead of the service, so a fenced block reaches it
     # whole; Pipecat flushes this aggregator at the end of each reply and resets it on a barge-in.
     pieces = LLMTextProcessor(text_aggregator=FenceAggregator())
@@ -183,7 +183,7 @@ def build_voice(
         # The phone is told each milestone of every turn, as the latency log is, and each line of the transcript, and passes
         # them to the page of the call that is up.
         observers=[
-            LatencyObserver(clock, stt, phone.tell),
+            LatencyObserver(clock, stt, phone.tell, output),
             TranscriptObserver(stt, output, phone.tell),
             player.watching(tts, output),
             Audible(clock, output),

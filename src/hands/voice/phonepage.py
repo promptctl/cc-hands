@@ -45,6 +45,7 @@ from hands.voice.phoneaddress import PHONE_HOST, PHONE_PORT, Tailnet, Untailed, 
 from hands.voice.phonewake import wake_routes
 from hands.voice.pinnedfile import PinnedCache
 from hands.voice.summaries import SummaryStore
+from hands.voice.turnstop import Typed
 from hands.voice.wakemodels import WakeModels
 
 
@@ -100,7 +101,15 @@ def parse_offer(body: object) -> Offer:
         case {"sdp": str(sdp), "type": "offer", "rate": int(rate), "page": str(page), "claim": str(claim)} if (
             rate in PAGE_RATES and page and claim in ("take", "resume")
         ):
-            return Offer(sdp, "offer", rate, Asked(page, claim))
+            device = body.get("device", page)
+            if not isinstance(device, str) or not device.strip() or ("device" in body and len(device) > 128):
+                raise Rejected("an offer's device must be a nonempty identifier of at most 128 characters")
+            synthesis = body.get("synthesis", "hub")
+            if synthesis not in ("client", "hub"):
+                raise Rejected("an offer's synthesis must be client or hub")
+            return Offer(
+                sdp, "offer", rate, Asked(page, claim, device if "device" in body else None, synthesis == "client")
+            )
         case _:
             raise Rejected(
                 f"an offer is {{sdp, type: offer, rate: a whole number from {PAGE_RATES.start} to {PAGE_RATES.stop - 1}, page, claim: take or resume}}"
@@ -148,7 +157,9 @@ def phone_routes(clock: Clock, phone: Phone, token: str, record: Record) -> list
             case CallDeclined():
                 return web.Response(status=409, text="another page has hands' phone; press Connect to take it")
             case answer:
-                return web.json_response({"sdp": answer.sdp, "type": answer.type})
+                return web.json_response(
+                    {"sdp": answer.sdp, "type": answer.type, "call": offer.asked.on_call(began).call}
+                )
 
     return [
         *(web.get(path, shown) for path in APP_PATHS),
@@ -199,7 +210,7 @@ def phone_pages(
     children: Children,
     phone: Phone,
     brain: Watched,
-    typed: Callable[[str], Awaitable[None]],
+    typed: Callable[[Typed], Awaitable[None]],
     store: SummaryStore,
     audit: Path,
     token: str,
@@ -224,7 +235,7 @@ def phone_pages(
     app.add_routes([sessions_route(clock, hosts, token, record), detail_route(clock, read_detail, token, record)])
     app.add_routes(phone_routes(clock, phone, token, record))
     app.add_routes(brain_routes(clock, brain, token, record))
-    app.add_routes(conversation_routes(clock, Conversation(audit), typed, token, record))
+    app.add_routes(conversation_routes(clock, Conversation(audit), typed, token, record, phone.call_for))
     app.add_routes(backlog_routes(Lit(children, environment), store, token, record))
     app.add_routes(gallery_routes(clock, gallery, token, record))
     app.add_routes(wake_routes(clock, gallery.wake, models, runtime, token, record))

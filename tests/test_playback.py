@@ -1,6 +1,7 @@
 """Playback: where the speaker is, where readings were cut off, and what going back, skipping, and repeating say."""
 
 import asyncio
+from asyncio import wait_for
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from functools import reduce
@@ -16,7 +17,9 @@ from pipecat.services.tts_service import TTSService
 from pipecat.transcriptions.language import Language
 from pipecat.utils.text.base_text_aggregator import AggregationType
 
+from hands.brain.mcp import CallSpans
 from hands.clock import SYSTEM
+from hands.core.place import ClientCall, ClientPlayback, ReplyTo
 from hands.core.playback import (
     BOOKMARKS,
     Bookmark,
@@ -41,13 +44,15 @@ from hands.core.playback import (
     skipped,
     streamed,
 )
+from hands.core.trace import Span
 from hands.sessions.audit import BargeIn, Entry
 from hands.sessions.wide import WideEvent
 from hands.voice.braindoor import playback_tools
-from hands.voice.player import LineFrame, LineText, Player, SkippedLine, line_frame, said
+from hands.voice.clips import ReplyAddress
+from hands.voice.player import LineFrame, LineText, Player, RoutedText, SkippedLine, line_frame, said
 from hands.voice.spoken import SpokenForm
 from hands.voice.tool import audited
-from hands.voice.voices import SaidInTTS
+from hands.voice.voices import ClientVoice, SaidInTTS
 
 # What happens at the speaker, as the taps report it: a line handed to it (a sentence's text is a sentence of the brain's),
 # one played to its end, the user barging in.
@@ -291,6 +296,101 @@ async def test_the_player_reads_the_speaker_off_the_pipeline_and_says_the_senten
         )
 
 
+async def test_replay_follows_the_invoking_tool_while_another_caller_barges_in_and_the_phone_reconnects() -> None:
+    calls = CallSpans()
+    phone = ClientCall("phone", "first")
+    replacement = ClientCall("phone", "second")
+    gone: dict[ClientCall, asyncio.Future[None]] = {
+        call: asyncio.get_running_loop().create_future() for call in (phone, replacement)
+    }
+    player = Player(lambda _: None, calls.reply_address, gone.__getitem__)
+    repeat_tool = next(tool for tool in playback_tools(player) if tool.name == "repeat")
+    span = Span("1" * 32, "2" * 16, None)
+    calls.opened("from-phone", span, ReplyAddress(phone, "phone-turn"))
+    calls.opened("from-desk", span, ReplyAddress("desk", "desk-turn"))
+    calls.opened("new-call", span, ReplyAddress(replacement, "next-turn"))
+    sentences: tuple[tuple[str, ReplyTo], ...] = (("Phone answer.", phone), ("Desk answer.", "desk"))
+    for text, destination in sentences:
+        sentence = RoutedText(text, AggregationType.SENTENCE, reply_to=destination)
+        sentence.will_be_spoken = True
+        player.handed(sentence)
+        player.played(sentence)
+        player.played(ended(text))
+    interruption = player.next_barge_in()
+    player.played(InterruptionFrame())
+    readings = await interruption
+    assert readings[phone] == Bookmark(own("Phone answer."), 1)
+    assert readings["desk"] == Bookmark(own("Desk answer."), 1)
+
+    async with stood(player) as (_, heard):
+        with calls.running("from-phone"):
+            with calls.running("from-desk"):
+                assert await repeat_tool.body() == {"said": '"Desk answer."', "waiting": 0}
+            assert await repeat_tool.body() == {"said": '"Phone answer."', "waiting": 0}
+        frames = await heard.until(2, LineFrame)
+        assert {(f.reply_to, f.turn_id, f.text) for f in frames if isinstance(f, LineFrame)} == {
+            (phone, "phone-turn", "Phone answer."),
+            ("desk", "desk-turn", "Desk answer."),
+        }
+        gone[phone].set_result(None)
+        for invocation in ("new-call", "from-phone"):
+            with calls.running(invocation):
+                assert await repeat_tool.body() == {
+                    "said": hands_says("I haven't said anything yet.").label,
+                    "waiting": 0,
+                }
+
+
+async def test_a_completed_room_announcement_preserves_the_desks_private_resume_point() -> None:
+    player = Player(lambda _: None, lambda: ReplyAddress("desk"))
+    private = RoutedText("Desk follow-up.", AggregationType.SENTENCE, reply_to="desk")
+    private.will_be_spoken = True
+    player.handed(private)
+    player.played(private)
+    player.played(InterruptionFrame())
+    shared = spoken("The build finished.")
+    player.handed(shared)
+    player.played(shared)
+    player.played(ended(shared.text))
+    assert player.waiting == 1
+    async with stood(player):
+        assert await player.act(resume) == own(private.text)
+        assert player.waiting == 0
+
+
+@pytest.mark.parametrize(
+    ("announcement", "action", "expected", "remaining"),
+    [
+        (False, "resume", "Room one.", 0),
+        (False, "skip", "Private two.", 1),
+        (True, "resume", "Private one.", 1),
+        (True, "skip", "Private two.", 1),
+    ],
+)
+async def test_replay_spans_the_listeners_shared_and_private_cuts(
+    announcement: bool, action: str, expected: str, remaining: int
+) -> None:
+    player = Player(lambda _: None, lambda: ReplyAddress("desk"))
+    for who, texts in ((None, ("Room one.", "Room two.")), ("desk", ("Private one.", "Private two."))):
+        for text in texts:
+            sentence = RoutedText(text, AggregationType.SENTENCE, reply_to=who)
+            sentence.will_be_spoken = True
+            player.handed(sentence)
+            player.played(sentence)
+        player.played(InterruptionFrame())
+    if announcement:
+        shared = spoken("The build finished.")
+        player.handed(shared)
+        player.played(shared)
+        player.played(ended(shared.text))
+    assert player.waiting == 2
+    async with stood(player):
+        tool = next(tool for tool in playback_tools(player) if tool.name == action)
+        result = await tool.body()
+        assert expected in str(result["said"])
+        assert player.waiting == remaining
+
+
 async def test_a_line_that_crosses_the_lines_is_coming_so_a_barge_in_before_it_reaches_the_speaker_keeps_it() -> None:
     player = Player(lambda _: None)
     async with stood(player) as (run, heard):
@@ -300,7 +400,7 @@ async def test_a_line_that_crosses_the_lines_is_coming_so_a_barge_in_before_it_r
         stopped = player.next_barge_in()
         await run.worker.queue_frame(InterruptionFrame())
         # The speaker here passes the frame on as it is, so the line never reached it: it is unheard with the rest.
-        assert await asyncio.wait_for(stopped, 2.0) == Bookmark((Own("Here it is."), DRAFT), 0)
+        assert (await wait_for(stopped, 2.0))[None] == Bookmark((Own("Here it is."), DRAFT), 0)
 
 
 class CutAtFirstLine(FrameProcessor):
@@ -419,21 +519,22 @@ async def test_the_next_barge_in_asked_for_ahead_of_it_says_how_far_the_reading_
         await heard.until(1, TTSTextFrame)
         reading = player.next_barge_in()
         await run.worker.queue_frame(InterruptionFrame())
-        assert await asyncio.wait_for(reading, 2.0) == Bookmark(own("The parser is fixed.", "Its tests pass."), 1)
+        assert (await wait_for(reading, 2.0))[None] == Bookmark(own("The parser is fixed.", "Its tests pass."), 1)
         # Each asked for is settled by the next barge-in alone: one played to its end cut nothing off.
         for frame in (spoken("Done."), ended("Done.")):
             await run.worker.queue_frame(frame)
         await heard.until(2, TTSTextFrame)
         reading = player.next_barge_in()
         await run.worker.queue_frame(InterruptionFrame())
-        assert await asyncio.wait_for(reading, 2.0) == Bookmark(own("Done."), 1)
+        assert (await wait_for(reading, 2.0))[None] == Bookmark(own("Done."), 1)
 
 
 class Stubbed(SaidInTTS):
     """hands' TTS on Pipecat's own text path, with the synthesis taken out: no model is loaded, and each line is said as
     nothing at all."""
 
-    def __init__(self) -> None:
+    def __init__(self, client: ClientVoice | None = None) -> None:
+        self._client = client
         TTSService.__init__(
             self,
             settings=PocketTTSSettings(model=None, voice="alba", language=Language.EN),
@@ -442,8 +543,27 @@ class Stubbed(SaidInTTS):
 
     @override
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
-        return
-        yield
+        if self._client is not None:
+            async for frame in super().run_tts(text, context_id):
+                yield frame
+
+
+async def test_a_native_sentence_without_a_playback_receipt_stays_at_the_resume_point() -> None:
+    call = ClientCall("phone", "first")
+
+    class Native:
+        async def speak_on_client(self, destination: ClientCall, text: str, turn_id: str | None) -> ClientPlayback:
+            assert (destination, text, turn_id) == (call, "Timed out.", "turn")
+            return "undelivered"
+
+    player = Player(lambda _: None, lambda: ReplyAddress(call))
+    tts, output, heard = Stubbed(Native()), IdentityFilter(), Heard()
+    async with running([player.lines, tts, output, heard], [player.watching(tts, output)]) as run:
+        await run.worker.queue_frame(line_frame(Own("Timed out."), reply_to=call, turn_id="turn"))
+        await heard.until(1, TTSTextFrame)
+        cut = player.next_barge_in()
+        await run.worker.queue_frame(InterruptionFrame())
+        assert (await wait_for(cut, 2.0))[call] == Bookmark(own("Timed out."), 0)
 
 
 async def test_hands_tts_hands_each_line_on_still_whose_it_is_and_says_which_it_dropped() -> None:

@@ -20,7 +20,7 @@ import socket
 import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -45,8 +45,8 @@ from hands.brain.usage import Usage
 from hands.clock import Clock, dashed
 from hands.core.attention import Attention
 from hands.core.front import InFront
-from hands.core.place import Modality
-from hands.core.playback import Bookmark
+from hands.core.place import ClientCall, Modality
+from hands.core.playback import InterruptedReadings
 from hands.core.runningon import FoundOn
 from hands.core.session import Runnable, SessionId
 from hands.core.wire import UPSTREAM, Answering, Exchanged, Heard, Observed, Received, Sent, ThroughProxy
@@ -138,7 +138,6 @@ from hands.voice.summary_instruction import SUMMARY_INSTRUCTION
 from hands.voice.system import SystemChannel, listen, told
 from hands.voice.tool import Answer, Tool
 from hands.voice.tools import acts, usage_tool
-from hands.voice.turnstop import Typed
 from hands.voice.utterance import Utterances
 from hands.voice.vocabulary import Vocabulary
 from hands.voice.wakemodels import WakeModels
@@ -269,15 +268,17 @@ async def mind(
     hands: str,
     record: Record,
     environment: Mapping[str, str],
-    next_barge_in: Callable[[], asyncio.Future[Bookmark]],
+    next_barge_in: Callable[[], asyncio.Future[InterruptedReadings]],
     aloud: Callable[[], Attention],
+    when_gone: Callable[[ClientCall], asyncio.Future[None]] | None = None,
+    call_spans: CallSpans | None = None,
 ) -> AsyncGenerator[Mind]:
     """The model for the whole conversation: the brain's process, started by `start_brain`, the MCP server it reaches hands
     through, the stage that speaks for it from the wire, the keeper of its context, and what answers hands' side questions.
     The brain is served hands' own `tools`, and the one that reads its usage, through the voice `turn`, and each call is
     its event."""
     llm = config.llm
-    spans = CallSpans()
+    spans = call_spans if call_spans is not None else CallSpans()
     talk = conversation(llm.config_dir, SessionId(dashed(clock)))
     # [LAW:one-source-of-truth] which conversation the brain is in, from before it launches: the brain moves it, and
     # everything that reads the brain's traffic reads it.
@@ -316,7 +317,7 @@ async def mind(
         asides = Asides(clock, through, Newest(session), record)
         held.push_async_callback(asides.close)
         stage = BrainStage(
-            brain, served, tail, refocus, front, modality, opened, record, spans, next_barge_in, aloud, clock
+            brain, served, tail, refocus, front, modality, opened, record, spans, next_barge_in, aloud, clock, when_gone
         )
         keeper = Keeper(clock, partial(asides.ask, AsideKind.LINE, within=LINE_TIME), store, EVERY, record)
         with wire.joined(Kept(stage, keeper, asides, brain, usage)):
@@ -438,13 +439,14 @@ async def run(
         store = SummaryStore(Summaries(home.summaries))
         # [LAW:one-source-of-truth] one holder of each session's last turn: the narrator fills it, tell_turn reads it.
         held_summaries = HeldSummaries()
-        # [LAW:one-source-of-truth] one holder of where playback is: the pipeline's taps move it, the playback tools read it.
-        player = Player(record)
+        call_spans = CallSpans()
         # [LAW:single-enforcer] one mover of the focus to a session just told of, for the model's stage and tell_turn alike.
         refocus = Refocus(sessions, home, record)
         # [LAW:one-source-of-truth] one owner of where the user is: the voice's triggers move it, set_modality switches it,
         # and the brain's stage reads it.
         floor_control = FloorControl(clock, record)
+        # [LAW:one-source-of-truth] one holder of where playback is: the pipeline's taps move it, the playback tools read it.
+        player = Player(record, call_spans.reply_address, floor_control.when_gone)
         # [LAW:one-source-of-truth] one queue of the cues owed to silence: the tools, the relay, and the turn's receipt owe
         # them, and the run plays them once its speaker is up and idle.
         idle_cues = IdleCues(clock)
@@ -512,7 +514,14 @@ async def run(
                 start_brain,
                 config,
                 tools,
-                brain_door(sessions, home, player, refocus, lambda: idle_cues.owe(WORKING), switches),
+                brain_door(
+                    sessions,
+                    home,
+                    player,
+                    refocus,
+                    lambda: idle_cues.owe(replace(WORKING, reply_to=call_spans.reply_address().destination)),
+                    switches,
+                ),
                 lambda: as_sent(sessions, home),
                 lambda: front_now(screen, terminals, processes, sessions, environment),
                 lambda: floor_control.modality,
@@ -527,6 +536,8 @@ async def run(
                 environment,
                 player.next_barge_in,
                 lambda: attention(home),
+                when_gone=floor_control.when_gone,
+                call_spans=call_spans,
             ) as minded:
                 # What Whisper is prompted with, read as each clip is transcribed.
                 vocabulary = Vocabulary(sessions, children, home, environment, record)
@@ -714,7 +725,7 @@ async def converse(
     channel = SystemChannel(voice.tts, voice.lines, partial(post_notification, children=children), record, clock)
     listen(voice, channel, after_crash, minded.running_on)
     record_turns(voice.user_turns, voice.assistant_turns, record)
-    cue_receipt(voice.user_turns, lambda: idle_cues.owe(RECEIVED))
+    cue_receipt(voice.user_turns, lambda reply_to: idle_cues.owe(replace(RECEIVED, reply_to=reply_to)))
     # [LAW:single-enforcer] one owner of the wake word's models and one of the runtime the phone runs them on: the desk and
     # the phone's page ask the same ones, and what they ask for together is fetched once.
     wake_models = WakeModels(home.wake_word, clock)
@@ -869,7 +880,7 @@ async def converse(
                             children,
                             voice.phone,
                             minded.llm,
-                            lambda text: voice.worker.queue_frame(Typed(text=text)),
+                            voice.worker.queue_frame,
                             store,
                             home.audit,
                             token,

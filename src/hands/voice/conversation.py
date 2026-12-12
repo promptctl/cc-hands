@@ -18,6 +18,8 @@ from pipecat.frames.frames import (
     LLMAssistantPushAggregationFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
+    LLMTextFrame,
+    TranscriptionFrame,
     UninterruptibleFrame,
 )
 from pipecat.processors.aggregators.llm_context import LLMContext, LLMContextMessage
@@ -30,8 +32,27 @@ from pipecat.processors.aggregators.llm_response_universal import (
 )
 from pipecat.processors.frame_processor import FrameDirection
 
+from hands.core.place import ReplyTo
 from hands.sessions.audit import Record, Replied, Transcribed
+from hands.voice.clips import Clip
 from hands.voice.turnstart import BargeInWritten
+from hands.voice.turnstop import TurnResolved, Words
+
+
+@dataclass(kw_only=True)
+class ReplyStarted(LLMFullResponseStartFrame):
+    """The start of a reply, with its destination carried through the pipeline."""
+
+    reply_to: ReplyTo | None = None
+    turn_id: str | None = None
+    clip: Clip | None = None
+
+
+@dataclass(kw_only=True)
+class ReplyText(LLMTextFrame):
+    """A token from the brain, tied to the release that asked for it."""
+
+    clip: Clip | None
 
 
 @dataclass
@@ -42,6 +63,8 @@ class UserWords(DataFrame, UninterruptibleFrame):
     """
 
     words: str
+    reply_to: ReplyTo = "desk"
+    clip: Clip | None = None
 
 
 class Unkept(LLMContext):
@@ -65,6 +88,11 @@ class Unkept(LLMContext):
         pass
 
 
+@dataclass(kw_only=True)
+class Submitted(UserTurnMessageAddedMessage):
+    reply_to: ReplyTo
+
+
 class UserTurns(LLMUserAggregator):
     """Pipecat's user aggregator, which hands the turn it ends on as its words alone rather than as the message list.
 
@@ -72,6 +100,32 @@ class UserTurns(LLMUserAggregator):
     write, with the words pushed where Pipecat appends them and pushes the list, and the same event after it. hands runs
     no speculative inference, so every turn's words are asked.
     """
+
+    _reply_to: ReplyTo = "desk"
+    _clip: Clip | None = None
+
+    @override
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        # A silent release can close this caller's existing words. Its answer is timed from that final release.
+        if (
+            isinstance(frame, TurnResolved)
+            and frame.sent
+            and self._aggregation
+            and frame.clip.reply_to == self._reply_to
+        ):
+            self._clip = frame.clip
+        await super().process_frame(frame, direction)
+
+    @override
+    async def _handle_transcription(self, frame: TranscriptionFrame) -> None:
+        if frame.text.strip():
+            reply_to = frame.reply_to if isinstance(frame, Words) else "desk"
+            # [LAW:no-ambient-temporal-coupling] two clips from different calls must never become one request.
+            if self._aggregation and self._reply_to != reply_to:
+                await self._push_aggregation()
+            self._reply_to = reply_to
+            self._clip = frame.clip if isinstance(frame, Words) else None
+        await super()._handle_transcription(frame)
 
     @override
     async def _push_aggregation(self, *, run_llm: bool = True) -> str:
@@ -82,11 +136,12 @@ class UserTurns(LLMUserAggregator):
         if not self._aggregation:
             return ""
         words = self.aggregation_string()
+        reply_to, clip = self._reply_to, self._clip
         await self.reset()
-        await self.push_frame(UserWords(words))
+        await self.push_frame(UserWords(words, reply_to, clip))
         await self._call_event_handler(  # (untyped in Pipecat)
             "on_user_turn_message_added",
-            UserTurnMessageAddedMessage(content=words, timestamp=self._user_turn_start_timestamp),
+            Submitted(content=words, timestamp=self._user_turn_start_timestamp, reply_to=reply_to),
         )
         return words
 
@@ -173,9 +228,9 @@ def record_turns(user_turns: LLMUserAggregator, assistant_turns: LLMAssistantAgg
                 record(Replied(message.content, message.interrupted))
 
 
-def cue_receipt(user_turns: LLMUserAggregator, received: Callable[[], None]) -> None:
+def cue_receipt(user_turns: UserTurns, received: Callable[[ReplyTo], None]) -> None:
     """Tell `received` of each user turn as its words go to the brain: a turn that heard nothing sends none."""
 
     @user_turns.event_handler("on_user_turn_message_added")
-    async def written(_aggregator: LLMUserAggregator, _message: UserTurnMessageAddedMessage) -> None:
-        received()
+    async def written(_aggregator: LLMUserAggregator, message: Submitted) -> None:
+        received(message.reply_to)

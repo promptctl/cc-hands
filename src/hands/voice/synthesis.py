@@ -22,6 +22,7 @@ from typing import Literal
 
 from pipecat.frames.frames import DataFrame, Frame, TTSAudioRawFrame, UninterruptibleFrame
 
+from hands.core.place import PlaybackReceipt
 from hands.sessions.wide import Fact, WideEvent, ended
 from hands.voice.clips import Synthesis
 
@@ -32,6 +33,7 @@ class SpeakingIn(DataFrame):
     line with the audio, so the speaker knows whose each chunk it plays is."""
 
     synthesis: Synthesis
+    receipt: PlaybackReceipt | None = None
 
 
 @dataclass
@@ -144,6 +146,7 @@ class Taken:
 class _Followed:
     played: float = 0.0
     phone: float = 0.0
+    undelivered: float = 0.0
     underruns: int = 0
     underrun: float = 0.0
     underflowed: int = 0
@@ -189,6 +192,9 @@ class Syntheses:
         if synthesis is not None:
             self._followed[synthesis].phone += length
 
+    def undelivered(self, synthesis: Synthesis, length: float) -> None:
+        self._followed[synthesis].undelivered += length
+
     def moved(self) -> None:
         """hands' speech went elsewhere than the device last taking it: that device's underrun is none of a synthesis."""
         self._last = None
@@ -208,6 +214,9 @@ class Syntheses:
             underruns=followed.underruns,
             underrun_s=followed.underrun,
             underflowed=followed.underflowed,
+            **({"undelivered_s": followed.undelivered} if followed.undelivered else {}),
+            **({"turn": end.synthesis.turn_id} if end.synthesis.turn_id is not None else {}),
+            **({"reply_to": end.synthesis.reply_to} if end.synthesis.reply_to is not None else {}),
             **_how(end.how),
         )
 

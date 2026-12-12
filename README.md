@@ -529,10 +529,29 @@ in the segmented log `~/.hands/audit/` (two 32 MiB segments at most), and the da
 `level` is `error` for anything that went wrong, so `jq -cR 'fromjson? | select(.level == "error")'`
 finds them all; the brain is told the same and reads the log itself when asked what happened.
 
+## Which device gets the answer?
+
+At the desk, a spoken question gets its answer on the desk speaker. On a browser call, the answer belongs to that
+particular connection. Moving to another device, or reconnecting from the same browser, starts a new call. Audio still
+waiting on the previous call is recorded as undelivered. The Conversation link in a connected call opens a page whose
+typed requests belong to that call too. Opening the Conversation page directly keeps its shared history and room replies.
+
+A client that transcribes locally can POST `{"text": "what is waiting?", "call": "<call>"}` to
+`/conversation/typed` with its bearer token and the `call` from its offer answer. An expired call gets HTTP 409.
+A client that also speaks locally includes `"synthesis": "client"` in its offer. Over the ordered data channel it
+receives `{"kind":"speak","turn":"…","utterance":"…","text":"…"}`. After its speaker finishes, it sends
+`{"kind":"played","utterance":"…","seconds":1.2}` on the same call. The hub records that acknowledgment in
+`client.playback`. The browser uses the hub's speech synthesis by default.
+
 ## Sessions on another Mac
 
-The Mac that runs `hands run` is the hub. Another Mac whose sessions it should know of is a session host. The host needs
-hands and its plugin, as installed above. It hears and says nothing, so the brain and the talk key stay on the hub.
+The Mac that runs `hands run` is the hub. It reports its own sessions, accepts calls, and keeps its desk mic and
+speakers available. The desk and the connected phone share one active microphone. Desk push-to-talk takes the floor
+back while the call stays connected.
+
+On a second Mac, `hands host` reports that Mac's sessions to the hub while someone works in them directly. The host
+needs hands and its plugin, as installed above. To speak to the hub from that Mac, open the hub's talk page there.
+Use one daemon per Hands home. The hub already serves its own sessions, and both commands acquire the same home lock.
 
 ```
 hands enroll studio                     # on the hub: admit the host `studio`, and print the code it joins with; --hub host:port names where

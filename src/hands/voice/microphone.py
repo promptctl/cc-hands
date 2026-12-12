@@ -33,7 +33,7 @@ from contextlib import AbstractAsyncContextManager, aclosing
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import partial
-from typing import Literal, Protocol, cast, override
+from typing import Literal, Protocol, cast, overload, override
 
 import pyaudio
 from loguru import logger
@@ -62,6 +62,7 @@ from pipecat.transports.local.audio import (
 )
 
 from hands.clock import Clock
+from hands.core.place import ClientCall, PlaybackReceipt, ReplyTo
 from hands.fanout import Fanout
 from hands.sessions.audit import Played, Record
 from hands.sessions.wide import annotate, begun, count, unit
@@ -435,6 +436,8 @@ class Speaker(LocalAudioOutputTransport):
         # into the sender's chunks at ingress, and at egress, the synthesis of the last `SpeakingIn` the sender wrote.
         self._chunker = Chunker()
         self._writing: Synthesis | None = None
+        self._receipt: PlaybackReceipt | None = None
+        self._delivered_to: Spoken = "undelivered"
         self.syntheses = Syntheses(record)
 
     @property
@@ -580,10 +583,18 @@ class Speaker(LocalAudioOutputTransport):
         # [LAW:no-ambient-temporal-coupling] the egress: the sender's audio task hands this each frame queued among the
         # audio, in order, after what is ahead of it has been written.
         match frame:
-            case SpeakingIn(synthesis=synthesis):
-                self._writing = synthesis
+            case SpeakingIn(synthesis=synthesis, receipt=receipt):
+                self._writing, self._receipt = synthesis, receipt
             case Ended() as end:
-                self._writing = None
+                if (
+                    self._receipt is not None
+                    and self._writing is end.synthesis
+                    and isinstance(end.how, Made)
+                    and end.how.made > 0
+                    and end.how.failure is None
+                ):
+                    self._receipt.confirm()
+                self._writing, self._receipt = None, None
                 self._end(end)
             case _:
                 pass
@@ -622,37 +633,58 @@ class Speaker(LocalAudioOutputTransport):
         else:
             self.idle.set()
         # [LAW:one-source-of-truth] each edge of hands' speech is told as it moves who is speaking, once, though Pipecat
-        # pushes each edge both ways; the gate says where hands is, read as its speech stops: where it was heard.
+        # pushes each edge both ways. Follow-up listening belongs where the speech was delivered.
         match was, self.hands_speaking:
             case False, True:
                 self._spoken.publish(HandsStartedSpeaking())
             case True, False:
-                self._spoken.publish(HandsStoppedSpeaking(self._clock.now(), self._spoken_to()))
+                destination = self._delivered_to
+                self._delivered_to = "undelivered"
+                if destination == "desk" and self._deaf():
+                    destination = "deaf desk"
+                self._spoken.publish(HandsStoppedSpeaking(self._clock.now(), destination))
             case _:
                 pass
         await super().push_frame(frame, direction)
 
-    def _spoken_to(self) -> Spoken:
-        """Where hands spoke, as its speech stops: where the gate says hands is, and at the desk, whether a microphone is
-        there to hear an answer."""
-        match self._floor_control.gate.place:
-            case "phone":
-                return "phone"
-            case "desk":
-                return "deaf desk" if self._deaf() else "desk"
-
     @override
     async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
-        # [LAW:one-source-of-truth] the gate says where hands is, read as each frame is written: a reply carries on at
-        # the place the user has moved to. The phone's earbuds keep its microphone clear, so the canceller is not told.
         synthesis = self._of(frame)
+        # [LAW:no-ambient-temporal-coupling] a queued reply still belongs to the desk or call that opened the turn.
+        # Unsolicited room audio and the shared conversation page follow the floor.
+        match synthesis:
+            case Synthesis(reply_to=ClientCall() as destination):
+                length = seconds(len(frame.audio), frame.sample_rate, frame.num_channels)
+                # A rejected or failed chunk makes confirmation of this sentence impossible.
+                receipt, self._receipt = self._receipt, None
+                if await self._phone.play_for(destination, frame.audio):
+                    self._receipt = receipt
+                    self._delivered_to = "phone"
+                    self.syntheses.phoned(synthesis, length)
+                    if any(frame.audio):
+                        self.sounded_at = self._clock.now()
+                    return True
+                self._delivered_to = "undelivered"
+                self.syntheses.undelivered(synthesis, length)
+                return False
+            case Synthesis(reply_to="desk"):
+                return await self._write_here(frame, synthesis)
+            case _:
+                pass
         match self._floor_control.gate.place:
             case "phone":
                 if frame.audio.count(0) != len(frame.audio):
                     self.sounded_at = self._clock.now()
-                self.syntheses.phoned(synthesis, seconds(len(frame.audio), frame.sample_rate, frame.num_channels))
-                await self._phone.play(frame.audio)
-                return True
+                sent = await self._phone.play(frame.audio)
+                if synthesis is not None:
+                    duration = seconds(len(frame.audio), frame.sample_rate, frame.num_channels)
+                    if sent:
+                        self._delivered_to = "phone"
+                        self.syntheses.phoned(synthesis, duration)
+                    else:
+                        self._delivered_to = "undelivered"
+                        self.syntheses.undelivered(synthesis, duration)
+                return sent
             case "desk":
                 return await self._write_here(frame, synthesis)
 
@@ -679,9 +711,20 @@ class Speaker(LocalAudioOutputTransport):
             opened.stream.write(frame.audio, synthesis)
 
         await opened.writes.run(write)
+        if synthesis is not None:
+            if isinstance(opened.device, Off):
+                self._delivered_to = "undelivered"
+                return False
+            self._delivered_to = "desk"
         return True
 
-    def cue(self, cue: Cue) -> Played:
+    @overload
+    def cue(self, cue: Cue, reply_to: None = None) -> Played: ...
+
+    @overload
+    def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played | asyncio.Future[bool]: ...
+
+    def cue(self, cue: Cue, reply_to: ReplyTo | None = None) -> Played | asyncio.Future[bool]:
         """Hand a turn's cue to the stream attached now, ahead of the pipeline's next chunk, and not wait for it to play.
 
         [LAW:no-ambient-temporal-coupling] a turn's edge calls this, and the gate's next move never waits on the
@@ -691,7 +734,14 @@ class Speaker(LocalAudioOutputTransport):
         It moves `sounded_at`, since it is sound given to the speaker, and the canceller is given it as the device plays
         it, like all the speaker's sound, so a word said over the tone that opens a turn reaches Whisper without the tone.
         """
-        match self._floor_control.gate.place, self._attached.is_set():
+        if isinstance(reply_to, ClientCall):
+            written = self._phone.play_for(reply_to, sound(cue, self.sample_rate, 1))
+            if written.done() and not written.result():
+                return "undelivered"
+            self.sounded_at = self._clock.now()
+            return written
+        place = "desk" if reply_to == "desk" else self._floor_control.gate.place
+        match place, self._attached.is_set():
             case "phone", _:
                 self.sounded_at = self._clock.now()
                 # Not waited for, as a cue given to the desk's writer thread is not.
