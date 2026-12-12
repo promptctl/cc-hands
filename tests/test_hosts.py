@@ -1668,7 +1668,7 @@ def test_registry_keeps_observations_through_loss_and_reconciles_only_the_reconn
     registry.reported(HostReport(A, HostOrder(3, 1), LATER, SessionEnded(FIRST)))
     assert registry.snapshot() == (
         local,
-        HostView(A, Connected(HostOrder(3, 1), LATER), (Observation(waiting, LATER, f"3/1/{LATER.isoformat()}"),)),
+        HostView(A, Connected(HostOrder(3, 1), LATER), (Observation(waiting, LATER, f"3/0/{LATER.isoformat()}"),)),
     )
     assert [item.session for item in original[1].sessions] == [shared, second]
 

@@ -684,6 +684,8 @@ async def test_a_client_view_belongs_to_the_human_action_its_call_and_the_report
         assert isinstance(views.front(call), FrontUnread)
         phone.hear(first, opened)
         assert views.front(call) == expected
+        registry.reported(HostReport(west, HostOrder(1, 1), clock.wall(), west_snapshot))
+        assert views.front(call) == expected
         registry.reported(HostReport(east, HostOrder(2, 0), clock.wall(), HostSnapshot((session,))))
         floor.move("start", "push-to-talk")
         assert views.front(call) == expected
@@ -705,7 +707,12 @@ async def test_a_client_view_belongs_to_the_human_action_its_call_and_the_report
         assert isinstance(views.front(replacement), FrontUnread)
         phone.hear(second, click_west())
         assert views.front(replacement) == expected
-        registry.reported(HostReport(west, HostOrder(3, 1), clock.wall(), SessionEnded(session.id)))
+        registry.reported(HostReport(west, HostOrder(3, 1), clock.wall(), HostSnapshot(())))
+        assert isinstance(views.front(replacement), FrontUnread)
+        registry.reported(HostReport(west, HostOrder(3, 2), clock.wall(), west_snapshot))
+        assert isinstance(views.front(replacement), FrontUnread)
+        phone.hear(second, click_west())
+        registry.reported(HostReport(west, HostOrder(3, 3), clock.wall(), SessionEnded(session.id)))
         assert isinstance(views.front(replacement), FrontUnread)
     finally:
         await phone.stop()

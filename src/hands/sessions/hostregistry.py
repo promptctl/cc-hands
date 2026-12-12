@@ -90,13 +90,22 @@ class HostRegistry:
                 pass
 
         current = Connected(report.order, report.heard)
-        membership = f"{report.order.epoch}/{report.order.n}/{report.heard.isoformat()}"
+        previous = (
+            host.sessions
+            if isinstance(host, _Host)
+            and isinstance(host.connection, Connected)
+            and host.connection.epoch == current.epoch
+            else {}
+        )
+
+        def observed(session: HostSession) -> Observation:
+            old = previous.get(session.id)
+            membership = old.membership if old else f"{current.epoch}/{report.order.n}/{report.heard.isoformat()}"
+            return Observation(session, report.heard, membership)
+
         if isinstance(report.message, HostSnapshot):
             self._revision += 1
-            self._hosts[report.host] = _Host(
-                current,
-                {each.id: Observation(each, report.heard, membership) for each in report.message.sessions},
-            )
+            self._hosts[report.host] = _Host(current, {each.id: observed(each) for each in report.message.sessions})
             return
         # The listener admits deltas only after the connection's first snapshot.
         if (
@@ -107,10 +116,7 @@ class HostRegistry:
             raise ValueError("a session change requires a snapshot from its connection")
         match report.message:
             case SessionUpdate(session=session):
-                previous = host.sessions.get(session.id)
-                host.sessions[session.id] = Observation(
-                    session, report.heard, previous.membership if previous else membership
-                )
+                host.sessions[session.id] = observed(session)
             case SessionEnded(session=ended):
                 _ = host.sessions.pop(ended, None)
         host.connection = current
