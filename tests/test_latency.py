@@ -155,8 +155,8 @@ PRESSED = Clip(2, "phone push-to-talk", WOKEN.call)
 @pytest.mark.parametrize(
     ("frames", "told"),
     [
-        # The press opened its clip while the wake's was still being transcribed: one user turn, told it had no words once,
-        # under its last release.
+        # The press's clip was released before the wake's was resolved: the two were open together, and are told they had no
+        # words once, under the last released.
         (
             (
                 GateTurnOpened(clip=WOKEN, turn=1),
@@ -168,7 +168,22 @@ PRESSED = Clip(2, "phone push-to-talk", WOKEN.call)
             ),
             [ClipMilestone(PRESSED, "no words")],
         ),
-        # The wake's clip was resolved before the press opened its own: two user turns, each told under its own number.
+        # The press's clip opened before the wake's was resolved and was released after it, as a press held longer than the
+        # wake's transcription is: the two were open together, so the wake's clip, resolved while it was still the last
+        # released, is not told on its own.
+        (
+            (
+                GateTurnOpened(clip=WOKEN, turn=1),
+                ClipSent(clip=WOKEN),
+                GateTurnOpened(clip=PRESSED, turn=2),
+                TurnResolved(clip=WOKEN),
+                ClipSent(clip=PRESSED),
+                TurnResolved(clip=PRESSED),
+            ),
+            [ClipMilestone(PRESSED, "no words")],
+        ),
+        # The wake's clip was resolved before the press opened its own: neither was open with the other, so each is told
+        # under its own number.
         (
             (
                 GateTurnOpened(clip=WOKEN, turn=1),
@@ -181,9 +196,9 @@ PRESSED = Clip(2, "phone push-to-talk", WOKEN.call)
             [ClipMilestone(WOKEN, "no words"), ClipMilestone(PRESSED, "no words")],
         ),
     ],
-    ids=["taken-together", "one-after-the-other"],
+    ids=["both-released-first", "pressed-past-the-wakes-transcription", "one-after-the-other"],
 )
-def test_a_callers_wordless_clips_are_told_no_words_once_for_each_user_turn_they_make(
+def test_a_callers_wordless_clips_open_together_are_told_no_words_once_under_the_last_released(
     frames: tuple[Frame, ...], told: list[ClipMilestone]
 ) -> None:
     seen = Observed()

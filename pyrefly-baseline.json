@@ -17606,6 +17606,27 @@
       "severity": "error"
     },
     {
+      "column": 51,
+      "path": "tests/phonehearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `get` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 34,
+      "path": "tests/phonehearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `queue_frame` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 37,
+      "path": "tests/phonehearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 9,
       "path": "tests/pinnedbrain.py",
       "name": "unused-call-result",
@@ -43177,41 +43198,6 @@
       "severity": "error"
     },
     {
-      "column": 28,
-      "path": "tests/test_latency.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `on_push_frame` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 56,
-      "path": "tests/test_latency.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `None` is not assignable to parameter `destination` with type `FrameProcessor` in function `pipecat.observers.base_observer.FramePushed.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 85,
-      "path": "tests/test_latency.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `None` is not assignable to parameter `direction` with type `FrameDirection` in function `pipecat.observers.base_observer.FramePushed.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 1,
-      "path": "tests/test_latency.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 1,
-      "path": "tests/test_latency.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 52,
       "path": "tests/test_launchservices_lsappinfo.py",
       "name": "partially-unknown-type",
@@ -48931,13 +48917,6 @@
       "severity": "error"
     },
     {
-      "column": 61,
-      "path": "tests/test_phone.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `milestone` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 22,
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
@@ -48991,13 +48970,6 @@
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `hang_up` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 50,
-      "path": "tests/test_phone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `get` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -49012,13 +48984,6 @@
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/test_phone.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -49061,55 +49026,6 @@
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "tests/test_phone.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `member` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 66,
-      "path": "tests/test_phone.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `reason` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 85,
-      "path": "tests/test_phone.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "tests/test_phone.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `reason` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 18,
-      "path": "tests/test_phone.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/test_phone.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `line` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 63,
-      "path": "tests/test_phone.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
       "severity": "error"
     },
     {
@@ -49792,20 +49708,6 @@
       "severity": "error"
     },
     {
-      "column": 64,
-      "path": "tests/test_phone.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 78,
-      "path": "tests/test_phone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `json` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 17,
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
@@ -49873,20 +49775,6 @@
       "path": "tests/test_phone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `setRemoteDescription` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 65,
-      "path": "tests/test_phone.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 79,
-      "path": "tests/test_phone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `json` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -50370,34 +50258,6 @@
       "path": "tests/test_phone_listening.py",
       "name": "unused-call-result",
       "concise_description": "Result of call expression is of type `Literal['start', 'stop'] | DetectorAnswered | DetectorFailed | DetectorLoaded | DetectorWaiting | Ignored | ModeSet | Pcm | ScreenKept | ScreenUnkept | Silence | Unreadable | Wake` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 50,
-      "path": "tests/test_phone_listening.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `get` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "tests/test_phone_listening.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `queue_frame` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 37,
-      "path": "tests/test_phone_listening.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/test_phone_listening.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -50912,31 +50772,10 @@
       "severity": "error"
     },
     {
-      "column": 34,
-      "path": "tests/test_phonewakepage.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `queue_frame` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 67,
-      "path": "tests/test_phonewakepage.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `get` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 39,
       "path": "tests/test_phonewakepage.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/test_phonewakepage.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `bool` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
