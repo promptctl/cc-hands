@@ -50366,13 +50366,6 @@
       "severity": "error"
     },
     {
-      "column": 45,
-      "path": "tests/test_phone_listening.py",
-      "name": "implicit-reexport",
-      "concise_description": "`silence_message` is not exported from module `test_phone`",
-      "severity": "error"
-    },
-    {
       "column": 9,
       "path": "tests/test_phone_listening.py",
       "name": "unused-call-result",
@@ -50394,7 +50387,7 @@
       "severity": "error"
     },
     {
-      "column": 39,
+      "column": 37,
       "path": "tests/test_phone_listening.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",

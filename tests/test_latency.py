@@ -18,6 +18,7 @@ from hands.voice.latency import LatencyObserver
 from hands.voice.milestone import ClipDiscarded, ClipMilestone, ClipOpened, ClipReleased, Told, TurnUnopened
 from hands.voice.phone import wire
 from hands.voice.synthesis import SpeakingIn
+from hands.voice.trigger import PHONE_WAKE
 from hands.voice.turnstop import ClipSent, GateTurnOpened, TurnFailed, TurnOpened, TurnResolved, Words
 
 
@@ -144,6 +145,50 @@ def test_a_failed_clip_in_a_turn_with_words_does_not_fail_the_reply() -> None:
     seen.transcribe(b)
     seen.push(seen.brain, ReplyText("hello", clip=b))
     assert seen.milestones() == [ClipMilestone(b, "transcript"), ClipMilestone(b, "first LLM token")]
+
+
+# A phone's wake and the press over it, both of one call.
+WOKEN = Clip(1, PHONE_WAKE, ClientCall("phone", "A"))
+PRESSED = Clip(2, "phone push-to-talk", WOKEN.call)
+
+
+@pytest.mark.parametrize(
+    ("frames", "told"),
+    [
+        # The press opened its clip while the wake's was still being transcribed: one user turn, told it had no words once,
+        # under its last release.
+        (
+            (
+                GateTurnOpened(clip=WOKEN, turn=1),
+                ClipSent(clip=WOKEN),
+                GateTurnOpened(clip=PRESSED, turn=2),
+                ClipSent(clip=PRESSED),
+                TurnResolved(clip=WOKEN),
+                TurnResolved(clip=PRESSED),
+            ),
+            [ClipMilestone(PRESSED, "no words")],
+        ),
+        # The wake's clip was resolved before the press opened its own: two user turns, each told under its own number.
+        (
+            (
+                GateTurnOpened(clip=WOKEN, turn=1),
+                ClipSent(clip=WOKEN),
+                TurnResolved(clip=WOKEN),
+                GateTurnOpened(clip=PRESSED, turn=2),
+                ClipSent(clip=PRESSED),
+                TurnResolved(clip=PRESSED),
+            ),
+            [ClipMilestone(WOKEN, "no words"), ClipMilestone(PRESSED, "no words")],
+        ),
+    ],
+    ids=["taken-together", "one-after-the-other"],
+)
+def test_a_callers_wordless_clips_are_told_no_words_once_for_each_user_turn_they_make(
+    frames: tuple[Frame, ...], told: list[ClipMilestone]
+) -> None:
+    seen = Observed()
+    seen.push(seen.input, *frames)
+    assert seen.milestones() == told
 
 
 def test_a_failed_reply_or_interrupted_audio_does_not_advance_the_new_question() -> None:
