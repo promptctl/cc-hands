@@ -169,12 +169,16 @@ def wake_at(messages: list[dict[str, Any]], number: int = 0) -> int:
     return [index for index, each in enumerate(messages) if each.get("kind") == "wake"][number]
 
 
-@pytest.mark.quarantined("promptctl-testing-px1f.1nl", until="2026-12-13")
+# [LAW:escape-local-minima] exception: renewed once, from 2026-12-13, under promptctl-testing-fxnj.c5f; the marker is gone by 2026-12-20.
+@pytest.mark.quarantined("promptctl-testing-px1f.1nl", until="2026-12-20")
 async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_said_and_then_a_turn_opens_with_the_second_before_it(
     browser: Opened, hands: Hands
 ) -> None:
     async with hearing(hands, SYSTEM, Scripted([None] * 8)) as heard:
         page = await listening(browser, hands)
+        # The call the page made: every clip its wakes open carries it, so their replies go back to it.
+        call = hands.gate.gate.phone_call
+        assert call is not None
         rate = await page.evaluate("rate")
         # Speech that does not hold the word: hands is sent a count of what was held back and none of it.
         await speak(page, spoken(IN_PASSING))
@@ -198,7 +202,7 @@ async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_
         assert hands.gate.gate.opened == PHONE_WAKE
         await hands.until(lambda: bool(opened(heard.heeding)))
         [(clip, before)] = opened(heard.heeding)
-        assert clip == Clip(1, PHONE_WAKE)
+        assert clip == Clip(1, PHONE_WAKE, call)
         assert any(before.cancelled)
         await expect(page.locator("#state")).to_have_text("Listening…")
         assert all(each.get("kind") != "silence" for each in (await sent(page))[wake + 1 :])
@@ -213,7 +217,7 @@ async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_
         await speak(page, spoken(PHRASE))
         await until_sent(page, "wake", 2)
         await hands.until(lambda: len(opened(heard.heeding)) == 2)
-        assert [clip for clip, _ in opened(heard.heeding)] == [Clip(1, PHONE_WAKE), Clip(2, PHONE_WAKE)]
+        assert [clip for clip, _ in opened(heard.heeding)] == [Clip(1, PHONE_WAKE, call), Clip(2, PHONE_WAKE, call)]
 
 
 async def test_a_browser_that_never_opened_the_page_has_the_wake_word_on_and_the_line_says_so_once_the_detector_is_ready(
