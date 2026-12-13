@@ -96,6 +96,29 @@ def test_a_run_ended_inside_a_test_names_it_and_prices_it_at_nothing_it_did_not_
     assert rows(told) == [Cost("tests/test_a.py::test_finished", 1, 1, 1)]
 
 
+def test_a_test_that_failed_as_expected_or_not_is_named_with_its_seconds_and_priced_at_nothing() -> None:
+    told = report(
+        STARTED
+        + spent("tests/test_a.py::test_passes", 1, 1, 1)
+        + phase("tests/test_a.py::test_fails", "setup", 0.5)
+        + phase("tests/test_a.py::test_fails", "call", 20, "failed")
+        + phase("tests/test_a.py::test_fails", "teardown", 0.5)
+        + phase("tests/test_a.py::test_quarantined", "setup", 1)
+        + phase("tests/test_a.py::test_quarantined", "call", 60, "skipped", wasxfail="quarantined by t-1")
+        + phase("tests/test_a.py::test_quarantined", "teardown", 1)
+        + phase("tests/test_a.py::test_flake_passed", "setup", 1)
+        + phase("tests/test_a.py::test_flake_passed", "call", 2, "passed", wasxfail="quarantined by t-1")
+        + phase("tests/test_a.py::test_flake_passed", "teardown", 1)
+        + FINISHED
+    )
+    assert told.startswith(
+        "2 tests, 7.000 s: the run ended with exit status 0\n"
+        "failed after 62.000 s, and no price: tests/test_a.py::test_quarantined\n"
+        "failed after 21.000 s, and no price: tests/test_a.py::test_fails\n"
+    )
+    assert [cost.test for cost in rows(told)] == ["tests/test_a.py::test_flake_passed", "tests/test_a.py::test_passes"]
+
+
 def test_a_line_still_being_written_is_no_record() -> None:
     assert report(
         STARTED
@@ -142,7 +165,7 @@ def test_the_plugins_own_log_reads_as_a_report(pytester: pytest.Pytester, tmp_pa
         "-p", "no:asyncio", f"--report-log={log}", "--report-log-exclude-logs-on-passed-tests"
     ).assert_outcomes(passed=1, failed=1)
     told = report(log.read_text())
-    assert told.startswith("2 tests, ")
+    assert told.startswith("1 tests, ")
     assert told.split("\n")[0].endswith(": the run ended with exit status 1")
-    assert "test_suite.py::test_passes\n" in told
-    assert "test_suite.py::test_fails\n" in told
+    assert [cost.test for cost in rows(told)] == ["test_suite.py::test_passes"]
+    assert "and no price: test_suite.py::test_fails\n" in told

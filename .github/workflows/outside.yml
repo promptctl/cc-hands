@@ -19,8 +19,9 @@ concurrency:
 
 jobs:
   # [LAW:one-source-of-truth] the test jobs, and the caches of the weights they restore, planned from the outside tests the tree
-  # collects and what each costs (tests/outside_jobs.py), so this file holds no copy of them to part from the suite. The unit
-  # layer's collection, which fetches only the tokenizer, collects every outside test with the groups of weights it loads.
+  # collects and what each costs (tests/outside_jobs.py), so this file holds no copy of them to part from the suite. Any
+  # layer's collection collects every outside test with the groups of weights it loads; an outside session's, loading none,
+  # also makes the fetches a test job's session makes, so it fills their caches.
   plan:
     runs-on: macos-15
     timeout-minutes: 5
@@ -33,6 +34,37 @@ jobs:
           # hatch-vcs reads the version from the history's tags when `uv sync` installs the checkout.
           fetch-depth: 0
       - uses: ./.github/actions/prepare
+      # [LAW:one-source-of-truth] each cache below is one of tests/caches.py's CACHES, where it is and keyed on the pins its
+      # fetch reads, read off them by import (tests/cacheoutputs.py), so a pin moved or written another way is followed with
+      # no edit here.
+      - name: The fetches' caches
+        id: caches
+        run: uv run --locked python tests/cacheoutputs.py
+      # [LAW:no-ambient-temporal-coupling] the caches every test job restores, filled here, before any of them starts, by the
+      # plan's own session, which makes an outside session's fetches as a test job's does: cold, one of them builds the mock
+      # with a Go toolchain it downloads, 22 s that no test job's session can hold (run 49147339108). Kept across runs, a
+      # download outage cannot fail a run that never touched what it would have fetched. This job runs on the test jobs'
+      # runner: Claude Code's build and the mock's executable are each one platform's.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.caches.outputs.dtln-aec-path }}
+          key: ${{ steps.caches.outputs.dtln-aec-key }}
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.caches.outputs.wake-word-path }}
+          key: ${{ steps.caches.outputs.wake-word-key }}
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.caches.outputs.onnxruntime-web-path }}
+          key: ${{ steps.caches.outputs.onnxruntime-web-key }}
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.caches.outputs.claude-code-path }}
+          key: ${{ steps.caches.outputs.claude-code-key }}
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.caches.outputs.mock-anthropic-path }}
+          key: ${{ steps.caches.outputs.mock-anthropic-key }}
       - name: make outside-plan
         id: plan
         run: make outside-plan PLAN="$GITHUB_OUTPUT"
@@ -111,29 +143,35 @@ jobs:
       - name: The fetches' caches
         id: caches
         run: uv run --locked python tests/cacheoutputs.py
-      # The run fetches each of these before its first test; kept across runs, a download outage cannot fail a run that never
-      # touched what it would have fetched. [LAW:no-silent-failure] each takes its path and its key whole from the step
-      # above, so a name misspelled here is an input actions/cache refuses as missing, never a key that does not move.
-      - uses: actions/cache@v4
+      # What the session fetches before its first test, from the caches the plan filled, never fetched here: a miss stops the
+      # job, since a download is what its limit cannot hold. [LAW:no-silent-failure] each takes its path and its key whole
+      # from the step above, so a name misspelled here is an input actions/cache refuses as missing, never a key that does
+      # not move.
+      - uses: actions/cache/restore@v4
         with:
           path: ${{ steps.caches.outputs.dtln-aec-path }}
           key: ${{ steps.caches.outputs.dtln-aec-key }}
-      - uses: actions/cache@v4
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
         with:
           path: ${{ steps.caches.outputs.wake-word-path }}
           key: ${{ steps.caches.outputs.wake-word-key }}
-      - uses: actions/cache@v4
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
         with:
           path: ${{ steps.caches.outputs.onnxruntime-web-path }}
           key: ${{ steps.caches.outputs.onnxruntime-web-key }}
-      - uses: actions/cache@v4
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
         with:
           path: ${{ steps.caches.outputs.claude-code-path }}
           key: ${{ steps.caches.outputs.claude-code-key }}
-      - uses: actions/cache@v4
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
         with:
           path: ${{ steps.caches.outputs.mock-anthropic-path }}
           key: ${{ steps.caches.outputs.mock-anthropic-key }}
+          fail-on-cache-miss: true
       # [LAW:no-ambient-temporal-coupling] the weights its tests load, and no others, from the cache the `weights` job filled,
       # never fetched here: a miss stops the job, since a download is what its limit cannot hold. A job whose tests load
       # none has none to restore.

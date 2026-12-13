@@ -54,14 +54,28 @@ def report(log: str) -> str:
     finished is a record, so a partial last line is one more way for the log to stop short."""
     records: list[dict[str, Any]] = [json.loads(line) for line in log.split("\n")[:-1]]
     phases: dict[str, dict[str, float]] = defaultdict(dict)
+    failed: set[str] = set()
     for record in records:
         if record["$report_type"] == "TestReport":
-            phases[record["nodeid"]][record["when"]] = record["duration"]
+            test: str = record["nodeid"]
+            when: str = record["when"]
+            duration: float = record["duration"]
+            phases[test][when] = duration
+            # A quarantined test's failure is pytest's expected failure: skipped, with why it was expected.
+            if record["outcome"] == "failed" or (record["outcome"] == "skipped" and "wasxfail" in record):
+                failed.add(test)
     # [LAW:nothing-unseen] a test is finished once its teardown is reported. What the one the run stopped inside cost, a step's
     # limit or a cancel ending it, is not known: it is named above the rows, and is none of them for a cost file to price it by.
     stopped = {test: finished for test, finished in phases.items() if "teardown" not in finished}
+    # A test that failed, as expected or not, took what its failure took, a timeout's seconds or an early end: named above the
+    # rows with them, and none of them, so a cost file read from a red run prices no test by its failure.
+    lost = sorted(
+        (Cost(test, **finished) for test, finished in phases.items() if test in failed and test not in stopped),
+        key=lambda cost: cost.total,
+        reverse=True,
+    )
     costs = sorted(
-        (Cost(test, **finished) for test, finished in phases.items() if test not in stopped),
+        (Cost(test, **finished) for test, finished in phases.items() if test not in stopped and test not in failed),
         key=lambda cost: cost.total,
         reverse=True,
     )
@@ -75,6 +89,7 @@ def report(log: str) -> str:
         f"stopped inside {test}, in its {'teardown' if 'call' in finished else 'call'} ({', '.join(f'{when} {spent:.3f} s' for when, spent in finished.items())})"
         for test, finished in stopped.items()
     ]
+    lines += [f"failed after {cost.total:.3f} s, and no price: {cost.test}" for cost in lost]
     lines += ["", f"{'seconds':>9} {'share':>5} {'tests':>5}  module"]
     for module, tests in sorted(modules.items(), key=lambda item: seconds(item[1]), reverse=True):
         lines.append(f"{seconds(tests):9.3f} {seconds(tests) / seconds(costs):5.0%} {len(tests):5}  {module}")

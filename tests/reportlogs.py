@@ -3,8 +3,20 @@
 import json
 
 
-def phase(test: str, when: str, duration: float) -> str:
-    return json.dumps({"$report_type": "TestReport", "nodeid": test, "when": when, "duration": duration}) + "\n"
+def phase(test: str, when: str, duration: float, outcome: str = "passed", **more: object) -> str:
+    return (
+        json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": test,
+                "when": when,
+                "duration": duration,
+                "outcome": outcome,
+                **more,
+            }
+        )
+        + "\n"
+    )
 
 
 def spent(test: str, setup: float, call: float, teardown: float) -> str:

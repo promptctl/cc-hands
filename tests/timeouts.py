@@ -70,13 +70,19 @@ class Timer:
 @dataclass(frozen=True)
 class Armed:
     """The timer pytest-timeout armed for `item`, which fires at `deadline` on the monotonic clock: the test's own bound,
-    or the suite's, once the test's own is `spent`."""
+    or the suite's, once the test's own is `spent`; `cut` where the run's `--session-timeout` ends it before that bound
+    would (`capped`)."""
 
     item: pytest.Item
     timer: Timer
     deadline: float
     spent: bool
+    cut: bool
 
+
+# The most a test's own bound may be, where a rule of the run holds the test to less than its bound: a quarantined test in a
+# run whose session is bounded is held to the seconds it is priced at (conftest). Written as the run collects.
+CEILING = pytest.StashKey[float]()
 
 # The suite's own timer, resolved once as the run is configured: `--timeout`, PYTEST_TIMEOUT and the ini file, never a
 # test's marker, and never the environment as a test has left it. None where the suite has no bound.
@@ -124,7 +130,7 @@ def pytest_timeout_set_timer(item: pytest.Item, settings: Settings) -> Generator
     method installs then says where everything was; the thread method installs none."""
     timer = Timer.read(settings)
     armed = yield
-    item.config.stash[BOUND] = Armed(item, timer, time.monotonic() + timer.seconds, spent=False)
+    item.config.stash[BOUND] = Armed(item, timer, time.monotonic() + timer.seconds, spent=False, cut=False)
     match timer.method, signal.getsignal(signal.SIGALRM):
         case "signal", fires if callable(fires):
             _ = signal.signal(signal.SIGALRM, saying_where(item, fires))
@@ -142,19 +148,35 @@ def saying_where(
 
     def saying(signum: int, frame: FrameType | None) -> None:
         __tracebackhide__ = True
+        fired = item.config.stash[BOUND]
         try:
             fires(signum, frame)
         except pytest.fail.Exception as timeout:
+            failure = ended(fired, timeout)
             # [LAW:nothing-unseen] a report that fails is chained onto the timeout, never in its place.
             try:
                 say_where(item, frame)
             except Exception as report:
-                raise timeout from report
+                raise failure from report
             finally:
                 spend(item)
-            raise
+            raise failure from timeout
 
     return saying
+
+
+def ended(fired: Armed | Paused | None, timeout: pytest.fail.Exception) -> pytest.fail.Exception:
+    """The failure a timer that fired ends its test with: pytest-timeout's own where it was the test's bound, and where the
+    run's `--session-timeout` cut it short, one that says the session's time ran out, so the test it lands in is not read
+    as the one that outgrew its bound: the time went to the tests before it as much as to it, and the shard's summary
+    names each that ran past its price (tests/shards.py)."""
+    match fired:
+        case Armed(cut=True, timer=Timer(seconds=seconds)):
+            return pytest.fail.Exception(
+                f"session-timeout: the run's time ran out under this test, {seconds:.1f} s after its bound was armed and before the bound did; the shard's summary names each test that ran past its price"
+            )
+        case _:
+            return timeout
 
 
 def say_where(item: pytest.Item, frame: FrameType | None) -> None:
@@ -199,11 +221,11 @@ def arm(item: pytest.Item, timer: Timer | None, spent: bool, when: When) -> None
         case None:
             item.config.stash[BOUND] = None
         case Timer(seconds=seconds):
-            settings = replace(timer, seconds=capped(seconds, ending(item.config), when)).settings
-            item.config.hook.pytest_timeout_set_timer(item=item, settings=settings)
+            bound = capped(seconds, ending(item.config), when)
+            item.config.hook.pytest_timeout_set_timer(item=item, settings=replace(timer, seconds=bound).settings)
             match item.config.stash[BOUND]:
                 case Armed() as armed:
-                    item.config.stash[BOUND] = replace(armed, spent=spent)
+                    item.config.stash[BOUND] = replace(armed, spent=spent, cut=bound < seconds)
                 case unarmed:
                     raise RuntimeError(f"pytest-timeout armed {item.nodeid} a timer and its bound reads {unarmed!r}")
 
@@ -356,10 +378,13 @@ def pytest_fixture_setup(
 @pytest.hookimpl(wrapper=True, trylast=True)
 def pytest_runtest_protocol(item: pytest.Item) -> Generator[None, object, object]:
     """pytest-timeout arms the test's bound as its protocol starts, before pytest logs the test's start: inside
-    pytest-timeout's wrapper, it waits paused for the setup phase."""
+    pytest-timeout's wrapper, it waits paused for the setup phase, no longer than the test's CEILING where the run sets
+    one."""
     armed = item.config.stash[BOUND]
     if isinstance(armed, Armed):
-        _ = pause(item.config, armed)
+        paused = pause(item.config, armed)
+        if (ceiling := item.stash.get(CEILING, paused.left)) < paused.left:
+            item.config.stash[BOUND] = replace(paused, left=ceiling)
     WATCH.test_began(looked())
     return (yield)
 

@@ -23,6 +23,9 @@ def test_the_flaky_one() -> None: ...
   call, or teardown leaves the run green. The summary lists it as XFAIL with the ticket and the date, and as XPASS when it
   passed, which is the sign its flake may be fixed and the marker can go. What it said as it failed is printed under
   "quarantined failure" in the summary, so a CI run keeps the text a flake's cause is found from.
+- In an outside job, whose session is bounded by its tests' prices, a quarantined test is held to the seconds its job was
+  planned to give it (tests/outside_jobs.py `given`). A flake that hangs is stopped there, as an expected failure, and
+  leaves the tests after it the time they were planned.
 - The day after `until`, the run stops before any test and names the quarantine: fix the test or delete it. Moving the
   date is an edit a reviewer sees in the diff, beside the ticket that says why. The date is the machine's, in UTC.
 - The marker works on a function, a class, or a module's `pytestmark`; each test under it is quarantined, and every marker

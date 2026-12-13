@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 import pytest
 from caches import weights
 from costs import module
-from outside_jobs import LIMIT, RESTORING, SLOWER, Entry, filled, github_output, planned, room, session, sized
+from outside_jobs import LIMIT, RESTORING, SLOWER, Entry, filled, github_output, given, planned, room, session, sized
 from shards import Costs, Shard, partition
 
 from hands.voice import hub
@@ -124,6 +124,11 @@ def test_a_test_that_does_not_fit_a_job_with_its_modules_setup_is_refused_by_nam
     costs = Costs({"tests/m.py::test_long": fits * 0.95}, {"tests/m.py": fits * 0.1}, 1.0, 0.0)
     with pytest.raises(ValueError, match=r"\['tests/m.py::test_long'\] each need more than"):
         _ = sized({frozenset(): ["tests/m.py::test_long", "tests/m.py::test_short"]}, costs)
+
+
+def test_a_test_is_given_its_price_and_its_modules_setup_at_the_slowest_a_runner_has_run_them() -> None:
+    costs = Costs({"tests/m.py::t": 10.0}, {"tests/m.py": 5.0}, 1.0, 2.0)
+    assert [given(costs, "tests/m.py::t"), given(costs, "tests/n.py::u")] == [15.0 * SLOWER, 3.0 * SLOWER]
 
 
 def test_a_jobs_session_is_what_the_limit_leaves_after_what_it_pays_outside_it() -> None:

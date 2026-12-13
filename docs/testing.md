@@ -152,14 +152,15 @@ of the jobs did and the shards' digests are one: a test is in exactly one shard 
 `.github/workflows/outside.yml`, daily and on request, runs what `test` leaves out: the tests marked `outside`, as shards of
 `make check-outside`, and fritter's Go tests and wake-training's suite, a job each. Every job ends inside 5 minutes: a job that
 does not fit is a slow job to make faster, not a limit to raise. The run's first job, `plan` (`make outside-plan`), collects
-the suite as the unit layer does, which collects every outside test with the groups of weights it loads, and cuts them into
-the jobs they need from tests/shard-costs-outside.json (tests/outside_jobs.py): the workflow holds no list of jobs that could
-part from the suite, and a test too long for a job alone stops the plan by name. A shard holds tests that load the same groups
+the suite as an outside session that loads no weights, which collects every outside test with the groups of weights it loads,
+and cuts them into the jobs they need from tests/shard-costs-outside.json (tests/outside_jobs.py): the workflow holds no list
+of jobs that could part from the suite, and a test too long for a job alone stops the plan by name. The session's fetches
+fill the caches every test job restores, and a test job fetches nothing: cold, building the mock alone took 22 s. A shard holds tests that load the same groups
 of weights (src/hands/voice/hub.py), from the modules its entry names and no others, and its job restores those weights and no
 others, from the cache a `weights` job has filled first. Its tests run inside a pytest session bounded in seconds
 (`--session-timeout`, which tests/timeouts.py holds every test's setup and call to, and its teardown to `RELEASE` past it),
-all the job's limit leaves it: a test that outgrew its price is stopped there and named, and the job still prints what each
-finished test cost, where a cancellation would name nothing. The check `outside` passes when every job did and the shards'
+all the job's limit leaves it. A test still running as the session runs out fails saying so, the shard's summary names each
+test that ran past its price, and the job still prints what each finished test cost, where a cancellation would name nothing. The check `outside` passes when every job did and the shards'
 digests are one; it is on no path a merge waits on.
 
 A job pays for more than its tests, and what it pays is measured on dispatched runs, each fixed cost the median over the

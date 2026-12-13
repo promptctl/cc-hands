@@ -3,6 +3,7 @@ long, from the threads as each test and phase began, and the chains it walks; an
 run's `--session-timeout` has left. Its runs under pytest-timeout are in tests/test_timeouts_contract_spawned.py."""
 
 from collections.abc import AsyncGenerator
+from typing import cast
 
 import pytest
 import timeouts
@@ -93,3 +94,18 @@ def test_work_that_starts_once_the_session_has_no_time_left_for_it_fails_saying_
         pytest.fail.Exception, match=rf"session-timeout: the run's time was out before this {when} started"
     ):
         _ = timeouts.capped(120.0, end, when)
+
+
+@pytest.mark.parametrize("cut", [True, False], ids=["cut-by-the-session", "the-tests-own"])
+def test_a_firing_cut_short_by_the_session_says_its_time_ran_out_and_one_of_the_tests_own_bound_is_pytest_timeouts(
+    cut: bool, request: pytest.FixtureRequest
+) -> None:
+    timeout = pytest.fail.Exception("Timeout (>3.0s) from pytest-timeout.")
+    # pytest types `node` as unknown on a fixture request: a test's own is its item.
+    item = cast(pytest.Item, request.node)
+    fired = timeouts.Armed(item, Timer(3.0, "signal", False, False), 0.0, spent=False, cut=cut)
+    failure = timeouts.ended(fired, timeout)
+    if cut:
+        assert str(failure).startswith("session-timeout: the run's time ran out under this test, 3.0 s after"), failure
+    else:
+        assert failure is timeout

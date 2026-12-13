@@ -41,7 +41,8 @@ COSTS = Path(__file__).with_name("shard-costs.json")
 OUTSIDE_COSTS = Path(__file__).with_name("shard-costs-outside.json")
 # A test is named in the file from this many seconds; the ones under it cost what the rest of them did on average.
 LISTED = 0.05
-# A test of this many seconds the file does not name makes the shard's summary say the file is stale.
+# A test of this many seconds the file does not name makes the shard's summary say the file is stale, and a test that ran this
+# many seconds past its price in the file is named there as one that has grown.
 UNPRICED = 0.5
 # The key of pytest's cache a run records the digest of the test ids it collected under: `.pytest_cache/v/shards/collected`.
 DIGEST = "shards/collected"
@@ -203,8 +204,10 @@ class Sharding:
             self.spent[report.nodeid] += report.duration
 
     def pytest_terminal_summary(self, terminalreporter: pytest.TerminalReporter) -> None:
-        """[LAW:nothing-unseen] what the shard cost against what it was packed at, setups and all, and the tests and modules
-        that are slow and are not in the file: it is stale, and `uv run python tests/shards.py` writes it from these jobs' logs."""
+        """[LAW:nothing-unseen] what the shard cost against what it was packed at, setups and all; the tests that ran past
+        their price, most past first, which a session bounded by the prices (tests/outside_jobs.py) ran out on; and the tests
+        and modules that are slow and are not in the file: it is stale, and `uv run python tests/shards.py` writes it from
+        these jobs' logs."""
         terminalreporter.section(f"shard {self.shard}")
         if self.packed is None:
             terminalreporter.line(self.uncut)
@@ -212,6 +215,15 @@ class Sharding:
         terminalreporter.line(
             f"setup, call and teardown: {sum(self.setups.values()) + sum(self.spent.values()):.1f} s, packed at {self.packed.seconds:.1f} s"
         )
+        grown = {
+            test: seconds - self.costs.tests[test]
+            for test, seconds in self.spent.items()
+            if test in self.costs.tests and seconds - self.costs.tests[test] >= UNPRICED
+        }
+        for test in sorted(grown, key=lambda test: (-grown[test], test)):
+            terminalreporter.line(
+                f"cost {self.spent[test]:.1f} s, {grown[test]:.1f} s past its price in tests/{self.file.name}: {test}"
+            )
         for test in sorted(
             test for test, seconds in self.spent.items() if seconds >= UNPRICED and test not in self.costs.tests
         ):

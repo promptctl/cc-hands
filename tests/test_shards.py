@@ -241,6 +241,19 @@ def test_a_slow_test_the_file_does_not_name_is_said_to_be_missing_from_it(pytest
     result.stdout.fnmatch_lines(["*cost 0.6 s and not in tests/shard-costs.json: test_slow.py::test_slept"])
 
 
+def test_a_test_that_ran_past_its_price_is_named_with_how_far_and_one_inside_it_is_not(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(test_slow="def test_grown():\n    pass\n\ndef test_kept():\n    pass\n")
+    costs = Costs({"test_slow.py::test_grown": 0.2, "test_slow.py::test_kept": 1.0}, {}, 0.0, 0.0)
+    result = pytester.runpytest_inprocess(
+        "-p", "no:randomly", plugins=[Takes(0.9), Sharding(Shard(1, 1), priced(pytester.path, costs))]
+    )
+    assert [line for line in result.outlines if "past its price" in line] == [
+        "cost 0.9 s, 0.7 s past its price in tests/shard-costs.json: test_slow.py::test_grown"
+    ]
+
+
 def test_a_slow_module_setup_the_file_does_not_name_is_said_to_be_missing_from_it(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         test_fixture="import pytest\n\n@pytest.fixture\ndef slow():\n    pass\n\ndef test_uses(slow):\n    pass\n"

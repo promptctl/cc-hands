@@ -31,7 +31,8 @@ def test_a_cache_s_key_moves_with_any_field_of_any_pin_of_what_it_holds() -> Non
     assert held.key != keyed("models", (".pytest_cache/d/models",), Pin("a-repo", "another-revision"), "darwin").key
     assert held.key != keyed("models", (".pytest_cache/d/models",), Pin("a-repo", "a-revision"), "linux").key
     assert (
-        held.key != keyed("models", (".pytest_cache/d/models",), FilePin("a-repo", "a-revision", "a-file"), "darwin").key
+        held.key
+        != keyed("models", (".pytest_cache/d/models",), FilePin("a-repo", "a-revision", "a-file"), "darwin").key
     )
     # Each pin is held apart from the next, so two that run together are not taken for one.
     assert keyed("models", ("d",), "ab", "c").key != keyed("models", ("d",), "a", "bc").key
@@ -40,7 +41,8 @@ def test_a_cache_s_key_moves_with_any_field_of_any_pin_of_what_it_holds() -> Non
 def test_a_cache_s_key_names_the_cache() -> None:
     assert keyed("models", ("d",), Pin("a-repo", "a-revision")).key.startswith("models-")
     assert (
-        keyed("models", ("d",), Pin("a-repo", "a-revision")).key != keyed("weights", ("d",), Pin("a-repo", "a-revision")).key
+        keyed("models", ("d",), Pin("a-repo", "a-revision")).key
+        != keyed("weights", ("d",), Pin("a-repo", "a-revision")).key
     )
 
 

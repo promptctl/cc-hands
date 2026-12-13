@@ -34,7 +34,44 @@ def test_a_test_still_running_as_the_sessions_time_runs_out_is_ended_there_named
     # The slow test's own bound is 60 s: the run ending well before it is the session's end ending it.
     assert time.monotonic() - started < 30, result.stdout.str()
     result.assert_outcomes(passed=1, failed=1)
-    result.stdout.fnmatch_lines(["*test_slow timed out*", "*session-timeout: 3*"])
+    result.stdout.fnmatch_lines(
+        ["*test_slow timed out*", "*session-timeout: the run's time ran out under this test*", "*session-timeout: 3*"]
+    )
+
+
+# A rule of the run holding one test to a ceiling, as conftest's quarantine holds a quarantined test to its price.
+CEILING = """
+import timeouts
+
+def pytest_collection_modifyitems(items):
+    for item in items:
+        if item.name == "test_stalls":
+            item.stash[timeouts.CEILING] = 1.0
+"""
+
+STALLS = """
+import threading
+
+def test_stalls():
+    threading.Event().wait(60)
+
+def test_after():
+    pass
+"""
+
+
+def test_a_test_held_to_a_ceiling_is_ended_there_and_leaves_the_session_its_time_for_the_tests_after_it(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = pytester.makeconftest(CEILING)
+    _ = pytester.makepyfile(STALLS)
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(Path(__file__).parent), os.environ.get("PYTHONPATH", "")]))
+    started = time.monotonic()
+    result = pytester.runpytest_subprocess("-p", "timeouts", "-p", "no:asyncio", "--timeout=60", "--session-timeout=20")
+    # The stall's own bound is 60 s and the session's 20 s: the run ending well inside both is the ceiling ending it.
+    assert time.monotonic() - started < 15, result.stdout.str()
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines(["*Failed: Timeout (>*s) from pytest-timeout.*", "*test_stalls timed out*"])
 
 
 HOLDING = """

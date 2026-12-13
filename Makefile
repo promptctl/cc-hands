@@ -26,9 +26,10 @@ check-outside:
 	uv run pytest $(PATHS) --layer=outside --shard=$(SHARD) $(if $(WEIGHTS),--weights=$(WEIGHTS)) $(if $(SESSION),--session-timeout=$(SESSION)) --report-log=.pytest_cache/$@-log.jsonl
 
 # outside.yml's `plan` job: the outside jobs the tree's outside tests and their costs ask for (tests/outside_jobs.py), appended to
-# PLAN as GITHUB_OUTPUT takes them, from a collection of the unit layer, which fetches only the tokenizer.
+# PLAN as GITHUB_OUTPUT takes them, from the collection of an outside session that loads no weights, whose fetches before it
+# fill the caches every test job restores.
 outside-plan:
-	PYTHONPATH=tests uv run pytest --layer=unit --collect-only -qq -p outside_jobs --outside-plan=$(PLAN)
+	PYTHONPATH=tests uv run pytest --layer=outside --weights=none --collect-only -qq -p outside_jobs --outside-plan=$(PLAN)
 
 # outside.yml's `weights` job: the weights of the groups GROUP names, comma-separated, into the hub's cache, which the job saves
 # for the jobs that restore them.

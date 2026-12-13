@@ -77,6 +77,17 @@ def room(held: frozenset[Group]) -> float:
     return (session(held) - COLLECTING * MARGIN) / SLOWER
 
 
+def needed(costs: Costs, test: str) -> float:
+    """The priced seconds `test` needs of a job: its price and its module's setup, which the job pays before it."""
+    return costs.setup(module(test)) + costs.of(test)
+
+
+def given(costs: Costs, test: str) -> float:
+    """[LAW:one-source-of-truth] the seconds of its job's session the plan gives `test`: what it needs, at SLOWER, which a
+    quarantined test is held to (conftest), so its flake cannot spend the time of the tests after it."""
+    return needed(costs, test) * SLOWER
+
+
 @dataclass(frozen=True)
 class Entry:
     """A job of outside.yml's `tests`: the tests of `paths` that load exactly the groups `weights`, cut as `shard`."""
@@ -132,7 +143,7 @@ def cut(names: tuple[Group, ...], name: str, tests: Sequence[str], costs: Costs,
 
     [LAW:no-silent-failure] a test that does not fit a job with its module's setup is refused by name: no cut of the tests
     shortens its job, so it is a test to make cheaper."""
-    if alone := [test for test in sorted(tests) if costs.setup(name) + costs.of(test) > fits]:
+    if alone := [test for test in sorted(tests) if needed(costs, test) > fits]:
         raise ValueError(
             f"{alone} each need more than the {fits:.0f} priced seconds a {LIMIT}-minute job of the weights {list(names)} holds, with their module's setup: make them cheaper"
         )

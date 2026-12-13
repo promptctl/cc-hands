@@ -44,7 +44,7 @@ from fixtures import pins
 from fixtures.fakemachine import UNMANAGED
 from listening import begun, tapped
 from loguru import logger
-from outside_jobs import OUTSIDE_TESTS
+from outside_jobs import OUTSIDE_TESTS, given
 from packaging.specifiers import SpecifierSet
 from pipecat.audio.turn.smart_turn import base_smart_turn
 from pipecat.audio.vad.vad_analyzer import VADState
@@ -299,14 +299,21 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     read as one on a function is, and one nearer does not hide the others. [LAW:nothing-unseen] Any refusal stops the run
     before any test, and the one stop names every refusal, so a day when several quarantines end shows them all at once.
     It is the repository's state and not a test's: a quarantine cannot be left to rot or written for longer than its week.
-    Today is the machine's date, in UTC."""
+    Today is the machine's date, in UTC.
+
+    In a run whose session its job's plan bounds, a quarantined test is held to the seconds the plan gave it
+    (tests/outside_jobs.py `given`): its flake may fail it, as the quarantine lets it, but not by taking the time of the tests after it,
+    which the session's end would fail in its place."""
     today = utc_today()
     stops: list[Refusal] = []
+    costs = priced(config)
     for item in items:
         read = [quarantine(item, marker, today) for marker in item.iter_markers("quarantined")]
         stops += [each for each in read if isinstance(each, Refusal)]
         if kept := [each for each in read if isinstance(each, Quarantine)]:
             item.add_marker(pytest.mark.xfail(reason="quarantined by " + ", ".join(map(str, kept)), strict=False))
+            if costs is not None:
+                item.stash[timeouts.CEILING] = given(costs, item.nodeid)
     if stops:
         # pytest prints each argument of a UsageError as its own ERROR line.
         raise pytest.UsageError(*(stop.line for stop in stops))
@@ -319,6 +326,17 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         weighed(config, items, weights)
     if recording(config):
         making_recordings(config, items)
+
+
+def priced(config: pytest.Config) -> shards.Costs | None:
+    """What the run's tests are priced at, where the run's session is bounded by those prices, as an outside job's is
+    (tests/outside_jobs.py): None for a run given no `--session-timeout`, or of a layer whose tests no file prices."""
+    layer = layer_of(config)
+    # (pytest types an option's value as Any: --session-timeout parses to a float)
+    bounded = cast(float | None, config.getoption("session_timeout", None))
+    if not bounded or layer is None or layer.costs is None:
+        return None
+    return shards.Costs.load(layer.costs)
 
 
 def making_recordings(config: pytest.Config, items: list[pytest.Item]) -> None:
