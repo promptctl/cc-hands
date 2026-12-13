@@ -216,7 +216,9 @@ def test_a_run_with_pytest_s_cache_off_stops_saying_it_fetches_into_it(pytester:
         "no:cacheprovider",
         "-p",
         "no:asyncio",
-        plugins=[SimpleNamespace(pytest_configure=conftest.pytest_configure)],
+        plugins=[
+            SimpleNamespace(pytest_addoption=conftest.pytest_addoption, pytest_configure=conftest.pytest_configure)
+        ],
     )
 
     assert ran.ret == pytest.ExitCode.USAGE_ERROR
