@@ -51,7 +51,7 @@ hands' decisions about what Claude Code does (a dialog held, a stop, a turn open
 unit layer: a `Brain` built of fakes and `BrainStage` on a `VirtualClock`, Claude Code's turns played from tests/turns.py. What hands
 relies on of Claude Code's own terminal is a contract, tests/terminalcontract.py, written once and run by two modules: against
 the fake Claude Code (tests/claudescreen.py) in `make check` (test_terminal_contract.py), and against the pinned Claude Code in
-a terminal of hands' own, with the mock of Anthropic's API as its model, in `make check-rest` (test_terminal_contract_pinned.py).
+a terminal of hands' own, with the mock of Anthropic's API as its model, in outside.yml's jobs (test_terminal_contract_pinned.py).
 A claim the pin stops keeping fails the second, and the fake is changed to match. tests/test_pinned_brain.py is the brain's one
 smoke test, the happy path through hands' proxy, and tests/test_session_contract_pinned.py pins the order of a /clear's and a
 /resume's end, start and first request that the brain follows. The rig the three pinned modules share is tests/pinnedbrain.py.
@@ -103,7 +103,7 @@ the test's own and the fritter this checkout carries, `outside` (test_terminals_
 
 tests/test_pages.py runs each phone page's own code in the installed Google Chrome, driven by Playwright, against
 `phonepage.phone_pages`, the routes hands serves the phone, on the route tests' fakes. Chrome must be installed, as it is
-on GitHub's macos-15 runner image, which outside.yml's `rest` job runs on: one that is missing fails the test. Every page test ends by failing on any uncaught error or `console.error`
+on GitHub's macos-15 runner image, which outside.yml's jobs run on: one that is missing fails the test. Every page test ends by failing on any uncaught error or `console.error`
 its pages made, whether the test passed or not.
 
 A page test that needs speech as the microphone is tests/test_phonewakepage.py's kind. The page's `getUserMedia` is replaced by an
@@ -116,30 +116,38 @@ holds a fetch, or fails one, does it with Playwright's `route`, not a fake in th
 ## The commands
 
 - `make check`: the unit layer (`make check-unit`) and the type checks, `pyrefly` and wake-training's (`make check-types`). Run it on every turn.
-- `make check-pair`: the real pair's cases, the `outside` tests in tests/test_streaming.py, with no hold. They load the speech
-  models.
-- `make check-rest`: every other `outside` test with no hold, then fritter's Go tests and wake-training's suite.
+- `make outside-plan`: the `outside` tests planned into outside.yml's jobs (tests/outsideplan.py), each job printed with
+  what it holds and what it was packed at. It collects only, and stops naming a test that alone is more than half a job.
+- `make outside-job PLAN=<plan> JOB=<k>`: the tests of the plan's kth job, with no hold, as outside.yml runs it.
+- `make check-subprojects`: fritter's Go tests and wake-training's suite.
 - `make audit`: the `outside` tests under the same hold, each expected to be refused. One that is not does not need its
   mark; run it when a test moves down.
 
 ## Where CI runs the suite
 
-A job's 5 minutes hold about 100 s of tests: a macOS job spends 95 s before its first test, on the runner, the tools, the
-locked environment and pytest's collection, and a job that loads the speech models 50 to 100 s more restoring their cache. A
-Free plan runs 5 macOS jobs at once, shared by every PR, the merge queue and master. So the suite is on two paths.
+Every job of either workflow ends inside 5 minutes, and a Free plan runs 5 macOS jobs at once, shared by every PR, the
+merge queue and master. So the suite is on two paths, and each cuts its tests across jobs from one price list,
+tests/prices.json: each test's call and teardown, each module's setup in a job that holds any of its tests, and what an
+outside job spends around its tests, each the median of what recent complete runs measured (tests/prices.py).
+`uv run python tests/prices.py > tests/prices.json` recomputes it from the runs' jobs: their logs, where tests/costs.py
+prints what each test cost and when the job's tests ran, and their steps. It is never edited by hand and keeps no maximum,
+so a test made cheaper is priced cheaper by the next recomputation. A stale list loses no test: it unbalances the cut.
 
 For each PR and merge queue entry, `.github/workflows/test.yml` runs four `make check-unit` shards and one
 `make check-types` job. Together they fit on five macOS runners.
-Each shard is `pytest --shard=K/N` (tests/shards.py): the tests the Kth of N holds, packed to equal seconds from what each test cost on CI (tests/shard-costs.json), the same cut in every job. The
-cost file is made from the jobs' logs, which print each test's cost (tests/costs.py); tests/shards.py says how. A stale file
-loses no test: it unbalances the shards, and each prints what it was packed at beside what it cost, and the slow tests and
-setups the file does not name. Each also records a digest of the test ids it collected, and the check `test` passes when all
-of the jobs did and the shards' digests are one: a test is in exactly one shard when they collected the same.
+Each shard is `pytest --shard=K/N` (tests/shards.py): the tests the Kth of N holds, packed to equal seconds, the same cut in
+every job. Each prints what it was packed at beside what it cost, and the slow tests and setups the list does not name.
+Each also records a digest of the test ids it collected, and the check `test` passes when all of the jobs did and the
+shards' digests are one: a test is in exactly one shard when they collected the same.
 
-`.github/workflows/outside.yml`, daily and on request, runs what `test` leaves out: `make check-pair` and `make check-rest`,
-the tests marked `outside`, fritter's Go tests and wake-training's suite. They are about 1,800 s of tests and each job spends
-150 s before its first, so held to 5 minutes they would be 60 jobs and more against the 5 runners; they are not on the path a
-merge waits on. The check `outside` passes when both did.
+`.github/workflows/outside.yml`, daily and on request, runs what `test` leaves out. Its plan job collects the tests marked
+`outside` and packs them into jobs (tests/outsideplan.py), each to half the window a typical job leaves its tests, so a
+runner whose tests run up to twice as slow as typical still fits. A test says which speech models it loads with
+`@pytest.mark.loads` (tests/marks.py): a run fetches only the models its tests load, and a job restores only those, each
+model's cache kept by a fill job before any test job restores it (tests/caches.py). fritter's Go tests and wake-training's
+suite run in a job of their own, and the installed Linux hub in another. The check `outside` passes when every job did and
+every test of the plan passed in exactly one of them (tests/agreement.py). It is not on the path a merge waits on: its jobs
+are many times the five runners.
 
 ## Placing a new test
 
