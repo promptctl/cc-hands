@@ -65,7 +65,7 @@ from hands.sessions.registry import unread as reads_no_panes
 from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
 from hands.virtualclock import VirtualClock
-from hands.voice import dtln, streaming, transcription
+from hands.voice import dtln, memory, mlxthread, streaming, transcription
 from hands.voice.deskdriver import WakeWordDetector
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.mlxthread import OnMLX
@@ -720,7 +720,11 @@ def hook_argv(event: str) -> list[str]:
 def pytest_configure(config: pytest.Config) -> None:
     """[LAW:single-enforcer] SYSTEM_PATH holds what it is said to, proven once before any test gives it to a child: a
     machine whose system directories break it stops the suite, naming what they hold. And pytest's cache is there for
-    the run to fetch into, and a fixture shared by many tests counts against none of their timeouts (tests/timeouts.py)."""
+    the run to fetch into, and a fixture shared by many tests counts against none of their timeouts (tests/timeouts.py).
+
+    [LAW:one-source-of-truth] MLX runs here as a run runs it: its cache of freed buffers bounded as `hands run` bounds it
+    as it starts (src/hands/daemon/cli.py), before any test's MLX work, so no test's bound turns on which module ran first.
+    Unbounded, the real pair's cache grew past a CI runner's memory over the takes (promptctl-testing-px1f.bno)."""
     if not config.pluginmanager.has_plugin("timeout"):
         raise pytest.UsageError(
             "pytest-timeout bounds every test the suite runs, and it is off: --timeout=0 lifts the bound"
@@ -758,6 +762,7 @@ def pytest_configure(config: pytest.Config) -> None:
             raise pytest.UsageError(
                 f"{python} is Python {version}, new enough for hands, on SYSTEM_PATH, which the tests give children as a PATH with no such Python"
             )
+    mlxthread.call(memory.limit_cache)
 
 
 # The names a test takes from the machine as they are: macOS's per-user temporary directory, and CI's word that the run

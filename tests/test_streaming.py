@@ -23,10 +23,11 @@ from echoes import replayed
 from listening import LEAD, SHAPES, Live, Timed, turn
 from loguru import logger
 
+from hands import footprint
 from hands.clock import SYSTEM
 from hands.sessions.audit import Entry
 from hands.sessions.wide import WideEvent, begun
-from hands.voice import deskdriver, mlxthread, streaming
+from hands.voice import deskdriver, memory, mlxthread, streaming
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip, Fate, Sound, decoded
 from hands.voice.dtln import pretrained
@@ -815,6 +816,15 @@ def test_the_diarizer_commits_on_exactly_the_feeds_steps_names(paired: Any) -> N
         at for at, (timed, stepped) in enumerate(moved) if timed != stepped
     ]
     assert sum(stepped for _, stepped in moved) > 5
+
+
+@pytest.mark.outside
+def test_the_real_pair_keeps_no_more_of_what_it_frees_than_a_run_bounds_it_to(paired: streaming.Paired) -> None:
+    # The longest take, which with no bound grew MLX's cache to 4.8 GB over the takes and the process past a CI runner's
+    # 7 GB, heard under the bound the run sets as it starts (conftest's pytest_configure). MLX trims the cache to the bound
+    # as the next buffer is allocated, so it holds at most one freed buffer past it, and none of the pair's is as large.
+    Live(paired).spoken(echoscore.desk(echoscore.recorded(echoes.LONG_AND_SLOW)))
+    assert mlxthread.call(memory.mlx_held)["mlx_cache_mb"] < footprint.megabytes(2 * memory.CACHE_LIMIT)
 
 
 @dataclass
