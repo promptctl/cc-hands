@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from costs import report
 from reportlogs import FINISHED, STARTED, spent
-from shards import COSTS, DIGEST, Costs, Shard, ShardError, Sharding, costs_from, partition
+from shards import COSTS, DIGEST, Costs, Shard, ShardError, Sharding, costs_from, most, partition
 
 
 def numbered(module: str, count: int) -> list[str]:
@@ -137,6 +137,14 @@ def test_a_module_the_file_does_not_name_costs_the_mean_of_the_setups_it_folds_o
     )
     assert costs_from({"log": log}).setup("tests/new.py") == pytest.approx(0.02)
     assert costs_from({"log": log}, listed=0.0).setup("tests/new.py") == pytest.approx(0.68)
+
+
+def test_a_run_folded_onto_a_file_prices_each_test_setup_and_fallback_at_the_most_either_gives() -> None:
+    kept = Costs({"t.py::a": 2.0, "t.py::b": 1.0}, {"t.py": 1.0}, 0.1, 0.2)
+    measured = Costs({"t.py::a": 1.0, "u.py::c": 3.0}, {"t.py": 2.0, "u.py": 1.0}, 0.05, 0.3)
+    assert most(kept, measured) == Costs(
+        {"t.py::a": 2.0, "t.py::b": 1.0, "u.py::c": 3.0}, {"t.py": 2.0, "u.py": 1.0}, 0.1, 0.3
+    )
 
 
 def test_a_log_with_no_row_of_the_report_is_refused_by_name_and_not_made_a_cost_file() -> None:

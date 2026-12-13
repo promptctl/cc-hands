@@ -931,9 +931,15 @@ def test_a_person_over_hands_cuts_it_off_within_two_seconds_of_each_line_they_sa
                 assert clip.ended.words, (fixture.name, line)
 
 
+# How far into the person's speech the real pair hears a take: on this one, four words, the last dated inside the feed and past
+# the person's first, where the whole take's 12 are a 14.7 s feed (measured on a Mac).
+PAST_ONSET = 2.0
+
+
 # The harness that scores a chain (tests/echoscore.py), held to the real pair it hears through: the tokens it dates words
 # by are mlx-audio's, read below hands' session, so they are the pair's own on any take. Held on the shortest take with a
-# person to hear; what the pair dates on every take is held on its recordings, below.
+# person to hear, through PAST_ONSET of the person; what the pair dates on every take, whole, is held on its recordings, below.
+# On a runner the whole take cost the real pair 34 s, with its module's setup more than a streaming job holds.
 @pytest.mark.outside
 @pytest.mark.weights("streaming")
 def test_the_real_pair_hears_a_take_with_each_word_dated_by_its_own_token_inside_it(
@@ -941,7 +947,9 @@ def test_the_real_pair_hears_a_take_with_each_word_dated_by_its_own_token_inside
 ) -> None:
     take = echoscore.recorded(echoes.NO_ECHO_SAME_WORDS)
     # Raises where a word is dated past the clip: a run not begun anew.
-    heard = echoscore.fed(real(), echoscore.raw(take)).words
+    heard = echoscore.fed(
+        real(), echoscore.raw(take)[: int((take.double_talk_onset + PAST_ONSET) * streaming.RATE)]
+    ).words
     assert heard, f"{take.name}: the pair decoded nothing"
     # Dated by its own token and not all at the close, and heard on into where the person speaks.
     assert len({word.start for word in heard}) > len(heard) // 2

@@ -11,14 +11,15 @@ The cost model: a test costs its call and teardown; a module's fixtures cost the
 its tests; and a module is cut across shards only when it is more than a share, since a cut pays its setup again.
 
     uv run python tests/shards.py JOBLOG... > tests/shard-costs.json
-    uv run python tests/shards.py --listed 0 JOBLOG... > tests/shard-costs-outside.json
+    uv run python tests/shards.py --listed 0 --onto tests/shard-costs-outside.json JOBLOG... > costs && mv costs tests/shard-costs-outside.json
 
 The outside layer's file (OUTSIDE_COSTS) names every test a run measured, since its tests are few and slow and a job holds only a
-handful: one it does not name yet costs the mean of those it does, a module's setup the same, and tests/test_outside_jobs.py holds
-outside.yml's shards to it.
+handful: one it does not name yet costs the mean of those it does, a module's setup the same, and outside.yml's jobs are planned
+from it (tests/outside_jobs.py). Each run is folded onto it (`--onto`, `most`), so a price is the most any run has measured.
 
 JOBLOG is the text of a CI job whose log holds tests/costs.py's report (`gh run view --job <id> --log`), and a log with no row
-of it is refused by name; a test costs the most any log gives it, so the shards hold on a slow runner too.
+of it is refused by name; a test costs the most any log gives it, so the shards hold on a slow runner too, and a test that
+failed in it is no row, since its seconds are its failure's.
 """
 
 import argparse
@@ -265,6 +266,24 @@ def costs_from(logs: Mapping[str, str], listed: float = LISTED) -> Costs:
     )
 
 
+def most(kept: Costs, measured: Costs) -> Costs:
+    """[LAW:one-source-of-truth] a test is priced at the most any run measured it: the larger of the file's price and the
+    logs' for each test, each module's setup and each fallback, so a run folded onto the file never prices anything below
+    what an earlier run measured, and no one has to gather every earlier run's logs to keep it."""
+    return Costs(
+        {
+            test: max(kept.tests.get(test, 0.0), measured.tests.get(test, 0.0))
+            for test in sorted({*kept.tests, *measured.tests})
+        },
+        {
+            name: max(kept.setups.get(name, 0.0), measured.setups.get(name, 0.0))
+            for name in sorted({*kept.setups, *measured.setups})
+        },
+        max(kept.fallback, measured.fallback),
+        max(kept.setup_fallback, measured.setup_fallback),
+    )
+
+
 def folded_mean(seconds: list[float], listed: float) -> float:
     """The mean of the seconds under `listed`, which a cost file folds into one price, or of all of them when it folds none."""
     folded = [each for each in seconds if each < listed] or seconds
@@ -272,10 +291,11 @@ def folded_mean(seconds: list[float], listed: float) -> float:
 
 
 class Chosen(argparse.Namespace):
-    """The command line's logs, and the seconds a test is named in the file from."""
+    """The command line's logs, the seconds a test is named in the file from, and the cost file the logs are folded onto."""
 
     listed: float
     logs: list[str]
+    onto: Path | None
 
 
 if __name__ == "__main__":
@@ -283,7 +303,11 @@ if __name__ == "__main__":
     _ = arguments.add_argument(
         "--listed", type=float, default=LISTED, metavar="SECONDS", help="name each test from this many seconds"
     )
+    _ = arguments.add_argument(
+        "--onto", type=Path, metavar="FILE", help="fold the logs onto this cost file: each price the most either gives"
+    )
     _ = arguments.add_argument("logs", nargs="+", metavar="JOBLOG")
     chosen = arguments.parse_args(namespace=Chosen())
-    costs = costs_from({each: Path(each).read_text(encoding="utf-8-sig") for each in chosen.logs}, chosen.listed)
+    measured = costs_from({each: Path(each).read_text(encoding="utf-8-sig") for each in chosen.logs}, chosen.listed)
+    costs = measured if chosen.onto is None else most(Costs.load(chosen.onto), measured)
     print(json.dumps(asdict(costs), indent=1, sort_keys=True))
