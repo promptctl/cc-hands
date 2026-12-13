@@ -85,6 +85,31 @@ def through(samples: int) -> int:
     return (STEP * step + AHEAD - 1) * MEL_HOP + N_FFT // 2
 
 
+@dataclass
+class Fed:
+    """How far a run's stream has been given samples, the silence after each clip included, kept by whoever gives them, as
+    each is given, so the giver need not ask the MLX thread: the diarizer steps a feed completes are where the stream's
+    words change, so a hearing is asked at each, and a clip's close is given the silence `through` its last sample.
+
+    [LAW:no-ambient-temporal-coupling] it counts the run the session counts as it is fed (`Paired.decoded`), from the same
+    start, as a Fed begins with its session: the listener makes both as it starts, and whatever feeds the pair as the
+    listener does begins one on a session as a run begins it."""
+
+    samples: int = 0
+
+    def given(self, more: int) -> int:
+        """How many of the diarizer's steps `more` samples complete, given now."""
+        completed = steps(self.samples + more) - steps(self.samples)
+        self.samples += more
+        return completed
+
+    def closing(self) -> int:
+        """The silence that takes the clip open through its last sample, given now."""
+        silence = through(self.samples) - self.samples
+        self.samples += silence
+        return silence
+
+
 @dataclass(frozen=True)
 class Said:
     """Text one speaker's stream decoded: the speaker, by when the run first heard them, 0 the first."""
@@ -318,10 +343,9 @@ class StreamingRecognizer:
         # The models are fetched and load on the line first, so clips spoken meanwhile wait behind them, and nothing else does.
         self._line = SerialThread("Streaming")
         self._line.give(lambda: self._load(model))
-        # [LAW:one-source-of-truth] the samples the run's stream has been given, the silence after each clip included:
-        # the diarizer's steps they complete are where the stream's words change, and where a frame falls in a clip. Kept by
-        # the thread that gives the line its work and never read on the line: what a piece needs of it is taken as it is given.
-        self._fed = 0
+        # Kept by the thread that gives the line its work and never read on the line: what a piece needs of it is taken as
+        # it is given.
+        self._fed = Fed()
 
     def _load(self, model: Callable[[int], Callable[[OnMLX], Session]]) -> None:
         """The run's stream, on the pair made with HANGOVER_CHUNKS; or, where it fails to load, one that fails each clip with why.
@@ -345,7 +369,7 @@ class StreamingRecognizer:
 
     def opened(self, clip: Clip, before: Sound) -> Hearings:
         """`clip` opens: what it kept from before it opened is the start of its words."""
-        samples, start = decoded(before.cancelled), self._fed
+        samples, start = decoded(before.cancelled), self._fed.samples
         self._line.give(lambda: self._moved(lambda on, stream: stream.opened(on, samples, start)))
         return self._fed_with(len(samples))
 
@@ -375,9 +399,7 @@ class StreamingRecognizer:
     def _fed_with(self, samples: int) -> Hearings:
         """A hearing of the clip open where `samples` more complete a step of the diarizer's, and none where they do not:
         only a step committed decodes a word."""
-        completed = steps(self._fed + samples) - steps(self._fed)
-        self._fed += samples
-        match completed:
+        match self._fed.given(samples):
             case 0:
                 return ()
             case _:
@@ -394,9 +416,8 @@ class StreamingRecognizer:
     def ended(self, clip: Clip, fate: Fate, sound: Sound) -> Hearings:
         """The clip open ends, sent or dropped: every word each speaker said in it, the last of them after it closed,
         which cut nothing; told so what hands heard live can be read beside what the transcriber heard of the same clip."""
-        silence = through(self._fed) - self._fed
+        silence = self._fed.closing()
         ended = self._line.settles(lambda: self._ended(silence))
-        self._fed += silence
 
         async def close() -> Heard:
             # [LAW:nothing-unseen] the silence after a clip differs with where on the grid it ended, and costs decode.
@@ -419,6 +440,22 @@ def speaker(label: str) -> int:
             raise ValueError(f"the session named a speaker {label!r}, not speaker_<n>")
 
 
+class DiarizerState(Protocol):
+    """Nemotron 3 Diarization's streaming state, as hands reads it: how many encoder frames it has committed."""
+
+    @property
+    def frames_processed(self) -> int: ...
+
+
+class Diarizer(Protocol):
+    """Nemotron 3 Diarization at PRESET, as hands holds it beside the recognizer: its streaming state begun, and fed a
+    run's samples with it. [LAW:types-are-the-program] what hands reads of mlx-audio's untyped model, and no more."""
+
+    def init_streaming_state(self) -> DiarizerState: ...
+
+    def feed(self, samples: Samples, state: DiarizerState, /) -> tuple[object, DiarizerState]: ...
+
+
 @dataclass
 class Paired:
     """The run's session of the pair, mlx-audio's own: given any partition of the run, it holds the samples back until
@@ -426,6 +463,8 @@ class Paired:
     speaker in it."""
 
     session: Any
+    # The diarizer the session was made with (`load`), as hands reads it, typed.
+    diarizer: Diarizer
     # The frames the diarizer marked a speaker in, since the last feed returned.
     _active: list[Active] = field(default_factory=list[Active])
     # What the session has not been fed yet, all of it short of a step.
@@ -527,7 +566,7 @@ class Paired:
         return Closed(speakers, tuple(last))
 
 
-def diarizer(on: OnMLX, weights: Path) -> Any:
+def diarizer(on: OnMLX, weights: Path) -> Diarizer:
     """Nemotron 3 Diarization at PRESET, from `weights`, the directory `fetched` fetched it into.
 
     [LAW:parse-dont-validate] a diarizer that cuts the run other than `steps` says is refused here, so no hearing is timed
@@ -555,7 +594,8 @@ def diarizer(on: OnMLX, weights: Path) -> Any:
         raise ValueError(
             f"{DIARIZATION} at {PRESET} cuts the run as (rate, mel hop, FFT, step, look-ahead) {cut}; hands times its hearings on {(RATE, MEL_HOP, N_FFT, STEP, AHEAD)}"
         )
-    return model
+    # [LAW:types-are-the-program] mlx-audio's model, typed as what hands reads of it from here on.
+    return cast(Diarizer, model)
 
 
 def fetched(hangover_chunks: int) -> Callable[[OnMLX], Paired]:
@@ -585,8 +625,9 @@ def load(on: OnMLX, recognizer: Path, diarization: Path, hangover_chunks: int) -
         raise ValueError(
             f"{MODEL} frames the run with an FFT of {model.preprocessor_config.n_fft}; hands places a clip's last mel frame on {N_FFT}"
         )
+    stepped = diarizer(on, diarization)
     session = model.create_speaker_streaming_session(
-        diarizer(on, diarization),
+        stepped,
         att_context_size=[model.default_att_context_size[0], LOOKAHEAD],
         # mlx-audio's gating buffer counts the last chunk the speaker was heard in as well as the hangover.
         cache_gating_buffer_size=hangover_chunks + 1,
@@ -595,4 +636,4 @@ def load(on: OnMLX, recognizer: Path, diarization: Path, hangover_chunks: int) -
         raise ValueError(
             f"{MODEL}'s session takes chunks of {session.chunk_mel} mel frames; hands gates speakers in chunks of {CHUNK}"
         )
-    return Paired(session)
+    return Paired(session, stepped)

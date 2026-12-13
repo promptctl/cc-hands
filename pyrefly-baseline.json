@@ -7036,13 +7036,6 @@
       "severity": "error"
     },
     {
-      "column": 51,
-      "path": "src/hands/sessions/launchservices.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `run` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 50,
       "path": "src/hands/sessions/launchservices.py",
       "name": "partially-unknown-type",
@@ -11607,13 +11600,6 @@
       "severity": "error"
     },
     {
-      "column": 97,
-      "path": "src/hands/voice/microphone.py",
-      "name": "implicit-reexport",
-      "concise_description": "`Synthesis` is not exported from module `hands.voice.synthesis`",
-      "severity": "error"
-    },
-    {
       "column": 17,
       "path": "src/hands/voice/microphone.py",
       "name": "unused-call-result",
@@ -11656,20 +11642,6 @@
       "severity": "error"
     },
     {
-      "column": 35,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `setup` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_out_stream` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 37,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
@@ -11677,7 +11649,7 @@
       "severity": "error"
     },
     {
-      "column": 39,
+      "column": 23,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `cleanup` is partially unknown; it contains an implicit `Any`",
@@ -11698,41 +11670,6 @@
       "severity": "error"
     },
     {
-      "column": 31,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `process_frame` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `process_frame` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `write_transport_frame` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `push_frame` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 35,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_write_here` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 30,
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
@@ -11744,104 +11681,6 @@
       "path": "src/hands/voice/microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `run` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "src/hands/voice/microphone.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Future[None]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `setup` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_in_stream` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `start` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 42,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 47,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_forward` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 32,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `push_frame` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `cancel_task` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_stop_forwarding` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `stop` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_stop_forwarding` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `cancel` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_stop_forwarding` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `cleanup` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -11877,20 +11716,6 @@
       "path": "src/hands/voice/microphone.py",
       "name": "unused-parameter",
       "concise_description": "Parameter `status` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `push_error` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "src/hands/voice/microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `push_frame` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -13634,13 +13459,6 @@
       "path": "src/hands/voice/streaming.py",
       "name": "unused-parameter",
       "concise_description": "Parameter `on` is unused",
-      "severity": "error"
-    },
-    {
-      "column": 43,
-      "path": "src/hands/voice/streaming.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
       "severity": "error"
     },
     {
@@ -16192,13 +16010,6 @@
       "severity": "error"
     },
     {
-      "column": 12,
-      "path": "tests/echoes.py",
-      "name": "no-any-return-explicit",
-      "concise_description": "Returning Any from function declared to return \"float\"",
-      "severity": "error"
-    },
-    {
       "column": 17,
       "path": "tests/echoes.py",
       "name": "explicit-any-use",
@@ -16266,76 +16077,6 @@
       "path": "tests/echoes.py",
       "name": "explicit-any-use",
       "concise_description": "The type of `slot` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/echoscore.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `lines` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 73,
-      "path": "tests/echoscore.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 87,
-      "path": "tests/echoscore.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 106,
-      "path": "tests/echoscore.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `line` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 23,
-      "path": "tests/echoscore.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "tests/echoscore.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "tests/echoscore.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `reset` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "tests/echoscore.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "tests/echoscore.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 46,
-      "path": "tests/echoscore.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `astype` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -17158,20 +16899,6 @@
       "severity": "error"
     },
     {
-      "column": 48,
-      "path": "tests/listening.py",
-      "name": "implicit-reexport",
-      "concise_description": "`Samples` is not exported from module `hands.voice.streaming`",
-      "severity": "error"
-    },
-    {
-      "column": 35,
-      "path": "tests/listening.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `zeros` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 14,
       "path": "tests/listening.py",
       "name": "explicit-any",
@@ -17277,13 +17004,6 @@
       "severity": "error"
     },
     {
-      "column": 18,
-      "path": "tests/listening.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
       "column": 17,
       "path": "tests/listening.py",
       "name": "explicit-any-use",
@@ -17292,13 +17012,6 @@
     },
     {
       "column": 22,
-      "path": "tests/listening.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `session` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
       "path": "tests/listening.py",
       "name": "explicit-any-use",
       "concise_description": "The type of attribute `session` is an explicit `Any`",
@@ -43835,13 +43548,6 @@
       "severity": "error"
     },
     {
-      "column": 100,
-      "path": "tests/test_memory.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `sample` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 9,
       "path": "tests/test_memory.py",
       "name": "unused-call-result",
@@ -44091,13 +43797,6 @@
       "path": "tests/test_microphone.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `write_audio_frame` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 58,
-      "path": "tests/test_microphone.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `run` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -64443,13 +64142,6 @@
       "severity": "error"
     },
     {
-      "column": 18,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
       "column": 23,
       "path": "tests/test_streaming.py",
       "name": "partially-unknown-type",
@@ -64548,66 +64240,10 @@
       "severity": "error"
     },
     {
-      "column": 15,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
       "column": 18,
       "path": "tests/test_streaming.py",
       "name": "explicit-any",
       "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
-      "column": 26,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `reset` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 48,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 29,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `reset` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 47,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
       "severity": "error"
     },
     {
@@ -64695,13 +64331,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 24,
       "path": "tests/test_streaming.py",
       "name": "explicit-any-use",
@@ -64779,20 +64408,6 @@
       "severity": "error"
     },
     {
-      "column": 29,
-      "path": "tests/test_streaming.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `concatenate` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 45,
-      "path": "tests/test_streaming.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `concatenate` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 74,
       "path": "tests/test_streaming.py",
       "name": "partially-unknown-type",
@@ -64828,55 +64443,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "tests/test_streaming.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[tuple[Said, ...], Ended]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "tests/test_streaming.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `concatenate` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 31,
-      "path": "tests/test_streaming.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `concatenate` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 11,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `session` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 25,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 5,
       "path": "tests/test_streaming.py",
       "name": "unused-call-result",
@@ -64884,122 +64450,10 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "tests/test_streaming.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `tuple[tuple[Said, ...], Ended]` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "tests/test_streaming.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `concatenate` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 31,
-      "path": "tests/test_streaming.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `concatenate` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 72,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `model` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `session` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `diarization_model` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `state` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 19,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `init_streaming_state` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
       "column": 16,
       "path": "tests/test_streaming.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `concatenate` is partially unknown; it contains an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 21,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `committed` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `frames_processed` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `_` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 12,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of `state` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 26,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `feed` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 83,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of attribute `frames_processed` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 30,
-      "path": "tests/test_streaming.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `zeros` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
@@ -65014,13 +64468,6 @@
       "path": "tests/test_streaming.py",
       "name": "explicit-any-use",
       "concise_description": "The type of attribute `name` is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 5,
-      "path": "tests/test_streaming.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `Ended` and is not used; assign to `_` if this is intentional",
       "severity": "error"
     },
     {
@@ -65052,28 +64499,7 @@
       "severity": "error"
     },
     {
-      "column": 91,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
       "column": 9,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any-use",
-      "concise_description": "The type of this argument is an explicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 87,
-      "path": "tests/test_streaming.py",
-      "name": "explicit-any",
-      "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
-      "column": 57,
       "path": "tests/test_streaming.py",
       "name": "explicit-any-use",
       "concise_description": "The type of this argument is an explicit `Any`",
@@ -75307,45 +74733,10 @@
       "severity": "error"
     },
     {
-      "column": 54,
-      "path": "tests/timeouts.py",
-      "name": "unknown-argument-type",
-      "concise_description": "The type of this argument is unknown",
-      "severity": "error"
-    },
-    {
-      "column": 82,
-      "path": "tests/timeouts.py",
-      "name": "unknown-attribute-access",
-      "concise_description": "The type of attribute `timeout` is unknown; it is inferred as an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "tests/timeouts.py",
-      "name": "unused-call-result",
-      "concise_description": "Result of call expression is of type `((int, FrameType | None) -> Any) | Handlers | int | None` and is not used; assign to `_` if this is intentional",
-      "severity": "error"
-    },
-    {
       "column": 65,
       "path": "tests/timeouts.py",
       "name": "explicit-any",
       "concise_description": "Explicit `Any` is not allowed",
-      "severity": "error"
-    },
-    {
-      "column": 38,
-      "path": "tests/timeouts.py",
-      "name": "unknown-attribute-access",
-      "concise_description": "The type of attribute `timeout` is unknown; it is inferred as an implicit `Any`",
-      "severity": "error"
-    },
-    {
-      "column": 89,
-      "path": "tests/timeouts.py",
-      "name": "partially-unknown-type",
-      "concise_description": "The type of attribute `_replace` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {

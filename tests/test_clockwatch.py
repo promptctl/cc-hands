@@ -8,7 +8,6 @@ scan's."""
 import ast
 import inspect
 import itertools
-import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
@@ -16,6 +15,7 @@ from types import MappingProxyType
 import pytest
 from clockscan import WAITS, Deadline, resolved
 from clockwatch import UNPHASED, Watch, methods, verdict
+from conftest import beside_the_suite
 
 from hands.clock import Clock
 
@@ -81,6 +81,10 @@ def resulted(seconds):
         concurrent.futures.Future().result(seconds)
 
 
+def waited(seconds):
+    concurrent.futures.wait((concurrent.futures.Future(),), seconds)
+
+
 def taken(seconds):
     with contextlib.suppress(queue.Empty):
         SYSTEM.take(queue.Queue(), seconds)
@@ -115,6 +119,7 @@ CALLS = {
     "threading.Thread.join": joined,
     "queue.Queue.get": got,
     "concurrent.futures.Future.result": resulted,
+    "concurrent.futures.wait": waited,
     "hands.clock.SystemClock.sleep": looped(slept),
     "hands.clock.SystemClock.sleep_blocking": lambda seconds: SYSTEM.sleep_blocking(seconds),
     "hands.clock.SystemClock.take": taken,
@@ -147,8 +152,7 @@ def run(
     at: str = "tests",
 ) -> pytest.RunResult:
     """A run of `modules` under tests/, each by its name with the source it holds."""
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(Path(__file__).parent), str(pytester.path)]))
-    _ = pytester.makepyfile(library=LIBRARY)
+    _ = beside_the_suite(pytester, monkeypatch).makepyfile(library=LIBRARY)
     _ = pytester.makepyfile(**{f"tests/{name}": source for name, source in modules.items()})
     _ = pytester.makepyfile(
         **{

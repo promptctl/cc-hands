@@ -8,7 +8,8 @@ from pathlib import Path
 
 import echoes
 import pytest
-from echoscore import TAKES, Line, Take, normal, recorded
+from echoes import Line
+from echoscore import TAKES, Take, normal, recorded
 from listening import LEAD
 
 from hands.virtualclock import VirtualClock

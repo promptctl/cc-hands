@@ -39,7 +39,7 @@ import pyaudio
 import soundfile
 
 from hands.clock import SYSTEM
-from hands.voice.clips import RATE, SLOT, Playhead
+from hands.voice.clips import RATE, SLOT, Playhead, buffer
 from hands.voice.dtln import pretrained
 from hands.voice.echo import EchoCanceller
 from hands.voice.recorder import track
@@ -181,7 +181,7 @@ TAKES = {
 }
 LEAD, TAIL = 1.0, 2.0
 PERSON = "alba"
-BUFFER = 2 * SLOT  # 20 ms, as hands opens both streams
+BUFFER = buffer(RATE)  # as hands opens both streams
 
 
 async def rendering(sayings: list[Saying]) -> list[Rendered]:

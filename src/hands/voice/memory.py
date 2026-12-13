@@ -25,6 +25,7 @@ from hands import footprint
 from hands.clock import Clock
 from hands.sessions.audit import Record
 from hands.sessions.wide import Fact, annotate, begun, unit
+from hands.threads import Serving, Sighting, sighted
 from hands.voice import mlxthread
 from hands.voice.mlxthread import OnMLX
 
@@ -59,9 +60,12 @@ def mlx_held(on: OnMLX) -> Mapping[str, float]:
 class Sampler:
     """The run's memory, sampled as one `memory.sampled` event at a time: the footprint and the MLX work waiting, now, and
     MLX's split, as the MLX thread reads it, or that it did not within SPLIT_SECONDS. A footprint the kernel refuses is on
-    the event as `footprint_error`. A split the thread has yet to answer is the one the next sample waits on, never asked
-    for again, so the sampler keeps one piece of work waiting there at most, however long the thread is held; one the
-    thread answers after its sample gave up is let go of, so every split an event says was read as that sample waited."""
+    the event as `footprint_error`. A piece of MLX work running has run at least since the first sample that saw it
+    running, on this sampler's clock: `mlx_running_seconds`, 0 at that first sample and absent while the thread runs
+    nothing, so a hung piece shows its age within a sample. A split the thread has yet to answer is the one the next sample
+    waits on, never asked for again, so the sampler keeps one piece of work waiting there at most, however long the thread
+    is held; one the thread answers after its sample gave up is let go of, so every split an event says was read as that
+    sample waited."""
 
     def __init__(
         self,
@@ -69,13 +73,15 @@ class Sampler:
         record: Record,
         read: Callable[[], int] = footprint.footprint,
         held: Callable[[OnMLX], Mapping[str, Fact]] = mlx_held,
-        waiting: Callable[[], int] = mlxthread.waiting,
+        serving: Callable[[], Serving] = mlxthread.serving,
     ) -> None:
         self._clock = clock
         self._record = record
         self._read = read
         self._held = held
-        self._waiting = waiting
+        self._serving = serving
+        # The MLX thread as the first sample to see its piece running saw it, and when: None before the first sample.
+        self._seen: Sighting[float] | None = None
         # The split last asked of the MLX thread, until a sample has its answer.
         self._asked: asyncio.Future[Mapping[str, Fact]] | None = None
 
@@ -87,7 +93,14 @@ class Sampler:
 
     async def sample(self) -> None:
         with unit(SAMPLED, self._record, begun(self._clock)):
-            annotate(**footprint.size(footprint.measured(self._read)), mlx_waiting=self._waiting())
+            serving, now = self._serving(), self._clock.now()
+            annotate(**footprint.size(footprint.measured(self._read)), mlx_waiting=serving.waiting)
+            seen = self._seen = sighted(self._seen, serving, now)
+            match serving.running:
+                case True:
+                    annotate(mlx_running_seconds=round(now - seen.at, 3))
+                case False:
+                    pass
             if self._asked is not None and self._asked.done():
                 # Answered after the sample that asked for it gave up: its split is old, so it is dropped and asked for
                 # again, and a failure in it is this sample's.

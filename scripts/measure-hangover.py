@@ -90,7 +90,7 @@ def measured(hangover: int, meetings: list[list[tuple[tuple[str, ...], dict[str,
             mlxthread.call(pair.reset)
             run = Live(pair)
             for words, clip in clips:
-                total += scored(words, run.spoken(clip[shape])[1])
+                total += scored(words, run.spoken(clip[shape]).ended)
         print(
             f"{shape} HANGOVER_CHUNKS {hangover}: {total['clips']} clips; last word right {total['last']}; insertions past the last word {total['insertions']}, "
             f"deletions from the end {total['deletions']}, given to anyone else {total['others']}; WER {total['errors'] / total['words']:.3f}",

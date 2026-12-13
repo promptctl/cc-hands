@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from typing import cast, override
 
 import clockwatch
+import drain
 import huggingface_hub.constants
 import mlx.core as mx
 import mlx_whisper
@@ -65,7 +66,7 @@ from hands.sessions.registry import unread as reads_no_panes
 from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
 from hands.virtualclock import VirtualClock
-from hands.voice import dtln, streaming, transcription
+from hands.voice import dtln, memory, mlxthread, streaming, transcription
 from hands.voice.deskdriver import WakeWordDetector
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.mlxthread import OnMLX
@@ -317,7 +318,7 @@ async def consuming(
 
 
 @pytest.fixture
-def errors() -> Iterator[list[str]]:
+def errors(request: pytest.FixtureRequest) -> Iterator[list[str]]:
     """[LAW:no-silent-failure] every error hands logs while a test that uses it runs: one the test does not take (`taken`)
     fails it, so work that broke where the test did not look is never a pass. A module uses it for each of its tests by
     `pytestmark`, which sets it up before the test's own fixtures, so it hears what their teardowns log too; an autouse
@@ -326,9 +327,20 @@ def errors() -> Iterator[list[str]]:
     sink = logger.add(lambda message: said.append(message.record["message"]), level="ERROR", filter="hands")
     try:
         yield said
+        # [LAW:no-ambient-temporal-coupling] what the test's work comes to is heard once that work has ended: the work it
+        # left on the serial threads, drained here, before the verdict (tests/drain.py). pytest types `node` as unknown on
+        # a fixture request, whatever the fixture's scope.
+        drain.drain(cast(pytest.Item, request.node))
         assert said == [], f"logged and never asserted: {said}"
     finally:
         logger.remove(sink)
+
+
+def beside_the_suite(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.Pytester:
+    """`pytester`, whose runs in a process of their own import this suite's modules by name, its plugins among them, and
+    the modules it makes."""
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(Path(__file__).parent), str(pytester.path)]))
+    return pytester
 
 
 @contextmanager
@@ -556,14 +568,14 @@ class Pairs:
     outgrows CI's VMs, whose GPU then times out loading the next. Each module loads its pair through `fetched`, as a run
     does."""
 
-    _loaded: list[weakref.ref[streaming.Session]] = field(default_factory=list[weakref.ref[streaming.Session]])
+    _loaded: list[weakref.ref[streaming.Paired]] = field(default_factory=list[weakref.ref[streaming.Paired]])
 
-    def fetched(self, hangover_chunks: int) -> Callable[[OnMLX], streaming.Session]:
+    def fetched(self, hangover_chunks: int) -> Callable[[OnMLX], streaming.Paired]:
         """The real pair with `hangover_chunks`, fetched now: what loads it on the MLX thread, once no pair loaded before is held."""
         load = _FETCHED(hangover_chunks)
         return lambda on: self._loaded_from(lambda: load(on))
 
-    def _loaded_from(self, load: Callable[[], streaming.Session]) -> streaming.Session:
+    def _loaded_from(self, load: Callable[[], streaming.Paired]) -> streaming.Paired:
         """The pair `load` gives, once no pair loaded before is held any more."""
         # pytest keeps a failed test's exception, and with it the frames that held its pair, until the next test's call,
         # which a pair loaded in that test's setup comes before: its own frames, and those of every exception it chains
@@ -720,7 +732,12 @@ def hook_argv(event: str) -> list[str]:
 def pytest_configure(config: pytest.Config) -> None:
     """[LAW:single-enforcer] SYSTEM_PATH holds what it is said to, proven once before any test gives it to a child: a
     machine whose system directories break it stops the suite, naming what they hold. And pytest's cache is there for
-    the run to fetch into, and a fixture shared by many tests counts against none of their timeouts (tests/timeouts.py)."""
+    the run to fetch into, and a fixture shared by many tests counts against none of their timeouts (tests/timeouts.py),
+    and the work a test gives the process's serial threads ends inside that test (tests/drain.py).
+
+    [LAW:one-source-of-truth] MLX runs here as a run runs it: its cache of freed buffers bounded as `hands run` bounds it
+    as it starts (src/hands/daemon/cli.py), before any test's MLX work, so no test's bound turns on which module ran first.
+    Unbounded, the real pair's cache grew past a CI runner's memory over the takes (promptctl-testing-px1f.bno)."""
     if not config.pluginmanager.has_plugin("timeout"):
         raise pytest.UsageError(
             "pytest-timeout bounds every test the suite runs, and it is off: --timeout=0 lifts the bound"
@@ -728,6 +745,7 @@ def pytest_configure(config: pytest.Config) -> None:
     if config.getoption("layer", None) == "audit":
         config.option.timeout = AUDIT_TIMEOUT
     config.pluginmanager.register(timeouts, "timeouts")
+    config.pluginmanager.register(drain, "drain")
     # The cost file prices the unit layer's tests and no others', so the unit layer is what the plugin cuts, and `make check` is a cut of 1 of 1 through it: a cost file it never read would be one only CI's jobs find broken.
     if config.getoption("layer", None) == "unit":
         config.pluginmanager.register(
@@ -758,6 +776,7 @@ def pytest_configure(config: pytest.Config) -> None:
             raise pytest.UsageError(
                 f"{python} is Python {version}, new enough for hands, on SYSTEM_PATH, which the tests give children as a PATH with no such Python"
             )
+    mlxthread.call(memory.limit_cache)
 
 
 # The names a test takes from the machine as they are: macOS's per-user temporary directory, and CI's word that the run

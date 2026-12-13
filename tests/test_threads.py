@@ -7,10 +7,11 @@ from contextlib import aclosing
 from typing import override
 
 import pytest
+from breakoff import BrokenOff, broken_off_in_its_wait
 from conftest import logged, settled, taken
 
 from hands.sessions.audit import Logged
-from hands.threads import SerialThread, ThreadsafeQueue, settles_off_loop, tell
+from hands.threads import SerialThread, Serving, ThreadsafeQueue, serial_threads, settles_off_loop, tell
 
 
 def named(name: str) -> list[threading.Thread]:
@@ -42,11 +43,11 @@ async def test_work_given_to_a_closed_thread_is_refused_rather_than_never_run() 
         serial.give(lambda: None)
 
 
-async def test_a_second_close_returns_at_once() -> None:
+async def test_a_second_close_returns_at_once_and_leaves_the_thread_idle() -> None:
     serial = SerialThread("closed twice")
     await serial.close()
     await serial.close()
-    assert named("closed twice") == []
+    assert (named("closed twice"), serial.idle()) == ([], True)
 
 
 def test_a_call_is_answered_once_everything_given_before_it_has_run() -> None:
@@ -67,6 +68,103 @@ def test_work_that_raises_raises_on_the_thread_that_called_for_it_and_the_thread
     assert serial.call(lambda: "after") == "after"
 
 
+def test_a_call_broken_off_before_its_work_begins_never_runs_it_and_the_work_behind_it_does() -> None:
+    serial, let_go, ran = SerialThread("broken off waiting"), threading.Event(), list[str]()
+
+    try:
+        with broken_off_in_its_wait() as break_off:
+
+            def held() -> None:
+                # At the front of the line until the call behind it is broken off in its wait.
+                break_off()
+                _ = let_go.wait()
+
+            serial.give(held)
+            with pytest.raises(BrokenOff):
+                serial.call(lambda: ran.append("broken off"))
+    finally:
+        let_go.set()
+    serial.call(lambda: ran.append("behind"))
+    assert ran == ["behind"]
+
+
+def test_a_call_broken_off_while_its_work_runs_lets_it_finish_and_says_the_failure_nobody_reads(
+    errors: list[str],
+) -> None:
+    serial, let_go = SerialThread("broken off running"), threading.Event()
+
+    with broken_off_in_its_wait() as break_off:
+
+        def fails() -> None:
+            break_off()
+            _ = let_go.wait()
+            raise ValueError("no weights")
+
+        with pytest.raises(BrokenOff):
+            serial.call(fails)
+    let_go.set()
+    serial.drain()
+    assert taken(errors) == ["work on broken off running failed with nothing waiting for its outcome"]
+
+
+def test_an_executors_future_cancelled_once_its_work_runs_says_the_failure_nobody_reads(errors: list[str]) -> None:
+    # As asyncio cancels one when the task awaiting `run_in_executor` is cancelled: Pipecat's Smart Turn verdicts.
+    serial, running, let_go = SerialThread("executor"), threading.Event(), threading.Event()
+
+    def fails() -> None:
+        running.set()
+        let_go.wait()
+        raise ValueError("no weights")
+
+    submitted = serial.submit(fails)
+    running.wait()
+    assert not submitted.cancel()
+    let_go.set()
+    serial.drain()
+    assert taken(errors) == ["work on executor failed with nothing waiting for its outcome"]
+
+
+def test_a_serial_thread_says_how_many_pieces_it_has_begun_whether_the_last_runs_and_how_many_wait() -> None:
+    serial, running, let_go = SerialThread("serving"), threading.Event(), threading.Event()
+    assert serial.serving() == Serving(0, False, 0)
+
+    def held() -> None:
+        running.set()
+        let_go.wait()
+
+    serial.give(held)
+    try:
+        running.wait()
+        serial.give(lambda: None)
+        assert serial.serving() == Serving(1, True, 1)
+    finally:
+        let_go.set()
+    # A piece runs until its waiter is told, so a drained line runs none.
+    serial.drain()
+    assert serial.serving() == Serving(2, False, 0)
+
+
+def test_work_given_with_nothing_waiting_that_fails_is_said_and_the_thread_runs_on(errors: list[str]) -> None:
+    serial = SerialThread("given")
+
+    def fails() -> None:
+        raise ValueError("no weights")
+
+    serial.give(fails)
+    assert serial.call(lambda: "after") == "after"
+    assert taken(errors) == ["work on given failed with nothing waiting for its outcome"]
+
+
+def test_every_serial_thread_alive_is_found_by_its_threads_and_a_drained_one_has_run_all_it_was_given() -> None:
+    serial, let_go = SerialThread("found"), threading.Event()
+    _ = serial.submit(let_go.wait)
+    serial.give(lambda: None)
+    assert (serial in serial_threads(), serial.idle()) == (True, False)
+    let_go.set()
+    serial.drain()
+    assert (serial.idle(), serial.serving()) == (True, Serving(2, False, 0))
+
+
 def test_work_that_calls_for_more_work_on_its_own_thread_is_refused_rather_than_waiting_for_ever() -> None:
     serial = SerialThread("itself")
     with pytest.raises(RuntimeError, match="work on itself called for more work on itself"):
@@ -85,11 +183,11 @@ def test_the_work_waiting_is_what_was_given_behind_the_work_running() -> None:
         running.wait()
         serial.give(lambda: None)
         serial.give(lambda: None)
-        assert serial.waiting == 2
+        assert serial.serving().waiting == 2
     finally:
         let_go.set()
     serial.call(lambda: None)
-    assert serial.waiting == 0
+    assert serial.serving().waiting == 0
 
 
 def test_work_submitted_and_cancelled_before_its_turn_never_runs_and_the_work_behind_it_does() -> None:
@@ -132,7 +230,7 @@ async def test_work_that_fails_once_nobody_waits_for_it_says_so(errors: list[str
     let_go.set()
     # What is given after it settles after it, so its failure has been said by then.
     await serial.settles(lambda: None)
-    assert taken(errors) == ["work on abandoned failed after its waiter had gone"]
+    assert taken(errors) == ["work on abandoned failed with nothing waiting for its outcome"]
 
 
 async def test_what_threads_put_is_consumed_on_the_loop_in_the_order_put_before_the_consumer_began_and_after() -> None:

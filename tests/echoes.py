@@ -18,14 +18,18 @@ two long sentences of hands' with no one speaking, and hands_then_a_person_alone
 the desk with the speaker up. Each .json also names the voice of each of hands' sentences."""
 
 import json
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 from speech import audio
 
 from hands.sessions.wide import begun
 from hands.virtualclock import VirtualClock
-from hands.voice.clips import RATE, SLOT, Playhead, Reference, ReferenceFrames, Sound, Synthesis
+from hands.voice.clips import RATE, SLOT, Playhead, Reference, ReferenceFrames, Sound, Synthesis, buffer
 from hands.voice.dtln import Stages
 from hands.voice.echo import EchoCanceller
 
@@ -80,9 +84,49 @@ PERSON_ALONE = Path(__file__).parent / "fixtures" / "hands_then_a_person_alone"
 OVER_CANCELLED = ("No, the build is broken.", "Say the next step again.")
 
 
+@dataclass(frozen=True)
+class Line:
+    """A line the person said, `text` as the TTS was given it, from `start` seconds into the take."""
+
+    text: str
+    start: float
+
+
+def person(fixture: Path) -> tuple[Line, ...]:
+    """The person's lines in the take of scripts/record-double-talk.py at `fixture`, in the order said: read from its
+    .json alone, so a test parametrized on them decodes no audio as it is collected. [LAW:parse-dont-validate] a line that
+    is not a text and a start is refused here, where the take is read."""
+    read: object = json.loads(fixture.with_suffix(".json").read_text())
+    match _mapping(read):
+        case {"other": [*lines]}:
+            return tuple(map(_line, lines))
+        case _:
+            raise ValueError(f"{fixture.name}.json holds no list of the person's lines under 'other'")
+
+
+def _line(read: object) -> Line:
+    match _mapping(read):
+        # A bool is an int to Python, and no start in seconds.
+        case {"text": str(text), "start": float(start) | int(start)} if not isinstance(start, bool):
+            return Line(text, float(start))
+        case _:
+            raise ValueError(f"a person's line is a text and a start in seconds, not {read!r}")
+
+
+def _mapping(read: object) -> Mapping[str, object]:
+    # A mapping pattern checks its subject is a mapping as it matches: this only names the type it checks for, which
+    # pyrefly cannot match an `object` against.
+    return cast(Mapping[str, object], read)
+
+
+def onset(lines: Iterable[Line]) -> float:
+    """[LAW:one-source-of-truth] when the person first speaks, in seconds: infinity where they never do."""
+    return min((line.start for line in lines), default=float("inf"))
+
+
 def double_talk_onset(fixture: Path) -> float:
     """When the second voice first speaks on a take of scripts/record-double-talk.py, in seconds."""
-    return json.loads(fixture.with_suffix(".json").read_text())["other"][0]["start"]
+    return onset(person(fixture))
 
 
 def take(fixture: Path) -> tuple[np.ndarray, np.ndarray, tuple[tuple[Playhead, ...], ...]]:
@@ -104,16 +148,17 @@ def replayed(
     stages: Stages, capture: np.ndarray, reference: np.ndarray, playheads: tuple[tuple[Playhead, ...], ...]
 ) -> Sound:
     """The microphone `capture` again through a fresh echo canceller on the model's `stages`, told the
-    speaker's `reference` with its `playheads` 20 ms at a time ahead of each 20 ms heard, as the desk's two devices give
-    them."""
+    speaker's `reference` with its `playheads` a microphone buffer at a time ahead of each buffer heard, as the desk's two
+    devices give them."""
     canceller, audio, references = EchoCanceller(stages), bytearray(), list[Reference | None]()
-    buffers = min(len(capture), len(reference)) // (2 * SLOT)
-    for buffer in range(buffers):
-        at = slice(2 * SLOT * buffer, 2 * SLOT * (buffer + 1))
-        canceller.add_reference(
-            reference[at].tobytes(), RATE, 1, tuple(dict.fromkeys(playheads[2 * buffer] + playheads[2 * buffer + 1]))
-        )
+    # [LAW:one-source-of-truth] the microphone's buffer, and the 10 ms slots of playheads it spans.
+    size = buffer(RATE)
+    slots, buffers = size // SLOT, min(len(capture), len(reference)) // size
+    for each in range(buffers):
+        at = slice(size * each, size * (each + 1))
+        playing = chain.from_iterable(playheads[slots * each : slots * (each + 1)])
+        canceller.add_reference(reference[at].tobytes(), RATE, 1, tuple(dict.fromkeys(playing)))
         cancelled = canceller.cancel(capture[at].tobytes(), RATE, 1)
         audio += cancelled.audio
         references += cancelled.reference
-    return Sound(bytes(audio), capture[: 2 * SLOT * buffers].tobytes(), tuple(references))
+    return Sound(bytes(audio), capture[: size * buffers].tobytes(), tuple(references))
