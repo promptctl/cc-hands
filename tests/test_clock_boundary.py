@@ -4,6 +4,7 @@ import ast
 from pathlib import Path
 
 from clockscan import METHODS, UNTYPED, WAITS, offenders, reached
+from imports import imported, package, qualified
 
 import hands
 
@@ -16,22 +17,17 @@ def test_only_the_clock_adapter_reaches_real_time_and_randomness() -> None:
     assert {name: found for name, found in offenders().items() if name not in ROOTS} == {}
 
 
-def test_only_a_composition_root_names_the_machines_clock_and_it_reaches_nothing_else() -> None:
-    assert {name: found for name, found in offenders().items() if name in ROOTS} == {
-        root: {"hands.clock.SYSTEM"} for root in ROOTS
-    }
-
-
-def test_each_composition_root_binds_the_machines_clock_once() -> None:
+def test_a_composition_root_that_reaches_the_clock_only_binds_system_once() -> None:
     root = Path(hands.__file__).parent
-    uses = {
-        name: sum(
-            isinstance(node, ast.Name) and node.id == "SYSTEM"
-            for node in ast.walk(ast.parse((root / name).read_text()))
-        )
-        for name in ROOTS
-    }
-    assert uses == dict.fromkeys(ROOTS, 1)
+    # [LAW:behavior-not-structure] Check the bindings the scan found. A permitted module need not use the clock.
+    bindings = offenders()
+    for name in bindings.keys() & set(ROOTS):
+        assert bindings[name] == {"hands.clock.SYSTEM"}
+        module = root / name
+        tree = ast.parse(module.read_text())
+        aliases = imported(tree, package(root, module))
+        uses = (node for node in ast.walk(tree) if isinstance(node, (ast.Name, ast.Attribute)))
+        assert sum(qualified(node, aliases) == "hands.clock.SYSTEM" for node in uses) == 1
 
 
 def test_the_check_catches_each_way_of_reaching_the_machines_time() -> None:

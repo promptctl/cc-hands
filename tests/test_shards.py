@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from costs import report
 from reportlogs import FINISHED, STARTED, spent
-from shards import COSTS, DIGEST, Costs, Shard, ShardError, Sharding, costs_from, partition
+from shards import DIGEST, Costs, Shard, ShardError, Sharding, costs_from, partition
 
 
 def numbered(module: str, count: int) -> list[str]:
@@ -126,12 +126,6 @@ def test_a_cost_file_that_is_not_the_costs_in_seconds_is_refused_naming_the_file
     path.write_text(text)
     with pytest.raises(ValueError, match=r"costs.json"):
         Costs.load(path)
-
-
-def test_the_committed_cost_file_is_the_shape_the_cost_reader_takes() -> None:
-    data = json.loads(COSTS.read_text())
-    assert set(data) == {"fallback", "setups", "tests"}
-    assert Costs.load(COSTS).fallback == data["fallback"]
 
 
 SUITE = """

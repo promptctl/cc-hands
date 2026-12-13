@@ -708,25 +708,12 @@ PLUGIN = Path(__file__).resolve().parent.parent / "plugin"
 # of the hands under test; and no Claude Code, so a child that looks for claude runs none, not the developer's logged-in one.
 SYSTEM_PATH = "/usr/bin:/bin"
 
-# The PATH Claude Code runs the plugin's commands on, as it is where hands is installed: the console scripts of the hands
-# under test (`hands-attention`, `hands`) beside the system's own directories.
-PLUGIN_PATH = f"{Path(sys.executable).parent}:{SYSTEM_PATH}"
-
 
 def hook_argv(event: str) -> list[str]:
     """The command a hook of the plugin runs for this event, as Claude Code spawns it: exec form, with no shell."""
     [group] = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"][event]
     [hook] = group["hooks"]
     return [hook["command"], *hook["args"]]
-
-
-def skill_command(skill: str, *arguments: str) -> str:
-    """The command a skill of the plugin runs, as Claude Code runs its `!` line: through a shell, with $ARGUMENTS the
-    arguments given."""
-    [line] = [
-        each for each in (PLUGIN / "skills" / skill / "SKILL.md").read_text().splitlines() if each.startswith("!`")
-    ]
-    return line.removeprefix("!`").removesuffix("`").replace("$ARGUMENTS", " ".join(arguments))
 
 
 def pytest_configure(config: pytest.Config) -> None:

@@ -635,9 +635,9 @@ installs or runs is needed, and the script's parent is the claude process. The a
 skill runs `hands-attention`, a console script hands installs beside `hands`, whose
 shebang is the interpreter hands was installed with. Installing the plugin installs the
 hooks; disabling or uninstalling it removes them, and no settings file is edited by hands.
-`hooks.json` and the script are generated from `hookconfig` (`python -m
-hands.sessions.hookconfig plugin`), and a test fails when either checked-in file differs
-from what `hookconfig` renders. The plugin and the installed hands meet at the spool's
+After changing `hookconfig`, run `python -m hands.sessions.hookconfig plugin` to
+regenerate `hooks.json` and the script. Include both outputs in the same change.
+The plugin and the installed hands meet at the spool's
 format, which the script is rendered from (`hands.sessions.spool`), at `hands-attention`
 and `hands restart`, and at the events `hooks.json` subscribes: a plugin older than the
 hands misses the hooks added since, until it is updated.

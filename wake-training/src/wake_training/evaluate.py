@@ -12,8 +12,7 @@ from openwakeword.model import Model
 
 from wake_training.stage import Fact
 
-# hands.voice.wakeword.THRESHOLD: the score at which hands takes the wake word as said. This package does not import hands;
-# hands' tests/test_wake.py holds the copy to it.
+# Training runs independently of Hands. Keep this score in sync with hands.voice.wakeword.THRESHOLD.
 THRESHOLD = 0.5
 # openWakeWord makes one feature frame of each 80 ms of audio.
 FRAME_SECONDS = 0.08

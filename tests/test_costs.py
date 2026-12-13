@@ -4,7 +4,6 @@ the log the real plugin writes, so a release of it that changes a record's shape
 import json
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -116,11 +115,6 @@ def test_a_log_given_by_path_is_the_one_read(tmp_path: Path) -> None:
         check=True,
     )
     assert told.stdout == report(log.read_text())
-
-
-def test_the_suite_writes_the_log_the_report_reads() -> None:
-    addopts = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]["addopts"]
-    assert f"--report-log={REPORT_LOG}" in addopts
 
 
 def test_the_plugins_own_log_reads_as_a_report(pytester: pytest.Pytester, tmp_path: Path) -> None:

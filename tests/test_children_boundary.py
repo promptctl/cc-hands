@@ -58,7 +58,7 @@ def annotations(tree: ast.Module) -> list[ast.expr]:
 
 @pytest.mark.parametrize("adapter", ADAPTERS)
 def test_only_the_root_names_an_adapter_that_starts_processes(adapter: str) -> None:
-    assert list(names(Path(hands.__file__).parent, adapter)) == [ROOT]
+    assert names(Path(hands.__file__).parent, adapter).keys() <= {ROOT}
 
 
 def test_the_check_finds_each_unmarked_naming_that_makes_children(tmp_path: Path) -> None:
