@@ -17620,7 +17620,21 @@
       "severity": "error"
     },
     {
+      "column": 28,
+      "path": "tests/phonehearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `until` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 37,
+      "path": "tests/phonehearing.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 31,
       "path": "tests/phonehearing.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",

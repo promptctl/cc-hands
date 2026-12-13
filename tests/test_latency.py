@@ -198,7 +198,7 @@ PRESSED = Clip(2, "phone push-to-talk", WOKEN.call)
     ],
     ids=["both-released-first", "pressed-past-the-wakes-transcription", "one-after-the-other"],
 )
-def test_a_callers_wordless_clips_open_together_are_told_no_words_once_under_the_last_released(
+def test_each_group_of_a_callers_wordless_clips_open_together_is_told_no_words_once_under_its_last_released(
     frames: tuple[Frame, ...], told: list[ClipMilestone]
 ) -> None:
     seen = Observed()
