@@ -220,7 +220,8 @@ async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_
         assert hands.gate.gate.opened == PHONE_WAKE
         await hands.until(lambda: bool(opened(heard)))
         [(clip, before)] = opened(heard)
-        assert clip == Clip(1, PHONE_WAKE)
+        # The clip carries the call hands is at, the one that woke it, which its reply goes back to.
+        assert clip == Clip(1, PHONE_WAKE, hands.gate.gate.phone_call)
         assert any(before.cancelled)
         await expect(page.locator("#state")).to_have_text("Listening…")
         assert all(each.get("kind") != "silence" for each in (await sent(page))[wake + 1 :])
@@ -235,7 +236,10 @@ async def test_with_the_wake_word_on_nothing_leaves_the_phone_until_the_word_is_
         await speak(page, spoken(PHRASE))
         await until_sent(page, "wake", 2)
         await hands.until(lambda: len(opened(heard)) == 2)
-        assert [clip for clip, _ in opened(heard)] == [Clip(1, PHONE_WAKE), Clip(2, PHONE_WAKE)]
+        assert [clip for clip, _ in opened(heard)] == [
+            Clip(1, PHONE_WAKE, hands.gate.gate.phone_call),
+            Clip(2, PHONE_WAKE, hands.gate.gate.phone_call),
+        ]
 
 
 async def test_a_browser_that_never_opened_the_page_has_the_wake_word_on_and_the_line_says_so_once_the_detector_is_ready(
