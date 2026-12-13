@@ -3494,6 +3494,7 @@ async def test_a_clear_at_the_brains_keyboard_moves_it_and_the_next_start_resume
 
 
 @pytest.mark.outside
+# [LAW:escape-local-minima] exception: renewed once, from 2026-12-13, under promptctl-testing-fxnj.c5f; the marker is gone by 2026-12-20.
 @pytest.mark.quarantined("promptctl-testing-c3u.peh", until="2026-12-20")
 async def test_a_launch_whose_claude_code_posts_no_start_fails_naming_it(
     tmp_path: Path, fake_claude: Path, fritter: Path, monkeypatch: pytest.MonkeyPatch, watch: Watch
