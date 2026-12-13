@@ -22,19 +22,18 @@ What a score counts, over one take:
 import difflib
 import json
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import cast
 
 import echoes
 import numpy as np
 from listening import Live, tapped
 
-from hands.voice import mlxthread
-from hands.voice.clips import RATE, SLOT, Playhead, decoded
+from hands.voice.clips import RATE, SLOT, Playhead, Samples, decoded
 from hands.voice.dtln import pretrained
-from hands.voice.streaming import CHUNK, MEL_HOP, Said
+from hands.voice.streaming import CHUNK, MEL_HOP, Paired, Said
 
 # How late the pair dates a word, at most: the chunk the encoder was pushed. A word spoken at t is dated in [t, t + LATE].
 LATE = CHUNK * MEL_HOP / RATE
@@ -80,36 +79,65 @@ class Take:
 def recorded(fixture: Path) -> Take:
     """The take of scripts/record-double-talk.py at `fixture`, as it was recorded."""
     capture, reference, playheads = echoes.take(fixture)
-    lines = json.loads(fixture.with_suffix(".json").read_text())["other"]
-    return Take(fixture.name, capture, reference, playheads, tuple(Line(line["text"], line["start"]) for line in lines))
+    return Take(fixture.name, capture, reference, playheads, person(fixture))
 
 
-# The takes recorded so far, each with hands out of the speaker as at the desk and out of none as in headphones.
-TAKES = (
+def person(fixture: Path) -> tuple[Line, ...]:
+    """The person's lines in the take at `fixture`, in the order said: read from its .json alone, so a test parametrized
+    on them decodes no audio as it is collected. [LAW:parse-dont-validate] a line that is not a text and a start is refused
+    here, where the take is read."""
+    read: object = json.loads(fixture.with_suffix(".json").read_text())
+    match _mapping(read):
+        case {"other": [*lines]}:
+            return tuple(map(_line, lines))
+        case _:
+            raise ValueError(f"{fixture.name}.json holds no list of the person's lines under 'other'")
+
+
+def _line(read: object) -> Line:
+    match _mapping(read):
+        case {"text": str(text), "start": float(start) | int(start)}:
+            return Line(text, float(start))
+        case _:
+            raise ValueError(f"a person's line is a text and a start in seconds, not {read!r}")
+
+
+def _mapping(read: object) -> Mapping[str, object]:
+    # A mapping pattern checks its subject is a mapping as it matches: this only names the type it checks for, which
+    # pyrefly cannot match an `object` against.
+    return cast(Mapping[str, object], read)
+
+
+# The takes recorded so far: hands out of the speaker, as at the desk, where the raw microphone hears hands' own words, and
+# out of none, as in headphones, where it hears none of them.
+SPEAKER = (
     echoes.CANCELLED,
-    echoes.NO_ECHO,
     echoes.OPENING,
-    echoes.NO_ECHO_OPENING,
     echoes.SAME_WORDS,
-    echoes.NO_ECHO_SAME_WORDS,
     echoes.SHORT_WORDS,
-    echoes.NO_ECHO_SHORT_WORDS,
     echoes.TWO_VOICES,
-    echoes.NO_ECHO_TWO_VOICES,
     echoes.LONG_AND_SLOW,
     echoes.PERSON_ALONE,
 )
+HEADPHONES = (
+    echoes.NO_ECHO,
+    echoes.NO_ECHO_OPENING,
+    echoes.NO_ECHO_SAME_WORDS,
+    echoes.NO_ECHO_SHORT_WORDS,
+    echoes.NO_ECHO_TWO_VOICES,
+)
+TAKES = (*SPEAKER, *HEADPHONES)
 
 # A chain: what the recognizer hears of a take, as mono samples in [-1, 1) from the take's start.
-type Chain = Callable[[Take], np.ndarray]
+type Chain = Callable[[Take], Samples]
 
 
-def desk(take: Take) -> np.ndarray:
+def desk(take: Take) -> Samples:
     """hands' own canceller (hands.voice.echo), as the desk runs it."""
     return decoded(echoes.replayed(pretrained().stages(), take.capture, take.reference, take.playheads).cancelled)
 
 
-def raw(take: Take) -> np.ndarray:
+def raw(take: Take) -> Samples:
     """No canceller: the microphone as it captured, the control a chain's leak is read against."""
     return decoded(take.capture.tobytes())
 
@@ -152,21 +180,14 @@ def words_of(tokens: Iterable[tuple[int, float, str]], closing: Iterable[Said], 
     )
 
 
-def heard_words(pair: Any, samples: np.ndarray) -> tuple[Word, ...]:
-    """What the pair, restarted, decodes from `samples` fed as one clip, as hands' listener feeds a clip, each word dated.
-    The words decoded as the clip closed follow every token the session dated, so none is dated before the last of them."""
-    mlxthread.call(pair.reset)
+def heard_words(pair: Paired, samples: Samples) -> tuple[Word, ...]:
+    """What the pair, restarted, decodes from `samples` fed as one clip, as hands' listener feeds a clip, each word dated
+    from the clip's start: the tap restarts the pair as it goes on (`listening.tapped`), so no date carries an offset. The
+    words decoded as the clip closed follow every token the session dated, so none is dated before the last of them."""
     with tapped(pair) as tap:
-        _, ended = Live(pair).spoken(samples.astype(np.float32))
+        ended = Live(pair).spoken(samples).ended
     closed_at = max((start for _, start, _ in tap.tokens), default=ended.seconds)
-    heard = words_of(tap.tokens, ended.closed.words, closed_at)
-    # [LAW:no-silent-failure] a word dated past the clip's own length means the pair was not restarted: every date, and
-    # every verdict that rests on one, would be off by the length of what it heard before.
-    if heard and heard[-1].start > ended.seconds + LATE:
-        raise ValueError(
-            f"a word dated {heard[-1].start:.2f} s in a clip of {ended.seconds:.2f} s: the pair did not restart"
-        )
-    return heard
+    return words_of(tap.tokens, ended.closed.words, closed_at)
 
 
 @dataclass(frozen=True)

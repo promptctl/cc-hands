@@ -93,7 +93,10 @@ def test_a_test_whose_mlx_work_outlives_its_bound_fails_alone_saying_what_ran_an
     ran = run(suite, "-p", "drain", "--junitxml=report.xml", "test_left_running.py")
     ran.assert_outcomes(failed=1, passed=1)
     ran.stdout.fnmatch_lines(
-        ["*test_whose_mlx_work_outlives_its_bound timed out:", "serial thread MLX: piece * running since its call began*"]
+        [
+            "*test_whose_mlx_work_outlives_its_bound timed out:",
+            "serial thread MLX: piece * running since its call began*",
+        ]
     )
     report = (suite.path / "report.xml").read_text()
     assert (drain.DRAINED in report, "MLX" in report) == (True, True)
@@ -111,6 +114,8 @@ def test_mlx_work_its_tests_teardown_cannot_wait_out_stops_the_run_there_once(su
     ran = run(suite, "-p", "drain", "test_never_ends.py")
     assert ran.ret == pytest.ExitCode.TESTS_FAILED
     ran.stdout.fnmatch_lines(
-        ["*test_whose_mlx_work_never_ends left work on the serial threads that its teardown's bound could not wait out*"]
+        [
+            "*test_whose_mlx_work_never_ends left work on the serial threads that its teardown's bound could not wait out*"
+        ]
     )
     assert "test_never_begun" not in ran.stdout.str()

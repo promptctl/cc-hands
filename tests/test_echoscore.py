@@ -216,14 +216,14 @@ def test_a_take_whose_samples_and_slots_are_not_one_stretch_is_none() -> None:
 
 
 @pytest.fixture(scope="module")
-def pair() -> streaming.Session:
+def pair() -> streaming.Paired:
     return mlxthread.call(PAIRS.fetched(streaming.HANGOVER_CHUNKS))
 
 
 @pytest.mark.outside
 @pytest.mark.parametrize("fixture", TAKES, ids=lambda fixture: fixture.name)
 def test_the_desks_canceller_lets_none_of_hands_words_through_and_keeps_a_persons_words_on_every_take(
-    fixture: Path, pair: streaming.Session
+    fixture: Path, pair: streaming.Paired
 ) -> None:
     """The epic's numbers, held: over the twelve takes, 0 of hands' words leaked and 1 of 101 of a person's lost. That
     one, "wait" in hands_no_echo_in_two_voices.flac, is lost with no canceller as well (the `raw` chain), the recognizer's own."""

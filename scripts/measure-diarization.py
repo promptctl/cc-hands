@@ -30,7 +30,7 @@ MEETINGS = ("ES2004a", "IS1009a")
 
 def spoken(run: Live, samples: np.ndarray) -> Counter[int]:
     """A clip: how many words each speaker said in it."""
-    return Counter({said.speaker: len(said.text.split()) for said in run.spoken(samples)[1].words})
+    return Counter({said.speaker: len(said.text.split()) for said in run.spoken(samples).ended.words})
 
 
 def pauses(audio: np.ndarray) -> list[tuple[int, int]]:

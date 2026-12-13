@@ -2,17 +2,12 @@
 thread-safe queue: what any thread puts is received on the loop, in the order put."""
 
 import asyncio
-import concurrent.futures
-import signal
-import sys
 import threading
-from collections.abc import Generator
-from contextlib import aclosing, contextmanager
-from types import FrameType
+from contextlib import aclosing
 from typing import override
 
-import clockwatch
 import pytest
+from breakoff import BrokenOff, broken_off_in_its_wait
 from conftest import logged, settled, taken
 
 from hands.sessions.audit import Logged
@@ -73,55 +68,16 @@ def test_work_that_raises_raises_on_the_thread_that_called_for_it_and_the_thread
     assert serial.call(lambda: "after") == "after"
 
 
-class BrokenOff(Exception):
-    """What a signal's handler raised into a wait, as pytest-timeout's raises its failure."""
-
-
-# The frames a wait for a future's result runs through below `Future.result`: threading's own, and the clock watch's.
-WAITING = (threading.__file__, clockwatch.__file__)
-
-
-def waiting_for_an_answer(frame: FrameType | None) -> bool:
-    """Whether a thread whose innermost frame is `frame` is inside a future's wait for its result, there and nowhere
-    further out: pytest's own stack runs through other waits."""
-    while frame is not None and frame.f_code.co_filename in WAITING:
-        frame = frame.f_back
-    return frame is not None and (frame.f_code.co_filename, frame.f_code.co_qualname) == RESULT
-
-
-# Where `Future.result` is defined, by name: the clock watch wraps the method, so its own code is not the frame's.
-RESULT = (sys.modules[concurrent.futures.Future.__module__].__file__, "Future.result")
-
-
-@contextmanager
-def broken_off_in_its_wait() -> Generator[None]:
-    """This thread's next wait for a future's result broken off by a signal whose handler raises, as pytest-timeout's does,
-    sent once the thread is inside that wait: the signal lands at that step, never by a bet on when it gets there."""
-    waiter = threading.main_thread()
-
-    def raised(_signum: int, _frame: FrameType | None) -> None:
-        raise BrokenOff
-
-    def send() -> None:
-        while not waiting_for_an_answer(sys._current_frames().get(waiter.ident or 0)):  # (sys documents it)
-            pass
-        signal.pthread_kill(waiter.ident or 0, signal.SIGUSR1)
-
-    previous = signal.signal(signal.SIGUSR1, raised)
-    sender = threading.Thread(target=send, name="breaks the wait off")
-    try:
-        sender.start()
-        yield
-    finally:
-        sender.join()
-        _ = signal.signal(signal.SIGUSR1, previous)
-
-
 def test_a_call_broken_off_before_its_work_begins_never_runs_it_and_the_work_behind_it_does() -> None:
-    serial, let_go, ran = SerialThread("broken off waiting"), threading.Event(), list[str]()
-    _ = serial.submit(let_go.wait)
+    serial, holding, let_go, ran = SerialThread("broken off waiting"), threading.Event(), threading.Event(), list[str]()
+
+    def held() -> None:
+        holding.set()
+        let_go.wait()
+
+    serial.give(held)
     try:
-        with broken_off_in_its_wait(), pytest.raises(BrokenOff):
+        with broken_off_in_its_wait(holding), pytest.raises(BrokenOff):
             serial.call(lambda: ran.append("broken off"))
     finally:
         let_go.set()
@@ -139,7 +95,7 @@ def test_a_call_broken_off_while_its_work_runs_lets_it_finish_and_says_the_failu
         let_go.wait()
         raise ValueError("no weights")
 
-    with broken_off_in_its_wait(), pytest.raises(BrokenOff):
+    with broken_off_in_its_wait(running), pytest.raises(BrokenOff):
         serial.call(fails)
     let_go.set()
     serial.drain()

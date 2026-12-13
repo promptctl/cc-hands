@@ -419,6 +419,22 @@ def speaker(label: str) -> int:
             raise ValueError(f"the session named a speaker {label!r}, not speaker_<n>")
 
 
+class DiarizerState(Protocol):
+    """Nemotron 3 Diarization's streaming state, as hands reads it: how many encoder frames it has committed."""
+
+    @property
+    def frames_processed(self) -> int: ...
+
+
+class Diarizer(Protocol):
+    """Nemotron 3 Diarization at PRESET, as hands holds it beside the recognizer: its streaming state begun, and fed a
+    run's samples with it. [LAW:types-are-the-program] what hands reads of mlx-audio's untyped model, and no more."""
+
+    def init_streaming_state(self) -> DiarizerState: ...
+
+    def feed(self, samples: Samples, state: DiarizerState, /) -> tuple[object, DiarizerState]: ...
+
+
 @dataclass
 class Paired:
     """The run's session of the pair, mlx-audio's own: given any partition of the run, it holds the samples back until
@@ -426,6 +442,8 @@ class Paired:
     speaker in it."""
 
     session: Any
+    # The session's own diarizer, the one it steps: what hands reads of it, typed.
+    diarizer: Diarizer
     # The frames the diarizer marked a speaker in, since the last feed returned.
     _active: list[Active] = field(default_factory=list[Active])
     # What the session has not been fed yet, all of it short of a step.
@@ -527,7 +545,7 @@ class Paired:
         return Closed(speakers, tuple(last))
 
 
-def diarizer(on: OnMLX, weights: Path) -> Any:
+def diarizer(on: OnMLX, weights: Path) -> Diarizer:
     """Nemotron 3 Diarization at PRESET, from `weights`, the directory `fetched` fetched it into.
 
     [LAW:parse-dont-validate] a diarizer that cuts the run other than `steps` says is refused here, so no hearing is timed
@@ -555,7 +573,8 @@ def diarizer(on: OnMLX, weights: Path) -> Any:
         raise ValueError(
             f"{DIARIZATION} at {PRESET} cuts the run as (rate, mel hop, FFT, step, look-ahead) {cut}; hands times its hearings on {(RATE, MEL_HOP, N_FFT, STEP, AHEAD)}"
         )
-    return model
+    # [LAW:types-are-the-program] mlx-audio's model, typed as what hands reads of it from here on.
+    return cast(Diarizer, model)
 
 
 def fetched(hangover_chunks: int) -> Callable[[OnMLX], Paired]:
@@ -585,8 +604,9 @@ def load(on: OnMLX, recognizer: Path, diarization: Path, hangover_chunks: int) -
         raise ValueError(
             f"{MODEL} frames the run with an FFT of {model.preprocessor_config.n_fft}; hands places a clip's last mel frame on {N_FFT}"
         )
+    stepped = diarizer(on, diarization)
     session = model.create_speaker_streaming_session(
-        diarizer(on, diarization),
+        stepped,
         att_context_size=[model.default_att_context_size[0], LOOKAHEAD],
         # mlx-audio's gating buffer counts the last chunk the speaker was heard in as well as the hangover.
         cache_gating_buffer_size=hangover_chunks + 1,
@@ -595,4 +615,4 @@ def load(on: OnMLX, recognizer: Path, diarization: Path, hangover_chunks: int) -
         raise ValueError(
             f"{MODEL}'s session takes chunks of {session.chunk_mel} mel frames; hands gates speakers in chunks of {CHUNK}"
         )
-    return Paired(session)
+    return Paired(session, stepped)

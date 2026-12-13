@@ -96,7 +96,9 @@ async def test_a_piece_of_mlx_work_seen_running_by_an_earlier_sample_is_said_to_
     clock, kept = VirtualClock(), list[Entry]()
     # The MLX thread's 7th piece running at two samples a minute apart, then its 8th.
     serving = iter([Serving(7, True, 0), Serving(7, True, 1), Serving(8, True, 0), Serving(8, False, 0)])
-    sampler = Sampler(clock, kept.append, read=lambda: 6354 * MEGABYTE, held=lambda _: {}, serving=lambda: next(serving))
+    sampler = Sampler(
+        clock, kept.append, read=lambda: 6354 * MEGABYTE, held=lambda _: {}, serving=lambda: next(serving)
+    )
     for _ in range(4):
         await sampler.sample()
         clock.advance(SAMPLE_SECONDS)

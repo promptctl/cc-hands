@@ -557,14 +557,14 @@ class Pairs:
     outgrows CI's VMs, whose GPU then times out loading the next. Each module loads its pair through `fetched`, as a run
     does."""
 
-    _loaded: list[weakref.ref[streaming.Session]] = field(default_factory=list[weakref.ref[streaming.Session]])
+    _loaded: list[weakref.ref[streaming.Paired]] = field(default_factory=list[weakref.ref[streaming.Paired]])
 
-    def fetched(self, hangover_chunks: int) -> Callable[[OnMLX], streaming.Session]:
+    def fetched(self, hangover_chunks: int) -> Callable[[OnMLX], streaming.Paired]:
         """The real pair with `hangover_chunks`, fetched now: what loads it on the MLX thread, once no pair loaded before is held."""
         load = _FETCHED(hangover_chunks)
         return lambda on: self._loaded_from(lambda: load(on))
 
-    def _loaded_from(self, load: Callable[[], streaming.Session]) -> streaming.Session:
+    def _loaded_from(self, load: Callable[[], streaming.Paired]) -> streaming.Paired:
         """The pair `load` gives, once no pair loaded before is held any more."""
         # pytest keeps a failed test's exception, and with it the frames that held its pair, until the next test's call,
         # which a pair loaded in that test's setup comes before: its own frames, and those of every exception it chains
