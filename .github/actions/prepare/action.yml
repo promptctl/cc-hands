@@ -1,11 +1,21 @@
-# [LAW:one-source-of-truth] the locked environment every job that runs the repository's code starts from: setup's tools, and the
-# versions uv.lock names, which a lock out of step with pyproject fails here. What a job's tests run in beyond it is `testbed`.
+# [LAW:one-source-of-truth] the locked environment every job that runs the repository's code starts from: setup's tools, tmux, and
+# the versions uv.lock names, which a lock out of step with pyproject fails here. What a job's tests run in beyond it is `testbed`.
 name: prepare
-description: The tools (setup) and the locked environment, for a checkout that has its history and tags
+description: The tools (setup, and tmux) and the locked environment, for a checkout that has its history and tags
 runs:
   using: composite
   steps:
     - uses: ./.github/actions/setup
-    - name: Install the locked environment
+    # tmux, which the suite's tests drive, poured while uv syncs, since neither waits on the other: Homebrew pours tmux and its
+    # four dependencies one at a time (13 s), and uv downloads the packages its cache does not keep (15 s, run 49160007811).
+    # [LAW:no-silent-failure] the step ends as the pour did, after what Homebrew said.
+    - name: Install the locked environment, and tmux beside it
       shell: bash
-      run: uv sync --locked
+      run: |
+        brew install tmux > "$RUNNER_TEMP/tmux.log" 2>&1 &
+        tmux=$!
+        uv sync --locked
+        poured=0
+        wait "$tmux" || poured=$?
+        cat "$RUNNER_TEMP/tmux.log"
+        exit "$poured"

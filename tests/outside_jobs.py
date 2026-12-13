@@ -2,18 +2,20 @@
 
 A job pays for its checkout, environment and caches before its tests' step, the restore of the weights its tests load, the start
 of uv and pytest inside the step, the session's fetches and the collection of its own modules, and after the session the stopped
-test's release, the process's exit, the report and the post steps. Its tests' step is bounded in seconds by
-`--session-timeout`, which tests/timeouts.py holds every test's setup and call to, and its teardown to the release past it: a
-test that outgrew its price is stopped there and named, and the report still prints each finished test's seconds, where the
+test's release, the process's exit, the report and the post steps. Its session ends at a moment on the job's own clock (`ends`),
+all its limit leaves after its first step once what follows the session is paid, so the session has whatever the job did not
+spend before it, and tests/timeouts.py holds every test's setup and call to that end, and its teardown to the release past it:
+a test that outgrew its price is stopped there and named, and the report still prints each finished test's seconds, where the
 job's own limit would cancel everything and leave a cancellation to read.
 
 A job collects only the modules it runs: each set of tests that load the same groups of weights is cut along module lines, whole
 modules packed into as few jobs as hold them, and a module too big for one job cut by test across as few jobs as hold it, every
 one of them collecting that module alone.
 
-Every fixed cost is the median the runs docs/testing.md names measured, where it also says which step times each one is, and
-MARGIN covers a runner slower than the median at all of them at once. A test and a module's setup are priced at the most any run
-measured them (tests/shard-costs-outside.json), and SLOWER covers a job whose tests all ran slower than that.
+The plan packs each job's tests into the session a runner slow at everything would leave them. Every fixed cost is the median
+the runs docs/testing.md names measured, where it also says which step times each one is, and MARGIN covers a runner slower than
+the median at all of them at once. A test and a module's setup are priced at the most any run measured them
+(tests/shard-costs-outside.json), and SLOWER covers a job whose tests all ran slower than that.
 
 [LAW:one-source-of-truth] the jobs are planned as the run starts (`--outside-plan`, outside.yml's `plan` job), from the outside
 tests the tree collects and their costs, so the workflow holds no copy of them that could part from the suite.
@@ -40,36 +42,48 @@ from hands.voice.hub import Group
 OUTSIDE_TESTS = pytest.StashKey[dict[str, frozenset[Group]]]()
 # The limit every job is held to, in minutes: a job that does not fit is a slow job to make faster, not a limit to raise.
 LIMIT = 5
-# Seconds on a runner for each second of a fixed cost's median: the slowest job of run 47809739124 paid 1.26 times the medians
-# before its session (1.43 times on a job with no weights, whose fixed costs are smaller: about 40 s past them in either).
+# Seconds on a runner for each second of a fixed cost's median: the slowest job of runs 49155556398 and 49160007811 paid 1.23
+# times the medians before its session.
 MARGIN = 1.25
 # Seconds a job's tests take for each second they are packed at: a job's session ran up to 1.36 times them (run 48012571705,
 # cold), though each test and setup is priced at the most any run measured it.
 SLOWER = 1.4
-# Setting up the job, the checkout, the environment (prepare), the testbed and the small caches: what a job pays before it
+# The runner setting the job up, before its first step reads the job's clock (`--job-started`).
+SETTING_UP = 1.0
+# From the first step, the checkout, the environment (prepare), the testbed and the small caches: what a job pays before it
 # restores weights.
-BEFORE = 55.0
+BEFORE = 66.0
 # What each group's restore adds to that: the cache of a group is as large as its weights.
-RESTORING: Mapping[Group, float] = {"streaming": 51.0, "smart_turn": 2.0, "whisper": 33.0, "voiceprint": 2.0}
-# The step's start to pytest's configuration, where `--session-timeout` starts counting: make, uv, and the imports of the
-# suite's conftest.
-STARTING = 25.0
+RESTORING: Mapping[Group, float] = {"streaming": 38.5, "smart_turn": 1.5, "whisper": 30.0, "voiceprint": 2.0}
+# The step's start to pytest's configuration, where the session's time starts to run: make, uv, and the imports of the suite's
+# conftest.
+STARTING = 24.2
 # Inside the session, before the first test: the session's fetches and the collection of the job's own modules.
-COLLECTING = 5.5
-# After the stopped test's release, when a test runs into the session's bound: pytest's summary, the process's exit, the cost
+COLLECTING = 4.1
+# After the stopped test's release, when a test runs into the session's end: pytest's summary, the process's exit, the cost
 # report, the upload and the post steps.
 EXITING = 25.0
+# The seconds after a job's first step by which its session ends: what LIMIT leaves once the job's setting up and what follows
+# the session are paid at MARGIN, and the release a stopped test's teardown is given past it (tests/timeouts.py), which is a
+# bound and so no slower on a slow runner.
+ENDING = LIMIT * 60 - (SETTING_UP + EXITING) * MARGIN - RELEASE
 
 
 def restoring(held: frozenset[Group]) -> float:
     return sum(RESTORING[group] for group in held)
 
 
+def ends(started: float) -> float:
+    """[LAW:one-source-of-truth] the moment a job's session ends, on the clock its first step read `started` from: ENDING
+    after it. Whatever the job spent before its session, quick or slow, the session has the rest, and a session that ends
+    there leaves the job its teardown, its report and its post steps inside LIMIT."""
+    return started + ENDING
+
+
 def session(held: frozenset[Group]) -> int:
-    """The seconds a job's pytest session is given, `--session-timeout`: what LIMIT leaves once everything the job spends
-    outside the session is paid at MARGIN, and the release a stopped test's teardown is given past it (tests/timeouts.py),
-    which is a bound and so no slower on a slow runner, to the whole second below."""
-    return math.floor(LIMIT * 60 - (BEFORE + restoring(held) + STARTING + EXITING) * MARGIN - RELEASE)
+    """The seconds of session the plan packs a job's tests into: what ENDING leaves once everything the job spends before its
+    session is paid at MARGIN, to the whole second below. A runner quicker than that at them gives the session more (`ends`)."""
+    return math.floor(ENDING - (BEFORE + restoring(held) + STARTING) * MARGIN)
 
 
 def room(held: frozenset[Group]) -> float:
@@ -97,15 +111,14 @@ class Entry:
     shard: Shard
 
     def row(self) -> dict[str, object]:
-        """The job as outside.yml's matrix gives it: the groups comma-joined, `none` for no group, the paths space-joined, its
-        session's seconds, and the cache of the weights it restores, none for a job whose tests load none."""
+        """The job as outside.yml's matrix gives it: the groups comma-joined, `none` for no group, the paths space-joined, and
+        the cache of the weights it restores, none for a job whose tests load none."""
         held = frozenset(self.weights)
         cache = weights(held) if held else None
         return {
             "weights": ",".join(self.weights) or "none",
             "paths": " ".join(self.paths),
             "shard": str(self.shard),
-            "session": session(held),
             "cache_path": None if cache is None else "\n".join(cache.paths),
             "cache_key": None if cache is None else cache.key,
         }

@@ -1,14 +1,31 @@
 """How tests/outside_jobs.py plans outside.yml's jobs from the outside tests and what they cost: every outside test in exactly one
-job, no job's tests past what its session holds, and each job given the cache of the weights its tests load."""
+job, no job's tests past what its session holds, and each job given the cache of the weights its tests load; and where a job's
+session ends, on the job's own clock."""
 
 import json
 from collections import Counter, defaultdict
+from types import SimpleNamespace
 
+import conftest
 import pytest
 from caches import weights
 from costs import module
-from outside_jobs import LIMIT, RESTORING, SLOWER, Entry, filled, github_output, given, planned, room, session, sized
+from outside_jobs import (
+    LIMIT,
+    RESTORING,
+    SLOWER,
+    Entry,
+    ends,
+    filled,
+    github_output,
+    given,
+    planned,
+    room,
+    session,
+    sized,
+)
 from shards import Costs, Shard, partition
+from timeouts import RELEASE
 
 from hands.voice import hub
 from hands.voice.hub import Group
@@ -131,6 +148,59 @@ def test_a_test_is_given_its_price_and_its_modules_setup_at_the_slowest_a_runner
     assert [given(costs, "tests/m.py::t"), given(costs, "tests/n.py::u")] == [15.0 * SLOWER, 3.0 * SLOWER]
 
 
-def test_a_jobs_session_is_what_the_limit_leaves_after_what_it_pays_outside_it() -> None:
-    assert session(frozenset()) > session(frozenset({"whisper"})) > session(frozenset({"streaming", "whisper"})) > 0
-    assert session(frozenset()) < LIMIT * 60
+def test_a_jobs_session_ends_inside_its_limit_with_a_release_after_it_and_is_packed_as_if_its_steps_before_it_ran_slow() -> (
+    None
+):
+    assert ends(0.0) + RELEASE < LIMIT * 60
+    assert (
+        ends(0.0)
+        > session(frozenset())
+        > session(frozenset({"whisper"}))
+        > session(frozenset({"streaming", "whisper"}))
+        > 0
+    )
+
+
+# conftest's end of the session alone, under its own name as conftest holds it, as a plugin of the run beside the options it
+# reads; the suite is synchronous, so no asyncio.
+ENDING_THE_SESSION = SimpleNamespace(
+    pytest_addoption=conftest.pytest_addoption,
+    pytest_configure_ending_the_session=conftest.pytest_configure_ending_the_session,
+)
+
+
+# A job whose first step runs long after any run of this test, so its session is still to end whenever the test runs.
+STARTED = 4e9
+
+
+def test_a_jobs_session_ends_where_its_limit_leaves_it_however_long_its_steps_before_it_took(
+    pytester: pytest.Pytester,
+) -> None:
+    _ = pytester.makepyfile(
+        f"""
+from pytest_timeout import SESSION_EXPIRE_KEY
+
+def test_the_session_ends_where_the_job_leaves_it(request):
+    assert abs(request.config.stash[SESSION_EXPIRE_KEY] - {ends(STARTED)!r}) < 1
+"""
+    )
+    ran = pytester.runpytest_inprocess("-p", "no:asyncio", f"--job-started={STARTED}", plugins=[ENDING_THE_SESSION])
+    ran.assert_outcomes(passed=1)
+
+
+def test_a_job_whose_steps_took_all_its_limit_leaves_its_session_runs_no_test_and_says_so(
+    pytester: pytest.Pytester,
+) -> None:
+    _ = pytester.makepyfile("def test_nothing(): pass")
+    ran = pytester.runpytest_inprocess("-p", "no:asyncio", "--job-started=0", plugins=[ENDING_THE_SESSION])
+    assert ran.ret == pytest.ExitCode.USAGE_ERROR
+    ran.stderr.fnmatch_lines(["*the job's session was to end * s before it began*"])
+
+
+def test_a_run_bounded_by_its_jobs_start_and_a_session_timeout_runs_no_test(pytester: pytest.Pytester) -> None:
+    _ = pytester.makepyfile("def test_nothing(): pass")
+    ran = pytester.runpytest_inprocess(
+        "-p", "no:asyncio", f"--job-started={STARTED}", "--session-timeout=10", plugins=[ENDING_THE_SESSION]
+    )
+    assert ran.ret == pytest.ExitCode.USAGE_ERROR
+    ran.stderr.fnmatch_lines(["*give it no --session-timeout*"])

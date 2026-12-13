@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterable, Iterator, Mapping, Sequence
@@ -44,7 +45,7 @@ from fixtures import pins
 from fixtures.fakemachine import UNMANAGED
 from listening import begun, tapped
 from loguru import logger
-from outside_jobs import OUTSIDE_TESTS, given
+from outside_jobs import OUTSIDE_TESTS, ends, given
 from packaging.specifiers import SpecifierSet
 from pipecat.audio.turn.smart_turn import base_smart_turn
 from pipecat.audio.vad.vad_analyzer import VADState
@@ -209,6 +210,36 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="store_true",
         help="make the recordings (tests/recordings.py): run only the tests heard through `pair_session`, each on the real pair, and write the recording of each run of one that passes",
     )
+    parser.addoption(
+        "--job-started",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="the moment, in seconds since the epoch, an outside job's first step ran (outside.yml): the run's session ends where the job's limit leaves it (tests/outside_jobs.py `ends`)",
+    )
+
+
+# pytest takes a module's hooks from its names that begin `pytest_`, and the spec names which hook this one is.
+@pytest.hookimpl(tryfirst=True, specname="pytest_configure")
+def pytest_configure_ending_the_session(config: pytest.Config) -> None:
+    """[LAW:one-source-of-truth] an outside job's session ends where its limit leaves it (tests/outside_jobs.py `ends`), however
+    long the job took to reach it: the seconds left are pytest-timeout's `--session-timeout`, set before it reads the option
+    as it is configured, so pytest-timeout, tests/timeouts.py and a quarantined test's ceiling all read the one bound.
+
+    [LAW:no-silent-failure] a run told both, or whose job's time ran out before the session began, stops before any test."""
+    # (pytest types an option's value as Any: --job-started parses to a float)
+    started = cast(float | None, config.getoption("job_started"))
+    if started is None:
+        return
+    if config.getoption("session_timeout") is not None:
+        raise pytest.UsageError(
+            "--job-started ends the session where the job's limit leaves it: give it no --session-timeout"
+        )
+    if (left := ends(started) - time.time()) <= 0:
+        raise pytest.UsageError(
+            f"the job's session was to end {-left:.1f} s before it began: the job spent all its limit leaves before it"
+        )
+    config.option.session_timeout = left
 
 
 def refused[R: pytest.TestReport](report: R, layer: Layer | None) -> R:
@@ -330,7 +361,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 def priced(config: pytest.Config) -> shards.Costs | None:
     """What the run's tests are priced at, where the run's session is bounded by those prices, as an outside job's is
-    (tests/outside_jobs.py): None for a run given no `--session-timeout`, or of a layer whose tests no file prices."""
+    (tests/outside_jobs.py): None for a run whose session nothing bounds (`--session-timeout`, or the `--job-started` that
+    sets it), or of a layer whose tests no file prices."""
     layer = layer_of(config)
     # (pytest types an option's value as Any: --session-timeout parses to a float)
     bounded = cast(float | None, config.getoption("session_timeout", None))

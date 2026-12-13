@@ -20,10 +20,11 @@ check-types:
 
 # The tests marked `outside`, with no hold: the speech models, the pinned Claude Code, a Chrome page. outside.yml's jobs each run
 # one shard (SHARD=K/N) of the tests of the modules PATHS names (space-separated) that load exactly the groups of weights WEIGHTS
-# names (hands/voice/hub.py, comma-separated, or `none`), inside SESSION seconds (tests/outside_jobs.py); with none of them the run
-# takes every test and fetches every group, as a developer's whole run does.
+# names (hands/voice/hub.py, comma-separated, or `none`), its session ending where the limit of a job whose first step ran at
+# STARTED (seconds since the epoch) leaves it (tests/outside_jobs.py); with none of them the run takes every test and fetches
+# every group, as a developer's whole run does.
 check-outside:
-	uv run pytest $(PATHS) --layer=outside --shard=$(SHARD) $(if $(WEIGHTS),--weights=$(WEIGHTS)) $(if $(SESSION),--session-timeout=$(SESSION)) --report-log=.pytest_cache/$@-log.jsonl
+	uv run pytest $(PATHS) --layer=outside --shard=$(SHARD) $(if $(WEIGHTS),--weights=$(WEIGHTS)) $(if $(STARTED),--job-started=$(STARTED)) --report-log=.pytest_cache/$@-log.jsonl
 
 # outside.yml's `plan` job: the outside jobs the tree's outside tests and their costs ask for (tests/outside_jobs.py), appended to
 # PLAN as GITHUB_OUTPUT takes them, from the collection of an outside session that loads no weights, whose fetches before it

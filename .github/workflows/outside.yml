@@ -116,8 +116,7 @@ jobs:
 
   # One job per entry of the plan: `weights` the groups its tests load (src/hands/voice/hub.py, each test's `weights` mark;
   # `none`, none), `paths` the modules it collects, and no others, `shard` its K/N of the tests of those modules that load
-  # exactly those groups, `session` the seconds of its pytest session, all the job's limit leaves after what the job pays around
-  # it, and the cache of its weights. fail-fast is off, so a red job does not hide what the others found. [LAW:locality-or-seam]
+  # exactly those groups, and the cache of its weights. fail-fast is off, so a red job does not hide what the others found. [LAW:locality-or-seam]
   # a job waits for the `weights` jobs and not on their passing: weights that could not be fetched fail the jobs that restore
   # them, and no other.
   tests:
@@ -131,6 +130,11 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.tests) }}
     steps:
+      # [LAW:one-source-of-truth] the job's own clock, read before anything else it does: its session ends a fixed time after this
+      # (tests/outside_jobs.py `ends`), so whatever its steps take on this runner, its tests have the rest, and never run into
+      # its limit.
+      - name: The job's start
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           # hatch-vcs reads the version from the history's tags when `uv sync` installs the checkout.
@@ -182,12 +186,12 @@ jobs:
           path: ${{ matrix.cache_path }}
           key: ${{ matrix.cache_key }}
           fail-on-cache-miss: true
-      # [LAW:nothing-unseen] the session's own bound in seconds, under the job's: a test that outgrew its price is stopped there and
+      # [LAW:nothing-unseen] the session's own end, inside the job's limit: a test that outgrew its price is stopped there and
       # named, and its teardown is given a release past it (tests/timeouts.py), so the report below still runs, where the job's
       # limit would cancel everything and leave a cancellation to read.
       - name: make check-outside
         id: check
-        run: make check-outside PATHS="${{ matrix.paths }}" SHARD=${{ matrix.shard }} WEIGHTS=${{ matrix.weights }} SESSION=${{ matrix.session }}
+        run: make check-outside PATHS="${{ matrix.paths }}" SHARD=${{ matrix.shard }} WEIGHTS=${{ matrix.weights }} STARTED="$JOB_STARTED"
       # What each test cost, into this job's log, so a cancelled or failed run keeps its numbers (the step of test.yml's of the
       # same name).
       - name: What each test cost

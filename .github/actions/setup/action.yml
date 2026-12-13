@@ -23,8 +23,8 @@ runs:
       with:
         python-version: "3.12"
         cache-dependency-glob: uv.lock
-    # PyAudio ships wheels only for Windows, so on a Mac it builds against Homebrew's PortAudio.
+    # PyAudio ships wheels only for Windows, so on a Mac it builds against Homebrew's PortAudio, before uv syncs.
     - name: PortAudio
       if: runner.os == 'macOS'
       shell: bash
-      run: brew install portaudio tmux
+      run: brew install portaudio

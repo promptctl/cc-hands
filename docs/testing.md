@@ -157,32 +157,37 @@ and cuts them into the jobs they need from tests/shard-costs-outside.json (tests
 of jobs that could part from the suite, and a test too long for a job alone stops the plan by name. The session's fetches
 fill the caches every test job restores, and a test job fetches nothing: cold, building the mock alone took 22 s. A shard holds tests that load the same groups
 of weights (src/hands/voice/hub.py), from the modules its entry names and no others, and its job restores those weights and no
-others, from the cache a `weights` job has filled first. Its tests run inside a pytest session bounded in seconds
-(`--session-timeout`, which tests/timeouts.py holds every test's setup and call to, and its teardown to `RELEASE` past it),
-all the job's limit leaves it. A test still running as the session runs out fails saying so, the shard's summary names each
+others, from the cache a `weights` job has filled first. Its tests run inside a pytest session that ends at a moment on the
+job's own clock, `ENDING` after its first step (`--job-started`; tests/timeouts.py holds every test's setup and call to it, and
+its teardown to `RELEASE` past it): whatever its steps took on that runner, the session has all the job's limit leaves. A test
+still running as the session runs out fails saying so, the shard's summary names each
 test that ran past its price, and the job still prints what each finished test cost, where a cancellation would name nothing. The check `outside` passes when every job did and the shards'
 digests are one; it is on no path a merge waits on.
 
 A job pays for more than its tests, and what it pays is measured on dispatched runs, each fixed cost the median over the
-test jobs of runs 47809739124 and 47821144194 (`gh api repos/{owner}/{repo}/actions/runs/<run>/jobs` for the step times, each
+43 test jobs of runs 49155556398 and 49160007811 (`gh api repos/{owner}/{repo}/actions/runs/<run>/jobs` for the step times, each
 job's log for the lines inside its step):
 
 | cost (tests/outside_jobs.py) | measured | from |
 |---|---|---|
-| `BEFORE` | 55 s | the job's start to its first weights step: the checkout, `prepare`, `testbed` and the small caches (47821144194, after its caches were keyed on what they hold) |
-| `RESTORING` | streaming 51 s, whisper 33 s, smart_turn and voiceprint 2 s | each group's weights step |
-| `STARTING` | 25 s | `make check-outside`'s start to pytest's header, where the session's bound starts: uv and the suite's imports |
-| `COLLECTING` | 5.5 s | the header to the shard's line: the session's fetches and the collection of the job's own modules |
-| `RELEASE` (tests/timeouts.py) | 20 s, a bound | the session's bound to the end of the stopped test's teardown, which measured 12 s (47826708031); a teardown that hung past it held a job until its limit cancelled it (48015765232) |
-| `EXITING` | 25 s | the stopped test's release to the job's end: pytest's summary, the process's exit, the cost report and the post steps (47826708031) |
+| `SETTING_UP` | 1 s | the job's start to its first step, which reads the job's clock |
+| `BEFORE` | 66 s | the first step to the first weights step: the checkout, `prepare`, `testbed` and the small caches |
+| `RESTORING` | streaming 38.5 s, whisper 30 s, voiceprint 2 s, smart_turn 1.5 s | each group's weights step |
+| `STARTING` | 24.2 s | `make check-outside`'s start to pytest's header, where the session's time starts to run: uv and the suite's imports |
+| `COLLECTING` | 4.1 s | the header to the shard's line: the session's fetches and the collection of the job's own modules |
+| `RELEASE` (tests/timeouts.py) | 20 s, a bound | the session's end to the end of the stopped test's teardown, which measured 12 s (47826708031); a teardown that hung past it held a job until its limit cancelled it (48015765232) |
+| `EXITING` | 25 s | the stopped test's release to the job's end: pytest's summary, the process's exit, the cost report and the post steps (47826708031; 11.6 s and 24.1 s in the two stopped sessions of 49155556398 and 49160007811) |
 
-The slowest job of 47809739124 paid 1.26 times those medians before its session, about 40 s past them, so `MARGIN`, 1.25,
-applies to every fixed cost but `RELEASE`, which is a bound. A test, and a module's setup, are priced at the most a run of
-these jobs measured, and a job's session still ran up to 1.36 times the seconds it was packed at (48012571705), so `SLOWER`,
-1.4, applies to them. On a runner the streaming pair is about ten times
-slower than on a Mac, and a streaming job's session holds about 80 s, the pair's load among them: one desk take on the real
-pair alone needed more (47826708031). So what hands does with the pair's answers runs on their recordings ("The real pair,
-and its recordings" above), and the streaming jobs hold the four cases of its adapter's contract.
+A session ends `ENDING` after the job's first step: what the 5 minutes leave once `SETTING_UP` and `EXITING` are paid at
+`MARGIN`, and `RELEASE`. The plan packs a job's tests into the session a runner slow at every step before it would leave
+them: the slowest of those 43 jobs paid 1.23 times the medians before its session, so `MARGIN`, 1.25, applies to every fixed
+cost but `RELEASE`, which is a bound. A test, and a module's setup, are priced at the most a run of these jobs measured, and a
+job's session still ran up to 1.36 times the seconds it was packed at (48012571705), so `SLOWER`, 1.4, applies to them. One
+runner of 49160007811 loaded the real pair in 57 s where 14 others took 14.6 to 27.5 s, and its four-clip case was stopped at
+its session's end. On a runner the streaming pair is about ten times slower than on a Mac, and a streaming job's session holds
+about 85 s, the pair's load among them: one desk take on the real pair alone needed more (47826708031). So what hands does
+with the pair's answers runs on their recordings ("The real pair, and its recordings" above), and the streaming jobs hold the
+cases of its adapter's contract.
 
 | outside.yml | test jobs | macOS runner minutes | first test job ends | the run ends |
 |---|---|---|---|---|
