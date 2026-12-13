@@ -318,7 +318,7 @@ async def consuming(
 
 
 @pytest.fixture
-def errors() -> Iterator[list[str]]:
+def errors(request: pytest.FixtureRequest) -> Iterator[list[str]]:
     """[LAW:no-silent-failure] every error hands logs while a test that uses it runs: one the test does not take (`taken`)
     fails it, so work that broke where the test did not look is never a pass. A module uses it for each of its tests by
     `pytestmark`, which sets it up before the test's own fixtures, so it hears what their teardowns log too; an autouse
@@ -328,8 +328,9 @@ def errors() -> Iterator[list[str]]:
     try:
         yield said
         # [LAW:no-ambient-temporal-coupling] what the test's work comes to is heard once that work has ended: the work it
-        # left on the serial threads, run out here, before the verdict (tests/drain.py).
-        _ = drain.drained()
+        # left on the serial threads, drained here, before the verdict (tests/drain.py). pytest types `node` as unknown on
+        # a fixture request, whatever the fixture's scope.
+        drain.drain(cast(pytest.Item, request.node))
         assert said == [], f"logged and never asserted: {said}"
     finally:
         logger.remove(sink)

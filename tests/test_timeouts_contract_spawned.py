@@ -314,19 +314,25 @@ import time
 
 from hands.threads import SerialThread
 
-LEFT, BEGUN, HELD = SerialThread("left running"), threading.Event(), threading.Event()
+LEFT, HELD = SerialThread("left running"), threading.Event()
 
-def held():
-    BEGUN.set()
-    HELD.wait()
+def holding(begun):
+    def held():
+        begun.set()
+        HELD.wait()
+    return held
 
 def test_that_leaves_a_piece_running():
-    LEFT.give(held)
+    begun = threading.Event()
+    LEFT.give(holding(begun))
     # Running before the test ends, as a piece a test leaves running is: the next test begins with it running.
-    BEGUN.wait()
+    begun.wait()
 
 def test_whose_bound_fires_while_pieces_run():
-    SerialThread("its own").give(HELD.wait)
+    begun = threading.Event()
+    SerialThread("its own").give(holding(begun))
+    # Running before the bound fires, whatever the machine's speed.
+    begun.wait()
     time.sleep(60)
 """
 
@@ -375,6 +381,31 @@ from hands.voice import mlxthread
 
 def test_whose_mlx_work_outlives_its_bound():
     mlxthread.call(lambda on: time.sleep(3))
+
+def test_that_begins_after_it():
+    assert [line.name for line in serial_threads() if not line.idle()] == []
+"""
+
+# Work on a serial thread that a test leaves as it passes, held until the drain's wait for it outlives what is left of the
+# test's bound: the firing that ends that wait, as it says where everything was, lets the work go, so it ends inside the
+# suite's bound whatever the machine's speed.
+PASSES_LEAVING_WORK = """
+import threading
+
+import timeouts
+from hands.threads import SerialThread, serial_threads
+
+LINE, RELEASED = SerialThread("left past its bound"), threading.Event()
+said = timeouts.stalled
+
+def released():
+    RELEASED.set()
+    return said()
+
+timeouts.stalled = released
+
+def test_that_passes_leaving_work_past_its_bound():
+    LINE.give(RELEASED.wait)
 
 def test_that_begins_after_it():
     assert [line.name for line in serial_threads() if not line.idle()] == []
@@ -435,6 +466,7 @@ def suite(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytest.
         test_hangs_after_its_own=HANGS_AFTER_ITS_OWN,
         test_serial=SERIAL,
         test_left_running=LEFT_RUNNING,
+        test_passes_leaving_work=PASSES_LEAVING_WORK,
         test_left_held=LEFT_HELD,
         test_never_ends=NEVER_ENDS,
     )
@@ -666,8 +698,10 @@ def test_under_a_signal_a_timeout_says_what_each_serial_thread_runs_and_how_long
     said = ran.stdout.str()
     where = said[said.index("test_serial.py::test_whose_bound_fires_while_pieces_run timed out") :]
     said_of = [
-        r"serial thread left running: piece 1 running since before this test began, at least 2\.\d s, 0 waiting",
-        r"serial thread its own: piece 1 running since its call began, at most 2\.\d s, 0 waiting",
+        # The piece left running ran through the whole of the test's 2 s bound, which runs only inside its phases, and
+        # through pytest's reporting between them, however long that took: at least 2.0 s.
+        r"serial thread left running: piece 1 running since before this test began, at least (?:[2-9]|[1-9]\d+)\.\d s, 0 waiting",
+        r"serial thread its own: piece 1 running since its call began, at most \d+\.\d s, 0 waiting",
         r"process: footprint_mb \d",
     ]
     assert [bool(re.search(pattern, where)) for pattern in said_of] == [True] * len(said_of), where
@@ -688,7 +722,7 @@ def lines(value: str) -> list[object]:
     read: object = ast.literal_eval(value)
     # A mapping pattern reads only a mapping: `object` has none of its methods.
     match cast(dict[str, object], read) if isinstance(read, dict) else None:
-        case {"lines": [*waited], "seconds": float()}:
+        case {"lines": [*waited], "seconds": float(), "ended": True}:
             return list[object](waited)
         case _:
             raise AssertionError(f"a drain recorded as {read!r}")
@@ -708,6 +742,21 @@ def test_a_test_whose_mlx_work_outlives_its_bound_fails_alone_saying_what_ran_an
     )
     assert drained(suite.path / "report.xml") == {
         "test_whose_mlx_work_outlives_its_bound": ["MLX"],
+        "test_that_begins_after_it": [],
+    }
+
+
+@pytest.mark.outside
+def test_a_test_that_passes_leaving_work_past_its_bound_fails_alone_and_the_next_begins_with_that_work_ended(
+    suite: pytest.Pytester,
+) -> None:
+    ran = run(suite, "signal", "-p", "drain", "--junitxml=report.xml", "test_passes_leaving_work.py")
+    # The test passed and its teardown failed with the firing: the run went on.
+    ran.assert_outcomes(passed=2, errors=1)
+    ran.stdout.fnmatch_lines(["*test_that_passes_leaving_work_past_its_bound timed out:"])
+    assert "could not wait out" not in ran.stdout.str()
+    assert drained(suite.path / "report.xml") == {
+        "test_that_passes_leaving_work_past_its_bound": ["left past its bound"],
         "test_that_begins_after_it": [],
     }
 

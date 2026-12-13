@@ -65,8 +65,9 @@ def in_a_wait(code: CodeType) -> bool:
 def broken_off_in_its_wait() -> Generator[Callable[[], None]]:
     """This thread's wait for a future's outcome broken off by a signal whose handler raises, as pytest-timeout's does:
     yields what breaks it off, called from another thread at the step a test holds, which waits until this thread is
-    inside the wait and then sends the signal."""
-    waiter = threading.main_thread().ident or 0
+    inside the wait and then sends the signal. This thread is the main thread, the only one a signal's handler runs on:
+    `signal.signal` refuses to install one on any other."""
+    waiter = threading.get_ident()
 
     def raised(_signum: int, _frame: FrameType | None) -> None:
         raise BrokenOff

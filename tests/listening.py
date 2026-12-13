@@ -117,12 +117,14 @@ def tapped(pair: Paired) -> Generator[Timed]:
 
     [LAW:no-ambient-temporal-coupling] the session is the MLX thread's, so the tap goes on and comes off there, behind any
     feed given before it, and the restart and the tap are one piece: nothing is fed between them, so every token the tap
-    dates is dated from the run's start."""
+    dates is dated from the run's start. The tap comes off given, not called: a call whose wait a bound breaks off cancels
+    work not yet begun, which would leave the pair every later test uses tapped, so it comes off in its turn whatever
+    becomes of this block, and the drain waits for it (tests/drain.py)."""
     tap = mlxthread.call(lambda on: _restarted_and_tapped(on, pair))
     try:
         yield tap
     finally:
-        mlxthread.call(lambda _: _untapped(pair, tap))
+        mlxthread.give(lambda _: _untapped(pair, tap))
 
 
 def _restarted_and_tapped(on: OnMLX, pair: Paired) -> Timed:

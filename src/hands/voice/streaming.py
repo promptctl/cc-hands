@@ -87,10 +87,13 @@ def through(samples: int) -> int:
 
 @dataclass
 class Fed:
-    """[LAW:one-source-of-truth] how far a run's stream has been fed, the silence after each clip included, kept by whoever
-    gives it its samples, as each is given: the diarizer steps a feed completes are where the stream's words change, so a
-    hearing is asked at each, and a clip's close is fed the silence `through` its last sample. The listener keeps one, and
-    so does anything that feeds the pair as the listener does."""
+    """How far a run's stream has been given samples, the silence after each clip included, kept by whoever gives them, as
+    each is given, so the giver need not ask the MLX thread: the diarizer steps a feed completes are where the stream's
+    words change, so a hearing is asked at each, and a clip's close is given the silence `through` its last sample.
+
+    [LAW:no-ambient-temporal-coupling] it counts the run the session counts as it is fed (`Paired.decoded`), from the same
+    start, as a Fed begins with its session: the listener makes both as it starts, and whatever feeds the pair as the
+    listener does begins one on a session as a run begins it."""
 
     samples: int = 0
 
@@ -460,7 +463,7 @@ class Paired:
     speaker in it."""
 
     session: Any
-    # The session's own diarizer, the one it steps: what hands reads of it, typed.
+    # The diarizer the session was made with (`load`), as hands reads it, typed.
     diarizer: Diarizer
     # The frames the diarizer marked a speaker in, since the last feed returned.
     _active: list[Active] = field(default_factory=list[Active])

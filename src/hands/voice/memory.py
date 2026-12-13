@@ -25,7 +25,7 @@ from hands import footprint
 from hands.clock import Clock
 from hands.sessions.audit import Record
 from hands.sessions.wide import Fact, annotate, begun, unit
-from hands.threads import Serving
+from hands.threads import Serving, Sighting, sighted
 from hands.voice import mlxthread
 from hands.voice.mlxthread import OnMLX
 
@@ -80,8 +80,8 @@ class Sampler:
         self._read = read
         self._held = held
         self._serving = serving
-        # The MLX thread as the first sample to see its piece running saw it, and when: None while it runs nothing.
-        self._seen: tuple[Serving, float] | None = None
+        # The MLX thread as the first sample to see its piece running saw it, and when: None before the first sample.
+        self._seen: Sighting[float] | None = None
         # The split last asked of the MLX thread, until a sample has its answer.
         self._asked: asyncio.Future[Mapping[str, Fact]] | None = None
 
@@ -91,26 +91,16 @@ class Sampler:
             await self.sample()
             await self._clock.sleep(SAMPLE_SECONDS)
 
-    def _first_seen(self, serving: Serving, now: float) -> tuple[Serving, float] | None:
-        """The running piece's first sighting: the one kept where it is the piece still running, now where it is new."""
-        match self._seen, serving:
-            case _, Serving(running=False):
-                return None
-            case (seen, since), _ if serving.still(seen):
-                return seen, since
-            case _:
-                return serving, now
-
     async def sample(self) -> None:
         with unit(SAMPLED, self._record, begun(self._clock)):
             serving, now = self._serving(), self._clock.now()
             annotate(**footprint.size(footprint.measured(self._read)), mlx_waiting=serving.waiting)
-            self._seen = self._first_seen(serving, now)
-            match self._seen:
-                case None:
+            seen = self._seen = sighted(self._seen, serving, now)
+            match serving.running:
+                case True:
+                    annotate(mlx_running_seconds=round(now - seen.at, 3))
+                case False:
                     pass
-                case _, since:
-                    annotate(mlx_running_seconds=round(now - since, 3))
             if self._asked is not None and self._asked.done():
                 # Answered after the sample that asked for it gave up: its split is old, so it is dropped and asked for
                 # again, and a failure in it is this sample's.

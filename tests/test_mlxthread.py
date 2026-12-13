@@ -184,6 +184,14 @@ async def test_a_verdict_asked_while_the_other_analyzers_is_inside_mlx_waits_for
     assert len(ports.threads) == 1
 
 
+def test_work_given_the_mlx_thread_runs_there_in_its_turn_with_nothing_waiting_for_it() -> None:
+    ran = list[str]()
+    mlxthread.give(lambda _on: ran.append(threading.current_thread().name))
+    # Called after it, so run after it: once this returns, the work given has run.
+    mlxthread.call(lambda _on: ran.append("called after it"))
+    assert ran == ["MLX", "called after it"]
+
+
 def test_mlx_asked_for_off_the_mlx_thread_fails_before_it_begins() -> None:
     with pytest.raises(RuntimeError, match="MLX runs only on the MLX thread, and this is MainThread"):
         OnMLX()

@@ -36,9 +36,15 @@ class OnMLX:
 
 
 # [LAW:no-shared-mutable-globals] the thread is the process's, as MLX's state is: a second one anywhere in the process
-# would be two threads in MLX again. This module is its one owner: `settles`, `call` and EXECUTOR hand it work, and
-# nothing else does.
+# would be two threads in MLX again. This module is its one owner: `give`, `settles`, `call` and EXECUTOR hand it work,
+# and nothing else does.
 _THREAD = SerialThread("MLX")
+
+
+def give(work: Callable[[OnMLX], None]) -> None:
+    """Queue work on the MLX thread behind everything given before it, and return without waiting for it: it runs in its
+    turn whatever becomes of whoever gave it, and a failure it comes to, with nothing waiting for it, is said."""
+    _THREAD.give(lambda: work(OnMLX()))
 
 
 def settles[T](work: Callable[[OnMLX], T]) -> asyncio.Future[T]:

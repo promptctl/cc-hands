@@ -20,6 +20,7 @@ the desk with the speaker up. Each .json also names the voice of each of hands' 
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 from typing import cast
 
@@ -28,7 +29,7 @@ from speech import audio
 
 from hands.sessions.wide import begun
 from hands.virtualclock import VirtualClock
-from hands.voice.clips import RATE, SLOT, Playhead, Reference, ReferenceFrames, Sound, Synthesis
+from hands.voice.clips import RATE, SLOT, Playhead, Reference, ReferenceFrames, Sound, Synthesis, buffer
 from hands.voice.dtln import Stages
 from hands.voice.echo import EchoCanceller
 
@@ -147,16 +148,17 @@ def replayed(
     stages: Stages, capture: np.ndarray, reference: np.ndarray, playheads: tuple[tuple[Playhead, ...], ...]
 ) -> Sound:
     """The microphone `capture` again through a fresh echo canceller on the model's `stages`, told the
-    speaker's `reference` with its `playheads` 20 ms at a time ahead of each 20 ms heard, as the desk's two devices give
-    them."""
+    speaker's `reference` with its `playheads` a microphone buffer at a time ahead of each buffer heard, as the desk's two
+    devices give them."""
     canceller, audio, references = EchoCanceller(stages), bytearray(), list[Reference | None]()
-    buffers = min(len(capture), len(reference)) // (2 * SLOT)
-    for buffer in range(buffers):
-        at = slice(2 * SLOT * buffer, 2 * SLOT * (buffer + 1))
-        canceller.add_reference(
-            reference[at].tobytes(), RATE, 1, tuple(dict.fromkeys(playheads[2 * buffer] + playheads[2 * buffer + 1]))
-        )
+    # [LAW:one-source-of-truth] the microphone's buffer, and the 10 ms slots of playheads it spans.
+    size = buffer(RATE)
+    slots, buffers = size // SLOT, min(len(capture), len(reference)) // size
+    for each in range(buffers):
+        at = slice(size * each, size * (each + 1))
+        playing = chain.from_iterable(playheads[slots * each : slots * (each + 1)])
+        canceller.add_reference(reference[at].tobytes(), RATE, 1, tuple(dict.fromkeys(playing)))
         cancelled = canceller.cancel(capture[at].tobytes(), RATE, 1)
         audio += cancelled.audio
         references += cancelled.reference
-    return Sound(bytes(audio), capture[: 2 * SLOT * buffers].tobytes(), tuple(references))
+    return Sound(bytes(audio), capture[: size * buffers].tobytes(), tuple(references))

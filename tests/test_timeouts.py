@@ -46,10 +46,10 @@ def test_a_piece_no_sighting_saw_running_is_said_to_have_begun_since_the_phase_d
     )
 
 
-def test_a_line_running_nothing_is_said_idle_with_what_waits() -> None:
+def test_a_line_running_nothing_is_said_to_with_what_waits() -> None:
     watch = Watch()
     watch.test_began(looked(10.0, Serving(3, True, 0)))
-    assert watch.aged(LINE, looked(13.0, Serving(3, False, 2))) == "serial thread watched: idle, 2 waiting"
+    assert watch.aged(LINE, looked(13.0, Serving(3, False, 2))) == "serial thread watched: running nothing, 2 waiting"
 
 
 def test_a_suite_bound_of_nothing_is_no_timer_and_any_other_is_one_armed_as_it_was_resolved() -> None:

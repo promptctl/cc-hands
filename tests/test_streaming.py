@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, cast, override
 
 import echoes
 import echoscore
@@ -574,6 +574,36 @@ def test_a_restarted_run_keeps_nothing_of_one_stopped_part_way_through_a_step() 
     assert not np.any(session.fed[0])
 
 
+class Worded(Stepped):
+    """mlx-audio's session as `Paired` reads it, decoding a word, at the run's start, from each feed: what a tap dates."""
+
+    @override
+    def feed(self, samples: Samples) -> list[Any]:
+        _ = super().feed(samples)
+        word = SimpleNamespace(start=0.0, text="word")
+        return [SimpleNamespace(speaker="speaker_0", text="word", tokens=[word])]
+
+
+def test_a_pair_tapped_in_a_block_left_while_the_mlx_thread_is_held_is_put_back_in_its_turn() -> None:
+    # As a block is left once its bound fires part way through a feed: nothing waits on the tap coming off, so nothing
+    # that ends the wait can cancel it, and the pair every later test uses is put back once the thread is free.
+    paired, inside, let_go = streaming.Paired(Worded(), Undiarized()), threading.Event(), threading.Event()
+
+    def held(_on: OnMLX) -> None:
+        inside.set()
+        _ = let_go.wait()
+
+    try:
+        with tapped(paired) as tap:
+            mlxthread.give(held)
+            _ = inside.wait()
+    finally:
+        let_go.set()
+    # A step's worth, decoded once the thread is free, by the pair's own session: the tap dates none of it.
+    _ = mlxthread.call(lambda on: paired.decoded(on, np.zeros(2 * streaming.RATE, np.float32)))
+    assert tap.tokens == []
+
+
 def test_a_clip_closed_short_of_a_step_fails_rather_than_carrying_its_samples_into_the_next() -> None:
     paired = streaming.Paired(Stepped(), Undiarized())
     mlxthread.call(lambda on: paired.decoded(on, np.ones(BUFFER, np.float32)))
@@ -597,17 +627,16 @@ def test_every_clip_conversation_mode_would_close_has_words_heard_while_it_was_o
     assert all(clip.open for clip in heard), heard
     assert {said.speaker for clip in heard for said in (*clip.open, *clip.ended.words)} == {0}, heard
     # What the hearings found open, in the order found, is how what it heard whole begins: the model never takes back a word
-    # it has given. A hearing's words are cut from the text at a step, which can fall inside a word, and keep no space at
-    # the cut, so they are read without spaces.
-    assert all(
-        unspaced(clip.ended.words[0].text).startswith(unspaced("".join(said.text for said in clip.open)))
-        for clip in heard
-    ), heard
+    # it has given.
+    assert all(opens_with(clip.ended.words[0].text, [said.text for said in clip.open]) for clip in heard), heard
     assert heard[0].ended.words[0].text.rstrip(".") == "Door was ajar"
 
 
-def unspaced(text: str) -> str:
-    return "".join(text.split())
+def opens_with(text: str, hearings: list[str]) -> bool:
+    """Whether `text` opens with each of `hearings` in turn, each exactly, space for space. A hearing's words are cut from
+    the text at a step, which can fall inside a word or between two, and keep nothing of the cut: between two hearings is
+    only what a cut leaves out, nothing inside a word, a space or a sentence's end between two."""
+    return re.match(r"\W*".join(map(re.escape, hearings)), text) is not None
 
 
 def test_each_clip_opens_on_its_own_first_word_not_the_last_of_the_clip_before(
@@ -817,8 +846,8 @@ def test_a_turn_that_ends_in_silence_ends_on_its_last_words_and_only_its_speaker
 def test_the_diarizer_commits_on_exactly_the_feeds_steps_names(paired: streaming.Paired) -> None:
     # `steps` is hands' account of when the diarizer commits, worked out from the cut `streaming.diarizer` checks as it
     # loads; this holds it to the diarizer's own count of the frames it committed, fed a buffer at a time, each on the MLX
-    # thread: the pair's own diarizer at its preset, committing a step's STEP mel frames at each step, its 10 ms frames
-    # before it subsamples them.
+    # thread: the diarizer the pair's session was made with, at its preset, committing a step's STEP mel frames at each
+    # step, its 10 ms frames before it subsamples them.
     model = paired.diarizer
     audio = concatenate(fixture_clips(READER)[:4])
     state = mlxthread.call(lambda _: model.init_streaming_state())
@@ -889,7 +918,9 @@ def test_a_person_over_hands_cuts_it_off_within_two_seconds_of_each_line_they_sa
         clip = live.spoken(turn(heard, line.start, min(end, line.start + 3.0), 0.0))
         match clip.barge_ins:
             case [(asked, first_heard), *_]:
-                # Cut by the person, first heard in their line, and soon enough.
+                # Cut by a speaker first heard in their line, not before it as hands' own voice playing as the clip opens
+                # is, and soon enough: the diarizer numbers speakers in the order heard, so when the one who cut was first
+                # heard is what says it was the person.
                 assert (first_heard >= THEIRS, asked - LEAD <= CUT_SECONDS) == (True, True), (
                     fixture.name,
                     line,

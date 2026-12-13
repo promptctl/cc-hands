@@ -11,7 +11,7 @@ import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from types import TracebackType
-from typing import Self, cast, final, override
+from typing import Self, final, override
 
 from loguru import logger
 
@@ -50,6 +50,24 @@ class Serving:
         return earlier.running and self.running and earlier.begun == self.begun
 
 
+@dataclass(frozen=True)
+class Sighting[At]:
+    """A serial thread seen doing `serving`, `at` a moment on its reader's own clock."""
+
+    serving: Serving
+    at: At
+
+
+def sighted[At](earlier: Sighting[At] | None, serving: Serving, at: At) -> Sighting[At]:
+    """[LAW:single-enforcer] the first sighting of the piece `serving` runs: `earlier`, where that piece was already
+    running then, and this one, `at`, where it is another, or none runs."""
+    match earlier:
+        case Sighting(serving=seen) if serving.still(seen):
+            return earlier
+        case _:
+            return Sighting(serving, at)
+
+
 class SerialThread:
     """One daemon thread that runs the work it is given one piece at a time, in the order given.
 
@@ -58,27 +76,27 @@ class SerialThread:
     """
 
     def __init__(self, name: str) -> None:
-        self._name = name
-        self._queue: queue.SimpleQueue[_Piece[object] | None] = queue.SimpleQueue()
+        # Each piece of work, its future bound in: run in turn, each for its own type.
+        self._queue: queue.SimpleQueue[Callable[[], None] | None] = queue.SimpleQueue()
         # [LAW:one-source-of-truth] what the thread is doing, one value changed and read under `_changed` alone, by the
         # thread as it takes and ends each piece and by whatever gives it one: what `serving` says and `drain` waits on.
         self._changed = threading.Condition()
         self._serving = Serving(0, False, 0)
         self._closed = False
-        self._thread = _Serving(self, self._serve, name)
+        self._thread = _Worker(self, self._serve, name)
         self._thread.start()
 
     def _serve(self) -> None:
         while (piece := self._queue.get()) is not None:
-            self._run(piece)
+            piece()
 
-    def _run(self, piece: "_Piece[object]") -> None:
+    def _run[T](self, done: "_Future[T]", work: Callable[[], T]) -> None:
         # A piece cancelled before its turn never begins.
-        begins = piece.done.set_running_or_notify_cancel()
+        begins = done.set_running_or_notify_cancel()
         self._now(lambda now: Serving(now.begun + int(begins), begins, now.waiting - 1))
         try:
             if begins:
-                _answered(piece.done, piece.work)
+                _answered(done, work)
         finally:
             # Ended once its waiter is told: a drain that returns has every outcome said, or handed on.
             self._now(lambda now: replace(now, running=False))
@@ -91,7 +109,7 @@ class SerialThread:
     @property
     def name(self) -> str:
         """What the thread is called: its thread's own name."""
-        return self._name
+        return self._thread.name
 
     @property
     def closed(self) -> bool:
@@ -122,7 +140,7 @@ class SerialThread:
             if not self._closed:
                 self._closed = True
                 self._queue.put(None)
-        await off_loop(self._thread.join, f"ending {self._name}")
+        await off_loop(self._thread.join, f"ending {self.name}")
 
     def idle(self) -> bool:
         """Whether every piece given this thread has run to its end, its waiter told."""
@@ -133,7 +151,7 @@ class SerialThread:
         those given while it waits too."""
         if self.here():
             # [LAW:no-silent-failure] this thread waiting for its own work to end would wait forever.
-            raise RuntimeError(f"work on {self._name} waited for the work on {self._name} to end, which is forever")
+            raise RuntimeError(f"work on {self.name} waited for the work on {self.name} to end, which is forever")
         with self._changed:
             _ = self._changed.wait_for(lambda: _idle(self._serving))
 
@@ -148,14 +166,14 @@ class SerialThread:
         return self._submitted(work)
 
     def _submitted[T](self, work: Callable[[], T]) -> "_Future[T]":
-        done = _Future[T](self._name)
+        done = _Future[T](self.name)
         with self._changed:
             if self._closed:
                 # [LAW:no-silent-failure] queued behind the end of the thread, it would never run, and a waiter never wake.
-                raise RuntimeError(f"{self._name} is closed")
+                raise RuntimeError(f"{self.name} is closed")
             # Counted and queued as one, under the lock a close takes, so nothing given lands behind the end.
             self._serving = replace(self._serving, waiting=self._serving.waiting + 1)
-            self._queue.put(cast(_Piece[object], _Piece(done, work)))
+            self._queue.put(lambda: self._run(done, work))
         return done
 
     def settles[T](self, work: Callable[[], T]) -> asyncio.Future[T]:
@@ -174,7 +192,7 @@ class SerialThread:
         if self.here():
             # [LAW:no-silent-failure] work this thread runs waiting on work queued behind it would wait forever.
             raise RuntimeError(
-                f"work on {self._name} called for more work on {self._name}, which would wait for it forever"
+                f"work on {self.name} called for more work on {self.name}, which would wait for it forever"
             )
         done = self._submitted(work)
         try:
@@ -192,24 +210,16 @@ def _idle(serving: Serving) -> bool:
 
 def serial_threads() -> list[SerialThread]:
     """Every serial thread whose thread has not ended, read off the threads the process runs: no registry of its own."""
-    return [thread.serial for thread in threading.enumerate() if isinstance(thread, _Serving)]
+    return [thread.serial for thread in threading.enumerate() if isinstance(thread, _Worker)]
 
 
 @final
-class _Serving(threading.Thread):
-    """A serial thread's own thread, which knows the serial thread it runs."""
+class _Worker(threading.Thread):
+    """A serial thread's worker thread, the one that runs its pieces, which knows the serial thread it is."""
 
     def __init__(self, serial: SerialThread, serve: Callable[[], None], name: str) -> None:
         super().__init__(target=serve, name=name, daemon=True)
         self.serial = serial
-
-
-@dataclass(frozen=True)
-class _Piece[T]:
-    """A piece of work given a serial thread, and the future its outcome completes."""
-
-    done: "_Future[T]"
-    work: Callable[[], T]
 
 
 def _answered[T](done: "_Future[T]", work: Callable[[], T]) -> None:
