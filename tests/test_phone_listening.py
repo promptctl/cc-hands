@@ -5,7 +5,7 @@ next ticket's page will send."""
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import cast
@@ -130,9 +130,12 @@ class Heard:
 
 
 @asynccontextmanager
-async def hearing(call: Call) -> AsyncGenerator[Heard]:
+async def hearing(
+    call: Call, said: Sequence[str | Exception | asyncio.Event | None] = (None, None, None)
+) -> AsyncGenerator[Heard]:
+    """`Heard`, its transcriber saying `said` of each clip in turn, as `Scripted` does: no words for each by default."""
     heeding = Heeding("kept")
-    owner = ClipOwner(SYSTEM, Scripted([None, None, None]), (heeding,), call.recorded.append)
+    owner = ClipOwner(SYSTEM, Scripted(list(said)), (heeding,), call.recorded.append)
     given: list[GateWritten | GatedAudio] = []
     async with running([owner], [LatencyObserver(SYSTEM, owner, call.phone.tell)]) as run:
 
@@ -173,10 +176,11 @@ async def test_a_wake_opens_a_turn_at_the_phone_made_by_no_hand_that_starts_with
         )
         # The tones follow the moves the gate made, as the button's do: the press arms, and the turn starts.
         assert [call.phone.moves.get_nowait() for _ in range(3)] == ["listen", "arm", "start"]
-        # The clip was opened with what the phone sent while it listened: the pre-roll, before the wake.
+        # The clip was opened with what the phone sent while it listened, the pre-roll before the wake, and carries the call
+        # hands is at, the one that woke it, which its reply goes back to.
         match heard.heeding.given[0]:
             case ("opened", (Clip() as clip, Sound() as before)):
-                assert clip == Clip(1, PHONE_WAKE)
+                assert clip == Clip(1, PHONE_WAKE, call.floor_control.gate.phone_call)
                 assert any(before.cancelled)
             case other:
                 pytest.fail(f"the listener was not first told of an opened clip: {other}")
@@ -299,7 +303,10 @@ async def test_the_desks_listening_mode_and_the_phones_do_not_move_each_other() 
 
 @pytest.mark.outside
 async def test_the_listening_mode_going_off_during_a_wakes_turn_sends_it_and_the_page_is_told_released() -> None:
-    async with calling() as call, hearing(call):
+    # [LAW:no-ambient-temporal-coupling] the clip is held in transcription until its release has been read, so what it came
+    # to is told after it and never arrives with it.
+    transcribing = asyncio.Event()
+    async with calling() as call, hearing(call, [transcribing]):
         call.page.send(mode_message("wake word"))
         for said in [SILENCE, wake_message(), LOUD, LOUD]:
             call.page.send(said)
@@ -312,13 +319,20 @@ async def test_the_listening_mode_going_off_during_a_wakes_turn_sends_it_and_the
             {"kind": "milestone", "milestone": "released", "clip": 1},
         ]
         assert (call.floor_control.gate.state, call.floor_control.gate.ended) == ("up", ("sent",))
+        transcribing.set()
+        await call.until(lambda: len(call.page.told) == 3)
+        assert told(call)[2] == {"kind": "milestone", "milestone": "no words", "clip": 1}
 
 
 @pytest.mark.outside
 async def test_a_press_over_a_wakes_turn_sends_it_and_opens_the_buttons_own_each_answered_and_ended_under_its_own_number() -> (
     None
 ):
-    async with calling() as call, hearing(call):
+    # [LAW:no-ambient-temporal-coupling] the wake's clip is held in transcription until the button's is released, as a
+    # real transcription outlasts the 20 ms to the press's next frame: the two clips are one user turn, so the page is
+    # told it had no words once, under the button's number, the last released.
+    transcribing = asyncio.Event()
+    async with calling() as call, hearing(call, [transcribing, None]):
         call.page.send(mode_message("wake word"))
         for said in [SILENCE, wake_message(), LOUD, "press", LOUD, "release", SILENCE]:
             call.page.send(said)
@@ -330,6 +344,9 @@ async def test_a_press_over_a_wakes_turn_sends_it_and_opens_the_buttons_own_each
             {"kind": "milestone", "milestone": "released", "clip": 2},
         ]
         assert call.floor_control.gate.ended == ("sent", "sent")
+        transcribing.set()
+        await call.until(lambda: len(call.page.told) == 5)
+        assert told(call)[4] == {"kind": "milestone", "milestone": "no words", "clip": 2}
 
 
 @pytest.mark.outside
