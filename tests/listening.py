@@ -2,6 +2,7 @@
 (scripts/measuring.py): [LAW:one-source-of-truth] what a test asserts and what a script measured are cut and heard alike."""
 
 from collections.abc import Generator
+from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -117,14 +118,15 @@ def tapped(pair: Paired) -> Generator[Timed]:
 
     [LAW:no-ambient-temporal-coupling] the session is the MLX thread's, so the tap goes on and comes off there, behind any
     feed given before it, and the restart and the tap are one piece: nothing is fed between them, so every token the tap
-    dates is dated from the run's start. The tap comes off given, not called: a call whose wait a bound breaks off cancels
-    work not yet begun, which would leave the pair every later test uses tapped, so it comes off in its turn whatever
-    becomes of this block, and the drain waits for it (tests/drain.py)."""
-    tap = mlxthread.call(lambda on: _restarted_and_tapped(on, pair))
+    dates is dated from the run's start. [LAW:dataflow-not-control-flow] the tap goes on and comes off every time, whatever
+    becomes of this block, so the pair every later test uses is never left tapped: the tap is submitted, so a bound that
+    breaks off the wait for it cancels nothing, and the untap is given behind it, taking off the tap its future holds, and
+    the drain waits for both (tests/drain.py)."""
+    tapping = mlxthread.submit(lambda on: _restarted_and_tapped(on, pair))
     try:
-        yield tap
+        yield tapping.result()
     finally:
-        mlxthread.give(lambda _: _untapped(pair, tap))
+        mlxthread.give(lambda _: _untapped(pair, tapping))
 
 
 def _restarted_and_tapped(on: OnMLX, pair: Paired) -> Timed:
@@ -134,5 +136,7 @@ def _restarted_and_tapped(on: OnMLX, pair: Paired) -> Timed:
     return tap
 
 
-def _untapped(pair: Paired, tap: Timed) -> None:
+def _untapped(pair: Paired, tapping: Future[Timed]) -> None:
+    # Behind the tap, so its future is done: a tap that failed fails this too, said as its failure is (`give`).
+    tap = tapping.result()
     pair.session = tap.session

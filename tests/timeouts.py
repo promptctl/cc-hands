@@ -93,7 +93,8 @@ class Paused:
 
 # [LAW:no-shared-mutable-globals] [LAW:one-source-of-truth] the test's bound right now: armed, paused between its phases,
 # or none. Written only as the run is configured, by the two hooks that arm and cancel a timer, which every arming and
-# cancelling goes through, by `pause`, and by a failed phase's post-mortem, which keeps the bound it found.
+# cancelling goes through, by `arm`, which records on what pytest-timeout armed whether the test's own bound is spent, and
+# leaves none where it has no timer to arm, by `pause`, and by a failed phase's post-mortem, which keeps the bound it found.
 BOUND = pytest.StashKey[Armed | Paused | None]()
 
 

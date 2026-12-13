@@ -50,15 +50,16 @@ def entering(where: Callable[[CodeType], bool]) -> Generator[Entered]:
         sys.setprofile(previous)
 
 
-# Where `concurrent.futures.wait` is defined, by name: the clock watch wraps waits, so the module's own attribute may be
-# its wrapper, whose code is not the wait's.
-WAIT = (sys.modules[concurrent.futures.Future.__module__].__file__, "wait")
+# The waits for a future's outcome, by name where they are defined, `concurrent.futures.wait` and a future's own `result`:
+# the clock watch wraps waits, so the module's own attributes may be its wrappers, whose code is not the wait's.
+_FUTURES = sys.modules[concurrent.futures.Future.__module__].__file__
+WAITS = frozenset({(_FUTURES, "wait"), (_FUTURES, "Future.result")})
 
 
 def in_a_wait(code: CodeType) -> bool:
-    """Whether `code` is the wait for a future's outcome, `concurrent.futures.wait`: the code pytest-timeout's signal
-    lands in as a serial thread's `call` waits."""
-    return (code.co_filename, code.co_qualname) == WAIT
+    """Whether `code` is a wait for a future's outcome: the code pytest-timeout's signal lands in as a serial thread's
+    `call` waits, or as a thread waits on work it submitted to one."""
+    return (code.co_filename, code.co_qualname) in WAITS
 
 
 @contextmanager

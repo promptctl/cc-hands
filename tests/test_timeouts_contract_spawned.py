@@ -707,14 +707,15 @@ def test_under_a_signal_a_timeout_says_what_each_serial_thread_runs_and_how_long
     assert [bool(re.search(pattern, where)) for pattern in said_of] == [True] * len(said_of), where
 
 
-def drained(report: Path) -> dict[str, list[object]]:
-    """Each test's drain as junitxml carries it, by the test's name: the lines it waited on."""
-    return {
-        case.attrib["name"]: lines(prop.attrib["value"])
-        for case in ElementTree.parse(report).getroot().iter("testcase")
-        for prop in case.iter("property")
-        if prop.attrib["name"] == drain.DRAINED
-    }
+def drained(report: Path) -> dict[str, list[list[object]]]:
+    """Each drained test's drains as junitxml carries them, by the test's name, in the order they ran: the lines each
+    waited on. A test that uses `errors` is drained by its verdict and again by its teardown, and each is recorded."""
+    drains: dict[str, list[list[object]]] = {}
+    for case in ElementTree.parse(report).getroot().iter("testcase"):
+        for prop in case.iter("property"):
+            if prop.attrib["name"] == drain.DRAINED:
+                drains.setdefault(case.attrib["name"], []).append(lines(prop.attrib["value"]))
+    return drains
 
 
 def lines(value: str) -> list[object]:
@@ -741,8 +742,8 @@ def test_a_test_whose_mlx_work_outlives_its_bound_fails_alone_saying_what_ran_an
         ]
     )
     assert drained(suite.path / "report.xml") == {
-        "test_whose_mlx_work_outlives_its_bound": ["MLX"],
-        "test_that_begins_after_it": [],
+        "test_whose_mlx_work_outlives_its_bound": [["MLX"]],
+        "test_that_begins_after_it": [[]],
     }
 
 
@@ -756,8 +757,8 @@ def test_a_test_that_passes_leaving_work_past_its_bound_fails_alone_and_the_next
     ran.stdout.fnmatch_lines(["*test_that_passes_leaving_work_past_its_bound timed out:"])
     assert "could not wait out" not in ran.stdout.str()
     assert drained(suite.path / "report.xml") == {
-        "test_that_passes_leaving_work_past_its_bound": ["left past its bound"],
-        "test_that_begins_after_it": [],
+        "test_that_passes_leaving_work_past_its_bound": [["left past its bound"]],
+        "test_that_begins_after_it": [[]],
     }
 
 

@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 import recordings
 import soundfile
+from breakoff import BrokenOff, broken_off_in_its_wait
 from conftest import CALLED, PAIRS, model_facts
 from listening import BUFFER, LEAD, SHAPES, Live, tapped, turn
 from loguru import logger
@@ -602,6 +603,36 @@ def test_a_pair_tapped_in_a_block_left_while_the_mlx_thread_is_held_is_put_back_
     # A step's worth, decoded once the thread is free, by the pair's own session: the tap dates none of it.
     _ = mlxthread.call(lambda on: paired.decoded(on, np.zeros(2 * streaming.RATE, np.float32)))
     assert tap.tokens == []
+
+
+class Restarting(Stepped):
+    """mlx-audio's session as `Paired` reads it, whose restart has the wait for the tap broken off, then waits at `gate`:
+    the tap's piece begun and not yet ended as a bound fires."""
+
+    def __init__(self, break_off: Callable[[], None], gate: threading.Event) -> None:
+        super().__init__()
+        self._break_off, self._gate = break_off, gate
+
+    @override
+    def reset(self) -> None:
+        self._break_off()
+        _ = self._gate.wait()
+        super().reset()
+
+
+def test_a_pair_whose_tap_has_its_wait_broken_off_while_the_tap_goes_on_is_put_back_in_its_turn() -> None:
+    # As a block's bound fires while the tap's own piece runs: the piece runs on and puts the tap on after the wait for it
+    # has ended, so the tap comes off behind it all the same.
+    gate = threading.Event()
+    try:
+        with broken_off_in_its_wait() as break_off:
+            session = Restarting(break_off, gate)
+            paired = streaming.Paired(session, Undiarized())
+            with pytest.raises(BrokenOff), tapped(paired):
+                pass
+    finally:
+        gate.set()
+    assert mlxthread.call(lambda _: paired.session) is session
 
 
 def test_a_clip_closed_short_of_a_step_fails_rather_than_carrying_its_samples_into_the_next() -> None:
