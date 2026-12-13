@@ -63,6 +63,7 @@ from hands.voice.desk import (
 )
 from hands.voice.floorcontrol import Move
 from hands.voice.handsvoice import HandsStoppedSpeaking, HandsVoice
+from hands.voice.hubmodels import SMART_TURN
 from hands.voice.listening import LISTENING_MODES, Choice, Driving
 from hands.voice.mlxthread import OnMLX
 from hands.voice.pushtotalk import KeyEvent
@@ -81,10 +82,6 @@ STOP_SECS = 0.8
 MAX_JUDGED_SILENCE_SECS = 0.2
 
 
-# Smart Turn v3.2 ported to MLX, fetched from the Hugging Face hub into its cache on the first load, at the revision
-# measured for it.
-SMART_TURN = "mlx-community/smart-turn-v3"
-SMART_TURN_REVISION = "74af1538ebace37b0fcc667a6a8a3d902d73eee0"
 # The port's weights, under the name its repository gives them: in the hub's cache once the port is fetched.
 SMART_TURN_WEIGHTS = "model.safetensors"
 
@@ -101,13 +98,15 @@ def fetched() -> Callable[[OnMLX], Any]:
     from mlx_audio.utils import get_model_name_parts, get_model_path
     from mlx_audio.vad import load
 
-    # [LAW:one-source-of-truth] fetched as mlx-audio's load fetches it.
-    port = _unported(lambda: get_model_path(SMART_TURN, revision=SMART_TURN_REVISION))
+    # [LAW:one-source-of-truth] the files the pin names, which are all the load reads.
+    port = _unported(
+        lambda: get_model_path(SMART_TURN.repo, revision=SMART_TURN.revision, allow_patterns=list(SMART_TURN.patterns))
+    )
     # [LAW:no-silent-failure] strict: a weight the port's loader no longer maps fails the load, where it would be left at
     # random and every verdict after it noise. [LAW:one-source-of-truth] the port's class is told by its repository's
     # name, as a load by that name tells it.
     return lambda on: _unported(
-        lambda: cast(Any, load(port, strict=True, model_name_parts=get_model_name_parts(SMART_TURN)))
+        lambda: cast(Any, load(port, strict=True, model_name_parts=get_model_name_parts(SMART_TURN.repo)))
     )
 
 
@@ -118,7 +117,7 @@ def _unported[T](got: Callable[[], T]) -> T:
     try:
         return got()
     except Exception as error:
-        raise Unported(f"Smart Turn, {SMART_TURN} at {SMART_TURN_REVISION}: {error}") from error
+        raise Unported(f"Smart Turn, {SMART_TURN.repo} at {SMART_TURN.revision}: {error}") from error
 
 
 class TrimmingSmartTurn(BaseSmartTurn, ABC):
@@ -308,7 +307,7 @@ async def loaded(
         with loads.loading(clock, name, emit):
             # [LAW:nothing-unseen] the Smart Turn being loaded, before the load, so one that fails says which; and the
             # pause the detector ends speech at, as it was loaded with it, and how long Smart Turn's warm-up took.
-            annotate(smart_turn=SMART_TURN, smart_turn_revision=SMART_TURN_REVISION)
+            annotate(smart_turn=SMART_TURN.repo, smart_turn_revision=SMART_TURN.revision)
             # Smart Turn fetched, and Silero loaded, off the MLX thread, so a download holds up only this load, and Smart
             # Turn then loaded and warmed up on it, as every model's load is; all inside the unit, so the load's time and
             # growth are all on it, the wait behind other models' MLX work included.

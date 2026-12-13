@@ -228,6 +228,7 @@ addopts = ["-p", "pytester", "-rfExX", "--durations=20", "--report-log=.pytest_c
 markers = [
     "quarantined(ticket, until): a flaky test that runs and reports, and cannot fail the run until its date is past",
     "outside: a test that needs a process, a socket or the speech models' weights, so it is not in the unit layer (tests/offline.py); `pytest --layer=audit` fails one the unit layer's hold stops nothing for",
+    "loads(*models): the speech models of tests/caches.py's MODELS an outside test loads, which are all its run fetches and its CI job restores of the hub (tests/marks.py)",
 ]
 # [LAW:single-enforcer] the one owner of "no test hangs": one that never finishes fails here, named, with the stack it
 # was stuck in. A wait inside a test (conftest's `patiently`) is for failing fast on a stall, and leans on this to end

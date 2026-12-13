@@ -8,6 +8,7 @@ from pathlib import Path
 
 import echoes
 import pytest
+from caches import WHISPER
 from echoes import Line
 from echoscore import TAKES, Take, normal, recorded
 from listening import LEAD
@@ -18,7 +19,7 @@ from hands.voice.clips import RATE, SLOT, Clip, Sound
 from hands.voice.dtln import pretrained
 from hands.voice.whisper import Whisper
 
-pytestmark = pytest.mark.outside
+pytestmark = [pytest.mark.outside, pytest.mark.loads(WHISPER)]
 
 
 @pytest.fixture(autouse=True)

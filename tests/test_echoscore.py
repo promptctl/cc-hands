@@ -6,6 +6,7 @@ from pathlib import Path
 import echoes
 import numpy as np
 import pytest
+from caches import PAIR
 from conftest import PAIRS
 from echoes import Line
 from echoscore import (
@@ -29,6 +30,9 @@ from hands.virtualclock import VirtualClock
 from hands.voice import mlxthread, streaming
 from hands.voice.clips import RATE, SLOT, Playhead, Synthesis
 from hands.voice.streaming import Said
+
+# The speech models this module's outside tests load (tests/marks.py).
+pytestmark = pytest.mark.loads(PAIR)
 
 HANDS = (Playhead(Synthesis("charles", "Hands here.", begun(VirtualClock())), 0.0),)
 

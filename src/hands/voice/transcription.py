@@ -20,12 +20,8 @@ from huggingface_hub import is_offline_mode, snapshot_download  # (partly untype
 from huggingface_hub.errors import LocalEntryNotFoundError
 
 from hands.voice.clips import LANGUAGE, decoded
+from hands.voice.hubmodels import WHISPER
 from hands.voice.mlxthread import OnMLX
-
-# The model every clip is transcribed with, fetched from the Hugging Face hub into its cache on the first load, at the
-# revision pinned: the weights a test measured are the weights hands runs, and CI keys its cache of them on it.
-MODEL = "mlx-community/whisper-large-v3-turbo"
-REVISION = "a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb"
 
 # hands' own TTS saying "Hands here.", a second of it, mono 16-bit at a clip's rate: what the model is loaded by.
 _HANDS_HERE = files("hands.voice") / "hands_here.wav"
@@ -72,7 +68,7 @@ def segments(on: OnMLX, weights: Path, samples: np.ndarray, prompt: str | None) 
 
 @cache
 def weights() -> Path:
-    """The directory MODEL's weights are in at REVISION, fetched into the hub's cache if they are not all there yet; the
+    """The directory Whisper's pinned weights are in, fetched into the hub's cache if they are not all there yet; the
     hub is not asked again once they are, since a commit names its files for good. Asked for a commit, the hub's client
     lists its files from the hub unless it kept the list, offline or not, so the cache is looked in first.
 
@@ -80,12 +76,23 @@ def weights() -> Path:
     with an IncompleteSnapshotError naming each one: one a fetch cut short is fetched whole here, and offline that error
     is what is raised, since the fetch could only fail on the first file it asked the hub for. A snapshot with no list
     kept, fetched by a client older than the list, is taken as whole [LAW:single-enforcer]."""
+
+    def fetched(local_files_only: bool) -> Path:
+        return Path(
+            snapshot_download(
+                WHISPER.repo,
+                revision=WHISPER.revision,
+                allow_patterns=list(WHISPER.patterns),
+                local_files_only=local_files_only,
+            )
+        )
+
     try:
-        return Path(snapshot_download(MODEL, revision=REVISION, local_files_only=True))
+        return fetched(local_files_only=True)
     except LocalEntryNotFoundError:
         if is_offline_mode():
             raise
-        return Path(snapshot_download(MODEL, revision=REVISION))
+        return fetched(local_files_only=False)
 
 
 def _transcribe(on: OnMLX, weights: Path, audio: np.ndarray, prompt: str | None) -> list[dict[str, Any]]:

@@ -2,6 +2,7 @@
 
 from typing import override
 
+import caches
 import pytest
 from conftest import model_facts
 from echoes import OPENING, double_talk_onset, replayed, take
@@ -11,10 +12,11 @@ from test_deskdriver import Rig, stopped
 
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
-from hands.voice.deskdriver import MAX_JUDGED_SILENCE_SECS, SMART_TURN, SMART_TURN_REVISION, STOP_SECS, loaded
+from hands.voice.deskdriver import MAX_JUDGED_SILENCE_SECS, STOP_SECS, loaded
 from hands.voice.dtln import pretrained
+from hands.voice.hubmodels import SMART_TURN
 
-pytestmark = pytest.mark.outside
+pytestmark = [pytest.mark.outside, pytest.mark.loads(caches.SMART_TURN)]
 
 
 class _Ticking(VirtualClock):
@@ -41,8 +43,8 @@ async def test_loading_the_models_is_its_own_unit_of_work() -> None:
         "desk.loaded",
         "ok",
         {
-            "smart_turn": SMART_TURN,
-            "smart_turn_revision": SMART_TURN_REVISION,
+            "smart_turn": SMART_TURN.repo,
+            "smart_turn_revision": SMART_TURN.revision,
             "vad_stop_secs": STOP_SECS,
             "smart_turn_max_judged_silence_secs": MAX_JUDGED_SILENCE_SECS,
         },

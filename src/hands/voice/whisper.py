@@ -18,6 +18,7 @@ from hands.sessions.wide import annotate
 from hands.threads import SerialThread
 from hands.voice import loads, mlxthread, transcription
 from hands.voice.clips import RATE, SECOND, Clip, Sound, decoded
+from hands.voice.hubmodels import WHISPER
 from hands.voice.speechframes import MIN_SPEECH_PROBABILITY, SpeechFrames
 
 # Whisper's own compression_ratio_threshold: above it, the decoder was repeating itself, as it does over noise prompted
@@ -51,7 +52,7 @@ class Whisper:
             mlxthread.call(lambda on: transcription.load(on, weights))
             # Silero, which says how sure it is that anyone spoke in a segment.
             self._speech = SpeechFrames()
-            annotate(model=transcription.MODEL, revision=transcription.REVISION)
+            annotate(model=WHISPER.repo, revision=WHISPER.revision)
         self._weights = weights
         # The vocabulary each clip is transcribed with, read as it is: see hands.voice.vocabulary.
         self._prompt = prompt

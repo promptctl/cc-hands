@@ -15,6 +15,7 @@ from hands.clock import SYSTEM
 from hands.sessions.audit import ClipHeard, Entry
 from hands.voice import transcription
 from hands.voice.clips import Clip, ReferenceFrames, Sound
+from hands.voice.hubmodels import WHISPER
 from hands.voice.mlxthread import OnMLX
 from hands.voice.whisper import Whisper
 
@@ -110,7 +111,7 @@ async def test_whisper_has_loaded_the_model_its_clips_transcribe_with_once_built
     [event] = events(recorded, "whisper.loaded")
     assert (event.outcome, model_facts(event)) == (
         "ok",
-        {"model": transcription.MODEL, "revision": transcription.REVISION},
+        {"model": WHISPER.repo, "revision": WHISPER.revision},
     )
 
 

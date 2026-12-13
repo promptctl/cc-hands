@@ -19,6 +19,7 @@ import pytest
 import recordings
 import soundfile
 from breakoff import BrokenOff, broken_off_in_its_wait
+from caches import PAIR
 from conftest import CALLED, PAIRS, model_facts
 from listening import BUFFER, LEAD, SHAPES, Live, tapped, turn
 from loguru import logger
@@ -31,6 +32,7 @@ from hands.sessions.wide import WideEvent, begun
 from hands.voice import deskdriver, memory, mlxthread, streaming
 from hands.voice.clipowner import ClipOwner
 from hands.voice.clips import Clip, Fate, Sound
+from hands.voice.hubmodels import DIARIZER, RECOGNIZER
 from hands.voice.mlxthread import OnMLX
 from hands.voice.streaming import (
     CHUNK,
@@ -49,6 +51,9 @@ from hands.voice.streaming import (
     steps,
     through,
 )
+
+# The speech models this module's outside tests load (tests/marks.py).
+pytestmark = pytest.mark.loads(PAIR)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -393,10 +398,10 @@ async def test_clips_spoken_while_the_models_load_are_heard_once_they_have() -> 
     assert (load.outcome, model_facts(load)) == (
         "ok",
         {
-            "model": streaming.MODEL,
-            "revision": streaming.REVISION,
-            "diarization": streaming.DIARIZATION,
-            "diarization_revision": streaming.DIARIZATION_REVISION,
+            "model": RECOGNIZER.repo,
+            "revision": RECOGNIZER.revision,
+            "diarization": DIARIZER.repo,
+            "diarization_revision": DIARIZER.revision,
             "preset": "ultra_low",
             "hangover_chunks": streaming.HANGOVER_CHUNKS,
             "transcription_delay_ms": 160,

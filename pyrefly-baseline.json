@@ -13616,7 +13616,7 @@
       "severity": "error"
     },
     {
-      "column": 60,
+      "column": 70,
       "path": "src/hands/voice/streaming.py",
       "name": "explicit-any-use",
       "concise_description": "The type of attribute `preprocessor_config` is an explicit `Any`",
@@ -13658,7 +13658,7 @@
       "severity": "error"
     },
     {
-      "column": 58,
+      "column": 68,
       "path": "src/hands/voice/streaming.py",
       "name": "explicit-any-use",
       "concise_description": "The type of attribute `chunk_mel` is an explicit `Any`",
@@ -16374,21 +16374,21 @@
       "severity": "error"
     },
     {
-      "column": 13,
+      "column": 9,
       "path": "tests/fetches.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 72,
+      "column": 66,
       "path": "tests/fetches.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 87,
+      "column": 81,
       "path": "tests/fetches.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `download` is partially unknown; it contains an implicit `Any`",
@@ -16416,28 +16416,28 @@
       "severity": "error"
     },
     {
-      "column": 30,
+      "column": 24,
       "path": "tests/fetches.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 72,
+      "column": 66,
       "path": "tests/fetches.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 30,
+      "column": 24,
       "path": "tests/fetches.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 62,
+      "column": 58,
       "path": "tests/fetches.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `ensured` is partially unknown; it contains an implicit `Any`",
@@ -16451,14 +16451,14 @@
       "severity": "error"
     },
     {
-      "column": 30,
+      "column": 24,
       "path": "tests/fetches.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of this argument is partially unknown; it contains an implicit `Any`",
       "severity": "error"
     },
     {
-      "column": 37,
+      "column": 31,
       "path": "tests/fetches.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `install` is partially unknown; it contains an implicit `Any`",
