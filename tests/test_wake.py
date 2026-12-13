@@ -16,7 +16,7 @@ from hands.clock import SYSTEM
 from hands.fanout import Fanout
 from hands.sessions.wide import WideEvent, begun, unit
 from hands.voice.desk import FollowUpWindowOpened, Made, ModeChanged, Served, Woken
-from hands.voice.deskdriver import JUDGED_SILENCE_SECS, STOP_SECS, drive
+from hands.voice.deskdriver import MAX_JUDGED_SILENCE_SECS, STOP_SECS, drive
 from hands.voice.deskdriver import loaded as models_loaded
 from hands.voice.floorcontrol import Move
 from hands.voice.handsvoice import HandsVoice
@@ -40,9 +40,9 @@ class ScriptedEars:
     async def judge(self) -> Verdict:
         return Verdict(
             complete=True,
-            metrics=TurnMetrics(0.9, 40.0),
+            metrics=TurnMetrics(probability=0.9, inference_ms=40.0),
             trailing_silence_secs=STOP_SECS,
-            judged_silence_secs=JUDGED_SILENCE_SECS,
+            judged_silence_secs=MAX_JUDGED_SILENCE_SECS,
         )
 
     def clear(self) -> None:

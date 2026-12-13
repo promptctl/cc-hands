@@ -32,6 +32,7 @@ from pipecat.audio.turn.base_turn_analyzer import EndOfTurnState
 from pipecat.audio.turn.smart_turn.base_smart_turn import BaseSmartTurn
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams, VADState
+from pipecat.metrics.metrics import TurnMetricsData
 
 from hands.clock import Clock
 from hands.sessions import wide
@@ -74,10 +75,10 @@ from hands.voice.voiceturn import Judging, TurnEnded
 # long after the speech does, before Smart Turn is asked. It sets when Smart Turn is asked, not what it judges.
 STOP_SECS = 0.8
 
-# The silence after the speech that Smart Turn judges a pause with, however long the detector waited before asking: its
-# makers run it once their VAD has heard 200 ms of silence, and want its training samples to end with about that much
-# (smart-turn's docs/data_generation_contribution_guide.md). Shown the whole wait, it hears the silence as an end.
-JUDGED_SILENCE_SECS = 0.2
+# The most of the silence after the speech that Smart Turn judges a pause with, however long the detector waited before
+# asking: its makers run it once their VAD has heard 200 ms of silence, and want its training samples to end with about
+# that much (smart-turn's docs/data_generation_contribution_guide.md). Shown the whole wait, it hears the silence as an end.
+MAX_JUDGED_SILENCE_SECS = 0.2
 
 
 # Smart Turn v3.2 ported to MLX, fetched from the Hugging Face hub into its cache on the first load, at the revision
@@ -121,36 +122,55 @@ def _unported[T](got: Callable[[], T]) -> T:
 
 
 class TrimmingSmartTurn(BaseSmartTurn, ABC):
-    """Pipecat's Smart Turn analyzer, judging a pause through JUDGED_SILENCE_SECS of the silence after the speech: the 8 s
-    of the turn that end there, however long the desk waited before asking. Every Smart Turn hands judges with is one."""
+    """Pipecat's Smart Turn analyzer, judging a pause through at most MAX_JUDGED_SILENCE_SECS of the silence after the
+    speech: the 8 s of the turn that end there, however long the desk waited before asking, and however it is asked. Every
+    Smart Turn hands judges with is one."""
 
-    # The time spent warming the model up as it loads, none for a model loaded cold.
-    warmup_secs: float = 0.0
+    # How long warming the model up took as it loaded: none was run unless the model says how long it took.
+    warmup_secs: float | None = None
 
     async def judge(self) -> Verdict:
-        """Smart Turn's verdict on the pause, asked as Pipecat's `analyze_end_of_turn` asks it, of the segment cut to the
-        silence it judges."""
+        """Smart Turn's verdict on the pause, with the silence that had run since the speech and how much of it was judged."""
+        segment, trailing, judged = self._cut()
+        state, metrics = await self._asked(segment)
+        return Verdict(
+            complete=state == EndOfTurnState.COMPLETE,
+            metrics=None
+            if metrics is None
+            else TurnMetrics(probability=metrics.probability, inference_ms=metrics.e2e_processing_time_ms),
+            trailing_silence_secs=trailing / self.sample_rate,
+            judged_silence_secs=judged / self.sample_rate,
+        )
+
+    @override
+    async def analyze_end_of_turn(self) -> tuple[EndOfTurnState, TurnMetricsData | None]:
+        # [LAW:single-enforcer] asked as Pipecat asks, Smart Turn judges what `judge` has it judge: the type has one verdict.
+        segment, _, _ = self._cut()
+        return await self._asked(segment)
+
+    def _cut(self) -> tuple[list[tuple[float, npt.NDArray[np.int16]]], int, int]:
+        """The buffer cut to the silence Smart Turn judges, with the samples of silence that had run since the speech, and
+        the samples of it judged."""
         # [LAW:locality-or-seam] exception: Pipecat counts the silence and keeps the audio only inside the analyzer, and its
-        # `analyze_end_of_turn` hands its segment step the whole buffer, so this asks that step itself, of the cut buffer.
+        # `analyze_end_of_turn` hands its segment step the whole buffer, so the buffer is cut here and the step asked of it.
         # [LAW:one-source-of-truth] one read of Pipecat's count of the silence both cuts the segment and says what was
-        # judged. The count is the audio fed as not speech since the last fed as speech, every sample of it still held.
-        # [LAW:dataflow-not-control-flow] always cut: a silence no longer than the judged silence loses nothing.
-        held = round(self._silence_ms * self.sample_rate / 1000)
-        judged = min(held, round(JUDGED_SILENCE_SECS * self.sample_rate))
-        segment = _without_last(self._audio_buffer, held - judged)
+        # judged. The count is the audio fed as not speech since the last fed as speech.
+        # [LAW:dataflow-not-control-flow] always cut: a silence no longer than the most judged loses nothing.
+        trailing = round(self._silence_ms * self.sample_rate / 1000)
+        judged = min(trailing, round(MAX_JUDGED_SILENCE_SECS * self.sample_rate))
+        return _without_last(self._audio_buffer, trailing - judged), trailing, judged
+
+    async def _asked(
+        self, segment: list[tuple[float, npt.NDArray[np.int16]]]
+    ) -> tuple[EndOfTurnState, TurnMetricsData | None]:
+        """Pipecat's segment step on `segment`, on the analyzer's executor, letting go of a turn its verdict ends, as
+        Pipecat's own `analyze_end_of_turn` does."""
         state, metrics = await asyncio.get_running_loop().run_in_executor(
             self._model_executor, self._process_speech_segment, segment
         )
-        complete = state == EndOfTurnState.COMPLETE
-        if complete:
-            # As Pipecat lets go of a turn its verdict ends.
+        if state == EndOfTurnState.COMPLETE:
             self.clear()
-        return Verdict(
-            complete=complete,
-            metrics=None if metrics is None else TurnMetrics(metrics.probability, metrics.e2e_processing_time_ms),
-            trailing_silence_secs=held / self.sample_rate,
-            judged_silence_secs=judged / self.sample_rate,
-        )
+        return state, metrics
 
 
 def _without_last(
@@ -159,6 +179,10 @@ def _without_last(
     """Pipecat's buffer, each entry the time it was heard and its samples, with its last `samples` samples cut off. Each entry
     keeps its time, so where Pipecat finds the speech's start is unchanged."""
     left = sum(len(chunk) for _, chunk in buffer) - samples
+    # [LAW:no-silent-failure] Pipecat keeps every sample of the silence it counts; a cut past what it keeps would judge an
+    # empty segment, read as one with no audio in it, and every turn would wait out the fallback with nothing said.
+    if left < 0:
+        raise ValueError(f"cutting the last {samples} samples of a buffer that holds {left + samples}")
     kept = list[tuple[float, npt.NDArray[np.int16]]]()
     for at, chunk in buffer:
         kept.append((at, chunk[: max(0, left)]))
@@ -222,7 +246,7 @@ class Models:
         return self._vad.params.stop_secs
 
     @property
-    def warmup_secs(self) -> float:
+    def warmup_secs(self) -> float | None:
         return self._turn.warmup_secs
 
     async def detect(self, audio: bytes) -> VADState:
@@ -304,10 +328,10 @@ async def loaded(
 
 def _annotate_judge(models: Models) -> None:
     """[LAW:one-source-of-truth] what every load says of the judge it built: how long the detector waits before Smart Turn
-    is asked, how much of that silence Smart Turn judges, and how long its warm-up took."""
+    is asked, the most of that silence Smart Turn judges, and how long its warm-up took."""
     annotate(
         vad_stop_secs=models.vad_stop_secs,
-        smart_turn_judged_silence_secs=JUDGED_SILENCE_SECS,
+        smart_turn_max_judged_silence_secs=MAX_JUDGED_SILENCE_SECS,
         smart_turn_warmup_secs=models.warmup_secs,
     )
 

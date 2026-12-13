@@ -24,7 +24,7 @@ from hands.voice import voiceturn
 from hands.voice.voiceturn import Speaking, SpeechStarted, SpeechStarting, SpeechStopped, Told, Turn, TurnEnded
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class TurnMetrics:
     """Pipecat's turn metrics, the two hands reads: how sure Smart Turn was that the turn is complete, and how long its
     inference took (Pipecat's `e2e_processing_time_ms`, timed around the model's prediction alone). [LAW:one-source-of-truth]

@@ -10235,6 +10235,13 @@
       "severity": "error"
     },
     {
+      "column": 37,
+      "path": "src/hands/voice/deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `_asked` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
       "column": 25,
       "path": "src/hands/voice/deskdriver.py",
       "name": "partially-unknown-type",
@@ -38089,6 +38096,13 @@
     },
     {
       "column": 30,
+      "path": "tests/test_deskdriver.py",
+      "name": "partially-unknown-type",
+      "concise_description": "The type of attribute `judge` is partially unknown; it contains an implicit `Any`",
+      "severity": "error"
+    },
+    {
+      "column": 24,
       "path": "tests/test_deskdriver.py",
       "name": "partially-unknown-type",
       "concise_description": "The type of attribute `judge` is partially unknown; it contains an implicit `Any`",

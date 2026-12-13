@@ -11,7 +11,7 @@ from test_deskdriver import Rig, stopped
 
 from hands.sessions.wide import WideEvent
 from hands.virtualclock import VirtualClock
-from hands.voice.deskdriver import JUDGED_SILENCE_SECS, SMART_TURN, SMART_TURN_REVISION, STOP_SECS, loaded
+from hands.voice.deskdriver import MAX_JUDGED_SILENCE_SECS, SMART_TURN, SMART_TURN_REVISION, STOP_SECS, loaded
 from hands.voice.dtln import pretrained
 
 pytestmark = pytest.mark.outside
@@ -44,7 +44,7 @@ async def test_loading_the_models_is_its_own_unit_of_work() -> None:
             "smart_turn": SMART_TURN,
             "smart_turn_revision": SMART_TURN_REVISION,
             "vad_stop_secs": STOP_SECS,
-            "smart_turn_judged_silence_secs": JUDGED_SILENCE_SECS,
+            "smart_turn_max_judged_silence_secs": MAX_JUDGED_SILENCE_SECS,
         },
     )
 

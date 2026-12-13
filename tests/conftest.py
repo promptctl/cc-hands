@@ -66,7 +66,7 @@ from hands.sessions.wide import Fact, WideEvent
 from hands.sessions.wrapper import PACKAGED
 from hands.virtualclock import VirtualClock
 from hands.voice import dtln, streaming, transcription
-from hands.voice.deskdriver import JUDGED_SILENCE_SECS, WakeWordDetector
+from hands.voice.deskdriver import WakeWordDetector
 from hands.voice.floorcontrol import FloorControl, Gate, GatedAudio, GateWritten
 from hands.voice.mlxthread import OnMLX
 from hands.voice.turnlife import TurnDetector, TurnMetrics, Verdict
@@ -1459,15 +1459,14 @@ class ScriptedEars:
         if self.thinking is not None:
             await self.thinking.wait()
         complete = self._verdicts.pop(0)
-        # Each verdict held a tenth of a second more silence than the last, of which Smart Turn judges its own, so what is
-        # said of a verdict is that verdict's alone.
-        held = 0.1 * (len(self.given) + 1)
+        # Each verdict's silences are its own, so what is said of a verdict is that verdict's alone.
+        nth = len(self.given) + 1
         self.given.append(
             Verdict(
                 complete=complete,
-                metrics=TurnMetrics(0.9 if complete else 0.1, 40.0),
-                trailing_silence_secs=held,
-                judged_silence_secs=min(held, JUDGED_SILENCE_SECS),
+                metrics=TurnMetrics(probability=0.9 if complete else 0.1, inference_ms=40.0),
+                trailing_silence_secs=0.1 * nth,
+                judged_silence_secs=0.01 * nth,
             )
         )
         return self.given[-1]
