@@ -4,11 +4,12 @@ suite across CI's jobs is packed from, the unit layer's shards (tests/shards.py)
 maximum and never typed in: a test made cheaper is priced cheaper by the next recomputation, and a test that no longer
 exists leaves the list.
 
-    uv run python tests/prices.py [--runs N] [--branch BRANCH] > tests/prices.json
+    uv run python tests/prices.py [--runs N] [--branch WORKFLOW=BRANCH ...] > tests/prices.json
 
-reads, with gh, the last N complete runs of test.yml and of outside.yml on BRANCH (master): each job's log, where
-tests/costs.py printed what each of its tests cost and when its tests ran, and each job's steps, where it restored each
-speech model (a step named `Restore <model>`). A test's price is its call and teardown; a module's setup is priced once to
+reads, with gh, the last N complete runs of test.yml and of outside.yml, each on its branch, master unless --branch names
+another: each job's log, where tests/costs.py printed what each of its tests cost and when its tests ran, and each job's
+steps, where it restored each speech model (a step named `Restore <model>`). So a branch that changes one workflow's tests
+is priced from its own runs of that workflow and master's of the other. A test's price is its call and teardown; a module's setup is priced once to
 each job that holds any of its tests, since a fixture shared by a module is set up once in each job that runs it.
 """
 
@@ -31,6 +32,8 @@ PRICES = Path(__file__).with_name("prices.json")
 LISTED = 0.05
 # The prefix of the name of the step of an outside job that restores a speech model's cache: `Restore <model>`.
 RESTORE = "Restore "
+# The workflows whose runs are priced, each with whether its jobs are outside jobs, whose phases are priced.
+WORKFLOWS = {"test.yml": False, "outside.yml": True}
 
 
 @dataclass(frozen=True)
@@ -187,22 +190,36 @@ def complete_runs(workflow: str, branch: str, count: int) -> list[int]:
     return [cast(int, run["databaseId"]) for run in listed if run["conclusion"] in ("success", "failure")][:count]
 
 
+def branched(text: str) -> tuple[str, str]:
+    """A WORKFLOW=BRANCH of `--branch`. [LAW:parse-dont-validate] a workflow the list is not priced from is refused,
+    naming the ones it is."""
+    workflow, equals, branch = text.partition("=")
+    if not (equals and branch and workflow in WORKFLOWS):
+        raise argparse.ArgumentTypeError(f"WORKFLOW=BRANCH, WORKFLOW one of {', '.join(WORKFLOWS)}, not {text!r}")
+    return workflow, branch
+
+
 class Options(argparse.Namespace):
     runs: int = 5
-    branch: str = "master"
+    branch: Sequence[tuple[str, str]] = ()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     _ = parser.add_argument("--runs", type=int, help="how many complete runs of each workflow to read")
-    _ = parser.add_argument("--branch", help="the branch whose runs are read")
+    _ = parser.add_argument(
+        "--branch", type=branched, nargs="+", help="WORKFLOW=BRANCH: the branch whose runs of WORKFLOW are read"
+    )
     options = parser.parse_args(namespace=Options())
+    branches = dict.fromkeys(WORKFLOWS, "master") | dict(options.branch)
     read = [
         job
-        for workflow, outside in (("test.yml", False), ("outside.yml", True))
-        for run in complete_runs(workflow, options.branch, options.runs)
+        for workflow, outside in WORKFLOWS.items()
+        for run in complete_runs(workflow, branches[workflow], options.runs)
         for job in jobs_of(run, outside)
     ]
     # [LAW:nothing-unseen] what the list was read from, on stderr beside the list itself on stdout.
-    print(f"read {len(read)} jobs: {sum(bool(rows(job.log)) for job in read)} with tests", file=sys.stderr)
+    print(
+        f"read {len(read)} jobs of {branches}: {sum(bool(rows(job.log)) for job in read)} with tests", file=sys.stderr
+    )
     print(json.dumps(asdict(priced(read)), indent=1, sort_keys=True))
